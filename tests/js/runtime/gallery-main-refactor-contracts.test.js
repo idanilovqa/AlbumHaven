@@ -495,7 +495,7 @@ test('an open Album Types menu hydrates deferred loose tracks after navigation c
     matches: () => false,
     setAttribute() {},
     dataset: {},
-    querySelector: () => ({ dataset: {} }),
+    querySelector: () => ({ dataset: {}, contains: () => false }),
     contains: () => false,
     classList: { add() {}, remove() {} },
   };

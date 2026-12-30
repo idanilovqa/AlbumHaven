@@ -773,7 +773,7 @@ test('tracks with an unclear recording are listed with why, and each opens its S
 
 test('the unclear-recordings table says what is proposed per row: a title where lengths agree in place, a place where they show another order', () => {
   const { context } = loadContext();
-  const cells = (html) => html.split('utility-detail-evidence')[0].split('<details')[0].match(/<div role="row" class="compact-data-table-row[\s\S]*?(?=<div role="row"|$)/g)
+  const cells = (html) => html.split('<span class="utility-detail-evidence')[0].split('<details')[0].match(/<div role="row" class="compact-data-table-row[\s\S]*?(?=<div role="row"|$)/g)
     .map((row) => row.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
   const detail = (finding, tracks) => context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Recordings unclear'],
     musicbrainz_unclear_recordings: { album_key: 'k1', release_mbid: 'r1', musicbrainz_url: 'https://musicbrainz.org/release/r1', finding, tracks } });

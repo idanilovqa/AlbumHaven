@@ -22,9 +22,9 @@ const detailsTitle = (fixture) => `${fixture.artist} • ${fixture.album} • ${
 const SHEET_WAIT_MS = 150_000;
 
 // The state the product settles in for an album in one file while file writing is on: its CUE sheet written by the
-// app itself. The fixture compares the album in its own process, so the running app never hands it to its sheet
-// writer; a start of the app does, by the writer's catch-up of the albums it missed. Waited for by the sheet's file
-// and its Log History entry, so no case's first look depends on when the writer happens to run.
+// app itself: by the running app when a pass of its own compares the album, else by the next start, whose catch-up
+// writes the sheets missed. Waited for by the sheet's file and its Log History entry, so no case's first look depends
+// on when the writer happens to run.
 async function waitForAutomaticSheet({ galleryActions, settingsModalAppBarActions, utilityLogHistoryActions, utilityTabBarActions }) {
   const sheet = `${fixture.album}.cue`;
   const started = Date.now();
@@ -37,8 +37,8 @@ async function waitForAutomaticSheet({ galleryActions, settingsModalAppBarAction
     await new Promise((resolve) => { setTimeout(resolve, 1000); });
   }
   console.log(`[one-file-sheet-wait] {"ms": ${Date.now() - started}}`);
-  // The entry follows the file once the write is stored, and Log History lists what there was when it opened: opened anew
-  // until it has the entry.
+  // The entry is stored with the sheet's record, just after the file, and Log History lists what there was when it
+  // opened: opened anew until it has the entry.
   try {
     await expect(async () => {
       await galleryActions.goto();

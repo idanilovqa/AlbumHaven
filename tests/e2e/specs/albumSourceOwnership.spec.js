@@ -657,7 +657,11 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
         return shown.map((source, index) => source !== before[index]);
       }, { timeout: 30000, message: 'Expected both open cards to show their new cover' }).toEqual([true, true]);
       expect(navigations).toEqual([]);
-      expect(coverReads, readsSeen('One read of both covers.')).toHaveLength(1);
+      // A view read repeated meanwhile for the rename can bring both covers before the search ends. The page asks for
+      // the named covers once its own status check sees that end, which can be after this case's check saw it.
+      await expect(async () => {
+        expect(coverReads, readsSeen('One read of both covers.')).toHaveLength(1);
+      }).toPass({ timeout: 30000 });
       expect(new Set(coverReads[0]).size).toBe(2);
       // Two more status checks: a view load that had to wait would start with one of them.
       for (let checks = 0; checks < 2; checks += 1) {

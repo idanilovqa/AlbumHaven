@@ -695,7 +695,11 @@ def test_0547_looks_again_for_the_albums_an_older_check_did_not_match_and_for_no
         assert rows(url, jobs) == [{"local_artist_id": artists["unknown"], "reason": "discogs_scorer_6"}]
     answer = "select discogs_lacks, search_outdated from library.local_album_discogs_editions"
     assert rows(url, answer) == [{"discogs_lacks": "album", "search_outdated": False}], "its label stands until replaced"
-    compare(url, artists["unknown"], unknown_album(), now=NOW + timedelta(days=1))
+    # The migration queued the job by the database's own clock.
+    run_jobs(url, unknown_album())
+    assert rows(url, jobs) == []
+    assert rows(url, "select state, discogs_lacks from library.local_album_discogs_editions") == [
+        {"state": "matched", "discogs_lacks": None}]
     rows(url, "update library.local_album_discogs_editions set scorer_version = 5")
     again()
     assert rows(url, jobs) == [], "a matched album is not looked for again"

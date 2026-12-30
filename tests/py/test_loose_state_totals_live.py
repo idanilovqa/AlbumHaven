@@ -96,7 +96,7 @@ def test_live_the_totals_equal_a_count_after_every_statement_that_writes_a_loose
     _write_tags(fixture)
     owed = edits.due(limit=10)
     assert owed
-    edits.failed(owed[0], now=NOW)
+    edits.failed(owed[0], now=NOW, reason="The file is in use.")
     assert any(state.startswith("state_failed") for state in _states(fixture))
     _agree(fixture, "a failed write")
     edits.written(owed[0], now=NOW)

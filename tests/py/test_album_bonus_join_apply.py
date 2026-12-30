@@ -372,3 +372,24 @@ def test_the_join_triggers_name_no_table_old_or_new():
     sql = Path(__file__).resolve().parents[2].joinpath(
         "migrations", "postgres", "0484_apply_album_bonus_joins.sql").read_text(encoding="utf-8")
     assert not re.search(r"\b(?:from|join)\s+\w+\s+(?:as\s+)?(?:old|new)\b", sql, re.IGNORECASE)
+
+
+def test_of_two_joins_of_the_same_songs_the_later_one_stands():
+    """The songs were joined as one album and again under another title. The earlier join ends without moving a song
+    and without a Log History line; one that names a song more, or belongs to another main album, stays."""
+    from datetime import datetime, timedelta, timezone
+
+    from music_app.services.album_bonus_join_apply import _history_entry
+
+    first = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    earlier = _applied(id=1, applied_at=first, bonus_album_key=f"{MAIN}::part::0123456789ab")
+    later = _applied(id=2, applied_at=first + timedelta(days=1))
+    ended = Step("superseded", earlier["bonus_album_key"], (), "album_changed")
+
+    assert bonus_join_steps([earlier, later]) == bonus_join_steps([later, earlier]) == [ended]
+    assert _history_entry(ended, earlier) is None
+    assert bonus_join_steps([earlier, _record(id=2)]) == [ended, Step("join", BONUS, (11, 12))], "joined by this pass"
+    assert bonus_join_steps([earlier, {**later, "state": "apart", "reason": "user_apart"}]) == [
+        ended, Step("back", BONUS, (11, 12))], "taken apart by the user: the earlier join does not keep the songs"
+    assert bonus_join_steps([earlier, {**later, "bonus_track_ids": [11]}]) == []
+    assert bonus_join_steps([earlier, {**later, "main_album_key": "vessel choir::tidal glass"}]) == []

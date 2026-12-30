@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+import os
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -2477,3 +2479,94 @@ def test_a_rating_that_cannot_be_saved_fails_readably(config):
 
     assert result[1] == 500 and result[0] == {"ok": False, "error": "The album rating could not be saved. Try again."}
     assert (events, queued) == ([], [])
+
+
+def _approved_edit(config, tmp_path, monkeypatch, *, meanwhile, before_write=None):
+    """Two songs' titles saved over what the library read of them; ``meanwhile`` says what each real file holds now."""
+    from mutagen.id3 import ID3, TIT2
+
+    paths = [str(tmp_path / f"0{number} song.mp3") for number in (1, 2)]
+    for path in paths:
+        tags = ID3()
+        tags.add(TIT2(encoding=3, text="Harbour Glass"))
+        tags.save(path, padding=lambda _info: 200)
+    read = {path: {"path": path, "title": "Harbour Glass", "album": "Album", "album_artist": "Artist", "artist": "Artist",
+                   "size": Path(path).stat().st_size, "mtime": Path(path).stat().st_mtime} for path in paths}
+    for path, title in meanwhile(paths).items():
+        found = Path(path).stat()
+        tags = ID3(path)
+        tags["TIT2"].text = [title]
+        tags.save(path, padding=lambda info: info.padding)
+        os.utime(path, ns=(found.st_atime_ns, found.st_mtime_ns))
+        assert Path(path).stat().st_size == found.st_size, "neither its size nor its time tells of the change"
+
+    def titles():
+        return [str(ID3(path)["TIT2"].text[0]) for path in paths]
+
+    monkeypatch.setattr("music_app.services.metadata.read_metadata_for_file",
+                        lambda path: {"title": str(ID3(str(path))["TIT2"].text[0]), "size": path.stat().st_size,
+                                      "mtime": path.stat().st_mtime})
+    asked_again, history = [], []
+
+    @contextmanager
+    def verified_media_write(path):
+        if before_write is not None:
+            before_write(path)
+        yield
+
+    def apply_repairs(path, repairs):
+        tags = ID3(path)
+        tags["TIT2"].text = [repairs["title"]]
+        tags.save(path)
+        return path, True, list(repairs)
+
+    result = handle_edit_tags_request(
+        structural_tag_edit_reservation=SimpleNamespace(
+            stored_identity=lambda _path: None, read_again=lambda path, *, by_its_tags=False: asked_again.append((path, by_its_tags)), songs_checked=lambda _checked: None,
+            verified_media_write=verified_media_write, release=lambda: None),
+        album={"name": "Album", "album_artist": "Artist", "tracks": [{"path": path} for path in paths]},
+        updates={path: {"title": "Harbor Glass"} for path in paths}, requested_track_paths=set(paths), config=config,
+        logger=_logger_stub(), get_state=lambda: {"file_cache": read}, create_save_task=lambda _kind: "save-1",
+        queue_finalize_save_task=lambda **_kwargs: None, apply_repairs_worker=apply_repairs,
+        update_cache_entry_after_repairs=lambda path, entry, repairs: {**entry, **repairs},
+        build_affected_album_dicts=lambda *_args, **_kwargs: [], load_separate_release_keys=lambda _config: set(),
+        normalize_exception_value=str, append_log_history=lambda _config, entry: history.append(entry),
+        log_app_event=lambda *_args, **_kwargs: None, structural_edit_fields=set(), edit_write_workers=1,
+        save_track_exception_override=lambda *_args: "", approved_over=read)
+    return result, paths, titles(), asked_again, history
+
+
+def test_a_tag_another_program_changed_is_not_written_over_though_the_files_size_and_time_say_nothing(
+        config, tmp_path, monkeypatch):
+    result, paths, titles, asked_again, history = _approved_edit(
+        config, tmp_path, monkeypatch, meanwhile=lambda paths: {paths[1]: "Harbour Glass (Live)"})
+
+    assert titles == ["Harbour Glass", "Harbour Glass (Live)"], "nothing of the save is written"
+    payload, status = result
+    assert (status, payload["code"], payload["changed_files"]) == (409, "tags_changed", [paths[1]])
+    assert payload["error"] == "02 song.mp3 is no longer the file the library read, so nothing of this album was written."
+    assert asked_again == [(paths[1], True)] and len(history) == 1
+
+
+def test_a_file_changed_between_the_check_and_its_own_write_is_left_alone(config, tmp_path, monkeypatch):
+    from mutagen.id3 import ID3
+
+    def meanwhile(path):
+        if path.endswith("02 song.mp3"):
+            tags = ID3(path)
+            tags["TIT2"].text = ["Harbour Glass (Live)"]
+            tags.save(path)
+            os.utime(path, (1_000_000, 1_000_000))
+
+    result, paths, titles, _asked_again, _history = _approved_edit(
+        config, tmp_path, monkeypatch, meanwhile=lambda _paths: {}, before_write=meanwhile)
+
+    assert titles == ["Harbor Glass", "Harbour Glass (Live)"]
+    assert [track["path"] for track in result["unsaved_tracks"]] == [paths[1]]
+
+
+def test_files_that_hold_what_the_library_read_or_already_the_new_value_are_written(config, tmp_path, monkeypatch):
+    result, _paths, titles, asked_again, _history = _approved_edit(
+        config, tmp_path, monkeypatch, meanwhile=lambda paths: {paths[0]: "Harbor Glass"})
+
+    assert result["ok"] is True and titles == ["Harbor Glass"] * 2 and asked_again == []

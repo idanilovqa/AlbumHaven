@@ -573,6 +573,12 @@ function openContributionFromReview() {
   void changeContributionState(item.id, 'opened', [...chosen], back?.key);
 }
 
+// What the tab scrolls in: its own pane, or on a phone the page around Settings.
+function contributionScroller() {
+  const { overlay, detail } = getUtilityModalElements();
+  return (overlay?.classList?.contains?.('is-mobile-page') && document.getElementById('mobile-page-outlet')) || detail;
+}
+
 // Back to the list as it was left: its rows, its filter and its place.
 function closeContributionReview() {
   const { review } = contributions;
@@ -580,15 +586,15 @@ function closeContributionReview() {
   contributions.review = null;
   // The list is read once it is what the user goes back to.
   if (contributions.counts || contributions.about || contributions.loading) renderOpenContributions(); else void loadContributionPage();
-  const detail = getUtilityModalElements().detail;
-  if (detail) detail.scrollTop = review.scroll;
+  const scroller = contributionScroller();
+  if (scroller) scroller.scrollTop = review.scroll;
 }
 
 // The review is on screen at once with what its row says; its values are read by key and take their place after.
 async function openContributionReview(id, row = (contributions.about || contributions.items).find((shown) => shown.id === id)) {
   const inTab = state.utility.activeTab === 'contributions';
   const review = { id, row: row || { id, kind: '', title: '', artist: '' }, item: null, chosen: new Set(), back: null, copies: null, failed: '',
-    note: null, scroll: inTab ? getUtilityModalElements().detail?.scrollTop || 0 : 0 };
+    note: null, scroll: inTab ? contributionScroller()?.scrollTop || 0 : 0 };
   contributions.review = review;
   activeAppFormDialog?.close?.();
   if (!showContributionsTab()) { contributions.review = null; return; }
@@ -602,11 +608,13 @@ async function openContributionReview(id, row = (contributions.about || contribu
   if (contributions.review === review) renderOpenContributions();
 }
 
-// The tab itself, from Problematic Files too. False where the user may not open it.
+// The tab itself, from its top, from Problematic Files too. False where the user may not open it.
 function showContributionsTab() {
-  if (state.utility.activeTab === 'contributions') { renderOpenContributions(); return true; }
-  if (setUtilityActiveTab('contributions') !== 'contributions') return false;
-  renderUtilityModalContent();
+  if (state.utility.activeTab === 'contributions') renderOpenContributions();
+  else if (setUtilityActiveTab('contributions') !== 'contributions') return false;
+  else renderUtilityModalContent();
+  const scroller = contributionScroller();
+  if (scroller) scroller.scrollTop = 0;
   return true;
 }
 

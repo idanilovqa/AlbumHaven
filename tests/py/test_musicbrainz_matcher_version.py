@@ -23,10 +23,16 @@ PINNED_VERSION = 19
 # refresh_release_groups (0938) looks release groups up again for their genres and decides nothing.
 # A group's original release (group_original, 0957) is stored for the series lists and decides nothing.
 # 19: orders kept whole, fewer certain short albums, restarted numbers, groups of the album's year, names of untagged
-# files and folders; 0967 queues the albums these can change, so its scope is "named".
-# Recorded again under 19 for a change that alters no decision: the same various-artists names are imported from
-# the relations module.
-PINNED_FINGERPRINT = "76807130e86b5c62f31cd770b93de9e6cd6842ea484cedac2ca6f6a2c04601dc"
+# files and folders; letters of another script in a Latin word count as the ones they look like
+# (an album without a release is asked again each week, so 0967 need not name it); 0967 queues the albums the others
+# can change, so its scope is "named".
+# Also 19: a joined bonus album's songs in a second edition's folder are a set of their own (0971); no release decision
+# reads the sets.
+# Also 19: an edition of the album's year with other lengths does not keep it from its year's group (queued by 0978).
+# Also 19: a decision the database refuses is left out of its job (musicbrainz_refused_data); it decides nothing else.
+# Recorded again under 19 for two changes that alter no decision: the rule for paired lengths is a function of its
+# own, and the same various-artists names are imported from the relations module.
+PINNED_FINGERPRINT = "1171524ab7177c92b394ab4605138fef62fc1981ca47344c463c2afd8a5aa5b7"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

@@ -307,6 +307,71 @@ def test_values_stored_before_the_rules_are_compared_once_with_progress(monkeypa
     assert repository.refresh(observed_at=NOW) == 0, "once per library"
 
 
+def test_changes_stored_with_letters_of_another_script_are_compared_once_and_no_others(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    runs = "library.musicbrainz_correction_refresh_runs"
+    with isolatedPostgres._connect(setup_url) as connection:
+        # As stored under older rules: the release's title differs from the tag by a Cyrillic letter alone.
+        connection.execute("update integration.musicbrainz_releases releases set title = '\u041darbor Field'"
+                           " from library.local_album_musicbrainz_releases decision"
+                           " where decision.album_key = 'rel-harbor' and releases.mbid = decision.release_mbid")
+        connection.execute("delete from library.local_album_musicbrainz_correction_rows where album_key = 'rel-harbor'")
+        connection.execute(
+            "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field, disc_number,"
+            " track_number, current_value, proposed_value, kind, mode)"
+            " select library_id, album_key, 'album', 0, 0, title, '\u041darbor Field', 'small_edit', 'auto' from library.local_albums where album_key = 'rel-harbor'")
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older rules'")
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(f"delete from {runs} where reason = %s", (rules.LETTERS_REASON,))
+    assert _own_fields(repository, "rel-harbor") == {"album": ("auto", "applied")}
+
+    assert repository.refresh(observed_at=NOW) == 1, "the album with such a change alone"
+
+    assert "album" not in _own_fields(repository, "rel-harbor")
+    with isolatedPostgres._connect(setup_url) as connection:
+        [run] = connection.execute(f"select total_albums, checked_albums, completed_at from {runs} where reason = %s",
+                                   (rules.LETTERS_REASON,)).fetchall()
+        assert run["completed_at"] is not None and run["checked_albums"] == run["total_albums"] == 1
+        assert rules.libraries_due(connection) is False
+    assert repository.refresh(observed_at=NOW) == 0, "once per library"
+
+
+def test_a_spoken_bit_is_shown_on_its_numbered_song_after_one_comparison_and_is_never_to_be_written(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_tracks set title = '[01]' where track_key = 'rel-cedar-1'")
+        connection.execute(
+            "update integration.musicbrainz_releases releases set media = jsonb_set(media, '{0,tracks,0,title}', '\"[dialogue]\"')"
+            " from library.local_album_musicbrainz_releases decision"
+            " where decision.album_key = 'rel-cedar' and releases.mbid = decision.release_mbid")
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older rules'")
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("delete from library.musicbrainz_correction_refresh_runs where reason = %s", (rules.LETTERS_REASON,))
+
+    assert repository.refresh(observed_at=NOW) == 1, "the album with such a song alone"
+
+    spoken = [row for row in repository.album_rows(album_key="rel-cedar") if row["proposed_value"] == "[dialogue]"]
+    assert [(row["field"], row["current_value"], row["state"]) for row in spoken] == [("title", "[01]", "applied")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        song = connection.execute("select title, corrected_title from library.local_tracks"
+                                  " where track_key = 'rel-cedar-1'").fetchone()
+    assert (song["title"], song["corrected_title"]) == ("[01]", "[dialogue]")
+    to_write = repository.album_write(album_key="rel-cedar", picked=True)["rows"]
+    assert "[dialogue]" not in {row["proposed_value"] for row in to_write}
+
+
+def test_a_credit_with_letters_of_another_script_is_shown_as_the_tag_writes_it():
+    from music_app.services.musicbrainz_correction_display import _apply_credited_artist
+
+    in_own_script = "\u0410\u043c\u0431\u0435\u0440"
+    for credited, shown in (("\u0410mberline", "Amberline"), (in_own_script, in_own_script)):
+        album = {"album_artist": "Amberline", "musicbrainz_release": {"credited_artist": credited}}
+        _apply_credited_artist(album)
+        assert album["display_artist"] == shown
+
+
 def test_a_small_fix_undone_on_an_uncertain_match_stays_undone(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     service = MusicBrainzCorrectionService(repository, now=lambda: NOW)

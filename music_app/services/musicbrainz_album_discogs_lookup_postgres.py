@@ -8,6 +8,7 @@ import json
 from datetime import datetime
 
 from music_app.services.album_one_copy_postgres import keep_one_copy
+from music_app.services.discogs_album_search import MAX_EDITIONS
 from music_app.services.discogs_artist_genres_postgres import refresh_artist_discogs_genres
 from music_app.services.musicbrainz_discogs_fallback_postgres import RELEASE_DETAILS_VERSION, upsert_discogs_release
 from music_app.services.musicbrainz_enrichment_postgres import (
@@ -41,18 +42,30 @@ _ASK_AGAIN_AFTER = "30 days"
 # 4: headings, karaoke copies, a master's editions, a song's title and the artist's discography (discogs_album_search).
 # 5: a release naming no part is a numbered album's where songs and lengths agree: only the answers for a title naming a
 # part are asked again.
-SEARCH_VERSION = 5
+# 6: the whole discography, lengths off one way, the likeliest editions first, "-Karaoke-": only the answers for an
+# album of three songs or more whose artist is known, one that read as many editions as a master may cost, and one with
+# such a copy are asked again.
+SEARCH_VERSION = 6
 _ALL_ASKED_AGAIN_BEFORE = 4
+
+
+# A copy named between dashes, which the searches before 6 counted as a song.
+_DASHED_KARAOKE = "[-–—] *(karaoke|instrumental|off[ -]?vocal)[^-–—]*[-–—] *$"
 
 
 def _asked_again_sql(lookup: str, album: str) -> str:
     """True for a not-found answer of an earlier search that the searches since can change."""
+    songs = f"from library.local_tracks songs where songs.library_id = {album}.library_id and songs.album_id = {album}.id"
     return (f"({lookup}.search_version < {_ALL_ASKED_AGAIN_BEFORE}"
-            f" or ({lookup}.search_version < %(search_version)s and {album}.title ~ '{PART_IN_TITLE}'))")
+            f" or ({lookup}.search_version < 5 and {album}.title ~ '{PART_IN_TITLE}')"
+            f" or ({lookup}.search_version < 6 and ({lookup}.request_count >= {MAX_EDITIONS}"
+            f" or ({lookup}.reason <> 'no_artist_found' and (select count(*) {songs}) >= 3)"
+            f" or exists (select 1 {songs} and songs.title ~* '{_DASHED_KARAOKE}'))))")
 
 
 # The artist's albums that are due, each with why it is asked and the signature of what would be
-# searched: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved
+# searched, and what its MusicBrainz release says of its edition: a matched band's album MusicBrainz lacks;
+# any other album MusicBrainz left unresolved
 # or decided only to a release group, of a matched artist, one it is unsure of, a split name's (per_album) or a
 # collaboration's whose credit names no MusicBrainz artist
 # (``musicbrainz_unresolved``); a decided release
@@ -71,7 +84,9 @@ def _asked_again_sql(lookup: str, album: str) -> str:
 _DUE_ALBUMS = f"""
     select albums.id, albums.album_key, albums.title, albums.release_year as year, named.local_name,
            remote.canonical_name, asked.reason, asked.order_differs, asked.tracks_over_or_missing, searched.signature, searched.tracks,
-           decision.state as mb_state,
+           decision.state as mb_state, released.country as mb_country,
+           (select json_agg(medium ->> 'format') from jsonb_array_elements(released.media) media(medium)
+            where medium ->> 'format' is not null) as mb_formats,
            case when stored.state = 'found' and stored.searched_signature = searched.signature
                 then stored.discogs_release_id end as known_release_id
     from scope
@@ -81,6 +96,7 @@ _DUE_ALBUMS = f"""
     cross join lateral (select coalesce(artists.name, albums.metadata->>'album_artist') as local_name) named
     left join library.local_album_musicbrainz_releases decision
       on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+    left join integration.musicbrainz_releases released on released.mbid = decision.release_mbid
     left join library.local_album_artist_identities identities
       on identities.library_id = albums.library_id and identities.album_key = albums.album_key
     left join library.local_artist_musicbrainz_matches matches
@@ -329,7 +345,7 @@ class AlbumDiscogsLookupPostgresRepository(EnrichmentJobQueue):
 # Read by local_album_discogs_lookups_outdated_idx (0480).
 _OUTDATED = _active_library_cte() + """
     select batch.search_version, batch.album_key, albums.id as album_id, albums.artist_id
-    from (select lookups.library_id, lookups.search_version, lookups.album_key
+    from (select lookups.library_id, lookups.search_version, lookups.album_key, lookups.reason, lookups.request_count
           from library.local_album_discogs_lookups lookups
           join active_library on active_library.library_id = lookups.library_id
           where lookups.state = 'not_found' and lookups.search_version < %(search_version)s

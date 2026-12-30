@@ -272,6 +272,13 @@ _STORE_IDENTITIES_SQL = """
 """
 
 
+# The library entry of a file takes a time no file has, so the next reading of the file opens it though its size and time are the same.
+_FORGET_TIME_SQL = """
+    update library.local_track_files set metadata = jsonb_set(metadata, '{scan_cache,file_entry,mtime}', '0')
+    where private_path = %(path)s and jsonb_typeof(metadata #> '{scan_cache,file_entry}') = 'object'
+"""
+
+
 class MediaFileChanged(RuntimeError):
     """Another file than the one the save was made for lies at the path."""
 
@@ -316,8 +323,11 @@ class MediaWriteReservation:
         """These files were found to be the songs the save was made for: only they are written at their paths."""
         self._checked = {local_path_key(path): identity for path, identity in identities.items()}
 
-    def read_again(self, raw_path: str) -> None:
-        """Another file lies at the path, or none: the library reads it again."""
+    def read_again(self, raw_path: str, *, by_its_tags: bool = False) -> None:
+        """Another file lies at the path, or none, or (``by_its_tags``) the same one with other tags, which its size and
+        time need not tell: the library reads it again."""
+        if by_its_tags:
+            self._lease.execute(_FORGET_TIME_SQL, {"path": str(raw_path)})
         if self.queue_reconcile is not None:
             self.queue_reconcile(raw_path)
 

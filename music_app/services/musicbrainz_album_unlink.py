@@ -2,7 +2,8 @@
 cleared MBID in MusicBrainz Info. It changes this album only.
 
 Nothing is blocked from matching afterwards, but no match is selected for the album
-automatically until the user picks one.
+automatically until the user picks one. An album that took some of the songs of an unlinked album has
+an unlink of ``only_this_release`` (0973): every other release is matched as usual.
 """
 from __future__ import annotations
 
@@ -55,7 +56,8 @@ _UNLINK_SQL = f"""
       on conflict (library_id, album_key) do update
       set unlinked_release_group_mbid = excluded.unlinked_release_group_mbid,
           unlinked_release_mbid = excluded.unlinked_release_mbid,
-          unlinked_by_account_id = excluded.unlinked_by_account_id, unlinked_at = excluded.unlinked_at
+          unlinked_by_account_id = excluded.unlinked_by_account_id, unlinked_at = excluded.unlinked_at,
+          only_this_release = false
       returning 1
     ), removed_exceptions as (
       delete from library.local_album_tag_exceptions where {_THIS_ALBUM} and exists (select 1 from marked)

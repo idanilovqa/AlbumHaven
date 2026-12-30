@@ -48,7 +48,17 @@ async function mount(page, items, viewport = SIZES[0]) {
   for (const file of STYLES) await page.addStyleTag({ path: path.join(staticRoot, file) });
   if (!await page.evaluate(() => Boolean(window.EditorPage))) await page.addScriptTag({ path: path.join(staticRoot, 'js/editor-page.js') });
   await page.evaluate((phone) => {
-    document.getElementById('utility-modal').classList.toggle('is-mobile-page', phone);
+    const settings = document.getElementById('utility-modal');
+    settings.classList.toggle('is-mobile-page', phone);
+    if (phone) {
+      // As the app hosts it on a phone: a page inside the outlet, which scrolls.
+      const surface = document.createElement('main');
+      surface.className = 'shell-main-surface has-mobile-page';
+      surface.style.cssText = 'display:flex;flex-direction:column;height:100vh';
+      surface.innerHTML = '<div class="mobile-page-outlet" id="mobile-page-outlet"></div>';
+      document.body.prepend(surface);
+      surface.firstElementChild.append(settings);
+    }
     state.utility.activeTab = 'contributions';
     renderUtilityModalContent();
     return loadUtilityContributions();

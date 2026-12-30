@@ -8,7 +8,7 @@ to ``LIST_LIMIT`` with its full count. Nothing here asks a provider.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
@@ -94,17 +94,6 @@ def with_work_sections(sections: list[dict[str, object]], songs: object, rows: o
         # A song after a symphony is no movement of it.
         found.append({"disc_number": disc, "track_number": number, "section": section or OTHER_TRACKS_SECTION})
     return [*kept, *found]
-
-
-def name_local_tracks(album: Mapping[str, object], rows: Iterable[Mapping[str, object]]) -> None:
-    """Each track's own number (``local_track_id``), which opens its Song info. A track's ``track_id`` leaves the
-    server as its file's opaque reference (cover_reference_boundary), never as this number."""
-    numbers = {row.get("cue_segment_ref") or row.get("file_private_path"): row.get("track_id") for row in rows}
-    for track in album.get("tracks") or []:
-        place = track.get("cue_segment_ref") or track.get("path")
-        number = numbers.get(place) if place else None
-        if number is not None:
-            track["local_track_id"] = number
 
 
 def apply_english_titles(album: dict[str, object] | None, songs: object,
@@ -298,6 +287,7 @@ def _page(track, works, versions, related, covers, releases, recordings, candida
     return {
         "track": {"track_id": track["track_id"], "title": track["title"], "artist": track["artist_name"],
                   "album_key": track["album_key"], "album_title": track["album_title"],
+                  "track_number": track["track_number"],
                   "translated_title": track["translated_title"],
                   "machine_title": None if track["translated_title"] else track["machine_title"], "song": track["song"],
                   "start_seconds": _seconds(track["start_seconds"])},
@@ -320,7 +310,8 @@ def _page(track, works, versions, related, covers, releases, recordings, candida
         "releases": [{key: row[key] for key in ("mbid", "title", "artist_credit", "date", "country", "type", "local")}
                      | {"url": f"https://musicbrainz.org/release/{row['mbid']}"} for row in releases],
         "release_count": int(track["release_count"] or total(releases)),
-        "recording_relations": [{key: row[key] for key in ("mbid", "title", "artist_credit", "relation", "direction")}
+        "recording_relations": [{key: row[key] for key in ("mbid", "title", "artist_credit", "relation", "direction",
+                                                           "year", "release_title", "video")}
                                 | {"url": f"https://musicbrainz.org/recording/{row['mbid']}"} for row in recordings],
         # The Edits Queue compares only albums whose release is decided.
         "tags_proposable": bool(recording) and bool(track["release_decided"]) and track["song"] is None,
@@ -339,6 +330,11 @@ def _version(row: Mapping[str, object], track: Mapping[str, object]) -> dict[str
         "track_id": row["track_id"], "song": row["song"], "start_seconds": _seconds(row["start_seconds"]),
         "title": row["title"], "artist": row["artist_name"],
         "album_key": row["album_key"], "album_title": row["album_title"],
+        # Leaves the server as the cover's opaque reference (cover_reference_boundary).
+        "cover_path": row["cover_path"], "cover_revision": row["cover_revision"],
+        # What a press on the row plays; null where nothing plays. Its path leaves the server as the track's opaque
+        # reference, with the track id and file format the player reads (cover_reference_boundary).
+        "play": {"path": row["play_path"]} if row["play_path"] else None,
         "duration_seconds": _seconds(row["duration_seconds"]), "date": row["date"],
         "this_track": (row["track_id"], row["song"]) == (track["track_id"], track["song"]),
         "same_recording": row["recording_mbid"] == track["recording_mbid"], "inferred": bool(row["inferred"]),
@@ -368,6 +364,7 @@ _TRACK_SQL = _active_library_cte() + f"""
     select tracks.id as track_id, tracks.library_id, tracks.album_id, {_TITLE} as title, {_ARTIST} as artist_name,
            albums.album_key,
            {_ALBUM_TITLE} as album_title, identity.state, identity.reason, identity.decision_source,
+           coalesce(tracks.corrected_track_number, tracks.track_number) as track_number,
            tracks.title as file_title, tracks.duration_seconds, identity.release_mbid::text as identity_release,
            identity.release_disc, identity.release_position,
            {TITLE_LANGUAGES_SQL.format(album="albums", library="tracks.library_id", decisions="library.local_album_musicbrainz_releases")} as title_languages,
@@ -467,6 +464,12 @@ _VERSIONS_SQL = f"""
       select tracks.id as track_id, identity.song, identity.start_seconds,
              coalesce(identity.song_title, {_TITLE}) as title, {_ARTIST} as artist_name, albums.album_key,
              {_ALBUM_TITLE} as album_title, coalesce(identity.song_seconds, tracks.duration_seconds) as duration_seconds,
+             albums.cover_path, albums.metadata ->> 'cover_revision' as cover_revision,
+             -- The file a press on the row plays, by the track (its key). A song of a CUE sheet has no file of its own.
+             case when tracks.evidence_source is distinct from 'cue_program' then (
+               select files.private_path from library.local_track_files files
+               where files.track_id = tracks.id and files.scan_cache_stale is false
+               order by files.id limit 1) end as play_path,
              songs.recording_mbid::text as recording_mbid,
              songs.attributes, songs.inferred, recordings.title as recording_title, recordings.disambiguation,
              groups.secondary_types,
@@ -571,11 +574,22 @@ _RELEASES_SQL = """
     limit %(limit)s
 """
 
+# ``year``: kept with the relation (0573), else the related recording's where that is stored. ``release_title``: only
+# where a release with the related recording is stored. Both by key.
 _RECORDING_RELATIONS_SQL = """
-    select related_mbid::text as mbid, title, artist_credit, relation, direction
-    from integration.musicbrainz_recording_relations
-    where recording_mbid = %(recording)s::uuid
-    order by relation, direction, title, related_mbid
+    select relations.related_mbid::text as mbid, relations.title, relations.artist_credit, relations.relation,
+           relations.direction,
+           left(coalesce(relations.first_release_date,
+                         (select held.first_release_date from integration.musicbrainz_recordings held
+                          where held.mbid = relations.related_mbid)), 4) as year,
+           relations.video,
+           (select releases.title from integration.musicbrainz_release_recordings tracks
+            join integration.musicbrainz_releases releases on releases.mbid = tracks.release_mbid
+            where tracks.recording_mbid = relations.related_mbid
+            order by releases.release_date nulls last, releases.mbid limit 1) as release_title
+    from integration.musicbrainz_recording_relations relations
+    where relations.recording_mbid = %(recording)s::uuid
+    order by relations.relation, relations.direction, relations.title, relations.related_mbid
     limit %(limit)s
 """
 

@@ -1,4 +1,4 @@
-// Add to MusicBrainz and Fix in MusicBrainz (Delivery 8): the Contribute list, the review of one edit with its
+// Add to MusicBrainz and Fix in MusicBrainz (Delivery 8): the MusicBrainz editor's list, the review of one edit with its
 // evidence, and MusicBrainz's own page, opened in a new tab. The user submits there; nothing here submits.
 const CONTRIBUTION_ACTION = 'library.musicbrainz_contributions.manage';
 // [name, what is asked for, the button that does it].
@@ -7,7 +7,7 @@ const CONTRIBUTION_KINDS = Object.freeze({
   add_edition: ['Missing edition', 'MusicBrainz has this album, but not this edition of it.', 'Add to MusicBrainz'],
   add_artist: ['Missing artist', 'MusicBrainz has no info on this artist.', 'Add to MusicBrainz'],
   tracklist: ['Tracks', 'Tracks are missing on MusicBrainz, or have other titles.', 'Fix in MusicBrainz'],
-  track_lengths: ['Track lengths', 'Lengths are missing on MusicBrainz, or differ from your files.', 'Fix in MusicBrainz'],
+  track_lengths: ['Track lengths', 'Lengths are missing on MusicBrainz, or differ from the files here.', 'Fix in MusicBrainz'],
   credits: ['Credits', 'The artist credit on MusicBrainz differs.', 'Fix in MusicBrainz'],
   release_details: ['Barcode, date, links', 'MusicBrainz lacks details of this release.', 'Fix in MusicBrainz'],
   release_type: ['Release type', 'MusicBrainz does not say what type of release this is.', 'Fix in MusicBrainz'],
@@ -18,31 +18,33 @@ const CONTRIBUTION_KINDS = Object.freeze({
   artist_facts: ['Artist facts', 'Web pages give facts MusicBrainz lacks.', 'Fix in MusicBrainz'],
   recording_work: ['Songs without a work', 'This recording is not linked to its song.', 'Fix in MusicBrainz'],
   duplicate_recordings: ['Possible duplicates', 'One recording may be entered twice.', 'Fix in MusicBrainz'],
+  series_albums: ['Series not full', 'The series on MusicBrainz lacks albums that its own list has.', 'Add to MusicBrainz'],
   discogs_missing: ['Discogs: missing', 'Discogs has no release that matches this album.', 'Open Discogs'],
   discogs_facts: ['Discogs: facts', 'Discogs lacks facts about this release.', 'Open Discogs'],
 });
-const CONTRIBUTION_VIEWS = Object.freeze([['open', 'To do'], ['submitted', 'Submitted'], ['applied', 'Applied'], ['dismissed', 'Dismissed']]);
+const CONTRIBUTION_VIEWS = Object.freeze([['open', 'To do'], ['submitted', 'Submitted'], ['applied', 'Applied']]);
 const CONTRIBUTION_EMPTY = { open: 'Nothing to add or fix.', submitted: 'Nothing waits for MusicBrainz.',
-  applied: 'Nothing you submitted has reached MusicBrainz yet.', dismissed: 'Nothing is dismissed.' };
+  applied: 'Nothing you submitted has reached MusicBrainz yet.' };
 const CONTRIBUTION_STATES = { prepared: 'Prepared', opened: 'Opened' };
-const contributions = { view: 'open', kind: '', items: [], next: null, counts: null, mostCounted: 1000, loading: false, failed: '', load: 0, filling: null };
-
-function canContribute() {
-  return Boolean(window.AlbumHavenCapabilities?.allows?.(CONTRIBUTION_ACTION));
-}
+const contributions = { view: 'open', kinds: [], items: [], next: null, counts: null, mostCounted: 1000, loading: false, failed: '', load: 0, filling: null,
+  // `about`: the rows of one album or artist, shown in place of the list; `review`: the row whose review is open.
+  about: null, review: null, footer: false, searched: '' };
+// The shortest text that narrows the list, as the server's SEARCH_FROM.
+const CONTRIBUTION_SEARCH_FROM = 2;
+const CONTRIBUTION_SEARCH_EMPTY = 'Nothing here matches the search.';
 
 const contributionKind = (item) => CONTRIBUTION_KINDS[item.kind] || [item.kind, '', 'Open'];
 
-// One album, track or artist's own contributions open from wherever it is shown. `by` is the route's name for it.
+// Problematic Files opens one album's or artist's own contributions; nothing else does. `by` is the route's name for it.
 function buildContributionButtonHtml(by, value, label = 'Add to or fix in MusicBrainz') {
-  if (!value || !canContribute()) return '';
+  if (!value || !window.AlbumHavenCapabilities?.allows?.(CONTRIBUTION_ACTION)) return '';
   return ButtonComponent.renderButton({ label, size: 'small', attributes: { 'data-contribute': by, 'data-contribute-value': value } });
 }
 
 async function readContributions(url, options = {}) {
   const response = await fetch(url, { ...options, headers: { Accept: 'application/json', ...(options.headers || {}) } });
   const answer = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(answer?.detail || 'Contributions are unavailable. Try again shortly.');
+  if (!response.ok) throw new Error(answer?.detail || 'The MusicBrainz editor is unavailable. Try again shortly.');
   return answer;
 }
 
@@ -64,28 +66,33 @@ function contributionReturn(item) {
   return { key, address: `${window.location.origin}/api/contributions/${encodeURIComponent(item.id)}/returned/${key}` };
 }
 
-// --- The list (Settings, Contribute) -------------------------------------------------------------------------------
+// --- The list (Settings, MusicBrainz editor) --------------------------------------------------------------------------
 
-function contributionCountText(count) {
-  return count > contributions.mostCounted ? `${contributions.mostCounted}+` : String(count);
+// What the shared search box's filter button offers here: the kinds of problem that have rows, and those picked, by
+// name. None picked shows every kind.
+function contributionKindFilter() {
+  const name = (kind) => CONTRIBUTION_KINDS[kind][0];
+  return { options: Object.keys(CONTRIBUTION_KINDS).filter((kind) => contributions.counts?.[kind] || contributions.kinds.includes(kind)).map(name),
+    selected: contributions.kinds.map(name), title: 'Filter by kind of problem' };
 }
 
-function buildContributionKindsHtml() {
-  const kinds = Object.entries(contributions.counts || {}).filter(([kind]) => CONTRIBUTION_KINDS[kind]);
-  const row = (key, label, count) => window.NavigationTree.renderItem({ key, label, count, variant: 'panel', action: true,
-    selected: key === (contributions.kind || 'all'), attributes: { 'data-contribution-kind': key } });
-  return row('all', 'Everything', null)
-    + kinds.map(([kind, count]) => row(kind, CONTRIBUTION_KINDS[kind][0], contributionCountText(count))).join('');
+// A kind picked in that filter, or put back, by its name.
+function toggleContributionKind(name) {
+  const kind = Object.keys(CONTRIBUTION_KINDS).find((key) => CONTRIBUTION_KINDS[key][0] === name);
+  if (!kind) return null;
+  return chooseContributionList({ kinds: contributions.kinds.includes(kind) ? contributions.kinds.filter((key) => key !== kind)
+    : [...contributions.kinds, kind] });
 }
 
+// The Edits Queue's row buttons: "Add" or "Fix" opens the review, named in full for a screen reader.
 function buildContributionRowActionsHtml(item) {
-  const button = (label, action, variant = 'secondary') => ButtonComponent.renderButton({ label, variant, size: 'small',
+  const button = (label, action, more = {}) => ButtonComponent.renderButton({ label, size: 'small', ...more,
     attributes: { [`data-contribution-${action}`]: item.id } });
   if (item.view === 'applied') return '';
-  if (item.view === 'dismissed') return button('Take back', 'reset');
   if (item.view === 'submitted') return `${item.returned_mbid ? button('Open release', 'release') : ''}${button('Not submitted', 'reset')}`;
-  return `${button(contributionKind(item)[2], 'review', 'primary')}${
-    item.state === 'opened' ? button('I submitted it', 'submitted') : ''}${button('Dismiss', 'dismiss')}`;
+  const full = contributionKind(item)[2];
+  return `${button(full.endsWith('MusicBrainz') ? full.split(' ')[0] : full, 'review', { variant: 'tonal', ariaLabel: full })}${
+    item.state === 'opened' ? button('I submitted it', 'submitted') : ''}`;
 }
 
 // The album's lookup reads this library's MusicBrainz service, which may be a copy an hour behind.
@@ -97,37 +104,64 @@ function contributionTableRow(item) {
   return { key: String(item.id), cells: {
     title: `${escapeHtml(item.title || '')}${state ? ` ${buildStatusBadgeHtml({ label: state, size: 'compact' })}` : ''}`,
     artist: escapeHtml(item.artist || ''),
-    kind: `<span title="${escapeHtml(contributionKind(item)[1])}">${escapeHtml(contributionKind(item)[0])}</span>${
+    kind: `${buildAlertLabelHtml({ severity: 'error', message: contributionKind(item)[0] })}${
       item.view === 'submitted' && item.returned_mbid ? ` ${CONTRIBUTION_MADE_NOTE}` : ''}`,
     actions: `<span class="edits-queue-row-actions">${buildContributionRowActionsHtml(item)}</span>`,
   } };
 }
 
+const CONTRIBUTION_TABLE = Object.freeze({ ariaLabel: 'What this library could contribute', headers: 'visible', frame: 'outline', mobile: 'stack',
+  columns: 'minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .8fr) minmax(250px, auto)',
+  columnsConfig: [{ key: 'title', label: 'Title' }, { key: 'artist', label: 'Artist' }, { key: 'kind', label: 'What' },
+    { key: 'actions', label: 'Actions', header: 'screen-reader', action: true }] });
+
 function buildContributionTableHtml(id, items) {
-  return buildCompactDataTable({ id, ariaLabel: 'What your library could contribute', headers: 'visible', frame: 'outline', mobile: 'stack',
-    columns: 'minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .8fr) minmax(250px, auto)',
-    columnsConfig: [{ key: 'title', label: 'Title' }, { key: 'artist', label: 'Artist' }, { key: 'kind', label: 'What' },
-      { key: 'actions', label: 'Actions', header: 'screen-reader', action: true }],
-    rows: items.map(contributionTableRow) });
+  return buildCompactDataTable({ ...CONTRIBUTION_TABLE, id, rows: items.map(contributionTableRow) });
+}
+
+// The paged list mounts only the rows near the screen and reads its next page as its end comes near: the shared
+// virtualized list of Problematic Files and the Edits Queue. Without it every row is written and no page follows.
+let contributionList = null;
+
+function mountContributionList(detail) {
+  contributionList?.dispose();
+  contributionList = null;
+  const api = typeof window === 'undefined' ? null : window.ProblematicFilesVirtualList;
+  const body = contributions.about || contributions.review ? null : detail.querySelector?.('#contributions .compact-data-table-body');
+  if (!api || !body) return;
+  const renderRow = (item) => buildCompactDataTableRowsHtml({ ...CONTRIBUTION_TABLE, id: 'contributions', rows: [contributionTableRow(item)] });
+  // The list's stride is a row's height in this layout, measured after another row as every row but the first is.
+  const probe = renderRow(contributions.items[0]);
+  body.insertAdjacentHTML('beforeend', probe + probe);
+  const probes = [...body.children];
+  const rowStride = probes[1]?.getBoundingClientRect().height || undefined;
+  probes.forEach((node) => node.remove());
+  contributionList = api.create({ list: body, rowStride, renderRow,
+    onNearEnd: () => { void loadContributionPage({ more: true }); } });
+  contributionList.render(contributions.items.map((item) => ({ ...item, key: String(item.id) })), '');
 }
 
 function buildContributionListHtml() {
-  const { items, view, loading, failed, next, filling } = contributions;
-  const body = items.length ? buildContributionTableHtml('contributions', items)
-    : failed ? '' : `<div class="utility-empty-state">${loading || !contributions.counts ? 'Loading…' : CONTRIBUTION_EMPTY[view]}</div>`;
+  const { view, loading, failed, filling, about } = contributions;
+  const items = about || contributions.items;
+  const next = about ? null : contributions.next;
+  const paged = !about && typeof window !== 'undefined' && window.ProblematicFilesVirtualList;
+  const body = items.length ? buildContributionTableHtml('contributions', paged ? [] : items)
+    : failed ? '' : `<div class="utility-empty-state">${loading || !contributions.counts ? 'Loading…'
+      : contributions.searched ? CONTRIBUTION_SEARCH_EMPTY : CONTRIBUTION_EMPTY[view]}</div>`;
   return `<div class="contributions">
-    ${buildUtilitySectionHeading('Contribute to MusicBrainz')}
+    ${buildUtilitySectionHeading('MusicBrainz editor')}
     <p class="utility-detail-meta">Album Haven prepares an edit and opens MusicBrainz. You check it and submit it there, with your own account.</p>
-    ${buildInPageTabsHtml({ id: 'contribution-views', label: 'Contributions', selectedKey: view,
-    tabs: CONTRIBUTION_VIEWS.map(([key, label]) => ({ key, label })) })}
+    ${about ? `<div>${ButtonComponent.renderButton({ label: 'Show everything', size: 'small', attributes: { 'data-contributions-all': '1' } })}</div>`
+    : buildInPageTabsHtml({ id: 'contribution-views', label: 'MusicBrainz editor lists', selectedKey: view,
+      tabs: CONTRIBUTION_VIEWS.map(([key, label]) => ({ key, label })) })}
     ${filling ? buildOnPageAlertHtml({ severity: 'info',
-    message: `Still listing what your library can contribute: ${Number(filling.done).toLocaleString('en-US')} of ${Number(filling.total).toLocaleString('en-US')} checked. The list grows until it is done.` }) : ''}
+    message: `Still listing what this library can contribute: ${Number(filling.done).toLocaleString('en-US')} of ${Number(filling.total).toLocaleString('en-US')} checked. The list grows until it is done.` }) : ''}
     <div id="contribution-list" role="tabpanel" aria-labelledby="contribution-views-${view}">
       ${failed ? buildOnPageAlertHtml({ severity: 'error', message: failed,
     actionsHtml: ButtonComponent.renderButton({ label: 'Try again', size: 'small', attributes: { 'data-contributions-retry': '1' } }) }) : ''}
       ${body}
-      ${next && !failed ? `<div class="contributions__more">${ButtonComponent.renderButton({ label: 'Show more', disabled: loading,
-    attributes: { 'data-contributions-more': '1' } })}</div>` : ''}
+      ${next && loading && !failed ? '<div class="utility-detail-meta contributions__more" role="status">Loading…</div>' : ''}
     </div>
   </div>`;
 }
@@ -135,11 +169,22 @@ function buildContributionListHtml() {
 function renderUtilityContributions() {
   const els = getUtilityModalElements();
   if (!els.overlay || !els.list || !els.detail) return;
-  if (els.sidebarLabel) els.sidebarLabel.textContent = 'Contribute';
-  els.list.innerHTML = buildContributionKindsHtml();
+  if (els.sidebarLabel) els.sidebarLabel.textContent = 'MusicBrainz editor';
+  els.list.innerHTML = '';
+  // The search box's own filter button lists the kinds; beside one album's rows or a review there is nothing to pick.
+  if (typeof renderProblemFilterControls === 'function') {
+    renderProblemFilterControls(els, contributions.review || contributions.about ? { options: [], selected: [] } : contributionKindFilter());
+  }
+  syncContributionFooter();
+  if (contributions.review) {
+    mountContributionList(els.detail);
+    els.detail.innerHTML = buildContributionReviewViewHtml();
+    return;
+  }
   const focused = els.detail.contains?.(document.activeElement) ? document.activeElement.id : '';
   els.detail.innerHTML = buildContributionListHtml();
   mountInPageTabs(els.detail.querySelector?.('#contribution-views'), { onSelect: (view) => { void chooseContributionList({ view }); } });
+  if (contributions.items.length) mountContributionList(els.detail);
   if (focused) document.getElementById(focused)?.focus?.({ preventScroll: true });
 }
 
@@ -148,11 +193,31 @@ function renderOpenContributions() {
 }
 
 // The first page of the shown view and kind, or with `more` the page after the last row shown.
+// What the shared search box narrows the list to: its text, and the kinds whose names hold it (the names live here).
+function contributionSearch() {
+  const text = String(state.utility.contributionsSearchQuery || '').trim().replace(/\s+/g, ' ');
+  if (text.length < CONTRIBUTION_SEARCH_FROM) return { text: '', kinds: [] };
+  const typed = text.toLocaleLowerCase();
+  return { text, kinds: Object.keys(CONTRIBUTION_KINDS).filter((kind) => CONTRIBUTION_KINDS[kind][0].toLocaleLowerCase().includes(typed)) };
+}
+
+// The search box changed: the list is read again from its start, once per different search.
+function searchContributions() {
+  const { text, kinds } = contributionSearch();
+  const searched = text && `${text}\n${kinds}`;
+  if (searched === contributions.searched) return null;
+  Object.assign(contributions, { searched, items: [], next: null, about: null });
+  return loadContributionPage();
+}
+
 async function loadContributionPage({ more = false } = {}) {
   if (more && (contributions.loading || !contributions.next)) return;
   const load = ++contributions.load;
   const query = new URLSearchParams({ view: contributions.view });
-  if (contributions.kind) query.set('kind', contributions.kind);
+  if (contributions.kinds.length) query.set('kind', contributions.kinds.join(','));
+  const search = contributionSearch();
+  if (search.text) query.set('q', search.text);
+  if (search.kinds.length) query.set('q_kinds', search.kinds.join(','));
   if (more) {
     query.set('after_title', contributions.next.title);
     query.set('after_id', contributions.next.id);
@@ -164,6 +229,7 @@ async function loadContributionPage({ more = false } = {}) {
     const page = await readContributions(`/api/contributions?${query}`);
     // Another view or kind was chosen since.
     if (load !== contributions.load) return;
+    contributions.searched = search.text && `${search.text}\n${search.kinds}`;
     contributions.items = more ? [...contributions.items, ...page.items] : page.items;
     contributions.next = page.next;
     if (page.counts) contributions.counts = page.counts;
@@ -182,15 +248,20 @@ function loadUtilityContributions() {
 }
 
 function chooseContributionList(change) {
-  if (Object.entries(change).every(([key, value]) => contributions[key] === value)) return null;
-  Object.assign(contributions, change, { items: [], next: null }, change.view ? { kind: '', counts: null } : {});
+  if (!contributions.about && Object.entries(change).every(([key, value]) => String(contributions[key]) === String(value))) return null;
+  Object.assign(contributions, change, { items: [], next: null, about: null }, change.view ? { kinds: [], counts: null } : {});
   return loadContributionPage();
 }
 
 // A row whose view no longer is the one shown leaves it; its kind's count follows.
 function applyContributionState(item) {
+  const beside = contributions.about?.findIndex((row) => row.id === item.id) ?? -1;
+  if (beside >= 0) contributions.about[beside] = item;
   const index = contributions.items.findIndex((row) => row.id === item.id);
-  if (index < 0) return;
+  if (index < 0) {
+    if (beside >= 0) renderOpenContributions();
+    return;
+  }
   if (item.view === contributions.view) contributions.items[index] = item;
   else {
     contributions.items.splice(index, 1);
@@ -204,7 +275,7 @@ async function changeContributionState(id, next, fields, returnKey) {
   try {
     const item = await saveContributionState(id, next, fields, returnKey);
     applyContributionState(item);
-    if (next === 'submitted') showToast('MusicBrainz will be asked again. This goes once it has the information.', 'success', 3600);
+    if (next === 'submitted') showToast('This goes once MusicBrainz has the information and this library has read it.', 'success', 3600);
     return item;
   } catch (error) {
     showToast(error.message, 'error', 3600);
@@ -227,26 +298,72 @@ function contributionValueHtml(value) {
     : `<span>${escapeHtml(value ?? '')}</span>`;
 }
 
-function buildContributionFieldHtml(field, index, chosen) {
+// One value under its switch: in a box as a form holds it (it is not typed here), a list as a list. A disc's tracks
+// stand in its table instead (`shown` false).
+function buildContributionFieldHtml(field, index, chosen, shown = true) {
+  const value = !shown ? '' : Array.isArray(field.value) ? `<div class="contribution-review__value">${contributionValueHtml(field.value)}</div>`
+    : `<div class="app-form-field"><input type="text" readonly value="${escapeHtml(field.value ?? '')}" aria-label="${escapeHtml(field.label)}"></div>`;
   const notes = [field.problem, field.weak && `${field.weak} Turn it on only if you know it is right.`,
     ...field.others.map((other) => `${other.source} says: ${other.value}`)].filter(Boolean);
   return `<div class="contribution-review__field" data-contribution-field="${index}">
     ${ButtonComponent.renderSwitch({ id: `contribution-field-${index}`, label: field.label, checked: chosen.has(field.key),
     disabled: Boolean(field.problem), attributes: { 'data-contribution-choice': index } })}
-    <div class="contribution-review__value">${contributionValueHtml(field.value)}</div>
-    ${field.current ? `<div class="contribution-review__note">On MusicBrainz now: ${contributionValueHtml(field.current)}</div>` : ''}
-    <div class="contribution-review__note">From ${contributionSourcesHtml(field)}</div>
-    ${notes.map((note) => `<div class="contribution-review__note">${escapeHtml(note)}</div>`).join('')}
+    ${value}
+    ${field.current ? `<div class="utility-detail-meta contribution-review__note">On MusicBrainz now: ${contributionValueHtml(field.current)}</div>` : ''}
+    <div class="utility-detail-meta contribution-review__note">From ${contributionSourcesHtml(field)}</div>
+    ${notes.map((note) => `<div class="utility-detail-meta contribution-review__note">${escapeHtml(note)}</div>`).join('')}
   </div>`;
 }
 
-function buildContributionReviewHtml(item, chosen, back = null) {
-  const { draft } = item;
+// What pressing the button does, in one line. A page MusicBrainz takes no values for is filled in there by hand.
+function contributionOpensText(draft) {
+  if (draft.mode === 'link') return 'Opens Discogs. Nothing is filled in.';
+  const address = draft.mode === 'form' ? draft.form.url : draft.page;
+  const [, what, , edits] = /^https:\/\/musicbrainz\.org\/([a-z-]+)\/([^/]+)(\/edit)?/.exec(address) || [];
+  const thing = { artist: 'artist', recording: 'recording', series: 'series', 'release-group': 'album' }[what] || 'release';
+  if (draft.mode !== 'form') return `Opens this ${thing} on MusicBrainz for editing. Copy these changes in there.`;
+  if (edits) return `Opens this ${thing} on MusicBrainz for editing, with these changes filled in.`;
+  return `Opens MusicBrainz's Add ${thing === 'artist' ? 'Artist' : 'Release'} page, filled in.`;
+}
+
+// Problem labels as Problematic Files shows them.
+function contributionLabelsHtml(labels) {
+  const tone = (label) => (typeof musicBrainzLabelSeverity === 'function' ? musicBrainzLabelSeverity(label) : 'error');
+  return labels.length ? `<div class="utility-album-problem-labels">${
+    labels.map((label) => buildAlertLabelHtml({ severity: tone(label), message: label })).join('')}</div>` : '';
+}
+
+// A new release's disc: its titles, lengths and track artists are each a value of their own, shown in one table.
+const CONTRIBUTION_DISC_PART = /^disc-(\d+)-(titles|lengths|artists)$/;
+const contributionDiscOf = (field) => (Array.isArray(field.value) && CONTRIBUTION_DISC_PART.exec(field.key)?.[1]) || '';
+
+function buildContributionTracksHtml(draft, disc) {
+  const lines = (part) => draft.fields.find((field) => field.key === `disc-${disc}-${part}`)?.value || [];
+  const [titles, lengths, artists] = ['titles', 'lengths', 'artists'].map(lines);
+  // "A1. Ebb": the number as the release prints it, then the title.
+  const apart = (line) => /^(.*?)\. (.*)$/s.exec(String(line)) || ['', '', String(line)];
+  const rows = Array.from({ length: Math.max(titles.length, lengths.length) }, (_, place) => {
+    const [, number, title] = apart(titles[place] ?? `${place + 1}. `);
+    return { key: String(place), cells: { number: escapeHtml(number), title: escapeHtml(title),
+      artist: escapeHtml(apart(artists[place] ?? '')[2]), length: escapeHtml(lengths[place] ?? '') } };
+  });
+  const artist = artists.length ? [{ key: 'artist', label: 'Artist' }] : [];
+  return buildCompactDataTable({ id: `contribution-tracks-${disc}`, ariaLabel: `Disc ${disc}: tracks`, headers: 'visible', frame: 'outline', mobile: 'stack',
+    columns: `auto minmax(0, 1.4fr)${artist.length ? ' minmax(0, 1fr)' : ''} auto`,
+    columnsConfig: [{ key: 'number', label: '#' }, { key: 'title', label: 'Title' }, ...artist, { key: 'length', label: 'Length' }], rows });
+}
+
+// The single values in boxes side by side, then each list, then each disc's switches over its track table.
+function buildContributionReviewHtml(draft, chosen) {
+  const fields = draft.fields.map((field, index) => ({ field, index, disc: contributionDiscOf(field) }));
+  const block = ({ field, index, disc }) => buildContributionFieldHtml(field, index, chosen, !disc);
+  const boxes = fields.filter(({ field }) => !Array.isArray(field.value));
   return `<div class="contribution-review">
-    <p class="utility-detail-meta">${escapeHtml(contributionKind(item)[1])}</p>
-    ${draft.notes.map((note) => `<p class="utility-detail-meta">${escapeHtml(note)}</p>`).join('')}
-    ${back ? `<p class="utility-detail-meta">MusicBrainz is also given this app's address (${escapeHtml(window.location.origin)}), so that it can send the new release's ID back here once you submit.</p>` : ''}
-    ${draft.fields.map((field, index) => buildContributionFieldHtml(field, index, chosen)).join('')}
+    <p class="utility-detail-meta">${escapeHtml(contributionOpensText(draft))}</p>
+    ${boxes.length ? `<div class="contribution-review__boxes">${boxes.map(block).join('')}</div>` : ''}
+    ${fields.filter(({ field, disc }) => Array.isArray(field.value) && !disc).map(block).join('')}
+    ${[...new Set(fields.map(({ disc }) => disc).filter(Boolean))].map((disc) => `${
+    fields.filter((entry) => entry.disc === disc).map(block).join('')}${buildContributionTracksHtml(draft, disc)}`).join('')}
   </div>`;
 }
 
@@ -264,19 +381,23 @@ function contributionChosenFields(draft, chosen) {
 }
 
 function contributionIsReady(draft, chosen) {
+  const count = contributionChosenFields(draft, chosen).length;
   return draft.fields.every((field) => !field.required || (chosen.has(field.key) && !field.problem))
-    && (!draft.fields.length || contributionChosenFields(draft, chosen).length > 0);
+    && (!draft.fields.length || count > 0) && count <= (draft.form?.most ?? Infinity);
 }
 
-// The edit note names where the chosen values are from: public pages by address, one's own files in words.
-function contributionEditNote(fields) {
-  const own = { tags: 'The tags of my own copy', measured: 'The lengths of my own copy’s tracks', owner: 'My own knowledge' };
-  const lines = fields.flatMap((field) => field.sources.map((source) => source.url || own[source.kind] || '')).filter(Boolean);
-  return lines.length ? ['Sources:', ...new Set(lines)].join('\n') : '';
+// The edit note names where the chosen values are from: public pages by address, the library's files in words that are
+// true for whoever submits, also when the files are another user's.
+function contributionEditNote(fields, longest = Infinity) {
+  const own = { tags: 'The tags of a digital copy', measured: 'The track lengths of a digital copy', owner: 'Set by hand, without a source' };
+  const lines = new Set(fields.flatMap((field) => field.sources.map((source) => source.url || own[source.kind] || '')).filter(Boolean));
+  let length = 0;
+  const kept = [...lines].filter((line) => { length += line.length; return length <= longest; });
+  return kept.length ? ['Sources:', ...kept].join('\n') : '';
 }
 
 // The form as MusicBrainz documents it. Lists are numbered from 0 among the values left on.
-function composeContributionForm(draft, chosen, back = null) {
+function composeContributionForm(draft, chosen, back = null, typed = null) {
   const fields = contributionChosenFields(draft, chosen);
   const places = new Map();
   const place = (prefix, item) => {
@@ -288,19 +409,21 @@ function composeContributionForm(draft, chosen, back = null) {
     const [prefix, rest] = name.split('{}');
     return rest === undefined ? [name, value] : [`${prefix}${place(prefix, field.item)}${rest}`, value];
   }));
-  const note = contributionEditNote(fields);
-  if (draft.form.method === 'post' && note) inputs.push(['edit_note', note]);
+  // A GET's values are its address, which MusicBrainz's server takes only up to a length.
+  const longest = draft.form.method === 'get' ? 1200 : Infinity;
+  const note = typed === null ? contributionEditNote(fields, longest) : contributionTypedNote(typed).slice(0, longest);
+  if (draft.form.note && note) inputs.push([draft.form.note, note]);
   if (draft.form.method === 'post' && back) inputs.push(['redirect_uri', back.address]);
-  return { ...draft.form, inputs };
+  return { method: draft.form.method, url: draft.form.url, inputs };
 }
 
 // Runs inside the user's click, or the browser would block the tab. Only a new release's form carries a return address.
-function openContributionPage(draft, chosen, back = null) {
+function openContributionPage(draft, chosen, back = null, typed = null) {
   if (draft.mode !== 'form') {
     if (/^https:\/\/(?:musicbrainz\.org|www\.discogs\.com)\//.test(draft.page)) window.open(draft.page, '_blank', 'noopener,noreferrer');
     return;
   }
-  const { method, url, inputs } = composeContributionForm(draft, chosen, back);
+  const { method, url, inputs } = composeContributionForm(draft, chosen, back, typed);
   if (!url.startsWith('https://musicbrainz.org/')) return;
   const form = document.createElement('form');
   Object.assign(form, { method, action: url, target: '_blank', rel: 'noopener noreferrer', acceptCharset: 'UTF-8', hidden: true });
@@ -315,23 +438,22 @@ function openContributionPage(draft, chosen, back = null) {
 }
 
 // What the page does not hold yet: every value of a page without a way in, and what a form takes no field for.
-function contributionCopies(draft, chosen) {
+function contributionCopies(draft, chosen, typed = null) {
   const fields = contributionChosenFields(draft, chosen);
   const values = fields.filter((field) => draft.mode !== 'form' || !field.inputs.length)
     .map((field) => ({ label: field.label, value: field.value, current: field.current }));
-  const note = draft.mode === 'form' && draft.form.method === 'post' ? '' : contributionEditNote(fields);
+  const note = draft.mode === 'form' && draft.form.note ? '' : typed === null ? contributionEditNote(fields) : contributionTypedNote(typed);
   return note ? [...values, { label: 'Edit note', value: note, current: null }] : values;
 }
 
-function buildContributionCopiesHtml(item, copies) {
+function buildContributionCopiesHtml(copies) {
   return `<div class="contribution-review">
-    ${item.draft.notes.map((note) => `<p class="utility-detail-meta">${escapeHtml(note)}</p>`).join('')}
     ${copies.map((copy, index) => `<div class="contribution-review__field contribution-review__field--copy">
-      <span class="contribution-review__label">${escapeHtml(copy.label)}</span>
+      <strong>${escapeHtml(copy.label)}</strong>
       ${ButtonComponent.renderActionButton({ icon: 'copy', ariaLabel: `Copy ${copy.label}`, title: 'Copy', size: 'small', presentation: 'bare',
     attributes: { 'data-contribution-copy': index } })}
       <div class="contribution-review__value">${contributionValueHtml(copy.value)}</div>
-      ${copy.current ? `<div class="contribution-review__note">On MusicBrainz now: ${contributionValueHtml(copy.current)}</div>` : ''}
+      ${copy.current ? `<div class="utility-detail-meta contribution-review__note">On MusicBrainz now: ${contributionValueHtml(copy.current)}</div>` : ''}
     </div>`).join('')}
     <div>${ButtonComponent.renderButton({ label: 'Open the page again', size: 'small', attributes: { 'data-contribution-open': '1' } })}</div>
   </div>`;
@@ -346,53 +468,127 @@ async function copyContributionValue(value) {
   }
 }
 
-// Beside MusicBrainz's page: what is still to be typed there, and the user's word once it is submitted.
-async function followContribution(item, chosen, back = null) {
-  const copies = contributionCopies(item.draft, chosen);
-  const submitted = await showAppFormDialog({
-    title: copies.length ? 'Copy these into MusicBrainz' : 'MusicBrainz is open in a new tab', description: contributionSubtitle(item),
-    wide: true, submitLabel: 'I submitted it', cancelLabel: 'Not yet', contentHtml: buildContributionCopiesHtml(item, copies),
-    onMount: (content) => content.firstElementChild.addEventListener('click', (event) => {
-      const copy = event.target.closest?.('[data-contribution-copy]');
-      if (copy) void copyContributionValue(copies[Number(copy.dataset.contributionCopy)].value);
-      else if (event.target.closest?.('[data-contribution-open]')) openContributionPage(item.draft, chosen, back);
-    }),
-  });
-  if (submitted) await changeContributionState(item.id, 'submitted');
+// --- The review inside Settings ------------------------------------------------------------------------------------
+// It takes the list's place in the window, with its actions in the window's footer.
+
+const contributionTypedNote = (typed) => String(typed ?? '').replace(/\r\n?/g, '\n').trim();
+
+// The note that goes with the edit: written from the sources of the values left on, and the user's to change.
+function contributionNoteOf(review) {
+  return review.note ?? contributionEditNote(contributionChosenFields(review.item.draft, review.chosen));
 }
 
-const contributionSubtitle = (item) => [contributionKind(item)[0], item.title, item.artist].filter(Boolean).join(' • ');
+function buildContributionNoteHtml(review) {
+  return `<label class="app-form-field"><span>Edit note</span><textarea rows="4" maxlength="4000" spellcheck="false" data-contribution-note="1">${
+    escapeHtml(contributionNoteOf(review))}</textarea></label>`;
+}
 
-async function reviewContribution(id) {
-  let item;
-  try { item = await readContributions(`/api/contributions/${encodeURIComponent(id)}`); } catch (error) {
-    showToast(error.message, 'error', 3600);
+// Every public page a value rests on, once each.
+function buildContributionProofHtml(draft) {
+  const pages = [...new Set(draft.fields.flatMap((field) => field.sources.map((source) => source.url || ''))
+    .filter((address) => /^https:\/\//.test(address)))];
+  return pages.length ? `<div class="contribution-review__field"><strong>Proof</strong>${pages.map((address) => `<div class="contribution-review__note">
+      <a class="ui-text-link" href="${escapeHtml(address)}" target="_blank" rel="noopener noreferrer">${escapeHtml(address)}</a></div>`).join('')}</div>` : '';
+}
+
+// What the note's box holds now; null where there is none on screen.
+function readContributionNote() {
+  const box = getUtilityModalElements().detail?.querySelector?.('[data-contribution-note]');
+  return box ? box.value : null;
+}
+
+function buildContributionReviewViewHtml() {
+  const { review } = contributions;
+  const { row, item, chosen, copies, failed } = review;
+  const shown = item || row;
+  const [name, , action] = contributionKind(shown);
+  const heading = !copies ? action : copies.length ? 'Copy these into MusicBrainz' : 'MusicBrainz is open in a new tab';
+  const body = failed ? buildOnPageAlertHtml({ severity: 'error', message: failed })
+    : !item ? '<div class="utility-empty-state">Loading…</div>'
+      : copies ? buildContributionCopiesHtml(copies)
+        : `${buildContributionReviewHtml(item.draft, chosen)}${
+          item.draft.mode === 'link' ? '' : buildContributionNoteHtml(review)}${buildContributionProofHtml(item.draft)}`;
+  // The app's page header: its back arrow, the album and artist. The X that closes all of it is the Settings window's own.
+  const back = ButtonComponent.renderActionButton({ icon: 'back', presentation: 'bare', ariaLabel: 'Back to MusicBrainz editor',
+    title: 'Back to MusicBrainz editor', className: 'gallery-action-button page-gallery-bar__back', attributes: { 'data-contribution-back': '1' } });
+  return `<div class="contributions" data-contribution-review-view="${escapeHtml(shown.id)}">
+    <section class="gallery-bar page-gallery-bar" data-gallery-bar data-gallery-bar-instance="contribution-review" aria-label="MusicBrainz edit">
+      ${buildGalleryBarContentsHtml({ leadingHtml: back, title: shown.title || '', summary: shown.artist || '' })}
+    </section>
+    ${contributionLabelsHtml(item?.draft.labels?.length ? item.draft.labels : [name].filter(Boolean))}
+    ${buildUtilitySectionHeading(heading)}
+    ${body}
+  </div>`;
+}
+
+// The window's footer holds the review's actions, the solid one last; it goes with the review.
+function syncContributionFooter() {
+  const { review } = contributions;
+  if (typeof mountUtilityPageFooter !== 'function') return;
+  if (!review || state.utility.activeTab !== 'contributions') {
+    if (contributions.footer) unmountUtilityPageFooter();
+    contributions.footer = false;
     return;
   }
-  const chosen = contributionChoice(item);
-  // Discogs is only linked to: nothing is prepared for it.
-  const linkOnly = item.draft.mode === 'link';
-  const back = contributionReturn(item);
+  const { item, chosen, copies } = review;
+  contributions.footer = Boolean(mountUtilityPageFooter('contributions', copies ? {
+    showReset: false, canSave: true, secondary: { label: 'Not yet', action: closeContributionReview },
+    primary: { label: 'I submitted it', action: () => { void changeContributionState(item.id, 'submitted').then(closeContributionReview); } },
+  } : {
+    showReset: false, canSave: Boolean(item) && contributionIsReady(item.draft, chosen),
+    secondary: { label: 'Back', action: closeContributionReview },
+    primary: { label: contributionKind(item || review.row)[2], action: openContributionFromReview },
+  }));
+}
+
+// Runs inside the click on the footer's button, as the browser asks for a new tab.
+function openContributionFromReview() {
+  const { review } = contributions;
+  const { item, chosen, back } = review;
+  // The note as it stands in its box, changed or not.
+  review.note = readContributionNote();
+  openContributionPage(item.draft, chosen, back, review.note);
+  if (item.draft.mode === 'link') { closeContributionReview(); return; }
+  review.copies = contributionCopies(item.draft, chosen, review.note);
+  renderOpenContributions();
+  void changeContributionState(item.id, 'opened', [...chosen], back?.key);
+}
+
+// Back to the list as it was left: its rows, its filter and its place.
+function closeContributionReview() {
+  const { review } = contributions;
+  if (!review) return;
+  contributions.review = null;
+  renderOpenContributions();
+  const detail = getUtilityModalElements().detail;
+  if (detail) detail.scrollTop = review.scroll;
+}
+
+// The review is on screen at once with what its row says; its values are read by key and take their place after.
+async function openContributionReview(id, row = (contributions.about || contributions.items).find((shown) => shown.id === id)) {
+  const inTab = state.utility.activeTab === 'contributions';
+  const review = { id, row: row || { id, kind: '', title: '', artist: '' }, item: null, chosen: new Set(), back: null, copies: null, failed: '',
+    note: null, scroll: inTab ? getUtilityModalElements().detail?.scrollTop || 0 : 0 };
+  contributions.review = review;
   activeAppFormDialog?.close?.();
-  const answer = await showAppFormDialog({
-    title: contributionKind(item)[2], description: contributionSubtitle(item), wide: true,
-    contentHtml: buildContributionReviewHtml(item, chosen, back), submitLabel: linkOnly ? 'Open Discogs' : 'Open in MusicBrainz',
-    alternateLabel: linkOnly ? '' : 'Save for later',
-    submitEnabled: contributionIsReady(item.draft, chosen),
-    onMount: (content, dialog) => content.firstElementChild.addEventListener('click', (event) => {
-      const choice = event.target.closest?.('[data-contribution-choice]');
-      if (!choice) return;
-      const { key } = item.draft.fields[Number(choice.dataset.contributionChoice)];
-      if (!chosen.delete(key)) chosen.add(key);
-      choice.setAttribute('aria-checked', String(chosen.has(key)));
-      dialog.setSubmitEnabled(contributionIsReady(item.draft, chosen));
-    }),
-    onSubmit: () => { openContributionPage(item.draft, chosen, back); return 'opened'; },
-    onAlternate: () => 'prepared',
-  });
-  if (!answer || linkOnly) return;
-  await changeContributionState(id, answer, [...chosen], answer === 'opened' ? back?.key : undefined);
-  if (answer === 'opened') await followContribution(item, chosen, back);
+  if (!showContributionsTab()) { contributions.review = null; return; }
+  try {
+    review.item = await readContributions(`/api/contributions/${encodeURIComponent(id)}`);
+    review.chosen = contributionChoice(review.item);
+    review.back = contributionReturn(review.item);
+  } catch (error) {
+    review.failed = error.message;
+  }
+  if (contributions.review === review) renderOpenContributions();
+}
+
+// The tab itself, from Problematic Files too. False where the user may not open it.
+function showContributionsTab() {
+  if (state.utility.activeTab === 'contributions') { renderOpenContributions(); return true; }
+  if (setUtilityActiveTab('contributions') !== 'contributions') return false;
+  renderUtilityModalContent();
+  if (!contributions.counts && !contributions.loading) void loadContributionPage();
+  return true;
 }
 
 async function openContributionsAbout(by, value) {
@@ -402,36 +598,50 @@ async function openContributionsAbout(by, value) {
     return;
   }
   if (!items.length) { showToast('Nothing to add or fix on MusicBrainz here.', 'info', 2800); return; }
-  if (items.length === 1 && items[0].view === 'open') { await reviewContribution(items[0].id); return; }
-  activeAppFormDialog?.close?.();
-  void showAppFormDialog({ title: 'Add to or fix in MusicBrainz', mode: 'reading', contentHtml: `<div>${buildContributionTableHtml('contributions-about', items)}</div>`,
-    onMount: (content) => content.firstElementChild.addEventListener('click', (event) => {
-      if (handleContributionEvent(event, items)) event.stopPropagation();
-    }) });
+  if (items.length === 1 && items[0].view === 'open') { await openContributionReview(items[0].id, items[0]); return; }
+  Object.assign(contributions, { about: items, review: null });
+  showContributionsTab();
 }
 
 // --- Clicks --------------------------------------------------------------------------------------------------------
 
-function handleContributionEvent(event, items = contributions.items) {
+function handleContributionEvent(event, items = contributions.about || contributions.items) {
   const target = event.target;
+  const shown = contributions.review;
+  if (target?.closest?.('[data-contribution-back]')) { closeContributionReview(); return true; }
+  if (target?.closest?.('[data-contributions-all]')) {
+    contributions.about = null;
+    if (contributions.counts) renderOpenContributions(); else void loadContributionPage();
+    return true;
+  }
+  if (shown?.item && target?.closest?.('[data-contribution-review-view]')) {
+    const choice = target.closest('[data-contribution-choice]');
+    const copy = target.closest('[data-contribution-copy]');
+    if (choice && !shown.copies) {
+      const { key } = shown.item.draft.fields[Number(choice.dataset.contributionChoice)];
+      // The note follows the values left on for as long as it is the one written here.
+      const box = target.closest('[data-contribution-review-view]').querySelector?.('[data-contribution-note]');
+      const written = box && contributionTypedNote(box.value) === contributionNoteOf({ ...shown, note: null });
+      if (!shown.chosen.delete(key)) shown.chosen.add(key);
+      choice.setAttribute('aria-checked', String(shown.chosen.has(key)));
+      if (written) box.value = contributionNoteOf({ ...shown, note: null });
+      syncContributionFooter();
+      return true;
+    }
+    if (copy && shown.copies) { void copyContributionValue(shown.copies[Number(copy.dataset.contributionCopy)].value); return true; }
+    if (shown.copies && target.closest('[data-contribution-open]')) { openContributionPage(shown.item.draft, shown.chosen, shown.back, shown.note); return true; }
+  }
   const about = target?.closest?.('[data-contribute]');
   if (about) {
     event.preventDefault();
     void openContributionsAbout(about.dataset.contribute, about.dataset.contributeValue);
     return true;
   }
-  const kind = target?.closest?.('[data-contribution-kind]');
-  if (kind) {
-    event.preventDefault();
-    const key = kind.dataset.contributionKind;
-    void chooseContributionList({ kind: key === 'all' ? '' : key });
-    return true;
-  }
-  if (target?.closest?.('[data-contributions-more]')) { void loadContributionPage({ more: true }); return true; }
   if (target?.closest?.('[data-contributions-retry]')) { void loadContributionPage(); return true; }
   const review = target?.closest?.('[data-contribution-review]');
   if (review) {
-    void reviewContribution(Number(review.dataset.contributionReview));
+    const id = Number(review.dataset.contributionReview);
+    void openContributionReview(id);
     return true;
   }
   const release = target?.closest?.('[data-contribution-release]');
@@ -440,7 +650,7 @@ function handleContributionEvent(event, items = contributions.items) {
     if (/^[0-9a-f-]{36}$/.test(made || '')) window.open(`https://musicbrainz.org/release/${made}`, '_blank', 'noopener,noreferrer');
     return true;
   }
-  for (const [name, next] of [['submitted', 'submitted'], ['dismiss', 'dismissed'], ['reset', 'new']]) {
+  for (const [name, next] of [['submitted', 'submitted'], ['reset', 'new']]) {
     const button = target?.closest?.(`[data-contribution-${name}]`);
     if (button) {
       ButtonComponent.setBusy(button, true);

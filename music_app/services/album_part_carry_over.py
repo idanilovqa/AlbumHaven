@@ -229,10 +229,24 @@ def repair_earlier_splits(connection, *, apply: bool, report, commit: bool = Tru
 _ONE = "unnest(families.albums) one"
 _PAIR = f"from {_ONE} join unnest(families.albums) other on other.id <> one.id"
 
+
+def further_covers_sql(metadata: str) -> str:
+    """The covers after the first in an artbox a person saved, as the pictures they show, in order; null for none.
+    Each save gives a picture an id of its own, so the ids are not compared."""
+    return f"""(select jsonb_agg(coalesce(cover.item ->> 'path', cover.item ->> 'url') order by cover.place)
+        from jsonb_array_elements(case when jsonb_typeof({metadata} -> 'selected_covers') = 'array'
+                                        and {metadata} ->> 'selected_covers_by' is distinct from 'app'
+                                       then {metadata} -> 'selected_covers' else '[]'::jsonb end)
+             with ordinality as cover(item, place)
+        where cover.place > 1)"""
+
+
 # Two albums of the family (a row of `families`) hold different choices a join would have to drop one of: an
 # album rating or disc rating of one account, an artist identity one of them was given by hand, different
-# additional artwork, or different covers the user chose. Equal choices, and a choice only one holds, are no
-# difference: the join carries those (carry_on_join, retire_vacated_local_albums).
+# additional artwork, or different covers the user chose, further covers of an artbox included. Equal choices, and a
+# choice only one holds, are no difference: the join carries those (carry_on_join, retire_vacated_local_albums).
+# An origin 'user' alone proves no choice (library.cover_is_chosen): it counts only while no album of the family has
+# a cover that was really chosen.
 CHOICES_DIFFER_SQL = f"""(
     exists (select 1 {_PAIR}
             join app.album_ratings rated on rated.library_id = one.library_id and rated.album_key = one.album_key
@@ -259,9 +273,13 @@ CHOICES_DIFFER_SQL = f"""(
                             from library.local_album_additional_artworks art where art.album_id = one.id) as artworks(chosen)
         where artworks.chosen is not null) > 1
     or (select count(distinct jsonb_build_array(one.cover_path, one.metadata ->> 'remote_cover_url',
-                                                one.metadata ->> 'selected_local_cover_source_path'))
+                                                one.metadata ->> 'selected_local_cover_source_path',
+                                                {further_covers_sql("one.metadata")}))
         from {_ONE}
-        where one.metadata ->> 'cover_selection_origin' = 'user') > 1)"""
+        where library.cover_is_chosen(one.metadata)
+           or (one.metadata ->> 'cover_selection_origin' = 'user'
+               and not exists (select 1 from unnest(families.albums) sure
+                               where library.cover_is_chosen(sure.metadata)))) > 1)"""
 
 # The family's release decisions made by hand.
 MANUAL_DECISIONS_SQL = f"""(
@@ -331,12 +349,16 @@ ARTWORK_ON_JOIN_SQL = f"""insert into library.local_album_additional_artworks
                       and (own.cover_path, own.remote_url) is not distinct from (art.cover_path, art.remote_url))
     order by part.id
     on conflict do nothing"""
+# A cover that was really chosen (library.cover_is_chosen) takes the place of every other one, and of several the first
+# part's. An origin 'user' that proves no choice only takes the place of a cover without it.
 COVER_ON_JOIN_SQL = f"""update library.local_albums as target
     set cover_path = chosen.cover_path, metadata = (target.metadata - {_COVER_ARRAY}) || chosen.cover
     from (select distinct on (base.id) base.id, part.cover_path, {_COVER_OBJECT} as cover
-          from {joined_parts_sql()} and part.metadata ->> 'cover_selection_origin' = 'user'
-            and base.metadata ->> 'cover_selection_origin' is distinct from 'user'
-          order by base.id, part.id) as chosen
+          from {joined_parts_sql()} and not library.cover_is_chosen(base.metadata)
+            and (library.cover_is_chosen(part.metadata)
+                 or part.metadata ->> 'cover_selection_origin' = 'user'
+                    and base.metadata ->> 'cover_selection_origin' is distinct from 'user')
+          order by base.id, library.cover_is_chosen(part.metadata) desc, part.id) as chosen
     where target.id = chosen.id"""
 _JOIN_STATEMENTS = (
     f"""insert into library.musicbrainz_contribution_flags

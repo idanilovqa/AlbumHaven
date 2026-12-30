@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
 from music_app.services.musicbrainz_corrections_postgres import _SYNC_SQL, MusicBrainzCorrectionsPostgresRepository
 from music_app.services.track_identity_postgres import TrackIdentityPostgresRepository
 from music_app.services.track_identity_worker import TrackIdentityProcessor
@@ -171,6 +172,29 @@ def test_a_moved_track_takes_its_identity_to_its_new_album_without_a_lookup(libr
     library.settle()
     assert [row["state"] for row in library.identities("loose")] == ["unresolved", "matched"]
     assert library.mirror.requests == [f"release/{release_id(1)}"]
+
+
+@pytest.mark.parametrize("asked_itself", [False, True])
+def test_an_album_that_takes_over_an_emptied_one_is_worked_out_next_and_keeps_its_wish_for_tags(library, asked_itself):
+    first, _second = library.album("harbour", ["Glass Harbour", "Paper Boats"])
+    [other] = library.album("harbour deluxe", ["Elsewhere"])
+    own = NOW - timedelta(days=1)
+    assert library.repository.request_tag_proposals(track_id=first, actor_account_id=None, observed_at=NOW)
+    if asked_itself:
+        assert library.repository.request_tag_proposals(track_id=other, actor_account_id=None, observed_at=own)
+    library.settle()
+    queue = "select album_id, due_at from library.track_identity_albums order by album_id"
+    old, new = library.query(queue)
+    assert (old["due_at"], new["due_at"]) == (None, None)
+    with library.connect() as connection:
+        connection.execute("update library.local_tracks set album_id = %s, track_number = track_number + 1"
+                           " where album_id = %s", (new["album_id"], old["album_id"]))
+        retire_vacated_local_albums(connection, [(old["album_id"], new["album_id"])])
+    library.repository.fold_marks(now=library.now)
+    assert library.query(queue) == [{"album_id": new["album_id"], "due_at": library.now}]
+    assert library.query("select * from library.track_identity_tag_requests") == [{
+        "album_id": new["album_id"], "library_id": library.library_id, "requested_by_account_id": None,
+        "requested_at": own if asked_itself else NOW}]
 
 
 def test_an_outage_is_said_retried_later_and_replaces_nothing(library):
@@ -390,6 +414,39 @@ def test_a_song_page_lists_every_version_oldest_first_with_its_kind(library):
     assert [(row["title"], row["credits"][0]["name"], row["inferred"]) for row in page["works"]] == [
         ("Glass Harbour", "Ada North", False)]
     assert pages(library).read(999999) is None
+
+
+def test_a_song_page_says_what_plays_and_where_a_related_recording_is_from(library, tmp_path):
+    (studio, _second) = library.album("studio", ["Glass Harbour", "Paper Boats"])
+    (concert,) = library.album("concert", ["Glass Harbour (Live)"], seconds=260)
+    link_files(library, tmp_path)
+    library.query("delete from library.local_track_files where track_id = %s", concert)
+    library.query("update library.local_albums set cover_path = 'studio/cover.jpg' where album_key = 'studio'")
+    library.decide("studio", 1)
+    library.decide("concert", 2)
+    harbour = work(1, "Glass Harbour")
+    related = [relation(kind, "recording", {
+        "id": recording_id(number), "title": title, "artist-credit": credit(), "first-release-date": date, "video": video},
+        direction="backward") for kind, number, title, date, video in (
+            ("edit", 8, "Glass Harbour (edit)", "1999-03-01", False), ("music video", 9, "Glass Harbour", "1998", True))]
+    library.mirror.add(
+        "release", release(1, [recording(1, "Glass Harbour", works=[harbour], relations=related), song(3, "Paper Boats")]),
+        # A stored release that holds the edit names it.
+        release(2, [recording(2, "Glass Harbour", seconds=260, works=[harbour], attributes=["live"]),
+                    song(8, "Glass Harbour (edit)")], title="Harbour Singles"))
+    library.query("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
+                  " values (%s, %s, 'Harbour Singles', %s) on conflict (mbid) do update set title = excluded.title",
+                  release_id(2), GROUP, NOW)
+    library.settle()
+
+    page = pages(library).read(studio)
+    assert page["track"]["track_number"] == 1
+    versions = {row["track_id"]: row for row in page["versions"]}
+    assert versions[studio]["play"] == {"path": f"{tmp_path}/studio-1"}
+    assert versions[studio]["cover_path"] == "studio/cover.jpg"
+    assert versions[concert]["play"] is None, "nothing plays where the library holds no file"
+    assert {row["mbid"]: (row["year"], row["video"], row["release_title"]) for row in page["recording_relations"]} == {
+        recording_id(8): ("1999", False, "Harbour Singles"), recording_id(9): ("1998", True, None)}
 
 
 def test_the_songs_of_an_album_in_one_file_get_their_recordings_once_its_cue_sheet_plays_them(library, tmp_path):

@@ -7424,21 +7424,6 @@
       "rollback": "Test-only contract; MusicBrainz Info is unchanged. Reverting removes the test and returns this entry to unproven hazards, which the guard rejects."
     },
     {
-      "id": "js:runtime/musicbrainz-contributions.js#followContribution",
-      "action": "Copy a value or open the MusicBrainz page again beside a contribution",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-contributions.js#followContribution:event:click"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-contributions.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:runtime/musicbrainz-contributions.js#loadContributionPage",
       "action": "Read one page of what the library could contribute",
       "entrypoints": [
@@ -7461,10 +7446,31 @@
       }
     },
     {
-      "id": "js:runtime/musicbrainz-contributions.js#openContributionsAbout",
-      "action": "List what one album, track or artist could contribute",
+      "id": "js:runtime/musicbrainz-contributions.js#openContributionReview",
+      "action": "Read one contribution with its evidence and choose what goes into it",
       "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-contributions.js#openContributionsAbout:event:click",
+        "js:music_app/static/js/runtime/musicbrainz-contributions.js#openContributionReview:request:readContributions"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-contributions.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/contributions/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-contributions.js#openContributionsAbout",
+      "action": "List what one album or artist of Problematic Files could contribute",
+      "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-contributions.js#openContributionsAbout:request:readContributions"
       ],
       "owners": [
@@ -7522,29 +7528,6 @@
       },
       "testIdentity": "request capture: contributions reach only their own endpoints, one page or one item at a time",
       "rollback": "Test-only request-capture contract; the Contribute list is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
-    },
-    {
-      "id": "js:runtime/musicbrainz-contributions.js#reviewContribution",
-      "action": "Read one contribution with its evidence and choose what goes into it",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-contributions.js#reviewContribution:event:click",
-        "js:music_app/static/js/runtime/musicbrainz-contributions.js#reviewContribution:request:readContributions"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-contributions.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/contributions/*"
-        ],
-        "forbidden": []
-      }
     },
     {
       "id": "js:runtime/musicbrainz-contributions.js#saveContributionState",
@@ -10693,27 +10676,11 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/song-info.js#bindSongInfoSwipe",
-      "action": "Song info: a left swipe on one track row uncovers its button",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/song-info.js#bindSongInfoSwipe:event:touchcancel",
-        "js:music_app/static/js/runtime/song-info.js#bindSongInfoSwipe:event:touchend",
-        "js:music_app/static/js/runtime/song-info.js#bindSongInfoSwipe:event:touchstart"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/song-info.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:runtime/song-info.js#openSongInfo",
-      "action": "Song info: clicks inside the open dialog",
+      "action": "Song info: clicks and the pasted link inside the open dialog",
       "entrypoints": [
-        "js:music_app/static/js/runtime/song-info.js#openSongInfo:event:click"
+        "js:music_app/static/js/runtime/song-info.js#openSongInfo:event:click",
+        "js:music_app/static/js/runtime/song-info.js#openSongInfo:event:input"
       ],
       "owners": [
         "music_app/static/js/runtime/song-info.js"
@@ -10789,21 +10756,6 @@
         ],
         "forbidden": []
       }
-    },
-    {
-      "id": "js:runtime/song-info.js#revealSongInfoTrack",
-      "action": "Song info: bring the chosen version's row into view after its album drew",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/song-info.js#revealSongInfoTrack:timer:scheduleBrowserAnimationFrame"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/song-info.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
     },
     {
       "id": "js:runtime/song-info.js#saveSongInfoRecording",
@@ -14783,22 +14735,6 @@
       "proof": "static"
     },
     {
-      "id": "py:routes/admin_asgi.py#try_page_list_again",
-      "action": "Serve POST /admin/server/album-research/page-lists/try-again",
-      "entrypoints": [
-        "py:music_app/routes/admin_asgi.py#try_page_list_again:route:POST /admin/server/album-research/page-lists/try-again"
-      ],
-      "owners": [
-        "music_app/routes/admin_asgi.py"
-      ],
-      "rules": [
-        "BI-04",
-        "BI-14"
-      ],
-      "workClass": "affected-set",
-      "proof": "static"
-    },
-    {
       "id": "py:routes/admin_asgi.py#see_ai_notice",
       "action": "Serve POST /admin/server/ai-notices/seen",
       "entrypoints": [
@@ -14883,6 +14819,22 @@
       "action": "Serve POST /admin/server/ai-runs/stop",
       "entrypoints": [
         "py:music_app/routes/admin_asgi.py#stop_ai_run:route:POST /admin/server/ai-runs/stop"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#try_page_list_again",
+      "action": "Serve POST /admin/server/album-research/page-lists/try-again",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#try_page_list_again:route:POST /admin/server/album-research/page-lists/try-again"
       ],
       "owners": [
         "music_app/routes/admin_asgi.py"
@@ -19320,7 +19272,7 @@
     },
     {
       "id": "py:routes/musicbrainz_contributions_asgi.py#contributions_about",
-      "action": "List what one album, track or artist could contribute",
+      "action": "List what one album or artist of Problematic Files could contribute",
       "entrypoints": [
         "py:music_app/routes/musicbrainz_contributions_asgi.py#contributions_about:route:GET /about"
       ],
@@ -21940,6 +21892,22 @@
         "BI-08"
       ],
       "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/cover_artist_site.py#look",
+      "action": "Read one album on its artist's own website, on its own thread within the album's search time: the home page, at most two lists of albums and three album pages",
+      "entrypoints": [
+        "py:music_app/services/cover_artist_site.py#look:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cover_artist_site.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
       "proof": "static"
     },
     {

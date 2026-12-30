@@ -600,7 +600,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/gallerySectionEditor.spec.js",
-    "case": "Artist Family albums can be left out, and an album whose type changed asks for a review",
+    "case": "Artist Family albums can be left out, and an album whose type changed is in its new section with nothing asked",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -705,6 +705,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "in Fix every type is a full section, an empty one its heading alone, and a drop moves one card and nothing else",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "in-fix-every-type-is-a-full-section"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
     "case": "a Move menu longer than the screen scrolls inside itself and stays open",
     "profile": null,
     "setupScope": "suite",
@@ -713,6 +728,126 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a-move-menu-longer-than-the-screen-scrolls"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "touch › in Fix on a phone the albums without a type have one heading",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "touch-in-fix-on-a-phone-the-albums"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the editor restyles no shared control",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-editor-restyles-no-shared-control"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "an artist found by a search has its sections, Customize and its types, other found artists stay out of the editor",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-artist-found-by-a-search-has"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the Album types menu draws a line only between two groups that show something (PC, dark)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-album-types-menu-draws-a-line"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the Album types menu draws a line only between two groups that show something (PC, light)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-album-types-menu-draws-a-line"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the Album types menu draws a line only between two groups that show something (phone, dark)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-album-types-menu-draws-a-line"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the Album types menu draws a line only between two groups that show something (phone, light)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-album-types-menu-draws-a-line"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "one album listed outside the gallery gets its type in the same editor, which holds that album alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "one-album-listed-outside-the-gallery"
     ],
     "ownerApproval": "pending"
   },
@@ -795,14 +930,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/songInfo.spec.js",
-    "case": "the i opens the song as a widget that grows to the whole screen and back",
+    "case": "a track row has no Song info button; Problematic Files opens the song as a widget that grows to the whole screen and back",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "the-i-opens-the-song-as-a-widget"
+      "a-track-row-has-no-song-info-button"
     ],
     "ownerApproval": "pending"
   },
@@ -810,14 +945,44 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/songInfo.spec.js",
-    "case": "on a phone › a left swipe uncovers one row's i, which opens the bottom sheet",
+    "case": "on a phone › a left swipe on a track row uncovers nothing; Problematic Files opens the song as a bottom sheet",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "on-a-phone-a-left-swipe-uncovers-one"
+      "on-a-phone-a-left-swipe-on-a"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/songInfo.spec.js",
+    "case": "on PC a long album title in the versions list stays inside its own row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-pc-a-long-album-title-in-the"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/songInfo.spec.js",
+    "case": "on a phone a long album title in the versions list stays inside its own row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-a-long-album-title-in"
     ],
     "ownerApproval": "pending"
   },
@@ -57613,6 +57778,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/trackRowHoverLabel.spec.js",
+    "case": "a cut title or second line of a track row shows its whole text in the HoverLabel; a line that fits shows none",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-cut-title-or-second-line-of-a"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/versionPickerTreeItem.spec.js",
     "case": "Mark As A Version selects an album with the same wide navigation-tree item as the split-release choice",
     "profile": null,
@@ -104666,6 +104846,36 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/artistSectionsFromSearch.functional.spec.js",
+    "case": "FTC-SECTIONS-SEARCH-001 an artist reached through the search box has its section headings, Customize and its Boxset type",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "sections-from-search",
+    "databaseScenarios": [
+      "settings:owned-new-arrivals-root"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-sections-from-search"
+    ],
+    "expectedContracts": [
+      "artist-found-by-search-has-section-headings",
+      "no-section-heading-with-no-albums",
+      "artist-found-by-search-has-customize",
+      "artist-found-by-search-has-its-boxset-type"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:sections-from-search",
+      "filesystemCopy": "settings-root-picker-fixture/Sections from search"
+    },
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/searchNavigationOwnerDefects.functional.spec.js",
     "case": "FTC-SEARCH-NAV-050 an emptied search applies only on a click outside and restores the full tree with the artist kept",
     "profile": "functional-core",
@@ -131325,6 +131535,36 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-saved-release-leaves-the-open-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/wrappedCompactAlert.spec.js",
+    "case": "wrapped compact alerts on a phone show every word, and their action stands beside the text at the right edge",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "wrapped-compact-alerts-on-a-phone-show-every-word-and-their-action-stands-beside-the-text-at-the-right-edge"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/wrappedCompactAlert.spec.js",
+    "case": "wrapped compact alerts on a PC show every word, and their action stands beside the text at the right edge",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "wrapped-compact-alerts-on-a-pc-show-every-word-and-their-action-stands-beside-the-text-at-the-right-edge"
     ],
     "ownerApproval": "approved"
   }

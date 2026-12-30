@@ -23,6 +23,7 @@ _DEFAULTS = {
     "shellLayoutPreferences": {"contextualPaneWidthPx": 320, "infoDrawerWidthPx": 360, "artistTreeFolded": None},
     "combineSimilarArtists": {},
     "gallerySources": {"main_library": True, "new_arrivals": True, "hoard": True},
+    "familyAllAlbums": False,
     "albumOpenMode": "modal",
     "compactPlayerMode": "expanded",
     "playerAppearance": {"seekbarMode": "default", "waveformFillColor": "#dadde2", "waveformEdgeColor": "#494950"},
@@ -67,6 +68,12 @@ def saved_gallery_categories(layout_context: Mapping[str, object], profile: str)
         return []
     active = [source for source in _SOURCE_ORDER if saved.get(source) is not False]
     return active if 0 < len(active) < len(_SOURCE_ORDER) else []
+
+
+def saved_family_all_albums(layout_context: Mapping[str, object], profile: str) -> bool:
+    """Whether the account chose, for this profile, to see every album of an artist's family."""
+    profiles = layout_context.get("profiles")
+    return isinstance(profiles, Mapping) and (profiles.get(profile) or {}).get("familyAllAlbums") is True
 
 
 def _choice(value: object, allowed: tuple[str, ...]) -> str:
@@ -127,6 +134,10 @@ def normalize_changes(value: object) -> dict[str, object]:
             if any(type(setting) is not bool for setting in item.values()):
                 raise ValueError("Invalid source preferences.")
             result[key] = dict(item)
+        elif key == "familyAllAlbums":
+            if type(candidate) is not bool:
+                raise ValueError("Invalid family albums preference.")
+            result[key] = candidate
         elif key == "albumOpenMode":
             result[key] = _choice(candidate, ("modal", "page"))
         elif key == "compactPlayerMode":

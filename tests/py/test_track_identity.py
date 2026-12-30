@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from music_app.services import track_identity_worker
+from music_app.services.empty_local_album_retirement import ALBUM_CHILD_TABLES, CARRIED_TABLES
 from music_app.services.track_identity import (
     at_shown_places,
     edition_identities,
@@ -20,6 +21,17 @@ from music_app.services.track_identity import (
     wants_details,
     work_sections,
 )
+
+
+def test_the_tables_that_go_with_an_emptied_album_are_known_to_its_retirement():
+    assert {"library.track_identity_albums", "library.track_identity_tag_requests"} <= ALBUM_CHILD_TABLES
+
+
+def test_a_wish_for_an_albums_identity_tags_goes_with_its_files_to_the_album_that_takes_them():
+    [carried] = [table for table in CARRIED_TABLES if table.table.startswith("library.track_identity_")]
+    assert carried.table == "library.track_identity_tag_requests"
+    # The table's one key is the album's id; the new album's own wish stays.
+    assert carried.statement().endswith("on conflict (album_id) do nothing")
 
 
 def track(track_id, title, number, seconds=200, disc=1):
@@ -743,3 +755,19 @@ def test_a_work_whose_answer_cannot_be_stored_rests_like_one_without_an_answer(m
     with pytest.raises(ValueError):
         processor.process_asked()
     assert Repository.rested == [("work", "work-1")]
+
+
+def test_a_related_recording_keeps_its_year_and_whether_it_is_a_video():
+    from music_app.services.musicbrainz_recordings_client import _Found
+
+    one, video, plain = (f"0000000e-0000-4000-8000-00000000000{n}" for n in (1, 2, 3))
+    found = _Found()
+    found.add_recording({"id": one, "title": "Glass Harbour", "relations": [
+        {"type": "music video", "target-type": "recording", "direction": "backward",
+         "recording": {"id": video, "title": "Glass Harbour (video)", "first-release-date": "1998-05-02", "video": True}},
+        {"type": "edit", "target-type": "recording", "direction": "backward",
+         "recording": {"id": plain, "title": "Glass Harbour (edit)", "video": "no"}}]})
+
+    kept = {row["related_mbid"]: (row["first_release_date"], row["video"]) for row in found.rows()["recording_relations"]}
+    assert kept == {video: ("1998-05-02", True), plain: (None, None)}
+

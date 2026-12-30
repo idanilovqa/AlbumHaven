@@ -67,11 +67,12 @@ test('a subsection follows its section\'s other albums, and holds only albums of
   ]);
 });
 
-test('only an artist\'s own page is sectioned', () => {
+test('one shown artist is sectioned, reached by a search or not; a list of many is not', () => {
   const { showsGalleryAlbumSections: shows } = load();
   assert.equal(shows({ selected_artist: 'Lantern Choir' }), true);
   assert.equal(shows({}), false);
-  assert.equal(shows({ selected_artist: 'Lantern Choir', query: 'moon' }), false);
+  assert.equal(shows({ query: 'moon' }), false);
+  assert.equal(shows({ selected_artist: 'Lantern Choir', query: 'lantern' }), true);
   assert.equal(shows({ selected_artist: 'Lantern Choir', selected_artist_family_display_mode: 'chronological' }), false);
 });
 

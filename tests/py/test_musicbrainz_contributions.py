@@ -3,6 +3,8 @@ Nothing here opens or posts to MusicBrainz."""
 from __future__ import annotations
 
 import json
+import re
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,7 @@ import pytest
 from music_app.services import musicbrainz_seeding as seeding
 from music_app.services.musicbrainz_contributions import build_draft, one_copy
 from music_app.services.musicbrainz_contributions_postgres import KINDS
+from scripts import check_musicbrainz_series_form as series_check
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/musicbrainz_contributions/release_draft.json"
 GROUP, RELEASE, ARTIST = (f"{digit * 8}-1111-4111-8111-111111111111" for digit in "abc")
@@ -59,7 +62,7 @@ def test_a_missing_release_is_prepared_from_its_discogs_edition():
     # The browser's own test fills the form in from this same draft.
     text = json.dumps(draft, ensure_ascii=False, indent=1) + "\n"
     assert FIXTURE.read_text(encoding="utf-8") == text
-    assert (draft["mode"], draft["form"]) == ("form", {"method": "post", "url": "https://musicbrainz.org/release/add"})
+    assert (draft["mode"], draft["form"]) == ("form", {"method": "post", "url": "https://musicbrainz.org/release/add", "note": "edit_note"})
     fields = _fields(draft)
     assert fields["title"]["inputs"] == [["name", "Quiet Tide"]]
     assert fields["artist"]["inputs"][:2] == [["artist_credit.names.0.mbid", ARTIST],
@@ -101,10 +104,21 @@ def test_discogs_s_words_for_no_label_are_never_a_label_s_name(name):
     assert [field["label"] for field in copied["fields"]] == ["Date"]
 
 
+def test_a_draft_s_labels_are_the_album_s_own_that_its_kind_answers_in_problematic_files_wording():
+    from music_app.services import musicbrainz_contributions, musicbrainz_problem_labels
+    stored = ["Missing cover art", "MBID: Album not found", "MBID: Unknown album type"]
+    assert build_draft("add_release", {**_album(), "labels": stored})["labels"] == ["MBID: Album not found"]
+    assert build_draft("release_type", {**_known(), "labels": stored})["labels"] == ["MBID: Unknown album type"]
+    assert build_draft("add_release", _album())["labels"] == []
+    # Every label named here is one Problematic Files has.
+    named = {label for labels in musicbrainz_contributions._KIND_LABELS.values() for label in labels}
+    assert named <= musicbrainz_problem_labels.LABELS
+
+
 def test_tags_alone_are_shown_as_such_and_off():
     fields = _fields(build_draft("add_release", _album(discogs=None, pages=[], group=None)))
     assert {key for key, field in fields.items() if field["on"]} == {"disc-1-lengths"}
-    assert fields["title"]["weak"] == "Only your files' tags say this." and fields["title"]["required"]
+    assert fields["title"]["weak"] == "Only the files' tags say this." and fields["title"]["required"]
     assert fields["disc-1-lengths"]["sources"][0]["kind"] == "measured"
     # Two sources that agree are enough.
     facts = [_fact("date", "1994-03-07"), _fact("date", "1994-03-07", 2)]
@@ -123,7 +137,7 @@ def test_a_corrected_title_stands_in_for_the_tag_and_is_off_like_it():
     assert fields["title"]["inputs"] == [["name", "Quiet Tides"]]
     assert fields["disc-1-titles"]["value"] == ["1. Ebb", "2. Neap Tide"]
     for key in ("title", "artist", "disc-1-titles"):
-        assert (fields[key]["on"], fields[key]["weak"]) == (False, "Only your corrected tags say this.")
+        assert (fields[key]["on"], fields[key]["weak"]) == (False, "Only the corrected tags say this.")
     # The credit names two artists, so the first one's MBID is not put on both.
     assert not any(name.endswith(".mbid") for name, _value in fields["artist"]["inputs"])
 
@@ -139,8 +153,14 @@ def test_a_corrected_title_confirms_no_other_source():
 def test_a_release_s_track_is_paired_by_the_file_s_own_number_and_compared_by_its_corrected_title():
     release = _release(media=[{"position": 1, "tracks": [{"position": 1, "title": "Neep Tide", "length": 200000}]}])
     pairing = [{"release_disc": 1, "release_position": 1, "disc_number": 1, "track_number": 1}]
-    fields = _fields(build_draft("tracklist", _album(discogs=None, release=release, album=_corrected(), pairing=pairing)))
-    assert (fields["track-1-1-title"]["value"], fields["track-1-1-title"]["on"]) == ("Neap Tide", False)
+    own = {"release": release, "album": _corrected(), "pairing": pairing}
+    # The files alone, corrected or not, change no title on MusicBrainz.
+    bare = build_draft("tracklist", _album(discogs=None, **own))
+    assert bare["fields"] == [] and "outside the files" in bare["notes"][-1]
+    stated = _discogs(tracks=[{"position": "1", "disc": 1, "title": "Neap Tide", "length": 200000, "artists": []}])
+    fields = _fields(build_draft("tracklist", _album(discogs=stated, **own)))
+    assert (fields["track-1-1-title"]["value"], fields["track-1-1-title"]["on"]) == ("Neap Tide", True)
+    assert fields["track-1-1-title"]["sources"][0]["kind"] == "discogs"
 
 
 def _one_file(**changes):
@@ -294,8 +314,10 @@ def _release(**changes):
 def _known(**changes):
     group = {"mbid": GROUP, "title": "Quiet Tide", "primary_type": None}
     one_disc = [{**track, "position": str(number)} for number, track in enumerate(_discogs()["tracks"], 1)]
-    return _album(group=group, release=_release(), discogs=_discogs(tracks=one_disc, formats=[
-        {"name": "CD", "qty": 1, "descriptions": []}]), **changes)
+    # ``detail_values`` is the database's answer (0657), tested where it runs.
+    lacks = {"barcode": "5012345678900", "date": "1994-03", "country": "GB"}
+    return _album(**{"group": group, "release": _release(), "detail_values": lacks, "discogs": _discogs(tracks=one_disc, formats=[
+        {"name": "CD", "qty": 1, "descriptions": []}]), **changes})
 
 
 @pytest.mark.parametrize("kind, page, shown", [
@@ -312,17 +334,55 @@ def test_an_existing_entry_opens_its_page_with_values_to_copy(kind, page, shown)
     assert _sent(draft) == [] and all(field["on"] for field in draft["fields"])
 
 
-def test_a_discogs_country_that_names_several_leaves_nothing_to_copy_and_says_so():
-    known = _known(discogs_link="url_relation")
-    known["release"].update(barcode="5012345678900", release_date="1994-03")
-    known["discogs"]["country"] = "UK & Europe"
+def test_a_release_that_lacks_nothing_discogs_states_has_nothing_to_copy_and_says_so():
+    known = _known(discogs_link="url_relation", detail_values={})
     draft = build_draft("release_details", known)
-    assert draft["fields"] == [] and draft["notes"][-1].endswith("nothing to copy. Dismiss this row.")
+    assert draft["fields"] == [] and draft["notes"][-1].endswith("so there is nothing to copy.")
 
 
 def test_a_type_discogs_gave_is_not_offered_once_its_discogs_release_is_gone():
     draft = build_draft("release_type", {**_known(), "discogs": None})
     assert draft["fields"] == [] and draft["notes"][-1] == "Nothing here says what type it is."
+
+
+def _typed(chosen, source, primary, *secondary):
+    known = _known()
+    known["album"].update(type=chosen, type_source=source)
+    known["group"].update(primary_type=primary, secondary_types=list(secondary))
+    return _fields(build_draft("release_type", known))
+
+
+def test_a_type_chosen_here_is_proposed_against_the_one_musicbrainz_has_and_a_derived_one_never_is():
+    field = _typed("single", "user", "Album")["type"]
+    assert (field["current"], field["value"], field["on"]) == ("Album", "Single", True)
+    assert field["sources"] == [{"kind": "owner", "name": "Set in this library"}]
+    mine = _known()
+    mine["album"].update(type="single", type_source="user", type_mine=True)
+    mine["group"]["primary_type"] = "Album"
+    assert _fields(build_draft("release_type", mine))["type"]["sources"] == [{"kind": "owner", "name": "Set by you"}]
+    assert _typed("live", "user", "Album", "Compilation")["type"]["current"] == "Album + Compilation"
+    assert _typed("studio", "user", "Album", "Live")["type"]["value"] == "Album"
+    # What MusicBrainz already says is not proposed to it, whatever else it says beside.
+    assert _typed("single", "user", "single") == {} and _typed("live", "user", "Album", "Compilation", "Live") == {}
+    # Only a choice made here goes against MusicBrainz's own type.
+    assert _typed("single", "discogs", "Album") == {} and _typed("single", "musicbrainz", "Album") == {}
+    # MusicBrainz has no type for a box set or a split.
+    assert _typed("boxset", "user", "Album") == {} and _typed("split", "user", "Album") == {}
+    assert _typed("boxset", "user", None) == {} and _typed("unknown", None, None) == {}
+
+
+def test_every_type_of_the_app_but_three_has_its_musicbrainz_types_and_a_new_release_is_given_the_chosen_one():
+    migration = Path(__file__).resolve().parents[2] / "migrations/postgres/0600_create_local_album_types.sql"
+    values = re.search(r"\$types\$(.*?)\$types\$", migration.read_text(encoding="utf-8"), re.S).group(1)
+    listed = set(re.findall(r"'([a-z_]+)'", values))
+    assert listed - set(seeding.RELEASE_TYPES) == {"boxset", "split"} and set(seeding.RELEASE_TYPES) <= listed
+    assert {types[0] for types in seeding.RELEASE_TYPES.values()} == {"Album", "EP", "Single", "Broadcast", "Other"}
+    for chosen, sent in (("single", ["Single"]), ("live", ["Album", "Live"]), ("boxset", None), ("split", None), ("unknown", None)):
+        album = _album()
+        album["album"].update(type=chosen, type_source="user" if chosen != "unknown" else None)
+        field = _fields(build_draft("add_release", album)).get("type")
+        assert (field and [value for name, value in field["inputs"] if name == "type"]) == sent, chosen
+        assert field is None or (field["sources"], field["on"]) == ([{"kind": "owner", "name": "Set in this library"}], True)
 
 
 def test_a_discogs_edition_nothing_ties_to_the_release_is_off():
@@ -344,9 +404,12 @@ def test_a_release_date_comes_from_a_page_and_never_from_the_tags():
 
 
 def test_a_heading_among_a_release_s_tracks_never_becomes_a_second_release():
-    draft = build_draft("tracklist", _album(discogs=None))
+    draft = build_draft("tracklist", _album(discogs=_known()["discogs"]))
     assert (draft["mode"], draft["page"]) == ("copy", f"https://musicbrainz.org/artist/{ARTIST}")
     assert _fields(draft)["disc-1-titles"]["value"] == ["1. Ebb", "2. Neap", "3. Slack"] and _sent(draft) == []
+    # Without a source outside the files the tracks are not named at all.
+    bare = build_draft("tracklist", _album(discogs=None))
+    assert bare["fields"] == [] and "outside the files" in bare["notes"][-1]
     assert build_draft("tracklist", _album(discogs=None, artist=None))["page"] == "https://musicbrainz.org/"
 
 
@@ -369,7 +432,14 @@ def test_a_file_that_holds_two_tracks_is_compared_with_neither():
                {"disc_number": 1, "track_number": 2, "release_disc": 1, "release_position": 3}]
     context = {**_known(pairing=pairing), "discogs": None}
     draft = build_draft("track_lengths", context)
-    assert draft["fields"] == [] and "not among your files" in draft["notes"][-1]
+    assert draft["fields"] == [] and "not among the files here" in draft["notes"][-1]
+
+
+def test_a_length_musicbrainz_has_is_changed_only_where_discogs_agrees_with_the_files():
+    context = _known()
+    assert _fields(build_draft("track_lengths", context))["track-1-3-length"]["current"] == "4:00"
+    fields = _fields(build_draft("track_lengths", {**context, "discogs": None}))
+    assert set(fields) == {"track-1-2-length"} and fields["track-1-2-length"]["current"] == ""
 
 
 def test_a_credit_naming_one_artist_twice_is_shown_once():
@@ -420,11 +490,11 @@ def test_a_recording_s_work_and_a_possible_duplicate():
 
 def test_a_discogs_gap_is_a_link_and_nothing_is_prepared():
     assert build_draft("discogs_facts", _album()) == {
-        "mode": "link", "page": "https://www.discogs.com/release/4501", "fields": [], "notes": []}
+        "mode": "link", "page": "https://www.discogs.com/release/4501", "fields": [], "notes": [], "labels": []}
 
 
 def test_an_album_discogs_lacks_opens_discogs_and_a_missing_edition_its_closest_one():
-    nothing = {"mode": "link", "page": "https://www.discogs.com/", "fields": [], "notes": []}
+    nothing = {"mode": "link", "page": "https://www.discogs.com/", "fields": [], "notes": [], "labels": []}
     assert build_draft("discogs_missing", _album(discogs=None)) == nothing
     edition = build_draft("discogs_missing", _album(discogs=None, discogs_closest="4502"))
     assert (edition["page"], edition["fields"], len(edition["notes"])) == ("https://www.discogs.com/release/4502", [], 1)
@@ -437,7 +507,7 @@ def test_every_kind_has_a_draft_that_leaves_only_for_musicbrainz_or_discogs():
     for kind in KINDS:
         about_artist = kind in {"add_artist", "artist_link", "aliases", "memberships", "artist_facts"}
         context = {"recording": recording, "twin": None, "inferred_work": None} if "record" in kind \
-            else _artist() if about_artist else _known()
+            else _artist() if about_artist else SERIES_CONTEXT if kind == "series_albums" else _known()
         draft = build_draft(kind, context)
         assert (draft.get("page") or draft["form"]["url"]).startswith(("https://musicbrainz.org/", "https://www.discogs.com/"))
         assert {len(field["key"]) > 0 for field in draft["fields"]} <= {True}
@@ -471,3 +541,73 @@ def test_media_formats_are_named_only_where_discogs_settles_them(formats, discs,
 def test_a_barcode_needs_its_check_digit():
     assert [seeding.is_barcode(code) for code in ("5012345678900", "012345678905", "5012345678901", "123", None)] == [
         True, True, False, False, False]
+
+
+# A series' own list has these and MusicBrainz's series lacks them. The page and its names are of no real series.
+SERIES, NUMBERED, UNNUMBERED = (f"{digit * 8}-{digit * 4}-4{digit * 3}-8{digit * 3}-{digit * 12}" for digit in "567")
+LIST = {"name": "book.example", "url": "https://book.example/list"}
+SERIES_CONTEXT = {"series_mbid": SERIES, "missing_albums": [
+    {"release_group_mbid": NUMBERED, "title": "Quiet Tide", "artist": "Lantern Choir", "list_number": "18",
+     "sources": [LIST, {"name": "shop.example", "url": "https://shop.example/list"}]},
+    {"release_group_mbid": UNNUMBERED, "title": "Slack Water", "artist": "", "list_number": None, "sources": [LIST]}]}
+
+
+def test_the_albums_a_series_lacks_are_added_on_its_own_page_with_their_numbers():
+    draft = build_draft("series_albums", SERIES_CONTEXT)
+    assert draft["form"] == {"method": "get", "url": f"https://musicbrainz.org/series/{SERIES}/edit",
+                             "note": "edit-series.edit_note", "most": 20}
+    numbered, unnumbered = draft["fields"]
+    assert (numbered["label"], numbered["value"], numbered["on"], numbered["weak"]) == (
+        "Quiet Tide", "Lantern Choir \N{BULLET} Number 18", True, None)
+    assert numbered["inputs"] == [
+        ["rels.{}.type", "01018437-91d8-36b9-bf89-3f885d53b5bd"], ["rels.{}.target", NUMBERED],
+        ["rels.{}.attributes.0.type", "a59c5830-5ec7-38fe-9a21-c7ea54f6650a"], ["rels.{}.attributes.0.text_value", "18"]]
+    assert (unnumbered["value"], unnumbered["on"], unnumbered["weak"]) == ("Slack Water", False, "Only one web page says this.")
+    assert [name for name, _value in unnumbered["inputs"]] == ["rels.{}.type", "rels.{}.target"]
+    # The page's own tests open this very draft.
+    fixture = Path(__file__).parents[1] / "fixtures/musicbrainz_contributions/series_draft.json"
+    assert json.loads(fixture.read_text(encoding="utf-8")) == draft
+
+
+def test_a_series_page_is_given_no_more_albums_than_it_takes():
+    album = SERIES_CONTEXT["missing_albums"][0]
+    many = [{**album, "release_group_mbid": f"55555555-5555-4555-8555-{place:012}"} for place in range(25)]
+    draft = build_draft("series_albums", {"series_mbid": SERIES, "missing_albums": many})
+    assert [field["on"] for field in draft["fields"]] == [True] * 20 + [False] * 5
+    assert "20 albums at a time" in draft["notes"][-1]
+
+
+def test_every_name_sent_to_the_series_page_is_one_musicbrainz_s_own_parser_takes():
+    """Held against the very patterns of MusicBrainz's source, which the check script looks for in its present one."""
+    parser = seeding.SERIES_SOURCE["files"]["lib/MusicBrainz/Server/Controller/Role/EditRelationships.pm"]["has"]
+    relationship, attribute = (re.compile(next(text for text in parser if text.startswith(start)).strip("/"))
+                               for start in ("/^rels", "/^attributes"))
+    for name, _value in seeding.series_inputs(NUMBERED, "18"):
+        _place, field = relationship.fullmatch(name.replace(seeding.PLACE, "0")).groups()
+        if found := attribute.fullmatch(field):
+            assert found[2] == "text_value" or f"$attr_field_name eq '{found[2]}'" in parser, name
+        else:
+            assert f"$field_name eq '{field}'" in parser, name
+    with pytest.raises(ValueError):
+        seeding.checked_inputs(seeding.series_form(SERIES), [("edit-series.name", "x")])
+
+
+def test_the_source_check_names_what_musicbrainz_changed_and_asks_nothing_of_musicbrainz_org():
+    files = seeding.SERIES_SOURCE["files"]
+    whole = {path: "\n".join(file["has"]).encode() for path, file in files.items()}
+    assert series_check.check(whole.get) == ([], list(files)), "changed since, with every name still there"
+    constants = "root/static/scripts/common/constants.js"
+    renamed = {**whole, constants: whole[constants].replace(seeding.SERIES_LINK_TYPE.encode(), b"another")}
+    broken, changed = series_check.check(renamed.get)
+    assert len(broken) == 1 and constants in broken[0] and seeding.SERIES_LINK_TYPE in broken[0] and constants not in changed
+    assert series_check.check({**whole, constants: None}.get)[0] == [f"{constants} is gone."]
+    asked = []
+
+    def read(url, timeout):
+        asked.append(url)
+        raise urllib.error.URLError("offline")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(series_check.urllib.request, "urlopen", read)
+        assert series_check.main() == 2, "no answer is no finding"
+    assert asked and all(url.startswith("https://raw.githubusercontent.com/metabrainz/musicbrainz-server/") for url in asked)

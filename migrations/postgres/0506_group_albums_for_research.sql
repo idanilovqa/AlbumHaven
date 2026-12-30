@@ -136,7 +136,7 @@ create or replace function library.queue_research_of_decision()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
   if tg_op = 'DELETE' then
-    perform library.retire_album_research(old.library_id, old.album_key);
+    perform library.retire_album_research(old.library_id, old.album_key, null::library.local_album_musicbrainz_releases);
     return null;
   end if;
   perform library.retire_album_research(new.library_id, new.album_key, new);

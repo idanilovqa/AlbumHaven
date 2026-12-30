@@ -298,6 +298,12 @@ async function handleUtilityBootstrapClick(event) {
   if (problemFilterOption) {
     event.preventDefault();
     const value = problemFilterOption.getAttribute('data-problem-filter-value') || '';
+    // The MusicBrainz editor's kinds live in the same menu; its list is read again and the menu stays open.
+    if (value && state.utility.activeTab === 'contributions') {
+      state.utility.problemDropdownOpen = true;
+      void toggleContributionKind(value);
+      return;
+    }
     if (value) {
       const selected = state.utility.selectedProblemFilters || [];
       const nextSelectedFilters = selected.includes(value)

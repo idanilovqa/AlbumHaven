@@ -129,9 +129,9 @@
   .artist-family-panel { width: min(320px, 75vw) !important; max-width: 75vw; right: 0 !important; border-radius: 12px 0 0 12px; clip-path: inset(0 -80px -80px -80px) !important; transform: translateX(100%); transition: transform 200ms ease !important; }
   .artist-family-panel.is-open { transform: translateX(0); }
   .artist-family-panel__title-row { flex-wrap: wrap; align-items: center; gap: 6px; }
-  .artist-family-panel header { padding: 16px 12px 12px; }
+  .artist-family-panel { --artist-family-panel-inset: 12px; }
+  .artist-family-panel header { padding: 16px var(--artist-family-panel-inset) 12px; }
   .artist-family-panel header p { display: none; }
-  .artist-family-panel .artist-family-panel__name { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
   .mobile-settings-drawer.gallery-anchored-menu { position: fixed; left: 0 !important; right: auto !important; width: max-content; min-width: min(190px, 75vw); max-width: min(320px, 75vw) !important; bottom: var(--player-height); max-height: none; border-radius: 0 14px 14px 0; padding: 0 10px 14px; overflow-y: auto; }
   .mobile-drawer-heading { display: flex; align-items: center; gap: 8px; padding: 16px 4px; }
   .mobile-drawer-heading h2 { margin: 0; font-size: 18px; }

@@ -253,6 +253,7 @@ class MusicBrainzEnrichmentChain:
                  family_processor=None, biography_processor=None, family_links=None,
                  album_presence=None, contributions=None, ask_artist: Callable[[int], object] | None = None,
                  ask_discogs_link: Callable[[int], Mapping[str, object]] | None = None,
+                 ask_release_group: Callable[[str], Mapping[str, object]] | None = None,
                  discogs_lane: str | None = None, lone_lane: bool = False, loose_tracks_processor=None,
                  untagged_folders_processor=None) -> None:
         self._untagged_folders = untagged_folders_processor
@@ -278,7 +279,22 @@ class MusicBrainzEnrichmentChain:
         self._contributions = contributions
         self._ask_artist = ask_artist
         self._ask_discogs_link = ask_discogs_link
+        self._ask_release_group = ask_release_group
         self._now = now or (lambda: datetime.now(timezone.utc))
+
+    def _check_series(self, series: Mapping[str, object]) -> None:
+        """Which of the albums users submitted to a series MusicBrainz lists there, at most as many as its page takes.
+        Each is asked about: a user may have left one out there. Without an answer the rest waits for the next due day."""
+        listed = []
+        for mbid in series["release_groups"]:
+            group = self._ask_release_group(mbid).get("release_group")
+            if group is None:
+                break
+            if series["mbid"] in {part["mbid"] for part in group["series"]}:
+                listed.append(mbid)
+        if listed:
+            self._contributions.store_series_albums(
+                library_id=series["library_id"], series_mbid=series["mbid"], release_group_mbids=listed)
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
         if self._track_identity is not None:
@@ -296,6 +312,8 @@ class MusicBrainzEnrichmentChain:
                 self._contributions.store_discogs_link(
                     discogs_release_id=discogs_release_id,
                     release_mbids=self._ask_discogs_link(discogs_release_id)["release_mbids"])
+            for series in due["series"]:
+                self._check_series(series)
             for local_artist_id in due["artists"]:
                 # Its own names and links, then its albums: the first alone queues no album of a decided artist.
                 self._ask_artist(local_artist_id)
@@ -445,6 +463,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object], progres
         ask_artist=lambda local_artist_id: repository.enqueue_artist(
             local_artist_id=local_artist_id, reason="contribution_submitted", observed_at=datetime.now(timezone.utc)),
         ask_discogs_link=client.lookup_discogs_release_link,
+        ask_release_group=client.lookup_release_group,
         discogs_lane=lane_ids(worker_id, concurrency)[0], lone_lane=concurrency == 1,
     )
     return MusicBrainzEnrichmentWorker(

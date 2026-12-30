@@ -1,113 +1,160 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const { mountProblematicFiles } = require('./support/problematicFilesPage.cjs');
 
-// The review of a prepared MusicBrainz edit in the shared dialog. MusicBrainz itself is never reached: form.submit
-// is recorded, and every request that leaves the page fails the test.
+// The MusicBrainz editor in the real Settings window: its list, and a row's review in the list's place. MusicBrainz
+// is never reached: form.submit is recorded, and every request that leaves the page is aborted.
 const root = path.join(__dirname, '..', '..');
 const staticRoot = path.join(root, 'music_app/static');
-const button = (label, className, id, hidden) => `<button type="button" class="ui-button action-button ui-button--bare ${className}" id="${id}" aria-label="${label}"${hidden ? ' hidden' : ''}>`;
-const MODAL = fs.readFileSync(path.join(root, 'music_app/templates/partials/app-form-modal.html'), 'utf8')
-  .replace(/\{% call action_button\('([^']+)', class_name='([^']+)', id='([^']+)'[^%]*?(hidden=true)?\) %\}/g, (_all, ...args) => button(...args))
-  .replace(/\{% endcall %\}/g, '</button>').replace(/\{%[\s\S]*?%\}/g, '').replace(/\{\{[\s\S]*?\}\}/g, '');
-const TREE_ITEM = fs.readFileSync(path.join(root, 'music_app/templates/components/navigation-tree-item.html'), 'utf8');
-const DRAFT = JSON.parse(fs.readFileSync(path.join(root, 'tests/fixtures/musicbrainz_contributions/release_draft.json'), 'utf8'));
-const ITEM = { id: 4, kind: 'add_release', title: 'Quiet Tide', artist: 'Lantern Choir', state: 'new', state_at: null, view: 'open', chosen_fields: null, draft: DRAFT };
+const fixture = (name) => JSON.parse(fs.readFileSync(path.join(root, `tests/fixtures/musicbrainz_contributions/${name}.json`), 'utf8'));
+const DRAFT = { ...fixture('release_draft'), labels: ['MBID: Album not found'] };
+const SERIES_DRAFT = fixture('series_draft');
+const ITEM = { id: 4, kind: 'add_release', title: 'Quiet Tide', artist: 'Lantern Choir', state: 'new', state_at: null, view: 'open', chosen_fields: null };
+const SIZES = [{ width: 1280, height: 800 }, { width: 390, height: 760 }];
+// What the page loads and the shared mount does not, in the page's order.
+const STYLES = ['css/runtime/compact-data-table.css', 'css/dialog-component.css', 'css/app-chrome.css', 'css/gallery-main.css', 'css/mobile-layout.css', 'css/appearance-backgrounds.css'];
 
-async function mount(page) {
-  await page.route('**/*', (route) => route.abort());
-  await page.setContent(`<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body style="margin:0;background:#101a29;color:#e6eef6">${MODAL}<button type="button" id="open">Open</button><aside id="list"></aside><main id="detail"></main><script id="navigation-tree-item-template" type="text/plain">${TREE_ITEM}</script></body></html>`);
-  for (const file of ['css/button-component.css', 'css/gallery-main.css', 'css/utilities.css', 'css/runtime/utilities.css', 'css/dialog-component.css', 'css/runtime/alert-components.css', 'css/runtime/compact-data-table.css']) {
-    await page.addStyleTag({ path: path.join(staticRoot, file) });
-  }
-  await page.evaluate((item) => {
-    window.escapeHtml = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
-    window.state = { utility: { activeTab: '' } };
-    window.AlbumHavenCapabilities = { allows: () => true };
-    window.toasts = [];
-    window.showToast = (message) => window.toasts.push(message);
-    window.requests = [];
-    window.getUtilityModalElements = () => ({ overlay: document.body, list: document.getElementById('list'), detail: document.getElementById('detail') });
-    window.buildUtilitySectionHeading = (title) => `<h2>${title}</h2>`;
-    window.fetch = async (url, options = {}) => {
-      window.requests.push([options.method || 'GET', url, options.body ? JSON.parse(options.body) : null]);
-      if (url.startsWith('/api/contributions?')) {
-        const view = new URL(url, 'https://app.invalid').searchParams.get('view');
-        return { ok: true, json: async () => ({ items: [{ ...item, title: `${view} album`, view }], next: null, counts: { add_release: 1 }, most_counted: 1000 }) };
-      }
-      return { ok: true, json: async () => (options.method === 'PUT' ? { ...item, state: JSON.parse(options.body).state } : item) };
-    };
-    window.submitted = [];
-    HTMLFormElement.prototype.submit = function record() {
-      window.submitted.push({ action: this.action, method: this.method, target: this.target, rel: this.rel, active: navigator.userActivation.isActive, fields: [...new FormData(this)] });
-    };
-  }, ITEM);
-  for (const file of ['button-component.js', 'navigation-tree.js', 'runtime/alert-components.js', 'runtime/compact-data-table.js', 'runtime/in-page-tabs.js', 'runtime/browser-dialog-helpers.js', 'runtime/musicbrainz-contributions.js']) {
-    await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
-  }
-  await page.evaluate(() => document.getElementById('open').addEventListener('click', () => { void reviewContribution(4); }));
+function installServer({ items }) {
+  window.AlbumHavenCapabilities = { allows: () => true, allowsUtilityTab: () => true };
+  window.requests = [];
+  window.submitted = [];
+  window.fetch = async (url, options = {}) => {
+    const address = new URL(url, 'https://app.invalid');
+    if (!address.pathname.startsWith('/api/contributions')) return { ok: false, status: 404, json: async () => ({}) };
+    const body = options.body ? JSON.parse(options.body) : null;
+    window.requests.push([options.method || 'GET', address.pathname, body]);
+    if (address.pathname === '/api/contributions') {
+      const view = address.searchParams.get('view');
+      const kinds = address.searchParams.get('kind')?.split(',');
+      const listed = items.filter((item) => !kinds || kinds.includes(item.kind));
+      const counts = {};
+      for (const item of items) counts[item.kind] = (counts[item.kind] || 0) + 1;
+      return { ok: true, status: 200, json: async () => ({ items: view === 'open' ? listed : [{ ...items[0], title: `${view} album`, view }], next: null, counts, most_counted: 1000 }) };
+    }
+    const item = items.find(({ id }) => String(id) === address.pathname.split('/')[3]);
+    return { ok: true, status: 200, json: async () => (options.method === 'PUT' ? { ...item, draft: undefined, state: body.state, view: body.state === 'submitted' ? 'submitted' : 'open' } : item) };
+  };
+  HTMLFormElement.prototype.submit = function record() {
+    window.submitted.push({ action: this.action, method: this.method, target: this.target, rel: this.rel, active: navigator.userActivation.isActive, fields: [...new FormData(this)] });
+  };
 }
 
-for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 760 }]) {
+async function mount(page, items, viewport = SIZES[0]) {
+  const errors = await mountProblematicFiles(page, installServer, { items });
+  await page.setViewportSize(viewport);
+  for (const file of STYLES) await page.addStyleTag({ path: path.join(staticRoot, file) });
+  if (!await page.evaluate(() => Boolean(window.EditorPage))) await page.addScriptTag({ path: path.join(staticRoot, 'js/editor-page.js') });
+  await page.evaluate((phone) => {
+    document.getElementById('utility-modal').classList.toggle('is-mobile-page', phone);
+    state.utility.activeTab = 'contributions';
+    renderUtilityModalContent();
+    return loadUtilityContributions();
+  }, viewport.width < 768);
+  return { errors, detail: page.locator('#utility-problematic-detail'), footer: page.locator('#utility-modal-footer') };
+}
+
+const picture = async (page, testInfo, name) => testInfo.attach(name, { body: await page.screenshot(), contentType: 'image/png' });
+const fits = async (locator) => expect(await locator.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
+
+for (const viewport of SIZES) {
+  test(`the list names each problem in a red label with a short button at ${viewport.width}px`, async ({ page }, testInfo) => {
+    const { detail, footer, errors } = await mount(page, [{ ...ITEM, draft: DRAFT }, { ...ITEM, id: 5, kind: 'series_albums', title: 'The Harbour List', artist: '', draft: SERIES_DRAFT }], viewport);
+    await expect(detail.getByText('Quiet Tide')).toBeVisible();
+    await expect(detail.locator('.alert-label--error').filter({ hasText: 'Missing album' })).toBeVisible();
+    await expect(detail.getByRole('button', { name: 'Add to MusicBrainz' })).toHaveText('Add');
+    await expect(footer).toBeHidden();
+    await fits(detail);
+    await picture(page, testInfo, `list-${viewport.width}`);
+    expect(errors).toEqual([]);
+  });
+
   test(`the review shows what would be sent, opens the form from the click and takes the user's word at ${viewport.width}px`, async ({ page }, testInfo) => {
-    await page.setViewportSize(viewport);
-    await mount(page);
-    await page.getByRole('button', { name: 'Open', exact: true }).click();
-    const dialog = page.locator('#app-form-modal .confirm-modal-dialog');
-    await expect(dialog.getByText('5012345678900')).toBeVisible();
-    await expect(dialog.getByText('Only one web page says this.', { exact: false })).toHaveCount(1);
-    expect(await dialog.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
-    expect(await dialog.locator('#app-form-content').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(0);
-    await testInfo.attach('review', { body: await page.screenshot(), contentType: 'image/png' });
-    const barcode = dialog.getByRole('switch', { name: 'Barcode' });
-    await expect(barcode).toBeChecked();
-    await barcode.click();
-    await expect(barcode).not.toBeChecked();
+    const { detail, footer, errors } = await mount(page, [{ ...ITEM, draft: DRAFT }], viewport);
+    await detail.getByRole('button', { name: 'Add to MusicBrainz' }).click();
+    await expect(detail.getByRole('button', { name: 'Back to MusicBrainz editor' })).toBeVisible();
+    await expect(detail.getByText('MBID: Album not found')).toBeVisible();
+    await expect(detail.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue('Quiet Tide');
+    await expect(detail.getByRole('textbox', { name: 'Album type', exact: true })).toHaveValue('Album');
+    await expect(detail.getByText('Only one web page says this.', { exact: false })).toHaveCount(1);
+    await expect(detail.locator('#contribution-tracks-1')).toContainText('Ebb');
+    await expect(detail.getByRole('textbox', { name: 'Edit note' })).toHaveValue(/^Sources:\nhttps:\/\/www\.discogs\.com\/release\/4501/);
+    await expect(detail.getByRole('link', { name: 'https://www.discogs.com/release/4501' })).toBeVisible();
+    // The one X is the Settings window's own; no other window opens.
+    await expect(detail.locator('[data-close-utility-modal]')).toHaveCount(0);
+    await fits(detail);
+    await picture(page, testInfo, `review-${viewport.width}`);
+    await detail.getByRole('textbox', { name: 'Edit note' }).scrollIntoViewIfNeeded();
+    await picture(page, testInfo, `review-end-${viewport.width}`);
+
+    const actions = footer.getByRole('button');
+    await expect(actions).toHaveText(['Back', 'Add to MusicBrainz']);
+    const title = detail.getByRole('switch', { name: 'Title', exact: true });
+    await title.click();
+    await expect(actions.last()).toBeDisabled();
+    await title.click();
+    await detail.getByRole('switch', { name: 'Barcode' }).click();
+    await detail.getByRole('textbox', { name: 'Edit note' }).fill('From the booklet.');
     expect(await page.evaluate(() => window.submitted.length)).toBe(0);
-    await dialog.getByRole('button', { name: 'Open in MusicBrainz' }).click();
+    await actions.last().click();
     const [form] = await page.evaluate(() => window.submitted);
     expect([form.action, form.method, form.target, form.rel, form.active]).toEqual(['https://musicbrainz.org/release/add', 'post', '_blank', 'noopener noreferrer', true]);
-    const names = form.fields.map(([name]) => name);
-    expect(names).toContain('mediums.1.track.0.name');
-    expect(names).not.toContain('barcode');
-    await expect(dialog.getByRole('button', { name: 'I submitted it' })).toBeVisible();
-    await dialog.getByRole('button', { name: 'I submitted it' }).click();
-    await expect.poll(() => page.evaluate(() => window.requests.map(([method, , body]) => [method, body?.state || '']))).toEqual([['GET', ''], ['PUT', 'opened'], ['PUT', 'submitted']]);
-    expect(await page.evaluate(() => window.requests[1][2].fields.includes('barcode'))).toBe(false);
+    const sent = new Map(form.fields);
+    expect(sent.get('mediums.1.track.0.name')).toBe('Slack');
+    expect(sent.get('edit_note')).toBe('From the booklet.');
+    expect(sent.has('barcode')).toBe(false);
+
+    await expect(actions).toHaveText(['Not yet', 'I submitted it']);
+    await detail.getByRole('button', { name: 'Open the page again' }).click();
+    expect(await page.evaluate(() => window.submitted.length)).toBe(2);
+    await actions.last().click();
+    await expect.poll(() => page.evaluate(() => window.requests.map(([method, , body]) => [method, body?.state || ''])))
+      .toEqual([['GET', ''], ['GET', ''], ['PUT', 'opened'], ['PUT', 'submitted']]);
+    expect(await page.evaluate(() => window.requests[2][2].fields.includes('barcode'))).toBe(false);
+    await expect(footer).toBeHidden();
+    await expect(detail.getByRole('heading', { name: 'MusicBrainz editor' })).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  test(`the albums a series lacks are shown one by one and open on its own page at ${viewport.width}px`, async ({ page }, testInfo) => {
+    const { detail, footer } = await mount(page, [{ ...ITEM, kind: 'series_albums', title: 'The Harbour List', artist: '', draft: SERIES_DRAFT }], viewport);
+    await detail.locator('[data-contribution-review]').click();
+    await expect(detail.getByText('The Harbour List')).toBeVisible();
+    await expect(detail.getByRole('switch', { name: 'Quiet Tide' })).toBeChecked();
+    await expect(detail.getByRole('textbox', { name: 'Quiet Tide' })).toHaveValue('Lantern Choir \u2022 Number 18');
+    // Only one page lists this one.
+    await expect(detail.getByRole('switch', { name: 'Slack Water' })).not.toBeChecked();
+    await fits(detail);
+    await picture(page, testInfo, `series-review-${viewport.width}`);
+    await footer.getByRole('button').last().click();
+    const [form] = await page.evaluate(() => window.submitted);
+    expect([form.action, form.method, form.active]).toEqual(['https://musicbrainz.org/series/55555555-5555-4555-8555-555555555555/edit', 'get', true]);
+    expect(form.fields.map(([name]) => name)).toEqual(['rels.0.type', 'rels.0.target', 'rels.0.attributes.0.type', 'rels.0.attributes.0.text_value', 'edit-series.edit_note']);
+    await expect(detail.getByText('MusicBrainz is open in a new tab')).toBeVisible();
+    await expect(footer.getByRole('button')).toHaveText(['Not yet', 'I submitted it']);
   });
 }
 
-test('a dialog acts on its own item alone, and an unfinished one can be kept for later', async ({ page }) => {
-  await mount(page);
-  const dialog = page.locator('#app-form-modal .confirm-modal-dialog');
-  // The first item is followed and left; the second one's page is the one that opens again.
-  await page.getByRole('button', { name: 'Open', exact: true }).click();
-  await dialog.getByRole('button', { name: 'Open in MusicBrainz' }).click();
-  await dialog.getByRole('button', { name: 'Not yet' }).click();
-  await expect(page.locator('#app-form-modal')).toBeHidden();
-  await page.getByRole('button', { name: 'Open', exact: true }).click();
-  await dialog.getByRole('switch', { name: 'Title' }).click();
-  await expect(dialog.getByRole('switch', { name: 'Title' })).not.toBeChecked();
-  await expect(dialog.getByRole('button', { name: 'Open in MusicBrainz' })).toBeDisabled();
-  await dialog.getByRole('button', { name: 'Save for later' }).click();
-  await expect.poll(() => page.evaluate(() => window.requests.at(-1)[2]?.state)).toBe('prepared');
-  await expect(page.locator('#app-form-modal')).toBeHidden();
-  await page.getByRole('button', { name: 'Open', exact: true }).click();
-  await dialog.getByRole('button', { name: 'Open in MusicBrainz' }).click();
-  await page.evaluate(() => { window.submitted.length = 0; });
-  await dialog.getByRole('button', { name: 'Open the page again' }).click();
-  expect(await page.evaluate(() => window.submitted.length)).toBe(1);
+test('the search box\'s filter button narrows the list to the chosen kinds, none chosen at first', async ({ page }, testInfo) => {
+  const { detail } = await mount(page, [{ ...ITEM, draft: DRAFT }, { ...ITEM, id: 5, kind: 'series_albums', title: 'The Harbour List', artist: '', draft: SERIES_DRAFT }]);
+  await expect(detail.getByText('The Harbour List')).toBeVisible();
+  await page.locator('#utility-problem-filter-button').click();
+  const choices = page.locator('#utility-problem-filter-menu');
+  await expect(choices).toContainText('Filter by kind of problem');
+  await expect(choices.locator('[aria-selected="true"], [aria-checked="true"]')).toHaveCount(0);
+  await picture(page, testInfo, 'list-filter-1280');
+  await choices.getByText('Missing album').click();
+  await expect(detail.getByText('The Harbour List')).toHaveCount(0);
+  await expect(detail.getByText('Quiet Tide')).toBeVisible();
 });
 
 test('the list keeps its rows when its own tab is pressed again, and loads a tab chosen by key', async ({ page }) => {
-  await mount(page);
-  await page.evaluate(() => { window.state.utility.activeTab = 'contributions'; return loadUtilityContributions(); });
-  const list = page.locator('#detail');
-  await expect(list.getByText('open album')).toBeVisible();
-  await list.getByRole('tab', { name: 'To do' }).click();
-  await expect(list.getByText('open album')).toBeVisible();
+  const { detail } = await mount(page, [{ ...ITEM, draft: DRAFT }]);
+  await expect(detail.getByText('Quiet Tide')).toBeVisible();
+  await detail.getByRole('tab', { name: 'To do' }).click();
+  await expect(detail.getByText('Quiet Tide')).toBeVisible();
   await page.keyboard.press('ArrowRight');
-  await expect(list.getByText('submitted album')).toBeVisible();
-  await expect(list.getByRole('tab', { name: 'Submitted' })).toBeFocused();
-  await expect(list.getByRole('button', { name: 'Not submitted' })).toBeVisible();
+  await expect(detail.getByText('submitted album')).toBeVisible();
+  await expect(detail.getByRole('tab', { name: 'Submitted' })).toBeFocused();
+  await expect(detail.getByRole('button', { name: 'Not submitted' })).toBeVisible();
 });

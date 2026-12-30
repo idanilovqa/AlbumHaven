@@ -634,6 +634,40 @@ test('problem status uses a hidden header track immediately before Length', asyn
   expect(durationBox.x).toBeCloseTo(cleanDurationBox.x, 1);
 });
 
+for (const [device, width] of [['web', 960], ['phone', 390]]) {
+  test(`the album's own "!" stands above the first row at the table's right end and never flashes on a tap, ${device}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    await page.setContent('<style>body { margin: 0; }</style><main id="mobile-page-outlet"><div id="table"></div></main>');
+    for (const file of [compactDataTableCssPath, albumTrackTableCssPath, trackModalCssPath,
+      path.join(repositoryRoot, 'music_app/static/css/mobile-layout.css')]) await page.addStyleTag({ path: file });
+    await page.evaluate(() => {
+      window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
+      window.ButtonComponent = { renderIconSvg: () => '' };
+    });
+    for (const file of ['compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
+      await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
+    }
+    const render = (reasons) => page.evaluate((labels) => {
+      document.getElementById('table').innerHTML = buildAlbumTrackTableHtml({
+        groups: [{ tracks: [{ title: 'Steel Gate', path: '/m/1.flac', duration: '3:42' }] }],
+        albumProblem: { reasons: labels, trackPath: '/m/1.flac' },
+      });
+    }, reasons);
+    await render(['Missing year', 'Missing cover art']);
+    const mark = page.locator('.album-track-table__header .track-problem-link');
+    await expect(mark).toHaveCount(1);
+    await expect(mark).toHaveAttribute('title', 'Missing year, Missing cover art. Open this album in Problematic Files');
+    const [box, table, row] = await Promise.all([mark, page.locator('.album-track-table'), page.locator('.album-track-table__row')]
+      .map((part) => part.boundingBox()));
+    expect(box.y + box.height).toBeLessThanOrEqual(row.y);
+    expect(table.x + table.width - box.x - box.width).toBeLessThanOrEqual(4);
+    expect(box.width).toBeCloseTo(box.height, 0);
+    if (device === 'phone') await expect(mark).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)');
+    await render([]);
+    await expect(page.locator('.album-track-table__header')).toHaveCount(0);
+  });
+}
+
 test('Editorial table aligns left while its final 1px outline fades into the original footer', async ({ page }) => {
   await mountAlbumDetailsComponents(page);
 

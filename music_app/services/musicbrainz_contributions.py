@@ -56,12 +56,16 @@ def _web(fact: Mapping[str, object]) -> Json:
     return {"kind": "web", "name": str(fact["site"]), "url": str(fact["url"])}
 
 
-TAGS: Json = {"kind": "tags", "name": "Your files' tags"}
+TAGS: Json = {"kind": "tags", "name": "The files' tags"}
 # A corrected value stands in for the tag. It may come from the very release or page it would be compared with, so it
 # never confirms another source.
-CORRECTED: Json = {"kind": "corrected", "name": "Your corrected tags"}
-MEASURED: Json = {"kind": "measured", "name": "Your files' lengths"}
-CHOSEN: Json = {"kind": "owner", "name": "Your own choice"}
+CORRECTED: Json = {"kind": "corrected", "name": "Corrected tags"}
+MEASURED: Json = {"kind": "measured", "name": "The files' lengths"}
+
+
+def _chosen(album: Mapping[str, object]) -> Json:
+    """The source of a value set in the app: by the user reading the review, or by another of the library."""
+    return {"kind": "owner", "name": "Set by you" if album.get("type_mine") else "Set in this library"}
 
 
 def _weakness(sources: Sequence[Mapping[str, object]]) -> str | None:
@@ -69,7 +73,7 @@ def _weakness(sources: Sequence[Mapping[str, object]]) -> str | None:
     if any(source["kind"] in {"discogs", "musicbrainz", "measured", "owner"} for source in sources) \
             or len({source["name"] for source in sources}) > 1:
         return None
-    return {"tags": "Only your files' tags say this.", "corrected": "Only your corrected tags say this."}.get(
+    return {"tags": "Only the files' tags say this.", "corrected": "Only the corrected tags say this."}.get(
         str(sources[0]["kind"]) if sources else "", "Only one web page says this.")
 
 
@@ -316,9 +320,9 @@ def _release_draft(context: Mapping[str, object]) -> Json:
             lambda value: [("release_group", value)], shown=group["title"])
     elif seeding.RELEASE_TYPES.get(str(album["type"])):
         types = seeding.RELEASE_TYPES[album["type"]]
-        sources = {"user": [CHOSEN], "discogs": [link] if discogs else []}.get(album["type_source"])
+        sources = {"user": [_chosen(album)], "discogs": [link] if discogs else []}.get(album["type_source"])
         if sources:
-            add("type", "Type", (types, sources, []), lambda value: [("type", name) for name in value],
+            add("type", "Album type", (types, sources, []), lambda value: [("type", name) for name in value],
                 shown=" + ".join(types))
     descriptions = {str(text).casefold() for item in remote["formats"]
                     for text in item.get("descriptions") or []}
@@ -353,7 +357,7 @@ def _release_draft(context: Mapping[str, object]) -> Json:
         notes.append(f"MusicBrainz has no artist matched to “{artist['name']}”. Its form lets you find or add the artist"
                      " in this same edit.")
     if not discogs:
-        notes.append("Discogs has no matching release, so most values come from your files alone.")
+        notes.append("Discogs has no matching release, so most values come from the files alone.")
     return {"mode": "form", "form": form, "fields": fields, "notes": notes}
 
 
@@ -459,6 +463,9 @@ def _paired_tracks(context: Mapping[str, object]) -> list[tuple[str, str, Json, 
 def _tracklist_fields(context: Mapping[str, object]) -> list[Json]:
     fields = []
     for key, name, track, file, remote in _paired_tracks(context):
+        # A title on MusicBrainz is changed only by what a source outside the files states.
+        if not (remote or {}).get("title"):
+            continue
         own = file or {}
         found = _settled([((remote or {}).get("title"), _discogs_release(context)),
                           (own.get("title"), _own(own.get("title_corrected")))],
@@ -476,7 +483,9 @@ def _length_fields(context: Mapping[str, object]) -> list[Json]:
     for key, name, track, file, remote in _paired_tracks(context):
         found = _settled([((file or {}).get("length"), MEASURED), ((remote or {}).get("length"), _discogs_release(context))],
                          lambda left, right: abs(int(left) - int(right)) <= _SAME_LENGTH_MS)
-        if found and (not track.get("length") or abs(int(track["length"]) - int(found[0])) > _SAME_LENGTH_MS):
+        # A missing length is filled in from the files; one MusicBrainz has is changed only where Discogs agrees.
+        proven = found and any(source["kind"] == "discogs" for source in found[1])
+        if found and (not track.get("length") or proven and abs(int(track["length"]) - int(found[0])) > _SAME_LENGTH_MS):
             fields.append(_field(
                 f"{key}-length", f"{name}: {track.get('title') or ''}".rstrip(": "), _length(found[0]), found[1],
                 current=_length(track["length"]) if track.get("length") else "",
@@ -516,20 +525,19 @@ def _credit_fields(context: Mapping[str, object]) -> list[Json]:
 
 
 def _detail_fields(context: Mapping[str, object]) -> list[Json]:
-    """What the release leaves empty that its Discogs release states."""
-    release, discogs = context["release"], context["discogs"]
+    """What the release leaves empty that its Discogs release states: ``detail_values`` is the database's answer
+    (0657's ``release_detail_values``), the same one that lists the row."""
+    release, discogs, found = context["release"], context["discogs"], context.get("detail_values") or {}
     if not discogs:
         return []
     link = _discogs("release", discogs["id"])
     same = context["discogs_link"] == "url_relation" or bool(
         release["barcode"] and re.sub(r"\D", "", release["barcode"]) in (discogs["barcodes"] or []))
-    weak = None if same else "Discogs's edition fits your files, but nothing says it is this MusicBrainz release."
-    barcodes = [code for code in discogs["barcodes"] or [] if seeding.is_barcode(code)]
-    code = country_code(discogs["country"])
+    weak = None if same else "Discogs's edition fits the files, but nothing says it is this MusicBrainz release."
+    code = found.get("country")
     values = (
-        ("barcode", "Barcode", None if release["barcode"] else barcodes[0] if len(barcodes) == 1 else None),
-        ("date", "Date", None if release["release_date"] else discogs["released"] or discogs["release_year"]),
-        ("country", "Country", None if release["country"] or not code else COUNTRY_NAMES.get(code, code)),
+        ("barcode", "Barcode", found.get("barcode")), ("date", "Date", found.get("date")),
+        ("country", "Country", COUNTRY_NAMES.get(code, code) if code else None),
         ("discogs-link", "Discogs link", link["url"] if context["discogs_link"] == "tracks" else None))
     return [_field(key, label, value, [link], weak=weak, current="") for key, label, value in values if value]
 
@@ -551,14 +559,22 @@ def _fact_fields(facts: Iterable[Mapping[str, object]], fields: Iterable[str]) -
     return shown
 
 
+_NO_PROOF = "Nothing outside the files says what the titles are, so no change is proposed."
+
+
 def _unnamed_release_page(context: Mapping[str, object]) -> Json:
     """A release found with a heading among its tracks is not taken for the album's, so only its artist is known."""
     artist = context["artist"] or {}
     draft = _page("artist", artist.get("mbid"))
     if not artist.get("mbid"):
         draft["page"] = f"{seeding.MUSICBRAINZ}/"
-    draft["fields"] = [{**field, "inputs": [], "item": None} for field in _track_fields(context) if field["key"].endswith("-titles")]
+    # The tracks are named only as a source outside the files lists them.
+    draft["fields"] = [{**field, "inputs": [], "item": None} for field in _track_fields(context)
+                       if field["key"].endswith("-titles")
+                       and any(source["kind"] not in {"tags", "corrected"} for source in field["sources"])]
     draft["notes"].append("MusicBrainz lists a heading as a track of this album. Open its release there and compare the tracks.")
+    if not draft["fields"]:
+        draft["notes"].append(_NO_PROOF)
     return draft
 
 
@@ -566,10 +582,13 @@ def _album_page(context: Mapping[str, object], kind: str) -> Json:
     group, release = context["group"], context["release"]
     if kind == "release_type":
         draft = _page("release-group", group["mbid"], "edit")
-        types = seeding.RELEASE_TYPES.get(str(context["album"]["type"]))
-        source = CHOSEN if context["album"]["type_source"] == "user" else _discogs_release(context)
-        if types and source and context["album"]["type_source"] in {"user", "discogs"}:
-            draft["fields"] = [_field("type", "Type", " + ".join(types), [source], current="")]
+        album, types = context["album"], seeding.RELEASE_TYPES.get(str(context["album"]["type"]))
+        now = [group["primary_type"], *(group.get("secondary_types") or [])] if group.get("primary_type") else []
+        # A type MusicBrainz already has gives way only to one chosen here, never to one the app derived.
+        source = _chosen(album) if album["type_source"] == "user" else None if now else _discogs_release(context)
+        known = types and source and album["type_source"] in {"user", "discogs"}
+        if known and not seeding.has_release_types(now, types):
+            draft["fields"] = [_field("type", "Album type", " + ".join(types), [source], current=" + ".join(now))]
         else:
             draft["notes"].append("Nothing here says what type it is.")
         return draft
@@ -586,13 +605,13 @@ def _album_page(context: Mapping[str, object], kind: str) -> Json:
         draft["notes"].append("MusicBrainz sets a disc's lengths from its disc ID when it has one; they cannot be typed then.")
         if not draft["fields"]:
             draft["notes"].append(
-                "Your files hold several songs each, so nothing here says how long one song is." if _holds_songs(context)
-                else "The tracks without a length are not among your files, so nothing here says how long they are.")
+                "The files hold several songs each, so nothing here says how long one song is." if _holds_songs(context)
+                else "The tracks without a length are not among the files here, so nothing here says how long they are.")
     if kind == "release_details" and not draft["fields"]:
         # The list goes by what Discogs has; "UK & Europe", or two barcodes, is nothing MusicBrainz can be told.
-        draft["notes"].append("Discogs names no single country or barcode here, so there is nothing to copy. Dismiss this row.")
+        draft["notes"].append("Discogs names no single country or barcode here, so there is nothing to copy.")
     if kind == "tracklist" and context["discogs"] is None:
-        draft["notes"].append("Discogs has no matching release to compare with. The rip or the booklet is the better proof.")
+        draft["notes"].append(_NO_PROOF)
     return draft
 
 
@@ -693,15 +712,52 @@ def _discogs_draft(context: Mapping[str, object]) -> Json:
                          else _discogs("artist", artist["discogs_artist_id"]))["url"]
     elif str(closest or "").isdigit():
         draft["page"] = _discogs("release", closest)["url"]
-        draft["notes"] = ["Discogs has this album, but no edition that fits your files. Its closest edition opens."]
+        draft["notes"] = ["Discogs has this album, but no edition that fits the files. Its closest edition opens."]
     return draft
+
+
+def _series_draft(context: Mapping[str, object]) -> Json:
+    """The albums a series lacks, as many on as its page takes at a time. ``missing_albums`` are the rows of
+    ``library.musicbrainz_series_missing_albums``; the pages that list an album are its evidence."""
+    form = seeding.series_form(context["series_mbid"])
+    fields, on = [], 0
+    for album in context["missing_albums"]:
+        number = album["list_number"]
+        field = _field(f"album:{album['release_group_mbid']}", str(album["title"]),
+                       " \N{BULLET} ".join(filter(None, (album["artist"], number and f"Number {number}"))) or album["title"],
+                       [_web({"site": source["name"], "url": source["url"]}) for source in album["sources"]],
+                       form=form, inputs=seeding.series_inputs(album["release_group_mbid"], number),
+                       item=album["release_group_mbid"])
+        on += field["on"]
+        fields.append({**field, "on": field["on"] and on <= form["most"]})
+    return {"mode": "form", "form": form, "fields": fields, "notes": [
+        "MusicBrainz opens the series with these albums added. Check them there; nothing else in the series changes.",
+        *([f"MusicBrainz takes {form['most']} albums at a time. Leave on {form['most']} at most, and come back for the rest."]
+          if len(fields) > form["most"] else [])]}
+
+
+# The Problematic Files labels a kind answers; ``labels`` of a draft are those of them the album has.
+_KIND_LABELS = {
+    "add_release": ("MBID: Album not found", "Discogs: Missing the album"),
+    "add_edition": ("MBID: Edition missing on MusicBrainz", "Discogs: Missing the edition"),
+    "track_lengths": ("MBID: Remote info update needed",),
+    "release_type": ("MBID: Unknown album type",),
+    "discogs_missing": ("Discogs: Missing the album", "Discogs: Missing the edition"),
+}
 
 
 def build_draft(kind: str, context: Mapping[str, object]) -> Json:
     """The draft of one contribution (this module's docstring). ``context`` is
     ``musicbrainz_contributions_postgres.load_context``'s."""
+    stored = context.get("labels") or ()
+    return {**_draft(kind, context), "labels": [label for label in _KIND_LABELS.get(kind, ()) if label in stored]}
+
+
+def _draft(kind: str, context: Mapping[str, object]) -> Json:
     if kind in DISCOGS_KINDS:
         return _discogs_draft(context)
+    if kind == "series_albums":
+        return _series_draft(context)
     # A page that copies Discogs names no label either.
     context = {**context, "facts": [fact for fact in context.get("facts") or []
                                     if fact["field"] != "label" or not names_no_label(fact["value"])]}

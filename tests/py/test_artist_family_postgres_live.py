@@ -1,9 +1,10 @@
-"""Artist Family from MusicBrainz and artists' biographies on real isolated PostgreSQL (0620, 0621, 0623), from the match
+"""Artist Family from MusicBrainz and artists' biographies on real isolated PostgreSQL (0620, 0621, 0623, 0630), from the match
 to the page's payload. Every artist is invented."""
 from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as StillWaiting
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -81,6 +82,7 @@ class Family:
             entry["album_artist"] = artist
             entries.append(entry)
         fixture.seed(*entries)
+        self.fixture, self.entries = fixture, entries
         assert relations.ensure_relation_projection_ready(self.config, connect=self.connect).get("ready")
         gallery.ensure_gallery_projection_ready(self.config, connect=self.connect)
         self.browse = browse.PostgresLibraryBrowseRepository(self.config, connect=self.connect)
@@ -534,6 +536,49 @@ def test_artists_that_share_a_name_have_their_own_families(matched):
     assert card["artists"] == ["Unheard (Poland)"]
 
 
+def _album_of_a_shared_name(matched):
+    """The one album of an artist whose name several MusicBrainz artists share, and a function that gives it its artist."""
+    artist = mbid(51)
+    matched.sql("insert into integration.musicbrainz_artists (mbid, canonical_name, sort_name, artist_kind,"
+                " refreshed_at) values (%s, 'Unheard', 'Unheard', 'Group', %s)", (artist, matched.start))
+    matched.match("Unheard", None, state="per_album")
+
+    def assign():
+        matched.sql("delete from library.local_album_artist_identities where artist_mbid = %s", (artist,))
+        matched.sql("insert into library.local_album_artist_identities (library_id, album_key, artist_mbid,"
+                    " matcher_version) select library_id, album_key, %s, 5 from library.local_albums"
+                    " where artist_id = %s", (artist, matched.ids["Unheard"]))
+    return artist, assign
+
+
+def test_an_album_leaves_a_family_that_is_already_due_as_it_is_and_asks_for_one_put_aside(matched):
+    """0630: the usual album of an artist costs no write to its family; one nobody waits for is asked for again."""
+    artist, assign = _album_of_a_shared_name(matched)
+    assign()
+    assert artist in matched.due(), "the artist's first album"
+    row = "select xmin::text as version, due_at from integration.musicbrainz_family_artists where mbid = %s"
+    first = matched.sql(row, (artist,))
+    assign()
+    assert matched.sql(row, (artist,)) == first
+    matched.sql("update integration.musicbrainz_family_artists set due_at = null where mbid = %s", (artist,))
+    assign()
+    assert artist in matched.due()
+
+
+def test_an_album_stored_while_the_worker_puts_its_artist_aside_still_asks_for_the_family(matched):
+    artist, assign = _album_of_a_shared_name(matched)
+    assign()
+    with ThreadPoolExecutor(1) as pool:
+        with matched.connect(matched.url) as worker:
+            worker.execute("update integration.musicbrainz_family_artists set due_at = null where mbid = %s", (artist,))
+            stored = pool.submit(assign)
+            with pytest.raises(StillWaiting):
+                stored.result(timeout=2)
+            worker.commit()
+        stored.result(timeout=30)
+    assert artist in matched.due()
+
+
 def test_the_family_read_takes_a_fixed_number_of_statements(matched):
     """Data volume: 5,000 other artists and a family of 60 members cost the same statements as the small one."""
     matched.read_all()
@@ -614,6 +659,7 @@ def test_a_biography_waits_for_the_artists_page_is_stored_with_its_source_and_re
     for _artist in range(5):
         reader.process_next(worker_id="lane")
     assert read("Velnar") == stored
+    discogs.asked.clear()
 
     # A matched artist's Discogs identity queues nothing: its text comes with its MusicBrainz page. Once the match
     # ends, the artist waits for its Discogs profile (0629).
@@ -624,7 +670,7 @@ def test_a_biography_waits_for_the_artists_page_is_stored_with_its_source_and_re
     assert matched.sql(waiting)[0]["due_at"] is not None
     matched.now += timedelta(hours=1)
     reader.process_next(worker_id="lane")
-    assert discogs.asked == [90, 92] and read("Tidewater")["source"] == "discogs"
+    assert discogs.asked == [92] and read("Tidewater")["source"] == "discogs"
 
     # A matched artist without a text is looked up again once its certain Discogs identity is found (0629).
     again = "select due_at from integration.artist_biographies where subject_kind = 'musicbrainz' and subject_id = %s"
@@ -661,7 +707,7 @@ def test_the_albums_own_lineup_decides_who_of_the_band_is_on_it(matched):
     assert (kept[(album, ADA)], kept[(album, BO)]) == (("not_on", "web_lineup"), ("on", "web_lineup"))
     shown = matched.view("Ada Birk")
     assert album not in {item["key"] for group in shown["family_artist_groups"] for item in group["albums"]}
-    assert _cards(shown)["Velnar"]["reasons"][-1] == "Not on 1 of its 1 albums in your library, which are left out here"
+    assert (_cards(shown)["Velnar"]["albums_on"], _cards(shown)["Velnar"]["albums_total"]) == (0, 1)
 
     # The release's own performer credits outrank the page.
     group, release = mbid(70), mbid(71)
@@ -709,6 +755,37 @@ def test_the_albums_own_lineup_decides_who_of_the_band_is_on_it(matched):
     assert _keep_lineups(matched)[(album, ADA)] == ("not_on", "membership_years"), "she left in 1989"
 
 
+@pytest.mark.parametrize("title", ["Second Name", "Later Record"], ids=["a new title", "onto another album"])
+def test_a_renamed_albums_lineup_is_worked_out_again_for_the_row_its_files_go_to(matched, title):
+    """The rows of the emptied album go with it (empty_local_album_retirement.ALBUM_CHILD_TABLES); the album the files
+    are in now has its own, from stored facts."""
+    later = {**matched.fixture.entry("Folk/Velnar/Later/01.flac", artist="Velnar", album="Later Record"),
+             "album_artist": "Velnar"}
+    matched.fixture.seed(*matched.entries, later)
+    matched.read_all()
+
+    def rows():
+        kept = {}
+        for (album, person), answer in _keep_lineups(matched).items():
+            kept.setdefault(album, {})[person] = answer
+        return kept
+
+    def key(name):
+        found = matched.sql("select album_key from library.local_albums where title = %s", (name,))
+        return found[0]["album_key"] if found else None
+
+    old, before = key("First Record"), rows()
+    assert before[old] and set(before[old]) == set(before[key("Later Record")])
+    [entry] = [entry for entry in matched.entries if entry["album"] == "First Record"]
+    matched.fixture.adapter.persist_structural_tag_edit(
+        changed_paths={entry["path"]}, previous_file_entries={entry["path"]: dict(entry)},
+        updated_file_entries={entry["path"]: {**entry, "album": title}},
+        changed_field_names={"album"}, rebuild_relation_projection=True)
+    after = rows()
+    assert key("First Record") is None and old not in after
+    assert after[key(title)] == before[old]
+
+
 def test_a_person_only_inside_bands_opens_like_an_artist_with_the_albums_they_are_on(matched):
     """Bo Falk has no album of his own: he is of Velnar (no years) and Tidewater (since 1999), and was of a band
     the library does not have."""
@@ -721,6 +798,7 @@ def test_a_person_only_inside_bands_opens_like_an_artist_with_the_albums_they_ar
 
     page = matched.view("bo falk")
     assert page["selected_artist"] == "bo falk" and page["primary_artist_groups"] == []
+    assert page["artist_family"]["person"] is True and matched.view()["artist_family"]["person"] is False
     cards = _cards(page)
     assert list(cards) == ["Tidewater", "Velnar", "Old Harbour"]
     assert (cards["Tidewater"]["reasons"], cards["Velnar"]["reasons"]) == (["Member, since 1999"], ["Member"])
@@ -738,7 +816,8 @@ def test_a_person_only_inside_bands_opens_like_an_artist_with_the_albums_they_ar
     _keep_lineups(matched)
     page = matched.view("Bo Falk")
     assert [group["artist"] for group in page["family_artist_groups"]] == ["Tidewater"]
-    assert _cards(page)["Velnar"]["reasons"][-1] == "Not on 1 of its 1 albums in your library, which are left out here"
+    assert (_cards(page)["Velnar"]["albums_on"], _cards(page)["Velnar"]["albums_total"]) == (0, 1)
+    assert _cards(page)["Velnar"]["reasons"] == ["Member"]
 
     # Somebody whose own page was never read is known through the bands that name him: no band beyond the library's.
     matched.sql("delete from integration.musicbrainz_artist_relationships where artist_mbid = %s", (BO,),
@@ -773,7 +852,8 @@ def test_a_person_only_inside_bands_opens_like_an_artist_with_the_albums_they_ar
         assert matched.view(name)["artist_family"]["cards"] == []
     # Once the library has an artist matched to him, that artist is the page.
     matched.match("Unheard", BO)
-    assert matched.view("Bo Falk")["artist_family"]["cards"] == []
+    owned = matched.view("Bo Falk")["artist_family"]
+    assert owned["cards"] == [] and owned["person"] is False
 
 
 def test_a_person_is_found_by_the_name_and_member_indexes(matched):
@@ -885,3 +965,89 @@ def test_the_first_fill_of_the_lineups_is_counted_and_closes(matched):
                             "album_lineup_fill_total": 0}
     assert matched.sql("select total, completed_at is not null as done from library.album_member_presence_fill") \
         == [{"total": albums, "done": True}]
+
+
+def test_a_band_page_keeps_an_album_any_shared_member_is_on_and_all_albums_shows_the_rest(matched, monkeypatch):
+    # Two of the band's members also play in Tidewater.
+    monkeypatch.setitem(PAGES, ADA, {**PAGES[ADA], "relations": [
+        *PAGES[ADA]["relations"], wire(4, "member of band", "forward", "Tidewater", begin="1999")]})
+    monkeypatch.setitem(PAGES, TIDE, {**PAGES[TIDE], "relations": [
+        *PAGES[TIDE]["relations"], wire(2, "member of band", "backward", "Ada Birk", begin="1999")]})
+    matched.read_all()
+    calm = matched.sql("select album_key from library.local_albums where artist_id = %s",
+                       (matched.ids["Tidewater"],))[0]["album_key"]
+
+    def lineup(page, *names):
+        """A web page proven to be the album names its whole lineup."""
+        matched.sql("delete from library.web_release_pages where album_key = %s", (calm,), url=matched.setup_url)
+        matched.sql("""insert into library.web_release_pages (library_id, album_key, url, site, lineup, proves_album,
+                         observed_at) values (%s, %s, %s, 'pages.invalid', %s::jsonb, true, now())""",
+                    (matched.library_id, calm, f"https://pages.invalid/{page}",
+                     json.dumps([{"name": name, "role": "bass"} for name in names])), url=matched.setup_url)
+        kept = _keep_lineups(matched)
+        return kept[(calm, ADA)][0], kept[(calm, BO)][0]
+
+    def page(**choice):
+        shown = matched.browse.build_selected_artist_payload(query_params={"artist": "Velnar", **choice})
+        card = _cards(shown)["Tidewater"]
+        return (calm in {item["key"] for group in shown["family_artist_groups"] for item in group["albums"]},
+                (card["albums_on"], card["albums_total"]))
+
+    assert lineup("one", "Bo Falk", "Cy Drum") == ("not_on", "on")
+    assert page() == (True, (None, None)), "one of the two shared members is on it"
+    assert lineup("two", "Cy Drum", "Di Keys") == ("not_on", "not_on")
+    assert page() == (False, (0, 1)), "neither is on it"
+    assert page(family_albums="all") == (True, (None, None)), "every album, and nothing to count"
+    assert page() == (False, (0, 1)), "the choice is the request's, not a stored state"
+
+
+def test_albums_an_artist_is_only_a_guest_on_are_never_family_and_never_counted(matched):
+    """Tidewater is family of Velnar. It is a guest on an album of Unheard by a corrected credit, which stores nothing,
+    and on one of Hand Linked by a stored one: both are on its own page, and nowhere in a family."""
+    matched.read_all()
+    links = matched.keep_links()
+
+    def page(artist):
+        shown = matched.view(artist)
+        return {
+            "own": sorted(album["name"] for group in shown["primary_artist_groups"] for album in group["albums"]),
+            "family": {group["artist"]: sorted(album["name"] for album in group["albums"])
+                       for group in shown["family_artist_groups"]},
+            "related": sorted(shown["related_artists"]), "cards": _cards(shown), "count": shown["album_count"]}
+
+    others = ("Velnar", "Unheard", "Hand Linked", "Ada Birk")
+    before = {artist: page(artist) for artist in (*others, "Tidewater")}
+    assert before["Velnar"]["family"]["Tidewater"] == ["Calm"]
+    assert before["Tidewater"]["own"] == ["Calm"]
+
+    corrected = matched.sql("""update library.local_tracks set corrected_artist = 'Unheard feat. Tidewater'
+                               where album_id in (select id from library.local_albums where artist_id = %s) returning id""",
+                            (matched.ids["Unheard"],), url=matched.setup_url)
+    assert len(corrected) == 1
+    matched.sql("""insert into library.local_album_featured_artists (library_id, album_id, artist_id, featured_kind)
+                   select library_id, id, %s, 'featured_track_artist' from library.local_albums where artist_id = %s""",
+                (matched.ids["Tidewater"], matched.ids["Hand Linked"]), url=matched.setup_url)
+
+    guest = page("Tidewater")
+    assert guest["own"] == ["Calm", "Own Record", "Unheard Record"], "its own page shows where it is a guest"
+    assert guest["count"] == before["Tidewater"]["count"] + 2
+    for part in ("family", "related", "cards"):
+        assert guest[part] == before["Tidewater"][part], "whom it is a guest of is no family of its"
+    assert {artist: page(artist) for artist in others} == {artist: before[artist] for artist in others}
+    assert matched.keep_links() == links
+
+    # With no album of its own left for the band's members, the guest albums neither show nor count.
+    calm = matched.sql("select album_key from library.local_albums where artist_id = %s",
+                       (matched.ids["Tidewater"],))[0]["album_key"]
+    matched.sql("""insert into library.web_release_pages (library_id, album_key, url, site, lineup, proves_album,
+                     observed_at) values (%s, %s, 'https://pages.invalid/calm', 'pages.invalid', %s::jsonb, true, now())""",
+                (matched.library_id, calm, json.dumps([{"name": name, "role": "bass"} for name in ("Cy Drum", "Di Keys")])),
+                url=matched.setup_url)
+    _keep_lineups(matched)
+    band = page("Velnar")
+    assert "Tidewater" not in band["family"] and "Tidewater" not in band["related"]
+    assert (band["cards"]["Tidewater"]["albums_on"], band["cards"]["Tidewater"]["albums_total"]) == (0, 1)
+    every = matched.browse.build_selected_artist_payload(query_params={"artist": "Velnar", "family_albums": "all"})
+    assert {group["artist"]: [album["name"] for album in group["albums"]] for group in every["family_artist_groups"]}[
+        "Tidewater"] == ["Calm"], "\"All albums\" adds the band's own albums, never one it is a guest on"
+    assert every["album_count"] == before["Velnar"]["count"]

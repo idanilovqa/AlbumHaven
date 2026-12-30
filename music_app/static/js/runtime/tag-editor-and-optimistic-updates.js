@@ -3417,11 +3417,11 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
     if (!answered || list.albumTrackSearchHighlightRender !== render || activeSearchHighlightQuery() !== query) return;
     list.querySelectorAll('.album-track-table__row').forEach((row) => {
       const title = row.querySelector('.album-track-table__title');
-      const titleText = albumTrackTitleText(title);
-      if (!titleText) return;
+      const shownTitle = albumTrackShownTitle(title);
+      if (!shownTitle) return;
       // Album Details marks the matching track, not the letters in its title (owner 2026-11-21).
       const shownArtist = title.querySelector('.album-track-table__secondary')?.textContent;
-      if (!searchMatchesTrackRow(titleText.textContent, shownArtist)) return;
+      if (!searchMatchesTrackRow(shownTitle, shownArtist)) return;
       row.classList.add('album-track-table__row--search-match');
       row.dataset.trackSearchMatch = 'true';
     });
@@ -3620,7 +3620,6 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         path: trackPath,
         ...(cueSegmentRef ? { cueSegmentRef } : {}),
         trackId: String(track.track_id || ''),
-        localTrackId: String(track.local_track_id || ''),
         fileFormat: String(track.file_format || ''),
         sampleRate: Number(track.sample_rate) || 0,
         src,
@@ -3698,11 +3697,14 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     .reduce((total, group) => total + group.tracks.reduce((seconds, track) => (
       seconds + (Number.isFinite(track.durationSeconds) ? Math.max(0, track.durationSeconds) : 0)
     ), 0), 0);
+  const problemLabels = Array.isArray(album?.problem_labels) ? album.problem_labels : [];
   return buildAlbumTrackTableHtml({
     groups: componentGroups,
     albumRating: albumPreference.rating ?? null,
-    optionalColumns: typeof SONG_INFO_COLUMN === 'undefined' ? [] : [SONG_INFO_COLUMN],
-
+    // The album's own Problematic Files labels: the table's header carries their "!".
+    albumProblem: problemLabels.length
+      ? { reasons: problemLabels, trackPath: componentGroups.flatMap((group) => group.tracks || []).map((track) => track.path).find(Boolean) || '' }
+      : null,
     multiDisc: discGroups.length > 1,
     perDiscLengths: hasNamedLaterDisc,
     totalLength: totalLength ?? (album?.total_duration_display || formatAlbumDuration(album?.total_duration_seconds)),

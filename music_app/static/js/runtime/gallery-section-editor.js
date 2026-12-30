@@ -38,12 +38,15 @@ function gallerySectionEditorAlbums(mode) {
   const own = (groups) => uniqueGalleryAlbums(galleryAlbumsInGroups(groups)
     .filter((album) => mode === 'types' || album.artist_relationship !== 'featured' || isGallerySplitAlbum(album)));
   const grouped = view.primary_artist_groups?.length || view.family_artist_groups?.length;
-  return { artist: own(grouped ? view.primary_artist_groups : view.artist_groups), family: own(view.family_artist_groups) };
+  // A search's plain list may hold other artists beside the chosen one: only the chosen artist's albums are edited.
+  const chosen = String(view.selected_artist || '').trim();
+  const listed = (view.artist_groups || []).filter((group) => String(group?.artist || group?.artist_display || '').trim() === chosen);
+  return { artist: own(grouped ? view.primary_artist_groups : listed), family: own(view.family_artist_groups) };
 }
 
-function applySavedGallerySections(mode, body) {
+function applySavedGallerySections(mode, body, given = null) {
   if (mode === 'types') {
-    loadedGalleryAlbumCopies().forEach((album) => {
+    [...loadedGalleryAlbumCopies(), ...(given || [])].forEach((album) => {
       const fields = body.albums[getAlbumRequestKey(album)];
       if (!fields) return;
       delete album.type_chosen;
@@ -55,17 +58,21 @@ function applySavedGallerySections(mode, body) {
       layout.artist_id === saved.artist_id ? { artist: layout.artist, ...saved } : layout));
   }
   forgetReusableBrowseViews();
-  renderArtistGroups({ preserveScroll: true });
+  // An editor opened over given albums belongs to another list, which its opener redraws.
+  if (!given) renderArtistGroups({ preserveScroll: true });
 }
 
 class GallerySectionEditor {
-  constructor(mode) {
+  constructor(mode, given = null) {
     this.mode = mode;
+    this.given = given;
     this.draft = GALLERY_SECTION_EDITORS[mode].draft(state.view);
-    this.albums = gallerySectionEditorAlbums(mode);
+    this.albums = given ? { artist: given, family: [] } : gallerySectionEditorAlbums(mode);
     this.familyAlbums = new Set(this.albums.family);
     this.showFamily = true;
     this.shown = new Map();
+    // Albums moved here: always among the cards shown, however long their lane is.
+    this.moved = new Set();
     this.closed = new AbortController();
     this.conflict = null;
   }
@@ -125,13 +132,8 @@ class GallerySectionEditor {
 
   move(album, lane) {
     if (!this.draft.move(album, lane)) return;
-    this.render();
-    // A long lane mounts a page of cards at a time: the one that just moved is always among them.
-    const place = this.lanes.get(lane.key).albums.indexOf(album);
-    if (place >= (this.shown.get(lane.key) || GALLERY_LANE_CARD_LIMIT)) {
-      this.shown.set(lane.key, (Math.floor(place / GALLERY_LANE_CARD_LIMIT) + 1) * GALLERY_LANE_CARD_LIMIT);
-      this.render();
-    }
+    this.moved.add(album);
+    this.relane();
     this.focusCard(album);
     this.say(`${galleryAlbumShownTitle(album)} moved to ${lane.name}.`);
   }
@@ -140,11 +142,80 @@ class GallerySectionEditor {
     this.body.querySelector(`[data-gallery-lane-card="${cssEscape(getAlbumRequestKey(album))}"]`)?.focus({ preventScroll: true });
   }
 
+  arrange() {
+    const groups = this.draft.lanes(this.ordered);
+    this.lanes = new Map(groups.flatMap((group) => group.lanes).map((lane) => [lane.key, lane]));
+    return groups;
+  }
+
+  // After a move: only the lanes whose albums changed are touched, and in them only the cards that came or went.
+  relane() {
+    const before = this.lanes;
+    this.arrange();
+    const changed = [...this.lanes.values()].filter((lane) => {
+      const was = before.get(lane.key).albums;
+      return was.length !== lane.albums.length || was.some((album, at) => album !== lane.albums[at]);
+    }).map((lane) => ({ lane, element: this.laneElement(lane.key), albums: this.laneCards(lane) }));
+    const loose = new Map();
+    changed.forEach(({ element, albums }) => {
+      const wanted = new Set(albums.map(getAlbumRequestKey));
+      [...element.querySelector('.gallery-lane__cards').children].forEach((card) => {
+        if (wanted.has(card.dataset.galleryLaneCard)) return;
+        loose.set(card.dataset.galleryLaneCard, card);
+        card.remove();
+      });
+    });
+    changed.forEach(({ lane, element, albums }) => {
+      let next = element.querySelector('.gallery-lane__cards').firstElementChild;
+      albums.forEach((album) => {
+        const key = getAlbumRequestKey(album);
+        if (next?.dataset.galleryLaneCard === key) next = next.nextElementSibling;
+        else element.querySelector('.gallery-lane__cards').insertBefore(loose.get(key) || this.cardElement(album), next);
+      });
+      element.toggleAttribute('data-gallery-lane-empty', !albums.length);
+      element.querySelector('.gallery-lane__count, [data-gallery-divider-count]').textContent = this.countText(lane);
+      const more = this.moreHtml(lane);
+      const shown = element.querySelector('[data-gallery-lane-more]');
+      if (!more) shown?.remove();
+      else if (!shown) element.insertAdjacentHTML('beforeend', more);
+      else if (shown.textContent.trim() !== this.moreText(lane)) shown.outerHTML = more;
+    });
+    this.sync();
+  }
+
+  // The cards a lane shows: a page of them at a time, and every album moved here.
+  laneCards(lane) {
+    let left = this.shown.get(lane.key) || GALLERY_LANE_CARD_LIMIT;
+    return lane.albums.filter((album) => this.moved.has(album) || left-- > 0);
+  }
+
+  moreText(lane) {
+    const rest = lane.albums.length - this.laneCards(lane).length;
+    return rest > 0 ? `Show ${Math.min(rest, GALLERY_LANE_CARD_LIMIT)} more` : '';
+  }
+
+  moreHtml(lane) {
+    const label = this.moreText(lane);
+    return label ? ButtonComponent.renderButton({ label, quiet: true, attributes: { 'data-gallery-lane-more': '1' } }) : '';
+  }
+
+  countText(lane) {
+    if (this.mode === 'types') return galleryDividerCount(lane.albums.length);
+    const here = lane.albums.length ? galleryMainPlural(lane.albums.length, 'album') : '';
+    return lane.away ? `${here ? `${here}, ` : ''}${lane.away} more not shown here` : here;
+  }
+
+  cardElement(album) {
+    const template = document.createElement('template');
+    template.innerHTML = this.cardHtml(album);
+    return template.content.firstElementChild;
+  }
+
   render() {
     const albums = this.albumsShown();
-    const groups = this.draft.lanes(albums);
+    this.ordered = albums;
     this.byKey = new Map(albums.map((album) => [getAlbumRequestKey(album), album]));
-    this.lanes = new Map(groups.flatMap((group) => group.lanes).map((lane) => [lane.key, lane]));
+    const groups = this.arrange();
     this.body.innerHTML = this.conflictHtml() + this.noticesHtml(albums)
       + groups.map((group) => this.groupHtml(group)).join('');
     this.sync();
@@ -170,14 +241,8 @@ class GallerySectionEditor {
       id: 'gallery-lanes-family', label: 'Include Artist Family albums', checked: this.showFamily, inline: true,
     }) : '';
     const isUntyped = (album) => ['', 'unknown'].includes(galleryAlbumSection(album));
-    const review = albums.filter((album) => !isUntyped(album) && this.draft.needsReview(album)).length;
-    const reviewAlert = review ? buildOnPageAlertHtml({
-      severity: 'warning', role: 'status',
-      message: `${galleryMainPlural(review, 'album')} changed type and left ${review === 1 ? 'its' : 'their'} subsection. Select ${
-        review === 1 ? 'it' : 'one'} to choose where it goes now.`,
-    }) : '';
     const untyped = albums.filter(isUntyped).length;
-    return familySwitch + reviewAlert + (untyped
+    return familySwitch + (untyped
       ? `<p class="gallery-lanes__note">${escapeHtml(galleryMainPlural(untyped, 'album'))} without a type ${untyped === 1 ? 'is' : 'are'} not listed here.</p>`
       : '');
   }
@@ -186,39 +251,33 @@ class GallerySectionEditor {
     const add = canAdd ? ButtonComponent.renderButton({
       label: 'Add subsection', ariaLabel: `Add a subsection to ${title}`, attributes: { 'data-gallery-lane-add': parent },
     }) : '';
-    return `<section class="gallery-lane-group"><div class="gallery-lane-group__heading"><h4>${escapeHtml(title)}</h4>${add}</div>
+    const heading = title ? `<div class="gallery-lane-group__heading"><h4>${escapeHtml(title)}</h4>${add}</div>` : '';
+    return `<section class="gallery-lane-group">${heading}
       <div class="gallery-lane-group__lanes">${lanes.map((lane) => this.laneHtml(lane)).join('')}</div></section>`;
   }
 
   laneHtml(lane) {
     const name = lane.editable
-      ? `<input class="utility-search-input gallery-lane__name" type="text" maxlength="${GALLERY_SUBSECTION_NAME_MAX}" value="${escapeHtml(lane.name)}" aria-label="Subsection name" data-gallery-lane-name>${
+      ? `<input class="utility-search-input" type="text" maxlength="${GALLERY_SUBSECTION_NAME_MAX}" value="${escapeHtml(lane.name)}" aria-label="Subsection name" data-gallery-lane-name>${
         ButtonComponent.renderActionButton({ icon: 'delete', presentation: 'bare', semantic: 'destructive',
           ariaLabel: `Delete subsection ${lane.name}`, title: 'Delete subsection', attributes: { 'data-gallery-lane-delete': '1' } })}`
       : `<span class="gallery-lane__name">${escapeHtml(lane.name)}</span>`;
-    const limit = this.shown.get(lane.key) || GALLERY_LANE_CARD_LIMIT;
-    const rest = lane.albums.length - limit;
-    const more = rest > 0 ? ButtonComponent.renderButton({ label: `Show ${Math.min(rest, GALLERY_LANE_CARD_LIMIT)} more`, quiet: true,
-      attributes: { 'data-gallery-lane-more': '1' } }) : '';
-    // A type's narrow lane has room for the bare number only.
-    const count = this.mode === 'types' ? lane.albums.length || '' : galleryMainPlural(lane.albums.length, 'album');
-    return `<div class="gallery-lane" role="group" aria-label="${escapeHtml(lane.name)}" data-gallery-lane="${escapeHtml(lane.key)}">
-      <div class="gallery-lane__heading">${name}<span class="gallery-lane__count">${escapeHtml(count)}</span></div>
-      ${lane.albums.length ? `<div class="gallery-lane__cards">${lane.albums.slice(0, limit).map((album) => this.cardHtml(album)).join('')}</div>${more}` : ''}
-    </div>`;
+    // A type has the heading its section has in the gallery.
+    const heading = this.mode === 'types' ? buildGalleryDividerHtml({ label: lane.name, albumCount: lane.albums.length })
+      : `<div class="gallery-lane__heading">${name}<span class="gallery-lane__count">${escapeHtml(this.countText(lane))}</span></div>`;
+    return `<div class="gallery-lane" role="group" aria-label="${escapeHtml(lane.name)}" data-gallery-lane="${escapeHtml(lane.key)}"${lane.albums.length ? '' : ' data-gallery-lane-empty'}>
+      ${heading}<div class="gallery-lane__cards">${this.laneCards(lane).map((album) => this.cardHtml(album)).join('')}</div>${this.moreHtml(lane)}</div>`;
   }
 
   cardHtml(album) {
-    const review = this.draft.needsReview(album);
     const title = galleryAlbumShownTitle(album);
     const year = albumShownYear(album);
     // An Artist Family album is another artist's: its card says whose.
     const artist = this.familyAlbums.has(album) ? String(album.album_artist || '') : '';
     return buildGalleryPickCardHtml({
       title, year, artist, artboxHtml: buildUtilityAlbumArtbox(album, { label: '' }),
-      badgeHtml: review ? buildStatusBadgeHtml({ label: 'Review', variant: 'warning', size: 'compact' }) : '',
       attributes: `data-gallery-lane-card="${escapeHtml(getAlbumRequestKey(album))}" aria-haspopup="menu" aria-label="${
-        escapeHtml(`Move ${[title, year, artist].filter(Boolean).join(', ')}${review ? ', needs review' : ''}`)}"`,
+        escapeHtml(`Move ${[title, year, artist].filter(Boolean).join(', ')}`)}"`,
     });
   }
 
@@ -245,10 +304,10 @@ class GallerySectionEditor {
       this.body.querySelector(`[data-gallery-lane-add="${lane.parent}"]`)?.focus();
       this.say(`${lane.name} deleted. Its albums are no longer in a subsection.`);
     } else if (on('[data-gallery-lane-more]')) {
-      const limit = this.shown.get(lane.key) || GALLERY_LANE_CARD_LIMIT;
-      this.shown.set(lane.key, limit + GALLERY_LANE_CARD_LIMIT);
+      const before = new Set(this.laneCards(lane));
+      this.shown.set(lane.key, (this.shown.get(lane.key) || GALLERY_LANE_CARD_LIMIT) + GALLERY_LANE_CARD_LIMIT);
       this.render();
-      this.laneElement(lane.key).querySelectorAll('[data-gallery-lane-card]')[limit].focus();
+      this.focusCard(this.laneCards(lane).find((album) => !before.has(album)));
     }
   }
 
@@ -345,7 +404,7 @@ class GallerySectionEditor {
     } finally {
       this.content.inert = false;
     }
-    if (response.ok) { applySavedGallerySections(this.mode, saved); return true; }
+    if (response.ok) { applySavedGallerySections(this.mode, saved, this.given); return this.given ? saved.albums : true; }
     if (response.status === 409 && saved.artist_sections) {
       this.conflict = saved.artist_sections;
       this.render();
@@ -362,9 +421,9 @@ class GallerySectionEditor {
   }
 }
 
-function openGallerySectionEditor(mode) {
+function openGallerySectionEditor(mode, given = null) {
   const { title, description, submitLabel } = GALLERY_SECTION_EDITORS[mode];
-  const editor = new GallerySectionEditor(mode);
+  const editor = new GallerySectionEditor(mode, given);
   return showAppFormDialog({
     title: title(state.view), description, submitLabel, width: 'wide', phoneSheet: true, submitEnabled: false,
     onMount: (content, controls) => editor.mount(content, controls),
@@ -372,4 +431,12 @@ function openGallerySectionEditor(mode) {
     onSubmit: () => editor.save(),
     onClose: () => editor.closed.abort(),
   });
+}
+
+// One album's type, chosen where the album is listed outside the gallery (Problematic Files): the Fix editor over that
+// album alone. `album` is the album as its list holds it: its key or album_ref, its type_key and what its card shows.
+// Resolves to what was saved for it ({ type_key, release_key, type_chosen }), already set on `album` and on every
+// loaded gallery copy, or to null when nothing was saved. The opener redraws its own list.
+function openGalleryAlbumTypeEditor(album) {
+  return openGallerySectionEditor('types', [album]).then((saved) => saved?.[getAlbumRequestKey(album)] || null);
 }

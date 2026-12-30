@@ -113,10 +113,14 @@ with families as materialized (
   from (select distinct split_part(album_key, '::part::', 1) as base_key from library.local_albums
         where library_id = %(library_id)s and id = any({album_ids})) given
   cross join lateral (
-    select array_agg(jsonb_populate_record(albums, jsonb_build_object('metadata', jsonb_build_object(
+    -- Without a field the album lacks: library.cover_is_chosen asks whether selected_covers is there.
+    select array_agg(jsonb_populate_record(albums, jsonb_build_object('metadata', jsonb_strip_nulls(jsonb_build_object(
       'cover_selection_origin', albums.metadata -> 'cover_selection_origin',
+      'cover_selection_provenance', albums.metadata -> 'cover_selection_provenance',
+      'selected_covers', albums.metadata -> 'selected_covers',
+      'selected_covers_by', albums.metadata -> 'selected_covers_by',
       'remote_cover_url', albums.metadata -> 'remote_cover_url',
-      'selected_local_cover_source_path', albums.metadata -> 'selected_local_cover_source_path')))) as albums
+      'selected_local_cover_source_path', albums.metadata -> 'selected_local_cover_source_path'))))) as albums
     from library.local_albums albums
     where albums.library_id = %(library_id)s and split_part(albums.album_key, '::part::', 1) = given.base_key
   ) members

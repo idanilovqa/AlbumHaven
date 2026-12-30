@@ -1211,3 +1211,11 @@ writer: one request and one progress count for both.
 of the album's last look for its decided release. `track_identity_postgres.release_read_state_sql` answers with them
 whether MusicBrainz was asked, could not answer, or was not asked yet. Rollback: drop the table and the two columns;
 the reader before this migration does not know them. Nothing here is written into a file.
+
+## 0630: an album whose artist's family is already due
+
+Migration `0630_skip_a_family_already_due.sql` replaces the function `library.want_musicbrainz_artist_family()` of 0620
+and changes no stored row. An album that gets its artist asks for that artist's family; when the family already waits to
+be read, now or later, the trigger ends after one read by key and writes nothing. It holds that row with a share lock, so
+the family worker cannot put the artist aside before the album is stored. Rollback: create the function again as 0620
+has it.

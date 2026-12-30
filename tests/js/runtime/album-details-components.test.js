@@ -848,12 +848,34 @@ test('cards show the second year through the same helper', () => {
   assert.match(gridSource, /String\(album\?\.display_edition_year \|\| ''\)/, 'the card re-renders when it changes');
 });
 
+test('the header type: the chosen type, MusicBrainz, the tag, the stored type, then the plain word', () => {
+  const context = loadComponents();
+  vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'gallery-album-types.js'), 'utf8'), context);
+  const type = (album) => context.albumDetailsReleaseType(album);
+  const musicbrainz = { musicbrainz_release: { type_label: 'EP • Live' } };
+  // The user saved "Single" for an album no source has a type for: the server's untagged default is "ALBUM".
+  assert.equal(type({ release_type: 'ALBUM', type_key: 'single', type_chosen: true }), 'Single');
+  assert.equal(type({ ...musicbrainz, release_type: 'EP', type_key: 'single', type_chosen: true }), 'Single', 'a choice beats every source');
+  assert.equal(type({ ...musicbrainz, release_type: 'EP', type_key: 'live' }), 'EP • Live', 'no choice: MusicBrainz keeps its combined label');
+  assert.equal(type({ release_type: 'EP', type_key: 'live' }), 'EP', 'then the tag of the file');
+  assert.equal(type({ release_type: 'ALBUM', type_key: 'live' }), 'Live', 'then the stored type, before the untagged default');
+  assert.equal(type({ release_type: 'ALBUM', type_key: 'studio' }), 'Album');
+  assert.equal(type({ type_key: 'studio', type_chosen: true }), 'Album');
+  assert.equal(type({ release_type: 'ALBUM', type_key: 'unknown' }), 'ALBUM');
+  assert.equal(type({ release_type: 'Album' }), 'Album');
+  assert.equal(context.galleryAlbumTypeLabel({ type_key: 'dj_mix' }), 'DJ-mix');
+  assert.deepEqual(['unknown', '', undefined].map((type_key) => context.galleryAlbumTypeLabel({ type_key })), ['', '', '']);
+  assert.equal(context.galleryAlbumTypeLabel(null), '');
+});
+
 test('album details show the MusicBrainz release type, else the local tag', () => {
   const context = loadComponents();
   assert.equal(context.albumDetailsReleaseType({ release_type: 'ALBUM', musicbrainz_release: { type_label: 'Live' } }), 'Live');
   assert.equal(context.albumDetailsReleaseType({ release_type: 'EP', musicbrainz_release: { type_label: null } }), 'EP');
   assert.equal(context.albumDetailsReleaseType({ release_type: 'EP' }), 'EP');
   assert.equal(context.albumDetailsReleaseType({}), 'ALBUM');
+  // Without the album type helpers (a page that never loads them) a stored type changes nothing.
+  assert.equal(context.albumDetailsReleaseType({ type_key: 'single', type_chosen: true }), 'ALBUM');
   const tagEditorSource = fs.readFileSync(
     path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'tag-editor-and-optimistic-updates.js'), 'utf8');
   assert.match(tagEditorSource, /releaseType:\s*albumDetailsReleaseType\(album\)/);
@@ -979,6 +1001,21 @@ test('the Discogs label has no line of its own under the cover', () => {
     { cover: { insertAdjacentHTML: (_where, html) => placed.push(html) }, mobile: false });
   assert.deepEqual(placed, []);
 });
+
+for (const mobile of [false, true]) {
+  test(`Album Details has no way into Contribute ${mobile ? 'on a phone' : 'on a PC'}, also for a user who may contribute`, () => {
+    const context = loadComponents();
+    const placed = [];
+    context.document = { querySelectorAll: () => [] };
+    context.buildContributionButtonHtml = () => '<button data-contribute="album_key">Add to or fix in MusicBrainz</button>';
+    const place = { insertAdjacentHTML: (_where, html) => placed.push(html) };
+    context.syncAlbumDetailsSeries({ key: 'k', musicbrainz_series: [{ mbid: '520f6fcd-251d-46cd-83a9-0bc725d42333', name: 'Harbour Lists' }] },
+      { cover: place, list: place, mobile });
+    assert.equal(placed.length, 1);
+    assert.match(placed[0], /Harbour Lists/);
+    assert.doesNotMatch(placed[0], /data-contribute|MusicBrainz/);
+  });
+}
 
 // Regression: on a phone the Series block sat under the cover. Album details render
 // before the album page is presented (is-mobile-page), so placement decided at render time saw

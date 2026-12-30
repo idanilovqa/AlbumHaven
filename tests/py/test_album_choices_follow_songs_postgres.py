@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from psycopg import errors
+from psycopg.types.json import Jsonb
 import pytest
 
 from tests.e2e.support import isolatedPostgres
@@ -402,6 +403,53 @@ def test_live_the_successors_own_choice_stays_and_log_history_names_the_one_drop
                where payload ->> 'album' = 'Quiet Harbour'""").fetchall()).casefold()
     assert [word for word in ("rating 8", "disc 1 rating 6", "artist", "release", "artwork", "cover")
             if word not in logged] == [], "choices dropped without a word"
+
+
+def _web_cover(name, *further, chosen):
+    """What an album says of a cover from the web: really chosen, with an artbox when it has further covers, or with
+    only the origin older albums carry, which proves no choice."""
+    urls = [f"https://covers.example/{one}.jpg" for one in (name, *further)]
+    artbox = {"selected_covers_revision": 1, "selected_covers": [
+        {"selection_id": f"{name}-{place}", "kind": "remote", "url": url} for place, url in enumerate(urls)]}
+    return {"cover_selection_origin": "user", "remote_cover_url": urls[0], "remote_cover_source": "web",
+            "cover_revision": f"web-{name}", **({"cover_selection_provenance": "explicit"} if chosen else {}),
+            **(artbox if further else {})}
+
+
+_COVER_DROPPED = ["Cover dropped: the album its files joined has its own."]
+
+
+@pytest.mark.parametrize(("arriving", "own", "stays", "dropped"), [
+    (_web_cover("a", chosen=True), _web_cover("b", chosen=False), "arriving", []),
+    (_web_cover("a", "a2", chosen=True), _web_cover("b", chosen=False), "arriving", []),
+    (_web_cover("a", chosen=False), _web_cover("b", chosen=True), "own", []),
+    (_web_cover("a", chosen=False), _web_cover("b", chosen=False), "own", []),
+    (_web_cover("a", chosen=True), _web_cover("b", chosen=True), "own", _COVER_DROPPED),
+    (_web_cover("a", "a2", chosen=True), _web_cover("a", "a3", chosen=True), "own", _COVER_DROPPED),
+], ids=["chosen_over_old_mark", "chosen_artbox_over_old_mark", "old_mark_under_chosen", "two_old_marks", "two_chosen",
+        "two_artboxes_with_one_first_cover"])
+def test_live_a_cover_really_chosen_wins_over_the_old_mark_and_only_a_choice_is_named_when_dropped(
+        watcher_repair_inventory, arriving, own, stays, dropped):  # noqa: F811
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    third = {**fixture.entry("Owner/Lantern Fields/03.flac", album="Lantern Fields"), "track_number": 3}
+    fixture.seed(*songs, third)
+    successor = _album_of(fixture, third["path"])
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for album, cover in ((_album_of(fixture, songs[0]["path"]), arriving), (successor, own)):
+            connection.execute("update library.local_albums set metadata = metadata || %s where id = %s",
+                               (Jsonb(cover), album["album_id"]))
+
+    fixture.seed(*_retagged(songs, TITLES["title"]), third)
+
+    assert _album_of(fixture, songs[0]["path"])["album_id"] == successor["album_id"]
+    expected = {"arriving": arriving, "own": own}[stays]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        held = connection.execute("select metadata from library.local_albums where id = %s",
+                                  (successor["album_id"],)).fetchone()["metadata"]
+    fields = {*arriving, *own}
+    assert {name: value for name, value in held.items() if name in fields and value is not None} == expected
+    assert _dropped(fixture) == dropped
 
 
 def test_live_an_automatic_result_gives_way_to_what_a_person_decided(watcher_repair_inventory):  # noqa: F811

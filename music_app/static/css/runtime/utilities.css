@@ -2252,6 +2252,7 @@ details[open] > .utility-section-toggle--inline {
 .musicbrainz-manual-helper.is-error {
   color: var(--danger, #f87171);
 }
+:root[data-appearance-mode='light'] .musicbrainz-manual-helper.is-error { color: var(--danger, #b42318); }
 
 /* MusicBrainz Info: the manual field's grid and gap, and sentences whose band and release links sit on
    the sentence's centre line. */
@@ -2270,10 +2271,21 @@ details[open] > .utility-section-toggle--inline {
   overflow-wrap: anywhere;
 }
 
-.song-info { display: grid; gap: 8px; min-width: 0; }
-.song-info > *, .song-info__work > * { margin: 0; min-width: 0; }
+.song-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.song-info > * { margin: 0; min-width: 0; }
 .song-info > .utility-section-heading:not(:first-child) { margin-top: 10px; }
-.song-info__work { display: grid; gap: 4px; }
+/* The parts every Problematic Files detail shares (runtime/problematic-detail-builders.js). */
+.utility-detail-evidence { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.utility-detail-evidence__label, .utility-detail-search__label, .utility-detail-looked-at__detail { color: var(--appearance-muted, var(--muted)); }
+.utility-detail-evidence__label { font-size: .72rem; }
+.utility-detail-link-field { display: grid; gap: 6px; min-width: 0; }
+.utility-detail-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; }
+.utility-detail-looked-at ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.utility-detail-looked-at li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+/* A version's marks and length at the end of its row, and a title over its muted line. */
+.song-info__marks { display: inline-flex; align-items: center; gap: 8px; }
+.song-info__length { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+.utility-detail-stack { display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
 .song-info__line, .song-info__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
 .song-info__label, .song-info__translation { color: var(--appearance-muted, var(--muted)); }
 
@@ -2310,19 +2322,20 @@ details[open] > .utility-section-toggle--inline {
   margin: 0;
 }
 
-/* Settings → Contribute (MusicBrainz Delivery 8): the kinds beside their list, and the review of one edit. */
-#utility-modal[data-active-tab="contributions"] .utility-sidebar-search { display: none; }
+/* Settings → MusicBrainz editor (Delivery 8): the kinds beside their list, and the review of one edit. */
 .contributions { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .contributions > * { margin: 0; }
 .contributions__more { display: flex; justify-content: center; margin-top: 12px; }
 .contribution-review { display: grid; gap: 12px; min-width: 0; }
 .contribution-review > p { margin: 0; }
+/* The single values, side by side where there is room. */
+.contribution-review__boxes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; align-items: start; }
 .contribution-review__field { display: grid; gap: 4px; min-width: 0; padding-top: 8px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .contribution-review__field--copy { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .contribution-review__field--copy > :is(.contribution-review__value, .contribution-review__note) { grid-column: 1 / -1; }
-.contribution-review__label { font-weight: 600; }
 .contribution-review__value { padding-left: 8px; white-space: pre-line; }
-.contribution-review__note { padding-left: 8px; color: var(--appearance-muted, var(--muted)); font-size: 0.85rem; }
+/* The shared muted detail text, set in under its value. */
+.contribution-review__note { margin: 0; padding-left: 8px; }
 .contribution-review__list { max-height: 220px; margin: 0; padding-left: 22px; overflow-y: auto; }
 
 /* Settings → Edits Queue (MusicBrainz Delivery 2, S4): one full-width page, no sidebar. */

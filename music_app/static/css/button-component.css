@@ -141,6 +141,8 @@ user-select: none;
 /* Lines under the label, in full: the pill grows instead of cutting them. */
 .ui-filter-pill__text { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; }
 .ui-filter-pill__detail { min-width: 0; overflow-wrap: anywhere; color: var(--muted); font-size: .72rem; font-weight: 400; line-height: 1.3; }
+/* One line each, cut with an ellipsis: the pill keeps its size. */
+.ui-filter-pill--clipped :is(.ui-filter-pill__label, .ui-filter-pill__detail) { overflow: hidden; overflow-wrap: normal; text-overflow: ellipsis; white-space: nowrap; }
 /* Listed beside the pills but not selectable. */
 .ui-filter-pill--static { gap: 10px; cursor: default; user-select: text; }
 
@@ -506,11 +508,17 @@ outline: none;
 .ui-external-link--icon-only:focus-visible { background-size: 100% 2px; }
 /* Each service's own full-colour favicon, as MusicBrainz shows them (see images/icons/SERVICE-FAVICONS-NOTICE.txt). */
 .ui-external-link__icon { flex: 0 0 auto; width: 16px; height: 16px; background: var(--ui-external-link-icon) center / 16px 16px no-repeat; }
+/* Large: a detail's line of searches, bigger to read and to hit. */
+.ui-external-link--large { gap: 8px; min-height: 32px; font-size: 1rem; }
+.ui-external-link--large .ui-external-link__icon { width: 20px; height: 20px; background-size: 20px 20px; }
 /* Small: beside 0.74rem text, such as Edit Tags' MusicBrainz hints. */
 .ui-external-link__icon--small { width: 14px; height: 14px; background-size: 14px 14px; }
 .ui-external-link--musicbrainz { --ui-external-link-icon: url("/static/images/icons/musicbrainz-favicon-32.png"); }
 .ui-external-link--discogs { --ui-external-link-icon: url("/static/images/icons/discogs-favicon-32.png"); }
 .ui-external-link--wikipedia { --ui-external-link-icon: url("/static/images/icons/wikipedia-favicon-32.png"); }
+/* The search engines' icons the app already shows on its cover search. */
+.ui-external-link--google { --ui-external-link-icon: url("/static/images/google.ico"); }
+.ui-external-link--yandex { --ui-external-link-icon: url("/static/images/yandex.ico"); }
 /* Discogs' black record disappears on dark surfaces, so dark themes (including the default) show it in white. */
 :root:not([data-appearance-mode='light']) .ui-external-link--discogs .ui-external-link__icon { filter: invert(1); }
 
@@ -697,6 +705,11 @@ color: var(--appearance-primary-button-ink, #fff);
   cursor: pointer;
 }
 .ui-text-link {
+  /* It wraps as the text around it does, and a long word breaks before it leaves its place. */
+  min-width: 0;
+  max-width: 100%;
+  white-space: inherit;
+  overflow-wrap: anywhere;
   font: inherit;
   color: inherit;
   background: transparent;

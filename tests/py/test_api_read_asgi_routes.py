@@ -3769,6 +3769,24 @@ def test_asgi_album_details_preserves_statuses_and_client_surface(app, monkeypat
     assert detail_calls == [("missing", "private_web"), ("album-1", "tv")]
 
 
+@pytest.mark.parametrize(("owner", "labels", "shown"), [
+    (True, ["Missing year", "MusicBrainz has no info"], ["Missing year", "MusicBrainz has no info"]),
+    (False, ["Missing year", "MusicBrainz has no info"], ["Missing year"]),
+    (False, ["MusicBrainz has no info"], None),
+])
+def test_asgi_album_details_names_musicbrainz_labels_to_the_library_owner_alone(app, monkeypatch, owner, labels, shown):
+    """As Problematic Files does: another listener sees the album's other labels, and no mark for these alone."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    _postgres_album_details_route(monkeypatch, asgi_read_routes, lambda album_key, **_surface: {
+        "album_key": album_key, "problem_labels": list(labels)})
+    monkeypatch.setattr(asgi_read_routes, "_is_current_library_owner", lambda _actor: owner)
+    status, _headers, body = _run_asgi_request(
+        _make_asgi_app(), "GET", "/album-details", query={"album_key": "album-1"})
+    assert status == 200
+    assert _decode_json(body)["album"].get("problem_labels") == shown
+
+
 def test_asgi_album_details_uses_postgres_repository_when_library_browse_is_postgres(
     asgi_app,
     app,
@@ -6194,6 +6212,45 @@ def test_asgi_problematic_detail_names_folders_only_to_path_readers(app, asgi_ap
         assert detail["album_folders"] == [str(Path(folder)) for folder in (
             "D:/Music/Complete copy", "D:/Music/Orphan", "D:/Music/Random songs", "D:/Music/Real Album")]
         assert "duplicate_folders" not in detail
+
+
+def test_album_details_and_a_problematic_detail_carry_the_albums_stored_type(asgi_app, monkeypatch):
+    """A type the user chose is on every payload an album opens from, not only on the gallery's."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    class FakePostgresBrowseRepository:
+        def __init__(self, config):
+            pass
+
+        def build_album_detail_payload(self, album_key, *, client_surface_class=None):
+            return {"key": album_key}
+
+        def build_problematic_file_detail_payload(self, album_key, *, answer=None):
+            return {"key": album_key}
+
+        def build_problematic_file_detail_payload_for_track_path(self, track_path):
+            return {"key": "artist::paper boats"}
+
+    def stored_type(_config, album):
+        album.update({"type_key": "single", "type_chosen": True})
+        return album
+
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
+    monkeypatch.setattr(asgi_read_routes, "_is_postgres_utility_projection_request", lambda _request: True)
+    monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter",
+                        lambda seam_id, _config: type("Selection", (), {"seam_id": seam_id, "effective_backend": "postgres"})())
+    monkeypatch.setattr(asgi_read_routes, "project_album_type", stored_type)
+
+    for route, query, album_of in (
+        ("/album-details", {"album_key": "artist::paper boats"}, lambda body: body["album"]),
+        ("/utilities/problematic-files/detail", {"album_key": "artist::paper boats"}, lambda body: body),
+        ("/utilities/problematic-files/detail", {"track_path": "Paper Boats/01.mp3"}, lambda body: body),
+        ("/utilities/problematic-files/artist::paper boats", None, lambda body: body),
+    ):
+        status, _headers, body = _run_asgi_request(asgi_app, "GET", route, query=query)
+        assert status == 200, route
+        album = album_of(_decode_json(body))
+        assert (album["key"], album["type_key"], album["type_chosen"]) == ("artist::paper boats", "single", True), route
 
 
 _CUE_SHEET_PATH = "D:/Music/Owner/Untagged Rip/AlbumHaven-CUE-No-Album.cue"

@@ -449,7 +449,9 @@ function getGalleryFamilyPanelGroups() {
   const candidates = baseGroups.length ? [...baseGroups, ...getGalleryMainGroups()] : [...cachedGroups, ...getGalleryMainGroups()];
   const fallbackArtists = getGalleryMainGroups().map((group) => galleryMainGroupArtist(group)).filter(Boolean);
   const familyArtists = relatedArtists.length ? relatedArtists : fallbackArtists;
-  const names = [primaryArtist, ...familyArtists.filter((artist) => artist !== primaryArtist)];
+  // A person the library has no artist of has no albums of their own to select: only their bands.
+  const person = typeof galleryArtistFamily === 'function' && galleryArtistFamily()?.person === true;
+  const names = [...(person ? [] : [primaryArtist]), ...familyArtists.filter((artist) => artist !== primaryArtist)];
   const resolvedGroups = names.map((artist) => {
     const exactGroup = candidates.reduce((best, group) => {
       if (galleryMainGroupArtist(group) !== artist || !(group.albums?.length > 0)) return best;
@@ -893,6 +895,10 @@ function updateGalleryMainControls() {
     if (button.getAttribute('aria-checked') !== ariaChecked) button.setAttribute('aria-checked', ariaChecked);
     button.disabled = !preferenceArtist;
   });
+  document.querySelectorAll('[data-toggle-family-all-albums="1"]').forEach((button) => {
+    const ariaChecked = typeof getFamilyAllAlbumsPreference === 'function' && getFamilyAllAlbumsPreference() ? 'true' : 'false';
+    if (button.getAttribute('aria-checked') !== ariaChecked) button.setAttribute('aria-checked', ariaChecked);
+  });
   document.querySelectorAll('[data-open-non-album-tracks]').forEach((button) => {
     // Library-wide Loose Tracks is a navigation destination: always pressable (an empty library shows its empty state).
     const libraryWide = button.dataset.libraryWide === '1';
@@ -1027,7 +1033,8 @@ function buildGalleryFamilyPanelBody() {
       count,
       selected: active,
       className: 'artist-family-panel__artist',
-      modifierClassName: primary ? 'is-primary' : galleryArtistFamily() ? 'has-reasons' : '',
+      modifierClassName: primary ? 'is-primary' : '',
+      clipText: true,
       partClasses: {
         marker: 'artist-family-panel__marker',
         artwork: 'artist-family-panel__artwork',
@@ -1583,9 +1590,8 @@ function renderGalleryArtistInfo(anchor) {
   // Matched under another name: the MusicBrainz name is the title.
   const displayName = galleryArtistDisplayName(artist, group.artist_musicbrainz);
   const identities = buildGalleryArtistIdentitiesHtml(group.artist_musicbrainz);
-  const contribute = typeof buildContributionButtonHtml === 'function' ? buildContributionButtonHtml('artist', artist) : '';
   const closeAction = ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: 'Close artist information', presentation: 'bare', className: 'mobile-artist-info-close', attributes: { 'data-close-mobile-artist-info': '' } });
-  overlay.innerHTML = `${closeAction}<header>${imageUrl ? `<img class="artist-info-overlay__image" src="${escapeHtml(imageUrl)}" alt="" width="176" height="176" decoding="async" fetchpriority="high">` : '<div class="artist-info-overlay__image artist-info-overlay__image--empty" aria-hidden="true">♪</div>'}<div><span>Artist</span><h2>${escapeHtml(displayName)}</h2>${metadata ? `<div class="artist-info-overlay__metadata">${metadata}</div>` : ''}</div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-artist-info-summary${isLongBiography ? ' data-artist-info-long' : ''}>${escapeHtml(summary)} ${fullPage}</p>${biographySource}${links ? `<div class="artist-info-overlay__links">${links}</div>` : ''}${identities}${contribute}</div>`;
+  overlay.innerHTML = `${closeAction}<header>${imageUrl ? `<img class="artist-info-overlay__image" src="${escapeHtml(imageUrl)}" alt="" width="176" height="176" decoding="async" fetchpriority="high">` : '<div class="artist-info-overlay__image artist-info-overlay__image--empty" aria-hidden="true">♪</div>'}<div><span>Artist</span><h2>${escapeHtml(displayName)}</h2>${metadata ? `<div class="artist-info-overlay__metadata">${metadata}</div>` : ''}</div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-artist-info-summary${isLongBiography ? ' data-artist-info-long' : ''}>${escapeHtml(summary)} ${fullPage}</p>${biographySource}${links ? `<div class="artist-info-overlay__links">${links}</div>` : ''}${identities}</div>`;
   // A long biography that still fits in five lines needs no clamp or fade.
   const summaryElement = overlay.querySelector('[data-artist-info-long]');
   if (summaryElement && summaryElement.scrollHeight <= summaryElement.clientHeight + 1) summaryElement.removeAttribute('data-artist-info-long');

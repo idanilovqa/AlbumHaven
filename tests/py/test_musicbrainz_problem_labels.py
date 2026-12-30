@@ -1,6 +1,8 @@
 """The library owner's MusicBrainz labels as the Problematic Files index stores them in its items (0393)."""
 from __future__ import annotations
 
+import pytest
+
 from music_app.services import musicbrainz_problem_labels as labels
 
 NO_INFO, EXTRA, CORRECTION = "MBID: Album not found", "MBID: Extra local tracks", "Data Correction Needed"
@@ -54,7 +56,7 @@ def test_tracks_with_an_unclear_recording_list_the_album_with_each_track_and_why
     assert label in labels.LABELS and item["problem_reasons"] == [label]
     assert item["musicbrainz_unclear_recordings"] == {
         "album_key": "key-1", "release_mbid": release, "musicbrainz_url": f"https://musicbrainz.org/release/{release}",
-        "tracks": tracks}
+        "tracks": tracks, "finding": None}
     assert "musicbrainz_unclear_recordings" not in labels.owner_view(
         {"key": "key-1", "problem_reasons": ["Missing cover art", label], **item}, False)
     # Only a real doubt lists an album: an undecided album or a file of several songs is another label's matter.
@@ -247,3 +249,47 @@ def test_the_index_is_filled_again_for_the_one_label():
     from music_app.services import problematic_index
 
     assert int(problematic_index.BUILDER_VERSION) >= 16, "stored items still name the old label"
+
+
+def _unclear(position, title, seconds, release_title, release_seconds, fits):
+    return {"track_id": position, "disc": 1, "position": position, "title": title, "reason": "title_conflict",
+            "seconds": seconds, "release_title": release_title, "release_seconds": release_seconds, "fits": fits}
+
+
+def test_lengths_that_agree_in_place_propose_the_releases_titles_and_never_a_new_order():
+    finding, tracks = labels.unclear_recordings_finding([
+        _unclear(1, "Paper Boats", 200, "Low Tide", 201.4, [1]),
+        _unclear(2, "Low Tide", 300, "Paper Boats", 299, [2]),
+        _unclear(3, "night  ferry", 250, "Night Ferry", 250, [3])])
+
+    assert finding == "rename"
+    assert [track.get("proposed") for track in tracks] == [
+        {"field": "title", "old": "Paper Boats", "new": "Low Tide"},
+        {"field": "title", "old": "Low Tide", "new": "Paper Boats"}, None]
+
+
+def test_lengths_that_fit_only_exchanged_places_propose_those_places_and_never_a_title():
+    finding, tracks = labels.unclear_recordings_finding([
+        _unclear(1, "Paper Boats", 300, "Paper Boats", 200, [2]),
+        _unclear(2, "Low Tide", 200, "Low Tide", 300, [1])])
+
+    assert finding == "reorder"
+    assert [track["proposed"] for track in tracks] == [
+        {"field": "position", "old": 1, "new": 2}, {"field": "position", "old": 2, "new": 1}]
+
+
+@pytest.mark.parametrize("tracks", [
+    # One agrees in place and one does not: the two cases are never mixed.
+    [_unclear(1, "Paper Boats", 200, "Low Tide", 200, [1]), _unclear(2, "Low Tide", 300, "Paper Boats", 200, [1])],
+    # A length that fits two other places names no place.
+    [_unclear(1, "Paper Boats", 300, "Paper Boats", 200, [2, 3]), _unclear(2, "Low Tide", 200, "Low Tide", 300, [1])],
+    # Both would go to the same place.
+    [_unclear(1, "Paper Boats", 300, "Paper Boats", 200, [3]), _unclear(2, "Low Tide", 300, "Low Tide", 200, [3])],
+    # Nothing is known of the release at the place, or the titles already agree.
+    [_unclear(1, "Paper Boats", 300, None, None, [])],
+    [_unclear(1, "Paper Boats", 300, "paper boats", 300, [1])],
+])
+def test_anything_else_proposes_nothing(tracks):
+    finding, shown = labels.unclear_recordings_finding(tracks)
+
+    assert finding is None and not any("proposed" in track for track in shown)

@@ -14,6 +14,8 @@ from types import MappingProxyType
 
 CAPABILITY_ACTIONS = MappingProxyType({
     "view": frozenset({
+        # Everyone who sees the library prepares edits for MusicBrainz, each under their own account there.
+        "library.musicbrainz_contributions.manage",
         "app.shell.read", "app.bootstrap.read", "app.status.read",
         "library.browse.read", "library.artwork.read",
         "library.virtual_discography.read", "library.virtual_discography.create",
@@ -123,8 +125,7 @@ ACTION_GRANT_ALIASES = MappingProxyType({
     "library.album_identity.edit": frozenset({"library.metadata_matches.review"}),
     # Likewise an artist's custom sections and album types: the library's owner and its administrators edit them.
     "library.artist_subsections.manage": frozenset({"library.metadata_matches.review", "capability.admin"}),
-    # And what they prepare for MusicBrainz (Delivery 8).
-    "library.musicbrainz_contributions.manage": frozenset({"library.metadata_matches.review", "capability.admin"}),
+    "library.musicbrainz_contributions.manage": frozenset({"library.browse.read"}),
     "library.artwork.read": frozenset({"library.media.read", "library.browse.read"}),
     "library.covers.upload": frozenset({"library.covers.write"}),
     "library.covers.link": frozenset({"library.covers.write"}),

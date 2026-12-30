@@ -17,20 +17,21 @@ function bindGalleryLaneDrag(root, { targets, drop, signal }) {
     lane?.setAttribute('data-gallery-lane-over', '');
     gesture.over = lane;
   };
-  const track = () => {
-    gesture.ghost.style.transform = `translate(${gesture.x - gesture.grabX}px, ${gesture.y - gesture.grabY}px)`;
-    mark(document.elementFromPoint(gesture.x, gesture.y)?.closest('[data-gallery-lane-target]') || null);
-  };
-  const autoScroll = () => {
+  const laneUnderPointer = () => document.elementFromPoint(gesture.x, gesture.y)?.closest('[data-gallery-lane-target]') || null;
+  // Once a frame, however many moves the pointer sends: everything is read before anything is written.
+  const frame = () => {
     if (!gesture?.active) return;
-    const box = root.getBoundingClientRect();
-    const step = Math.max(0, gesture.y - (box.bottom - GALLERY_LANE_SCROLL_EDGE_PX))
-      - Math.max(0, box.top + GALLERY_LANE_SCROLL_EDGE_PX - gesture.y);
-    if (step) {
-      root.scrollTop += Math.sign(step) * Math.min(14, Math.ceil(Math.abs(step) / 4));
-      track();
+    const { top, bottom } = gesture.view;
+    const step = Math.max(0, gesture.y - (bottom - GALLERY_LANE_SCROLL_EDGE_PX))
+      - Math.max(0, top + GALLERY_LANE_SCROLL_EDGE_PX - gesture.y);
+    if (step || gesture.moved) {
+      const lane = laneUnderPointer();
+      gesture.ghost.style.transform = `translate(${gesture.x - gesture.grabX}px, ${gesture.y - gesture.grabY}px)`;
+      mark(lane);
+      gesture.moved = false;
     }
-    gesture.frame = requestAnimationFrame(autoScroll);
+    if (step) root.scrollTop += Math.sign(step) * Math.min(14, Math.ceil(Math.abs(step) / 4));
+    gesture.frame = requestAnimationFrame(frame);
   };
   const end = () => {
     if (!gesture) return;
@@ -50,17 +51,17 @@ function bindGalleryLaneDrag(root, { targets, drop, signal }) {
     if (!lanes.length) { end(); return; }
     suppressClick = true;
     const box = card.getBoundingClientRect();
+    const view = root.getBoundingClientRect();
     const ghost = card.cloneNode(true);
     ghost.classList.add('gallery-lane-ghost');
     ghost.setAttribute('aria-hidden', 'true');
-    ghost.style.cssText = `left:${box.left}px;top:${box.top}px;width:${box.width}px`;
+    ghost.style.cssText = `left:${box.left}px;top:${box.top}px;width:${box.width}px;transform:translate(${gesture.x - gesture.grabX}px, ${gesture.y - gesture.grabY}px)`;
     root.append(ghost);
     lanes.forEach((lane) => lane.setAttribute('data-gallery-lane-target', ''));
     card.setAttribute('data-gallery-lane-dragged', '');
-    Object.assign(gesture, { active: true, targets: lanes, ghost, over: null });
+    Object.assign(gesture, { active: true, targets: lanes, ghost, view, over: null, moved: true });
     card.setPointerCapture(gesture.pointerId);
-    track();
-    autoScroll();
+    gesture.frame = requestAnimationFrame(frame);
   };
 
   root.addEventListener('pointerdown', (event) => {
@@ -75,14 +76,17 @@ function bindGalleryLaneDrag(root, { targets, drop, signal }) {
     if (gesture?.pointerId !== event.pointerId) return;
     gesture.x = event.clientX;
     gesture.y = event.clientY;
-    if (gesture.active) { track(); return; }
+    if (gesture.active) { gesture.moved = true; return; }
     const distance = Math.hypot(gesture.x - gesture.grabX, gesture.y - gesture.grabY);
     if (gesture.touch ? distance > GALLERY_LANE_HOLD_TOLERANCE_PX : !(event.buttons & 1)) end();
     else if (!gesture.touch && distance > GALLERY_LANE_DRAG_DISTANCE_PX) begin();
   }, { signal });
   root.addEventListener('pointerup', (event) => {
     if (gesture?.pointerId !== event.pointerId) return;
-    const { card, over } = gesture;
+    const { card } = gesture;
+    // The lane under the pointer now, not the last frame's.
+    if (gesture.active) { gesture.x = event.clientX; gesture.y = event.clientY; }
+    const over = gesture.active ? laneUnderPointer() : null;
     end();
     if (over) drop(card, over);
   }, { signal });

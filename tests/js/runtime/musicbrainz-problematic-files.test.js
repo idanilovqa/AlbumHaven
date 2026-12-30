@@ -785,7 +785,37 @@ test('tracks with an unclear recording are listed with why, and each opens its S
   assert.match(html, /MusicBrainz has another artist at this place/);
   assert.match(html, /The edition has no recording at this place/);
   assert.match(html, /MusicBrainz did not answer in several attempts/);
-  assert.match(html, /data-open-musicbrainz-url="https:\/\/musicbrainz\.org\/release\/r1"/);
+  assert.match(html, /The recording of these tracks is not known\./);
+});
+
+test('the unclear-recordings table says what is proposed per row: a title where lengths agree in place, a place where they show another order', () => {
+  const { context } = loadContext();
+  // As a PC shows it: the cell a phone shows in place of three is left out.
+  const cells = (html) => html.replace(/<div role="cell" data-cdt-column="compared"[\s\S]*?<\/span><\/span><\/div>/g, '').match(/<div role="row" class="compact-data-table-row[\s\S]*?(?=<div role="row"|$)/g)
+    .map((row) => row.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+  const detail = (finding, tracks) => context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Recordings unclear'],
+    musicbrainz_unclear_recordings: { album_key: 'k1', release_mbid: 'r1', musicbrainz_url: '', finding, tracks } });
+  const renamed = detail('rename', [
+    { track_id: 31, disc: 1, position: 1, title: 'Paper Boats', reason: 'title_conflict', seconds: 200, release_title: 'Low <Tide>', release_seconds: 201,
+      proposed: { field: 'title', old: 'Paper Boats', new: 'Low <Tide>' } },
+    { track_id: 32, disc: 1, position: 2, title: 'night ferry', reason: 'title_conflict', seconds: 250, release_title: 'Night Ferry', release_seconds: 250 }]);
+  assert.match(renamed, /Same lengths in place; MusicBrainz has other titles for these tracks\./);
+  assert.match(renamed, /#[\s\S]*Your track[\s\S]*On MusicBrainz[\s\S]*Length[\s\S]*Proposed/);
+  const [first, second] = cells(renamed);
+  assert.match(first, /^1 Paper Boats Low &lt;Tide&gt; 3:20 Track title: Paper Boats \u2192 Low &lt;Tide&gt;$/);
+  // Titles that agree are not marked, and a row with nothing proposed says why it is listed.
+  assert.match(second, /^2 night ferry Night Ferry 4:10 MusicBrainz has another title at this place$/);
+  assert.equal((renamed.match(/alert-label--warning/g) || []).length, 2, 'only the differing title, in its own cell and in the phone\'s; lengths within two seconds agree');
+  // A phone keeps the table: the MusicBrainz side, the length and the proposal stand in one cell.
+  assert.match(renamed, /data-cdt-mobile="grouped"/);
+  assert.match(renamed, /data-cdt-column="compared" data-cdt-visibility="mobile"[\s\S]*?Low &lt;Tide&gt;[\s\S]*?3:20[\s\S]*?Track title: Paper Boats/);
+  const reordered = detail('reorder', [
+    { track_id: 31, disc: 1, position: 3, title: 'Paper Boats', reason: 'length_conflict', seconds: 300, release_title: 'Paper Boats', release_seconds: 200,
+      proposed: { field: 'position', old: 3, new: 5 } }]);
+  assert.match(reordered, /The lengths show these files stand in another order than the release\./);
+  assert.match(cells(reordered)[0], /^3 Paper Boats Paper Boats 5:00 3:20 Position: 3 \u2192 5$/);
+  assert.doesNotMatch(reordered, /Track title:/);
+  assert.match(reordered, /data-open-song-info="31"/);
 });
 
 test('MusicBrainz labels are red for a problem and yellow for a suggestion or a MusicBrainz-side gap, wherever they show', () => {

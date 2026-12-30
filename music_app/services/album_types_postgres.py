@@ -105,15 +105,39 @@ def project_album_types(config: Mapping[str, object], payload: object, *,
     return payload
 
 
-_CHOOSABLE_SQL = _active_library_cte() + """
-    select albums.id as album_id, albums.album_key
-    from active_library
-    join library.local_albums albums on albums.library_id = active_library.library_id
-     and albums.album_key = any(%(album_keys)s::text[])
-    join library.local_album_types types on types.album_id = albums.id
-    where types.album_type = 'unknown' or types.source = 'user'
-    order by albums.id
-    for update of albums;
+def project_album_type(config: Mapping[str, object], album: object, *,
+                       connect: Callable[[str], Any] | None = None) -> object:
+    """Add its stored type to one album's own payload (Album Details, a Problematic Files detail), with one keyed
+    read. An entry that is no album of the library, or a failed read, leaves the payload as it is."""
+    key = str(album.get("key") or "") if isinstance(album, MutableMapping) else ""
+    database_url = _database_url(config)
+    if not key or not database_url:
+        return album
+    try:
+        with (connect or pooled_connection)(database_url) as connection:
+            rows = connection.execute(_TYPES_SQL, {"album_keys": [key]}).fetchall()
+    except Exception as error:
+        _LOGGER.warning("An album was sent without its type (%s).", type(error).__name__)
+        return album
+    for row in map(_row_mapping, rows):
+        album.update(_type_fields(row))
+    return album
+
+
+# The albums whose type may be chosen, each locked as the refresh of a source's answer locks it (0602): a save
+# and an answer for one album take turns, and an album typed by a source while the save waited is not listed.
+# The album itself is locked first, as a scan does it, so that a save and a removal cannot wait for each other.
+_CHOOSABLE_SQL = _active_library_cte() + """, named as materialized (
+      select albums.id as album_id, albums.album_key
+      from active_library
+      join library.local_albums albums on albums.library_id = active_library.library_id
+       and albums.album_key = any(%(album_keys)s::text[])
+      order by albums.id
+      for update of albums
+    )
+    select named.album_id, named.album_key
+    from library.lock_choosable_album_types(array(select album_id from named)) choosable(album_id)
+    join named using (album_id);
 """
 _CLEAR_SQL = "delete from library.local_album_type_choices where album_id = any(%(album_ids)s::bigint[]);"
 _CHOOSE_SQL = """

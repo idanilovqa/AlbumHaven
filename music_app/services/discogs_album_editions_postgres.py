@@ -102,24 +102,26 @@ _ALBUMS = f"""
     order by albums.id
 """
 
-# A job already active for one of the albums: one that runs may have read the values from before the change, so it is
-# followed by another (``corrected_meanwhile``). Its row stays locked until the change is saved, so it neither starts
-# nor ends in between.
+# ``told``: a job already active for one of the albums. One that runs may have read the values from before the change, so
+# it is followed by another (``corrected_meanwhile``). Its row stays locked until the change is saved, so it neither
+# starts nor ends in between.
+# Then one job for each artist of the albums (an album without one has its own) that has a stored answer: an album never
+# compared is asked for when its artist's releases are decided. The insert waits for ``told`` by counting it, and does
+# not see its changes; the unique indexes of active jobs, which it asks, hold every row as it is now. So a job that
+# ended while ``told`` waited for its row gets its successor, and an active one no second beside it.
 _CORRECTED_MEANWHILE = "album_corrected_meanwhile"
-_TELL_ACTIVE_JOBS = _active_library_cte() + f"""
-    update ops.metadata_enrichment_jobs jobs
-    set reason = case when jobs.state = 'leased' then '{_CORRECTED_MEANWHILE}' else jobs.reason end
-    from active_library
-    join library.local_albums albums
-      on albums.library_id = active_library.library_id and albums.album_key = any(%(album_keys)s::text[])
-    where jobs.library_id = albums.library_id and jobs.job_kind = %(job_kind)s
-      and jobs.state in ('queued', 'leased', 'retry_wait')
-      and (jobs.local_artist_id = albums.artist_id or jobs.local_album_id = albums.id);
-"""
-
-# One job for each artist of the albums (an album without one has its own) that has a stored answer: an album never
-# compared is asked for when its artist's releases are decided.
-_FOLLOW_CORRECTIONS = _active_library_cte() + """
+_FOLLOW_CORRECTIONS = _active_library_cte() + f"""
+    , told as (
+      update ops.metadata_enrichment_jobs jobs
+      set reason = case when jobs.state = 'leased' then '{_CORRECTED_MEANWHILE}' else jobs.reason end
+      from active_library
+      join library.local_albums albums
+        on albums.library_id = active_library.library_id and albums.album_key = any(%(album_keys)s::text[])
+      where jobs.library_id = albums.library_id and jobs.job_kind = %(job_kind)s
+        and jobs.state in ('queued', 'leased', 'retry_wait')
+        and (jobs.local_artist_id = albums.artist_id or jobs.local_album_id = albums.id)
+      returning jobs.id
+    )
     insert into ops.metadata_enrichment_jobs (
       library_id, local_artist_id, local_album_id, target_kind, job_kind, reason, state, next_attempt_at,
       created_at, updated_at)
@@ -131,6 +133,7 @@ _FOLLOW_CORRECTIONS = _active_library_cte() + """
       on albums.library_id = active_library.library_id and albums.album_key = any(%(album_keys)s::text[])
     join library.local_album_discogs_editions stored
       on stored.library_id = albums.library_id and stored.album_key = albums.album_key
+    where (select count(*) from told) >= 0
     on conflict do nothing;
 """
 
@@ -147,9 +150,7 @@ def follow_corrected_values(connection: Any, album_keys: Collection[str]) -> Non
     """Albums whose corrected values changed (shown, written or undone) are looked at again, in the caller's
     transaction. The job compares those whose values now differ from the ones their answer is for."""
     if album_keys:
-        params = {"album_keys": list(album_keys), "job_kind": JOB_KIND}
-        connection.execute(_TELL_ACTIVE_JOBS, params)
-        connection.execute(_FOLLOW_CORRECTIONS, params)
+        connection.execute(_FOLLOW_CORRECTIONS, {"album_keys": list(album_keys), "job_kind": JOB_KIND})
 
 
 class DiscogsAlbumEditionsPostgresRepository(EnrichmentJobQueue):

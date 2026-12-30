@@ -38,9 +38,15 @@ function buildAlbumDetailsRomanizedArtistHtml(romanized) {
   return latin ? `<div class="album-details-header__romanized">(${escapeHtml(latin)})</div>` : '';
 }
 
-// MusicBrainz's release type ("Live", "EP • Live") wins over the local tag.
+// The first source that has a type: the one the user chose, MusicBrainz's release type ("Live", "EP • Live"), the
+// file's own tag, the type the library stored for the album, and only then the plain word. A tag of "ALBUM" is also
+// what an untagged album carries, so it counts last; a studio album is an "Album" here, as MusicBrainz names it.
 function albumDetailsReleaseType(album) {
-  return album?.musicbrainz_release?.type_label || album?.release_type || 'ALBUM';
+  const label = typeof galleryAlbumTypeLabel === 'function' ? galleryAlbumTypeLabel(album) : '';
+  const stored = label === 'Studio' ? 'Album' : label;
+  const tagged = String(album?.release_type || '').trim();
+  return (album?.type_chosen && stored) || album?.musicbrainz_release?.type_label
+    || (tagged.toUpperCase() === 'ALBUM' ? '' : tagged) || stored || tagged || 'ALBUM';
 }
 
 // The duplicate copy a card stands for (owner 2026-12-07): every card of a duplicated album lists the same copies,
@@ -1061,18 +1067,13 @@ function buildAlbumDetailsBonusDiscHtml(album, { inline = false } = {}) {
     : `<div class="album-details-series" data-album-details-bonus-disc><div class="section-split-label">Bonus disc of</div><span class="album-details-series__names">${text}</span></div>`;
 }
 
-// What this album could add to MusicBrainz, for whoever prepares its edits (Delivery 8).
-function buildAlbumDetailsContributeHtml(album) {
-  const button = typeof buildContributionButtonHtml === 'function' ? buildContributionButtonHtml('album_key', album?.key) : '';
-  return button ? `<div class="album-details-series" data-album-details-contribute>${button}</div>` : '';
 }
 
 // Web: under the cover. Phone: below the track table; the header never grows.
 function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
-  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc], #track-modal [data-album-details-contribute]')
+  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc]')
     .forEach((block) => block.remove());
-  const html = buildAlbumDetailsBonusDiscHtml(album, { inline: !mobile }) + buildAlbumDetailsSeriesHtml(album, { inline: !mobile })
-    + buildAlbumDetailsContributeHtml(album);
+  const html = buildAlbumDetailsBonusDiscHtml(album, { inline: !mobile }) + buildAlbumDetailsSeriesHtml(album, { inline: !mobile });
   if (!html) return;
   if (mobile) list?.insertAdjacentHTML('afterend', html);
   else cover?.insertAdjacentHTML('beforeend', html);

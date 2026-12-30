@@ -26,7 +26,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from music_app.services.album_part_carry_over import (
-    ARTWORK_ON_JOIN_SQL, COVER_ON_JOIN_SQL, joined_parts_sql)
+    ARTWORK_ON_JOIN_SQL, COVER_ON_JOIN_SQL, further_covers_sql, joined_parts_sql)
 from music_app.services.musicbrainz_album_filing import FILED
 
 
@@ -358,14 +358,16 @@ KINDS = (
             select 1 from library.local_album_additional_artworks held where held.album_id = part.id and not exists (
               select 1 from library.local_album_additional_artworks own where own.album_id = base.id
                 and (own.cover_path, own.remote_url) is not distinct from (held.cover_path, held.remote_url)))"""),)),
+    # An origin 'user' alone is carried where nothing else is, but it proves no choice: it is not named when dropped.
     Kind("holds_chosen_cover",
-         "(select album.metadata ->> 'cover_selection_origin' as origin) held where held.origin = 'user'",
+         "(select album.metadata) held where held.metadata ->> 'cover_selection_origin' = 'user'"
+         " or library.cover_is_chosen(held.metadata)",
          (COVER_ON_JOIN_SQL,),
-         (("cover", """part.metadata ->> 'cover_selection_origin' = 'user'
-        and (base.metadata ->> 'cover_selection_origin' = 'user'
-             and (base.cover_path, base.metadata ->> 'remote_cover_url', base.metadata -> 'selected_covers')
+         (("cover", f"""library.cover_is_chosen(part.metadata)
+        and (library.cover_is_chosen(base.metadata)
+             and (base.cover_path, base.metadata ->> 'remote_cover_url', {further_covers_sql("base.metadata")})
                  is not distinct from
-                 (part.cover_path, part.metadata ->> 'remote_cover_url', part.metadata -> 'selected_covers'))
+                 (part.cover_path, part.metadata ->> 'remote_cover_url', {further_covers_sql("part.metadata")}))
             is not true"""),)),
     # Never carried. Without a single successor it is lost when no other album is left under it.
     Kind("holds_separate_release", _MARKED.format("album"), (),

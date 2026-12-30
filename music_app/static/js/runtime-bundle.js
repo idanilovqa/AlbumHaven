@@ -42183,7 +42183,9 @@ function buildMusicBrainzUnclearRecordingsHtml(unclear) {
       const lengths = remote && own && Math.abs(Number(track.seconds) - Number(track.release_seconds)) > 2
         ? `${escapeHtml(own)} ${musicBrainzDifferingHtml(remote)}` : escapeHtml(own || remote);
       const proposal = change ? escapeHtml(`${change.field === 'position' ? 'Position' : 'Track title'}: ${change.old ?? ''} \u2192 ${change.new ?? ''}`)
-        : escapeHtml(MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] || '');
+        : escapeHtml(track.artist && track.release_artist
+          ? `Artist on MusicBrainz: ${track.release_artist}; in your file: ${track.artist}`
+          : MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] || '');
       return {
         track: escapeHtml(track.position || ''),
         title: ButtonComponent.renderButton({ label: track.title || '—', className: 'ui-text-link', title: 'Song info',
@@ -62682,10 +62684,7 @@ function songInfoCorrectionHtml(page) {
     placeholder: 'Paste recording URL or MBID', attribute: 'data-song-info-recording' })}
     ${buildDetailSearchLinksHtml({ artist: track.artist, title: track.title, type: 'recording' })}
     <div class="song-info__actions">${ButtonComponent.renderButton({ label: 'Save recording', size: 'small', attributes: { 'data-song-info-save': '1' } })}${
-    page.decision_source === 'manual' ? ButtonComponent.renderButton({ label: 'Use automatic match', size: 'small', attributes: { 'data-song-info-clear': '1' } }) : ''}</div>
-    ${page.tags_proposable ? `${buildUtilitySectionHeading('Tags')}<div class="song-info__actions">${ButtonComponent.renderButton({
-    label: 'Propose album tags', size: 'small', title: 'Lists recording and work IDs, composers and lyricists in the Edits Queue for approval',
-    attributes: { 'data-song-info-propose': '1' } })}</div>` : ''}`;
+    page.decision_source === 'manual' ? ButtonComponent.renderButton({ label: 'Use automatic match', size: 'small', attributes: { 'data-song-info-clear': '1' } }) : ''}</div>`;
 }
 
 
@@ -62716,13 +62715,6 @@ async function requestSongInfoDetails(page) {
   if (!page.details_pending || !page.can_request) return;
   await fetch(`/api/songs/${encodeURIComponent(page.track.track_id)}/lookup${songInfoQuery(page.track.song)}`, { method: 'POST', headers: { Accept: 'application/json' } })
     .catch(() => {});
-}
-
-async function proposeSongInfoTags(trackId) {
-  const response = await fetch(`/api/songs/${encodeURIComponent(trackId)}/tag-proposals`, { method: 'POST', headers: { Accept: 'application/json' } })
-    .catch(() => null);
-  showToast(response?.ok ? 'The Edits Queue will list this album’s MusicBrainz tags for approval.'
-    : 'The tags were not requested. Try again shortly.', response?.ok ? 'success' : 'error', 3200);
 }
 
 let songInfoLoad = 0;
@@ -62768,7 +62760,6 @@ async function handleSongInfoClick(event, content, page) {
     return;
   }
   if (event.target.closest?.('[data-song-info-refresh]')) { await openSongInfo(trackId, page.track.song); return; }
-  if (event.target.closest?.('[data-song-info-propose]')) { await proposeSongInfoTags(trackId); return; }
   const clear = event.target.closest?.('[data-song-info-clear]');
   const save = event.target.closest?.('[data-song-info-save]');
 

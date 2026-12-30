@@ -3,8 +3,9 @@ const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Row 11, with one action beside No: "Saving makes a new album". When the rename
-// also no longer matches MusicBrainz (rows 7–8), the two are one dialog: No / Save anyway /
-// Save anyway & Unlink, the last only with match review; its answer goes with the save, with no second confirm.
+// also no longer matches MusicBrainz (rows 7–8), the two are one dialog: No /
+// Save anyway & Unlink (only with match review) / Save anyway, the solid action last on the right; its answer goes
+// with the save, with no second confirm.
 const root = path.join(__dirname, '..', '..');
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
 const DIALOG = read('music_app/templates/partials/app-form-modal.html')
@@ -147,7 +148,7 @@ test('a rename that is a new album and no longer matches MusicBrainz asks once, 
   await expect(dialog(page).locator('.musicbrainz-differs-list li')).toHaveText(
     ['Album: MusicBrainz: Signal Atlas → Signal Atlas Demos']);
   await expect(dialog(page).locator('.navigation-tree--choice .navigation-tree-item')).toHaveCount(2);
-  await expect(actions(page)).toHaveText(['No', 'Save anyway', 'Save anyway & Unlink']);
+  await expect(actions(page)).toHaveText(['No', 'Save anyway & Unlink', 'Save anyway']);
 });
 
 test('Save anyway & Unlink saves with Unlink', async ({ page }) => {
@@ -165,7 +166,7 @@ test('without match review there is no Unlink', async ({ page }) => {
 test('a suggestion equal to the matched release saves with no MusicBrainz answer', async ({ page }) => {
   await apply(page, { answer: NEW, review: true });
   await dialog(page).locator('.navigation-tree--choice .navigation-tree-item').first().click();
-  await expect(actions(page)).toHaveText(['No', 'Save', 'Save anyway & Unlink']);
+  await expect(actions(page)).toHaveText(['No', 'Save anyway & Unlink', 'Save']);
   await dialog(page).locator('#app-form-submit').click();
   expect(await page.evaluate(() => window.result)).toEqual({ musicbrainzChoice: '' });
 });

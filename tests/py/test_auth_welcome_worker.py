@@ -186,7 +186,7 @@ def test_welcome_worker_failure_does_not_end_owned_loop_or_duplicate_start():
     logged = []
     async def scenario():
         worker = module.WelcomeMailWorker(repository=repository, config=CONFIG,
-            poll_seconds=0.01, logger=SimpleNamespace(warning=lambda message: logged.append(message)))
+            poll_seconds=0.01, logger=SimpleNamespace(warning=lambda message, *args: logged.append(message % args)))
         worker.start()
         first = worker.task
         worker.start()
@@ -197,7 +197,7 @@ def test_welcome_worker_failure_does_not_end_owned_loop_or_duplicate_start():
             await asyncio.wait_for(worker.stop(), 2)
         assert worker.task is None
     asyncio.run(scenario())
-    assert logged and all("private database value" not in message for message in logged)
+    assert logged == ["Welcome retry pass failed (RuntimeError)."], "The log names the kind of error, never its text"
 
 
 def test_disabled_welcome_runtime_does_not_construct_repository(monkeypatch):

@@ -138,8 +138,9 @@ class WelcomeMailWorker:
         while not self._stopping.is_set():
             try:
                 await self.run_once()
-            except Exception:
-                self._logger.warning("Welcome retry pass failed.")
+            except Exception as error:
+                # The kind only: a database error's text can name the server and its user.
+                self._logger.warning("Welcome retry pass failed (%s).", type(error).__name__)
             try:
                 await asyncio.wait_for(self._stopping.wait(), timeout=self._poll_seconds)
             except asyncio.TimeoutError:

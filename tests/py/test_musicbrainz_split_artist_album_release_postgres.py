@@ -18,7 +18,7 @@ from tests.py.test_musicbrainz_album_flags_postgres import _run
 from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, OTHER, RELEASE, _outcome, _seed
 
 LISTED_AGAIN = next((Path(__file__).resolve().parents[2] / "migrations" / "postgres").glob("0967_*.sql"))
-ITS_YEAR = LISTED_AGAIN.with_name("0974_ask_again_albums_beside_a_group_of_their_year.sql")
+ITS_YEAR = LISTED_AGAIN.with_name("0978_ask_again_albums_beside_a_group_of_their_year.sql")
 SECOND = "00000000-0000-4000-8000-0000000000a9"
 
 

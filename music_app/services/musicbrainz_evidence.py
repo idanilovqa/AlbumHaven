@@ -67,6 +67,14 @@ _NUMBER_WORDS.update({word: 10 * index for index, word in enumerate(
     "twenty thirty forty fifty sixty seventy eighty ninety".split(), start=2)})
 _SPACELESS = "#"  # folded keys hold only word characters and spaces
 _CYRILLIC = re.compile(r"[\u0400-\u04ff]")
+# Cyrillic and Greek letters drawn like a Latin one, by the Latin letter each looks like.
+_LOOKALIKE_LETTERS = str.maketrans(
+    "\u0410\u0411\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0423\u0425\u0406\u0408\u0405"
+    "\u0430\u0435\u043a\u043c\u043e\u0440\u0441\u0442\u0443\u0445\u0456\u0458\u0455"
+    "\u0391\u0392\u0395\u0396\u0397\u0399\u039a\u039c\u039d\u039f\u03a1\u03a4\u03a5\u03a7\u03bf",
+    "ABBEKMHOPCTYXIJS" "aekmopctyxijs" "ABEZHIKMNOPTYXo")
+# Latin letters that no Cyrillic letter looks like: a word with one is no Cyrillic word with a slip.
+_LATIN_ALONE = re.compile(r"[bdfghlnqrsuvwzDFGLNQRSUVWZ]")
 _LATIN = re.compile(r"[a-zA-Z]")
 _GREEK = re.compile(r"[\u0370-\u03ff]")
 
@@ -80,6 +88,30 @@ _NUMERO_DEGREE = re.compile(r"\bn°")
 _REMEMBERED_TITLES = 8192
 
 
+def with_latin_letters(text: str, tag: object = "") -> str:
+    """``text`` with the letters of another script that stand in a Latin word for the ones they look like ("Lantern"
+    with a Cyrillic "\u0435") as those. A word is Latin where most of its letters are, or where ``tag`` has it so; one that
+    ``tag`` has as it is stays, and so does a word with a letter that looks like no Latin one. A word with no Latin
+    letter at all is one only by the tag, in a text that has no other word of its script."""
+    if not _GREEK_OR_CYRILLIC.search(text):
+        return text
+    own = set(re.findall(r"\w+", str(tag or "")))
+    tagged = {word.casefold() for word in own}
+
+    def latin(word: str, *, whole: bool) -> str:
+        plain = word.translate(_LOOKALIKE_LETTERS)
+        if plain == word or word in own or _GREEK_OR_CYRILLIC.search(plain):
+            return word
+        letters, others = sum(map(str.isalpha, word)), len(_GREEK_OR_CYRILLIC.findall(word))
+        by_tag = plain.casefold() in tagged and (whole or letters > others)
+        return plain if by_tag or letters > 2 * others and _LATIN_ALONE.search(word) else word
+
+    every = re.sub(r"\w+", lambda word: latin(word[0], whole=True), text)
+    if not _GREEK_OR_CYRILLIC.search(every):
+        return every
+    return re.sub(r"\w+", lambda word: latin(word[0], whole=False), text)
+
+
 def fold(value: object) -> str:
     """Lower-case words of letters and digits: no accents, no punctuation, one script."""
     return _fold(str(value or ""))
@@ -87,7 +119,7 @@ def fold(value: object) -> str:
 
 @lru_cache(maxsize=2 * _REMEMBERED_TITLES)
 def _fold(value: str) -> str:
-    text = unicodedata.normalize("NFKC", value).casefold()
+    text = with_latin_letters(unicodedata.normalize("NFKC", value)).casefold()
     # "N°" writes the ordinal "Nº" (numero) with a degree sign.
     text = _NUMERO_DEGREE.sub("no", text)
     # Accents go first, so accented Greek and Cyrillic letters reach the table too.

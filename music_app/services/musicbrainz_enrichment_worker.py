@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import uuid
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from music_app.services.discogs_metadata import DiscogsMetadataClient, discogs_get_json, discogs_rests, has_discogs_key
 from music_app.services import foreground_requests
@@ -36,6 +37,8 @@ from music_app.services.musicbrainz_series_wikipedia import SeriesWikipediaProce
 from music_app.services.musicbrainz_series_wikipedia_postgres import SeriesWikipediaPostgresRepository
 from music_app.services.track_identity_postgres import TrackIdentityPostgresRepository
 from music_app.services.track_identity_worker import TrackIdentityProcessor, track_identity_enabled
+
+_READINGS_EVERY = timedelta(minutes=1)
 
 
 class MusicBrainzEnrichmentWorker:
@@ -237,14 +240,21 @@ class MusicBrainzEnrichmentChain:
 
     The Discogs lookups of single albums do not wait for MusicBrainz to go idle: the lane ``discogs_lane`` takes one
     first whenever their queue has entries, and a ``lone_lane`` takes one after each MusicBrainz step. No other
-    lane asks Discogs while MusicBrainz work is queued, so none waits on Discogs' request pacing."""
+    lane asks Discogs while MusicBrainz work is queued, so none waits on Discogs' request pacing.
+
+    ``store_latin_readings`` (no request to anyone) stores one batch of due Latin readings after a job, at most once a
+    minute for all lanes, so a title corrected during a long queue does not wait for its end. An idle queue stores
+    them in the albums' own step."""
 
     def __init__(self, artist_processor, album_processor, fallback_processor=None, lookups=None,
                  now: Callable[[], datetime] | None = None, series_processor=None, decision_passes=None,
                  album_discogs_processor=None, discogs_identity_processor=None, discogs_editions_processor=None,
                  discogs_rests: Callable[[], bool] | None = None, track_identity_processor=None,
                  discogs_lane: str | None = None, lone_lane: bool = False, loose_tracks_processor=None,
-                 untagged_folders_processor=None) -> None:
+                 untagged_folders_processor=None,
+                 store_latin_readings: Callable[[], object] | None = None) -> None:
+        self._store_latin_readings = store_latin_readings
+        self._readings_lock, self._readings_after = threading.Lock(), None
         self._untagged_folders = untagged_folders_processor
         self._loose_tracks = loose_tracks_processor
         self._discogs_lane, self._lone_lane, self._discogs_was_last = discogs_lane, lone_lane, False
@@ -264,6 +274,27 @@ class MusicBrainzEnrichmentChain:
         self._now = now or (lambda: datetime.now(timezone.utc))
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
+        result = self._next_step(worker_id=worker_id)
+        if result.get("processed"):
+            self._store_due_readings()
+        return result
+
+    def _store_due_readings(self) -> None:
+        if self._store_latin_readings is None or not self._readings_lock.acquire(blocking=False):
+            return
+        try:
+            now = self._now()
+            if self._readings_after is not None and now < self._readings_after:
+                return
+            self._readings_after = now + _READINGS_EVERY
+            self._store_latin_readings()
+        except Exception as error:
+            # The job is done and its matching goes on. The type only: a message can carry a title.
+            logging.getLogger(__name__).warning("Latin readings were not stored (%s).", type(error).__name__)
+        finally:
+            self._readings_lock.release()
+
+    def _next_step(self, *, worker_id: str) -> dict[str, object]:
         if self._track_identity is not None:
             # A song page somebody has open waits for this answer.
             result = self._track_identity.process_asked()
@@ -371,6 +402,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object], progres
         user_agent=str(config.get("MUSICBRAINZ_USER_AGENT") or "Album Haven"),
     )
     discogs = discogs_client(config)
+    releases = MusicBrainzReleaseIdentityPostgresRepository(config)
     worker_id = f"musicbrainz-{uuid.uuid4()}"
     concurrency = int(config.get("MUSICBRAINZ_ENRICHMENT_CONCURRENCY") or 1)
     processor = MusicBrainzEnrichmentChain(
@@ -380,7 +412,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object], progres
             resolve_artist=resolve_artist,
         ),
         MusicBrainzAlbumReleaseProcessor(
-            repository=MusicBrainzReleaseIdentityPostgresRepository(config),
+            repository=releases,
             client=client,
             discogs=discogs,
         ),
@@ -394,7 +426,8 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object], progres
         untagged_folders_processor=_untagged_folders_processor(config, client),
         series_processor=SeriesWikipediaProcessor(repository=SeriesWikipediaPostgresRepository(config),
                                                   musicbrainz=client),
-        decision_passes=OneTimeDecisionPasses(MusicBrainzReleaseIdentityPostgresRepository(config), client=client),
+        decision_passes=OneTimeDecisionPasses(releases, client=client),
+        store_latin_readings=releases.refresh_latin_titles,
         track_identity_processor=TrackIdentityProcessor(repository=TrackIdentityPostgresRepository(config),
                                                         client=client, progress=progress)
         if track_identity_enabled(config) else None,

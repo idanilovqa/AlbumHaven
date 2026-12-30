@@ -79,7 +79,7 @@ export class TrackModal extends BasePage {
     this.header = this.dialog.locator('.album-details-header');
     this.headerTags = this.header.locator('.album-details-header__tag');
     this.headerReleaseType = this.header.locator('.album-details-header__release-type');
-    this.headerGenreList = this.header.locator('.album-details-header__genres');
+    this.headerGenrePills = this.header.locator('.album-details-header__genres > .ui-metadata-pill--genre:visible');
     // The release pages under the album art (MusicBrainz, Discogs).
     this.releasePageLinks = this.dialog.locator('.album-details-service-links .ui-external-link');
     this.headerActions = this.dialog.locator('.album-details-header__actions .action-button');

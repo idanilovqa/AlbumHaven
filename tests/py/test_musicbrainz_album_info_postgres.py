@@ -375,6 +375,23 @@ def test_clear_unlinks_the_album_and_a_second_clear_changes_nothing(album):
     assert album["rows"]("select 1 from library.local_album_release_unlinks") == [], "a later save ends unlinked"
 
 
+def test_picking_the_refused_release_ends_the_no_and_clearing_it_again_unlinks_the_album_whole(album):
+    """An album that took songs of an unlinked one refuses that release alone (0973) until the user says otherwise."""
+    assert album["save"](_verified()) == "saved"
+    assert album["save"](None, at=NOW + timedelta(hours=1)) == "saved"
+    with isolatedPostgres._connect(album["setup_url"]) as connection:
+        connection.execute("update library.local_album_release_unlinks set only_this_release = true")
+
+    assert album["save"](_verified(), at=NOW + timedelta(hours=2)) == "saved"
+    assert [str(row["release_mbid"]) for row in album["rows"](
+        "select release_mbid from library.local_album_musicbrainz_releases")] == [RELEASE]
+    assert album["rows"]("select 1 from library.local_album_release_unlinks") == []
+
+    assert album["save"](None, at=NOW + timedelta(hours=3)) == "saved"
+    assert [(str(row["unlinked_release_mbid"]), row["only_this_release"]) for row in album["rows"](
+        "select unlinked_release_mbid, only_this_release from library.local_album_release_unlinks")] == [(RELEASE, False)]
+
+
 def _credit(album, name, kind="owner", album_key="info-album"):
     """The album credits ``name``, whom the library then lists."""
     album["rows"](f"""

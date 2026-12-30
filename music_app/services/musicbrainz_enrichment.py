@@ -1499,9 +1499,10 @@ def _better_fitting_group(album: dict[str, object], best: dict[str, object], oth
     """Another of the artist's release groups titled as near the album whose lengths fit the files better: more
     of them within 3 s, or as many and a median more than ``_MEDIAN_ALIKE`` closer. Between equal fits the
     album's year decides (``named_years``): a group first released in it wins over one that neither began nor has a
-    certain edition then. A release lacking a file ``best`` holds never wins. Each group speaks by its best edition,
-    the chosen one's by a disc of a larger edition too. Nothing is asked when every length of ``best`` fits already,
-    unless a rival is of the album's year or another recording of the album holds the same group (``contested``)."""
+    certain edition then; that edition must fit the files as well as the group does, or list no lengths.
+    A release lacking a file ``best`` holds never wins. Each group speaks by its best edition, the chosen one's by a
+    disc of a larger edition too. Nothing is asked when every length of ``best`` fits already, unless a rival is of
+    the album's year or another recording of the album holds the same group (``contested``)."""
     tracks = album.get("tracks") or []
     release = {"media": [{"position": 1, "tracks": [{**track, "position": n} for n, track in enumerate(
         best["remote"].get("tracks") or [], start=1)]}]}
@@ -1518,9 +1519,10 @@ def _better_fitting_group(album: dict[str, object], best: dict[str, object], oth
         if not of_its_year(best["group"].get("first_release_date")) else []
     if near == len(tracks) and not by_year and not contested or not rivals or mirror.remaining <= _RETRY_RESERVE:
         return None
+    reissues = []  # The fits of the chosen group's editions of the album's year.
     for _held, own_near, own_median, trial in _certain_editions(album, best, mirror, discs=True):
         if of_its_year(trial["edition_date"]):
-            by_year = []  # A reissue of the chosen group's in the album's year.
+            reissues.append((own_near, own_median))
         if (own_near, -own_median) > (near, -median):
             near, median = own_near, own_median
     chosen, alike = None, None
@@ -1530,7 +1532,9 @@ def _better_fitting_group(album: dict[str, object], best: dict[str, object], oth
             if its_held >= held and (its_near > near or (its_near == near and its_median < median - _MEDIAN_ALIKE)):
                 near, median, chosen = its_near, its_median, found
             elif alike is None and group["id"] in by_year and its_held >= held and its_near == near \
-                    and its_median <= median + _MEDIAN_ALIKE:
+                    and its_median <= median + _MEDIAN_ALIKE \
+                    and not any(gap == math.inf or fitting >= its_near and gap <= its_median + _MEDIAN_ALIKE
+                                for fitting, gap in reissues):
                 alike = found
     return chosen or alike
 

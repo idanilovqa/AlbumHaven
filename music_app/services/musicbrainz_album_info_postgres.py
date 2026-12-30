@@ -19,6 +19,7 @@ from music_app.services.discogs_album_matches_postgres import discogs_release_id
 from music_app.services.musicbrainz_album_identity_postgres import ALBUM_REVIEWER_SQL
 from music_app.services.musicbrainz_album_filing import file_album
 from music_app.services.musicbrainz_album_unlink import end_suggestions_only, unlink
+from music_app.services.musicbrainz_unlink_rules import suggestions_only_sql
 from music_app.services.musicbrainz_enrichment_postgres import (
     _ARTIST_ENRICHMENT_LOCK_SQL,
     _active_library_cte,
@@ -278,7 +279,8 @@ _READ_SQL = _active_library_cte(owner=True) + """
            exists (select 1 from jsonb_array_elements(editions.media) medium
                    where nullif(medium.value ->> 'format', '') is not null) as release_has_format,
            exists (select 1 from library.local_album_release_unlinks unlinks
-                   where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key) as unlinked,
+                   where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key
+                     and """ + suggestions_only_sql("unlinks") + """) as unlinked,
            discogs.discogs_release_id, discogs_release.title as discogs_title,
            discogs_release.release_year as discogs_year,
            sound.result as sound_result,

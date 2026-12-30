@@ -475,7 +475,7 @@ export class GalleryActions {
       heading: String(await this.galleryPage.artistInfoHeading.textContent() || '').trim(),
       taggedAsLines: (await this.galleryPage.artistInfoTaggedAsLines.allTextContents()).map((value) => value.trim()),
       countries: (await this.galleryPage.artistInfoCountryPills.allTextContents()).map((value) => value.trim()),
-      genres: (await this.galleryPage.artistInfoGenrePills.allTextContents()).map((value) => value.trim()),
+      genres: (await this.galleryPage.artistInfoGenrePills.allInnerTexts()).map((value) => value.trim()),
       identities,
       identityRows: (await this.galleryPage.artistInfoIdentityRows.allTextContents()).map((value) => value.trim()),
       links: (await Promise.all(links.map(async (link) => (

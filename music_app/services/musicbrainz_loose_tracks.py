@@ -142,6 +142,12 @@ _MAX_VALUE = 1024  # As a correction stores it (0939).
 _SPELLINGS = frozenset({"case", "spacing", "case_spacing", "punctuation", "accents", "leading_the"})
 
 
+def held_values(track: Mapping[str, object]) -> dict[str, str]:
+    """The track's tags as a change names them (``current_value``): the scan's own word for a missing artist is none."""
+    return {**{field: str(track.get(field) or "") for field in ("title", "album", "year")},
+            "artist": "" if is_placeholder("artist", track.get("artist")) else str(track["artist"])}
+
+
 def tag_changes(track: Mapping[str, object], decision: Mapping[str, object]) -> list[dict[str, object]]:
     """The tags ``decision`` corrects, each with its ``field``, ``current_value``, ``proposed_value`` and ``state``.
     An artist is corrected in its spelling alone (one misspelt waits for a person), and only where the song is that
@@ -151,8 +157,7 @@ def tag_changes(track: Mapping[str, object], decision: Mapping[str, object]) -> 
     if state == "none":
         return []
     proposed = {field: (decision[field], state) for field in ("title", "album", "year")}
-    if is_placeholder("artist", track.get("artist")):
-        track = {**track, "artist": ""}  # The scan's own word for a missing tag.
+    track = {**track, **(held := held_values(track))}
     if decision["year"] and str(track.get("year") or "").startswith(str(decision["year"])):
         del proposed["year"]  # A full date of that year.
     name = track.get("artist_name")
@@ -169,7 +174,7 @@ def tag_changes(track: Mapping[str, object], decision: Mapping[str, object]) -> 
             return str(found) if found and found != track.get("title") else None
         return one_tag_change(field, track.get(field), found)
 
-    return [{"field": field, "current_value": str(track.get(field) or ""), "proposed_value": value, "state": how}
+    return [{"field": field, "current_value": held[field], "proposed_value": value, "state": how}
             for field, (found, how) in proposed.items()
             if (value := change(field, found)) is not None and len(value) <= _MAX_VALUE]
 

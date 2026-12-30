@@ -77,11 +77,23 @@ def test_a_choice_costs_its_own_carry_and_the_read_of_what_is_dropped(held):
     assert len(connection.statements) == 4 + len(held)
 
 
+def test_the_read_of_what_is_dropped_asks_only_for_the_kinds_the_emptied_albums_hold():
+    held = ("holds_chosen_cover", "holds_queue_row")
+    connection = _Connection([NOTHING], [{**NO_CHOICE, **dict.fromkeys(held, True)}])
+    retire_vacated_local_albums(connection, [(41, 50)])
+    (read,) = [sent for sent in connection.statements if "cross join lateral ( select" in sent and " as label " in sent]
+    for kind in KINDS:
+        for label, _lost in kind.lost:
+            assert (f"'{label}' as label" in read) == (kind.holds in held), label
+    assert "delete from library.ignored_repairs" not in read
+    assert read.count("delete from") == 2, "the two tables of the Edits Queue's rows"
+
+
 def test_every_kind_of_choice_says_what_is_lost_of_it_and_the_read_of_what_is_dropped_asks_for_each():
     for kind in KINDS:
         assert kind.lost, f"{kind.holds} would go without a word"
         for label, lost in kind.lost:
-            assert f"'{label}' as label where {lost}" in emptied_album_choices._DROPPED_SQL, label
+            assert f"'{label}' as label where {lost}" in emptied_album_choices._dropped_sql(KINDS), label
 
 
 def test_the_mark_of_a_year_edit_is_told_from_a_persons_by_the_source_the_edit_writes():

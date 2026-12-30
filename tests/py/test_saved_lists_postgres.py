@@ -97,6 +97,15 @@ def test_songs_are_found_by_path_by_folder_and_by_names_and_kept_once_in_order(d
     assert songs(db, saved) == [bloom[1], dawn[0], letters[1]]
 
 
+def test_a_file_whose_name_begins_with_a_space_is_found_by_its_path(db, music):
+    arrival, *_others = music.albums["Dawn"]
+    path = f"{ROOT}\\Northern Lights\\Dawn\\ 01 - Arrival.flac"
+    with music.library.owner_connect() as owner:
+        owner.execute("update library.local_track_files set private_path = %s where track_id = %s", (path, arrival))
+        owner.commit()
+    assert songs(db, imported(db, music, read(db, music, entry(path)), PLAYLIST)) == [arrival]
+
+
 def test_a_same_named_file_of_another_song_is_not_taken(db, music):
     preview = read(db, music, entry("X:\\Dawn\\01 Arrival.flac", "Someone", "Other", "Different Song"))
     assert preview["missing"] == 1 and preview["ref"] is None

@@ -87,8 +87,10 @@ def find_songs(connection: Any, library_id: int, entries: Sequence[PlaylistEntry
 
 
 def _parts(path: str) -> tuple[str, ...]:
+    """The folders and the file name, as they are compared. Spaces around a name are left out, as the file name's
+    index leaves them out."""
     spelled = unicodedata.normalize("NFC", path).replace("/", "\\").lower()
-    return tuple(part for part in spelled.split("\\") if part)
+    return tuple(name for part in spelled.split("\\") if (name := part.strip(" ")))
 
 
 def _files_by_name(connection: Any, library_id: int, names: Sequence[str]) -> dict[str, list[_File]]:

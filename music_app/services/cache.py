@@ -279,6 +279,7 @@ def save_cache_to_disk_for_config(
     rebuild_relation_projection: bool = False,
     observed_library_root_ids: set[str] | None = None,
     cue_candidates: tuple[object, ...] = (),
+    known_cue_sheets: Mapping[tuple[str, str, str], tuple[str, bool]] | None = None,
     unreachable_scope: dict[str, object] | None = None,
     cover_inventory_checked_at: dict[str, float] | None = None,
     completes_root_change: bool = False,
@@ -330,7 +331,9 @@ def save_cache_to_disk_for_config(
         last_scan,
         **snapshot_options,
     )
-    reconcile_scan_cue_candidates(adapter, cue_candidates)
+    reconcile_scan_cue_candidates(
+        adapter, cue_candidates, config, file_cache=file_cache, known_sheets=known_cue_sheets,
+    )
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
     if isinstance(adapter, PostgresScanCacheAdapter):
         from music_app.services.gallery_projection_postgres import schedule_full_gallery_projection_refresh
@@ -338,9 +341,19 @@ def save_cache_to_disk_for_config(
     return result
 
 
-def reconcile_scan_cue_candidates(adapter: object, cue_candidates: tuple[object, ...] | None) -> None:
+def reconcile_scan_cue_candidates(
+    adapter: object,
+    cue_candidates: tuple[object, ...] | None,
+    config: Mapping[str, object],
+    *,
+    file_cache: Mapping[str, Mapping[str, object]],
+    known_sheets: Mapping[tuple[str, str, str], tuple[str, bool]] | None,
+) -> None:
     """Publish the CUE sources a scan's walk found, per root, after its inventory (a CUE track needs the indexed
-    physical file). A full and a quick scan's end both publish them."""
+    physical file). A full and a quick scan's end both publish them. A sheet stored or removed since the walk
+    read its files differs from ``known_sheets``: it is read again, so the scan never puts an older one back."""
+    from music_app.services import library_indexing
+
     reconcile_cue_sources = getattr(adapter, "reconcile_cue_sources", None)
     if not cue_candidates or not callable(reconcile_cue_sources):
         return
@@ -351,7 +364,12 @@ def reconcile_scan_cue_candidates(adapter: object, cue_candidates: tuple[object,
             raise ValueError("Scan CUE persistence requires a root id.")
         candidates_by_root.setdefault(candidate_root_id, []).append(candidate)
     for candidate_root_id, root_candidates in candidates_by_root.items():
-        reconcile_cue_sources(root_id=candidate_root_id, candidates=tuple(root_candidates))
+        reconcile_cue_sources(
+            root_id=candidate_root_id, candidates=tuple(root_candidates), known_sheets=known_sheets,
+            read_again=lambda candidate: library_indexing.read_cue_source_again(
+                candidate, metadata_by_path=file_cache, supported_extensions=config.get("SUPPORTED_EXTENSIONS"),
+            ),
+        )
 
 
 @dataclass(frozen=True)

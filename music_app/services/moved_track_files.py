@@ -306,7 +306,7 @@ _REMOVE_VACATED_SQL = """
 
 _IS_CHOSEN_SQL = "(metadata ->> 'cover_selection_origin' = 'user' or jsonb_typeof(metadata -> 'selected_covers') = 'array')"
 _CHOSEN_COVERS_SQL = f"""
-    select id, cover_path, metadata from library.local_albums
+    select id, album_key, cover_path, metadata from library.local_albums
     where id = any(%(album_ids)s::bigint[]) and {_IS_CHOSEN_SQL}
 """
 # The incoming files the library holds under another path, in an album with a chosen picture.
@@ -412,13 +412,22 @@ def _read_pictures(paths: Iterable[str], known: Mapping[str, PictureRead]) -> di
     return found
 
 
+class MovedCovers(NamedTuple):
+    """``undecided``: the moves of albums with a picture that decides and was not read. ``places``: the new place of
+    each cover that moved, by its album's key and its old place. Stored entries of the album's songs may still name the
+    old one: a publication that builds the album from them takes the new one, or the cover would go back."""
+
+    undecided: tuple[Mapping[str, Any], ...] = ()
+    places: Mapping[tuple[str, str], str] = {}
+
+
 class AdoptedMoves(NamedTuple):
     """The new paths whose files kept their tracks, and the exception the user set on each that has one, or none
     where another song's record was: a publication read its entries before it knew the old path."""
 
     paths: frozenset[str] = frozenset()
     exceptions: Mapping[str, str] = {}
-    undecided: tuple[Mapping[str, Any], ...] = ()  # the moves of albums whose chosen pictures nobody had read
+    covers: MovedCovers = MovedCovers()
 
 
 def reported_sources(paths: Iterable[str], moves: Iterable[Mapping[str, object]]) -> dict[str, str]:
@@ -554,7 +563,7 @@ def adopt_moved_files(
     ])
     # The pictures' folders are the files' own, not the paths some records were set aside under.
     old_paths = {row["new_path"]: row["old_path"] for row in proven}
-    undecided = move_chosen_covers(
+    covers = move_chosen_covers(
         connection, [{**row, "old_path": old_paths[row["new_path"]]} for row in moved], moved_pictures)
     left = aside.keys() - old_paths.values()
     if left:
@@ -570,7 +579,7 @@ def adopt_moved_files(
     return AdoptedMoves(paths, {
         **{path: "" for path in paths & aside.keys()},
         **{str(row["track_key"]): exception_type_from_payload(row) for row in map(_mapping, stored)},
-    }, undecided)
+    }, covers)
 
 
 def files_now_elsewhere(connection: Any, paths: Iterable[str]) -> dict[str, str]:
@@ -679,7 +688,7 @@ def _another_files_record(row: Mapping[str, Any], read: Mapping[str, object]) ->
 
 def move_chosen_covers(
     connection: Any, moved: list[Mapping[str, Any]], pictures: Mapping[str, PictureRead] | None,
-) -> tuple[Mapping[str, Any], ...]:
+) -> MovedCovers:
     """The user's chosen pictures move with their folder, whatever their names; the choice stays the user's.
 
     A picture there is the chosen one when its content is what was recorded with the choice: the album's cover
@@ -687,7 +696,6 @@ def move_chosen_covers(
     or with other content, that part of the choice stays as it is. ``pictures`` holds what was read of them before
     the lock; here only the file is confirmed to be unchanged. None raises PicturesToRead for those that decide, and
     PicturesSoFar for those it does not hold.
-    Returns the moves of the albums with a picture that decides and was not read.
     """
     folders: dict[int, set[tuple[PurePath, PurePath]]] = {}
     for row in moved:
@@ -695,8 +703,8 @@ def move_chosen_covers(
         if pair and row["album_id"] is not None:
             folders.setdefault(int(row["album_id"]), set()).add(pair)
     if not folders:
-        return ()
-    changed, unread, undecided = [], set(), set()
+        return MovedCovers()
+    changed, unread, undecided, new_places = [], set(), set(), {}
     for album in map(_mapping, connection.execute(_CHOSEN_COVERS_SQL, {"album_ids": sorted(folders)}).fetchall()):
         pairs = sorted(folders[int(album["id"])], key=lambda pair: len(str(pair[0])), reverse=True)
         metadata = dict(album["metadata"] or {})
@@ -735,12 +743,14 @@ def move_chosen_covers(
         if there:
             if not shown and cover_path in there and (absent := metadata.pop("absent_cover", None)):
                 metadata.update({key: absent[key] for key in ("local_cover_width", "local_cover_height") if key in absent})
+            if cover_path in there:
+                new_places[str(album["album_key"]), cover_path] = there[cover_path]
             changed.append({"id": album["id"], "cover_path": there.get(cover_path), "metadata": metadata})
     if unread:
         raise PicturesToRead(sorted(unread), pictures)
     if changed:
         connection.execute(_MOVE_COVERS_SQL, {"albums": json.dumps(changed)})
-    return tuple(row for row in moved if row["album_id"] in undecided)
+    return MovedCovers(tuple(row for row in moved if row["album_id"] in undecided), new_places)
 
 
 def _listed_pictures(connection: Any, album_id: int, paths: Iterable[str]) -> dict[str, str]:

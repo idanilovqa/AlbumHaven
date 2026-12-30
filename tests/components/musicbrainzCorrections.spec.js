@@ -1748,7 +1748,30 @@ for (const [name, viewport] of VIEWPORTS) {
     expect(Math.min(...opened), 'every kind shows its first rows').toBeGreaterThan(0);
     expect(opened.reduce((sum, count) => sum + count, 0), `${opened}`).toBeLessThanOrEqual(200);
 
-    // Drawn anew, as when Settings opens again: the page is laid out a few times in all. Kind by kind it was three times
+    // Settings closed and opened again: no kind mounts or drops a row, neither while nothing is drawn nor on the way back.
+    const turned = await page.evaluate(async () => {
+      const overlay = document.getElementById('utility-modal');
+      const isRow = (node) => node.nodeType === 1 && node.matches('[data-edits-queue-row]');
+      const moved = { closed: 0, opened: 0 };
+      const watch = new MutationObserver(() => {});
+      watch.observe(document.querySelector('.edits-queue-tables'), { childList: true, subtree: true });
+      const settle = async (when) => {
+        for (let frame = 0; frame < 4; frame += 1) await new Promise((resolve) => { requestAnimationFrame(resolve); });
+        moved[when] = watch.takeRecords().flatMap((record) => [...record.addedNodes, ...record.removedNodes]).filter(isRow).length;
+      };
+      overlay.hidden = true;
+      const drawn = document.querySelector('.edits-queue-tables').getClientRects().length;
+      await settle('closed');
+      overlay.hidden = false;
+      renderUtilityEditsQueue();
+      await settle('opened');
+      watch.disconnect();
+      return { drawn, ...moved };
+    });
+    expect(turned, 'rows mounted or dropped while Settings is closed, and when it opens again').toEqual({ drawn: 0, closed: 0, opened: 0 });
+    expect(await mounted(), 'the same rows are there').toEqual(opened);
+
+    // Drawn anew, as on coming back from another Settings tab: the page is laid out a few times in all. Kind by kind it was three times
     // for each: its sample row, its place, and its place again once its rows were in.
     const session = await page.context().newCDPSession(page);
     await session.send('Performance.enable');
@@ -1759,7 +1782,7 @@ for (const [name, viewport] of VIEWPORTS) {
     console.log(`Drawn in ${drawn} layouts on ${name}`);
     await session.detach();
     expect(await mounted(), 'the same rows are drawn').toEqual(opened);
-    expect(drawn, 'layouts of the page while twelve kinds are drawn').toBeLessThanOrEqual(10);
+    expect(drawn, 'layouts of the page while twelve kinds are drawn').toBeLessThanOrEqual(5);
 
     // Down through three kinds, half a screen a frame.
     const scrolled = await page.evaluate(async () => {

@@ -135,19 +135,21 @@ def _take_place(table: str, chosen: str, unless: str) -> tuple[str, str]:
 # On each of several albums, and from then on, an unlink is about its one release (0973): what else the album is
 # matched to stays.
 _ONE_RELEASE = "(" + _SPLIT + " or chosen.only_this_release)"
-_UNLINK_PICKED = f"""(select distinct on (base.id) base.library_id, base.album_key, to_jsonb(chosen) as chosen,
+_UNLINK_PICKED = f"""select distinct on (base.id) base.library_id, base.album_key, to_jsonb(chosen) as chosen,
              chosen.unlinked_release_mbid, chosen.unlinked_release_group_mbid, {_ONE_RELEASE} as one_release
           from {_UNLINKED} and not ({_OWN_RELEASE})
             and case when {_ONE_RELEASE} then true else not {_OTHER_RELEASE} end
-          order by base.id, part.id) as picked"""
-_UNLINK_CARRY = f"""with automatic as (
-        delete from {_RELEASES} as automatic using {_UNLINK_PICKED}
+          order by base.id, part.id"""
+_UNLINK_CARRY = f"""with picked as materialized (
+        {_UNLINK_PICKED}
+      ), automatic as (
+        delete from {_RELEASES} as automatic using picked
         where automatic.library_id = picked.library_id and automatic.album_key = picked.album_key
           and case when picked.one_release then {refused_sql("picked", "automatic")} else true end)
       insert into {_UNLINKS}
       select (jsonb_populate_record(null::{_UNLINKS}, picked.chosen || jsonb_build_object(
                 'album_key', picked.album_key, 'only_this_release', picked.one_release))).*
-      from {_UNLINK_PICKED}
+      from picked
       on conflict do nothing"""
 
 
@@ -429,30 +431,36 @@ HOLDS_SQL = ", ".join(f"exists (select 1 from {kind.held}) as {kind.holds}" for 
 # before the emptied rows go, so it sees what each album ended up with. What names the album by its key alone and
 # nothing took goes in the same statement, which still reads it: left there, it would be back with the next album
 # of that name.
-_LOST_SQL = "\n      union all\n      ".join(
-    f"select {place} as place, {'false' if each else _SPLIT} as ended, '{label}' as label where {lost}"
-    for place, (each, label, lost) in enumerate((kind.each, *lost) for kind in KINDS for lost in kind.lost))
-_LEFT_BEHIND_SQL = ", ".join(
-    f"""{name} as (
-      delete from {table} held using {_EMPTIED}
-      where {rows})"""
-    for name, table, rows in (
-        ("problems", "library.ignored_repairs", _OWN_PROBLEM), ("cleared", _CLEARS, _PART_KEY),
-        ("folders", _TARGETS, _PART_KEY)))
+# Only the kinds the emptied albums hold are asked for: what is lost of a kind needs a stored row of that kind.
+_LEFT_BEHIND = (
+    ("holds_ignored_problem", "problems", "library.ignored_repairs", _OWN_PROBLEM),
+    ("holds_queue_row", "cleared", _CLEARS, _PART_KEY),
+    ("holds_queue_row", "folders", _TARGETS, _PART_KEY),
+)
 # The same for a separate-release mark, once per retirement that has one: it goes in the statement that deletes the
 # emptied rows (alias `vacated`), as deleting a mark puts together the rows still under it.
 UNUSED_MARKS_SQL = f"""marks as (
       delete from library.separate_releases held using vacated
       where {_NAMES.format('vacated')} and {_UNUSED_MARK})"""
-_DROPPED_SQL = f"""
-    with {_LEFT_BEHIND_SQL}
+
+
+def _dropped_sql(held: Sequence[Kind]) -> str:
+    lost_sql = "\n      union all\n      ".join(
+        f"select {place} as place, {'false' if each else _SPLIT} as ended, '{label}' as label where {lost}"
+        for place, (each, label, lost) in enumerate((kind.each, *lost) for kind in held for lost in kind.lost))
+    holds = {kind.holds for kind in held}
+    left_behind = ", ".join(f"""{name} as (
+      delete from {table} held using {_EMPTIED}
+      where {rows})""" for kind, name, table, rows in _LEFT_BEHIND if kind in holds)
+    return f"""
+    {"with " + left_behind if left_behind else ""}
     select part.library_id, part.id as album_id, part.title, artists.name as artist, lost.label,
            base.id is null or lost.ended as nobody
     from {_EMPTIED}
     left join library.local_albums base on base.library_id = part.library_id and base.album_key = joined.base_key
     left join library.local_artists artists on artists.id = part.artist_id
     cross join lateral (
-      {_LOST_SQL}
+      {lost_sql}
     ) as lost
     order by part.library_id, part.title, part.id, lost.place
 """
@@ -476,7 +484,7 @@ def carry_choices(connection: Any, emptied: Sequence[Mapping[str, object]]) -> N
     for kind in held:
         for statement in kind.carry:
             connection.execute(statement, pairs if kind.each else alone)
-    _log_dropped(connection, pairs)
+    _log_dropped(connection, held, pairs)
     _match_again(connection, [row for row in emptied if int(row["id"]) in set(pairs["split_ids"])])
 
 
@@ -503,13 +511,13 @@ def _entry(row: Mapping[str, object]) -> dict[str, object]:
             "album": str(row["title"] or ""), "artist": str(row["artist"] or ""), "level": "info"}
 
 
-def _log_dropped(connection: Any, parameters: Mapping[str, object]) -> None:
+def _log_dropped(connection: Any, held: Sequence[Kind], parameters: Mapping[str, object]) -> None:
     """One Log History entry for each album that lost choices, naming every one: one for those nobody took and one for
     those an album its songs joined has its own of; one more for a separate-release mark, and for approvals."""
     from music_app.services.log_history_postgres import append_many
 
     albums: dict[tuple[int, int], list[Mapping[str, object]]] = {}
-    for row in connection.execute(_DROPPED_SQL, parameters).fetchall():
+    for row in connection.execute(_dropped_sql(held), parameters).fetchall():
         albums.setdefault((int(row["library_id"]), int(row["album_id"])), []).append(row)
     entries: dict[int, list[dict[str, object]]] = {}
     for (library_id, _album_id), rows in albums.items():

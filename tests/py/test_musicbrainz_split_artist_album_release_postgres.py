@@ -12,10 +12,16 @@ import json
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
+
 from music_app.services import musicbrainz_release_identity as identity
+from music_app.services.library_browse_postgres import _album_musicbrainz_release
+from music_app.services.musicbrainz_correction_display import project_correction_display
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_album_flags_postgres import _run
-from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, OTHER, RELEASE, _outcome, _seed
+from tests.py.test_musicbrainz_artistless_albums_postgres import _seed_artistless
+from tests.py.test_musicbrainz_release_identity_postgres import (
+    GROUP, NOW, OTHER, RELEASE, FakeResolverClient, _outcome, _seed)
 
 LISTED_AGAIN = next((Path(__file__).resolve().parents[2] / "migrations" / "postgres").glob("0967_*.sql"))
 ITS_YEAR = LISTED_AGAIN.with_name("0978_ask_again_albums_beside_a_group_of_their_year.sql")
@@ -229,6 +235,57 @@ def test_an_album_gets_no_identity_from_an_unsure_joined_or_otherwise_titled_rel
     _unmatched(setup_url, ids, "Other & Fen Ash")
     _run(monkeypatch, repository, ids, _certain(OTHER), at=NOW + timedelta(days=9))
     assert _state(setup_url)[1] is None
+
+
+@pytest.mark.parametrize(("tag", "joined", "artist"), [
+    ("Other", False, OTHER), ("Other", True, None), ("Other & Fen Ash", False, None)])
+def test_a_joint_credit_never_gives_the_albums_artist_header_an_identity_or_a_name(monkeypatch, tag, joined, artist):
+    """A gallery header joins the cards that name one MusicBrainz artist, and lists the other names Album Details reads
+    from the release's credit: an album two artists share brings neither to the header of one of them."""
+    setup_url, repository, ids, albums = _seed(monkeypatch)
+    _unmatched(setup_url, ids, tag)
+    _run(monkeypatch, repository, ids, _certain(OTHER, joined=joined))
+    assert _state(setup_url)[0] == ("release", "automatic")
+    assert _card_artist(setup_url, "rel-else") == artist
+    with isolatedPostgres._connect(setup_url) as connection:
+        release = _album_musicbrainz_release(connection, albums["else"], [])
+    assert str(release["release_mbid"]) == RELEASE and release["artist_alternative_names"] == []
+
+
+def _card_artist(setup_url, album_key):
+    """The MusicBrainz artist the album's gallery card names."""
+    payload = {"albums": [{"key": album_key, "name": "A", "album_artist": "Other"}]}
+    project_correction_display({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, payload,
+                               connect=lambda _url: isolatedPostgres._connect(setup_url))
+    return payload["albums"][0].get("album_artist_mbid")
+
+
+def test_a_certain_album_without_a_local_artist_carries_its_releases_artist_itself(monkeypatch):
+    setup_url, repository, _ids, albums = _seed_artistless(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set title = 'Elsewhere',"
+                           " metadata = '{\"album_artist\": \"Other\"}'::jsonb where album_key = 'rel-va'")
+        connection.execute("delete from ops.metadata_enrichment_jobs where local_album_id is distinct from %s",
+                           (albums["va"],))
+        connection.commit()
+    asked = []
+
+    def outcome(context, client):
+        asked.append((context["local_artist_id"], [album["title"] for album in context["albums"]]))
+        return _certain(OTHER)(context)
+
+    monkeypatch.setattr(identity, "resolve_album_releases", outcome)
+    processor = identity.MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: NOW)
+    assert processor.process_next(worker_id="w")["state"] == "succeeded"
+
+    assert asked == [(None, ["Elsewhere"])]
+    with isolatedPostgres._connect(setup_url) as connection:
+        stored = connection.execute("select artist_mbid::text, decision_source, tag_differs"
+                                    " from library.local_album_artist_identities where album_key = 'rel-va'").fetchone()
+        album = connection.execute("select artist_id from library.local_albums where album_key = 'rel-va'").fetchone()
+    assert (stored["artist_mbid"], stored["decision_source"], stored["tag_differs"]) == (OTHER, "automatic", False)
+    assert album["artist_id"] is None, "the album gets no local artist from it"
+    assert _card_artist(setup_url, "rel-va") == OTHER
 
 
 def test_another_name_of_a_certain_album_is_never_shown_by_its_artist_alone(monkeypatch):

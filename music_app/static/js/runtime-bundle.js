@@ -41584,10 +41584,17 @@ function buildMusicBrainzExternalLinkHtml(url, label, {
 
 
 
+
+function musicBrainzRowLinksHtml(links) {
+  const shown = links.filter(Boolean);
+  return shown.length > 1 ? `<span class="ui-external-link-list">${shown.join('')}</span>` : shown.join('');
+}
+
 function buildMusicBrainzIdentityTableHtml({
   rows, selectedMbid, ariaLabel, targetLabel, emptyHtml = '', mobile = 'preserve', inputName = 'musicbrainz-artist-identity',
   id = 'musicbrainz-artist-identities', linkTitle = 'Open artist page',
 }) {
+  const actionWidth = rows.some((row) => row.discogsUrl) ? '72px' : '44px';
   const tableRows = rows.map((row) => {
     const selected = selectedMbid === row.mbid;
     const name = `${row.prefix || ''}${row.name}`;
@@ -41599,15 +41606,18 @@ function buildMusicBrainzIdentityTableHtml({
         target: `<label class="musicbrainz-identity-choice"><input class="musicbrainz-identity-radio" type="radio" name="${escapeHtml(inputName)}" value="${escapeHtml(row.mbid)}" data-musicbrainz-select-identity="${escapeHtml(row.mbid)}"${selected ? ' checked' : ''} aria-label="Select ${escapeHtml(name)}"><span class="musicbrainz-identity-copy"><span class="musicbrainz-identity-line"><strong>${escapeHtml(name)}</strong>${row.facts ? `<small>${escapeHtml(row.facts)}</small>` : ''}</span><span class="musicbrainz-identity-mbid">${escapeHtml(row.mbid)}</span></span></label>`,
         reason: `<span class="musicbrainz-identity-evidence">${escapeHtml(row.evidence || '')}</span>`,
 
-        action: ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: row.name, href: row.url, title: linkTitle }),
+        action: musicBrainzRowLinksHtml([
+          ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: row.name, href: row.url, title: linkTitle }),
+          row.discogsUrl && ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon', subject: row.name, href: row.discogsUrl }),
+        ]),
       },
     };
   });
   return buildUtilityCompactTable({
     id,
     ariaLabel,
-    columns: 'minmax(220px,1.4fr) minmax(160px,1fr) 44px',
-    actionTrackWidth: '44px',
+    columns: `minmax(220px,1.4fr) minmax(160px,1fr) ${actionWidth}`,
+    actionTrackWidth: actionWidth,
     columnsConfig: [
       { key: 'target', label: targetLabel },
       { key: 'reason', label: 'Local evidence' },
@@ -41782,7 +41792,8 @@ function buildMusicBrainzLabelRowHtml(album, shown = []) {
     .map(reason => buildAlertLabelHtml({ severity: musicBrainzLabelSeverity(reason), message: reason })).join('')
     + (album?.musicbrainz_artist_undecided && !shown.includes(MUSICBRAINZ_ARTIST_UNDECIDED_LABEL)
       ? buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_ARTIST_UNDECIDED_LABEL }) : '')
-    + (album?.musicbrainz_unlinked && !shown.includes(MUSICBRAINZ_DATA_CORRECTION_LABEL)
+    + ((album?.musicbrainz_unlinked || (album?.musicbrainz_release_candidates
+        && album.problem_reasons?.includes(MUSICBRAINZ_DATA_CORRECTION_LABEL))) && !shown.includes(MUSICBRAINZ_DATA_CORRECTION_LABEL)
       ? buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL }) : '');
 }
 
@@ -41802,6 +41813,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
   return [
     album?.musicbrainz_artist_undecided ? buildMusicBrainzArtistUndecidedBodyHtml(album) : '',
     album?.musicbrainz_unlinked ? buildMusicBrainzUnlinkedBodyHtml(album.musicbrainz_unlinked) : '',
+    album?.musicbrainz_release_candidates ? buildMusicBrainzReleaseCandidatesHtml(album.musicbrainz_release_candidates) : '',
     album?.musicbrainz_album_key && reasons.includes(MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL) ? buildMusicBrainzAlbumLookupHtml(album) : '',
     buildMusicBrainzRemoteInfoHtml(album),
     album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
@@ -41996,13 +42008,21 @@ function buildMusicBrainzSuggestedReleasesHtml(suggestions, {
       const links = [['musicbrainz', suggestion.musicbrainz_url], ['discogs', suggestion.discogs_url]]
         .map(([service, href]) => href && ButtonComponent.renderExternalServiceLink({ service, variant: 'icon', subject, href }))
         .filter(Boolean);
+      const facts = musicBrainzSuggestionFacts(suggestion);
       return { key: suggestion.release_group_mbid || `${id}-${index}`, cells: {
-        release: `<span class="musicbrainz-identity-line${oneLine ? ' musicbrainz-identity-line--one-line' : ''}">${prefix ? `<span>${escapeHtml(prefix)}</span>` : ''}<strong>${escapeHtml(suggestion.title || 'Unknown release')}</strong>${suggestion.year ? `<small>${escapeHtml(suggestion.year)}</small>` : ''}</span>`,
+        release: `<span class="musicbrainz-identity-line${oneLine ? ' musicbrainz-identity-line--one-line' : ''}">${prefix ? `<span>${escapeHtml(prefix)}</span>` : ''}<strong>${escapeHtml(suggestion.title || 'Unknown release')}</strong>${facts ? `<small>${escapeHtml(facts)}</small>` : ''}</span>`,
         action: links.length ? `<span class="ui-external-link-list">${links.join('')}</span>` : '',
         evidence: `<span class="musicbrainz-identity-evidence">${escapeHtml(musicBrainzSuggestionEvidence(suggestion))}</span>`,
       } };
     }),
   }) : '';
+}
+
+const MUSICBRAINZ_SUGGESTS_TEXT = 'MusicBrainz suggests the matches below.';
+function buildMusicBrainzPickMatchHtml(albumKey) {
+  return canReviewMusicBrainzMatches() ? `<div class="utility-detected-actions">${ButtonComponent.renderButton({
+    label: 'Pick a match in MusicBrainz Info', variant: 'primary', attributes: { 'data-musicbrainz-info-album': albumKey },
+  })}</div>` : '';
 }
 
 
@@ -42012,17 +42032,50 @@ function buildMusicBrainzUnlinkedBodyHtml(unlinked) {
   const table = buildMusicBrainzSuggestedReleasesHtml(suggestions, {
     id: 'problematic-musicbrainz-unlinked-suggestions', ariaLabel: 'Suggested MusicBrainz matches',
   });
-  const pick = canReviewMusicBrainzMatches() ? ButtonComponent.renderButton({
-    label: 'Pick a match in MusicBrainz Info', variant: 'primary',
-    attributes: { 'data-musicbrainz-info-album': unlinked.album_key },
-  }) : '';
-  return `<p class="utility-detail-meta">You unlinked this album from MusicBrainz, so no match is picked for it automatically. ${suggestions.length ? 'MusicBrainz suggests the matches below.' : 'No match is suggested yet.'}</p>
+  const pick = buildMusicBrainzPickMatchHtml(unlinked.album_key);
+  return `<p class="utility-detail-meta">You unlinked this album from MusicBrainz, so no match is picked for it automatically. ${suggestions.length ? MUSICBRAINZ_SUGGESTS_TEXT : 'No match is suggested yet.'}</p>
     ${table ? `<div class="utility-detected-table">${table}</div>` : ''}
-    ${pick ? `<div class="utility-detected-actions">${pick}</div>` : ''}`;
+    ${pick}`;
+}
+
+
+
+function buildMusicBrainzReleaseCandidatesHtml({ album_key: albumKey }) {
+  const read = state.utility.musicBrainzReleaseCandidates;
+  const known = read?.albumKey === albumKey ? read : null;
+  if (known?.failed) {
+    return buildOnPageAlertHtml({ severity: 'error', title: 'Suggested releases unavailable',
+      message: 'Unable to load the releases suggested for this album.' });
+  }
+  if (!known?.suggestions) return '<p class="utility-detail-meta" role="status">Loading suggested releases...</p>';
+  const table = buildMusicBrainzSuggestedReleasesHtml(known.suggestions, {
+    id: 'problematic-musicbrainz-release-candidates', ariaLabel: 'Suggested MusicBrainz releases', prefix: '',
+  });
+  return table ? `<p class="utility-detail-meta">${MUSICBRAINZ_SUGGESTS_TEXT}</p>
+    <div class="utility-detected-table">${table}</div>
+    ${buildMusicBrainzPickMatchHtml(albumKey)}` : '';
+}
+
+
+async function loadMusicBrainzReleaseCandidates(candidates) {
+  const albumKey = candidates?.album_key;
+  if (!albumKey || state.utility.musicBrainzReleaseCandidates?.albumKey === albumKey) return;
+  const read = state.utility.musicBrainzReleaseCandidates = { albumKey, suggestions: null, failed: false };
+  try {
+    const response = await fetch(`/api/musicbrainz/albums/identity?album_key=${encodeURIComponent(albumKey)}`, { headers: { Accept: 'application/json' } });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok || !Array.isArray(payload?.suggestions)) throw new Error('Suggested releases unavailable.');
+    read.suggestions = payload.suggestions;
+  } catch {
+    read.failed = true;
+  }
+  if (state.utility.musicBrainzReleaseCandidates === read) renderProblematicFiles({ preserveProblematicTree: true });
 }
 
 async function pickMusicBrainzUnlinkedMatch(albumKey) {
-  if (await openMusicBrainzAlbumInfo(albumKey) === 'saved') await loadProblematicFiles(true);
+  if (await openMusicBrainzAlbumInfo(albumKey) !== 'saved') return;
+  state.utility.musicBrainzReleaseCandidates = null;
+  await loadProblematicFiles(true);
 }
 
 
@@ -42073,8 +42126,10 @@ function buildMusicBrainzRemoteInfoHtml(album) {
 }
 
 function buildMusicBrainzAlbumLookupHtml(album) {
-  const discogs = album.musicbrainz_edition_missing?.source === 'discogs_edition' ? ' Discogs has it.' : '';
-  return `<p class="utility-detail-meta">Not on MusicBrainz.${discogs}</p>
+
+  const text = [album.musicbrainz_release_candidates ? '' : 'Not on MusicBrainz.',
+    album.musicbrainz_edition_missing?.source === 'discogs_edition' ? 'Discogs has it.' : ''].filter(Boolean).join(' ');
+  return `${text ? `<p class="utility-detail-meta">${text}</p>` : ''}
     <div class="utility-detected-actions">${buildMusicBrainzLookupButtonHtml({
       subject: 'album', attributes: { 'data-musicbrainz-lookup-album': album.musicbrainz_album_key },
     })}</div>`;
@@ -42121,7 +42176,7 @@ function buildMusicBrainzArtistUndecidedBodyHtml(item) {
       Number(artist.found) > 0 ? `${artist.found} of ${artist.sampled} sampled recordings` : 'No sampled recordings',
       artist.folder_album ? `same folder as ${artist.folder_album}` : '',
     ].filter(Boolean).join('; '),
-    url: artist.musicbrainz_url,
+    url: artist.musicbrainz_url, discogsUrl: artist.discogs_url,
   }));
   const table = buildMusicBrainzIdentityTableHtml({
     rows, selectedMbid, ariaLabel: 'MusicBrainz artist candidates', targetLabel: 'Candidate artist / MBID',
@@ -42365,7 +42420,7 @@ async function reloadProblematicCorrectionAlbum(album) {
 
     if (loaded && loaded.musicbrainz_correction === named) {
       const { musicbrainz_correction: _settled, ...rest } = loaded;
-      const settled = { ...rest, problem_reasons: (loaded.problem_reasons || []).filter((reason) => loaded.musicbrainz_unlinked
+      const settled = { ...rest, problem_reasons: (loaded.problem_reasons || []).filter((reason) => loaded.musicbrainz_unlinked || loaded.musicbrainz_release_candidates
         || reason !== MUSICBRAINZ_DATA_CORRECTION_LABEL) };
       ['problematicFiles', 'problematicServerSearchItems'].forEach((owner) => {
         state.utility[owner] = (state.utility[owner] || []).flatMap((item) => (item?.key !== album.key ? [item]
@@ -44359,21 +44414,23 @@ function mountAlertsAppearanceEditor(detail) {
   const barReleased = new Set();
   let afterRelease = [];
 
-  function takeInWaiting() {
+  function takeInWaiting(bar) {
+    const pulledTo = belowScreen(bar) <= 1 ? bar : null;
     const changes = afterRelease;
     afterRelease = [];
     changes.forEach((change) => change());
-    barReleased.forEach((released) => released());
+    barReleased.forEach((released) => released(pulledTo));
   }
 
 
   function releaseBar(event) {
     if (event.type === 'pointermove' && event.buttons) return;
+    const bar = heldBar;
     heldBar = null;
     global.removeEventListener('pointerup', releaseBar, true);
     global.removeEventListener('pointercancel', releaseBar, true);
     global.removeEventListener('pointermove', releaseBar, true);
-    global.requestAnimationFrame(takeInWaiting);
+    global.requestAnimationFrame(() => takeInWaiting(bar));
   }
 
   function pressBar(event) {
@@ -44391,6 +44448,36 @@ function mountAlertsAppearanceEditor(detail) {
 
 
   const barHeld = (node) => Boolean(heldBar) && heldBar !== node && heldBar.contains(node);
+
+
+  function belowScreen(scroller) {
+    return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  }
+
+
+
+  function watchPushDown(scroller, push) {
+    let touchedAt = null;
+    const wheel = (event) => { if (event.deltaY > 0 && !event.ctrlKey) push(); };
+    const touch = (event) => {
+      const at = event.touches.length === 1 ? event.touches[0].clientY : null;
+      if (at !== null && touchedAt !== null && at < touchedAt) push();
+      touchedAt = at;
+    };
+    const key = (event) => {
+      if (/^(ArrowDown|PageDown|End)$/.test(event.key) && !event.target.closest?.('input, textarea, select')) push();
+    };
+    scroller.addEventListener('wheel', wheel, { passive: true });
+    scroller.addEventListener('touchstart', touch, { passive: true });
+    scroller.addEventListener('touchmove', touch, { passive: true });
+    scroller.addEventListener('keydown', key);
+    return () => {
+      scroller.removeEventListener('wheel', wheel);
+      scroller.removeEventListener('touchstart', touch);
+      scroller.removeEventListener('touchmove', touch);
+      scroller.removeEventListener('keydown', key);
+    };
+  }
 
 
   const afterBarReleased = (change) => { afterRelease.push(change); };
@@ -44554,13 +44641,34 @@ function mountAlertsAppearanceEditor(detail) {
       const { bottom } = list.getBoundingClientRect();
       return bottom > 0 && bottom < visibleBottom(list, scroller);
     };
-    const mustWait = (pushes) => heldBar === list || barHeld(list) || (pushes && endInView());
+
+
+    let pushed = null;
+    const pushedOn = () => {
+      if (pushed && belowScreen(pushed) > getStride()) pushed = null;
+      return Boolean(pushed);
+    };
+    let stopWatching = null;
+
+    const watchPushes = () => {
+      const scroller = heldItems && heldPush ? scrolledDown(list) : null;
+      if (Boolean(scroller) === Boolean(stopWatching)) return;
+      if (stopWatching) stopWatching();
+      stopWatching = scroller && watchPushDown(scroller, () => {
+        if (pushed || belowScreen(scroller) > 1) return;
+        pushed = scroller;
+        schedule();
+      });
+    };
+    const mustWait = (pushes) => heldBar === list || barHeld(list) || (pushes && !pushedOn() && endInView());
 
 
 
     const renderNow = (above = 0) => {
       trimKeptRoom();
+      pushedOn();
       if (heldItems && !mustWait(heldPush)) above = countRowsAbove(releaseHeld);
+      watchPushes();
       if (scrollsItself || forcedOffset !== null) {
         renderPass(2, false);
         if (above) {
@@ -44739,11 +44847,13 @@ function mountAlertsAppearanceEditor(detail) {
 
 
 
+
     const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false, pushes = true } = {}) => {
       if (ahead && mustWait(pushes)) {
         heldItems = nextItems;
         heldTexts = [String(nextSelectedKey || ''), String(nextFooter || '')];
         heldPush = pushes;
+        watchPushes();
 
         schedule();
         return;
@@ -44788,7 +44898,8 @@ function mountAlertsAppearanceEditor(detail) {
       list.removeEventListener('keydown', handleKeydown);
       global.removeEventListener?.('resize', schedule);
       resizeObserver?.disconnect();
-      barReleased.delete(renderNow);
+      barReleased.delete(afterBar);
+      stopWatching?.();
       if (frame) global.cancelAnimationFrame(frame);
       delete list.dataset.problematicMountedCount;
       delete list.dataset.problematicVirtualStart;
@@ -44802,7 +44913,11 @@ function mountAlertsAppearanceEditor(detail) {
 
     scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);
     list.addEventListener('keydown', handleKeydown);
-    barReleased.add(renderNow);
+    const afterBar = (pulledTo) => {
+      if (pulledTo && pulledTo !== list && pulledTo.contains(list)) pushed = pulledTo;
+      renderNow();
+    };
+    barReleased.add(afterBar);
     global.addEventListener?.('resize', schedule, { passive: true });
 
     const sync = () => renderNow();
@@ -45389,6 +45504,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
   if (typeof isMusicBrainzAlbumProblem === 'function' && isMusicBrainzAlbumProblem(entryKind)) {
     showProblematicDetail(els.detail, selectedAlbum.key, buildMusicBrainzAlbumProblemDetail(selectedAlbum));
+    if (selectedAlbum.musicbrainz_release_candidates) void loadMusicBrainzReleaseCandidates(selectedAlbum.musicbrainz_release_candidates);
     return;
   }
   if (typeof isMusicBrainzCorrectionProblem === 'function' && isMusicBrainzCorrectionProblem(entryKind)) {
@@ -45415,6 +45531,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
   initializeRepairSelections(selectedAlbum);
   const detailHtml = buildProblematicAlbumDetail(selectedAlbum);
+  if (selectedAlbum.musicbrainz_release_candidates) void loadMusicBrainzReleaseCandidates(selectedAlbum.musicbrainz_release_candidates);
   if (!isProblematicDetailShown(els.detail, selectedAlbum.key, detailHtml)) {
 
     const priorReview = problematicDuplicateReviewContent.get(els.detail);
@@ -59838,6 +59955,7 @@ const pendingTagEdits = (() => {
   let timer = 0;
   let delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
   let running = false;
+  let answeredSinceLoad = false;
   const listeners = new Set();
 
   function readStoredEntries() {
@@ -59858,6 +59976,14 @@ const pendingTagEdits = (() => {
   function expired(entry) {
     const created = Number(entry.created_at || 0);
     return entry.state !== 'failed' && created > 0 && Date.now() - created > PENDING_TAG_EDIT_MAX_AGE_MS;
+  }
+
+
+
+  function isAskedAbout(entry) {
+    if (entry.state !== 'failed') return true;
+    return entry.may_finish === true
+      && (!answeredSinceLoad || Date.now() - Number(entry.created_at || 0) <= PENDING_TAG_EDIT_MAX_AGE_MS);
   }
 
   function readEntries() {
@@ -59905,7 +60031,7 @@ const pendingTagEdits = (() => {
 
   function schedule(ms) {
     if (typeof clearTimeout === 'function') clearTimeout(timer);
-    if (!entries.some((entry) => entry.state !== 'failed') || typeof setTimeout !== 'function') return;
+    if (!entries.some(isAskedAbout) || typeof setTimeout !== 'function') return;
     timer = setTimeout(() => { void run(); }, ms);
   }
 
@@ -59965,6 +60091,7 @@ const pendingTagEdits = (() => {
 
 
   function keepWaiting(entry, error) {
+    if (entry.state === 'failed') return;
     if (entry.state !== 'finishing') entry.state = 'waiting';
     entry.last_error = String(error?.message || error || '');
   }
@@ -59979,11 +60106,12 @@ const pendingTagEdits = (() => {
 
     const current = (id) => (removedIds.has(id) ? null : entries.find((item) => item.id === id) || null);
     try {
-      const waitingIds = entries.filter((item) => item.state !== 'failed').map((item) => item.id);
+      const waitingIds = entries.filter(isAskedAbout).map((item) => item.id);
       let statuses;
       try {
         statuses = await readStatuses(waitingIds);
         reachedServer = true;
+        answeredSinceLoad = true;
       } catch (error) {
         waitingIds.map(current).filter(Boolean).forEach((entry) => keepWaiting(entry, error));
         return;
@@ -59991,6 +60119,17 @@ const pendingTagEdits = (() => {
       for (const id of waitingIds) {
         let entry = current(id);
         if (!entry) continue;
+        if (entry.state === 'failed') {
+          const known = statuses[id];
+          if (known?.found && PENDING_TAG_EDIT_SAVED.has(known.status)) {
+            entries = entries.filter((item) => item.id !== id);
+            removedIds.add(id);
+            settledAny = true;
+          } else if (known && known.status !== 'recovery_failed') {
+            entry.may_finish = false;
+          }
+          continue;
+        }
         let outcome;
         try {
           outcome = await settle(entry, statuses[id]);
@@ -60007,6 +60146,7 @@ const pendingTagEdits = (() => {
           settledAny = true;
         } else if (outcome === 'failed') {
           entry.state = 'failed';
+          entry.may_finish = statuses[id]?.status === 'recovery_failed';
           entry.last_error = entry.last_error || 'The server could not save this edit.';
           settledAny = true;
           if (typeof showToast === 'function') {
@@ -60168,7 +60308,7 @@ const pendingTagEdits = (() => {
       return () => listeners.delete(listener);
     },
     resume() {
-      if (entries.some((entry) => entry.state !== 'failed')) schedule(1000);
+      if (entries.some(isAskedAbout)) schedule(1000);
     },
   };
 })();
@@ -61050,19 +61190,28 @@ function buildMusicBrainzInfoVerifiedHtml(verified) {
 }
 
 
+const musicBrainzTrackCount = (count) => `${count} track${count === 1 ? '' : 's'}`;
 function musicBrainzSuggestionEvidence(item) {
-  const tracks = (count) => `${count} track${count === 1 ? '' : 's'}`;
+  const tracks = musicBrainzTrackCount;
+
+  if (item.tracks_agree === null || item.tracks_agree === undefined) return item.title_agrees ? 'Title agrees' : 'Similar title';
   return item.title_agrees && item.tracks_agree === item.track_count ? `Title and ${tracks(item.track_count)} agree`
     : `${item.tracks_agree} of ${tracks(item.track_count)} ${item.track_count === 1 ? 'agrees' : 'agree'}`;
+}
+
+
+function musicBrainzSuggestionFacts(item) {
+  return [item.artist_name, item.year, item.release_track_count && musicBrainzTrackCount(item.release_track_count)]
+    .filter(Boolean).join(' · ');
 }
 
 function musicBrainzInfoSuggestionsHtml(suggestions) {
   if (!suggestions.length) return '';
   const table = buildMusicBrainzIdentityTableHtml({
     rows: suggestions.map((item) => ({
-      mbid: item.release_group_mbid, name: item.title, facts: item.year ? String(item.year) : '',
+      mbid: item.release_group_mbid, name: item.title, facts: musicBrainzSuggestionFacts(item),
       evidence: musicBrainzSuggestionEvidence(item),
-      url: `https://musicbrainz.org/release-group/${item.release_group_mbid}`,
+      url: `https://musicbrainz.org/release-group/${item.release_group_mbid}`, discogsUrl: item.discogs_url,
     })),
     selectedMbid: null, ariaLabel: 'MusicBrainz release group candidates', targetLabel: 'Candidate release group / MBID',
     mobile: 'stack', inputName: 'musicbrainz-info-candidate', id: 'musicbrainz-info-candidates', linkTitle: 'Open release group page',
@@ -78020,32 +78169,36 @@ function isPlayerNativeKeyboardAction(target) {
     || ['button', 'menuitem', 'checkbox', 'radio', 'switch', 'tab'].includes(role)
     || Boolean(target.closest?.('button:not([data-loop-range-handle]), a, select, [role="button"], [role="menuitem"]'));
 }
-function handlePlayerKeyboardPlayback(event) {
+
+
+function togglePlaybackForSpacePress(event, target) {
   if (
-    !event
-    || event.defaultPrevented
+    event.defaultPrevented
     || event.isComposing
-    || event.repeat
     || event.altKey
     || event.ctrlKey
     || event.metaKey
     || event.shiftKey
+    || isTextEntryElement(target)
   ) return false;
-  if (event.key !== ' ' && event.key !== 'Spacebar' && event.code !== 'Space') return false;
-  const target = event.target instanceof HTMLElement ? event.target : null;
-  if (isTextEntryElement(target) || isPlayerNativeKeyboardAction(target)) return false;
-  if (
-    typeof handleUtilityLoopSpacePlayback === 'function'
-    && handleUtilityLoopSpacePlayback(event)
-  ) {
-    event.preventDefault();
-    event.stopPropagation?.();
-    return true;
-  }
+  if (typeof handleUtilityLoopSpacePlayback === 'function' && handleUtilityLoopSpacePlayback(event)) return true;
   const playback = getPlayerPlaybackSnapshot();
   if (!(playback.src || state.player.current?.src)) return false;
-  if (!isPlayerSurfaceVisible()) return false;
-  if (!togglePlayerPlayback({ focusTimelineOnResume: false })) return false;
+  return isPlayerSurfaceVisible() && Boolean(togglePlayerPlayback({ focusTimelineOnResume: false }));
+}
+
+let playerSpacePressTaken = false;
+
+function handlePlayerKeyboardPlayback(event) {
+  if (!event || (event.key !== ' ' && event.key !== 'Spacebar' && event.code !== 'Space')) return false;
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (event.repeat) {
+
+    if (!playerSpacePressTaken || !isPlayerNativeKeyboardAction(target)) return false;
+  } else {
+    playerSpacePressTaken = togglePlaybackForSpacePress(event, target);
+    if (!playerSpacePressTaken) return false;
+  }
   event.preventDefault();
   event.stopPropagation?.();
   return true;
@@ -78244,7 +78397,9 @@ function attachPlayerEvents() {
   els.player?.addEventListener('pointerdown', claimGlobalPlayerSpaceOwnership);
   els.player?.addEventListener('focusin', claimGlobalPlayerSpaceOwnership);
   els.play?.addEventListener('click', () => togglePlayerPlayback());
-  els.albumLink?.addEventListener('click', () => {
+  els.albumLink?.addEventListener('click', (event) => {
+
+    if (event.detail > 0) els.albumLink.blur();
     void openPlayerTrackAlbum(state.player.current);
   });
 
@@ -78253,7 +78408,8 @@ function attachPlayerEvents() {
     if (typeof usesMobilePageLayout !== 'function' || !usesMobilePageLayout()) return;
     void openPlayerTrackAlbum(state.player.current);
   });
-  els.coverButton?.addEventListener('click', () => {
+  els.coverButton?.addEventListener('click', (event) => {
+    if (event.detail > 0) els.coverButton.blur();
     void openPlayerTrackAlbum(state.player.current, { coverLightboxGallery: false, foreground: true });
   });
   els.timeline?.addEventListener('keydown', handlePlayerTimelineKeydown);
@@ -78830,7 +78986,9 @@ function initCompactPlayer() {
   els.play?.addEventListener('click', () => togglePlayerPlayback());
   els.previous?.addEventListener('click', () => playCompactQueueOffset(-1));
   els.next?.addEventListener('click', () => playCompactQueueOffset(1));
-  const openCurrentAlbumDetails = () => {
+  const openCurrentAlbumDetails = event => {
+
+    if (event.detail > 0) event.currentTarget.blur();
     void openPlayerTrackAlbum(state.player.current, { coverLightboxGallery: false, foreground: true });
   };
   els.albumLink?.addEventListener('click', openCurrentAlbumDetails);
@@ -78845,19 +79003,22 @@ function initCompactPlayer() {
       }, 300);
       return;
     }
-    if (!shouldOpenCompactPlayerAlbum({ style: compactPlayerPresentation, eventType: event.type, detail: event.detail })) return;
-    openCurrentAlbumDetails();
+    if (!shouldOpenCompactPlayerAlbum({ style: compactPlayerPresentation, eventType: event.type, detail: event.detail })) {
+      els.cover.blur();
+      return;
+    }
+    openCurrentAlbumDetails(event);
   });
   els.cover?.addEventListener('dblclick', event => {
     clearCompactPlayerArtClick();
     event.preventDefault();
-    openCurrentAlbumDetails();
+    openCurrentAlbumDetails(event);
   });
   els.cover?.addEventListener('keydown', event => {
     if (['docked', 'rail_artbox'].includes(compactPlayerPresentation) && event.key === 'ArrowUp') {
       event.preventDefault();
       clearCompactPlayerArtClick();
-      openCurrentAlbumDetails();
+      openCurrentAlbumDetails(event);
     }
   });
   const revealArt = visible => {

@@ -46,6 +46,9 @@ def publisher_schema(retirement_database):
             db.execute(definition)
         for prefix in ("0015", "0016", "0021", "0023", "0025", "0026", "0084", "0086", "0104", "0109", "0117b", "0416", "0461"):
             db.execute(next(MIGRATIONS.glob(prefix + "_*.sql")).read_text(encoding="utf-8"))
+        # A publication reads each file's identity to find moved songs. The rest of 0358 is the backfill's.
+        identity = next(MIGRATIONS.glob("0358_*.sql")).read_text(encoding="utf-8")
+        db.execute(re.search(r"alter table library\.local_track_files\n  add column.*?;", identity, re.S).group())
         # The publisher's duplicate SQL calls library.duplicate_identity_text, live as 0118 defines it; the rest of
         # 0118 rebuilds indexes this bounded schema does not have.
         fold = next(MIGRATIONS.glob("0118_*.sql")).read_text(encoding="utf-8")

@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 from music_app.services import album_separation_drain as separation
 from music_app.services.album_separation_postgres import matching_parameters
 from tests.e2e.support import isolatedPostgres
@@ -50,6 +52,199 @@ def test_the_pass_empties_the_queue_never_feeds_itself_and_a_second_pass_reads_n
         assert separation.drain_batch(connection, OFF) is None
 
 
+def test_the_pass_takes_the_locks_saves_wait_for_only_for_albums_it_changes(library):  # noqa: F811
+    """A save holds both publication locks here: a pass that asks for one waits for it, and ends at the timeout."""
+    import psycopg
+
+    from music_app.services import relation_projection_postgres as relations
+
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    with isolatedPostgres._connect(setup_url) as connection, isolatedPostgres._connect(setup_url) as save:
+        waiting = _album_ids(connection, library_id, solenium["album_key"])
+        connection.execute("delete from library.album_separation_due where album_id = any(%s)", (list(waiting),))
+        connection.commit()
+        assert len(_due(connection, library_id)) > 1
+        save.execute(relations.inventory_publication_advisory_lock_sql(caller="tag_edit"))
+        save.execute(relations.relation_projection_advisory_lock_sql())
+        connection.execute("set lock_timeout = '1s'")
+        connection.commit()
+        _drain(connection)
+        assert _due(connection, library_id) == set(), "albums the pass leaves as they are never wait for a save"
+        assert separation.drain_batch(connection, OFF) is None
+        connection.execute("select library.queue_album_separation(array[%s]::bigint[], array[%s]::bigint[])",
+                           (library_id, solenium["id"]))
+        connection.commit()
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            _drain(connection)
+        connection.rollback()
+        assert solenium["id"] in _due(connection, library_id), "an album that separates waits, and stays queued"
+        save.rollback()
+        assert len(_drain(connection)) == 1
+        assert sorted(_family(connection, library_id, solenium["album_key"]).values()) == [9, 10]
+        # Decided again with the same outcome: nothing to write, so no lock either.
+        connection.execute("select library.queue_album_separation(array_agg(%s::bigint), array_agg(id))"
+                           " from unnest(%s::bigint[]) id",
+                           (library_id, sorted(_album_ids(connection, library_id, solenium["album_key"]))))
+        connection.commit()
+        save.execute(relations.inventory_publication_advisory_lock_sql(caller="tag_edit"))
+        assert _drain(connection) == [] and _due(connection, library_id) == set()
+
+
+def _inventory_changes(connection, library_id):
+    """The library's inventory revision, and the revisions its change events named to open pages."""
+    revision = connection.execute("""select coalesce(metadata ->> 'inventory_mutation_revision', '0')::int as revision
+        from library.libraries where id = %s""", (library_id,)).fetchone()["revision"]
+    named = connection.execute("""select refs -> 'inventory_revisions' as revisions from library.change_events
+        where library_id = %s and 'inventory' = any(kinds) order by revision""", (library_id,)).fetchall()
+    return revision, [int(value) for row in named for value in row["revisions"] or ()]
+
+
+def test_open_pages_hear_of_the_albums_a_pass_changed_once_and_of_nothing_else(library):  # noqa: F811
+    from music_app.services.gallery_membership_catch_up import ANNOUNCE_CONFIG_KEY
+
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    announced = []
+    with isolatedPostgres._connect(setup_url) as connection, isolatedPostgres._connect(setup_url) as reader:
+        def announce(revision, album_keys):
+            # Told once it is committed: another connection reads the revision already.
+            announced.append((revision, {key.split("::part::")[0] for key in album_keys},
+                              _inventory_changes(reader, library_id)[0]))
+            reader.rollback()
+
+        config = {**OFF, ANNOUNCE_CONFIG_KEY: announce}
+        before, named_before = _inventory_changes(connection, library_id)
+        assert len(_drain(connection, config)) == 1
+        revision, named = _inventory_changes(connection, library_id)
+        assert revision == before + 1 and named[len(named_before):] == [revision]
+        assert announced == [(revision, {solenium["album_key"]}, revision)]
+
+        # Decided again with the same outcome: no page reads anything again.
+        connection.execute("select library.queue_album_separation(array[%s]::bigint[], array[%s]::bigint[])",
+                           (library_id, solenium["id"]))
+        connection.commit()
+        assert _drain(connection, config) == [] and _due(connection, library_id) == set()
+        assert _inventory_changes(connection, library_id) == (revision, named) and len(announced) == 1
+
+
+def test_in_the_worker_web_hears_of_the_changed_albums_with_their_transaction(library, monkeypatch):  # noqa: F811
+    import json
+    from types import SimpleNamespace
+
+    from music_app.services import (
+        gallery_projection_postgres, musicbrainz_corrections_postgres, relation_projection_postgres,
+        scoped_relation_projection)
+    from music_app.services.gallery_membership_catch_up import ANNOUNCE_CONFIG_KEY, INVENTORY_REVISION_ANNOUNCEMENT
+    from music_app.worker.listener import WEB_CHANNEL
+
+    setup_url, library_id, _root_id, _albums = library
+    monkeypatch.setattr(scoped_relation_projection, "publish_affected_relation_projection", lambda _c, **_values: None)
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda *_a, **_k: None)
+    monkeypatch.setattr(musicbrainz_corrections_postgres, "request_correction_refresh", lambda *_a, **_k: None)
+    monkeypatch.setattr(relation_projection_postgres, "_connect", isolatedPostgres._connect)
+    in_process = []
+    config = {**OFF, "ALBUM_HAVEN_APP_DATABASE_URL": setup_url,
+              ANNOUNCE_CONFIG_KEY: lambda revision, _keys: in_process.append(revision)}
+    with isolatedPostgres._connect(setup_url) as web:
+        web.autocommit = True
+        web.execute(f"listen {WEB_CHANNEL}")
+        separation.run_drain_job(SimpleNamespace(
+            config=config, checkpoint=lambda: None, progress=lambda **_values: None))
+        heard = [json.loads(notice.payload) for notice in web.notifies(timeout=5, stop_after=1)]
+        assert heard == [{"kind": INVENTORY_REVISION_ANNOUNCEMENT, "revision": _inventory_changes(web, library_id)[0]}]
+    assert in_process == [], "the worker tells web through Postgres, not its own process"
+
+
+def _every_album_changes(connection, monkeypatch, library_id):
+    """Four due albums, decided one in a transaction and one in a batch, each changing its own key; their keys."""
+    monkeypatch.setattr(separation, "LOCKED_ALBUMS", 1)
+    keys = {row["id"]: row["album_key"] for row in connection.execute("""select id, album_key from library.local_albums
+        where library_id = %s and title like 'Other %%' order by id limit 4""", (library_id,)).fetchall()}
+    # A song in a second folder too: an album in one folder is cleared without a decision.
+    connection.execute("""insert into library.local_track_files (track_id, library_root_id, private_path, metadata)
+        select tracks.id, files.library_root_id, files.private_path || '-second/song.flac', files.metadata
+        from library.local_tracks tracks join library.local_track_files files on files.track_id = tracks.id
+        where tracks.album_id = any(%s)""", (list(keys),))
+    connection.execute("delete from library.album_separation_due where not album_id = any(%s)", (list(keys),))
+    connection.commit()
+    batch = separation.drain_batch
+    monkeypatch.setattr(separation, "TAKE_ALBUMS", 1)
+    monkeypatch.setattr(separation, "REST_MAX_SECONDS", 0.0)
+    monkeypatch.setattr(separation, "drain_batch", lambda connection, config, **options: batch(
+        connection, config, **{**options, "limit": 1},
+        look=lambda _c, _library, album_ids, _config: (set(album_ids), set()),
+        refresh=lambda _c, _library, album_ids, *_rest: tuple(keys[album_id] for album_id in album_ids),
+        publish=lambda _c, **_values: None))
+    return list(keys.values())
+
+
+def _quiet_end(monkeypatch):
+    from music_app.services import gallery_projection_postgres, musicbrainz_corrections_postgres
+
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda *_a, **_k: None)
+    monkeypatch.setattr(musicbrainz_corrections_postgres, "request_correction_refresh", lambda *_a, **_k: None)
+
+
+@pytest.mark.parametrize(("seconds", "told"), [(3600.0, [1, 3]), (0.0, [1, 1, 1, 1])])
+def test_a_long_pass_tells_open_pages_at_once_then_now_and_then_and_at_its_end(
+        library, monkeypatch, seconds, told):  # noqa: F811
+    """The first changed album at once, the others together, the last one always; each as often as the interval lets."""
+    from music_app.services.gallery_membership_catch_up import ANNOUNCE_CONFIG_KEY
+
+    setup_url, library_id, _root_id, _albums = library
+    announced = []
+    monkeypatch.setattr(separation, "ANNOUNCE_SECONDS", seconds)
+    _quiet_end(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as reader:
+        keys = _every_album_changes(reader, monkeypatch, library_id)
+        before, _named = _inventory_changes(reader, library_id)
+        reader.commit()
+        totals = separation.drain(
+            {**OFF, ANNOUNCE_CONFIG_KEY: lambda revision, album_keys: announced.append((revision, album_keys))},
+            connect=lambda _url: isolatedPostgres._connect(setup_url))
+        assert (totals["changed"], totals["batches"]) == (4, 4)
+        assert [len(album_keys) for _revision, album_keys in announced] == told
+        assert [key for _revision, album_keys in announced for key in album_keys] == keys
+        revision, named = _inventory_changes(reader, library_id)
+        assert revision == before + len(told)
+        assert named[-len(told):] == [told_revision for told_revision, _keys in announced]
+
+
+def test_a_stopped_pass_tells_of_the_albums_it_had_changed(library, monkeypatch):  # noqa: F811
+    from music_app.services.gallery_membership_catch_up import ANNOUNCE_CONFIG_KEY
+
+    setup_url, library_id, _root_id, _albums = library
+    announced, checks = [], []
+    monkeypatch.setattr(separation, "ANNOUNCE_SECONDS", 3600.0)
+
+    def stop_after_two():
+        checks.append(None)
+        if len(checks) == 2:
+            raise KeyboardInterrupt
+
+    with isolatedPostgres._connect(setup_url) as reader:
+        keys = _every_album_changes(reader, monkeypatch, library_id)
+        with pytest.raises(KeyboardInterrupt):
+            separation.drain({**OFF, ANNOUNCE_CONFIG_KEY: lambda _revision, album_keys: announced.append(album_keys)},
+                             connect=lambda _url: isolatedPostgres._connect(setup_url), checkpoint=stop_after_two)
+        assert announced == [(keys[0],), (keys[1],)]
+        assert len(_due(reader, library_id)) == 2, "the albums it did not reach stay queued"
+
+
+def test_the_locks_are_let_go_between_a_few_albums(library, monkeypatch):  # noqa: F811
+    setup_url, library_id, _root_id, _albums = library
+    monkeypatch.setattr(separation, "LOCKED_ALBUMS", 2)
+    given = []
+    with isolatedPostgres._connect(setup_url) as connection:
+        due = sorted(_due(connection, library_id))[:5]
+        separation.drain_batch(
+            connection, OFF, look=lambda _c, _library, album_ids, _config: (set(due), set()),
+            refresh=lambda _c, _library, album_ids, *_rest: given.append(list(album_ids)) or (),
+            publish=lambda _c, **_values: None)
+    assert given == [due[:2], due[2:4], due[4:]], "each its own transaction, under locks of its own"
+
+
 def test_a_change_committed_while_a_batch_runs_stays_queued(library):  # noqa: F811
     setup_url, library_id, _root_id, albums = library
     other = albums["Other 000"]
@@ -69,6 +264,30 @@ def test_a_change_committed_while_a_batch_runs_stays_queued(library):  # noqa: F
             if other["id"] in _due(connection, library_id):
                 break
         assert other["id"] in _due(connection, library_id), "the other writer's change is not lost"
+
+
+def test_a_change_committed_between_the_read_and_the_clear_stays_queued(library):  # noqa: F811
+    """The marks of an album that stays as it is are cleared without the publication locks: a write may commit after
+    the batch read them. Its mark is a row of its own, and only the marks read are cleared."""
+    setup_url, library_id, _root_id, albums = library
+    other = albums["Other 000"]
+    marks = "select count(*) as marks from library.album_separation_due where library_id = %s and album_id = %s"
+    with isolatedPostgres._connect(setup_url) as connection, isolatedPostgres._connect(setup_url) as writer:
+        written = []
+
+        def look_then_another_writer(_connection, _library, album_ids, _config):
+            assert other["id"] not in album_ids, "read as an album that can not separate"
+            writer.execute("update library.local_tracks set title = title || ' (saved)' where album_id = %s",
+                           (other["id"],))
+            writer.commit()
+            written.append(writer.execute(marks, (library_id, other["id"])).fetchone()["marks"])
+            writer.commit()
+            return set(), set()
+
+        separation.drain_batch(connection, OFF, look=look_then_another_writer)
+        assert written == [2], "the mark that was read, and the write's own"
+        assert _due(connection, library_id) == {other["id"]}, "every mark read is cleared, the write's stays"
+        assert connection.execute(marks, (library_id, other["id"])).fetchone()["marks"] == 1
 
 
 def test_a_scan_and_a_look_up_that_mark_the_same_albums_in_another_order_never_wait_for_each_other(library):  # noqa: F811
@@ -107,11 +326,9 @@ def test_an_album_in_one_folder_is_cleared_without_reading_its_songs(library):  
     setup_url, library_id, _root_id, albums = library
     decided = []
 
-    def refresh(connection, library, album_ids, *rest):
-        from music_app.services.album_separation_postgres import refresh_album_separation_parts
-
+    def look(connection, library, album_ids, config):
         decided.extend(album_ids)
-        return refresh_album_separation_parts(connection, library, album_ids, *rest)
+        return separation.albums_to_write(connection, library, album_ids, config)
 
     with isolatedPostgres._connect(setup_url) as connection:
         due = _due(connection, library_id)
@@ -120,7 +337,7 @@ def test_an_album_in_one_folder_is_cleared_without_reading_its_songs(library):  
                from library.local_tracks tracks join library.local_track_files files on files.track_id = tracks.id
                where tracks.library_id = %s group by tracks.album_id""", (library_id,)).fetchall()}
         batches = 0
-        while separation.drain_batch(connection, OFF, refresh=refresh, publish=lambda _c, **_values: None) is not None:
+        while separation.drain_batch(connection, OFF, look=look, publish=lambda _c, **_values: None) is not None:
             batches += 1
         assert _due(connection, library_id) == set() and batches == 1
         assert set(decided) == {album_id for album_id in due if folders.get(album_id, 0) > 1}
@@ -131,7 +348,7 @@ def test_an_album_in_one_folder_is_cleared_without_reading_its_songs(library):  
         decided.clear()
         connection.execute("select library.queue_album_separation(array_agg(%s::bigint), array_agg(id))"
                            " from unnest(%s::bigint[]) id", (library_id, sorted(parts)))
-        separation.drain_batch(connection, OFF, refresh=refresh, publish=lambda _c, **_values: None)
+        separation.drain_batch(connection, OFF, look=look, publish=lambda _c, **_values: None)
         assert set(decided) == parts
 
 
@@ -266,19 +483,17 @@ def test_a_job_that_ends_while_a_batch_decides_its_family_waiting_wakes_it(libra
     setup_url, library_id, _root_id, albums = library
     solenium = albums["Solenium"]
     with isolatedPostgres._connect(setup_url) as connection, isolatedPostgres._connect(setup_url) as writer:
-        from music_app.services.album_separation_postgres import refresh_album_separation_parts
-
         _job(connection, library_id, solenium["id"], "queued")
         connection.commit()
 
         def decide_then_the_job_ends(*arguments):
-            changed = refresh_album_separation_parts(*arguments)
+            decided = separation.albums_to_write(*arguments)
             writer.execute("update ops.metadata_enrichment_jobs set state = 'exhausted'"
                            " where library_id = %s and state = 'queued'", (library_id,))
             writer.commit()
-            return changed
+            return decided
 
-        while separation.drain_batch(connection, MATCHING_ON, limit=500, refresh=decide_then_the_job_ends,
+        while separation.drain_batch(connection, MATCHING_ON, limit=500, look=decide_then_the_job_ends,
                                      publish=lambda _c, **_values: None) is not None:
             if solenium["id"] in _due(connection, library_id) | _due(connection, library_id, waiting=True):
                 break

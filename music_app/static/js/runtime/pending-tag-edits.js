@@ -39,6 +39,7 @@ const pendingTagEdits = (() => {
   let timer = 0;
   let delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
   let running = false;
+  let answeredSinceLoad = false;
   const listeners = new Set();
 
   function readStoredEntries() {
@@ -59,6 +60,14 @@ const pendingTagEdits = (() => {
   function expired(entry) {
     const created = Number(entry.created_at || 0);
     return entry.state !== 'failed' && created > 0 && Date.now() - created > PENDING_TAG_EDIT_MAX_AGE_MS;
+  }
+
+  // A failed save whose record the server keeps open may still be finished there (its drive or its songs come
+  // back). It is asked about once per page load, and during its first day like a waiting save; never sent again.
+  function isAskedAbout(entry) {
+    if (entry.state !== 'failed') return true;
+    return entry.may_finish === true
+      && (!answeredSinceLoad || Date.now() - Number(entry.created_at || 0) <= PENDING_TAG_EDIT_MAX_AGE_MS);
   }
 
   function readEntries() {
@@ -106,7 +115,7 @@ const pendingTagEdits = (() => {
 
   function schedule(ms) {
     if (typeof clearTimeout === 'function') clearTimeout(timer);
-    if (!entries.some((entry) => entry.state !== 'failed') || typeof setTimeout !== 'function') return;
+    if (!entries.some(isAskedAbout) || typeof setTimeout !== 'function') return;
     timer = setTimeout(() => { void run(); }, ms);
   }
 
@@ -166,6 +175,7 @@ const pendingTagEdits = (() => {
 
   // A save with no answer this pass keeps waiting; a finishing one stays finishing, so it is never resent.
   function keepWaiting(entry, error) {
+    if (entry.state === 'failed') return;
     if (entry.state !== 'finishing') entry.state = 'waiting';
     entry.last_error = String(error?.message || error || '');
   }
@@ -180,11 +190,12 @@ const pendingTagEdits = (() => {
     // write may have replaced the entry objects.
     const current = (id) => (removedIds.has(id) ? null : entries.find((item) => item.id === id) || null);
     try {
-      const waitingIds = entries.filter((item) => item.state !== 'failed').map((item) => item.id);
+      const waitingIds = entries.filter(isAskedAbout).map((item) => item.id);
       let statuses;
       try {
         statuses = await readStatuses(waitingIds);
         reachedServer = true;
+        answeredSinceLoad = true;
       } catch (error) {
         waitingIds.map(current).filter(Boolean).forEach((entry) => keepWaiting(entry, error));
         return;
@@ -192,6 +203,17 @@ const pendingTagEdits = (() => {
       for (const id of waitingIds) {
         let entry = current(id);
         if (!entry) continue;
+        if (entry.state === 'failed') {
+          const known = statuses[id];
+          if (known?.found && PENDING_TAG_EDIT_SAVED.has(known.status)) {
+            entries = entries.filter((item) => item.id !== id);
+            removedIds.add(id);
+            settledAny = true;
+          } else if (known && known.status !== 'recovery_failed') {
+            entry.may_finish = false;
+          }
+          continue;
+        }
         let outcome;
         try {
           outcome = await settle(entry, statuses[id]);
@@ -208,6 +230,7 @@ const pendingTagEdits = (() => {
           settledAny = true;
         } else if (outcome === 'failed') {
           entry.state = 'failed';
+          entry.may_finish = statuses[id]?.status === 'recovery_failed';
           entry.last_error = entry.last_error || 'The server could not save this edit.';
           settledAny = true;
           if (typeof showToast === 'function') {
@@ -369,7 +392,7 @@ const pendingTagEdits = (() => {
       return () => listeners.delete(listener);
     },
     resume() {
-      if (entries.some((entry) => entry.state !== 'failed')) schedule(1000);
+      if (entries.some(isAskedAbout)) schedule(1000);
     },
   };
 })();

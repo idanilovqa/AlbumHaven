@@ -135,6 +135,14 @@ def release_group_url(mbid: object) -> str | None:
     return f"https://musicbrainz.org/release-group/{normalized}" if normalized else None
 
 
+def discogs_release_url(release_id: object) -> str | None:
+    return f"https://www.discogs.com/release/{release_id}" if release_id else None
+
+
+def discogs_artist_url(artist_id: object) -> str | None:
+    return f"https://www.discogs.com/artist/{artist_id}" if artist_id else None
+
+
 def _bounded_aliases(value: object, limit: int) -> list[JsonDict]:
     aliases: list[JsonDict] = []
     if not isinstance(value, list) or limit <= 0:

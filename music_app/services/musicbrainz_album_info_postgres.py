@@ -19,6 +19,7 @@ from music_app.services.musicbrainz_album_identity_postgres import ALBUM_REVIEWE
 from music_app.services.musicbrainz_album_filing import file_album
 from music_app.services.musicbrainz_album_unlink import end_suggestions_only, unlink
 from music_app.services.musicbrainz_unlink_rules import suggestions_only_sql
+from music_app.services.musicbrainz_client import discogs_release_url, release_group_url
 from music_app.services.musicbrainz_enrichment_postgres import (
     _ARTIST_ENRICHMENT_LOCK_SQL,
     _active_library_cte,
@@ -33,6 +34,7 @@ from music_app.services.edition_placement import settled_placement
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_evidence import name_keys
 from music_app.services.musicbrainz_original_year import album_years
+from music_app.services.musicbrainz_release_choice import record_choice
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_VERSION
 from music_app.services.musicbrainz_release_identity_postgres import (
     _UPSERT_GROUP_WITH_CREDIT,
@@ -161,6 +163,9 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
         "tag_differs": not (name_keys(album["local_artist_name"]) & name_keys(first.get("artist_name")
                                                                               or first.get("name"))),
     }
+    record_choice(connection, album, release_group_mbid=group_mbid, release_mbid=decision.get("release_mbid"),
+                  title=(release or group).get("title") or album["title"], year=original_year,
+                  actor_account_id=params["actor_account_id"], now=observed)
     connection.execute(_CLEAR_MATCHER_FLAGS_SQL, write)
     connection.execute(_UPSERT_RELEASE_DECISION_SQL, write)
     connection.execute(_UPSERT_IDENTITY_SQL, write)
@@ -213,7 +218,10 @@ def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> di
         if row.get("discogs_release_id") else None,
         "suggestions": [{"release_group_mbid": text(item["release_group_mbid"]), "title": item["title"],
                          "year": item["year"], "title_agrees": item["title_agrees"],
-                         "tracks_agree": item["tracks_agree"], "track_count": item["track_count"]}
+                         "tracks_agree": item["tracks_agree"], "track_count": item["track_count"],
+                         "artist_name": item["artist_name"], "release_track_count": item["release_track_count"],
+                         "musicbrainz_url": release_group_url(item["release_group_mbid"]),
+                         "discogs_url": discogs_release_url(item["discogs_release_id"])}
                         for item in suggestions],
         # What the look-up by the songs' sound came to (0955); None where none was made or it is not finished.
         "sound": row.get("sound_result") if row.get("sound_result") != "waiting" else None,
@@ -288,10 +296,20 @@ _READ_SQL = _active_library_cte(owner=True) + """
 """ + ALBUM_REVIEWER_SQL + ";"
 
 _SUGGESTIONS_SQL = """
-    select suggestions.release_group_mbid, groups.title, left(groups.first_release_date, 4)::integer as year,
-           suggestions.title_agrees, suggestions.tracks_agree, suggestions.track_count
+    select suggestions.release_group_mbid, groups.title,
+           coalesce(left(groups.first_release_date, 4)::integer, suggestions.release_year) as year,
+           suggestions.title_agrees, suggestions.tracks_agree, suggestions.track_count, suggestions.artist_name,
+           suggestions.release_track_count, discogs.discogs_release_id
     from library.local_album_musicbrainz_release_suggestions suggestions
     join integration.musicbrainz_release_groups groups on groups.mbid = suggestions.release_group_mbid
+    -- The Discogs release known to be one of the group's releases (0446), by keys.
+    left join lateral (
+      select links.discogs_release_id from integration.musicbrainz_releases releases
+      join integration.discogs_release_musicbrainz_releases links
+        on links.release_mbid = releases.mbid and links.state = 'found'
+      where releases.release_group_mbid = suggestions.release_group_mbid
+      order by links.discogs_release_id limit 1
+    ) discogs on true
     where suggestions.library_id = %(library_id)s and suggestions.album_key = %(album_key)s
     order by suggestions.rank
     limit """ + str(SUGGESTION_LIMIT) + ";"

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import time
 
+from psycopg.types.json import Jsonb
+
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import album_identity_lineage_inventory  # noqa: F401 (live fixture)
 
@@ -77,6 +79,34 @@ def test_live_a_moved_file_keeps_its_rating_love_plays_scrobbles_and_rules_entry
     assert (moved["plays"], moved["scrobbles"]) == (3, 1)
     assert [row["override_payload"] for row in moved["override"]] == [{"exception_type": "Interview"}]
     assert left == {"preference": [], "loved": [], "plays": 0, "scrobbles": 0, "override": []}
+
+
+def test_live_a_moved_songs_play_and_waiting_scrobble_name_its_new_path(album_identity_lineage_inventory):
+    """The trigger has re-keyed their rows by then; the item stored in each names the song by its path too."""
+    from music_app.services.moved_track_files import repoint_track_files
+
+    fixture = album_identity_lineage_inventory
+    item = {"path": OLD, "track_ref": OLD, "title": "Low Tide", "album": OLD}
+    other = {"path": "C:\\Music\\Another.flac", "title": "Another"}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        _track(connection, fixture, OLD)
+        ids = (fixture.library_id, _account(connection), OLD)
+        for stored in (item, other):
+            connection.execute("""insert into integration.listen_history (library_id, account_id, track_key, played_at,
+                                    metadata) values (%s, %s, %s, now(), %s)""",
+                               (*ids, Jsonb({"source_payload": stored, "kept": 1})))
+        connection.execute("""insert into integration.pending_scrobbles (library_id, account_id, track_key, played_at,
+                                payload) values (%s, %s, %s, now(), %s)""", (*ids, Jsonb(item)))
+        connection.commit()
+        assert repoint_track_files(connection, [{"old_path": OLD, "new_path": NEW}]) == 1
+        connection.commit()
+        plays = [row["metadata"] for row in connection.execute(
+            "select metadata from integration.listen_history where track_key = %s order by id", (NEW,)).fetchall()]
+        waiting = [row["payload"] for row in connection.execute(
+            "select payload from integration.pending_scrobbles where track_key = %s", (NEW,)).fetchall()]
+    moved = {**item, "path": NEW, "track_ref": NEW}
+    assert plays == [{"source_payload": moved, "kept": 1}, {"source_payload": other, "kept": 1}]
+    assert waiting == [moved]
 
 
 def test_live_an_update_of_another_column_carries_nothing(album_identity_lineage_inventory):

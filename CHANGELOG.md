@@ -5,6 +5,22 @@
 - Covers: a cover you chose is no longer lost when its drive or network folder does not answer during a scan. If the file was really gone and comes back unchanged, the album shows it again; if you rename the album's folder, the cover moves along.
 - Covers: albums that already lost a chosen cover this way get it back if the same picture is still in the album's own folder. The app looks for it once, in the background.
 
+## 0.12.240 - 2026-12-30
+
+- Player: the Space key now always pauses and resumes the song, also after a button was clicked. In a text field it still types a space. The album art no longer stays highlighted after a click.
+- If the app stops during a tag save and the songs are moved before the next start, the save is now settled on the moved songs. A save that is finished late never replaces tags changed since; only when another program wrote exactly the value the save asked for can the app not tell the two apart.
+- Edit Queue: a failed save that the app finishes later leaves the queue by itself. When another program changed the song in between, the entry stays until it is discarded.
+- Saving a cover while the same album's tags are being saved no longer fails because the two saves block each other.
+
+## 0.12.239 - 2026-12-30
+
+- Gallery: it no longer scrolls behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation, and it is at its place when the window closes.
+- Phone: after a confirmation such as "Keep editing" is closed, the app no longer takes a window for open.
+- A song or an album keeps its ratings, loves, plays and chosen cover when its files or folder are moved or renamed outside the app. A changed title or artist in the tags is not covered yet. A cover follows only when the picture in the new folder is the same one.
+- Edit Tags: when a save fails partway, each song that was already changed gets back the tags it had.
+- After a start or a reconnected drive, the app reads only the albums that changed, and a save waits only for the album it touches.
+- The first cover from the web after a start no longer waits for the security certificates to load.
+
 ## 0.12.238 - 2026-12-29
 
 - Phone: after a return to the app on a slow phone, the player shows the time the song is at now, not the time it was at a second or two before. This needs the new version of the Android app.

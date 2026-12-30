@@ -59,6 +59,8 @@ from music_app.services.musicbrainz_evidence import (
     without_brackets,
     year_of,
 )
+from music_app.services.musicbrainz_release_candidates import (
+    attach as attach_candidates, credit_text, note as note_candidate, noted as candidate_noted)
 from music_app.services.musicbrainz_enrichment import (
     _MAX_BROWSE_PAGES,
     _Mirror,
@@ -309,6 +311,9 @@ def resolve_album_releases(context: dict[str, object], *, client) -> dict[str, o
         _mark_cut_off_titles(albums, outcome)
         for result in outcome.get("albums") or []:
             _drop_half_decision(albums, result)
+        attach_candidates(mirror, albums, outcome.get("albums") or [],
+                          (context.get("canonical_name") or context.get("local_name"))
+                          if context.get("artist_mbid") else None)
         local_name = str(context.get("local_name") or "")
         if local_name and outcome.get("classification") == "complete":
             rename = artist_rename(local_name, outcome.get("albums") or [], outcome.get("releases") or {}, mirror,
@@ -581,6 +586,10 @@ def _resolve_folded(context: dict[str, object], albums: list[dict[str, object]],
             evidence.update(_better_fitting_group(
                 album, evidence, titled, mirror,
                 contested=any(other_recordings(album, other) for other in held[evidence["group"]["id"]])) or {})
+    for album, evidence, titled in zip(albums, candidate["albums"], candidate["titled"]):
+        for group, agreement in [(evidence.get("group"), evidence.get("title")),
+                                 *(evidence.get("alternatives") or ()), *titled]:
+            note_candidate(mirror, album, group, agreement)
     results = [_decision(album, evidence) for album, evidence in zip(albums, candidate["albums"])]
     releases: dict[str, dict[str, object]] = {}
     # Every album none of the artist's own groups is titled like: the release-group index by title and
@@ -1094,7 +1103,7 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
                                                       matched=release, fewest_discs=None)
     _place_own_songs(results, asked, group_editions)
     for index, result in enumerate(results):
-        # A request the budget refused may have found, or kept, the release: ``settle_waiting`` keeps a stored one.
+        # A request the budget refused may have found, or kept, the release: ``settle_waiting`` keeps the stored match.
         if index in mirror.refused or mirror.refused and result["state"] != "release":
             result["unfinished"] = True
     return {"classification": "complete", "albums": results, "release_groups": release_groups, "releases": releases,
@@ -1987,6 +1996,15 @@ def _search_title(album: dict[str, object], local_name: str) -> str:
     return bare if fold(bare) else title
 
 
+def _note_release(mirror: _Mirror, album: dict[str, object], release: dict[str, object], agreement: str,
+                  tracks: list[dict[str, object]] | None = None) -> None:
+    """A release a search found, noted for the album as its release group."""
+    note_candidate(mirror, album, {"id": release.get("release_group_id"),
+                                   "title": release.get("release_group_title") or release.get("title")}, agreement,
+                   artist=credit_text(release.get("credits")), year=year_of(release.get("date")), tracks=tracks,
+                   track_count=release.get("track_count"))
+
+
 def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror,
                       related: dict[str, bool] | None = None, *, artist_known: bool = True
                       ) -> tuple[dict[str, object], dict[str, object] | None]:
@@ -2038,16 +2056,24 @@ def _credited_release(album: dict[str, object], local_name: str, mirror: _Mirror
             for release, _agreement in titled_releases)
         for release, agreement in titled_releases:
             credits = release.get("credits") or []
+            same_count = release.get("track_count") == len(album.get("tracks") or [])
             if display_name:
                 if release["id"] not in {hit["id"] for hit, _agreement in hits}:
                     hits.append((release, agreement))
+                if same_count:
+                    _note_release(mirror, album, release, agreement)
             elif _names_artist(local_name, credits, mirror, related, aliases=aliases):
                 hits.append((release, agreement))
+                _note_release(mirror, album, release, agreement)
             elif _contained_names_artist(local_name, credits):
                 hits.append((release, agreement))
                 elsewhere.add(release["id"])
+                _note_release(mirror, album, release, agreement)
             elif agreement in _SEARCHED_TITLES:
                 others.append((release, agreement))
+                if same_count and not artist_known:
+                    # Another artist's: a candidate only for an album of no known artist, with as many songs.
+                    _note_release(mirror, album, release, agreement)
         titled = any(agreement in _SEARCHED_TITLES for _release, agreement in hits)
         if display_name and titled:
             # A compilation's next search only while the releases found so far settle nothing.
@@ -2171,6 +2197,8 @@ def _best_hit(album: dict[str, object], hits: list[tuple[dict[str, object], str]
         if evidence is None:
             continue
         signals, remote = evidence["signals"], evidence["remote"]
+        if candidate_noted(mirror, album, release.get("release_group_id")):
+            _note_release(mirror, album, release, agreement, remote["tracks"])
         titled = _titles_in_place(album, remote["tracks"])
         rank, best_rank = (fit_rank(evidence), titled), best and (fit_rank(best), best_titled)
         if best is None or rank > best_rank or (rank == best_rank and evidence["group"]["id"] == best["group"]["id"]
@@ -2571,6 +2599,8 @@ def _release_by_title_and_artist(album: dict[str, object], local_name: str, mirr
         own = _names_artist(local_name, credits, mirror, related, aliases=True)
         if own or _contained_names_artist(local_name, credits):
             candidates.append((group, agreement, own))
+    for group, agreement, _own in candidates:
+        note_candidate(mirror, album, group, agreement, artist=credit_text(group.get("credits")))
     for group, agreement, own in candidates[:_MAX_TITLE_AND_ARTIST_GROUPS]:
         if _names_another_version(album, {"title": group.get("title"), "date": group.get("first_release_date")}):
             continue
@@ -3173,6 +3203,11 @@ def display_track_recordings(local_tracks: list[dict[str, object]], release: dic
 ASK_WAITING_AGAIN_IN = timedelta(minutes=5)
 
 
+def decided_joins(outcomes: list[dict[str, object]]) -> bool:
+    """Whether the job put an album's songs on another album (album_bonus_joins): the worker then applies it at once."""
+    return any(join.get("state") == "joined" for outcome in outcomes for join in outcome.get("bonus_joins") or [])
+
+
 class MusicBrainzAlbumReleaseProcessor:
     """Runs one album-release job: the leased artist's albums, per MusicBrainz artist."""
 
@@ -3270,7 +3305,7 @@ class MusicBrainzAlbumReleaseProcessor:
         refused = record_what_is_accepted(
             self._repository, job_id=job_id, worker_id=worker_id, outcomes=outcomes, observed_at=observed_at,
             holding_release=[album["id"] for context in contexts for album in context.get("albums") or []
-                             if album.get("stored_release")])
+                             if album.get("stored_release") or album.get("stored_group")])
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", observed_at=observed_at,
                                 **({"classification": CLASSIFICATION, "safe_error": refused[:1024]} if refused
                                    else {"classification": "complete"}))
@@ -3284,7 +3319,8 @@ class MusicBrainzAlbumReleaseProcessor:
             compared, waiting = self._repository.artistless_progress()
             logging.getLogger(__name__).info("Albums without an artist: %d compared, %d waiting.", compared, waiting)
         return {"processed": True, "state": "succeeded", "job_id": job_id,
-                "local_artist_id": job.get("local_artist_id"), "local_album_id": job.get("local_album_id")}
+                "local_artist_id": job.get("local_artist_id"), "local_album_id": job.get("local_album_id"),
+                **({"joins": True} if decided_joins(outcomes) else {})}
 
     def _add_discogs_sections(self, context: dict[str, object], outcome: dict[str, object]) -> None:
         """A certainly matched album titled "A / B" whose MusicBrainz release names no media

@@ -206,6 +206,71 @@ def test_live_emptied_album_is_retired_whatever_it_holds(watcher_repair_inventor
     assert _rows_keyed_by(fixture, source["album_key"]) == 0
 
 
+def _delete_beside(fixture, source, others, *, others_marked=False, marked=False, family=False):
+    """Deletes the album's row beside ``others`` albums of another artist, in a transaction taken back. The
+    rows the deletion read of the album table and of the marks, its own triggers' reads included, and how many
+    marks of the album it left."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        names = {"id": source["id"], "key": source["album_key"], "others": others}
+        # Of another artist: the deletion counts the albums its own artist has left.
+        connection.execute("""with artist as (
+              insert into library.local_artists (library_id, artist_key, name)
+              select library_id, 'unrelated', 'Unrelated' from library.local_albums where id = %(id)s
+              returning id, library_id)
+            insert into library.local_albums (library_id, artist_id, album_key, title)
+            select library_id, id, 'unrelated::' || number, 'Unrelated ' || number
+            from artist, generate_series(1, %(others)s) as number""", names)
+        if others_marked:
+            # Without the marks' own triggers: each would read every album to look for the ones its key names.
+            connection.execute("alter table library.separate_releases disable trigger user")
+            connection.execute("""insert into library.separate_releases (library_id, release_key)
+                select library_id, album_key from library.local_albums where starts_with(album_key, 'unrelated::')""")
+            connection.execute("alter table library.separate_releases enable trigger user")
+        if family:
+            connection.execute("""insert into library.local_albums (library_id, artist_id, album_key, title)
+                select library_id, artist_id, album_key || '::live', title || ' Live'
+                from library.local_albums where id = %(id)s""", names)
+        if marked:
+            connection.execute("""insert into library.separate_releases (library_id, release_key)
+                select library_id, album_key from library.local_albums where id = %(id)s""", names)
+        connection.execute("delete from library.local_tracks where album_id = %(id)s", names)
+        connection.execute("analyze library.local_albums, library.separate_releases")
+        read = """select sum(coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0))::bigint as read
+                  from pg_stat_xact_user_tables
+                  where schemaname = 'library' and relname in ('local_albums', 'separate_releases')"""
+        before = connection.execute(read).fetchone()["read"]
+        connection.execute("delete from library.local_albums where id = %(id)s", names)
+        counted = connection.execute(read).fetchone()["read"] - before
+        left = connection.execute("""select count(*) as marks from library.separate_releases
+                                     where release_key = %(key)s""", names).fetchone()["marks"]
+        connection.rollback()
+    return counted, left
+
+
+@pytest.mark.parametrize("others_marked", [False, True])
+def test_live_deleting_an_album_without_a_separate_release_mark_reads_no_other_album_or_mark(
+        watcher_repair_inventory, others_marked):
+    """The mark is looked for first, by its key. Asked with the albums in one statement, whether every album was read
+    depended on the plan the session kept: test_postgres_migrations has the order they are asked in."""
+    fixture = watcher_repair_inventory
+    source = _seed_edition_album(fixture)
+
+    reads = {others: _delete_beside(fixture, source, others, others_marked=others_marked)[0]
+             for others in (500, 2_000)}
+
+    assert max(reads.values()) < 100, reads
+
+
+@pytest.mark.parametrize("family", [False, True])
+def test_live_a_separate_release_mark_goes_with_the_last_album_of_its_family(watcher_repair_inventory, family):
+    fixture = watcher_repair_inventory
+    source = _seed_edition_album(fixture)
+
+    _read, left = _delete_beside(fixture, source, 3, marked=True, family=family)
+
+    assert left == (1 if family else 0), "a mark another album is still under stays"
+
+
 def test_live_emptied_album_retirement_deletes_its_pasted_images(watcher_repair_inventory):
     """Owner (2026-11-29): Cover Look Up's pasted images are no user decision on the album row; an emptied
     album is retired, and its pasted images go with it."""

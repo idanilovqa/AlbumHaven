@@ -45,6 +45,13 @@ export class MusicBrainzInfoActions {
     await expect(this.dialog.helper).not.toHaveText('Verifying with MusicBrainz…');
   }
 
+  // Picks a suggested release group in the open dialog and waits until it is verified as ``releaseTitle``.
+  async chooseCandidate(name, releaseTitle) {
+    await this.dialog.candidateChoice(name).check();
+    await expect(this.dialog.result).toContainText(releaseTitle, { timeout: 30000 });
+    await expect(this.dialog.helper).not.toHaveText('Verifying with MusicBrainz…');
+  }
+
   // Types ``reference`` and waits until it is refused: the helper says ``reason`` as an error, and Save is off.
   async expectRefused(reference, reason) {
     await this.dialog.reference.fill(reference);

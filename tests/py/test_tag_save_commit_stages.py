@@ -2,6 +2,8 @@
 work before the commit, the albums it empties and the COMMIT itself."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from music_app.services import edit_tag_timings, saved_duplicate_results, scan_cache_persistence, user_titled_albums
@@ -77,3 +79,40 @@ def test_retiring_the_albums_a_save_empties_has_a_stage():
     with edit_tag_timings.collect_persistence_stages() as stages:
         retire_vacated_local_albums(Answers(), [(1, 2)])
     assert set(stages) == {"vacated_albums"}
+
+
+def test_a_save_works_out_each_songs_path_and_destination_once(monkeypatch):
+    """A save groups its songs twice, and each time asked for every song's path seven times and its album twice."""
+    paths = [f"Music/Harbourline/{number:03}.flac" for number in range(1, 151)]
+    rows = [{"private_path": path, "track_id": number, "album_id": 5, "album_key": "harbourline::low tide",
+             "album_owner": "Harbourline", "track_metadata": {}} for number, path in enumerate(paths, 1)]
+    built, asked = [], []
+    real_name = scan_cache_persistence.joined_album_name
+
+    class Counted(type(Path())):
+        def __new__(cls, path):
+            built.append(path)
+            return super().__new__(cls, path)
+
+    monkeypatch.setattr(scan_cache_persistence, "Path", Counted)
+    monkeypatch.setattr(scan_cache_persistence, "joined_album_name",
+                        lambda entry: asked.append(entry) or real_name(entry))
+
+    class Stored:
+        def execute(self, _statement, _params):
+            return self
+
+        def fetchall(self):
+            return rows
+
+    def entries(album):
+        return {path: {"path": path, "album": album, "album_artist": "Harbourline"} for path in paths}
+
+    groups, source_ids, _keys, changed, _repairs = scan_cache_persistence._structural_tag_edit_groups(
+        Stored(), set(paths), entries("Low Tide"), entries("High Tide"), {"album"})
+
+    assert (groups, source_ids) == ([paths], {5})
+    assert set(changed) == set(paths) and all(fields == {"album"} for fields in changed.values())
+    assert sorted(built) == paths
+    # Once for the album each song goes to, and once to know that the songs are on an album.
+    assert len(asked) == len(paths) + 1

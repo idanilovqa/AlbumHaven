@@ -3009,8 +3009,11 @@ class PostgresLibraryBrowseRepository:
             include_disc_ratings=True,
         )
         # Every MusicBrainz and Discogs block below, read in one statement.
+        from music_app.services.track_rows import track_display_values
+
+        track_display = track_display_values(detail_album.get("tracks") or [], album=detail_album)
         musicbrainz = _album_musicbrainz_detail(connection, first_row_payload.get("album_id"),
-                                                credit_keys=_album_track_credit_keys(detail_album))
+                                                credit_keys=_track_credit_keys(track_display))
         musicbrainz_artist = _album_musicbrainz_artist(connection, first_row_payload.get("album_id"),
                                                        detail=musicbrainz)
         if musicbrainz_artist:
@@ -3057,6 +3060,7 @@ class PostgresLibraryBrowseRepository:
                 client_surface_class=client_surface_class,
                 config=None,
                 viewer_opinion_preferences={},
+                display_values=track_display,
             ), (musicbrainz.get("release") or {}).get("media")))), musicbrainz.get("credit_galleries")), track_sections),
             musicbrainz.get("pages") or {}), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
@@ -8485,7 +8489,11 @@ def _album_folder_sources(album: Mapping[str, object]) -> list[dict[str, object]
     if len(tracks) < 2 or any(isinstance(entry, Mapping) and entry.get("_mixed_album_folder") is True
                               for entry in album.get("_file_entries") or ()):
         return []
-    groups = album_folder_groups({**track, "folder": physical_album_folder(track["path"])} for track in tracks)
+    parents = [path[:max(path.rfind("/"), path.rfind("\\"))] for path in (str(track["path"]) for track in tracks)]
+    folders = {parent: physical_album_folder(track["path"]) for parent, track in dict(zip(parents, tracks)).items()}
+    if len(set(folders.values())) < 2:  # Nearly every album: its songs' titles and lengths are not compared.
+        return []
+    groups = album_folder_groups({**track, "folder": folders[parent]} for parent, track in zip(parents, tracks))
     return folder_sources(tracks, groups) if len(groups) >= 2 else []
 
 
@@ -12576,16 +12584,23 @@ def _apply_corrected_track_credits(album: dict[str, object] | None,
                  if isinstance(track, Mapping) and track.get("display_artist")}
     if not corrected:
         return album
-    credits = {credit_text(track[kind]): track[kind]
-               for medium in (media if isinstance(media, list) else []) if isinstance(medium, Mapping)
-               for track in medium.get("tracks") or [] if isinstance(track, Mapping)
-               for kind in ("recording_artist_credit", "artist_credit") if isinstance(track.get(kind), list)}
+    # A release credits most of its tracks alike: each different credit, and each different line, is put together once.
+    listed = [track[kind] for medium in (media if isinstance(media, list) else []) if isinstance(medium, Mapping)
+              for track in medium.get("tracks") or [] if isinstance(track, Mapping)
+              for kind in ("recording_artist_credit", "artist_credit") if isinstance(track.get(kind), list)]
+    texts = {repr(credit): credit for credit in listed}
+    texts = {key: credit_text(credit) for key, credit in texts.items()}
+    credits = {texts[repr(credit)]: credit for credit in listed}
+    lines: dict[str, list[dict[str, str]]] = {}
     for row in album.get("track_rows") or []:
         track = corrected.get(str(row.get("path") or ""))
         if track is None:
             continue
         text = str(track["display_artist"])
-        parts = corrected_credit_parts(text, [credits[text]] if text in credits else [], album, track)
+        if text in credits:
+            parts = lines.get(text) or lines.setdefault(text, _release_credit_parts(credits[text], album))
+        else:
+            parts = corrected_credit_parts(text, [], album, track)
         row["secondary_artist"] = secondary_credit_text(parts)
         row["secondary_credit"] = [{key: value for key, value in part.items() if key != "artist_mbid"}
                                    for part in parts] or None
@@ -12618,12 +12633,11 @@ def _apply_musicbrainz_track_artists(album: dict[str, object] | None) -> dict[st
     return album
 
 
-def _album_track_credit_keys(album: Mapping[str, object]) -> list[str]:
-    """The keys of the names the album's track tags credit, for ``_album_musicbrainz_detail``'s credit galleries."""
-    from music_app.services.track_rows import _track_row_display_values
-
-    return sorted({local_inventory_identity_key(part["name"]) for track in album.get("tracks") or []
-                   for part in _track_row_display_values(track, album=album)[1]} - {""})
+def _track_credit_keys(track_display: Iterable[tuple[object, list[dict[str, str]]]]) -> list[str]:
+    """The keys of the names the album's track tags credit (``track_display_values``), for
+    ``_album_musicbrainz_detail``'s credit galleries."""
+    return sorted({local_inventory_identity_key(part["name"]) for _title, credit in track_display for part in credit}
+                  - {""})
 
 
 def _link_track_credits(album: dict[str, object] | None,

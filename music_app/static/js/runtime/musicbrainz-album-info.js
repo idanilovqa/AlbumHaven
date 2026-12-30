@@ -85,19 +85,28 @@ function buildMusicBrainzInfoVerifiedHtml(verified) {
 }
 
 // How far a suggested release group agrees with the album (also Problematic Files' unlinked albums).
+const musicBrainzTrackCount = (count) => `${count} track${count === 1 ? '' : 's'}`;
 function musicBrainzSuggestionEvidence(item) {
-  const tracks = (count) => `${count} track${count === 1 ? '' : 's'}`;
+  const tracks = musicBrainzTrackCount;
+  // Only its title was compared: MusicBrainz was not asked for its songs.
+  if (item.tracks_agree === null || item.tracks_agree === undefined) return item.title_agrees ? 'Title agrees' : 'Similar title';
   return item.title_agrees && item.tracks_agree === item.track_count ? `Title and ${tracks(item.track_count)} agree`
     : `${item.tracks_agree} of ${tracks(item.track_count)} ${item.track_count === 1 ? 'agrees' : 'agree'}`;
+}
+
+// Whose release a suggested group is, its year and its number of tracks, as far as they are known.
+function musicBrainzSuggestionFacts(item) {
+  return [item.artist_name, item.year, item.release_track_count && musicBrainzTrackCount(item.release_track_count)]
+    .filter(Boolean).join(' · ');
 }
 
 function musicBrainzInfoSuggestionsHtml(suggestions) {
   if (!suggestions.length) return '';
   const table = buildMusicBrainzIdentityTableHtml({
     rows: suggestions.map((item) => ({
-      mbid: item.release_group_mbid, name: item.title, facts: item.year ? String(item.year) : '',
+      mbid: item.release_group_mbid, name: item.title, facts: musicBrainzSuggestionFacts(item),
       evidence: musicBrainzSuggestionEvidence(item),
-      url: `https://musicbrainz.org/release-group/${item.release_group_mbid}`,
+      url: `https://musicbrainz.org/release-group/${item.release_group_mbid}`, discogsUrl: item.discogs_url,
     })),
     selectedMbid: null, ariaLabel: 'MusicBrainz release group candidates', targetLabel: 'Candidate release group / MBID',
     mobile: 'stack', inputName: 'musicbrainz-info-candidate', id: 'musicbrainz-info-candidates', linkTitle: 'Open release group page',

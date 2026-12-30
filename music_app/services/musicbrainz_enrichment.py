@@ -45,6 +45,7 @@ from music_app.services.musicbrainz_evidence import (
     title_keys,
 )
 from music_app.services.musicbrainz_matching import native_name
+from music_app.services.musicbrainz_release_candidates import note as note_candidate
 from music_app.services.musicbrainz_track_order import pair_tracks, release_signals, same_track_title
 
 
@@ -502,6 +503,8 @@ class _Mirror:
         self.remaining = budget
         self.asking: int | None = None
         self.refused: set[int | None] = set()
+        # The release groups met per album id (musicbrainz_release_candidates.note).
+        self.leads: dict[object, dict[str, dict[str, object]]] = {}
         self._client = copy.copy(client)
         get_json = client.get_json
         answered: dict[str, object] = {}
@@ -1560,6 +1563,7 @@ def _fetch_tracks(evidence: dict[str, object], album: dict[str, object], mirror)
             break
         if tracks.get("tracks"):
             remote = {**current["remote"], "tracks": tracks["tracks"]}
+            note_candidate(mirror, album, current["group"], current["title"], tracks=tracks["tracks"])
             signals = release_signals(album, remote)
             trial = {**current, "remote": remote, "signals": signals, "level": album_level(current["title"], signals),
                      "release_id": tracks.get("release_id") or current.get("release_id")}

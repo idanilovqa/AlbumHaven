@@ -157,6 +157,7 @@ def scan_status_check(library_state: dict[str, object], cache_lock: threading.Lo
 def web_announcements(library_state: dict[str, object], config: Mapping[str, object],
                       cache_lock: threading.Lock, logger: Any = None) -> dict[str, Callable[[Mapping[str, object]], None]]:
     """What web does when the worker's scan tells it something (worker mode), keyed by announcement."""
+    from music_app.services.library_browse_postgres import invalidate_postgres_utility_projection_cache
     from music_app.services.library_indexing import _SCAN_STAGE_TIMINGS_KEY
 
     logger = logger or _LOGGER
@@ -167,6 +168,7 @@ def web_announcements(library_state: dict[str, object], config: Mapping[str, obj
             return
         now = time.monotonic()
         with cache_lock:
+            published = "last_scan" in fields and fields["last_scan"] != library_state.get("last_scan")
             for name in SCAN_STATE_FIELDS:
                 if name in fields:
                     library_state[name] = fields[name]
@@ -181,6 +183,10 @@ def web_announcements(library_state: dict[str, object], config: Mapping[str, obj
                         if isinstance(value, (list, tuple)) and len(value) == 2
                     )
                 }
+        if published:
+            # The scan dropped the Rules it built in the worker; web's own name files by their earlier paths.
+            invalidate_postgres_utility_projection_cache(
+                database_url=config.get("ALBUM_HAVEN_APP_DATABASE_URL"), kinds=("rules",))
 
     def musicbrainz(message: Mapping[str, object]) -> None:
         scheduler = config.get("_MUSICBRAINZ_ENRICHMENT_SCHEDULER")

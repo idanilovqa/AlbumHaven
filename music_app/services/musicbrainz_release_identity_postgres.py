@@ -265,6 +265,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                      'duplicate_of', nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb),
                      'stored_state', """ + stored_state_sql("decision") + """,
                      'stored_release', coalesce(decision.state = 'release' and decision.decision_source = 'automatic', false),
+                     'stored_group', coalesce(decision.state = 'release_group' and decision.decision_source = 'automatic', false),
                      'folder_artist', folder_album.artist_name, 'discogs_release', discogs_found.release,
                      'bonus_joins', bonus_joins.records,
                      'filename_evidence', case when evidence.id is not null then json_build_object(
@@ -1925,10 +1926,25 @@ def _store_bonus_joins(connection, outcomes, album_ids: list[int], observed: dat
                                                 "observed_at": observed})
 
 
+def _candidate_rows(row: Mapping[str, object], album: Mapping[str, object]) -> list[dict[str, object]]:
+    """An undecided album's candidates as suggestion rows, best first, without a release the user refused."""
+    count = int(album.get("local_track_count") or 0)
+    kept = [item for item in album.get("candidates") or []
+            if not refuses(row, {"release_group_mbid": item["release_group"]["id"]})]
+    return [{"library_id": row["library_id"], "album_key": row["album_key"], "rank": rank,
+             "release_group_mbid": item["release_group"]["id"], "title": _text(item["release_group"]["title"], 1024),
+             "first_release_date": _date(item["release_group"].get("first_release_date")),
+             "title_agrees": item["title_agreement"] in {"exact", "fuzzy"}, "tracks_agree": item["tracks_agree"],
+             "track_count": count, "artist_name": _text(item["artist_name"], 1024),
+             "release_track_count": item["release_track_count"] or None, "release_year": item["year"]}
+            for rank, item in enumerate(kept, start=1)]
+
+
 def _store_suggestions(connection, albums: list[dict[str, object]], observed: datetime) -> list[dict[str, object]]:
     """Each looked-up album's suggestion (0427, read by MusicBrainz Info) is replaced: the release group found
-    for an album the user unlinked (0271's unlinks), which is never decided, or the group an outcome only
-    suggests (part of an edition in another order); none for any other. An album not asked yet keeps its
+    for an album the user unlinked (0271's unlinks), which is never decided, the group an outcome only
+    suggests (part of an edition in another order), or up to five groups compared for an album left undecided
+    (musicbrainz_release_candidates); none for any other. An album not asked yet keeps its
     suggestion. An album that refuses one release only (0973) is decided as any other, but never to that one.
     Returns the outcomes to store, without those of albums that take none."""
     album_ids = sorted({int(album["local_album_id"]) for album in albums
@@ -1952,13 +1968,19 @@ def _store_suggestions(connection, albums: list[dict[str, object]], observed: da
         else:
             group, agreement = (album.get("suggestion") or {}).get("release_group_mbid"), \
                 (album.get("suggestion") or {}).get("title_agreement")
+        if not group and album.get("state") == "unresolved":
+            suggested.extend(_candidate_rows(row, album))
         if not group:
             continue
         tracks_agree = len((album.get("edition") or {}).get("track_pairing") or [])
-        suggested.append({"library_id": row["library_id"], "album_key": row["album_key"], "release_group_mbid": group,
+        suggested.append({"library_id": row["library_id"], "album_key": row["album_key"], "rank": 1,
+                          "release_group_mbid": group,
                           "title_agrees": agreement in {"exact", "fuzzy"}, "tracks_agree": tracks_agree,
                           "track_count": max(int(album.get("local_track_count") or 0), tracks_agree)})
     connection.execute(_CLEAR_SUGGESTIONS, {"album_ids": album_ids})
+    named = {row["release_group_mbid"]: row for row in suggested if "title" in row}
+    if named:
+        connection.execute(_INSERT_NAMED_GROUPS, {"rows": json.dumps(list(named.values())), "observed_at": observed})
     if refusing:
         # What an earlier look-up found for these songs no longer stands.
         connection.execute(_CLEAR_REFUSING_DECISIONS, {"album_ids": sorted(refusing)})
@@ -2120,14 +2142,23 @@ _CLEAR_REFUSING_DECISIONS = """
       and decided.library_id = albums.library_id and decided.album_key = albums.album_key
       and decided.decision_source = 'automatic'
 """
+# A candidate's group as the look-up named it; what a full look-up stored of it stays.
+_INSERT_NAMED_GROUPS = """
+    insert into integration.musicbrainz_release_groups (mbid, title, first_release_date, refreshed_at)
+    select rows.release_group_mbid, coalesce(rows.title, '[untitled]'), rows.first_release_date, %(observed_at)s
+    from jsonb_to_recordset(%(rows)s::jsonb) as rows(release_group_mbid uuid, title text, first_release_date text)
+    on conflict (mbid) do nothing
+"""
 _INSERT_SUGGESTIONS = """
     insert into library.local_album_musicbrainz_release_suggestions (
-      library_id, album_key, rank, release_group_mbid, title_agrees, tracks_agree, track_count, matcher_version,
-      observed_at)
-    select rows.library_id, rows.album_key, 1, groups.mbid, rows.title_agrees, rows.tracks_agree, rows.track_count,
-           %(matcher_version)s, %(observed_at)s
-    from jsonb_to_recordset(%(rows)s::jsonb) as rows(library_id bigint, album_key text, release_group_mbid uuid,
-                                                     title_agrees boolean, tracks_agree integer, track_count integer)
+      library_id, album_key, rank, release_group_mbid, title_agrees, tracks_agree, track_count, artist_name,
+      release_track_count, release_year, matcher_version, observed_at)
+    select rows.library_id, rows.album_key, rows.rank, groups.mbid, rows.title_agrees, rows.tracks_agree,
+           rows.track_count, rows.artist_name, rows.release_track_count, rows.release_year, %(matcher_version)s,
+           %(observed_at)s
+    from jsonb_to_recordset(%(rows)s::jsonb) as rows(
+      library_id bigint, album_key text, rank smallint, release_group_mbid uuid, title_agrees boolean,
+      tracks_agree integer, track_count integer, artist_name text, release_track_count integer, release_year smallint)
     join integration.musicbrainz_release_groups groups on groups.mbid = rows.release_group_mbid
 """
 
@@ -2155,10 +2186,32 @@ _ALBUM_KEYS_BY_ID = """
 """
 
 
+# _ENQUEUE_ALBUMS for artists the caller names, whatever their albums' decisions: without its reads of the library.
+_ENQUEUE_ARTISTS = _active_library_cte() + """
+    , inserted as (
+      insert into ops.metadata_enrichment_jobs (
+        library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at,
+        created_at, updated_at)
+      select artists.library_id, artists.id, 'artist', %(job_kind)s, %(reason)s, 'queued',
+             %(observed_at)s, %(observed_at)s, %(observed_at)s
+      from active_library
+      join library.local_artists artists on artists.library_id = active_library.library_id
+      left join library.local_artist_musicbrainz_matches matches
+        on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+      where artists.id = any(%(local_artist_ids)s::bigint[])
+        and """ + _ARTIST_WITH_IDENTITY_SQL + """
+      on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')
+      do nothing
+      returning 1
+    )
+    select count(*)::integer as enqueued from inserted;
+"""
+
+
 def enqueue_artists(connection, local_artist_ids: list[int], *, reason: str, observed_at: datetime) -> int:
     """Queue the artists' albums to be compared, in the caller's transaction: one statement, one job for each artist
     with an identity that has none waiting."""
-    return int(_row_mapping(connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(
+    return int(_row_mapping(connection.execute(_ENQUEUE_ARTISTS, _enqueue_params(
         reason=reason, observed_at=observed_at, force=True, local_artist_ids=local_artist_ids)).fetchone())
         .get("enqueued") or 0)
 
@@ -2455,8 +2508,8 @@ _UPSERT_RELEASE = """
         updated_at = excluded.updated_at;
 """
 
-# The release an album holds stays where the job's requests ended before it was compared whole (settle_waiting):
-# only when it was asked, and whether the next job asks it first, are stored. kept: {album id: mark}.
+# The release or release group an album holds stays where the job's requests ended before it was compared whole
+# (settle_waiting): only when it was asked, and whether the next job asks it first, are stored. kept: {album id: mark}.
 _KEEP_RELEASES = _active_library_cte() + """
     , job as (
       select jobs.library_id, jobs.local_artist_id, jobs.local_album_id, jobs.target_kind
@@ -2474,7 +2527,7 @@ _KEEP_RELEASES = _active_library_cte() + """
     join library.local_albums albums on albums.library_id = job.library_id and albums.id = kept.album_id::bigint
      and """ + _job_albums_sql("job") + """
     where decision.library_id = albums.library_id and decision.album_key = albums.album_key
-      and decision.state = 'release' and decision.decision_source = 'automatic'
+      and decision.state in ('release', 'release_group') and decision.decision_source = 'automatic'
 """
 
 # Rows only for the leased job's own artist's albums; the artist MBID must be stored (a

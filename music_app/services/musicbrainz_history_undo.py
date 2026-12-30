@@ -24,6 +24,9 @@ Then one Log History entry and the write's undone mark are written in one statem
 went back, a second Undo finds them already as before, writes nothing to them, and records the undo. Splits and
 removed broken files name no write: they have no Undo.
 
+- A MusicBrainz release picked by hand (``release_choice:<id>``): the album's stored MusicBrainz rows as they were
+  before it, while the album still holds that choice (musicbrainz_release_choice).
+
 Bounded: keyed reads of the write's record and rows, the write's own files read or moved, one statement recording the
 rows undone and one recording the undo.
 """
@@ -46,11 +49,12 @@ from music_app.services.album_bonus_joins import disc_of_release_sql, is_full_di
 from music_app.services.log_history_postgres import APPEND_CTE, append_params
 from music_app.services.musicbrainz_correction_kinds import comparable, plain_letters
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
+from music_app.services.musicbrainz_release_choice import CHANGED_SINCE, UNDO_KIND, undo_choice
 from music_app.services.storage_devices import own_new_name
 
 _LOGGER = logging.getLogger(__name__)
 
-_REF = re.compile(r"^(tags|steps|cue_sheet|cue_tags|bonus_join):([0-9]{1,19}(?:,[0-9]{1,19}){0,99})$")
+_REF = re.compile(r"^(tags|steps|cue_sheet|cue_tags|bonus_join|release_choice):([0-9]{1,19}(?:,[0-9]{1,19}){0,99})$")
 # The Edit Tags fields a tag write records, as Log History names them.
 _FIELD_LABELS = {"album": "Album", "edition": "Edition", "album_artist": "Album artist", "title": "Title", "artist": "Artist", "year": "Year",
                  "track_number": "Track number", "disc_number": "Disc number", "total_discs": "Disc total",
@@ -103,8 +107,8 @@ def parse_ref(value: object) -> tuple[str, list[int]] | None:
     if not match:
         return None
     ids = [int(part) for part in match.group(2).split(",")]
-    # A bonus-only join is one record.
-    return None if match.group(1) == "bonus_join" and len(ids) != 1 else (match.group(1), ids)
+    # A bonus-only join is one record, and so is a chosen release.
+    return None if match.group(1) in {"bonus_join", UNDO_KIND} and len(ids) != 1 else (match.group(1), ids)
 
 
 def ref(kind: str, ids) -> str | None:
@@ -324,6 +328,18 @@ _BONUS_JOIN_SQL = _active_library_cte() + f"""
     cross join lateral (select joins.library_id, joins.bonus_album_key as album_key) joined
     where entry.id = %(ids)s[1]
 """
+# A release picked by hand (musicbrainz_release_choice), and whether the album still holds that choice.
+_RELEASE_CHOICE_SQL = _active_library_cte() + f"""
+    select choices.id, choices.library_id, choices.album_key, groups.title as release_title,
+           exists (select 1 from library.local_album_musicbrainz_releases decided
+                   where decided.library_id = choices.library_id and decided.album_key = choices.album_key
+                     and decided.decision_source = 'manual' and decided.decided_at = choices.chosen_at) as standing,
+           {_album_sql("choices")}
+    from library.musicbrainz_release_choices choices
+    join active_library on active_library.library_id = choices.library_id
+    left join integration.musicbrainz_release_groups groups on groups.mbid = choices.release_group_mbid
+    where choices.id = %(ids)s[1]
+"""
 # The undo's Log History entry and its undone mark, in one statement: no undo without its entry.
 _UNDONE_SQL = f"""
     with {APPEND_CTE}
@@ -441,7 +457,7 @@ class HistoryUndo:
             return None
         kind, ids = parsed
         sql = {"tags": _TAG_WRITE_SQL, "steps": _STEPS_SQL, "cue_sheet": _CUE_SHEET_SQL, "cue_tags": _CUE_TAGS_SQL,
-               "bonus_join": _BONUS_JOIN_SQL}[kind]
+               "bonus_join": _BONUS_JOIN_SQL, UNDO_KIND: _RELEASE_CHOICE_SQL}[kind]
         with self._connect(self._database_url) as connection:
             rows = [dict(_mapping(row)) for row in connection.execute(
                 sql, {"ids": ids, "undo_ref": undo_ref}).fetchall()]
@@ -474,7 +490,8 @@ class HistoryUndo:
         if not record["rows"]:
             return {"state": "refused", "reason": NOT_RECORDED}
         planner = {"tags": self._plan_tags, "steps": self._plan_steps, "cue_sheet": self._plan_sheet,
-                   "cue_tags": self._plan_sheets, "bonus_join": self._plan_bonus_join}[str(record["kind"])]
+                   "cue_tags": self._plan_sheets, "bonus_join": self._plan_bonus_join,
+                   UNDO_KIND: self._plan_release_choice}[str(record["kind"])]
         plan = planner(record)
         if plan["state"] == "ready":
             plan["token"] = _token(plan["questions"])
@@ -488,6 +505,12 @@ class HistoryUndo:
             return {"state": "undone"}
         if row["state"] != "joined" or not row["applied"]:
             return {"state": "refused", "reason": DISC_ALREADY_APART if _joined_full_disc(record) else ALREADY_APART}
+        return {"state": "ready", "questions": [], "work": {}}
+
+    def _plan_release_choice(self, record) -> dict[str, object]:
+        """A chosen release goes back at once while the album still holds it."""
+        if not record["rows"][0]["standing"]:
+            return {"state": "refused", "reason": CHANGED_SINCE}
         return {"state": "ready", "questions": [], "work": {}}
 
     def _plan_tags(self, record) -> dict[str, object]:
@@ -669,9 +692,10 @@ class HistoryUndo:
                 reason = await self._put_back_tags(record, plan["work"], actor_account_id)
             elif kind == "steps":
                 reason = await run(self._move_back, record, plan["work"])
-            elif kind == "bonus_join":
+            elif kind in {"bonus_join", UNDO_KIND}:
                 # Its entry and undone mark commit with the change itself.
-                reason = await run(self._take_apart, record, actor_account_id)
+                undo = self._take_apart if kind == "bonus_join" else self._drop_choice
+                reason = await run(undo, record, actor_account_id)
                 return {"refused": reason} if reason else {"undone": True}
             else:
                 reason = await run(self._put_back_sheets, record, plan["work"], actor_account_id)
@@ -758,6 +782,27 @@ class HistoryUndo:
         if changed:
             # Undone before the Gallery took in a scan: its albums stay journaled, and this brings them there.
             queue_journaled_relation_drain(self._config)
+        return None
+
+    def _drop_choice(self, record, actor_account_id) -> str | None:
+        """One transaction: the album's MusicBrainz rows as they were before the choice, the entry and the mark."""
+        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+        from music_app.services.library_browse_postgres import schedule_musicbrainz_correction_refresh
+
+        library_id, [row] = int(record["library_id"]), record["rows"]
+        with self._connect(self._database_url) as connection:
+            if reason := undo_choice(connection, int(row["id"]), actor_account_id=actor_account_id, now=self._now()):
+                connection.rollback()
+                return reason
+            logged = append_params(history.entry("musicbrainz_release_choice_undo", album=record["album"],
+                                                 message=str(row.get("release_title") or "")),
+                                   scope=history.scope(library_id=library_id, account_id=actor_account_id))
+            connection.execute(_UNDONE_SQL, {"library_id": library_id, "undo_ref": record["undo_ref"],
+                                             "actor": actor_account_id, "whole": True, **logged})
+            connection.commit()
+        # As after a save: the album's journaled marks and its comparison, by key and off the response path.
+        queue_journaled_relation_drain(self._config)
+        schedule_musicbrainz_correction_refresh(self._database_url)
         return None
 
     async def _put_back_tags(self, record, work, actor_account_id) -> str | None:

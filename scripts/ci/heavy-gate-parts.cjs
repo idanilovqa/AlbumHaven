@@ -40,8 +40,8 @@ const laneMatrix = (gate, { sha256, lanes }) => lanes.map((lane) => ({ gate, par
 function gateMatrix(gates, directory, plan = planGate) {
   const matrix = { whole: [], split: [], ...Object.fromEntries(Object.keys(SPLIT_GATES).map((gate) => [outputKey(gate), []])) };
   for (const gate of gates) {
-    // android-update has its own emulator job.
-    if (gate === 'android-update') continue;
+    // The Android gates have their own emulator jobs.
+    if (gate.startsWith('android-')) continue;
     if (!Object.hasOwn(SPLIT_GATES, gate)) {
       matrix.whole.push({ gate });
       continue;

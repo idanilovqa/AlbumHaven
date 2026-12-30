@@ -77,14 +77,56 @@ def test_a_choice_costs_its_own_carry_and_the_read_of_what_is_dropped(held):
     assert len(connection.statements) == 4 + len(held)
 
 
+def test_the_read_of_what_is_dropped_asks_only_for_the_kinds_the_emptied_albums_hold():
+    held = ("holds_chosen_cover", "holds_queue_row")
+    connection = _Connection([NOTHING], [{**NO_CHOICE, **dict.fromkeys(held, True)}])
+    retire_vacated_local_albums(connection, [(41, 50)])
+    (read,) = [sent for sent in connection.statements if "cross join lateral ( select" in sent and " as label " in sent]
+    for kind in KINDS:
+        for label, _lost in kind.lost:
+            assert (f"'{label}' as label" in read) == (kind.holds in held), label
+    assert "delete from library.ignored_repairs" not in read
+    assert read.count("delete from") == 2, "the two tables of the Edits Queue's rows"
+
+
 def test_every_kind_of_choice_says_what_is_lost_of_it_and_the_read_of_what_is_dropped_asks_for_each():
     for kind in KINDS:
         assert kind.lost, f"{kind.holds} would go without a word"
         for label, lost in kind.lost:
-            assert f"'{label}' as label where {lost}" in emptied_album_choices._DROPPED_SQL, label
+            assert f"'{label}' as label where {lost}" in emptied_album_choices._dropped_sql(KINDS), label
 
 
 def test_the_mark_of_a_year_edit_is_told_from_a_persons_by_the_source_the_edit_writes():
     from music_app.services import scan_cache_persistence
 
     assert emptied_album_choices.EDIT_SPLIT_SOURCE == scan_cache_persistence._SOURCE
+
+
+def test_the_carry_of_an_unlink_works_out_its_rows_once():
+    """Nearly all its time is planning: the rows it takes were written out, and planned, twice."""
+    from music_app.services import emptied_album_choices
+
+    assert emptied_album_choices._UNLINK_CARRY.count("distinct on") == 1
+
+
+def test_the_match_of_known_artists_is_queued_without_the_library_sweep():
+    """A split that keeps a choice queues its artists: planned with the sweep over every album, that took longer than
+    any other statement of the choices."""
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_release_identity_postgres import enqueue_artists
+
+    sent = []
+
+    class Connection:
+        def execute(self, sql, parameters):
+            sent.append((sql, parameters))
+            return self
+
+        def fetchone(self):
+            return {"enqueued": 2}
+
+    assert enqueue_artists(Connection(), [7, 9], reason="album_split", observed_at=datetime.now(timezone.utc)) == 2
+    [(sql, parameters)] = sent
+    assert parameters["local_artist_ids"] == [7, 9]
+    assert "albums_due" not in sql and "local_album_musicbrainz_releases" not in sql

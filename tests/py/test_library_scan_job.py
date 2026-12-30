@@ -309,6 +309,29 @@ def test_web_copies_the_announced_scan_fields_and_runs_the_owners_it_keeps():
     assert library_state["relation_scan_handed_to"] == "ready", "web's own relation state decides the hand-off"
 
 
+def test_web_reads_the_rules_again_once_a_scan_in_the_worker_published(monkeypatch):
+    from music_app.services import library_browse_postgres as browse
+
+    url = "postgresql://unused"
+    built = {(url, kind): {"built": kind} for kind in ("rules", "duplicate-absence", "relation-alias-maps")}
+    for name in ("_UTILITY_PROJECTION_GENERATIONS", "_UTILITY_PROJECTION_REWARM"):
+        monkeypatch.setattr(browse, name, {})
+    monkeypatch.setattr(browse, "_UTILITY_PROJECTION_CACHE", dict(built))
+    library_state = {**state_service.empty_library_state(), "last_scan": 100.0}
+    announce = library_scan_job.web_announcements(library_state, {"ALBUM_HAVEN_APP_DATABASE_URL": url}, threading.Lock())[
+        library_scan_job.SCAN_STATE_ANNOUNCEMENT]
+
+    for processed in (10, 20, 30):
+        announce({"fields": {"scan_in_progress": True, "scan_processed": processed, "last_scan": 100.0}})
+    assert browse._UTILITY_PROJECTION_CACHE == built, "a scan's progress drops nothing"
+
+    announce({"fields": {"scan_in_progress": False, "last_scan": 200.0}})
+    assert {kind for _url, kind in browse._UTILITY_PROJECTION_CACHE} == {"duplicate-absence", "relation-alias-maps"}
+    browse._UTILITY_PROJECTION_CACHE[(url, "rules")] = built[(url, "rules")]
+    announce({"fields": {"scan_in_progress": False, "last_scan": 200.0}})
+    assert browse._UTILITY_PROJECTION_CACHE == built, "once for each scan"
+
+
 def test_the_worker_scan_announces_its_progress_and_web_owned_callbacks(monkeypatch):
     database = _FakeDatabase(job_state="running")
     monkeypatch.setattr(library_scan_job, "_connection", database.connection)

@@ -290,6 +290,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
   if (typeof isMusicBrainzAlbumProblem === 'function' && isMusicBrainzAlbumProblem(entryKind)) {
     showProblematicDetail(els.detail, selectedAlbum.key, buildMusicBrainzAlbumProblemDetail(selectedAlbum));
+    if (selectedAlbum.musicbrainz_release_candidates) void loadMusicBrainzReleaseCandidates(selectedAlbum.musicbrainz_release_candidates);
     return;
   }
   if (typeof isMusicBrainzCorrectionProblem === 'function' && isMusicBrainzCorrectionProblem(entryKind)) {
@@ -316,6 +317,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
   initializeRepairSelections(selectedAlbum);
   const detailHtml = buildProblematicAlbumDetail(selectedAlbum);
+  if (selectedAlbum.musicbrainz_release_candidates) void loadMusicBrainzReleaseCandidates(selectedAlbum.musicbrainz_release_candidates);
   if (!isProblematicDetailShown(els.detail, selectedAlbum.key, detailHtml)) {
     // Newer data for the same album keeps the duplicate-copy review's disclosure state and focus.
     const priorReview = problematicDuplicateReviewContent.get(els.detail);

@@ -102,21 +102,23 @@
   const barReleased = new Set();
   let afterRelease = [];
 
-  function takeInWaiting() {
+  function takeInWaiting(bar) {
+    const pulledTo = belowScreen(bar) <= 1 ? bar : null;
     const changes = afterRelease;
     afterRelease = [];
     changes.forEach((change) => change());
-    barReleased.forEach((released) => released());
+    barReleased.forEach((released) => released(pulledTo));
   }
 
   // Runs for every move of a held pointer: it only sees that the bar was let go, and the next frame does the rest.
   function releaseBar(event) {
     if (event.type === 'pointermove' && event.buttons) return;
+    const bar = heldBar;
     heldBar = null;
     global.removeEventListener('pointerup', releaseBar, true);
     global.removeEventListener('pointercancel', releaseBar, true);
     global.removeEventListener('pointermove', releaseBar, true);
-    global.requestAnimationFrame(takeInWaiting);
+    global.requestAnimationFrame(() => takeInWaiting(bar));
   }
 
   function pressBar(event) {
@@ -134,6 +136,36 @@
 
   // Whether what `node` scrolls in is held by its bar now: what changes its height then moves the bar under the hand.
   const barHeld = (node) => Boolean(heldBar) && heldBar !== node && heldBar.contains(node);
+
+  // How far what `scroller` scrolls still goes on below what is seen of it.
+  function belowScreen(scroller) {
+    return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  }
+
+  // Calls `push` for each wheel turn, finger move or key that would scroll `scroller` further down, also at its very
+  // end, where no scroll event tells of it. Answers what stops it.
+  function watchPushDown(scroller, push) {
+    let touchedAt = null;
+    const wheel = (event) => { if (event.deltaY > 0 && !event.ctrlKey) push(); };
+    const touch = (event) => {
+      const at = event.touches.length === 1 ? event.touches[0].clientY : null;
+      if (at !== null && touchedAt !== null && at < touchedAt) push();
+      touchedAt = at;
+    };
+    const key = (event) => {
+      if (/^(ArrowDown|PageDown|End)$/.test(event.key) && !event.target.closest?.('input, textarea, select')) push();
+    };
+    scroller.addEventListener('wheel', wheel, { passive: true });
+    scroller.addEventListener('touchstart', touch, { passive: true });
+    scroller.addEventListener('touchmove', touch, { passive: true });
+    scroller.addEventListener('keydown', key);
+    return () => {
+      scroller.removeEventListener('wheel', wheel);
+      scroller.removeEventListener('touchstart', touch);
+      scroller.removeEventListener('touchmove', touch);
+      scroller.removeEventListener('keydown', key);
+    };
+  }
 
   // Runs `change` once the bar held now is let go.
   const afterBarReleased = (change) => { afterRelease.push(change); };
@@ -297,13 +329,34 @@
       const { bottom } = list.getBoundingClientRect();
       return bottom > 0 && bottom < visibleBottom(list, scroller);
     };
-    const mustWait = (pushes) => heldBar === list || barHeld(list) || (pushes && endInView());
+    // At the page's very end no scroll can take the list's end off the screen: there one more push down (the bar let
+    // go there is one) lists the rows that wait. It holds until the page is no longer at its end.
+    let pushed = null;
+    const pushedOn = () => {
+      if (pushed && belowScreen(pushed) > getStride()) pushed = null;
+      return Boolean(pushed);
+    };
+    let stopWatching = null;
+    // Listens only while rows wait below the list's end.
+    const watchPushes = () => {
+      const scroller = heldItems && heldPush ? scrolledDown(list) : null;
+      if (Boolean(scroller) === Boolean(stopWatching)) return;
+      if (stopWatching) stopWatching();
+      stopWatching = scroller && watchPushDown(scroller, () => {
+        if (pushed || belowScreen(scroller) > 1) return;
+        pushed = scroller;
+        schedule();
+      });
+    };
+    const mustWait = (pushes) => heldBar === list || barHeld(list) || (pushes && !pushedOn() && endInView());
     // A list the user has scrolled past keeps what is below it in place, and reads no further: its next page is
     // read once its end is back in view.
     // `above`: how many rows this render brought above the ones on screen. The first of these stays where it is.
     const renderNow = (above = 0) => {
       trimKeptRoom();
+      pushedOn();
       if (heldItems && !mustWait(heldPush)) above = countRowsAbove(releaseHeld);
+      watchPushes();
       if (scrollsItself || forcedOffset !== null) {
         renderPass(2, false);
         if (above) {
@@ -481,12 +534,14 @@
 
     // `ahead`: only rows read ahead at the list's end, which nobody asked for. While the user holds the scroll bar
     // they wait, so it does not move under the hand; and, where they push something below them (`pushes`), while the
-    // list's end is on screen, so a heading never moves away from under the pointer. Then they are listed.
+    // list's end is on screen, so a heading never moves away from under the pointer. Then they are listed; at the page's
+    // very end, by one more push down.
     const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false, pushes = true } = {}) => {
       if (ahead && mustWait(pushes)) {
         heldItems = nextItems;
         heldTexts = [String(nextSelectedKey || ''), String(nextFooter || '')];
         heldPush = pushes;
+        watchPushes();
         // The list still reads ahead as far as it would with them listed.
         schedule();
         return;
@@ -531,7 +586,8 @@
       list.removeEventListener('keydown', handleKeydown);
       global.removeEventListener?.('resize', schedule);
       resizeObserver?.disconnect();
-      barReleased.delete(renderNow);
+      barReleased.delete(afterBar);
+      stopWatching?.();
       if (frame) global.cancelAnimationFrame(frame);
       delete list.dataset.problematicMountedCount;
       delete list.dataset.problematicVirtualStart;
@@ -545,7 +601,11 @@
 
     scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);
     list.addEventListener('keydown', handleKeydown);
-    barReleased.add(renderNow);
+    const afterBar = (pulledTo) => {
+      if (pulledTo && pulledTo !== list && pulledTo.contains(list)) pushed = pulledTo;
+      renderNow();
+    };
+    barReleased.add(afterBar);
     global.addEventListener?.('resize', schedule, { passive: true });
     // The caller moved the list (a restored scroll position): mount its window now, before the next paint.
     const sync = () => renderNow();

@@ -180,12 +180,13 @@ def write_dsd_wavpack(path: Path, *, seconds: int) -> Path:
 
 
 def decodes_cleanly(path: Path) -> float:
-    """The seconds of audio FFmpeg decodes from `path`, read as playback names it; fails on any decode error."""
+    """The seconds of audio FFmpeg decodes from `path`, read as playback names it, its cover left out;
+    fails on any decode error."""
     from music_app.services.playback_own_lossless import ffmpeg_input_arguments
 
     ffmpeg = resolve_ffmpeg_executable()
     report = subprocess.run(
-        [ffmpeg, "-hide_banner", "-v", "error", "-stats", *ffmpeg_input_arguments(path), "-f", "null", "-"],
+        [ffmpeg, "-hide_banner", "-v", "error", "-stats", *ffmpeg_input_arguments(path), "-vn", "-f", "null", "-"],
         check=False, capture_output=True, timeout=60, creationflags=hidden_subprocess_creation_flags(),
     )
     errors = [line for line in report.stderr.decode(errors="replace").splitlines()

@@ -412,6 +412,56 @@ def test_execute_album_move_moves_arrivals_album_and_refreshes_state(config, log
     assert problematic_requests == [{str(destination_track)}]
 
 
+@pytest.mark.parametrize("other", ["readable", "empty", "unreadable", "gone"])
+def test_a_moved_folders_other_songs_go_along_and_an_unreadable_one_costs_only_itself(
+    config, logger, library_state, monkeypatch, other,
+):
+    from music_app.services import metadata
+    from music_app.services import move_executor as move_executor_module
+
+    roots = {name: (config["DATA_DIR"] / name).resolve() for name in ("library", "hoard", "arrivals")}
+    track_path = roots["arrivals"] / "Broadcast" / "Tender Buttons" / "01 - I Found the F.mp3"
+    other_path = track_path.with_name("99 - Kept Out.mp3")
+    track_path.parent.mkdir(parents=True)
+    track_path.write_bytes(b"track")
+    other_path.write_bytes(b"" if other == "empty" else b"other")
+    _install_move_root_settings(
+        monkeypatch, main_root=roots["library"], hoard_root=roots["hoard"], arrivals_root=roots["arrivals"])
+    st = _seed_arrivals_album_state(library_state, track_path=track_path)
+    _stub_seeded_album_tags(monkeypatch)
+    album_tags = move_executor_module.read_metadata_for_file
+
+    def read(path):
+        if Path(path).name != other_path.name or other == "readable":
+            return album_tags(path)
+        if other == "gone":
+            Path(path).unlink()
+        if other == "unreadable":
+            raise RuntimeError("damaged")
+        return metadata.read_metadata_for_file(Path(path))
+
+    monkeypatch.setattr(move_executor_module, "read_metadata_for_file", read)
+    published: list[dict[str, object]] = []
+    _record_moved_album_publication(monkeypatch, published)
+
+    payload = execute_album_move(
+        action="move_to_hoard", requested_track_paths={str(track_path)},
+        config={**config, "SUPPORTED_EXTENSIONS": {".mp3"}}, logger=logger, get_state=lambda: st,
+        rebuild_affected_albums_in_state=rebuild_affected_albums_in_state,
+        find_albums_by_track_paths=lambda paths: find_album_dicts_by_track_paths(list(st.get("albums", [])), paths),
+        find_problematic_album_by_track_paths=lambda _paths: None,
+    )
+
+    destination = Path(payload["destination_folder"])
+    album_song, other_song = str(destination / track_path.name), str(destination / other_path.name)
+    assert payload["ok"] is True and payload["move_task"]["moved_track_paths"] == [album_song]
+    entries = set(published[0]["active_file_entries"])
+    if other == "empty":  # read as far as it can be, or left out; the album's move does not depend on it
+        assert album_song in entries <= {album_song, other_song}
+    else:
+        assert entries == ({album_song, other_song} if other == "readable" else {album_song})
+
+
 def test_execute_album_move_accepts_album_key_without_track_paths(config, logger, library_state, monkeypatch):
     arrivals_root = (config["DATA_DIR"] / "arrivals").resolve()
     hoard_root = (config["DATA_DIR"] / "hoard").resolve()

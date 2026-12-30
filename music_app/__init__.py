@@ -104,6 +104,7 @@ def _start_library_warmup(
     acquire_metadata_repair_lease=None,
     freeze_startup_objects=None,
     preload_tag_formats=None,
+    preload_cover_certificates=None,
     gallery_header_missing=None,
 ):
     stop_requested = threading.Event()
@@ -180,6 +181,14 @@ def _start_library_warmup(
                     runtime.logger.exception("Postgres relation warm-up failed.")
                 else:
                     _startup_timing(runtime.logger, "warmup-relations-ready")
+                if preload_cover_certificates is not None and not stop_requested.is_set():
+                    # After the first page: over a second of work on some computers, which the first remote cover
+                    # otherwise waits for. A failed load is tried again by that cover.
+                    try:
+                        preload_cover_certificates()
+                    except Exception:
+                        runtime.logger.exception("Loading the certificates for remote covers failed.")
+                    _startup_timing(runtime.logger, "warmup-cover-certificates")
                 freeze_after_warmup()
                 # /status reports it, so a measurement can start once startup work no longer competes.
                 if not stop_requested.is_set():
@@ -551,6 +560,7 @@ def create_asgi_app():
     from music_app.services.cover_provider_cache import CoverProviderCachePruner, configure_shared_cover_search_cache
     from music_app.services.gc_policy import freeze_startup_objects
     from music_app.services.stall_watch import start_if_enabled as start_stall_watch_if_enabled
+    from music_app.services.cover_provider_http import _http_ssl_context as load_cover_certificates
     from music_app.services.metadata import preload_tag_formats
     from music_app.services.mp3_stream_map import close_stream_map_store, configure_stream_map_store
     from music_app.services.state import (
@@ -560,6 +570,7 @@ def create_asgi_app():
         file_metadata_repair_required_on_startup,
         hydrate_runtime_scan_metadata_on_startup,
         recover_runtime_library_persistence_on_startup,
+        invalidate_shown_value_projections,
         invalidate_targeted_library_projections,
         queue_watcher_cover_refresh_for_track_paths_for_state,
         start_background_refresh_for_state,
@@ -807,6 +818,7 @@ def create_asgi_app():
             acquire_metadata_repair_lease=acquire_file_metadata_repair_lease_on_startup,
             freeze_startup_objects=freeze_startup_objects,
             preload_tag_formats=preload_tag_formats,
+            preload_cover_certificates=load_cover_certificates,
             gallery_header_missing=_root_gallery_header_missing,
         )
         lastfm_started = False
@@ -1015,12 +1027,10 @@ def create_asgi_app():
                 # refresh compares stored rows alone, so it runs with enrichment off too.
                 enable_background_correction_refresh(
                     runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL"),
-                    # Corrected values feed search and the gallery: the existing targeted
-                    # invalidation drops their caches and Problematic Files'.
-                    on_change=lambda album_keys: invalidate_targeted_library_projections(
-                        runtime.library_state, runtime.config,
-                        revision=int(runtime.library_state.get("inventory_mutation_revision") or 0),
-                        affected_album_keys=tuple(album_keys)),
+                    # Corrected values feed search, the gallery and Problematic Files, and nothing built of the
+                    # whole library.
+                    on_change=lambda album_keys: invalidate_shown_value_projections(
+                        runtime.library_state, runtime.config, affected_album_keys=tuple(album_keys)),
                     # After the first pages, like the relation warm-up.
                     after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS,
                 )

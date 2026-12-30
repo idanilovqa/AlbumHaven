@@ -211,6 +211,12 @@ order by album_key, folder nulls first, disc_number nulls first, track_number nu
 
 _TRACKS_SQL = separation_tracks_sql("%(album_ids)s")
 
+# The parts the folder rule stored: a row decided otherwise is written again, so it is not listed.
+_STORED_PARTS_SQL = """
+    select album_key, folder, part_index, part_count from library.album_separation_parts
+    where library_id = %(library_id)s and album_key = any(%(album_keys)s::text[]) and decided_by = 'folder_rule'
+"""
+
 # One statement makes the given albums' rows equal the decision: the rows it no longer holds go, the decided
 # ones are written; returns the album keys whose rows changed.
 _WRITE_SQL = """
@@ -248,6 +254,28 @@ def refresh_album_separation_parts(connection, library_id: int, album_ids: Itera
         rows = cursor.execute(_TRACKS_SQL, {"library_id": int(library_id), "album_ids": ids,
                                             **matching_parameters(config)}).fetchall()
     return store_album_separation_parts(connection, library_id, rows, outcome)
+
+
+def separations_to_write(connection, library_id: int, album_ids: Iterable[int],
+                         config: Mapping[str, object] | None = None) -> tuple[set[int], set[int]]:
+    """Reads only: the given albums whose family refresh_album_separation_parts would write for, and those whose
+    family is still being matched ("waiting")."""
+    ids = sorted({int(album_id) for album_id in album_ids})
+    outcome: dict[str, object] = {}
+    with connection.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(_TRACKS_SQL, {"library_id": int(library_id), "album_ids": ids,
+                                            **matching_parameters(config)}).fetchall()
+        _tracks, stored_keys, decided, moves = decide_album_separation(rows, outcome)
+        parts = set(zip(decided["album_keys"], decided["folders"], decided["indexes"], decided["counts"]))
+        held = {(str(row["album_key"]), row["folder"], row["part_index"], row["part_count"])
+                for row in cursor.execute(_STORED_PARTS_SQL, {
+                    "library_id": int(library_id), "album_keys": stored_keys}).fetchall()} if stored_keys else set()
+    keys = {part[0] for part in parts ^ held} | {move[1].split("::part::", 1)[0] for move in moves}
+    keys |= {*outcome["joins"], *outcome["unjoins"]}
+    waiting = {key for key, reason in outcome["held"].items() if reason == "waiting"}
+    families = [(int(row["album_id"]), str(row["album_key"])) for row in rows if row["album_id"] is not None]
+    return ({album_id for album_id, key in families if key in keys} & set(ids),
+            {album_id for album_id, key in families if key in waiting} & set(ids))
 
 
 def decide_album_separation(rows: Iterable[Mapping[str, object]], outcome: dict[str, object] | None = None):

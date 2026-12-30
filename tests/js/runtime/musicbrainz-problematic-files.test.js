@@ -784,9 +784,9 @@ test('a rare edition says what makes it rare under Detected problems, then the r
   assert.match(html, /<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release\. It is kept as it is\.<\/p>/);
   assert.doesNotMatch(html, /utility-detected-table/, 'no suggestion stored: the text alone');
   assert.equal(context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Missing CD'] }), '');
-  // The matcher's suggested releases follow the text, as the suggested-releases detail lists them (its evidence
-  // wording is MusicBrainz Info's).
-  context.musicBrainzSuggestionEvidence = () => 'Title and 9 tracks agree';
+  // The matcher's suggested releases follow the text, as the suggested-releases detail lists them, in MusicBrainz
+  // Info's words.
+  vm.runInContext(read('music_app/static/js/runtime/musicbrainz-album-info.js'), context);
   const suggestion = { release_group_mbid: GROUP_MBID, title: 'Quiet <Album>', year: 2004, title_agrees: true,
     tracks_agree: 9, track_count: 9, musicbrainz_url: `https://musicbrainz.org/release-group/${GROUP_MBID}` };
   const listed = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Rare edition'],
@@ -794,6 +794,7 @@ test('a rare edition says what makes it rare under Detected problems, then the r
   const table = context.buildMusicBrainzSuggestedReleasesHtml([suggestion], {
     id: 'problematic-musicbrainz-rare-suggestions', ariaLabel: 'Suggested MusicBrainz releases' });
   assert.ok(table.includes('Quiet &lt;Album&gt;') && table.includes(`href="https://musicbrainz.org/release-group/${GROUP_MBID}"`));
+  assert.match(table, /Title and 9 tracks agree/);
   assert.ok(listed.indexOf('It is kept as it is.</p>') < listed.indexOf(`<div class="utility-detected-table">${table}</div>`));
 });
 

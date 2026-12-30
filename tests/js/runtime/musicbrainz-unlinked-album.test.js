@@ -42,6 +42,7 @@ function loadContext(item, { saved = 'saved', allowed = true } = {}) {
     'musicbrainz-album-info']) {
     vm.runInContext(read(`music_app/static/js/runtime/${name}.js`), context);
   }
+  context.buildMusicBrainzLookupButtonHtml = () => '<button type="button">Look up</button>';
   // The loaded modules declare these; the fakes stay the ones under test.
   context.renderProblematicFiles = () => events.push('render');
   context.openMusicBrainzAlbumInfo = async (albumKey) => { events.push(`info:${albumKey}`); return saved; };
@@ -139,4 +140,84 @@ test('an album row keeps its MusicBrainz labels when its problem detail arrives,
   assert.equal(merged.musicbrainz_unlinked.album_key, 'lanterns');
   const fixed = context.withRowMusicBrainzLabels({ problem_reasons: ['Missing year'] }, { problem_reasons: [] });
   assert.deepEqual([...fixed.problem_reasons], [], 'a problem the detail no longer has goes');
+});
+
+const CANDIDATES = [
+  { release_group_mbid: GROUP, title: 'Lanterns Over Water', artist_name: 'Harbor Field', year: 2004, release_track_count: 10,
+    title_agrees: true, tracks_agree: 7, track_count: 9, musicbrainz_url: `https://musicbrainz.org/release-group/${GROUP}`,
+    discogs_url: 'https://www.discogs.com/release/4310431' },
+  { release_group_mbid: '00000000-0000-4000-8000-000000000432', title: 'Lanterns', artist_name: null, year: null,
+    release_track_count: null, title_agrees: false, tracks_agree: null, track_count: 9,
+    musicbrainz_url: 'https://musicbrainz.org/release-group/00000000-0000-4000-8000-000000000432', discogs_url: null },
+];
+
+function undecidedItem(reasons = ['MBID: Album not found']) {
+  const { musicbrainz_unlinked: _none, ...item } = unlinkedItem();
+  return { ...item, problem_reasons: reasons, musicbrainz_release_candidates: { album_key: 'lanterns', count: 2 } };
+}
+
+test('an undecided album reads its suggested releases once when it opens and lists each with both pages', async () => {
+  const item = undecidedItem();
+  const { context, events } = loadContext(item);
+  const asked = [];
+  context.fetch = async (url) => { asked.push(url); return { ok: true, json: async () => ({ suggestions: CANDIDATES }) }; };
+  assert.match(context.buildMusicBrainzAlbumProblemDetail(item), /Loading suggested releases\.\.\./);
+
+  await context.loadMusicBrainzReleaseCandidates(item.musicbrainz_release_candidates);
+  await context.loadMusicBrainzReleaseCandidates(item.musicbrainz_release_candidates);
+
+  assert.deepEqual(asked, ['/api/musicbrainz/albums/identity?album_key=lanterns']);
+  assert.deepEqual(events, ['render']);
+  const html = context.buildMusicBrainzAlbumProblemDetail(item);
+  assert.match(html, /MusicBrainz suggests the matches below\./);
+  assert.doesNotMatch(html, /Not on MusicBrainz/, 'a release that may be this album was found');
+  assert.match(html, /<strong>Lanterns Over Water<\/strong><small>Harbor Field · 2004 · 10 tracks<\/small>/);
+  assert.match(html, />7 of 9 tracks agree</);
+  assert.match(html, /<strong>Lanterns<\/strong><\/span>/, 'what is not known is left out');
+  assert.match(html, />Similar title</);
+  assert.match(html, /href="https:\/\/www\.discogs\.com\/release\/4310431"/);
+  assert.equal(html.match(/href="https:\/\/musicbrainz\.org\/release-group\//g).length, 2);
+  assert.match(html, /data-musicbrainz-info-album="lanterns"/);
+});
+
+test('an undecided album without another label shows Data Correction Needed once', () => {
+  const item = undecidedItem(['Data Correction Needed']);
+  assert.equal(loadContext(item).context.buildMusicBrainzAlbumProblemDetail(item).match(/Data Correction Needed/g).length, 1);
+  const other = undecidedItem();
+  assert.doesNotMatch(loadContext(other).context.buildMusicBrainzAlbumProblemDetail(other), /Data Correction Needed/);
+});
+
+test('an album listed for a problem of its files shows its suggested releases under it, without a label for them', async () => {
+  const row = { ...undecidedItem(['Missing year']), key: 'album-7', entity_kind: undefined };
+  const { context } = loadContext(row);
+  context.fetch = async () => ({ ok: true, json: async () => ({ suggestions: CANDIDATES }) });
+  const opened = context.withRowMusicBrainzLabels(row, { key: 'album-7', problem_reasons: ['Missing year'], detail_loaded: true });
+
+  await context.loadMusicBrainzReleaseCandidates(opened.musicbrainz_release_candidates);
+
+  assert.match(context.buildMusicBrainzAlbumSectionsHtml(opened), /<strong>Lanterns Over Water<\/strong>/);
+  assert.doesNotMatch(context.buildMusicBrainzLabelRowHtml(opened), /Data Correction Needed/);
+});
+
+test('suggested releases that cannot be read say so, and a saved match reads them anew', async () => {
+  const item = undecidedItem();
+  const { context, events } = loadContext(item);
+  context.fetch = async () => ({ ok: false, json: async () => ({}) });
+  await context.loadMusicBrainzReleaseCandidates(item.musicbrainz_release_candidates);
+  assert.match(context.buildMusicBrainzAlbumProblemDetail(item), /Unable to load the releases suggested for this album\./);
+
+  pick(context);
+  await settle();
+  assert.deepEqual(events, ['render', 'info:lanterns', 'reload']);
+  assert.equal(context.state.utility.musicBrainzReleaseCandidates, null);
+});
+
+test('a candidate artist with a known Discogs page links to it beside its MusicBrainz page', () => {
+  const { context } = loadContext(unlinkedItem());
+  const table = (discogsUrl) => context.buildMusicBrainzIdentityTableHtml({
+    rows: [{ mbid: GROUP, name: 'Harbor Field', url: `https://musicbrainz.org/artist/${GROUP}`, discogsUrl }],
+    selectedMbid: null, ariaLabel: 'Artists', targetLabel: 'Artist',
+  });
+  assert.match(table('https://www.discogs.com/artist/4310'), /aria-label="Open Harbor Field on Discogs"/);
+  assert.doesNotMatch(table(null), /Discogs/);
 });

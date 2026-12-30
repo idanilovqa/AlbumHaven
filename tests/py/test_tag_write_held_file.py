@@ -16,6 +16,7 @@ from mutagen import MutagenError
 from mutagen.easyid3 import EasyID3
 
 from music_app.services import edit_workflows, metadata
+from music_app.services.held_tags import HeldTags
 from music_app.services.media_write_reservations import MediaWriteReservation
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to open a held file")
@@ -108,7 +109,7 @@ def test_a_file_held_for_a_moment_is_written_once_it_is_free(tmp_path, hold, wri
     reservation = MediaWriteReservation(None, [], {})
     with caplog.at_level("WARNING"):
         result = edit_workflows._write_media_tags(
-            writes.write, reservation.verified_media_write, str(path), {}, {"title": "New"},
+            writes.write, reservation.verified_media_write, str(path), {}, {"title": "New"}, None,
         )
     holder.join()
 
@@ -143,11 +144,12 @@ def test_a_file_that_stays_held_fails_after_every_pause_with_its_old_tags(tmp_pa
 
 def _save(paths, write, workers=2, history=None, **options):
     history = [] if history is None else history
+    jobs = [(str(path), {
+        "path": str(path), "title": "Old", "size": path.stat().st_size, "mtime": path.stat().st_mtime,
+    }, {"title": "New"}) for path in paths]
     changed, _skipped, failure = edit_workflows._run_edit_jobs(
         album={"name": "Album", "album_artist": "Artist", "tracks": [{"path": str(path)} for path in paths]},
-        repair_jobs=[(str(path), {
-            "path": str(path), "title": "Old", "size": path.stat().st_size, "mtime": path.stat().st_mtime,
-        }, {"title": "New"}) for path in paths],
+        repair_jobs=jobs, held_tags=edit_workflows.read_held_tags(jobs, workers),
         config={}, logger=SimpleNamespace(exception=lambda *_a, **_k: None, error=lambda *_a, **_k: None),
         apply_repairs_worker=write, update_cache_entry_after_repairs=lambda *_args: {},
         append_log_history=lambda _config, entry: history.append(entry), log_app_event=lambda *_a, **_k: None,
@@ -237,16 +239,13 @@ def test_a_write_error_while_putting_right_a_refused_open_is_not_repeated(tmp_pa
 
 def test_a_file_held_after_its_save_is_not_written_a_second_time(tmp_path, hold, writes, monkeypatch):
     path = _mp3(tmp_path / "01.mp3")
-    open_tags = metadata._open_tag_file
-    opened = []
+    read_back = metadata.open_written_tags
 
-    def hold_before_the_read_back(target, *, easy):
-        opened.append(target)
-        if len(opened) == 2:
-            hold(path, _NOTHING)
-        return open_tags(target, easy=easy)
+    def hold_before_the_read_back(*args):
+        hold(path, _NOTHING)
+        return read_back(*args)
 
-    monkeypatch.setattr(metadata, "_open_tag_file", hold_before_the_read_back)
+    monkeypatch.setattr(metadata, "open_written_tags", hold_before_the_read_back)
     with pytest.raises(RuntimeError, match="Could not reopen tags for"):
         edit_workflows.write_media_tags_retrying_transient_errors(writes.write, str(path), {"title": "New"})
     assert writes.tried == [str(path)]
@@ -259,7 +258,7 @@ def test_a_file_that_is_free_when_asked_gets_one_more_try_at_once(
     path = _mp3(tmp_path / "01.mp3")
     left = [MutagenError(PermissionError(13, "Permission denied", str(path)))] * refusals
 
-    def refuse(_path):
+    def refuse(_path, _found=None):
         if left:
             raise left.pop()
 
@@ -276,7 +275,7 @@ def test_a_file_that_is_free_when_asked_gets_one_more_try_at_once(
     assert len(writes.tried) == tries
 
 
-def test_a_written_file_that_is_held_for_a_moment_is_still_put_back(tmp_path, hold, writes):
+def test_a_written_file_that_is_held_for_a_moment_is_still_put_back(tmp_path, hold, writes, caplog):
     """Another file of the save fails, and the restore of the written one meets a holder."""
     first, second = _mp3(tmp_path / "01.mp3"), _mp3(tmp_path / "02.mp3")
     holders = []
@@ -288,10 +287,69 @@ def test_a_written_file_that_is_held_for_a_moment_is_still_put_back(tmp_path, ho
             raise RuntimeError("second write failed")
         return writes.write(raw_path, repairs)
 
-    _changed, failure = _save([first, second], write, workers=1)
+    with caplog.at_level("WARNING"):
+        _changed, failure = _save([first, second], write, workers=1)
     holders[0].join()
     assert failure["edit_outcome"] == "failed_rolled_back" and _title(first) == "Old"
-    assert len(writes.tried) > 2
+    (line,) = _held_lines(caplog)
+    assert ": written, step=save " in line
+
+
+def test_a_file_held_for_a_moment_before_the_save_is_read_once_it_is_free(tmp_path, hold):
+    path = _mp3(tmp_path / "01.mp3")
+    holder = Timer(0.3, hold(path, _NOTHING).release)
+    holder.start()
+    held = edit_workflows.read_held_tags([(str(path), {}, {"title": "New"})], 1)
+    holder.join()
+
+    assert held == {str(path): HeldTags({"title": ["Old"]}, {"title": "New"})}
+
+
+def test_a_save_waits_no_longer_for_reading_and_writing_together_than_for_writing(tmp_path, hold, writes):
+    """Free after two pauses of the read, then held again: the write has only the rest of the three seconds."""
+    path = _mp3(tmp_path / "01.mp3")
+    first = hold(path, _NOTHING)
+    waited = []
+
+    def pause(seconds):
+        waited.append(seconds)
+        if len(waited) == 2:
+            first.release()
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(edit_workflows, "sleep", pause)
+        jobs = [(str(path), {"path": str(path), "title": "Old"}, {"title": "New"})]
+        held = edit_workflows.read_held_tags(jobs, 1)
+        assert held.wait_left == pytest.approx(3.0 - sum(waited)) and len(waited) == 2
+        hold(path, _READING)
+        patch.setattr(edit_workflows, "read_held_tags", lambda *_args: held)
+        _changed, failure = _save([path], writes.write, workers=1)
+
+    assert failure["failure_stage"] == "media_write" and _title(path) == "Old"
+    assert sum(waited) == pytest.approx(3.0)
+
+
+def test_a_file_that_cannot_be_read_before_the_save_is_neither_written_nor_put_back(
+    tmp_path, hold, writes, pauses, monkeypatch,
+):
+    """The save could not put it back. The page says what it says of any file that cannot be written."""
+    path, other = _mp3(tmp_path / "01.mp3"), _mp3(tmp_path / "02.mp3")
+    size, modified = path.stat().st_size, path.stat().st_mtime
+    held = hold(path, _NOTHING)
+    put_back, put_back_tags = [], edit_workflows.put_back_tags_worker
+
+    def noted(raw_path, tags):
+        put_back.append(raw_path)
+        put_back_tags(raw_path, tags)
+
+    monkeypatch.setattr(edit_workflows, "put_back_tags_worker", noted)
+    _changed, failure = _save([path, other], writes.write)
+    held.release()
+
+    assert (failure["edit_outcome"], failure["failure_stage"]) == ("failed_rolled_back", "media_write")
+    assert writes.tried == put_back == [str(other)]
+    assert _title(path) == _title(other) == "Old"
+    assert (path.stat().st_size, path.stat().st_mtime) == (size, modified)
 
 
 @pytest.mark.parametrize("partly", [False, True])
@@ -337,20 +395,17 @@ def test_a_finished_write_that_cannot_be_read_back_is_put_back(
     tmp_path, hold, writes, pauses, monkeypatch, held_on, outcome, title,
 ):
     path = _mp3(tmp_path / "01.mp3")
-    open_tags, opened, holds = metadata._open_tag_file, [], []
+    read_back, holds = metadata.open_written_tags, []
 
-    def hold_before_the_read_back(target, *, easy):
-        opened.append(target)
-        if len(opened) == 2:
-            holds.append(hold(path, _NOTHING))
-            try:
-                return open_tags(target, easy=easy)
-            finally:
-                if not held_on:
-                    holds[0].release()
-        return open_tags(target, easy=easy)
+    def hold_before_the_read_back(*args):
+        holds.append(hold(path, _NOTHING))
+        try:
+            return read_back(*args)
+        finally:
+            if not held_on:
+                holds[0].release()
 
-    monkeypatch.setattr(metadata, "_open_tag_file", hold_before_the_read_back)
+    monkeypatch.setattr(metadata, "open_written_tags", hold_before_the_read_back)
     _changed, failure = _save([path], writes.write)
     holds[0].release()
 
@@ -358,17 +413,19 @@ def test_a_finished_write_that_cannot_be_read_back_is_put_back(
     assert _title(path) == title
 
 
-def test_a_file_whose_putting_back_broke_off_is_named_too(tmp_path, hold, writes):
+def test_a_file_whose_putting_back_broke_off_is_named_too(tmp_path, hold, writes, monkeypatch):
     first, second = _mp3(tmp_path / "01.mp3"), _mp3(tmp_path / "02.mp3")
 
     def write(raw_path, repairs):
         if raw_path == str(second):
             raise RuntimeError("second write failed")
-        if repairs["title"] == "Old":
-            _break_off(hold, first)
-            repairs = {"title": _LONG}
         return writes.write(raw_path, repairs)
 
+    def put_back(raw_path, _held):
+        _break_off(hold, first)
+        writes.write(raw_path, {"title": _LONG})
+
+    monkeypatch.setattr(edit_workflows, "put_back_tags_worker", put_back)
     history = []
     _changed, failure = _save([first, second], write, workers=1, history=history)
 

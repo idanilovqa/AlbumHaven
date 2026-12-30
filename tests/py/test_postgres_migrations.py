@@ -484,7 +484,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-378:] == [
+    assert migration_names[-380:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -859,6 +859,8 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0971_keep_every_song_set_of_a_folder.sql",
         "0972_try_failed_musicbrainz_writes_again.sql",
         "0973_let_an_unlink_refuse_one_release_only.sql",
+        "0975_suggest_releases_of_undecided_albums.sql",
+        "0977_look_up_a_deleted_albums_separate_release_mark_by_key.sql",
         "0978_ask_again_albums_beside_a_group_of_their_year.sql",
         "0979_mark_corrections_of_changed_songs_once.sql",
         "0981_let_lookup_requests_follow_a_renamed_album.sql",
@@ -876,6 +878,20 @@ def test_the_last_relation_mark_function_keeps_the_series_mark_and_the_repeated_
     series = body.index("perform library.mark_series_tree_album_dirty(selected_library_id, selected_album_id);")
     skip = body.index("for no key update; if found then return; end if;")
     assert series < skip < body.index("update library.local_relation_dirty_albums dirty")
+
+
+def test_a_deleted_album_reads_other_albums_for_its_separate_release_mark_only_when_there_is_one():
+    """0977 replaces 0431's function. Joined in one statement, some sessions read every album before the marks."""
+    definition = "create or replace function library.delete_retired_album_key_rows("
+    last = [path for path in sorted(MIGRATIONS_DIR.glob("*.sql"))
+            if definition in path.read_text(encoding="utf-8")][-1]
+    body = " ".join(last.read_text(encoding="utf-8").split(definition, 1)[1].split())
+
+    asked = body.index("if exists (select 1 from retired_album_rows as retired join library.separate_releases")
+    assert asked < body.index("then delete from library.separate_releases") < body.index("end if;")
+    tables = ("ops.cover_lookup_tasks as outcomes", "ops.cover_lookup_tasks as notifications",
+              "library.manual_versions", "library.ignored_versions")
+    assert all(f"delete from {table}" in body[:asked] for table in tables)
 
 
 def test_other_edition_migration_adds_the_outcome_its_edition_tracks_and_a_refresh_mark():
@@ -4767,3 +4783,15 @@ def test_richer_discogs_titles_migration_watches_the_match_pairing_and_the_artis
     assert "when (old.artist_mbid is distinct from new.artist_mbid)" in sql
     for forbidden in ("update library.", "delete from"):
         assert forbidden not in sql, forbidden
+
+
+def test_the_candidates_migration_queues_each_undecided_artist_once_and_decides_nothing():
+    sql = (MIGRATIONS_DIR / "0975_suggest_releases_of_undecided_albums.sql").read_text(encoding="utf-8")
+    lowered = " ".join(sql.lower().split())
+    assert "alter column tracks_agree drop not null" in lowered
+    assert "create table if not exists library.musicbrainz_release_choices" in lowered
+    assert "(bonus_join|release_choice):[0-9]{1,19}$" in lowered
+    assert lowered.count("insert into ops.metadata_enrichment_jobs") == lowered.count("do nothing;") == 2
+    assert lowered.count("decision.state = 'unresolved' and decision.decision_source = 'automatic'") == 2
+    for forbidden in ("update library.local_album", "delete from", "insert into library.local_album"):
+        assert forbidden not in lowered, forbidden

@@ -85,6 +85,24 @@ def test_a_skipped_or_unselected_test_fails_the_leg(tmp_path, monkeypatch):
     ]
 
 
+def test_one_class_of_a_leg_is_proved_alone(tmp_path):
+    name = "org.albumhaven.shell.PhoneWebHandoverTest"
+    pair = [method for method, _ in guard.discover(guard.load_config(), "app") if method.startswith(f"{name}#")]
+    assert len(pair) == 2
+
+    def verify(methods, only="PhoneWebHandoverTest"):
+        results_dir(tmp_path, "stable", "".join(
+            f'<testcase classname="{name}" name="{method.partition("#")[2]}"/>' for method in methods))
+        return guard.main(["verify", "--job", "api36-real-server", "--results", f"app={tmp_path}", "--class", only])
+
+    assert verify(pair) == 0
+    assert verify(pair[:1]) == 1
+    # A class the leg does not hold proves nothing.
+    assert verify(pair, "ReturnWhilePlayingTest") == 1
+    # Without the class the whole leg is still asked for.
+    assert guard.main(["verify", "--job", "api36-real-server", "--results", f"app={tmp_path}"]) == 1
+
+
 def test_every_android_test_belongs_to_a_leg_and_every_leg_selects_tests():
     assert guard.coverage(guard.load_config()) == []
 

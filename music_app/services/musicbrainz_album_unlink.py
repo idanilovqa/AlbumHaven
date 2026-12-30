@@ -20,7 +20,7 @@ def unlink(connection: Any, library_id: int, album_key: str, actor_account_id: i
     it with ``notify_searchable_values_changed``: that does library-wide work for one album."""
     observed = _aware_utc(now)
     params = {"library_id": library_id, "album_key": album_key, "account_id": actor_account_id, "now": observed}
-    if not _row_mapping(connection.execute(_UNLINK_SQL, params).fetchone()).get("unlinked"):
+    if not _row_mapping(connection.execute(UNLINK_SQL, params).fetchone()).get("unlinked"):
         return False
     unfile_album(connection, library_id, album_key)
     start_album_lookup(connection, album_key=album_key, actor_account_id=actor_account_id, observed_at=observed)
@@ -36,7 +36,7 @@ def end_suggestions_only(connection: Any, library_id: int, album_key: str) -> No
 
 _THIS_ALBUM = "library_id = %(library_id)s and album_key = %(album_key)s"
 
-_UNLINK_SQL = f"""
+UNLINK_SQL = f"""
     with removed_release as (
       delete from library.local_album_musicbrainz_releases where {_THIS_ALBUM}
       returning release_group_mbid, release_mbid

@@ -1814,6 +1814,7 @@ ARTIST_UNDECIDED_CANDIDATES_SQL = """
       jsonb_agg(jsonb_build_object(
         'artist_mbid', suggestions.artist_mbid, 'canonical_name', remote.canonical_name,
         'disambiguation', remote.disambiguation, 'artist_kind', remote.artist_kind,
+        'discogs_artist_id', remote.discogs_artist_id,
         'country', (select countries.country_code from integration.musicbrainz_artist_countries countries
                     where countries.artist_mbid = suggestions.artist_mbid order by countries.country_code limit 1),
         'found', suggestions.found_count, 'sampled', suggestions.sampled_count,

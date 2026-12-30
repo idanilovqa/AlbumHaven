@@ -16,7 +16,8 @@ from collections.abc import Iterable, Mapping
 
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.musicbrainz_unlink_rules import suggestions_only_sql
-from music_app.services.musicbrainz_client import VIDEO_FORMATS, artist_url, release_group_url, release_url
+from music_app.services.musicbrainz_client import (
+    VIDEO_FORMATS, artist_url, discogs_artist_url, discogs_release_url, release_group_url, release_url)
 from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
 from music_app.services.musicbrainz_corrections_postgres import NEEDED_SECTION
 from music_app.services.musicbrainz_enrichment_postgres import (
@@ -76,7 +77,7 @@ _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz
                  "musicbrainz_artist_undecided", "musicbrainz_unlinked", "musicbrainz_edition_gaps",
                  "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
                  "musicbrainz_one_file", "musicbrainz_edition_missing", "musicbrainz_edition_parts",
-                 "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions")
+                 "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions", "musicbrainz_release_candidates")
 # Whether a persisted index item (``item``) carries a label or a label's field, as ``label_item`` wrote them.
 ITEM_LABELLED_SQL = """(item ?| %(musicbrainz_label_fields)s::text[]
       or item -> 'problem_reasons' ?| %(musicbrainz_labels)s::text[])"""
@@ -356,6 +357,22 @@ _UNLINKED_SUGGESTIONS_SQL = f"""
       group by unlinks.album_key
 """
 
+# How many releases the look-up of an album left undecided proposes (0975), by its key; no row when it has none. The
+# releases themselves are read when the album's details open. 0430 marks it. ``listed``: one of them has half or more
+# of the album's songs, enough to list an album nothing else lists; songs never compared do not count.
+_RELEASE_CANDIDATES_SQL = """
+      select count(*)::integer as count,
+             coalesce(bool_or(suggestions.tracks_agree > 0
+                              and suggestions.tracks_agree * 2 >= suggestions.track_count), false) as listed
+      from library.local_album_musicbrainz_releases undecided_release
+      join library.local_album_musicbrainz_release_suggestions suggestions
+        on suggestions.library_id = undecided_release.library_id
+       and suggestions.album_key = undecided_release.album_key
+      where undecided_release.library_id = albums.library_id and undecided_release.album_key = albums.album_key
+        and undecided_release.state = 'unresolved'
+      having count(*) > 0
+"""
+
 # The other local album of the same artist this album is the bonus disc of: the album decided to the same release
 # group on no single disc, through 0408's release-group index. Only for a decision the matcher marked so, and not
 # once the user dismissed the Edits Queue item: a 'bonus_disc' exception on this album, read by its key (0439).
@@ -533,9 +550,18 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(correction)s::text, 3 where unlinked.suggestions is not null
                union
+               -- An album without another label, one of whose suggested releases has half or more of its songs.
+               select %(correction)s::text, 3 where release_candidates.listed
+                 and undecided.evidence is null and edition_missing.source is null
+                 and not exists (select 1 from library.musicbrainz_contribution_flags flags
+                                 where flags.library_id = albums.library_id and flags.album_key = albums.album_key
+                                   and flags.target_kind = 'album' and flags.source = 'automatic'
+                                   and flags.reason in ({_LABEL_REASONS}))
+               union
                select %(undecided)s::text, 4 where undecided.evidence is not null
              ) found group by found.label order by min(found.position)) as labels,
            undecided.evidence as artist_undecided, unlinked.suggestions as unlinked_suggestions,
+           release_candidates.count as release_candidate_count,
            gaps.release_mbid as gaps_release_mbid, gaps.missing_tracks, gaps.missing_discs, bonus.main as bonus_disc_of,
            mapping.release_mbid as mapping_release_mbid, mapping.tracks as mapping_tracks,
            copied.release_mbid as copied_release_mbid, copied.tracks as copied_tracks,
@@ -571,6 +597,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_REMOTE_LENGTH_ROWS_SQL}) remote_lengths on true
     left join lateral ({_ARTIST_UNDECIDED_EVIDENCE_SQL}) undecided on true
     left join lateral ({_UNLINKED_SUGGESTIONS_SQL}) unlinked on true
+    left join lateral ({_RELEASE_CANDIDATES_SQL}) release_candidates on true
     left join lateral ({_EDITION_GAPS_SQL}) gaps on true
     left join lateral ({_EDITION_MAPPING_SQL}) mapping on true
     left join lateral ({_COPIED_LENGTHS_SQL}) copied on true
@@ -600,6 +627,7 @@ LABELLED_ALBUM_IDS_SQL = f"""
                    and {suggestions_only_sql("unlinks")})
       or exists (select 1 from ({_EDITION_GAPS_SQL}) gaps
                  where jsonb_array_length(gaps.missing_tracks) + jsonb_array_length(gaps.missing_discs) > 0)
+      or exists (select 1 from ({_RELEASE_CANDIDATES_SQL}) candidates where candidates.listed)
       or exists ({_EDITION_MAPPING_SQL})
       or exists ({_COPIED_LENGTHS_SQL})
       or exists ({_BONUS_DISC_OF_SQL})
@@ -631,13 +659,14 @@ LABEL_PARAMETERS = {"not_found": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, "extra": EXT
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
-    """A column of an index batch's own statement: the album's labels as one JSON object, null when it has none.
+    """A column of an index batch's own statement: the album's labels as one JSON object, null when it has none and no
+    suggested releases either: those also show on an album listed without a label.
     The batch adds no statement for them (the bounded maintenance contract). The caller's row must not be named
     ``albums``: the statement names its own albums so, and would then compare each album with itself."""
     return f"""(
       select to_jsonb(labelled) from ({_ALBUM_LABELS_ROW_SQL}
         where albums.library_id = {library_id} and albums.id = {album_id}) labelled
-      where cardinality(labelled.labels) > 0 or labelled.needs_correction)"""
+      where cardinality(labelled.labels) > 0 or labelled.needs_correction or labelled.release_candidate_count > 0)"""
 
 
 def labels_by_album(rows: Iterable[Mapping[str, object]], column: str = "musicbrainz_labels",
@@ -719,7 +748,9 @@ def artist_undecided(album_key: str, album: Mapping[str, object]) -> dict[str, o
         "album_key": album_key,
         "artist_name": str(album.get("artist_name") or "").strip() or "Unknown Artist",
         "track_count": evidence.get("track_count"),
-        "candidates": [{**candidate, "musicbrainz_url": artist_url(candidate.get("artist_mbid"))}
+        "candidates": [{**{key: value for key, value in candidate.items() if key != "discogs_artist_id"},
+                        "musicbrainz_url": artist_url(candidate.get("artist_mbid")),
+                        "discogs_url": discogs_artist_url(candidate.get("discogs_artist_id"))}
                        for candidate in evidence.get("candidates") or []],
     }
 
@@ -751,8 +782,8 @@ def edition_gaps(album: Mapping[str, object]) -> dict[str, object] | None:
 def edition_details(album: Mapping[str, object]) -> dict[str, object]:
     """What the decided edition says about the album's tracklist: its gaps, the tracks a best fit sums local tracks
     into, its tracks repeating one title and one length, and its tracks several files hold as parts; each with the
-    release's MusicBrainz page; the album whose edition holds it as a bonus disc; and the releases suggested in place
-    of a rare edition."""
+    release's MusicBrainz page; the album whose edition holds it as a bonus disc; how many releases an undecided
+    album may be; and the releases suggested in place of a rare edition."""
     details: dict[str, object] = {}
     if gaps := edition_gaps(album):
         details["musicbrainz_edition_gaps"] = gaps
@@ -771,11 +802,13 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
     if source := album.get("edition_missing_source"):
         release = album.get("edition_missing_discogs_release_id")
         details["musicbrainz_edition_missing"] = {
-            "source": source, "discogs_url": f"https://www.discogs.com/release/{release}" if release else None}
+            "source": source, "discogs_url": discogs_release_url(release)}
     if others := album.get("edition_part_others"):
         details["musicbrainz_edition_parts"] = {"disc_number": album.get("edition_part_disc"),
                                                  "total_discs": album.get("edition_part_total_discs"),
                                                  "others": list(others)}
+    if count := album.get("release_candidate_count"):
+        details["musicbrainz_release_candidates"] = {"album_key": str(album["album_key"]), "count": count}
     if suggestions := album.get("rare_suggestions"):
         details["musicbrainz_rare_suggestions"] = suggested_releases(suggestions)
     return details

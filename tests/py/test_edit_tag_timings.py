@@ -179,6 +179,7 @@ def test_media_write_stages_name_the_slowest_file_and_the_sums_over_all_files():
 def test_a_file_write_reports_its_open_its_tag_steps_and_the_wait_before_a_retry(tmp_path, monkeypatch):
     """A file another program holds is written again after a pause; that pause was in no record."""
     from music_app.services import edit_workflows, metadata
+    from music_app.services.held_tags import HeldTags
     from music_app.services.media_write_reservations import MediaWriteReservation
 
     path = tmp_path / "01.mp3"
@@ -187,7 +188,7 @@ def test_a_file_write_reports_its_open_its_tag_steps_and_the_wait_before_a_retry
     monkeypatch.setattr(edit_workflows, "windows_open_error", lambda _path, writing: 32)
     held_once = [PermissionError(13, "Permission denied", str(path))]
 
-    def clear_read_only_flag(_path):
+    def clear_read_only_flag(_path, _found=None):
         if held_once:
             raise held_once.pop()
 
@@ -199,7 +200,7 @@ def test_a_file_write_reports_its_open_its_tag_steps_and_the_wait_before_a_retry
     verified = MediaWriteReservation(None, [], {}).verified_media_write
     files = []
     result = edit_workflows._write_media_tags(
-        write, verified, str(path), {}, {"title": "Example"}, files,
+        write, verified, str(path), {}, {"title": "Example"}, HeldTags({}, {"title": "Example"}), files,
     )
 
     assert result == (str(path), True, ["title"])

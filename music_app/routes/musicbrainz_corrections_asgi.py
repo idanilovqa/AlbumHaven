@@ -518,9 +518,9 @@ def _history_undo_ref(value: object) -> str:
 
 def _history_undo_refusal(request: Request, undo_ref: str) -> str | None:
     """Why this server or account cannot undo the write at all: moved files need Move, the rest Edit Tags. A
-    bonus-only join's Undo writes no file: the library owner's own check is enough."""
+    bonus-only join's or a chosen release's Undo writes no file: the library owner's own check is enough."""
     kind, _ids = parse_ref(undo_ref)
-    if kind == "bonus_join":
+    if kind in {"bonus_join", "release_choice"}:
         return None
     if not file_writes_enabled(request.app.state.config):
         return WRITES_OFF

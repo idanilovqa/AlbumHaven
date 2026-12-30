@@ -19,6 +19,10 @@ export class MusicBrainzInfoDialog extends BasePage {
     this.savedToast = page.locator('#toast-layer .toast').filter({ hasText: 'MusicBrainz Info saved.' });
   }
 
+  candidateChoice(name) {
+    return this.candidateRows.getByRole('radio', { name: `Select ${name}`, exact: true });
+  }
+
   // A line's words and links, each its own element.
   lineParts(line) {
     return line.locator(':scope > *');

@@ -452,6 +452,18 @@ def finish_relocations(connection, step_id: int, moves: list[Mapping[str, object
     finish_step(connection, step_id, "done")
 
 
+def follow_file_step(config: Mapping[str, object]) -> None:
+    """After a committed step that moved, renamed or took out files: the gallery follows its journaled albums, and the
+    Rules, which name files by their paths, are read again. The duplicates and the artists' alias maps compare the
+    library's revisions on each read."""
+    from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+    from music_app.services.library_browse_postgres import invalidate_postgres_utility_projection_cache
+
+    if database_url := str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+        invalidate_postgres_utility_projection_cache(database_url=database_url, kinds=("rules",))
+    queue_journaled_relation_drain(config)
+
+
 # A planned rename step's tag save: completed, its renames are finished; never received or undone, it is cancelled;
 # still in progress (or in recovery), it waits.
 _SAVE_DONE = frozenset({"completed"})
@@ -497,11 +509,12 @@ class FileStepsPostgres:
     def _retire_removed(self, root_id: str, path: str) -> None:
         if self._retire is not None:
             self._retire(root_id, path)
-            return
-        from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+        else:
+            from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
-        PostgresScanCacheAdapter(dict(self._config)).persist_targeted_inventory_mutation(
-            root_id=root_id, active_file_entries={}, deleted_paths=(path,), caller="musicbrainz_file")
+            PostgresScanCacheAdapter(dict(self._config)).persist_targeted_inventory_mutation(
+                root_id=root_id, active_file_entries={}, deleted_paths=(path,), caller="musicbrainz_file")
+        follow_file_step(self._config)
 
     def remove_broken(self, *, library_id: int, album_key: str, track: Mapping[str, object]) -> str | None:
         """Take an approved broken file out of the library: its path ignored, its track retired and the file moved to
@@ -568,7 +581,6 @@ class FileStepsPostgres:
         folder_name, file_name}) and repoint its track; the readable reason it stayed, or None. The parent is checked
         again here. A failure past the move leaves the step planned: recovery finishes it. A finished step's id is
         added to ``recorded`` (its Undo)."""
-        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
         from music_app.services.library_watch_suppression import suppress_library_watch_events
         from music_app.services.musicbrainz_release_folders import FolderRefused, resolve_parent_folder
         from music_app.services.library_file_changes import begin_file_change
@@ -610,7 +622,7 @@ class FileStepsPostgres:
         finally:
             reservation.release()
         self._count_moved([(source, target)])
-        queue_journaled_relation_drain(self._config)
+        follow_file_step(self._config)
         if recorded is not None:
             recorded.append(step)
         return None
@@ -626,7 +638,6 @@ class FileStepsPostgres:
         Raises FileStepFailed with the readable reason when the list cannot move: files already moved are put
         back and nothing is published. Should putting one back fail, or the process stop part-way, the step stays
         planned and recovery publishes the files that did move and leaves the others where they are."""
-        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
         from music_app.services.library_watch_suppression import suppress_library_watch_events
         from music_app.services.library_file_changes import begin_file_change
         from music_app.services.save_tasks import (
@@ -681,7 +692,7 @@ class FileStepsPostgres:
                 reservation.release()
         self._count_moved([(str(move["source"]), str(move["target"])) for move in planned])
         if publish:
-            queue_journaled_relation_drain(self._config)
+            follow_file_step(self._config)
 
     def _recover_relocation(self, step: Mapping[str, object]) -> str | None:
         """A relocation a crash interrupted: each file whose move finished (found at its new name, or a checked copy
@@ -709,6 +720,7 @@ class FileStepsPostgres:
             finish_relocations(connection, int(step["id"]), moved, library_id=int(step["library_id"]),
                                config=self._config)
         self._count_moved([(str(move["source"]), str(move["target"])) for move in moved])
+        follow_file_step(self._config)
         return None
 
     def _configured_roots(self) -> list[Mapping[str, object]]:
@@ -754,7 +766,6 @@ class FileStepsPostgres:
     def rename(self, step_id: int, moves: list[Mapping[str, object]], files=execute_renames) -> str | None:
         """Rename the step's files with ``files`` (``execute_renames``, or ``roll_forward`` in recovery) and repoint
         their tracks; the readable reason it failed, or None. A failure past the renames leaves it planned."""
-        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
         from music_app.services.library_watch_suppression import suppress_library_watch_events
         from music_app.services.library_file_changes import begin_file_change
         from music_app.services.save_tasks import (
@@ -784,7 +795,7 @@ class FileStepsPostgres:
         finally:
             if reservation is not None:
                 reservation.release()
-        queue_journaled_relation_drain(self._config)
+        follow_file_step(self._config)
         return None
 
     def recover(self, *, idle_seconds: int = 0) -> list[tuple[int, str | None]]:

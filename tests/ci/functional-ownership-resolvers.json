@@ -1151,6 +1151,15 @@
         ]
       ]
     },
+    "library.musicbrainz_release_choices": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ],
+      "account": "chosen_by_account_id"
+    },
     "library.musicbrainz_tag_writes": {
       "owner": [
         [

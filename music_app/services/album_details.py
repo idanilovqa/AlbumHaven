@@ -26,6 +26,7 @@ def _attach_album_detail_track_rows(
     client_surface_class: object = None,
     config: object = None,
     viewer_opinion_preferences: object = None,
+    display_values: list | None = None,
 ) -> dict[str, object]:
     tracks = list(album_payload.get("tracks") or [])
     viewer_opinion_preferences = resolve_viewer_opinion_preferences(viewer_opinion_preferences)
@@ -88,6 +89,7 @@ def _attach_album_detail_track_rows(
         ),
         client_surface_class=client_surface_class,
         viewer_opinion_preferences=viewer_opinion_preferences,
+        display_values=display_values,
     )
     album_payload["track_rows"] = track_rows
     album_payload["gallery_list_block"] = build_album_gallery_list_block(

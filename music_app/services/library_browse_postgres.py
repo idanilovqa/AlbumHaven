@@ -3009,8 +3009,11 @@ class PostgresLibraryBrowseRepository:
             include_disc_ratings=True,
         )
         # Every MusicBrainz and Discogs block below, read in one statement.
+        from music_app.services.track_rows import track_display_values
+
+        track_display = track_display_values(detail_album.get("tracks") or [], album=detail_album)
         musicbrainz = _album_musicbrainz_detail(connection, first_row_payload.get("album_id"),
-                                                credit_keys=_album_track_credit_keys(detail_album))
+                                                credit_keys=_track_credit_keys(track_display))
         musicbrainz_artist = _album_musicbrainz_artist(connection, first_row_payload.get("album_id"),
                                                        detail=musicbrainz)
         if musicbrainz_artist:
@@ -3057,6 +3060,7 @@ class PostgresLibraryBrowseRepository:
                 client_surface_class=client_surface_class,
                 config=None,
                 viewer_opinion_preferences={},
+                display_values=track_display,
             ), (musicbrainz.get("release") or {}).get("media")))), musicbrainz.get("credit_galleries")), track_sections),
             musicbrainz.get("pages") or {}), **release_discs)
         return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
@@ -12618,12 +12622,11 @@ def _apply_musicbrainz_track_artists(album: dict[str, object] | None) -> dict[st
     return album
 
 
-def _album_track_credit_keys(album: Mapping[str, object]) -> list[str]:
-    """The keys of the names the album's track tags credit, for ``_album_musicbrainz_detail``'s credit galleries."""
-    from music_app.services.track_rows import _track_row_display_values
-
-    return sorted({local_inventory_identity_key(part["name"]) for track in album.get("tracks") or []
-                   for part in _track_row_display_values(track, album=album)[1]} - {""})
+def _track_credit_keys(track_display: Iterable[tuple[object, list[dict[str, str]]]]) -> list[str]:
+    """The keys of the names the album's track tags credit (``track_display_values``), for
+    ``_album_musicbrainz_detail``'s credit galleries."""
+    return sorted({local_inventory_identity_key(part["name"]) for _title, credit in track_display for part in credit}
+                  - {""})
 
 
 def _link_track_credits(album: dict[str, object] | None,

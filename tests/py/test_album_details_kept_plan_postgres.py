@@ -7,6 +7,7 @@ import json
 import pytest
 
 from music_app.services import library_browse_postgres as browse
+from music_app.services import track_rows
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip
 from tests.py.test_musicbrainz_release_identity_postgres import NOW, _seed
@@ -126,3 +127,20 @@ def test_live_each_kind_of_album_gives_the_same_rows_on_the_kept_plans(library):
                                    " where statement like '%%split_album_groups%%'", prepare=False).fetchall()
     # One plan per statement, never one per album.
     assert sorted(tuple(plan.values()) for plan in plans) == [(2 * len(KINDS), 0)] * 2, plans
+
+
+def test_live_opening_an_album_works_out_each_songs_credit_line_once(library, monkeypatch):
+    runtime_url, _albums = library
+    asked = []
+    work_out = track_rows._track_row_display_values
+    monkeypatch.setattr(track_rows, "_track_row_display_values",
+                        lambda track, **options: asked.append(track["title"]) or work_out(track, **options))
+    with isolatedPostgres._connect(runtime_url) as connection:
+        connection.execute("update library.local_tracks set title = 'Song 2 (feat. Other)'"
+                           " where track_key = 'rel-cedar-2'")
+        connection.commit()
+    details = browse.PostgresLibraryBrowseRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": runtime_url}).build_album_detail_payload("rel-cedar")
+    assert [(row["title"], row["secondary_artist"]) for row in details["track_rows"]] == [
+        ("Song 1", None), ("Song 2", "feat. Other")]
+    assert asked == ["Song 1", "Song 2 (feat. Other)"]

@@ -60,10 +60,12 @@ def test_a_guest_the_release_spells_another_way_opens_the_library_artist_of_the_
 
 def test_the_gallery_lookup_takes_the_names_of_the_albums_corrected_track_artists_by_its_key():
     from music_app.services.library_browse_postgres import _ALBUM_CREDIT_GALLERIES_COLUMN
+    from music_app.services.track_songs_postgres import ALBUM_TRACKS_CTE
 
     column = " ".join(_ALBUM_CREDIT_GALLERIES_COLUMN.split())
-    assert "from library.local_tracks corrected" in column
-    assert "where corrected.album_id = album.id and corrected.corrected_artist is not null" in column
+    assert "from album_tracks corrected" in column and "where corrected.corrected_artist is not null" in column
+    assert "library.local_tracks" not in column, "the album's tracks are read once, by ALBUM_TRACKS_CTE"
+    assert "from library.local_tracks tracks where tracks.album_id = %(album_id)s" in " ".join(ALBUM_TRACKS_CTE.split())
 
 
 def test_a_corrected_artist_replaces_the_tag_line_and_one_that_is_the_album_artist_shows_none():

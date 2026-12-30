@@ -450,7 +450,6 @@ def test_manual_assignment_commits_canonical_projection_decision_assertion_and_a
             FakeCursor(),
             FakeCursor(),
             FakeCursor(),
-            FakeCursor(),
             FakeCursor(row={"assigned": True}),
             FakeCursor(),
         ]
@@ -489,7 +488,7 @@ def test_manual_assignment_commits_canonical_projection_decision_assertion_and_a
 
 
 def test_a_refused_manual_assignment_compares_no_album():
-    connection = FakeConnection([FakeCursor() for _ in range(6)] + [FakeCursor(row={"assigned": False})])
+    connection = FakeConnection([FakeCursor() for _ in range(5)] + [FakeCursor(row={"assigned": False})])
 
     assert repository_for(connection).assign_manual_match(
         local_artist_id=41, actor_account_id=9, artist={"mbid": ARTIST_MBID, "canonical_name": "Example Band"},

@@ -75,7 +75,8 @@ def test_the_save_can_let_others_have_the_interpreter_at_every_album(monkeypatch
     assert len(records) == albums
     assert count(lambda: relations.json_by_item(records)) == albums
     assert count(lambda: relations.relation_source_fingerprint(_rows(albums))) >= 2 * 11 * albums
-    assert count(lambda: relations.build_relation_views_from_postgres_rows({}, _rows(albums))) >= 13 * albums
+    # Twelve pauses an album: families are no longer built from folders, and that step's pause went with it.
+    assert count(lambda: relations.build_relation_views_from_postgres_rows({}, _rows(albums))) >= 12 * albums
     views = {"artists": [f"Artist {number}" for number in range(albums)]}
     assert count(lambda: scoped._view_entries(views)) == 2 * albums
 

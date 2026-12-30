@@ -179,6 +179,7 @@ def _no_musicbrainz_answer(monkeypatch):
     """These scripted databases hold only the links made by hand. The family from MusicBrainz is tested on a real
     database in test_artist_family_postgres_live.py."""
     monkeypatch.setattr("music_app.services.artist_family_cards.find_gallery_artist", lambda *_args: None)
+    monkeypatch.setattr("music_app.services.artist_family_cards.find_person", lambda *_args: None)
 
 
 @pytest.fixture(autouse=True)

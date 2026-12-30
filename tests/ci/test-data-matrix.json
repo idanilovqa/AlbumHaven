@@ -83555,7 +83555,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/startupProgress.spec.js",
-    "case": "the startup screen offers Reload only for a broken load, never beside the bar",
+    "case": "an unreachable server says it cannot connect, with Retry; Reload is only for a broken load, never beside the bar",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

@@ -87,6 +87,7 @@
       "js/runtime/musicbrainz-lookups.js",
       "js/runtime/album-research.js",
       "js/runtime/album-page-link.js",
+      "js/runtime/unmatched-album-detail.js",
       "js/runtime/musicbrainz-album-info.js",
       "js/runtime/musicbrainz-corrections.js",
       "js/runtime/edits-queue-filter.js",

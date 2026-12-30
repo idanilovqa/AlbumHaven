@@ -53,6 +53,11 @@ async function mount(page, body, { width = 1440, height = 900 } = {}) {
     'music_app/static/js/runtime/cover-lookup-notification-helpers.js',
     'music_app/static/js/runtime/compact-data-table.js',
     'music_app/static/js/runtime/utility-list-builders.js',
+    'music_app/static/js/runtime/problematic-detail-builders.js',
+    'music_app/static/js/runtime/album-research.js',
+    'music_app/static/js/runtime/album-page-link.js',
+    'music_app/static/js/runtime/unmatched-album-detail.js',
+    'music_app/static/js/runtime/musicbrainz-album-info.js',
     'music_app/static/js/runtime/musicbrainz-lookups.js',
   ]) {
     await page.addScriptTag({ path: path.join(root, file) });
@@ -262,7 +267,7 @@ test('G1: an album MusicBrainz has no release of shows its label and the album l
   const detail = page.locator('#utility-problematic-detail');
   await expect(detail.locator('.utility-detail-title')).toHaveText('...And the Lanterns Followed Us');
   await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MBID: Album not found');
-  await expect(detail.locator('.utility-detail-meta').filter({ hasText: 'MusicBrainz' })).toHaveText(['Not on MusicBrainz.']);
+  await expect(detail.locator('.utility-detail-looked-at__detail')).toHaveText(['No release fits this album']);
   await expect(detail.locator('.utility-detected-actions button'))
     .toHaveText(['Search MusicBrainz for the album']);
   await expect(detail.locator('[data-musicbrainz-lookup-album="lanterns"]')).toHaveCount(1);

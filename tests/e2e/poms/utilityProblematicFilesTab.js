@@ -246,6 +246,9 @@ export class UtilityProblematicFilesTab extends BasePage {
   // The line under a MusicBrainz tag, and the album's MusicBrainz look up.
   get detailMetaLines() { return this.page.locator('#utility-problematic-detail p.utility-detail-meta'); }
 
+  // What each source of "What was looked at" answered, in an album no release was found for.
+  get detailLookedAtAnswers() { return this.page.locator('#utility-problematic-detail .utility-detail-looked-at__detail'); }
+
   get musicBrainzAlbumLookupButton() {
     return this.page.locator('#utility-problematic-detail').getByRole('button', { name: 'Search MusicBrainz for the album', exact: true });
   }

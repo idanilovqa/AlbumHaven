@@ -5,6 +5,7 @@ One freshly migrated database for the file; each test owns its album. The app's 
 from __future__ import annotations
 
 import json
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -3193,6 +3194,33 @@ def _owner_facts(database, album):
         return sorted((row["field"], row["value"]) for row in connection.execute(
             "select field, value from library.web_facts where library_id = %s and album_key = %s and provider = 'owner'",
             (database.library_id, album.key)).fetchall())
+
+
+def test_a_suggested_release_is_read_with_its_tracks_and_the_source_that_proves_the_albums_own_titles(database, album):
+    from music_app.services.album_suggested_matches import RENAME, SuggestedMatches
+
+    def matches():
+        return SuggestedMatches(database.config, connect=database.connect).list(
+            library_id=database.library_id, album_key=album.key, artist="Amberline", year=1993)
+
+    group, release = str(uuid.uuid4()), str(uuid.uuid4())
+    assert matches() == []
+    with database.setup() as connection:
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, first_release_date, refreshed_at)"
+                           " values (%s, 'Amber Cedar', '1993', %s)", (group, NOW))
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, release_date, artist_credit, media,"
+                           " refreshed_at) values (%s, %s, 'Amber Cedar', '1993', %s, %s, %s)", (
+                               release, group, json.dumps([{"name": "Amberline", "join_phrase": ""}]), json.dumps([{"position": 1, "tracks": [
+                                   {"position": 1, "title": "Song 1", "length": 200_000}, {"position": 2, "title": "Harbour Bell", "length": 200_000}]}]), NOW))
+        connection.execute("insert into library.local_album_musicbrainz_release_suggestions (library_id, album_key, rank, release_group_mbid,"
+                           " title_agrees, tracks_agree, track_count, matcher_version, observed_at) values (%s, %s, 1, %s, true, 1, 2, 1, %s)",
+                           (database.library_id, album.key, group, NOW))
+    match, = matches()
+    assert (match["release_mbid"], match["year"], match["comparison"]["finding"], match["titles_proven_by"]) == (release, "1993", RENAME, None)
+    assert match["comparison"]["rows"][1]["change"] == {"field": "title", "old": "Song 2", "new": "Harbour Bell"}
+
+    _on_discogs(database, album, 9_306, [{"title": title, "length": "3:20"} for title in ("Song 1", "Song 2")])
+    assert matches()[0]["titles_proven_by"]["url"] == "https://www.discogs.com/release/9306"
 
 
 def test_pasted_facts_without_a_track_list_are_kept_with_their_page_which_cannot_be_the_tag_source(database, album):

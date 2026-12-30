@@ -2268,6 +2268,9 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 .utility-detail-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; }
 .utility-detail-looked-at ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
 .utility-detail-looked-at li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+/* The detail of an album matched with no release (runtime/unmatched-album-detail.js): its parts, evenly apart. */
+.utility-unmatched-album { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.utility-unmatched-album > * { margin: 0; }
 
 .musicbrainz-info > .utility-section-heading:not(:first-child) {
   margin-top: 10px;

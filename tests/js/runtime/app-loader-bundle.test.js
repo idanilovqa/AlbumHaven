@@ -121,6 +121,7 @@ const expectedRuntimeOrder = [
   'musicbrainz-lookups.js',
   'album-research.js',
   'album-page-link.js',
+  'unmatched-album-detail.js',
   'musicbrainz-album-info.js',
   'musicbrainz-corrections.js',
   'edits-queue-filter.js',

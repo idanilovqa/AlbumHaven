@@ -54,6 +54,8 @@ function loadContext({ allowed = true, responses = {}, lookupsAvailable = true }
     'music_app/static/js/runtime/album-page-link.js',
     'music_app/static/js/runtime/musicbrainz-album-info.js',
     'music_app/static/js/runtime/utility-list-builders.js',
+    'music_app/static/js/runtime/problematic-detail-builders.js',
+    'music_app/static/js/runtime/unmatched-album-detail.js',
     'music_app/static/js/runtime/musicbrainz-lookups.js',
   ]) {
     vm.runInContext(read(file), context, { filename: file });
@@ -282,7 +284,9 @@ test('the album entry shows its label and the album lookup for its own album key
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(requests.find(([method]) => method === 'POST')[2], { target_kind: 'album', album_key: 'lantern' });
 
-  assert.doesNotMatch(loadContext({ allowed: false }).context.buildMusicBrainzAlbumLookupHtml(ALBUM_ROW), /<button/);
+  const refused = loadContext({ allowed: false }).context;
+  refused.buildUtilityAlbumArtbox = context.buildUtilityAlbumArtbox;
+  assert.doesNotMatch(refused.buildMusicBrainzAlbumProblemDetail(ALBUM_ROW), /data-musicbrainz-lookup-album/);
 });
 
 test('the pasted artist field is the app search-field component with its open-link action inside', () => {

@@ -35,6 +35,11 @@ async function mountDetail(page, { width, modalAttributes }) {
     'music_app/static/js/runtime/compact-data-table.js',
     'music_app/static/js/runtime/problematic-album-helpers.js',
     'music_app/static/js/runtime/utility-list-builders.js',
+    'music_app/static/js/runtime/problematic-detail-builders.js',
+    'music_app/static/js/runtime/album-research.js',
+    'music_app/static/js/runtime/album-page-link.js',
+    'music_app/static/js/runtime/unmatched-album-detail.js',
+    'music_app/static/js/runtime/musicbrainz-album-info.js',
   ]) {
     await page.addScriptTag({ path: path.join(root, file) });
   }

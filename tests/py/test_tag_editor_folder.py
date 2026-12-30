@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from music_app.services import tag_editor_folder
+from music_app.services import metadata, tag_editor_folder
 
 
 def _config(root: Path) -> dict[str, object]:
@@ -336,3 +336,10 @@ def test_folder_files_stop_enumerating_at_the_audio_file_cap_before_parsing_medi
     assert counts.media_parses == 0
     assert counts.filesystem_enumerations == 1
     assert counts.stat_calls <= 2 * (tag_editor_folder._MAX_FOLDER_FILES + 1) + 4
+
+
+def test_the_reader_knows_every_field_the_folder_form_asks_for(monkeypatch):
+    """A field it refuses leaves out every file, and the form opens empty."""
+    monkeypatch.setattr(metadata, "MutagenFile", lambda _path, easy=True: {})
+    fields = tag_editor_folder._EDITABLE_PHYSICAL_FIELDS
+    assert metadata.read_editable_tag_values(Path("song.mp3"), set(fields)) == dict.fromkeys(fields, "")

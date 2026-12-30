@@ -771,11 +771,13 @@ EASY_TAG_NAMES = {
     "disc_number": "discnumber",
     "total_discs": "discnumber",
 }
+# The Edit Tags window shows a rating the file holds; no save writes one.
+_READABLE_TAG_NAMES = {**EASY_TAG_NAMES, "album_rating": "albumrating"}
 
 
 def editable_tag_value(tags: Mapping[str, object], field: str) -> str:
     """One field as Edit Tags compares it: the first value, and of a disc tag only the field's own part."""
-    values = tags.get(EASY_TAG_NAMES[field], [])
+    values = tags.get(_READABLE_TAG_NAMES[field], [])
     text = str(values[0]).strip() if values else ""
     if field not in ("disc_number", "total_discs"):
         return text
@@ -999,7 +1001,7 @@ def read_editable_tag_values(path: Path, fields: set[str]) -> dict[str, str]:
     if MutagenFile is None:
         raise RuntimeError("Mutagen is required to read editable tags.")
     requested_fields = {str(field) for field in fields}
-    unsupported = requested_fields.difference(EASY_TAG_NAMES)
+    unsupported = requested_fields.difference(_READABLE_TAG_NAMES)
     if unsupported:
         raise ValueError(
             "Unsupported editable physical fields: " + ", ".join(sorted(unsupported))

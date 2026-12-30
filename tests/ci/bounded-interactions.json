@@ -18401,7 +18401,7 @@
         "production": 160000
       },
       "budgets": {
-        "sql_statements": 23,
+        "sql_statements": 22,
         "returned_rows": 55,
         "affected_rows": 10,
         "builder_calls": 1,

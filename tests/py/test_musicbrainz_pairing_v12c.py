@@ -62,15 +62,41 @@ def test_a_bonus_track_from_another_edition_is_proposed_that_editions_title():
     from music_app.services.musicbrainz_correction_kinds import compare_album
     album = {"title": "Cedar", "artist_name": "Harbour Lights", "release_title": "Cedar", "release_credit": "Harbour Lights",
              "media": [{"position": 1, "tracks": [{"position": 1, "title": "Opening", "length": 200000}]}],
-             "tracks": [{"disc_number": 1, "track_number": 1, "title": "Opening", "artist": "Harbour Lights"},
-                        {"disc_number": 1, "track_number": 2, "title": "Before The Tide (bonus)", "artist": "Harbour Lights"},
-                        {"disc_number": 1, "track_number": 3, "title": "Night Ferry", "artist": "Harbour Lights"}],
+             "tracks": [{"track_id": number, "disc_number": 1, "track_number": number, "title": title,
+                         "artist": "Harbour Lights"}
+                        for number, title in enumerate(("Opening", "Before The Tide (bonus)", "Night Ferry"), start=1)],
              "pairing": {"match_quality": "order_exact", "pairs": [
                  {"disc_number": 1, "track_number": 1, "release_disc": 1, "release_position": 1}]},
-             "edition_titles": [{"disc_number": 1, "track_number": 2, "proposed": "Before The Tide (outtake)"},
-                                {"disc_number": 1, "track_number": 3, "proposed": "Night Ferry"}]}
+             "edition_titles": [{"track_id": 2, "proposed": "Before The Tide (outtake)"},
+                                {"track_id": 3, "proposed": "Night Ferry"}]}
     rows = [(row["field"], row["track_number"], row["proposed_value"]) for row in compare_album(album)["rows"]]
     assert rows == [("title", 2, "Before The Tide (outtake)")]
+
+
+def test_a_joined_discs_songs_never_give_their_titles_to_the_albums_songs_of_the_same_numbers():
+    """Two discs in one album, neither with a disc number: 1 to 3 exist twice. The second disc's songs are on another
+    edition."""
+    from music_app.services.musicbrainz_correction_kinds import compare_album
+
+    own, other = ("Opening", "Low Fern", "Paper Heron"), ("glass meadow", "Night Ferry", "Copper Tide")
+    tracks = [{"track_id": first + number, "disc_number": None, "track_number": number, "title": title,
+               "artist": "Harbour Lights"}
+              for first, titles in ((20, other), (10, own)) for number, title in enumerate(titles, start=1)]
+    album = {"title": "Cedar", "artist_name": "Harbour Lights", "release_title": "Cedar", "release_credit": "Harbour Lights",
+             "media": [{"position": 1, "tracks": [{"position": number, "title": title, "length": 200000}
+                                                  for number, title in enumerate(own, start=1)]}],
+             "tracks": tracks, "pairing": {"match_quality": "order_exact", "pairing": {}},
+             "pairing_entries": [{"local_track_id": 10 + number, "disc_number": 1, "track_number": number,
+                                  "release_disc": 1, "release_position": number, "joined": False}
+                                 for number in (1, 2, 3)],
+             "joined_discs": [{"track_ids": [21, 22, 23]}],
+             "edition_titles": [{"track_id": 20 + number, "proposed": title}
+                                for number, title in enumerate(("Glass Meadow", *other[1:]), start=1)]}
+
+    rows = [(row["local_track_id"], row["current_value"], row["proposed_value"])
+            for row in compare_album(album)["rows"] if row["field"] == "title"]
+
+    assert rows == [(21, "glass meadow", "Glass Meadow")], "each title goes to its own file, and only where it differs"
 
 
 def test_lengths_in_one_ratio_are_a_speed_shift_not_a_rip_offset():

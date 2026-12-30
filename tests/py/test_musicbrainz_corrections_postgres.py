@@ -1748,6 +1748,29 @@ def test_copies_of_a_song_at_one_position_never_fail_the_refresh_or_a_decision(m
     assert decide_album(service, "undo", "rel-cedar", "applied") == 2, "one row per distinct tag value"
 
 
+def test_a_song_found_on_another_edition_keeps_its_title_from_the_other_song_at_its_number(monkeypatch):
+    from music_app.services.album_local_extras import write_album_leftovers
+
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        added = [connection.execute(
+            "insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+            " track_number, metadata) select library_id, album_id, artist_id, %s, %s, 1, 3, '{}'::jsonb"
+            " from library.local_tracks where track_key = 'rel-cedar-1' returning id, library_id",
+            (f"rel-cedar-{title}", title)).fetchone() for title in ("night ferry", "Zinc Garden")]
+        write_album_leftovers(connection, added[0]["library_id"], {"rel-cedar": [{
+            "folder": "Amber Cedar/Bonus", "outcome": "other_edition", "track_ids": [added[0]["id"]],
+            "release_mbid": BOX, "release_group_mbid": GROUP, "observed_at": NOW, "signals": ["track_list"],
+            "edition_tracks": [{"track_id": added[0]["id"], "release_disc": 2, "release_position": 3,
+                                "title": "Night Ferry"}]}]})
+    repository.refresh(observed_at=NOW)
+
+    rows = {(row["current_value"], row["proposed_value"]) for row in repository.album_rows(album_key="rel-cedar")
+            if row["field"] == "title"}
+    assert ("night ferry", "Night Ferry") in rows
+    assert not any(current == "Zinc Garden" for current, _proposed in rows)
+
+
 def test_new_comparison_rules_recompare_only_marked_albums(monkeypatch):
     # A rules bump changes every signature, yet only marked albums are compared again: nothing at
     # startup, on a request or from the watcher walks the library.

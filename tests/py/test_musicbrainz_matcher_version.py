@@ -30,8 +30,9 @@ PINNED_VERSION = 19
 # reads the sets.
 # Also 19: an edition of the album's year with other lengths does not keep it from its year's group (queued by 0978).
 # Also 19: a decision the database refuses is left out of its job (musicbrainz_refused_data); it decides nothing else.
+# Also 19: an album whose job was not answered whole keeps its release group too (holds_match); no rule reads that.
 # Also 19: an album left undecided names the releases it was compared with (0975); a candidate decides nothing.
-PINNED_FINGERPRINT = "855b7cd099b51ff1863bd4f22f7b7d754a1d3cff518004bb63a2576520989638"
+PINNED_FINGERPRINT = "9bda8a734971841aa65a76f63e8dfb2d2f393dedb9f1e025780f35568894f7e5"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

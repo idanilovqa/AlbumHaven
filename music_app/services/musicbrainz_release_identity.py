@@ -1103,7 +1103,7 @@ def _complete(albums: list[dict[str, object]], results: list[dict[str, object]],
                                                       matched=release, fewest_discs=None)
     _place_own_songs(results, asked, group_editions)
     for index, result in enumerate(results):
-        # A request the budget refused may have found, or kept, the release: ``settle_waiting`` keeps a stored one.
+        # A request the budget refused may have found, or kept, the release: ``settle_waiting`` keeps the stored match.
         if index in mirror.refused or mirror.refused and result["state"] != "release":
             result["unfinished"] = True
     return {"classification": "complete", "albums": results, "release_groups": release_groups, "releases": releases,
@@ -3300,7 +3300,7 @@ class MusicBrainzAlbumReleaseProcessor:
         refused = record_what_is_accepted(
             self._repository, job_id=job_id, worker_id=worker_id, outcomes=outcomes, observed_at=observed_at,
             holding_release=[album["id"] for context in contexts for album in context.get("albums") or []
-                             if album.get("stored_release")])
+                             if album.get("stored_release") or album.get("stored_group")])
         self._repository.finish(job_id=job_id, worker_id=worker_id, state="succeeded", observed_at=observed_at,
                                 **({"classification": CLASSIFICATION, "safe_error": refused[:1024]} if refused
                                    else {"classification": "complete"}))

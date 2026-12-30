@@ -265,6 +265,7 @@ class MusicBrainzReleaseIdentityPostgresRepository(EnrichmentJobQueue):
                      'duplicate_of', nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb),
                      'stored_state', """ + stored_state_sql("decision") + """,
                      'stored_release', coalesce(decision.state = 'release' and decision.decision_source = 'automatic', false),
+                     'stored_group', coalesce(decision.state = 'release_group' and decision.decision_source = 'automatic', false),
                      'folder_artist', folder_album.artist_name, 'discogs_release', discogs_found.release,
                      'bonus_joins', bonus_joins.records,
                      'filename_evidence', case when evidence.id is not null then json_build_object(
@@ -2485,8 +2486,8 @@ _UPSERT_RELEASE = """
         updated_at = excluded.updated_at;
 """
 
-# The release an album holds stays where the job's requests ended before it was compared whole (settle_waiting):
-# only when it was asked, and whether the next job asks it first, are stored. kept: {album id: mark}.
+# The release or release group an album holds stays where the job's requests ended before it was compared whole
+# (settle_waiting): only when it was asked, and whether the next job asks it first, are stored. kept: {album id: mark}.
 _KEEP_RELEASES = _active_library_cte() + """
     , job as (
       select jobs.library_id, jobs.local_artist_id, jobs.local_album_id, jobs.target_kind
@@ -2504,7 +2505,7 @@ _KEEP_RELEASES = _active_library_cte() + """
     join library.local_albums albums on albums.library_id = job.library_id and albums.id = kept.album_id::bigint
      and """ + _job_albums_sql("job") + """
     where decision.library_id = albums.library_id and decision.album_key = albums.album_key
-      and decision.state = 'release' and decision.decision_source = 'automatic'
+      and decision.state in ('release', 'release_group') and decision.decision_source = 'automatic'
 """
 
 # Rows only for the leased job's own artist's albums; the artist MBID must be stored (a

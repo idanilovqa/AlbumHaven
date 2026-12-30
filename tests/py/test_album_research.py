@@ -525,6 +525,38 @@ def test_a_page_behind_the_artists_links_settles_the_album_and_no_provider_is_as
     assert checked.sources[0]["url"] == PAGE and not repository.answered["second_opinion_due"]
 
 
+class Article:
+    """The look on Wikipedia, as it comes out."""
+
+    def __init__(self, look):
+        self.result = look
+
+    def look(self, _album):
+        return self.result
+
+
+def test_an_article_on_wikipedia_settles_the_album_before_the_artists_links_and_no_provider_is_asked():
+    repository, calls, linked = Repository(FREE, album=STORED), Calls(), Linked()
+    page = check_given_page("https://en.wikipedia.org/wiki/Amber_Cedar", TEXT, STORED)
+
+    _processor(repository, calls, linked=linked, wikipedia=Article(Look(proven=page))).process_next(worker_id="w")
+
+    (checked, provider, _model), = repository.answers
+    assert (checked.verdict, checked.pages, provider) == ("same", (page,), "app") and not calls.asked and not linked.looked
+
+
+def test_where_wikipedia_does_not_answer_the_artists_links_are_still_opened_and_the_album_waits_once():
+    repository, calls, linked = Repository(FREE, album=STORED), Calls(), Linked()
+    silent = Article(Look(again=3600.0))
+
+    _processor(repository, calls, linked=linked, wikipedia=silent).process_next(worker_id="w")
+    assert linked.looked and repository.waits_for == "linked_pages" and not repository.answers
+
+    repository.entry = {**FREE, "waits_for": "linked_pages"}
+    _processor(repository, calls, linked=linked, wikipedia=silent).process_next(worker_id="w")
+    assert repository.compared and repository.waits_for is None and not calls.asked
+
+
 def test_every_question_names_its_approved_run_and_one_no_run_covers_leaves_the_album_waiting():
     repository, calls = Repository(ENTRY, album=STORED), Calls(NotApproved("over"))
 

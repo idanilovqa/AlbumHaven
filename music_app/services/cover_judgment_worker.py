@@ -138,7 +138,7 @@ def start_cover_judgment_worker(app):
     covers = CoverJudgmentProcessor(
         repository=CoverJudgmentPostgresRepository(config), calls=calls(COVER_CHECKS),
         find_copy=partial(by_name, largest_copy), find_covers=partial(by_name, covers_found),
-        replace_when_both_agree=config.get("ALBUM_HAVEN_REPLACE_COVERS_TWO_ANSWERS_CALL_WRONG") is True, tell=partial(tell_of_suggestion, config),
+        tell=partial(tell_of_suggestion, config),
         read_page=pages_by_their_rules(LinkedPages(wait=stopping.wait, should_stop=stopping.is_set, take_turn=turns.take_turn)),
         read_tracks=lambda source, release_id: release_tracks(source, release_id, musicbrainz=musicbrainz, discogs=discogs),
         **parts)

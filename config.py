@@ -280,9 +280,6 @@ class Config:
         "MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED",
         "1" if MUSICBRAINZ_ENRICHMENT_ENABLED else "0",
     ).strip().lower() not in {"0", "false", "no"}
-    # Whether a cover two answers show to be another release's gives way without a person. Off, the other one is suggested.
-    ALBUM_HAVEN_REPLACE_COVERS_TWO_ANSWERS_CALL_WRONG = os.environ.get(
-        "ALBUM_HAVEN_REPLACE_COVERS_TWO_ANSWERS_CALL_WRONG", "0").strip().lower() in {"1", "true", "yes"}
     # Rollback switch of track identity: set to 0 and no album's tracks are looked up and no song page is served.
     # Stored recordings, works and manual choices stay.
     MUSICBRAINZ_TRACK_IDENTITY_ENABLED = (

@@ -204,7 +204,7 @@ test('a new release\'s form carries a keyed return address, and the server is to
   assert.equal(log.forms[1].inputs.find(([name]) => name === 'redirect_uri')[1], back[0][1], 'opening the page again keeps the address');
   log.footer.secondary.action();
   await settle();
-  assert.equal(log.requests.length, 2, 'no word, nothing more is saved');
+  assert.deepEqual(log.requests.slice(2).map(([key]) => key), ['GET /api/contributions?view=open'], 'no word, nothing more is saved: the list is read');
 
   // No address to return to (a page not served over http): the form goes without one.
   const packaged = loadContext({ 'GET /api/contributions/4': { body: item }, 'PUT /api/contributions/4/state': { body: row(4, { state: 'opened' }) } },
@@ -302,7 +302,8 @@ test('a Discogs gap is only a link: nothing is prepared, saved or asked', async 
   assert.deepEqual([log.footer.primary.label, log.footer.canSave], ['Open Discogs', true]);
   log.footer.primary.action();
   await settle();
-  assert.deepEqual([log.opened.length, log.footer, log.requests.length], [1, null, 1]);
+  assert.deepEqual([log.opened.length, log.footer], [1, null]);
+  assert.deepEqual(log.requests.map(([key]) => key), ['GET /api/contributions/6', 'GET /api/contributions?view=open'], 'the row, and the list behind it');
 });
 
 test('the search box narrows the list on the server, once per different search, and finds a kind by its name', async () => {
@@ -426,6 +427,31 @@ test('a Problematic Files album with one thing to contribute opens it, one with 
   assert.match(shown[2], /Show everything Nothing to add or fix on MusicBrainz here\./);
   assert.deepEqual(log.dialogs, [], 'no window opens over Settings');
   assert.deepEqual(log.toasts, []);
+});
+
+test('a further page takes its place in the list on screen, and one that cannot be read is not asked for again by itself', async () => {
+  const drawn = [];
+  const context = loadContext({
+    'GET /api/contributions?view=open': { body: { items: [row(1), row(2)], next: { title: 'tide 2', id: 2 }, counts: { add_release: 9 }, most_counted: 1000 } },
+    'GET /api/contributions?view=open&after_title=tide+2&after_id=2': { body: { items: [row(3)], next: { title: 'tide 3', id: 3 }, counts: null, most_counted: 1000 } },
+    'GET /api/contributions?view=open&after_title=tide+3&after_id=3': { status: 503, body: { detail: 'Unavailable.' } },
+  });
+  const { log, els } = context;
+  const body = { isConnected: true, children: [], insertAdjacentHTML() {} };
+  els.detail.querySelector = (selector) => (selector === '#contributions .compact-data-table-body' ? body : null);
+  // The shared list, which says at every render that its end is near.
+  let lists = 0;
+  context.ProblematicFilesVirtualList = { create: ({ onNearEnd }) => {
+    lists += 1;
+    return { dispose() {}, render(items, _selected, { footer }) { drawn.push([items.map(({ id }) => id), footer]); onNearEnd({}); } };
+  } };
+  await context.loadUtilityContributions();
+  await settle();
+  assert.deepEqual(log.requests.map(([key]) => key), ['GET /api/contributions?view=open',
+    'GET /api/contributions?view=open&after_title=tide+2&after_id=2', 'GET /api/contributions?view=open&after_title=tide+3&after_id=3']);
+  assert.deepEqual(plain(drawn.at(-1)), [[1, 2, 3], ''], 'the rows stay beside the message');
+  assert.match(text(els.detail.innerHTML), /Unavailable\. Try again/);
+  assert.equal(lists, 2, 'the pages went into the list on screen; only the message drew the tab again');
 });
 
 test('from Problematic Files the tab is on screen at the click, before the server has answered anything', async () => {

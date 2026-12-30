@@ -20,7 +20,7 @@ from music_app.services.cover_workflow import (
     decode_image_bytes, holds_only_album_tracks, prepare_remote_cover_bytes_for_authoritative_write,
     resolve_album_write_root_from_track_paths, write_new_cover_file, write_prepared_remote_cover_bytes)
 from music_app.services.cover_judgment_postgres import linked_cover_url
-from music_app.services.covers import embedded_front_cover_bytes, find_cover_image, image_bytes_are_visually_similar
+from music_app.services.covers import find_cover_image
 from music_app.services.local_cover_provenance import record_local_cover_provenance
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter, shared_scan_cache_connection
@@ -99,17 +99,6 @@ class CoverWriter:
             return cover.read_bytes() if cover.stat().st_size <= _LARGEST_FILE else None
         except OSError:
             return None
-
-    @staticmethod
-    def embedded(files: AlbumFiles) -> bytes | None:
-        """The front cover the album's files carry inside."""
-        return embedded_front_cover_bytes(files.folder)
-
-    @staticmethod
-    def contradicts_embedded(files: AlbumFiles, raw: bytes) -> bool:
-        """Whether the files carry another cover inside: then a name or an id alone does not settle which is right."""
-        embedded = embedded_front_cover_bytes(files.folder)
-        return bool(embedded) and not image_bytes_are_visually_similar(embedded, raw)
 
     def _unchanged(self, files: AlbumFiles, judged: bytes | None) -> None:
         """Refuses once the folder holds another cover than the one looked at, or one where there was none."""

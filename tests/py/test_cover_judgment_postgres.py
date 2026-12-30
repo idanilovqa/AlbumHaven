@@ -37,7 +37,7 @@ from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepo
 from music_app.services.musicbrainz_correction_display import corrected_names
 from tests.py.album_research_fakes import FakeNotices, reply
 from tests.py.test_cover_judgment import (
-    ANOTHERS, BAD, FOUND, FRONT, GROUP, KEY, OWN_FROM_FOLDER, OWN_FROM_RELEASE, REISSUE, RELEASE, SHOWS_IT, SILENT, TAPE, TAPE_FRONT, TWO_DATED, Calls, art,
+    ANOTHERS, BAD, FOUND, FRONT, GROUP, KEY, NOTHING_USABLE, OWN_FROM_FOLDER, OWN_FROM_RELEASE, REISSUE, RELEASE, SHOWS_IT, SILENT, TAPE, TAPE_FRONT, TWO_DATED, Calls, art,
     candidate, said)
 from tests.py.test_cover_paper_strip import STRIP, WITHOUT, strip
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
@@ -383,12 +383,24 @@ def test_a_wrong_cover_without_a_second_sign_keeps_its_file_and_another_is_sugge
     library.cover("blue", 600)
     before = library.row()["cover_path"], library.files()
     library.matched()
-    for calls in (Calls(*[said("wrong", release="another")] * 2), Calls()):
+    for calls in (Calls(said("wrong", release="another"), NOTHING_USABLE), Calls()):
         library.run("update library.album_cover_states set state = 'not_checked'")
         queue_existing_cover_checks(library.config)
         library.check(calls, web={FRONT: art("amber")}, times=2)
         assert (library.row()["cover_path"], library.files()) == before and library.state_of()["state"] == NOT_SURE
         assert with_cover_check(library.config, library.id, None)[1]["suggested_id"] == f"release:{RELEASE}"
+
+
+def test_a_cover_both_looks_call_wrong_gives_way_by_itself_and_is_recorded_unless_the_user_chose_it(library):
+    library.cover("blue", 600)
+    before = library.files()
+    library.matched()
+    queue_existing_cover_checks(library.config)
+    library.check(Calls(*[said("wrong", release="another")] * 2), web={FRONT: art("amber")}, times=2)
+    assert library.state_of()["state"] == CONFIRMED and library.files()["cover-existing-1.jpg"] == before["cover.jpg"]
+    assert library.run("select kind from library.album_cover_changes where album_id = %s", library.id) == [{"kind": "wrong_by_answer"}]
+    told = with_cover_check(library.config, library.id, None)[1]
+    assert told["put_in"] and told["can_undo"] is True
 
 
 def test_nothing_is_replaced_or_told_by_a_stored_verdict_while_cover_checks_are_off(library):
@@ -668,15 +680,15 @@ def test_the_second_look_of_another_copy_goes_before_the_first_answer_here_and_i
     before = library.files()
     library.run("delete from library.album_cover_verdicts")
     assert [import_cover_answers(library.config, library.library_id, [one]) for one in (first, second, second, first)] == [1, 1, 0, 0]
-    # Nothing is asked for again. The cover stays while the library lets the app fix no cover, whatever the server says;
-    # and then until the answers, which came without what the model saw, were read again by the pass over stored doubts.
+    # Nothing is asked for again. The cover stays while the library lets the app fix no cover, and
+    # then until the answers, which came without what the model saw, were read again by the pass over stored doubts.
     for step in ("the library's setting is off", "not read again", "read again"):
         if step == "not read again":
             _cover_fixes(library, "automatic")
         elif step == "read again":
             assert reread_stored_doubts(library.config, apply=True)["left"] == 1
         assert queue_existing_cover_checks(library.config) == 1
-        library.check(calls := Calls(), web=web, times=2, replace_when_both_agree=step == "the library's setting is off")
+        library.check(calls := Calls(), web=web, times=2)
         assert calls.asked == [] and (library.files() == before) is (step != "read again")
         assert library.state_of()["state"] == (CONFIRMED if step == "read again" else NOT_SURE)
     assert library.run("select kind from library.album_cover_changes where album_id = %s", library.id) == [{"kind": "wrong_by_answer"}]
@@ -693,7 +705,8 @@ def test_a_second_answer_from_a_file_settles_a_cover_called_wrong_and_neither_qu
     queue_existing_cover_checks(library.config)
     library.check(Calls(ANOTHERS, answer), times=2)
     (second,), _last = export_cover_answers(library.config, library.library_id, "picture")
-    assert second["second_look"] == "differs"
+    look = "agrees" if answer is ANOTHERS else "differs"
+    assert second["second_look"] == look
     # Both files are from before an answer named its album; the first answer here is from before there was a second look.
     second = {name: value for name, value in second.items() if name not in ("same_album", "seen")}
     first = {**{name: value for name, value in second.items() if name not in ("second_look", "paper_strip")}, "verdict": "wrong", "reason": "It names another."}
@@ -709,7 +722,7 @@ def test_a_second_answer_from_a_file_settles_a_cover_called_wrong_and_neither_qu
         assert told[-1].startswith(f"Read 1 of 1 answers and findings: {taken} taken over")
     assert (library.row(), library.files()) == before
     assert library.run("select verdict, second_look, second_opinion_due from library.album_cover_verdicts") == [
-        {"verdict": second["verdict"], "second_look": "differs", "second_opinion_due": False}]
+        {"verdict": second["verdict"], "second_look": look, "second_opinion_due": False}]
     cover_answers.main(["look"], say=told.append)
     assert library.state_of()["state"] == "waiting"  # So the look below is a real one.
     library.check(calls := Calls(), times=2)
@@ -2785,7 +2798,7 @@ def test_covers_that_look_wrong_are_one_list_whose_count_follows_every_change(li
     assert listed() is None
     notices = []
     unclear = said("wrong", release="another", artwork="different")
-    library.check(Calls(unclear, unclear), web={FRONT: art("amber")}, times=2, tell=lambda *_what, **_more: notices.append(1))
+    library.check(Calls(unclear, NOTHING_USABLE), web={FRONT: art("amber")}, times=2, tell=lambda *_what, **_more: notices.append(1))
     assert listed() == "It says so." and notices == []
     # Chosen in the app, it is no longer one of them; nor is another cover, or one that is found right after all.
     metadata = library.row()["metadata"]

@@ -400,7 +400,8 @@ def _stored_person(monkeypatch, *, read, own=(), named_by_bands=()):
     monkeypatch.setattr(cards, "_facts", lambda _connection, _library_id, mbids: {key: {
         "name": f"Band {key[-1]}", "native_name": None, "disambiguation": None, "discogs_artist_id": None,
         "local_names": [f"Band {key[-1]}"] if key[-1] in "12" else [],
-        "local_artist_ids": [int(key[-1])] if key[-1] in "12" else [], "unidentified_namesake": False} for key in mbids})
+        "local_artist_ids": [int(key[-1])] if key[-1] in "12" else [], "filed_names": [], "filed_ids": [],
+        "has_albums": False, "unidentified_namesake": False} for key in mbids})
     monkeypatch.setattr(cards, "_split_labels", lambda *_args: [])
     monkeypatch.setattr(cards, "_all", lambda *_args: [])
     monkeypatch.setattr(cards, "load_discogs_artist_relationships",
@@ -435,6 +436,48 @@ def test_a_person_whose_own_page_nobody_read_is_known_through_the_bands_that_nam
     assert ("bands", person) in asked
 
 
+def _facts_of(**changed):
+    return {"name": "Old Harbour", "native_name": None, "disambiguation": None, "discogs_artist_id": None,
+            "local_names": [], "local_artist_ids": [], "filed_names": [], "filed_ids": [], "has_albums": False,
+            "unidentified_namesake": False, **changed}
+
+
+@pytest.mark.parametrize("facts, names, in_library", [
+    (_facts_of(), [], False),
+    (_facts_of(filed_names=["Dahl/Eder"], filed_ids=[7], has_albums=True), ["Dahl/Eder"], True),
+    # The name is another act's too: the band is in the library, and none of the name's albums is shown as its own.
+    (_facts_of(has_albums=True), [], True)])
+def test_a_band_filed_under_another_name_is_in_the_library(facts, names, in_library):
+    family = cards._Family()
+    family._card(mbid(2), "band")
+    family.describe({mbid(2): facts})
+    assert family.linked_artists() == {}, "a name it is only filed under gets no stored link"
+    card = family.result(own_names=("Velnar",))["cards"][0]
+    assert (card["name"], card["local_names"], card["in_library"]) == ("Old Harbour", names, in_library)
+    assert not {"filed_ids", "has_albums", "local_artist_ids"} & set(card)
+
+
+@pytest.mark.parametrize("kind", ["collaboration", "member of band", "founder"])
+def test_a_project_a_band_has_an_equal_part_in_is_its_family_with_every_album_and_a_guest_part_is_not(monkeypatch, kind):
+    monkeypatch.setattr(cards, "_pages", lambda *_args: {})
+    family = cards._Family()
+    seed = page(relation(4, kind, forward=True), relation(5, kind, forward=True, attributes=["guest"]))
+    family.add_musicbrainz(None, {**seed, "complete": True})
+    assert list(family._cards) == [mbid(4)] and family._cards[mbid(4)]["section"] == "band"
+    # The band is no person of a lineup: no album of the project is left out.
+    family._cards[mbid(4)]["local_artist_ids"] = [7]
+    monkeypatch.setattr(cards, "_album_presence", lambda _connection, *, library_id, pairs: pairs)
+    assert family.album_lineups(None, 1) == {}
+
+
+def test_a_duo_is_the_family_of_both_and_a_guest_on_it_of_neither():
+    duo = page(relation(2, "collaboration"), relation(3, "collaboration"), relation(4, "collaboration", attributes=["guest"]))
+    assert [member["mbid"] for member in family_members(duo)] == [mbid(2), mbid(3)]
+    for own, expected in ((relation(9, "collaboration", forward=True), ["project"]),
+                          (relation(9, "collaboration", forward=True, attributes=["guest"]), [])):
+        assert [band["role"] for band in own_bands(page(own, kind="Person"))] == expected
+
+
 def test_a_member_without_an_artist_of_their_own_says_when_their_albums_can_be_opened(monkeypatch):
     family = cards._Family()
     with_albums, without, local, band = mbid(2), mbid(3), mbid(4), mbid(5)
@@ -466,7 +509,7 @@ def test_discogs_does_not_add_a_band_musicbrainz_names_under_another_spelling_or
     named = mbid(2)
     family._card(named, "band")
     facts = {named: {"name": "The Harbour Band", "native_name": None, "discogs_artist_id": 21,
-                     "local_names": ["The Harbour Band", "Old Harbour"], "local_artist_ids": [5]}}
+                     "local_names": ["The Harbour Band", "Old Harbour"], "local_artist_ids": [5], "filed_ids": []}}
     family.add_discogs({"certain": True, "discogs_artist_id": 20, "name": "Bo Falk", "members": [], "aliases": [],
                         "groups": [_discogs_item(22, "Harbour Band (2)", active=False),
                                    _discogs_item(23, "Old Harbour"), _discogs_item(25, "Bo Falk (3)"),

@@ -137,9 +137,24 @@ function mountContributionList(detail) {
   const probes = [...body.children];
   const rowStride = probes[1]?.getBoundingClientRect().height || undefined;
   probes.forEach((node) => node.remove());
-  contributionList = api.create({ list: body, rowStride, renderRow,
-    onNearEnd: () => { void loadContributionPage({ more: true }); } });
-  contributionList.render(contributions.items.map((item) => ({ ...item, key: String(item.id) })), '');
+  contributionList = api.create({ list: body, rowStride, renderRow, rowVersion: (item) => JSON.stringify(item),
+    // A page that could not be read waits for "Try again".
+    onNearEnd: () => { if (!contributions.failed) void loadContributionPage({ more: true }); } });
+  contributionList.body = body;
+  renderContributionRows();
+}
+
+function renderContributionRows() {
+  contributionList.render(contributions.items.map((item) => ({ ...item, key: String(item.id) })), '',
+    { footer: contributions.loading ? 'Loading…' : '' });
+}
+
+// The list on screen takes the rows as they are now and keeps its place. False where it is not on screen, or cannot
+// say what there is to say: then the tab is drawn again.
+function updateContributionRows() {
+  if (!contributionList?.body.isConnected || contributions.review || contributions.about || contributions.failed || !contributions.items.length) return false;
+  renderContributionRows();
+  return true;
 }
 
 function buildContributionListHtml() {
@@ -163,7 +178,7 @@ function buildContributionListHtml() {
       ${failed ? buildOnPageAlertHtml({ severity: 'error', message: failed,
     actionsHtml: ButtonComponent.renderButton({ label: 'Try again', size: 'small', attributes: { 'data-contributions-retry': '1' } }) }) : ''}
       ${body}
-      ${next && loading && !failed ? '<div class="utility-detail-meta contributions__more" role="status">Loading…</div>' : ''}
+      ${next && loading && !failed && !paged ? '<div class="utility-detail-meta contributions__more" role="status">Loading…</div>' : ''}
     </div>
   </div>`;
 }
@@ -226,7 +241,7 @@ async function loadContributionPage({ more = false } = {}) {
   }
   contributions.loading = true;
   contributions.failed = '';
-  renderOpenContributions();
+  if (!more || !updateContributionRows()) renderOpenContributions();
   try {
     const page = await readContributions(`/api/contributions?${query}`);
     // Another view or kind was chosen since.
@@ -243,7 +258,7 @@ async function loadContributionPage({ more = false } = {}) {
   }
   contributions.loading = false;
   // A review or one album's rows shown meanwhile stay as they are, with what the user typed.
-  if (!contributions.review && !contributions.about) renderOpenContributions();
+  if (!contributions.review && !contributions.about && !(more && updateContributionRows())) renderOpenContributions();
 }
 
 function loadUtilityContributions() {
@@ -271,7 +286,8 @@ function applyContributionState(item) {
     const count = contributions.counts?.[item.kind];
     if (count && count <= contributions.mostCounted) contributions.counts[item.kind] = count - 1;
   }
-  renderOpenContributions();
+  // The last of its kind leaves the filter too.
+  if (!contributions.counts?.[item.kind] || !updateContributionRows()) renderOpenContributions();
 }
 
 async function changeContributionState(id, next, fields, returnKey) {

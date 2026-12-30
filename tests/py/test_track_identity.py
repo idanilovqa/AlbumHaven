@@ -426,6 +426,8 @@ def test_tag_proposals_fill_or_correct_ids_and_only_fill_credits():
     assert [(row["track_number"], row["field"], row["current_value"], row["proposed_value"]) for row in rows] == [
         (1, "recording_id", "", "rec"), (1, "work_id", "", "work"), (1, "composer", "", "Ada North"),
         (2, "work_id", "old", "work")]
+    assert not any(row["chosen"] for row in rows)
+    assert all(row["chosen"] for row in tag_proposals([identified(1, 1, chosen=True)], {1: {}}))
 
 
 def test_tag_proposals_never_name_a_rating_and_never_read_a_loose_copy():
@@ -514,7 +516,10 @@ def test_the_reader_says_what_became_of_its_look_for_the_decided_release(monkeyp
             return False
 
         def tag_proposal_tracks(self, album_id):
-            return None
+            return []
+
+        def store_tag_proposals(self, album_id, rows, *, observed_at):
+            assert rows == []
 
     monkeypatch.setattr(track_identity_worker, "lookup_release_recordings",
                         lambda _client, _mbid: {"classification": classification, "tracks": [], "recordings": []})
@@ -552,7 +557,10 @@ class TaggedAlbums:
         return False
 
     def tag_proposal_tracks(self, album_id):
-        return None
+        return []
+
+    def store_tag_proposals(self, album_id, rows, *, observed_at):
+        assert rows == []
 
 
 def test_a_tagged_file_of_an_undecided_album_gets_the_recording_its_tag_names(monkeypatch):

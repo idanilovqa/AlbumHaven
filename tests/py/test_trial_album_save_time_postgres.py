@@ -74,7 +74,7 @@ def test_trial_a_save_of_a_whole_album_with_and_without_the_read(album, monkeypa
 
     def save(number, reading):
         monkeypatch.setattr(
-            metadata, "open_written_tags", read_back if reading else lambda path: metadata.open_tag_file(path, easy=True))
+            metadata, "open_written_tags", read_back if reading else lambda path, _written: metadata.open_tag_file(path, easy=True))
         monkeypatch.setattr(edit_workflows, "read_held_tags", timed_read if reading else no_read)
         began = time.perf_counter()
         status, payload, _elapsed = _post_edit(album, {path: {"genre": f"Genre {number}"} for path in paths})

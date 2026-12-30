@@ -1762,7 +1762,6 @@
     "js/runtime/album-page-link.js": {
       "requires": [
         "js/button-component.js",
-        "js/runtime/album-details-components.js",
         "js/runtime/album-research.js",
         "js/runtime/alert-components.js",
         "js/runtime/browser-dialog-helpers.js",
@@ -1783,6 +1782,7 @@
         "js/runtime/album-research.js",
         "js/runtime/alert-components.js",
         "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/compact-data-table.js",
         "js/runtime/discogs-information.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/musicbrainz-lookups.js",

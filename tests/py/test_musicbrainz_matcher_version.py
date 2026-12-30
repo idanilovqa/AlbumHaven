@@ -28,8 +28,9 @@ PINNED_VERSION = 19
 # can change, so its scope is "named".
 # Also 19: a joined bonus album's songs in a second edition's folder are a set of their own (0971); no release decision
 # reads the sets.
+# Also 19: an edition of the album's year with other lengths does not keep it from its year's group (queued by 0974).
 # Also 19: a decision the database refuses is left out of its job (musicbrainz_refused_data); it decides nothing else.
-PINNED_FINGERPRINT = "6046dd8c8df0c6dac7c5179fccb4e0c055a59e021ccabfcc842d11d617f81985"
+PINNED_FINGERPRINT = "50c6b78d19c9bb7b98a4c3e5d4b54d5747e2dae2a4aa3dffbea71782d9aa6aed"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

@@ -226,11 +226,12 @@ def _project_album_payload_for_request(
 
 def _project_imported_plays_for_request(request: Request, payload: object) -> object:
     """An album's and a playlist's rows carry the library owner's imported Last.fm plays and foobar2000 numbers
-    (`track_foobar`) from their own query. Loose Tracks rows come from a stored list, so they get the reader's
-    numbers here; another member gets their own on every row, and never the owner's estimate mark, love note
-    or foobar2000 numbers. Reads by the songs' keys, and only for rows that carry nothing of the reader's; the
+    (`track_foobar`) from their own query, and a saved playlist's rows the reader's own (`reader_lastfm`,
+    `reader_foobar`). Loose Tracks rows come from a stored list, so they get the reader's numbers here; another
+    member gets their own on every row, and never the owner's estimate mark, love note or foobar2000 numbers. Reads by the songs' keys, and only for rows that carry nothing of the reader's; the
     payload may be a shared cache entry, so changed rows are copied."""
     from music_app.services.foobar_track_numbers import plays_and_taste
+    from music_app.services.lastfm_track_numbers import plays_of_numbers
 
     actor = request.state.current_actor
     track_list_keys = _LOOSE_TRACK_LIST_KEYS | {"track_rows"}
@@ -244,7 +245,8 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
         elif isinstance(value, dict):
             for key, nested in value.items():
                 if key in keyed_keys and isinstance(nested, list):
-                    refs.update(str(row.get("path") or "") for row in nested if isinstance(row, dict))
+                    refs.update(str(row.get("path") or "") for row in nested
+                                if isinstance(row, dict) and "reader_lastfm" not in row)
                 else:
                     collect(nested)
 
@@ -280,7 +282,12 @@ def _project_imported_plays_for_request(request: Request, payload: object) -> ob
         carried = row.get("track_foobar")
         if "track_foobar" in row:
             row = {key: value for key, value in row.items() if key != "track_foobar"}
-        if keyed:
+        if "reader_lastfm" in row:
+            own = plays_of_numbers(row["reader_lastfm"])
+            foobar, taste = plays_and_taste(row["reader_foobar"])
+            row = for_member({key: value for key, value in row.items()
+                              if key not in ("reader_lastfm", "reader_foobar")}, own)
+        elif keyed:
             found = plays.get(row.get("path")) or {}
             row = for_member(row, found.get("lastfm"))
             foobar, taste = found.get("foobar"), found.get("taste")

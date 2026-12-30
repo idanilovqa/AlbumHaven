@@ -12,6 +12,8 @@ import uuid
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from music_app.services import foobar_track_numbers, lastfm_track_numbers
+
 PLAYLIST, ALBUM_TOP = "playlist", "album_top"
 KINDS = (PLAYLIST, ALBUM_TOP)
 MAX_TITLE = 100
@@ -393,7 +395,8 @@ def songs_of_albums(connection: Any, library_id: int, album_ids: Sequence[int]) 
 def read_songs(connection: Any, saved: Mapping[str, Any], *, after: int = 0,
                limit: int = PAGE_SIZE, through: int | None = None) -> tuple[list[dict[str, object]], int | None]:
     """One page of a playlist's songs in its order, and where the next page starts (None at the end). The page goes
-    on to the song `through`, in whole pages of `limit` and never past REACH_LIMIT."""
+    on to the song `through`, in whole pages of `limit` and never past REACH_LIMIT. Each song carries its owner's
+    imported Last.fm and foobar2000 numbers."""
     if through:
         reach = connection.execute(
             """select count(*) as reach from (
@@ -416,14 +419,17 @@ def read_songs(connection: Any, saved: Mapping[str, Any], *, after: int = 0,
                    tracks.disc_number, tracks.duration_seconds::float8 as duration_seconds,
                    coalesce(tracks.metadata ->> 'artist', artists.name, '') as artist,
                    coalesce(owners.name, '') as album_artist, coalesce(albums.title, '') as album,
-                   albums.release_year as year, albums.cover_path
+                   albums.release_year as year, albums.cover_path,
+                   {lastfm_track_numbers.track_numbers_sql("tracks.id", "%s::bigint")} as reader_lastfm,
+                   {foobar_track_numbers.track_numbers_sql(
+                       "tracks.id", "%s::bigint", "coalesce(cue.ref, file.private_path)")} as reader_foobar
             from unnest(%s::bigint[]) as listed(track_id)
             join library.local_tracks tracks on tracks.id = listed.track_id {_FILE_OR_CUE}
             left join library.local_albums albums on albums.id = tracks.album_id
             left join library.local_artists artists on artists.id = tracks.artist_id
             left join library.local_artists owners on owners.id = albums.artist_id
             where file.private_path is not null or cue.ref is not null""",
-        ([row["track_id"] for row in rows if row["track_id"]],))}
+        (saved["account_id"], saved["account_id"], [row["track_id"] for row in rows if row["track_id"]]))}
     page = [songs[row["track_id"]] for row in rows if row["track_id"] in songs]
     return page, rows[-1]["position"] if more else None
 

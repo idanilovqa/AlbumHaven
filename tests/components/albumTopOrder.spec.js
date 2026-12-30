@@ -1,5 +1,5 @@
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
-const { openLibrary, manyAlbums } = require('./savedListsPage.js');
+const { openLibrary, letGalleryScroll, manyAlbums } = require('./savedListsPage.js');
 
 const dialog = page => page.locator('#app-form-modal');
 const summary = page => page.locator('[data-gallery-context-summary]');
@@ -13,13 +13,7 @@ const patches = writes => writes.filter(([method]) => method === 'PATCH').map(([
 async function openTop(page, size = { width: 1280, height: 800 }) {
   await page.setViewportSize(size);
   const writes = await openLibrary(page, { albumsOfTop: manyAlbums });
-  await page.evaluate(() => {
-    document.getElementById('app-shell').style.cssText = 'display:flex;height:100vh';
-    const main = document.querySelector('main');
-    main.id = 'shell-main-surface';
-    main.style.cssText = 'position:relative;display:flex;flex-direction:column;flex:1;min-width:0';
-    document.getElementById('albums-scroll').style.cssText = 'flex:1;min-height:0;overflow-y:auto';
-  });
+  await letGalleryScroll(page);
   await page.getByRole('button', { name: 'Album Tops', exact: true }).click();
   await page.locator('#sidebar-list').getByText('Best of 2024').click();
   await expect(card(page, 'Album 1')).toBeVisible();
@@ -158,6 +152,7 @@ test('the Edit window drags an album by its number, and keeps the settings of th
   const numbers = dialog(page).locator('[data-move-album]');
   await expect(numbers).toHaveCount(40);
   await expect(chosenOrder(page)).toHaveAccessibleName('Original order');
+  await numbers.nth(2).scrollIntoViewIfNeeded();
   const from = await centre(numbers.nth(2));
   const to = await centre(numbers.nth(0));
   await page.mouse.move(from.x, from.y);
@@ -221,6 +216,8 @@ test.describe('with a finger', () => {
   test('on a phone a hold lifts the album and carries it to another place', async ({ page }) => {
     const writes = await openTop(page, { width: 390, height: 780 });
     await expect(page.getByRole('button', { name: 'Sort albums' })).toBeHidden();
+    // A phone's side bar is a drawer: the gallery has the whole width, and the fifth album is not at its edge.
+    await page.evaluate(() => { document.getElementById('shell-navigation-rail').style.display = 'none'; });
     const touch = await finger(page);
     const held = await centre(card(page, 'Album 1').locator('.album-card__artbox-trigger'));
     await touch('touchStart', held);

@@ -1,9 +1,14 @@
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
-const { openLibrary, fileRef, manyAlbums } = require('./savedListsPage.js');
+const { openLibrary, letGalleryScroll, fileRef, manyAlbums } = require('./savedListsPage.js');
 
 const tree = page => page.locator('#sidebar-list');
 const dialog = page => page.locator('#app-form-modal');
 const songTitles = page => page.locator('#non-album-modal [data-track-row-path]');
+// Rows get their real height as they come into view, so the end is reached by scrolling on, as a person does.
+const scrollToEverySong = page => expect(async () => {
+  await songTitles(page).last().scrollIntoViewIfNeeded();
+  await expect(songTitles(page)).toHaveCount(130, { timeout: 500 });
+}).toPass({ timeout: 8000 });
 
 const entryRow = (page, title) => dialog(page).locator('.navigation-tree-item--wide')
   .filter({ has: page.getByText(title, { exact: true }) });
@@ -15,9 +20,8 @@ test('a playlist opens from the side bar with every song, and Edit renames it an
   await tree(page).getByText('Late night').click();
   await expect(songTitles(page)).toHaveCount(100);
   await expect(songTitles(page).first()).toContainText('Song 1');
-  await expect(page.locator('#non-album-modal .gallery-bar__summary')).toHaveText('130 songs 7 hours 13 minutes', { useInnerText: true });
-  await songTitles(page).last().scrollIntoViewIfNeeded();
-  await expect(songTitles(page)).toHaveCount(130);
+  await expect(page.locator('#non-album-modal .gallery-bar__summary')).toHaveText('130 songs • 7 hours 13 minutes', { useInnerText: true });
+  await scrollToEverySong(page);
   await expect(songTitles(page).last()).toContainText('Song 130');
 
   await page.getByRole('button', { name: 'Edit Playlist' }).click();
@@ -277,6 +281,9 @@ test('the full-size art of a song: a spinner under the preview, no blink the sec
   await page.route('**/art-full', async (route) => { await arrived; await route.fulfill(picture(600, 'green')); });
   await page.getByRole('button', { name: 'Playlists', exact: true }).click();
   await tree(page).getByText('Late night').click();
+  // The viewer's own styles, and the size base-layout.css gives a spinner.
+  await page.addStyleTag({ path: 'music_app/static/css/runtime/track-modal-and-lightbox.css' });
+  await page.addStyleTag({ content: '.ui-spinner--compact { width: 24px; height: 24px; }' });
   const art = songTitles(page).first().getByRole('button', { name: 'Enlarge Cover of Static Bloom' });
   await art.evaluate((button) => { button.dataset.coverSrc = '/art-full'; button.querySelector('img').src = '/art-small'; return button.querySelector('img').decode(); });
   const viewer = page.locator('#image-lightbox');
@@ -525,7 +532,8 @@ test('a single imported Album Top is changed before the import like one made by 
   await expect.poll(titles).toEqual(['Orchard', 'Meadow', 'Dawn']);
 
   // Moved by hand, then added to and taken from again.
-  const grip = entryRow(page, 'Dawn').locator('[data-move-album]');
+  const grip = dialog(page).getByRole('button', { name: 'Move Dawn', exact: true });
+  await grip.scrollIntoViewIfNeeded();
   const [from, to] = [await box(grip), await box(entryRow(page, 'Orchard'))];
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
   await page.mouse.down();
@@ -745,8 +753,7 @@ test('a playing playlist is marked in the side bar, and the player goes back to 
   await expect(back(page)).toBeHidden();
   await page.getByRole('button', { name: 'Playlists', exact: true }).click();
   await tree(page).getByText('Late night').click();
-  await songTitles(page).last().scrollIntoViewIfNeeded();
-  await expect(songTitles(page)).toHaveCount(130);
+  await scrollToEverySong(page);
   await songTitles(page).nth(119).locator('.play-track-button').click();
 
   // On the list's row and on its section's button, nowhere else.
@@ -777,6 +784,7 @@ test('a playing playlist is marked in the side bar, and the player goes back to 
 test('a playing Album Top is marked, and the player and the marked list go to the playing album', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openLibrary(page, { albumsOfTop: manyAlbums });
+  await letGalleryScroll(page);
   await playSilently(page);
   await page.getByRole('button', { name: 'Album Tops', exact: true }).click();
   await tree(page).getByText('Best of 2024').click();

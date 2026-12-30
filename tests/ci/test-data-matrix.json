@@ -120551,14 +120551,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/savedLists.spec.js",
-    "case": "the listen time is in words, and short where the words do not fit",
+    "case": "the listen time stands beside the buttons with its clock, short where the words do not fit, and after the count on a phone",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "the-listen-time-is-in-words-and-short-where-the-words-do-not-fit"
+      "the-listen-time-stands-beside-the-buttons-with-its-clock-short-where-the-words-do-not-fit-and-after-the-count-on-a-phone"
     ],
     "ownerApproval": "approved"
   },

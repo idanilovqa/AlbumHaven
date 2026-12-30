@@ -69,7 +69,7 @@ class _File:
 def find_songs(connection: Any, library_id: int, entries: Sequence[PlaylistEntry],
                progress: Progress = unheard, *, artists_as_stored: bool = False) -> list[int | None]:
     """Each entry's library song, or None. `artists_as_stored`: the entries' artists came from the library, so they are
-    looked up by its own key; else every spelling of a name is looked for among all its artists."""
+    looked up by its own key; else by every spelling of their names."""
     found: list[int | None] = [None] * len(entries)
     paths = {index: _parts(entry.path) for index, entry in enumerate(entries) if entry.path and not entry.subsong}
     names = sorted({parts[-1] for parts in paths.values() if parts})
@@ -176,9 +176,7 @@ def _find_by_names(connection: Any, library_id: int, entries: Sequence[PlaylistE
             "select id from library.local_artists where library_id = %s and artist_key = any(%s)",
             (library_id, sorted(stored)))]
     else:
-        artist_ids = [row["id"] for row in connection.execute(
-            "select id, name from library.local_artists where library_id = %s", (library_id,))
-            if artist_key(row["name"]) in keys] if keys else []
+        artist_ids = _artists_spelled(connection, library_id, keys) if keys else []
     if not artist_ids:
         return
     songs, _artists = lastfm_history_store.read_songs(connection, library_id, artist_ids)
@@ -223,6 +221,26 @@ def _find_by_names(connection: Any, library_id: int, entries: Sequence[PlaylistE
                       for song in by_album[album_id] if _fits(entry, song)] if _folder(entry) else []
             found[index] = _titled_alike(entry, [*(song for held in named for song in held), *beside]) or _in_its_place(
                 entry, [song for song in beside if song.id not in taken])
+
+
+def _artists_spelled(connection: Any, library_id: int, keys: set[str]) -> list[int]:
+    """The library's artists whose names have one of these keys, by the keys kept in `local_artist_spellings`. New and
+    renamed artists get theirs here first (all of them at the first import)."""
+    # Both reads go by their index: counts from before the keys were written would have the table read whole.
+    connection.execute("set local enable_seqscan = off")
+    waiting = connection.execute(
+        """select artist_id, name from library.local_artist_spellings
+           where library_id = %s and spelled is null order by artist_id for update""", (library_id,)).fetchall()
+    if waiting:
+        connection.execute(
+            """update library.local_artist_spellings kept set spelled = sent.spelled
+               from unnest(%s::bigint[], %s::text[]) as sent(artist_id, spelled) where kept.artist_id = sent.artist_id""",
+            ([row["artist_id"] for row in waiting], [artist_key(row["name"]) for row in waiting]))
+    found = [row["artist_id"] for row in connection.execute(
+        "select artist_id from library.local_artist_spellings where library_id = %s and spelled = any(%s)",
+        (library_id, sorted(keys)))]
+    connection.execute("reset enable_seqscan")
+    return found
 
 
 def _folders(entry: PlaylistEntry) -> list[str]:

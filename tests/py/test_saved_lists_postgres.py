@@ -1,4 +1,4 @@
-"""Playlists and Album Tops against real Postgres (migrations 0752 to 0756): a playlist file's songs are found wherever the
+"""Playlists and Album Tops against real Postgres (migrations 0752 to 0757): a playlist file's songs are found wherever the
 library keeps them, each is saved once in the file's order, and an account sees only its own lists. Each test owns
 its account and library. All songs are made up."""
 from __future__ import annotations
@@ -213,6 +213,17 @@ def test_a_song_under_a_translated_title_is_found_by_its_place_and_length_on_its
 def test_an_artist_is_found_whatever_its_accents_and_script(db, music):
     db.execute("update library.local_artists set name = 'Órlo', artist_key = 'órlo' where library_id = %s and name = 'Orlo'", (music.id,))
     assert read(db, music, entry("X:\\gone\\1.mp3", "Orlo", "Static Bloom", "Rooftops"))["missing"] == 0
+
+
+def test_a_renamed_artist_is_found_by_its_new_name_only(db, music):
+    song = entry("X:\\gone\\1.mp3", "Orlo", "Static Bloom", "Rooftops")
+    assert read(db, music, song)["missing"] == 0
+    kept = "select spelled from library.local_artist_spellings where library_id = %s and name = %s"
+    assert db.execute(kept, (music.id, "Orlo")).fetchone()["spelled"] == "orlo"
+    db.execute("update library.local_artists set name = 'Vesper', artist_key = 'vesper' where library_id = %s and name = 'Orlo'", (music.id,))
+    assert db.execute(kept, (music.id, "Vesper")).fetchone()["spelled"] is None
+    assert read(db, music, song)["missing"] == 1
+    assert read(db, music, entry("X:\\gone\\1.mp3", "The Vésper", "Static Bloom", "Rooftops"))["missing"] == 0
 
 
 def test_another_artists_song_of_the_same_name_on_an_album_of_the_same_name_is_not_taken(db, music):

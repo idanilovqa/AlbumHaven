@@ -171,4 +171,13 @@ async function openLibrary(page, { albumsOfTop = albums } = {}) {
   return writes;
 }
 
-module.exports = { openLibrary, fileRef, manyAlbums };
+// The page as the app lays it out: the gallery scrolls inside a page as high as the window.
+const letGalleryScroll = page => page.evaluate(() => {
+  document.getElementById('app-shell').style.cssText = 'display:flex;height:100vh';
+  const main = document.querySelector('main');
+  main.id = 'shell-main-surface';
+  main.style.cssText = 'position:relative;display:flex;flex-direction:column;flex:1;min-width:0';
+  document.getElementById('albums-scroll').style.cssText = 'flex:1;min-height:0;overflow-y:auto';
+});
+
+module.exports = { openLibrary, letGalleryScroll, fileRef, manyAlbums };

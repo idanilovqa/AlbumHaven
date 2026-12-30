@@ -3428,10 +3428,12 @@ test('plain Space intercepts only when foreground playback handles it', async ()
     canStartPlaybackInThisTab: () => false,
   });
   const ownershipDeniedShortcut = createSpaceEvent(new FakeElement({ tagName: 'A' }));
-  assert.equal(blockedContext.handlePlayerKeyboardPlayback(ownershipDeniedShortcut.event), false);
-  assert.equal(blockedAudio.playCalls, 0);
+  // The refusal comes after the press: Space is taken, and what resumed silently is paused again.
+  assert.equal(blockedContext.handlePlayerKeyboardPlayback(ownershipDeniedShortcut.event), true);
+  assert.deepEqual(ownershipDeniedShortcut.observed, { prevented: 1, stopped: 1 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(blockedAudio.pauseCalls, blockedAudio.playCalls);
   assert.equal(blockedAudio.paused, true);
-  assert.deepEqual(ownershipDeniedShortcut.observed, { prevented: 0, stopped: 0 });
 
   const noTrackAudio = new FakeAudioElement({ paused: true, src: '' });
   const { context: noTrackContext } = loadHelper({

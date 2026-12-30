@@ -36,6 +36,8 @@ test.beforeEach(async ({ page }) => {
     isPlayerSurfaceVisible = () => true;
     togglePlayerPlayback = () => { observed.toggles += 1; return true; };
     openPlayerTrackAlbum = async () => { observed.opened += 1; };
+    updatePlayerUi = () => {};
+    restorePlayerState = () => {};
     syncCompactPlayerUi = () => {};
     document.getElementById('action').addEventListener('click', () => { observed.clicks += 1; });
     attachPlayerEvents();
@@ -55,6 +57,10 @@ test('Space plays or pauses while a button or checkbox has the focus, and leaves
   await page.keyboard.press('Space');
   expect(await observed(page)).toMatchObject({ toggles: 2 });
   await expect(page.locator('#choice')).not.toBeChecked();
+  // The keyboard's way to tick it while a song is loaded.
+  await page.keyboard.press('Shift+Space');
+  await expect(page.locator('#choice')).toBeChecked();
+  expect(await observed(page)).toMatchObject({ toggles: 2 });
 });
 
 test('Space held on a button toggles once and never activates the button', async ({ page }) => {

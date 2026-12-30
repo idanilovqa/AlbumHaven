@@ -31,6 +31,8 @@ export class SettingsIntegrations {
   }
   navigation(label) { return this.page.locator('[data-utility-integration-key]').filter({ hasText: new RegExp(`^${label}$`, 'u') }); }
   async openNavigationSection(label) {
+    // A phone shows the button a moment after the page opens; asked too early, its hidden list would be clicked.
+    await expect(this.mobileSubsectionButton.or(this.navigation(label)).filter({ visible: true }).first()).toBeVisible();
     if (await this.mobileSubsectionButton.isVisible()) {
       await this.mobileSubsectionButton.click();
       await expect(this.mobileSubsectionMenu).toBeVisible();

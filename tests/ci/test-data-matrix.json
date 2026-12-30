@@ -131613,6 +131613,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/artistFamilyPanelInsets.spec.js",
+    "case": "a switch has no fill under the pointer, pressed or focused, and the keyboard's focus is the shared line at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "switch-rows-have-no-fill-and-the-shared-focus-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistFamilyPanelInsets.spec.js",
+    "case": "a switch has no fill under the pointer, pressed or focused, and the keyboard's focus is the shared line at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "switch-rows-have-no-fill-and-the-shared-focus-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/gallerySectionEditor.spec.js",
     "case": "Customize heads each section as the gallery does, with its album count and Add subsection on one line",
     "profile": null,

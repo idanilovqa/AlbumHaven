@@ -69477,32 +69477,36 @@ function isPlayerNativeKeyboardAction(target) {
     || ['button', 'menuitem', 'checkbox', 'radio', 'switch', 'tab'].includes(role)
     || Boolean(target.closest?.('button:not([data-loop-range-handle]), a, select, [role="button"], [role="menuitem"]'));
 }
-function handlePlayerKeyboardPlayback(event) {
+
+
+function togglePlaybackForSpacePress(event, target) {
   if (
-    !event
-    || event.defaultPrevented
+    event.defaultPrevented
     || event.isComposing
-    || event.repeat
     || event.altKey
     || event.ctrlKey
     || event.metaKey
     || event.shiftKey
+    || isTextEntryElement(target)
   ) return false;
-  if (event.key !== ' ' && event.key !== 'Spacebar' && event.code !== 'Space') return false;
-  const target = event.target instanceof HTMLElement ? event.target : null;
-  if (isTextEntryElement(target) || isPlayerNativeKeyboardAction(target)) return false;
-  if (
-    typeof handleUtilityLoopSpacePlayback === 'function'
-    && handleUtilityLoopSpacePlayback(event)
-  ) {
-    event.preventDefault();
-    event.stopPropagation?.();
-    return true;
-  }
+  if (typeof handleUtilityLoopSpacePlayback === 'function' && handleUtilityLoopSpacePlayback(event)) return true;
   const playback = getPlayerPlaybackSnapshot();
   if (!(playback.src || state.player.current?.src)) return false;
-  if (!isPlayerSurfaceVisible()) return false;
-  if (!togglePlayerPlayback({ focusTimelineOnResume: false })) return false;
+  return isPlayerSurfaceVisible() && Boolean(togglePlayerPlayback({ focusTimelineOnResume: false }));
+}
+
+let playerSpacePressTaken = false;
+
+function handlePlayerKeyboardPlayback(event) {
+  if (!event || (event.key !== ' ' && event.key !== 'Spacebar' && event.code !== 'Space')) return false;
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (event.repeat) {
+
+    if (!playerSpacePressTaken || !isPlayerNativeKeyboardAction(target)) return false;
+  } else {
+    playerSpacePressTaken = togglePlaybackForSpacePress(event, target);
+    if (!playerSpacePressTaken) return false;
+  }
   event.preventDefault();
   event.stopPropagation?.();
   return true;
@@ -69701,7 +69705,9 @@ function attachPlayerEvents() {
   els.player?.addEventListener('pointerdown', claimGlobalPlayerSpaceOwnership);
   els.player?.addEventListener('focusin', claimGlobalPlayerSpaceOwnership);
   els.play?.addEventListener('click', () => togglePlayerPlayback());
-  els.albumLink?.addEventListener('click', () => {
+  els.albumLink?.addEventListener('click', (event) => {
+
+    if (event.detail > 0) els.albumLink.blur();
     void openPlayerTrackAlbum(state.player.current);
   });
 
@@ -69710,7 +69716,8 @@ function attachPlayerEvents() {
     if (typeof usesMobilePageLayout !== 'function' || !usesMobilePageLayout()) return;
     void openPlayerTrackAlbum(state.player.current);
   });
-  els.coverButton?.addEventListener('click', () => {
+  els.coverButton?.addEventListener('click', (event) => {
+    if (event.detail > 0) els.coverButton.blur();
     void openPlayerTrackAlbum(state.player.current, { coverLightboxGallery: false, foreground: true });
   });
   els.timeline?.addEventListener('keydown', handlePlayerTimelineKeydown);
@@ -70287,7 +70294,9 @@ function initCompactPlayer() {
   els.play?.addEventListener('click', () => togglePlayerPlayback());
   els.previous?.addEventListener('click', () => playCompactQueueOffset(-1));
   els.next?.addEventListener('click', () => playCompactQueueOffset(1));
-  const openCurrentAlbumDetails = () => {
+  const openCurrentAlbumDetails = event => {
+
+    if (event.detail > 0) event.currentTarget.blur();
     void openPlayerTrackAlbum(state.player.current, { coverLightboxGallery: false, foreground: true });
   };
   els.albumLink?.addEventListener('click', openCurrentAlbumDetails);
@@ -70302,19 +70311,22 @@ function initCompactPlayer() {
       }, 300);
       return;
     }
-    if (!shouldOpenCompactPlayerAlbum({ style: compactPlayerPresentation, eventType: event.type, detail: event.detail })) return;
-    openCurrentAlbumDetails();
+    if (!shouldOpenCompactPlayerAlbum({ style: compactPlayerPresentation, eventType: event.type, detail: event.detail })) {
+      els.cover.blur();
+      return;
+    }
+    openCurrentAlbumDetails(event);
   });
   els.cover?.addEventListener('dblclick', event => {
     clearCompactPlayerArtClick();
     event.preventDefault();
-    openCurrentAlbumDetails();
+    openCurrentAlbumDetails(event);
   });
   els.cover?.addEventListener('keydown', event => {
     if (['docked', 'rail_artbox'].includes(compactPlayerPresentation) && event.key === 'ArrowUp') {
       event.preventDefault();
       clearCompactPlayerArtClick();
-      openCurrentAlbumDetails();
+      openCurrentAlbumDetails(event);
     }
   });
   const revealArt = visible => {

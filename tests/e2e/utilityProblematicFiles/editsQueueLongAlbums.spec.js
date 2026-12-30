@@ -166,7 +166,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       fs.writeFileSync(bundle, code === 'with the cure' ? own : fs.readFileSync('tests/py/edits_queue_before/bundle.js'));
       await open(`Load the page ${code}`);
       // parity-check: allow-read-only-measurement-evaluate -- run-only, says which code the page runs
-      const runs = await page.evaluate(() => (typeof window.ProblematicFilesVirtualList.renderTogether === 'function' ? 'with the cure' : 'without the cure'));
+      const runs = await page.evaluate(() => (String(window.ProblematicFilesVirtualList.create).includes('seenPlace') ? 'with the cure' : 'without the cure'));
       if (runs !== code) throw new Error('the page runs the other code');
     };
     const reopen = async () => {
@@ -206,8 +206,10 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     }
     await session.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     try {
-      await load('with the cure');
-      await lookAtTheRestyling({ page, print, reopen });
+      for (const code of turns) {
+        await load(code);
+        await lookAtTheRestyling({ page, print: (label, value) => print(`${code}: ${label}`, value), reopen });
+      }
     } catch (error) {
       print('restyled, ended early', error.message.slice(0, 600));
     }

@@ -1,177 +1,27 @@
-diff --git a/music_app/static/js/runtime/musicbrainz-corrections.js b/music_app/static/js/runtime/musicbrainz-corrections.js
-index b4e2317df..374cbd063 100644
---- a/music_app/static/js/runtime/musicbrainz-corrections.js
-+++ b/music_app/static/js/runtime/musicbrainz-corrections.js
-@@ -1441,7 +1441,7 @@ function renderUtilityEditsQueue() {
-     keepEditsQueueFlatPlace(place);
-   }
-   else {
--    mountEditsQueueLists((editsQueue.kinds || []).map((group) => group.kind));
-+    (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
-     sampleEditsQueueRow(tables);
-   }
-   watchEditsQueueUnreadKinds(tables);
-@@ -1518,12 +1518,12 @@ function loadEditsQueueKindMore(kind, { ahead = false } = {}) {
- }
- 
- // The height of `html`, an item, listed in `body`: measured after another one, as every row but a list's first is: a row
--// after a row has a rule above it. `height` lays the page out: read once everything to be measured is written.
-+// after a row has a rule above it.
- function measureEditsQueueItem(body, html) {
-   const before = body.children?.length || 0;
-   body.insertAdjacentHTML('beforeend', html + html);
-   const probes = [...(body.children || [])].slice(before);
--  const height = () => probes.slice(probes.length / 2).reduce((sum, node) => sum + node.getBoundingClientRect().height, 0);
-+  const height = probes.slice(probes.length / 2).reduce((sum, node) => sum + node.getBoundingClientRect().height, 0);
-   return { height, remove: () => probes.forEach((node) => node.remove()) };
- }
- 
-@@ -1540,7 +1540,7 @@ function sampleEditsQueueRow(tables) {
-   const row = { id, section: 'applied', state: 'applied', kind: 'case', field: 'title', artist_name: 'a', album_title: 'a',
-     track_number: 1, track_title: 'a', current_value: 'a', proposed_value: 'A', members: [] };
-   const item = measureEditsQueueItem(body, buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id, rows: editsQueueTableRows(row) }));
--  editsQueueRowStride = item.height();
-+  editsQueueRowStride = item.height;
-   editsQueueTableRoom = table.getBoundingClientRect().height - body.getBoundingClientRect().height;
-   table.remove();
-   holdEditsQueueUnreadRooms();
-@@ -1548,47 +1548,31 @@ function sampleEditsQueueRow(tables) {
- 
- // A kind's (or the flat view's) rows in the shared virtualized list: its rows near the screen are mounted, and
- // the end of its rows near the screen reads its next page (the flat view: every kind's with more).
--const mountEditsQueueList = (key) => mountEditsQueueLists([key]);
--
--// Several lists at once: every kind's sample is written, then all are read, then all leave, and the lists are drawn
--// together, so the page is laid out a few times in all and not a few times for each kind.
--function mountEditsQueueLists(keys) {
--  const samples = keys.map(sampleEditsQueueList).filter(Boolean);
--  let measured = false;
--  samples.forEach((sample) => {
--    sample.rowStride = sample.item.height() || undefined;
--    const shown = sample.table.getBoundingClientRect();
--    if (sample.key === 'flat' || !sample.rowStride || Math.abs(shown.width - editsQueueMeasuredWidth) < 1) return;
--    editsQueueMeasuredWidth = shown.width;
--    editsQueueTableRoom = shown.height - sample.body.getBoundingClientRect().height;
--    editsQueueRowStride = sample.rowStride;
--    measured = true;
--  });
--  samples.forEach((sample) => sample.item.remove());
--  if (measured) holdEditsQueueUnreadRooms();
--  const draws = samples.map((sample) => ({ list: createEditsQueueList(sample), items: sample.items }));
--  if (draws.length > 1) editsQueueVirtualList().renderTogether(draws);
--  else draws.forEach(({ list, items }) => list.render(items, ''));
--}
--
--// A list to be mounted, with its first item written into it to be measured. Null when it has no place or no rows here.
--function sampleEditsQueueList(key) {
-+function mountEditsQueueList(key) {
-   const api = editsQueueVirtualList();
-   const group = key === 'flat' ? null : editsQueueGroup(key);
-   const table = getUtilityModalElements().detail?.querySelector?.(`#edits-queue-${key}`);
-   const body = table?.querySelector?.('.compact-data-table-body');
-   if (!api || !body || editsQueue.lists.has(key)
--    || (key !== 'flat' && (!group || !editsQueueKindPages(group).length || !editsQueueKindOpen(key)))) return null;
-+    || (key !== 'flat' && (!group || !editsQueueKindPages(group).length || !editsQueueKindOpen(key)))) return;
-   const tableId = table.id;
-   const items = editsQueueListRows(key);
-   // A row and its "Move to" line are one item of the list.
-   const renderRow = (row) => buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id: tableId, rows: editsQueueTableRows(row) });
-   // The list's stride is an item's height in this layout, so its spacers hold the unmounted rows' place.
--  return { key, table, body, items, renderRow, item: measureEditsQueueItem(body, items.length ? renderRow(items[0]) : '') };
--}
--
--function createEditsQueueList({ key, body, renderRow, rowStride }) {
--  const api = editsQueueVirtualList();
-+  const item = measureEditsQueueItem(body, items.length ? renderRow(items[0]) : '');
-+  const rowStride = item.height || undefined;
-+  const shown = table.getBoundingClientRect();
-+  const measures = key !== 'flat' && rowStride && Math.abs(shown.width - editsQueueMeasuredWidth) >= 1;
-+  if (measures) {
-+    editsQueueMeasuredWidth = shown.width;
-+    editsQueueTableRoom = shown.height - body.getBoundingClientRect().height;
-+  }
-+  item.remove();
-+  if (measures) {
-+    editsQueueRowStride = rowStride;
-+    holdEditsQueueUnreadRooms();
-+  }
-   const list = api.create({
-     list: body,
-     rowStride,
-@@ -1617,7 +1601,7 @@ function createEditsQueueList({ key, body, renderRow, rowStride }) {
-     },
-   });
-   editsQueue.lists.set(key, list);
--  return list;
-+  list.render(items, '');
- }
- 
- function editsQueueListRows(key) {
 diff --git a/music_app/static/js/runtime/problematic-files-virtual-list.js b/music_app/static/js/runtime/problematic-files-virtual-list.js
-index b433c4c6b..968585905 100644
+index 59456af7b..b433c4c6b 100644
 --- a/music_app/static/js/runtime/problematic-files-virtual-list.js
 +++ b/music_app/static/js/runtime/problematic-files-virtual-list.js
-@@ -302,8 +302,6 @@
-     markScrollHost();
-     const scrollListenerOptions = { passive: true, capture: !scrollsItself };
+@@ -304,8 +304,6 @@
      let forcedOffset = null;
--    // Where the list stands, read for all lists drawn together before any of them mounts a row (see renderTogether).
--    let knownPlace = null;
+     // Where the list stands, read for all lists drawn together before any of them mounts a row (see renderTogether).
+     let knownPlace = null;
+-    // Where the list last stood while it was drawn.
+-    let seenPlace = null;
      const getStride = () => (
        horizontal ? Math.min(240, Math.max(1, Number(list.clientWidth) * 0.78)) + 8 : rowStride
      );
-@@ -312,7 +310,6 @@
-     // of it, and past two screens only the overscan: the lists of a long page do not add up, and the rows of one
-     // that comes near are there before it is seen.
-     const readViewport = () => {
--      if (knownPlace) return knownPlace;
-       if (forcedOffset !== null) return { offset: forcedOffset, viewport: Number(global.innerHeight) };
-       if (scrollsItself) {
-         return horizontal
-@@ -480,8 +477,6 @@
-       for (const [key, value] of Object.entries(metadata)) {
-         if (list.dataset[key] !== value) list.dataset[key] = value;
+@@ -321,12 +319,8 @@
+           ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
+           : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
        }
--      // Drawn together with others: the render that follows for each reads the page again and does the rest.
--      if (knownPlace) return;
-       if (remeasures > 0) {
-         const settled = mountedRange(readViewport());
-         if (settled.start !== range.start || settled.end !== range.end) {
-@@ -618,35 +613,8 @@
-     // What stands above the list grew or shrank without a scroll: mount its window in the next frame, before its paint.
-     const moved = () => schedule();
- 
--    // The steps of renderTogether. A list that scrolls itself, or in a page scrolled down, is drawn by its render alone.
--    const drawsAlone = () => scrollsItself || Boolean(scrolledDown(list));
--    const holdRoom = (nextItems) => {
--      items = nextItems;
--      list.replaceChildren(before, after);
--      spaceRows(0, items.length * getStride(), false);
--      spacerGeometry = `0:${items.length * getStride()}:false`;
--    };
--    const readPlace = () => { knownPlace = readViewport(); };
--    const mountAtPlace = () => {
--      renderPass(0, false);
--      knownPlace = null;
--    };
--
--    return { render, reveal, sync, moved, dispose, drawsAlone, holdRoom, readPlace, mountAtPlace };
--  }
--
--  // Draws several new lists that stand below one another in a page, each given as { list, items }. One after another,
--  // every list would read its place after the one above it was filled, so the page would be laid out for each. Here all
--  // take their full height first, then all read their places, then all mount their rows; the render that ends it reads
--  // the page once more and corrects a list whose rows were not as tall as its room.
--  function renderTogether(draws) {
--    if (draws.length > 1 && !draws.some(({ list }) => list.drawsAlone())) {
--      draws.forEach(({ list, items }) => list.holdRoom(items));
--      draws.forEach(({ list }) => list.readPlace());
--      draws.forEach(({ list }) => list.mountAtPlace());
--    }
--    draws.forEach(({ list, items }) => list.render(items, ''));
-+    return { render, reveal, sync, moved, dispose };
-   }
- 
--  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, keepRowsPlace, readAheadExtent, renderTogether, visibleBottom };
-+  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, keepRowsPlace, readAheadExtent, visibleBottom };
- }(window));
+-      // Not drawn (its window is closed), a list has no place: read as the top of the screen, every list of the page
+-      // would mount a whole screen of rows, to drop them one list after another when the window opens again.
+-      if (seenPlace && list.getClientRects?.().length === 0) return seenPlace;
+       const { top } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
+-      seenPlace = { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
+-      return seenPlace;
++      return { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
+     };
+     const mountedRange = ({ offset, viewport, reach = viewport }) => (
+       calculateRange({ count: items.length, offset, viewport: reach, stride: getStride(), overscan }));

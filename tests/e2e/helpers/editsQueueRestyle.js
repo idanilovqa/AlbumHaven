@@ -2,14 +2,6 @@
 const TIMES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.stack'];
 const RULES = [...TIMES, 'disabled-by-default-devtools.timeline.invalidationTracking', 'disabled-by-default-blink.debug'];
 
-// Each is added to the page as a style sheet: the part of the restyling that goes with it is that part's.
-const STATES = [
-  ['as it is', ''],
-  ['the rows of the queue left empty', '.edits-queue-tables .album-track-table__row { content-visibility: hidden !important; }'],
-  ['the rows of the queue drawn whole', '.edits-queue-tables .album-track-table__row { content-visibility: visible !important; }'],
-  ['no gallery behind', '#albums-scroll { display: none !important; }'],
-];
-
 const called = (event) => {
   const stack = event.args?.beginData?.stackTrace || event.args?.data?.stackTrace || [];
   return stack.slice(0, 4).map((frame) => `${frame.functionName || '?'}:${frame.lineNumber}`).join(' < ');
@@ -51,24 +43,21 @@ export async function lookAtTheRestyling({ page, print, reopen }) {
   const browser = page.context().browser();
   const elements = () => page.evaluate(() => {
     const count = (selector) => document.querySelectorAll(selector).length;
-    return { page: count('*'), settings: count('#utility-modal *'), queue: count('.edits-queue-tables *'), rows: count('.edits-queue-tables .album-track-table__row'),
-      insideRows: count('.edits-queue-tables .album-track-table__row *'), gallery: count('#albums-scroll *') };
+    return { page: count('*'), settings: count('#utility-modal *'), queue: count('.edits-queue-tables *'), rows: count('.edits-queue-tables [data-edits-queue-row]'),
+      insideRows: count('.edits-queue-tables [data-edits-queue-row] *'), gallery: count('#albums-scroll *') };
   });
   print('elements', await elements());
-  for (const [state, css] of STATES) {
-    const sheet = css ? await page.addStyleTag({ content: css }) : null;
-    // The first reopening of a state is not read: it draws what the style sheet changed.
-    await reopen();
-    for (const [label, categories, read] of [['times', TIMES, times], ['times again', TIMES, times], ['rules', RULES, rules]]) {
-      await browser.startTracing(page, { categories });
-      let events = [];
-      try {
-        await reopen();
-      } finally {
-        events = JSON.parse((await browser.stopTracing()).toString()).traceEvents;
-      }
-      print(`restyled, ${state}, ${label}`, read(events));
+  // The first reopening after the page was loaded is not read.
+  await reopen();
+  for (const [label, categories, read] of [['times', TIMES, times], ['times again', TIMES, times], ['rules', RULES, rules]]) {
+    await browser.startTracing(page, { categories });
+    let events = [];
+    try {
+      await reopen();
+    } finally {
+      events = JSON.parse((await browser.stopTracing()).toString()).traceEvents;
     }
-    await sheet?.evaluate((node) => node.remove());
+    print(`restyled, ${label}`, read(events));
   }
+  print('elements after it', await elements());
 }

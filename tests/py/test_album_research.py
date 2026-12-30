@@ -596,6 +596,26 @@ def test_the_free_look_is_for_an_unmatched_album_of_a_known_artist(album, entry)
     assert linked.looked == []
 
 
+@pytest.mark.parametrize("refusal", [{"unlinked_release_mbid": RELEASE, "unlinked_release_group_mbid": GROUP},
+                                     {"unlinked_release_mbid": None, "unlinked_release_group_mbid": GROUP}])
+def test_the_one_release_an_album_refuses_is_not_proposed_again(refusal):
+    repository = Repository(ENTRY, album={**STORED, **refusal})
+
+    _processor(repository, Calls(reply(_answer(pages=[], musicbrainz_release=f"https://musicbrainz.org/release/{RELEASE}"))),
+               MusicBrainz()).process_next(worker_id="w")
+
+    assert repository.answers[0][0].release is None and repository.answers[0][0].verdict != "same"
+
+
+def test_a_page_musicbrainz_links_to_the_refused_release_is_that_release_too():
+    repository = Repository(ENTRY, album={**STORED, "unlinked_release_mbid": RELEASE, "unlinked_release_group_mbid": GROUP})
+
+    _processor(repository, Calls(reply(_answer())), MusicBrainz(links=[{"url": {"resource": PAGE}}]),
+               read_page=lambda _url: (TEXT, False)).process_next(worker_id="w")
+
+    assert repository.answers[0][0].pages == () and repository.answers[0][0].verdict != "same"
+
+
 def test_a_proposed_release_is_looked_up_on_musicbrainz_before_it_counts():
     repository = Repository(ENTRY, album=STORED)
     client = MusicBrainz()

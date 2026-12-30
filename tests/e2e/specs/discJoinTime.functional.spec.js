@@ -51,6 +51,16 @@ test('FTC-MBID-078 two folders the matcher finds to be the two discs of one rele
   await appBarActions.triggerFullRescanAndWait({ onScanBusy: async () => { decision = await holdJoinDecision(); } });
   await appBarActions.waitForScanAndCoverRefreshIdle();
 
+  // What the page asked for its gallery, and what it was answered.
+  const answers = [];
+  page.on('response', async (response) => {
+    if (!/\/view-data\?/u.test(response.url())) return;
+    const at = Date.now();
+    const view = await response.json().catch(() => null);
+    answers.push({ at, status: response.status(), query: response.url().split('?')[1], albums: view?.album_count,
+      groups: ['primary_artist_groups', 'family_artist_groups', 'artist_groups'].map((name) => (view?.[name] || [])
+        .flatMap((group) => (group.albums || []).map((album) => album.name || album.title || album.album))) });
+  });
   const frames = new GalleryStructureFrames(page);
   await stepLogger.step('The open gallery page of the artist shows the two folders as two cards', async () => {
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(artist)}`);
@@ -76,6 +86,10 @@ test('FTC-MBID-078 two folders the matcher finds to be the two discs of one rele
   const shown = seen.map((frame) => (
     { cards: cardsOf(frame), afterDecisionMs: Math.round(startedAt + frame.at - joined.decided) }));
   const card = shown.find(({ cards }) => cards === JOINED);
+  console.log(`[disc-join-frames] ${JSON.stringify(seen.map((frame) => (
+    { ...frame, at: Math.round(startedAt + frame.at - joined.decided) })))}`);
+  console.log(`[disc-join-answers] ${JSON.stringify(answers.map((answer) => (
+    { ...answer, at: Math.round(answer.at - joined.decided) })))}`);
   console.log(`[disc-join-time] ${JSON.stringify({ decisionToAppliedMs: Math.round(joined.applied - joined.decided),
     decisionToCardMs: card.afterDecisionMs, jobsBehindWhenApplied: joined.behind, frames: shown })}`);
   await stepLogger.step('The join did not wait for the jobs behind it', async () => {

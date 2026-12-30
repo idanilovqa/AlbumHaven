@@ -37,6 +37,14 @@ export class GalleryStructureFrames extends BasePage {
           : [...(list?.querySelectorAll('[data-sidebar-artist]') || [])]
             .map(row => String(row.getAttribute('data-sidebar-artist') || '').trim()).filter(Boolean);
       };
+      // What the Gallery holds in a frame that shows no card, to tell why.
+      const readWithoutCards = () => {
+        const gallery = document.querySelector(selectors.gallery);
+        const count = selector => document.querySelectorAll(selector).length;
+        return { shown: Boolean(gallery?.getClientRects().length), sections: count(selectors.section),
+          cards: count(`${selectors.gallery} ${selectors.card}`),
+          markup: String(gallery?.innerHTML || '').slice(0, 600) };
+      };
       const read = () => ({
         context: text(document.querySelector(selectors.context)),
         sections: [...document.querySelectorAll(selectors.section)].filter(node => node.getClientRects().length)
@@ -78,7 +86,9 @@ export class GalleryStructureFrames extends BasePage {
           const frame = read();
           const last = seen.at(-1);
           if (JSON.stringify([frame.context, frame.sections]) !== JSON.stringify([last.context, last.sections])) {
-            seen.push({ at: performance.now() - clickedAt, ...frame });
+            const withoutCards = frame.sections.every(({ blocks }) => blocks.every(({ albums }) => !albums.length));
+            seen.push({ at: performance.now() - clickedAt, ...frame,
+              ...(withoutCards ? { withoutCards: readWithoutCards() } : {}) });
           }
           const names = readTree();
           if (JSON.stringify(names) !== JSON.stringify(trees.at(-1).names)) {
@@ -106,6 +116,7 @@ export class GalleryStructureFrames extends BasePage {
       };
     }, {
       atOnce,
+      gallery: '#artist-groups',
       section: '#artist-groups .artist-section',
       card: '.album-card',
       title: this.albumCard.titleButtonSelector,

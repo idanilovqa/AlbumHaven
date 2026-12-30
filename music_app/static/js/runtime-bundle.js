@@ -77882,14 +77882,15 @@ const HOME_SHOP_VISIBLE_EDITIONS = 5;
 const HOME_RELEASE_LONG_PRESS_MS = 500;
 const HOME_RELEASE_LONG_PRESS_MOVE_PX = 12;
 
+
 const homeReleasesState = {
   host: null,
   bound: false,
   shown: false,
   section: 'recent',
   recent: { period: 'week', albums: null, status: 'idle', request: 0 },
-  new: { releases: null, genres: [], selected: [], status: 'idle', request: 0, query: '' },
-  upcoming: { releases: null, genres: [], selected: [], status: 'idle', request: 0, query: '' },
+  new: { releases: null, genres: [], selected: null, status: 'idle', request: 0, query: '' },
+  upcoming: { releases: null, genres: [], selected: null, status: 'idle', request: 0, query: '' },
   shops: { albums: null, status: 'idle', request: 0, query: '', sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
   reviews: { reviews: null, status: 'idle', request: 0, more: false, query: '', site: '', year: '', sort: 'newest', sites: [], years: [] },
   recentMenuRequest: 0,
@@ -78102,8 +78103,9 @@ function buildHomeReleaseCardHtml(release) {
 }
 function buildHomeGenrePillsHtml(sectionState) {
   if (!sectionState.genres.length) return '';
+  const chosen = sectionState.selected || [];
   const pill = (label, selected, genre) => buildHomeFilterPillHtml(label, selected, { 'home-release-genre': genre });
-  return `<div class="home-section-bar home-labels home-release-genres" role="group" aria-label="Genres">${pill('All', !sectionState.selected.length, '')}${sectionState.genres.map(genre => pill(genre, sectionState.selected.includes(genre), genre)).join('')}</div>`;
+  return `<div class="home-section-bar home-labels home-release-genres" role="group" aria-label="Genres">${pill('All', !chosen.length, '')}${sectionState.genres.map(genre => pill(genre, chosen.includes(genre), genre)).join('')}</div>`;
 }
 function renderHomeReleases(section) {
   const panel = homeReleasesState.host?.querySelector(`[data-home-section="${section}"]`);
@@ -78133,13 +78135,13 @@ async function loadHomeReleases(section) {
 
   if (!sectionState.releases) renderHomeReleases(section);
   try {
-    const genres = sectionState.selected.length ? `&genres=${encodeURIComponent(sectionState.selected.join(','))}` : '';
+    const asked = sectionState.selected ? sectionState.selected.join(',') : 'mine';
+    const genres = asked ? `&genres=${encodeURIComponent(asked)}` : '';
     const payload = await fetchHomeJson(`/home/releases?tab=${section}${genres}`);
     if (request !== sectionState.request) return;
     sectionState.releases = Array.isArray(payload.releases) ? payload.releases : [];
-
-    const genreList = Array.isArray(payload.genres) ? payload.genres.map(String) : [];
-    sectionState.genres = [...new Set([...(sectionState.selected.length ? sectionState.genres : []), ...genreList])];
+    sectionState.genres = Array.isArray(payload.genres) ? payload.genres.map(String) : [];
+    sectionState.selected ||= Array.isArray(payload.selected) ? payload.selected.map(String) : [];
     sectionState.status = 'ready';
   } catch (_error) {
     if (request !== sectionState.request) return;
@@ -78344,6 +78346,14 @@ function clearHomeReleaseLongPress() {
 function refreshHomeAfterSiteChange() {
   for (const section of ['reviews', 'shops']) {
     homeReleasesState[section].status = 'idle';
+    if (homeReleasesState.shown && homeReleasesState.section === section) showHomeSection(section);
+  }
+}
+
+
+function refreshHomeAfterGenreChange() {
+  for (const section of ['new', 'upcoming']) {
+    Object.assign(homeReleasesState[section], { status: 'idle', selected: null });
     if (homeReleasesState.shown && homeReleasesState.section === section) showHomeSection(section);
   }
 }
@@ -78570,8 +78580,8 @@ function handleHomeReleasesClick(event) {
     const sectionState = homeReleasesState[section];
     if (!sectionState) return;
     const name = genre.dataset.homeReleaseGenre;
-    sectionState.selected = !name ? [] : sectionState.selected.includes(name)
-      ? sectionState.selected.filter(value => value !== name) : [...sectionState.selected, name];
+    const chosen = sectionState.selected || [];
+    sectionState.selected = !name ? [] : chosen.includes(name) ? chosen.filter(value => value !== name) : [...chosen, name];
     void loadHomeReleases(section);
     return;
   }
@@ -79084,8 +79094,8 @@ function startReleasedAlbumsNotice() {
 
 
 
-const releaseSitesState = { sites: null, status: 'idle', view: 'news', request: 0 };
-const RELEASE_SITE_VIEWS = Object.freeze([['news', 'News and reviews'], ['shop', 'Shops']]);
+const releaseSitesState = { sites: null, genres: [], status: 'idle', view: 'news', request: 0 };
+const RELEASE_SITE_VIEWS = Object.freeze([['news', 'News and reviews'], ['shop', 'Shops'], ['genres', 'Genres']]);
 const RELEASE_SITE_ERRORS = Object.freeze({
   invalid_site_address: 'Enter a web address.',
   site_already_listed: 'This site is already in the list.',
@@ -79099,6 +79109,11 @@ function buildAddReleaseSiteButtonHtml(className = '') {
   });
 }
 
+function buildReleaseSwitchHtml(label, on, attributes) {
+  return `<button class="gallery-switch release-site__switch" type="button" role="switch" aria-checked="${on}" aria-label="${label}"${attributes}>`
+    + '<span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span></button>';
+}
+
 function buildReleaseSiteHtml(site) {
   const unreadable = site.status === 'unreadable';
   const checked = site.status === 'ok' ? `Read ${new Date(site.checked_at).toLocaleDateString(undefined, { day: 'numeric', month: 'long' })}` : 'Not read yet';
@@ -79110,17 +79125,26 @@ function buildReleaseSiteHtml(site) {
   }) : '';
 
   const on = site.enabled === true && !unreadable;
-  const toggle = `<button class="gallery-switch release-site__switch" type="button" role="switch" aria-checked="${on}" aria-label="Read ${name}"`
-    + `${site.key && !unreadable ? ` data-release-site-switch="${escapeHtml(site.key)}"` : ' disabled'}>`
-    + '<span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span></button>';
+  const toggle = buildReleaseSwitchHtml(`Read ${name}`, on, site.key && !unreadable ? ` data-release-site-switch="${escapeHtml(site.key)}"` : ' disabled');
   return `<li class="release-site${unreadable ? ' is-unreadable' : ''}" data-release-site="${name}">`
     + `<a href="${escapeHtml(site.url)}" target="_blank" rel="noopener noreferrer">${name}</a>`
     + `<span class="release-site__note">${escapeHtml(unreadable ? site.reason : checked)}</span><span class="release-site__state">${badge}</span>${remove}${toggle}</li>`;
 }
 
+
+function buildReleaseGenresHtml(genres) {
+  const rows = genres.map(({ name, chosen }) => {
+    const genre = escapeHtml(name);
+    return `<li class="release-site"><span>${genre}</span>${buildReleaseSwitchHtml(genre, chosen === true, ` data-release-genre-switch="${genre}"`)}</li>`;
+  });
+  return `<div class="release-sites-bar"><strong>Genres you're interested in</strong></div>`
+    + `<p class="release-site__note">New and Upcoming releases open with these.</p><ul class="release-sites">${rows.join('')}</ul>`;
+}
+
 function buildReleaseSitesHtml() {
-  const { sites, status, view } = releaseSitesState;
+  const { sites, genres, status, view } = releaseSitesState;
   if (!sites) return buildHomeStatusHtml(status === 'failed' ? 'failed' : 'loading', '');
+  if (view === 'genres') return buildReleaseGenresHtml(genres);
   const shown = sites.filter(site => site.kind === view);
   const section = (title, rows) => (rows.length
     ? `${buildUtilitySectionHeading(`${title} (${rows.length})`)}<ul class="release-sites">${rows.map(buildReleaseSiteHtml).join('')}</ul>` : '');
@@ -79156,6 +79180,7 @@ async function loadUtilityReleaseSites() {
     const payload = await fetchHomeJson('/home/release-sources');
     if (request !== releaseSitesState.request) return;
     releaseSitesState.sites = Array.isArray(payload.sources) ? payload.sources : [];
+    releaseSitesState.genres = Array.isArray(payload.genres) ? payload.genres : [];
     releaseSitesState.status = 'ready';
   } catch (_error) {
     if (request !== releaseSitesState.request) return;
@@ -79188,6 +79213,21 @@ async function switchReleaseSite(toggle) {
   } catch (_error) {
     toggle.setAttribute('aria-checked', String(!enabled));
     showToast('Unable to change this site.', 'error', 3200);
+  }
+}
+
+async function switchReleaseGenre(toggle) {
+  const chosen = toggle.getAttribute('aria-checked') !== 'true';
+  const genre = toggle.getAttribute('data-release-genre-switch');
+  toggle.setAttribute('aria-checked', String(chosen));
+  try {
+    await fetchHomeJson('/home/release-genres', jsonRequest('PUT', { genre, chosen }));
+    const listed = releaseSitesState.genres.find(candidate => candidate.name === genre);
+    if (listed) listed.chosen = chosen;
+    refreshHomeAfterGenreChange();
+  } catch (_error) {
+    toggle.setAttribute('aria-checked', String(!chosen));
+    showToast('Unable to change this genre.', 'error', 3200);
   }
 }
 
@@ -79241,6 +79281,8 @@ function initReleaseSites() {
     if (add) { openAddReleaseSiteWindow(add); return; }
     const toggle = event.target.closest?.('[data-release-site-switch]');
     if (toggle) { void switchReleaseSite(toggle); return; }
+    const genre = event.target.closest?.('[data-release-genre-switch]');
+    if (genre) { void switchReleaseGenre(genre); return; }
     const remove = event.target.closest?.('[data-remove-release-site]');
     if (remove) { void removeReleaseSite(remove.getAttribute('data-remove-release-site')); return; }
     const key = event.target.closest?.('[data-utility-release-sites-key]')?.getAttribute('data-utility-release-sites-key');

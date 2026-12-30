@@ -287,12 +287,34 @@ test('request capture: Home asks once for each section, release and library chan
       context.syncHomeReleases(host, false);
       const requests = capture.requests.slice(before).map(({ url, options }) => ({ url, method: options.method }));
       assert.deepEqual(requests.map(({ url }) => url), pass === 1 ? [
-        '/home/recent-albums?period=week', '/home/recent-albums/lastfm', '/home/releases?tab=new', '/home/releases?tab=upcoming',
+        '/home/recent-albums?period=week', '/home/recent-albums/lastfm', '/home/releases?tab=new&genres=mine', '/home/releases?tab=upcoming&genres=mine',
         '/home/shop-editions', '/home/releases/7', '/home/releases/7/library',
       ] : ['/home/recent-albums/lastfm', '/home/releases/7/library']);
       return { requests };
     },
   });
+});
+
+test('New releases open with the genres the member is interested in, and All shows everything', async () => {
+  const requests = [];
+  const context = load({
+    window: { AlbumHavenCapabilities: { allows: () => true }, addEventListener() {} }, document: { getElementById: () => null },
+    fetch: async (url) => {
+      requests.push(url);
+      return { ok: true, json: async () => ({ ok: true, genres: ['Prog', 'Metal', 'Jazz'], selected: url.endsWith('mine') ? ['Prog', 'Jazz'] : [], releases: [] }) };
+    },
+    buildFilterPillHtml: ({ label, selected }) => `${label}:${selected} `,
+  }, 'home-releases.js');
+  const section = expression => vm.runInContext(`homeReleasesState.new.${expression}`, context);
+  await context.loadHomeReleases('new');
+  assert.match(vm.runInContext('buildHomeGenrePillsHtml(homeReleasesState.new)', context), />All:false Prog:true Metal:false Jazz:true </);
+  section('selected = []');
+  await context.loadHomeReleases('new');
+  assert.match(vm.runInContext('buildHomeGenrePillsHtml(homeReleasesState.new)', context), />All:true Prog:false Metal:false Jazz:false </);
+  // Changed in Settings: the next opening asks for the member's genres again.
+  context.refreshHomeAfterGenreChange();
+  await context.loadHomeReleases('new');
+  assert.deepEqual(requests, ['/home/releases?tab=new&genres=mine', '/home/releases?tab=new', '/home/releases?tab=new&genres=mine']);
 });
 
 test('request capture: a right-click on a Recent card asks for that one album, whatever the albums listed', async () => {

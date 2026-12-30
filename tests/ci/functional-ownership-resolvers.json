@@ -241,6 +241,9 @@
     "integration.release_shop_links": {
       "kind": "global"
     },
+    "integration.release_member_genres": {
+      "account": "account_id"
+    },
     "integration.release_site_switches": {
       "account": "account_id"
     },

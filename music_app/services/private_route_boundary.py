@@ -91,6 +91,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/home/release-sources"): "library.releases.read",
     # A member's own list of sites and their switches: theirs alone, so reading New Releases is enough.
     ("PUT", "/home/release-sources/switch"): "library.releases.read",
+    ("PUT", "/home/release-genres"): "library.releases.read",
     ("POST", "/home/release-sites"): "library.releases.read",
     ("DELETE", "/home/release-sites/{site_id:int}"): "library.releases.read",
     ("GET", "/home/reviews"): "library.releases.read",

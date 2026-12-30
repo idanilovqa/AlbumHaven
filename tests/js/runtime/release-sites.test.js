@@ -60,7 +60,7 @@ function loadWithPage() {
       renderButton: ({ label }) => `<button type="submit">${label}</button>`,
     },
     state: { utility: { activeTab: '' } }, showToast: (...toast) => opened.push(['toast', ...toast]),
-    refreshHomeAfterSiteChange: () => opened.push(['home']),
+    refreshHomeAfterSiteChange: () => opened.push(['home']), refreshHomeAfterGenreChange: () => opened.push(['releases']),
     openFloatingWindow: config => opened.push(['window', config]),
     document: { addEventListener: (type, listener) => { listeners[type] = listener; } },
     fetchHomeJson: async (url, options = {}) => {
@@ -70,7 +70,7 @@ function loadWithPage() {
       return answer || { ok: true };
     },
   });
-  vm.runInContext(`${source}\nthis.api = { releaseSitesState, buildReleaseSitesHtml, switchReleaseSite, submitAddReleaseSite, removeReleaseSite, initReleaseSites };`, context);
+  vm.runInContext(`${source}\nthis.api = { releaseSitesState, buildReleaseSitesHtml, switchReleaseSite, switchReleaseGenre, submitAddReleaseSite, removeReleaseSite, initReleaseSites };`, context);
   return { ...context.api, requests, answers, opened, listeners };
 }
 
@@ -107,6 +107,23 @@ test('a switch asks the server for this one site, and goes back when the server 
   answers.push(new Error('site_not_found'));
   await switchReleaseSite(toggle);
   assert.equal(toggle.getAttribute('aria-checked'), 'false');
+  assert.equal(opened[1][0], 'toast');
+});
+
+test('the genres are switches: one asks the server for itself alone, and New and Upcoming follow', async () => {
+  const { releaseSitesState, buildReleaseSitesHtml, switchReleaseGenre, requests, answers, opened } = loadWithPage();
+  Object.assign(releaseSitesState, { view: 'genres', sites: [], genres: [{ name: 'Prog', chosen: true }, { name: 'Jazz', chosen: false }] });
+  const html = buildReleaseSitesHtml();
+  assert.match(html, /aria-checked="true" aria-label="Prog" data-release-genre-switch="Prog"/);
+  assert.match(html, /aria-checked="false" aria-label="Jazz" data-release-genre-switch="Jazz"/);
+  const toggle = element({ 'aria-checked': 'false', 'data-release-genre-switch': 'Jazz' });
+  await switchReleaseGenre(toggle);
+  assert.deepEqual(requests, [['PUT', '/home/release-genres', { genre: 'Jazz', chosen: true }]]);
+  assert.equal(releaseSitesState.genres[1].chosen, true);
+  assert.deepEqual(opened, [['releases']]);
+  answers.push(new Error('releases_unavailable'));
+  await switchReleaseGenre(toggle);
+  assert.equal(toggle.getAttribute('aria-checked'), 'true');
   assert.equal(opened[1][0], 'toast');
 });
 

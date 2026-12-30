@@ -7,14 +7,15 @@ const HOME_SHOP_VISIBLE_EDITIONS = 5;
 const HOME_RELEASE_LONG_PRESS_MS = 500;
 const HOME_RELEASE_LONG_PRESS_MOVE_PX = 12;
 
+// `selected` is null until a tab first opens: the server then answers with the genres the member is interested in.
 const homeReleasesState = {
   host: null,
   bound: false,
   shown: false,
   section: 'recent',
   recent: { period: 'week', albums: null, status: 'idle', request: 0 },
-  new: { releases: null, genres: [], selected: [], status: 'idle', request: 0, query: '' },
-  upcoming: { releases: null, genres: [], selected: [], status: 'idle', request: 0, query: '' },
+  new: { releases: null, genres: [], selected: null, status: 'idle', request: 0, query: '' },
+  upcoming: { releases: null, genres: [], selected: null, status: 'idle', request: 0, query: '' },
   shops: { albums: null, status: 'idle', request: 0, query: '', sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
   reviews: { reviews: null, status: 'idle', request: 0, more: false, query: '', site: '', year: '', sort: 'newest', sites: [], years: [] },
   recentMenuRequest: 0,
@@ -227,8 +228,9 @@ function buildHomeReleaseCardHtml(release) {
 }
 function buildHomeGenrePillsHtml(sectionState) {
   if (!sectionState.genres.length) return '';
+  const chosen = sectionState.selected || [];
   const pill = (label, selected, genre) => buildHomeFilterPillHtml(label, selected, { 'home-release-genre': genre });
-  return `<div class="home-section-bar home-labels home-release-genres" role="group" aria-label="Genres">${pill('All', !sectionState.selected.length, '')}${sectionState.genres.map(genre => pill(genre, sectionState.selected.includes(genre), genre)).join('')}</div>`;
+  return `<div class="home-section-bar home-labels home-release-genres" role="group" aria-label="Genres">${pill('All', !chosen.length, '')}${sectionState.genres.map(genre => pill(genre, chosen.includes(genre), genre)).join('')}</div>`;
 }
 function renderHomeReleases(section) {
   const panel = homeReleasesState.host?.querySelector(`[data-home-section="${section}"]`);
@@ -258,13 +260,13 @@ async function loadHomeReleases(section) {
   // A filter change keeps the cards already shown until the answer arrives.
   if (!sectionState.releases) renderHomeReleases(section);
   try {
-    const genres = sectionState.selected.length ? `&genres=${encodeURIComponent(sectionState.selected.join(','))}` : '';
+    const asked = sectionState.selected ? sectionState.selected.join(',') : 'mine';
+    const genres = asked ? `&genres=${encodeURIComponent(asked)}` : '';
     const payload = await fetchHomeJson(`/home/releases?tab=${section}${genres}`);
     if (request !== sectionState.request) return;
     sectionState.releases = Array.isArray(payload.releases) ? payload.releases : [];
-    // The genre list of an unfiltered answer is the whole list; a filtered answer never shortens it.
-    const genreList = Array.isArray(payload.genres) ? payload.genres.map(String) : [];
-    sectionState.genres = [...new Set([...(sectionState.selected.length ? sectionState.genres : []), ...genreList])];
+    sectionState.genres = Array.isArray(payload.genres) ? payload.genres.map(String) : [];
+    sectionState.selected ||= Array.isArray(payload.selected) ? payload.selected.map(String) : [];
     sectionState.status = 'ready';
   } catch (_error) {
     if (request !== sectionState.request) return;
@@ -469,6 +471,14 @@ function clearHomeReleaseLongPress() {
 function refreshHomeAfterSiteChange() {
   for (const section of ['reviews', 'shops']) {
     homeReleasesState[section].status = 'idle';
+    if (homeReleasesState.shown && homeReleasesState.section === section) showHomeSection(section);
+  }
+}
+
+// New and Upcoming open again with the genres the member is interested in now.
+function refreshHomeAfterGenreChange() {
+  for (const section of ['new', 'upcoming']) {
+    Object.assign(homeReleasesState[section], { status: 'idle', selected: null });
     if (homeReleasesState.shown && homeReleasesState.section === section) showHomeSection(section);
   }
 }
@@ -695,8 +705,8 @@ function handleHomeReleasesClick(event) {
     const sectionState = homeReleasesState[section];
     if (!sectionState) return;
     const name = genre.dataset.homeReleaseGenre;
-    sectionState.selected = !name ? [] : sectionState.selected.includes(name)
-      ? sectionState.selected.filter(value => value !== name) : [...sectionState.selected, name];
+    const chosen = sectionState.selected || [];
+    sectionState.selected = !name ? [] : chosen.includes(name) ? chosen.filter(value => value !== name) : [...chosen, name];
     void loadHomeReleases(section);
     return;
   }

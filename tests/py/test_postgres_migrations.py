@@ -675,6 +675,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0918_prepare_release_covers_and_note_sources.sql",
         "0919_remember_met_albums_and_artists.sql",
         "0920_keep_exchange_rates.sql",
+        "0921_remember_member_genres.sql",
     ]
 
 

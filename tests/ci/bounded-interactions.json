@@ -5728,6 +5728,7 @@
           "/home/album-reviews",
           "/home/recent-albums",
           "/home/recent-albums/lastfm",
+          "/home/release-genres",
           "/home/release-sites",
           "/home/release-sites/*",
           "/home/release-sources",
@@ -23814,6 +23815,28 @@
       }
     },
     {
+      "id": "js:runtime/release-sites.js#switchReleaseGenre",
+      "action": "Choose or drop one of the genres this member is interested in",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/release-sites.js#switchReleaseGenre:request:fetchHomeJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/release-sites.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/home/release-genres"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/release-sites.js#removeReleaseSite",
       "action": "Remove one of the member's own sites",
       "entrypoints": [
@@ -24072,6 +24095,22 @@
       "action": "Serve PUT /home/release-sources/switch",
       "entrypoints": [
         "py:music_app/routes/home_releases_asgi.py#switch_release_source:route:PUT /home/release-sources/switch"
+      ],
+      "owners": [
+        "music_app/routes/home_releases_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/home_releases_asgi.py#choose_release_genre",
+      "action": "Serve PUT /home/release-genres",
+      "entrypoints": [
+        "py:music_app/routes/home_releases_asgi.py#choose_release_genre:route:PUT /home/release-genres"
       ],
       "owners": [
         "music_app/routes/home_releases_asgi.py"

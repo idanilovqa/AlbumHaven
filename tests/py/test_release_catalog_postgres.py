@@ -323,6 +323,13 @@ def test_reviews_sites_and_switches_are_each_members_own(catalog, owned):
     catalog.set_site_switch(adder, "feed:Louder", enabled=True)
     assert len(seen(adder)) == 2 and catalog.site_switches(adder) == set()
 
+    # So are the genres New and Upcoming open with; they are listed in the order of the filter.
+    for genre in ("Jazz", "Prog", "Prog"):
+        catalog.set_member_genre(adder, genre, chosen=True)
+    assert catalog.member_genres(adder) == ["Prog", "Jazz"] and catalog.member_genres(other) == []
+    catalog.set_member_genre(adder, "Prog", chosen=False)
+    assert catalog.member_genres(adder) == ["Jazz"]
+
     # Removing a site is for the member who has it; with its last member go its reviews and editions.
     assert catalog.remove_member_site(other, site["id"]) is False
     assert catalog.remove_member_site(adder, site["id"]) is True

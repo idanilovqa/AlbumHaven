@@ -55,23 +55,34 @@ async def _unavailable(error: Exception) -> JSONResponse:
     return JSONResponse({"ok": False, "error": "releases_unavailable"}, status_code=503, headers=_NO_STORE)
 
 
+def _listed_releases(
+    catalog: PostgresReleaseCatalog, genres: list[str] | None, **listed: object,
+) -> tuple[list[str], list[dict[str, object]]]:
+    """The genres the list is filtered by, the member's own ones where none were named, and the releases."""
+    chosen = catalog.member_genres(listed["account_id"]) if genres is None else genres
+    return chosen, catalog.list_releases(genres=chosen, **listed)
+
+
 @router.get("/home/releases")
 async def home_releases(request: Request) -> JSONResponse:
     library_id, account_id, may_remove = _scope(request, "library.releases.read")
     tab = request.query_params.get("tab") or "new"
-    genres = [genre for genre in (request.query_params.get("genres") or "").split(",") if genre]
+    asked = request.query_params.get("genres") or ""
+    # "mine" is how a tab opens: with the genres the member is interested in.
+    genres = None if asked == "mine" else [genre for genre in asked.split(",") if genre in GENRES]
     today = date.today()
     if tab not in {"new", "upcoming"} or library_id is None:
         return JSONResponse({"ok": False, "error": "invalid_releases_request"}, status_code=400, headers=_NO_STORE)
     try:
-        releases = await run_in_threadpool(
-            _catalog(request).list_releases, tab=tab, genres=genres, library_id=library_id,
+        chosen, releases = await run_in_threadpool(
+            _listed_releases, _catalog(request), genres, tab=tab, library_id=library_id,
             account_id=account_id, may_remove=may_remove, today=today,
         )
     except Exception as error:
         return await _unavailable(error)
     return JSONResponse(
-        {"ok": True, "today": today.isoformat(), "genres": list(GENRES), "releases": releases}, headers=_NO_STORE,
+        {"ok": True, "today": today.isoformat(), "genres": list(GENRES), "selected": chosen, "releases": releases},
+        headers=_NO_STORE,
     )
 
 
@@ -162,21 +173,25 @@ async def remove_release_from_library(request: Request, release_id: int) -> JSON
     return JSONResponse({"ok": True, "added": False}, headers=_NO_STORE)
 
 
-def _account_sources(catalog: PostgresReleaseCatalog, account_id: int) -> list[dict[str, object]]:
-    return release_sources(
-        catalog.source_states(), switched_off=catalog.site_switches(account_id),
-        member_sites=catalog.member_sites(account_id),
-    )
+def _account_choices(catalog: PostgresReleaseCatalog, account_id: int) -> dict[str, list[dict[str, object]]]:
+    mine = catalog.member_genres(account_id)
+    return {
+        "sources": release_sources(
+            catalog.source_states(), switched_off=catalog.site_switches(account_id),
+            member_sites=catalog.member_sites(account_id),
+        ),
+        "genres": [{"name": genre, "chosen": genre in mine} for genre in GENRES],
+    }
 
 
 @router.get("/home/release-sources")
 async def home_release_sources(request: Request) -> JSONResponse:
     account_id = request.state.current_actor.account_id
     try:
-        sources = await run_in_threadpool(_account_sources, _catalog(request), account_id)
+        choices = await run_in_threadpool(_account_choices, _catalog(request), account_id)
     except Exception as error:
         return await _unavailable(error)
-    return JSONResponse({"ok": True, "sources": sources}, headers=_NO_STORE)
+    return JSONResponse({"ok": True, **choices}, headers=_NO_STORE)
 
 
 async def _body(request: Request) -> dict[str, object]:
@@ -253,6 +268,21 @@ async def switch_release_source(request: Request) -> JSONResponse:
     if not known:
         return _invalid("site_not_found", 404)
     return JSONResponse({"ok": True, "key": key, "enabled": enabled}, headers=_NO_STORE)
+
+
+@router.put("/home/release-genres")
+async def choose_release_genre(request: Request) -> JSONResponse:
+    """Whether this member is interested in a genre. It changes nothing for anyone else."""
+    account_id = request.state.current_actor.account_id
+    body = await _body(request)
+    genre, chosen = body.get("genre"), body.get("chosen")
+    if genre not in GENRES or not isinstance(chosen, bool):
+        return _invalid("invalid_genre_choice")
+    try:
+        await run_in_threadpool(_catalog(request).set_member_genre, account_id, genre, chosen=chosen)
+    except Exception as error:
+        return await _unavailable(error)
+    return JSONResponse({"ok": True, "genre": genre, "chosen": chosen}, headers=_NO_STORE)
 
 
 def _reviews_page(catalog: PostgresReleaseCatalog, *, account_id: int, offset: int, **filters: object) -> dict[str, object]:

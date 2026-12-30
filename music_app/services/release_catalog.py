@@ -550,6 +550,26 @@ class PostgresReleaseCatalog:
                     (account_id, source),
                 )
 
+    def member_genres(self, account_id: int) -> list[str]:
+        """The genres this member is interested in, in the order of the list; empty means all."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                "select genre from integration.release_member_genres where account_id = %s", (account_id,)
+            ).fetchall()
+        chosen = {row["genre"] for row in rows}
+        return [genre for genre in GENRES if genre in chosen]
+
+    def set_member_genre(self, account_id: int, genre: str, *, chosen: bool) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """
+                insert into integration.release_member_genres (account_id, genre) values (%s, %s)
+                on conflict do nothing
+                """ if chosen else
+                "delete from integration.release_member_genres where account_id = %s and genre = %s",
+                (account_id, genre),
+            )
+
     # --- Add to Library ----------------------------------------------------------------------------------------
 
     def add_to_library(self, release_id: int, *, library_id: int, account_id: int) -> bool:

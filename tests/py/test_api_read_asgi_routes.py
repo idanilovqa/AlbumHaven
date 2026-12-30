@@ -3769,9 +3769,10 @@ def test_asgi_album_details_preserves_statuses_and_client_surface(app, monkeypat
 
 
 @pytest.mark.parametrize(("owner", "labels", "shown"), [
-    (True, ["Missing year", "MusicBrainz has no info"], ["Missing year", "MusicBrainz has no info"]),
+    (True, ["Missing year", "MBID: Album not found"], ["Missing year", "MBID: Album not found"]),
+    (True, ["MusicBrainz has no info"], ["MBID: Album not found"]),  # A name it had before is shown as its present one.
     (False, ["Missing year", "MusicBrainz has no info"], ["Missing year"]),
-    (False, ["MusicBrainz has no info"], None),
+    (False, ["MBID: Album not found"], None),
 ])
 def test_asgi_album_details_names_musicbrainz_labels_to_the_library_owner_alone(app, monkeypatch, owner, labels, shown):
     """As Problematic Files does: another listener sees the album's other labels, and no mark for these alone."""

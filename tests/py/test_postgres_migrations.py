@@ -484,7 +484,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-435:] == [
+    assert migration_names[-438:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -838,11 +838,13 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0537_label_albums_discogs_lacks.sql",
         "0538_wait_for_one_copy_of_an_album.sql",
         "0539_store_bonus_tracks_of_other_discogs_editions.sql",
+        "0540_make_room_for_the_original_year_of_discogs_masters.sql",
         "0541_read_the_original_year_of_discogs_masters.sql",
         "0542_compare_discogs_albums_by_the_shared_title_rules.sql",
         "0543_propose_the_edition_of_corrected_albums.sql",
         "0544_compare_albums_again_by_discogs_scorer_4.sql",
         "0545_read_an_albums_discogs_genres.sql",
+        "0546_keep_the_years_of_discogs_masters_apart.sql",
         "0560_create_musicbrainz_recordings_and_works.sql",
         "0561_propose_track_identity_tags.sql",
         "0562_follow_corrected_titles_in_track_identity.sql",
@@ -856,6 +858,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0570_store_the_isrcs_of_release_tracks.sql",
         "0571_leave_languages_out_of_title_translations.sql",
         "0573_keep_the_year_and_kind_of_related_recordings.sql",
+        "0574_drop_the_track_identity_marks_of_a_removed_album.sql",
         "0726_look_further_for_albums_discogs_cannot_prove.sql",
         "0727_compare_a_discogs_release_read_again.sql",
         "0728_keep_a_cover_hint_with_an_answer.sql",

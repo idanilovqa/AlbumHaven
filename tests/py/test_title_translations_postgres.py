@@ -6,7 +6,12 @@ import pytest
 
 from music_app.services.ai_runs import NotApproved
 from music_app.services.title_translations import TitleTranslations, read_answers
-from music_app.services.track_songs_postgres import ALBUM_MACHINE_TITLE_COLUMN, ALBUM_SONGS_COLUMN, TITLE_LANGUAGES_COLUMN
+from music_app.services.track_songs_postgres import (
+    ALBUM_MACHINE_TITLE_COLUMN,
+    ALBUM_SONGS_COLUMN,
+    ALBUM_TRACKS_CTE,
+    TITLE_LANGUAGES_COLUMN,
+)
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_track_identity_postgres import NOW, library  # noqa: F401 - the fixture
 
@@ -14,8 +19,11 @@ HARBOUR, BOATS = "Стеклянная гавань", "Бумажные кора
 
 
 def _shown(library, key):  # noqa: F811
-    [row] = library.query(f"select {ALBUM_SONGS_COLUMN} as songs, {ALBUM_MACHINE_TITLE_COLUMN} as machine"
-                          " from library.local_albums album where album.album_key = %s", key)
+    [album] = library.query("select id from library.local_albums where album_key = %s", key)
+    with library.connect() as connection:
+        row = connection.execute(
+            f"with {ALBUM_TRACKS_CTE} select {ALBUM_SONGS_COLUMN} as songs, {ALBUM_MACHINE_TITLE_COLUMN} as machine"
+            " from library.local_albums album where album.id = %(album_id)s", {"album_id": album["id"]}).fetchone()
     return [song.get("machine_title") for song in row["songs"] or []], (row["machine"] or {}).get("english")
 
 

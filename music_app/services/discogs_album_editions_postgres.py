@@ -94,7 +94,7 @@ _ALBUMS = f"""
     left join lateral (
       select certain.master_id from integration.discogs_releases certain
       where certain.id = {discogs_release_id_sql("albums")} and certain.master_id is not null
-        and not exists (select 1 from integration.discogs_masters masters where masters.id = certain.master_id)
+        and not exists (select 1 from integration.discogs_master_years masters where masters.id = certain.master_id)
         and not exists (select 1 from library.local_album_musicbrainz_releases decided
                         where decided.library_id = albums.library_id and decided.album_key = albums.album_key
                           and decided.state in ('release', 'release_group'))) untold on true
@@ -102,6 +102,8 @@ _ALBUMS = f"""
     order by albums.id
 """
 
+# ``corrected``: the given albums, each read once, and none where nothing can follow: only an album with a stored answer,
+# or any while a job of this kind is active.
 # ``told``: a job already active for one of the albums. One that runs may have read the values from before the change, so
 # it is followed by another (``corrected_meanwhile``). Its row stays locked until the change is saved, so it neither
 # starts nor ends in between.
@@ -111,12 +113,28 @@ _ALBUMS = f"""
 # ended while ``told`` waited for its row gets its successor, and an active one no second beside it.
 _CORRECTED_MEANWHILE = "album_corrected_meanwhile"
 _FOLLOW_CORRECTIONS = _active_library_cte() + f"""
-    , told as (
+    , asked as materialized (
+      select active_library.library_id, keys.album_key,
+             exists (select 1 from library.local_album_discogs_editions stored
+                     where stored.library_id = active_library.library_id and stored.album_key = keys.album_key) as answered,
+             exists (select 1 from ops.metadata_enrichment_jobs active
+                     where active.library_id = active_library.library_id and active.job_kind = %(job_kind)s
+                       and active.state in ('queued', 'leased', 'retry_wait')) as job_active
+      from active_library
+      cross join unnest(%(album_keys)s::text[]) as keys(album_key)
+    ), followed as materialized (
+      select library_id, album_key, answered from asked where answered or job_active
+    ), corrected as materialized (
+      select albums.*, followed.library_id, followed.answered
+      from followed
+      cross join lateral (
+        select id, artist_id from library.local_albums
+        where library_id = followed.library_id and album_key = followed.album_key offset 0
+      ) albums
+    ), told as (
       update ops.metadata_enrichment_jobs jobs
       set reason = case when jobs.state = 'leased' then '{_CORRECTED_MEANWHILE}' else jobs.reason end
-      from active_library
-      join library.local_albums albums
-        on albums.library_id = active_library.library_id and albums.album_key = any(%(album_keys)s::text[])
+      from corrected albums
       where jobs.library_id = albums.library_id and jobs.job_kind = %(job_kind)s
         and jobs.state in ('queued', 'leased', 'retry_wait')
         and (jobs.local_artist_id = albums.artist_id or jobs.local_album_id = albums.id)
@@ -128,12 +146,8 @@ _FOLLOW_CORRECTIONS = _active_library_cte() + f"""
     select distinct albums.library_id, albums.artist_id, case when albums.artist_id is null then albums.id end,
            case when albums.artist_id is null then 'album' else 'artist' end, %(job_kind)s, 'album_corrected',
            'queued', now(), now(), now()
-    from active_library
-    join library.local_albums albums
-      on albums.library_id = active_library.library_id and albums.album_key = any(%(album_keys)s::text[])
-    join library.local_album_discogs_editions stored
-      on stored.library_id = albums.library_id and stored.album_key = albums.album_key
-    where (select count(*) from told) >= 0
+    from corrected albums
+    where albums.answered and (select count(*) from told) >= 0
     on conflict do nothing;
 """
 
@@ -345,9 +359,9 @@ class DiscogsAlbumEditionsPostgresRepository(EnrichmentJobQueue):
                 connection.execute(sql, params)
 
     def record_master(self, master_id: int, original_year: int | None, *, observed_at: datetime) -> None:
-        """A master's year, which 0541 compares the tags of its albums with; None: Discogs names none."""
+        """A master's year, which 0546 compares the tags of its albums with; None: Discogs names none."""
         self._one("""
-            insert into integration.discogs_masters (id, original_year, read_at)
+            insert into integration.discogs_master_years (id, original_year, read_at)
             values (%(id)s, %(original_year)s, %(read_at)s)
             on conflict (id) do update set original_year = excluded.original_year, read_at = excluded.read_at
             returning id;

@@ -427,8 +427,7 @@ def _infer(connection: Any, library_id: int, songs: Iterable[Mapping[str, object
     params = {"library_id": library_id, "artists": [key[0] for key in keys], "titles": [key[1] for key in keys],
               "album_id": album_id, "now": now, "reason": WORK_LINK_MISSING}
     connection.execute(_INFER_SQL, params)
-    connection.execute(_FLAG_SQL, params)
-    connection.execute(_UNFLAG_SQL, params)
+    connection.execute(_FLAG_ALBUMS_SQL, params)
 
 
 _REQUEST_TAGS_SQL = _active_library_cte() + """
@@ -918,8 +917,9 @@ _INFER_SQL = """
         evidence_recording_mbid = excluded.evidence_recording_mbid, evidence_count = excluded.evidence_count
 """
 
-# The albums those songs are on, and the album just worked out.
-_FLAGGED_ALBUMS = """
+# The albums those songs are on, and the album just worked out: one with an inferred work link is flagged, any other
+# loses the flag. One statement, so the albums are read once; no album is in both parts.
+_FLAG_ALBUMS_SQL = """
     with albums as (
       select distinct local_albums.id, local_albums.library_id, local_albums.album_key
       from (
@@ -944,21 +944,18 @@ _FLAGGED_ALBUMS = """
           on inferred.library_id = identity.library_id and inferred.recording_mbid = identity.recording_mbid
         where tracks.album_id = albums.id
         offset 0)
+    ), unflagged as (
+      delete from library.musicbrainz_contribution_flags flags
+      using albums
+      where flags.library_id = albums.library_id and flags.album_key = albums.album_key
+        and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason = %(reason)s
+        and not exists (select 1 from inferred_albums where inferred_albums.id = albums.id)
     )
-"""
-_FLAG_SQL = _FLAGGED_ALBUMS + """
     insert into library.musicbrainz_contribution_flags (
       library_id, target_kind, album_key, source, reason, created_at, updated_at)
     select albums.library_id, 'album', albums.album_key, 'automatic', %(reason)s, %(now)s, %(now)s
     from albums join inferred_albums on inferred_albums.id = albums.id
     on conflict (library_id, album_key, source, reason) where target_kind = 'album' do nothing
-"""
-_UNFLAG_SQL = _FLAGGED_ALBUMS + """
-    delete from library.musicbrainz_contribution_flags flags
-    using albums
-    where flags.library_id = albums.library_id and flags.album_key = albums.album_key
-      and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason = %(reason)s
-      and not exists (select 1 from inferred_albums where inferred_albums.id = albums.id)
 """
 
 # Two statements, so that the one a song page waits for reads only the works it asked for.

@@ -753,6 +753,41 @@ def test_a_stored_release_keeps_its_images_and_renews_the_names_its_card_shows(s
         assert (release["images"], release["genre_pill_names"]) == (kept, [style.lower(), "broad genre"])
 
 
+@pytest.mark.parametrize("years_first", [True, False])
+def test_the_masters_years_and_main_releases_have_a_table_each_whichever_was_made_first(seeded, years_first):  # noqa: F811
+    """0541 and 0777 both make integration.discogs_masters: 0540 and 0546 part what the two keep in it."""
+    url, *_seeded = seeded
+    masters = "select id, main_release_id from integration.discogs_masters order by id"
+    years = "select id, original_year from integration.discogs_master_years order by id"
+
+    def run(number):
+        [path] = Path("migrations/postgres").glob(f"{number}_*.sql")
+        with isolatedPostgres._connect(url) as connection:
+            connection.execute(path.read_text(encoding="utf-8"))
+            connection.commit()
+
+    rows(url, "drop table integration.discogs_master_years")
+    if years_first:
+        rows(url, "drop table integration.discogs_masters")
+        run("0541")
+        rows(url, "insert into integration.discogs_masters (id, original_year, read_at)"
+                  " values (77, 1998, %(now)s), (78, null, %(now)s)", {"now": NOW})
+    else:
+        rows(url, "insert into integration.discogs_masters (id, refreshed_at) values (79, %s)", (NOW,))
+        run("0540")
+        run("0541")
+    rows(url, "delete from library.musicbrainz_correction_refresh_marks")
+    for _again in range(2):
+        run("0546")
+        assert rows(url, years) == ([{"id": 77, "original_year": 1998}, {"id": 78, "original_year": None}]
+                                    if years_first else [])
+        assert rows(url, masters) == ([] if years_first else [{"id": 79, "main_release_id": None}])
+    assert rows(url, "select 1 from library.musicbrainz_correction_refresh_marks") == [], "the move compares nothing again"
+    assert {row["column_name"] for row in rows(
+        url, "select column_name from information_schema.columns where table_schema = 'integration'"
+             " and table_name = 'discogs_masters'")} == {"id", "main_release_id", "refreshed_at"}
+
+
 def test_the_masters_original_year_is_read_once_and_proposed_for_the_tags(seeded):  # noqa: F811
     url, _lookups, artists, albums = seeded
 
@@ -763,7 +798,7 @@ def test_the_masters_original_year_is_read_once_and_proposed_for_the_tags(seeded
     known = {**edition(600, SONG, master=77, artists=[{"id": 52, "name": "Vela unknown"}]), "title": "Album unknown"}
     discogs = Masters({600: known}, found=[{"id": 600, "title": "Vela unknown - Album unknown"}])
     compare(url, artists["unknown"], discogs)
-    assert rows(url, "select id from integration.discogs_masters") == [], "no certain release yet"
+    assert rows(url, "select id from integration.discogs_master_years") == [], "no certain release yet"
     rows(url, "insert into library.local_album_discogs_lookups (library_id, album_key, state, discogs_release_id,"
               " searched_signature, observed_at) select library_id, album_key, 'found', 600, 'x', %s"
               " from library.local_albums where id = %s", (NOW, albums["unknown"]))
@@ -782,7 +817,7 @@ def test_the_masters_original_year_is_read_once_and_proposed_for_the_tags(seeded
     compare(url, artists["unknown"], discogs)
     compare(url, artists["unknown"], discogs)
     assert discogs.calls[asked:] == [("master", 77)], "the year alone is asked for: the edition's answer stands"
-    assert rows(url, "select id, original_year from integration.discogs_masters") == [{"id": 77, "original_year": 1998}]
+    assert rows(url, "select id, original_year from integration.discogs_master_years") == [{"id": 77, "original_year": 1998}]
     assert refreshed() == [{"current_value": "2015", "proposed_value": "1998", "mode": "auto"}]
     rows(url, "update library.local_albums set release_year = 1998 where id = %s", (albums["unknown"],))
     assert refreshed() == [], "the tags' year is followed"

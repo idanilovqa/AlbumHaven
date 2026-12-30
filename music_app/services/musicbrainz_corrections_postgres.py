@@ -273,7 +273,7 @@ _DISCOGS_RELEASE = f"""left join lateral (
                                  release.formats, release.master_id
                           from integration.discogs_releases release
                           where release.id = matched_id.id offset 0) stored_release
-      left join integration.discogs_masters masters on masters.id = stored_release.master_id
+      left join integration.discogs_master_years masters on masters.id = stored_release.master_id
       -- The album's one decision by its key, as a value: as an EXISTS test the planner may instead read every
       -- decision of the table once and look the album up in that.
       where (tag_source.source = 'discogs' and tag_source.reference = stored_release.id::text

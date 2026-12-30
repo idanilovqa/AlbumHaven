@@ -14,28 +14,31 @@
 --
 -- Rollback: the functions of the migrations named above, again.
 
--- 1. Only the join changes, in the definition the database holds now.
+-- 1. Only the join changes, in the definition the database holds now, wherever the function has it and however its
+--    lines are broken. A function without it, or with one left, stops the migration. (Where a condition asks something
+--    of one side alone, as for ended enrichment jobs, the join is planned as before; those change a few at a time.)
 do $$
 declare
   target record;
   definition text;
 begin
   for target in select * from (values
-      ('capture_relation_file_updates', 'relation_old_files o', 'join relation_new_files n using (id)'),
-      ('capture_loose_track_file_updates', 'loose_old_files o', 'join loose_new_files n using (id)'),
-      ('mark_file_identity_alias_albums', 'new_files n', 'join old_files o on o.id = n.id'),
-      ('mark_broken_file_companions', 'companion_old_files o', 'join companion_new_files n using (id)'),
-      ('capture_relation_album_statement', 'relation_old_rows o', 'join relation_new_rows n using (id)'),
-      ('capture_album_separation_changes', 'new_rows n', 'join old_rows o on o.id = n.id')
+      ('capture_relation_file_updates', 'relation_old_files\s+o', 'join\s+relation_new_files\s+n\s+using\s*\(id\)'),
+      ('capture_loose_track_file_updates', 'loose_old_files\s+o', 'join\s+loose_new_files\s+n\s+using\s*\(id\)'),
+      ('mark_file_identity_alias_albums', 'new_files\s+n', 'join\s+old_files\s+o\s+on\s+o\.id\s*=\s*n\.id'),
+      ('mark_broken_file_companions', 'companion_old_files\s+o', 'join\s+companion_new_files\s+n\s+using\s*\(id\)'),
+      ('capture_relation_album_statement', 'relation_old_rows\s+o', 'join\s+relation_new_rows\s+n\s+using\s*\(id\)'),
+      ('capture_album_separation_changes', 'new_rows\s+n', 'join\s+old_rows\s+o\s+on\s+o\.id\s*=\s*n\.id')
     ) as targets(function_name, one_side, other_side)
   loop
-    definition := pg_get_functiondef(format('library.%I()', target.function_name)::regprocedure);
-    if position(target.one_side || ' ' || target.other_side in definition) > 0 then
-      execute replace(definition, target.one_side || ' ' || target.other_side,
-                      target.one_side || ' full ' || target.other_side);
-    elsif position(target.one_side || ' full ' || target.other_side in definition) = 0 then
+    definition := regexp_replace(
+      pg_get_functiondef(format('library.%I()', target.function_name)::regprocedure),
+      '(' || target.one_side || '\s+)(' || target.other_side || ')', '\1full \2', 'g');
+    if definition ~ (target.one_side || '\s+' || target.other_side)
+       or definition !~ (target.one_side || '\s+full\s+' || target.other_side) then
       raise exception 'library.%() does not match its changed rows as expected', target.function_name;
     end if;
+    execute definition;
   end loop;
 end $$;
 

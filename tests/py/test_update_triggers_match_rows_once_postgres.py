@@ -3,11 +3,19 @@ updated first. A session keeps the plans of its first call, and the one made for
 of a later statement with each new one."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
+MIGRATION = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+             / "0982_match_changed_rows_without_comparing_each_with_each.sql")
+# How often each function matches its old and new rows by id.
+PLACES = {
+    "capture_relation_file_updates": 1, "capture_loose_track_file_updates": 1, "mark_file_identity_alias_albums": 1,
+    "mark_broken_file_companions": 1, "capture_relation_album_statement": 3, "capture_album_separation_changes": 6}
 ROWS = 3000
 UPDATES = {
     "local_track_files": "update library.local_track_files set metadata = metadata || '{\"seen\": true}'",
@@ -58,3 +66,25 @@ def test_a_large_update_costs_the_same_after_an_update_of_one_row(many_rows, tab
     slower = {name: (round(alone.get(name, 0), 1), round(ms, 1)) for name, ms in after_one.items()
               if ms > 5 * alone.get(name, 0) + 100}
     assert slower == {}, "trigger: ms in a new session, ms after an update of one row"
+
+
+def test_every_plain_join_is_changed_however_its_lines_are_broken(watcher_repair_inventory):  # noqa: F811
+    """Each function gets its plain joins back, half of them over two lines, and the migration runs again."""
+    by_id = r"full\s+join\s+\w+\s+\w\s+(using \(id\)|on o\.id = n\.id)"
+    counted = ("select proname as name, regexp_count(pg_get_functiondef(oid), %(by_id)s) as places from pg_proc"
+               " where pronamespace = 'library'::regnamespace and proname = any(%(names)s)")
+    names = {"by_id": by_id, "names": list(PLACES)}
+    with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        assert {row["name"]: row["places"] for row in connection.execute(counted, names)} == PLACES
+        for number, name in enumerate(PLACES):
+            definition = connection.execute("select pg_get_functiondef(%s::regprocedure) as text",
+                                            (f"library.{name}()",)).fetchone()["text"]
+            for join in ("using (id)", "on o.id = n.id"):
+                lines = [line.replace(" full join ", "\n        join " if number % 2 else " join ")
+                         if join in line else line for line in definition.split("\n")]
+                definition = "\n".join(lines)
+            connection.execute(definition)
+        assert {row["name"]: row["places"] for row in connection.execute(counted, names)} == dict.fromkeys(PLACES, 0)
+        connection.execute(MIGRATION.read_text(encoding="utf-8"))
+        assert {row["name"]: row["places"] for row in connection.execute(counted, names)} == PLACES
+        connection.rollback()

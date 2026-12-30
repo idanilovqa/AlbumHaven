@@ -1,5 +1,23 @@
+diff --git a/music_app/static/js/runtime/musicbrainz-corrections.js b/music_app/static/js/runtime/musicbrainz-corrections.js
+index 5ae911895..b4e2317df 100644
+--- a/music_app/static/js/runtime/musicbrainz-corrections.js
++++ b/music_app/static/js/runtime/musicbrainz-corrections.js
+@@ -1556,11 +1556,9 @@ function mountEditsQueueLists(keys) {
+   const samples = keys.map(sampleEditsQueueList).filter(Boolean);
+   let measured = false;
+   samples.forEach((sample) => {
+-    // While Settings is closed nothing can be measured: a kind that joins then takes the height measured last.
+-    const height = sample.item.height();
+-    sample.rowStride = height || editsQueueRowStride || undefined;
++    sample.rowStride = sample.item.height() || undefined;
+     const shown = sample.table.getBoundingClientRect();
+-    if (sample.key === 'flat' || !height || Math.abs(shown.width - editsQueueMeasuredWidth) < 1) return;
++    if (sample.key === 'flat' || !sample.rowStride || Math.abs(shown.width - editsQueueMeasuredWidth) < 1) return;
+     editsQueueMeasuredWidth = shown.width;
+     editsQueueTableRoom = shown.height - sample.body.getBoundingClientRect().height;
+     editsQueueRowStride = sample.rowStride;
 diff --git a/music_app/static/js/runtime/problematic-files-virtual-list.js b/music_app/static/js/runtime/problematic-files-virtual-list.js
-index 59456af7b..b433c4c6b 100644
+index 22712c20e..b433c4c6b 100644
 --- a/music_app/static/js/runtime/problematic-files-virtual-list.js
 +++ b/music_app/static/js/runtime/problematic-files-virtual-list.js
 @@ -304,8 +304,6 @@
@@ -11,13 +29,21 @@ index 59456af7b..b433c4c6b 100644
      const getStride = () => (
        horizontal ? Math.min(240, Math.max(1, Number(list.clientWidth) * 0.78)) + 8 : rowStride
      );
-@@ -321,12 +319,8 @@
+@@ -316,19 +314,13 @@
+     const readViewport = () => {
+       if (knownPlace) return knownPlace;
+       if (forcedOffset !== null) return { offset: forcedOffset, viewport: Number(global.innerHeight) };
+-      // Not drawn (its window is closed), a list has no place: read as the top of the screen, every list of the page
+-      // would mount a whole screen of rows, to drop them one list after another when the window opens again, and one
+-      // scrolled down would open without the rows it stands at. What opens the window calls `moved`.
+-      if (seenPlace && list.getClientRects?.().length === 0) return seenPlace;
+       if (scrollsItself) {
+-        seenPlace = horizontal
++        return horizontal
            ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
            : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
+-        return seenPlace;
        }
--      // Not drawn (its window is closed), a list has no place: read as the top of the screen, every list of the page
--      // would mount a whole screen of rows, to drop them one list after another when the window opens again.
--      if (seenPlace && list.getClientRects?.().length === 0) return seenPlace;
        const { top } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
 -      seenPlace = { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
 -      return seenPlace;
@@ -25,3 +51,15 @@ index 59456af7b..b433c4c6b 100644
      };
      const mountedRange = ({ offset, viewport, reach = viewport }) => (
        calculateRange({ count: items.length, offset, viewport: reach, stride: getStride(), overscan }));
+diff --git a/music_app/static/js/runtime/utility-loaders-and-cover-lookup.js b/music_app/static/js/runtime/utility-loaders-and-cover-lookup.js
+index 11af1c373..c5eba348e 100644
+--- a/music_app/static/js/runtime/utility-loaders-and-cover-lookup.js
++++ b/music_app/static/js/runtime/utility-loaders-and-cover-lookup.js
+@@ -2384,7 +2384,6 @@ function openUtilityModal({ resetSearch = false, resetSelection = true, forceLoa
+     clearBrowserTimeout(state.utility.pendingOpenLoadTimer);
+     state.utility.pendingOpenLoadTimer = 0;
+   }
+-  if (typeof placeUtilityListsOnOpening === 'function') placeUtilityListsOnOpening();
+   utilityOpenGeneration += 1;
+   scheduleUtilityModalOpenWorkAfterPaint(utilityOpenGeneration, forceLoad);
+ }

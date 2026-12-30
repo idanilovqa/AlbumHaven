@@ -12,7 +12,7 @@ BEFORE = Path(__file__).parent / "edits_queue_before"
 RUNTIME = ROOT / "music_app/static/js/runtime"
 SPEC = "musicbrainzCorrections.spec.js"
 LIST_SPECS = ["problematicFilesVirtualFocus.spec.js", "problematicListSelectionLeaves.spec.js", "scrollBarHeld.spec.js"]
-CHANGED = re.compile(r"musicbrainz-corrections|problematic-files-virtual-list|ProblematicFilesVirtualList|edits-queue-filter|performance-times|performance-limit-rules|test-data-matrix"
+CHANGED = re.compile(r"musicbrainz-corrections|utility-renderers-and-actions|utility-loaders-and-cover-lookup|problematic-files-virtual-list|ProblematicFilesVirtualList|edits-queue-filter|performance-times|performance-limit-rules|test-data-matrix"
                      r"|editsQueueLongAlbums|performanceFixtures|utilityEditsQueue")
 
 
@@ -37,10 +37,10 @@ def component(name, grep=None, specs=(SPEC,)):
     run([*command, *(["--grep", grep] if grep else [])], name, r"^\s*\d+\) |^\s*\d+ (passed|failed|flaky|skipped)|Error: |Expected|Received|Drawn in")
 
 
-def without_the_cure(action):
-    kept = {path: path.read_bytes() for path in (RUNTIME / "musicbrainz-corrections.js", RUNTIME / "problematic-files-virtual-list.js")}
+def without_the_cure(action, patch="without-the-cure.patch"):
+    kept = {path: path.read_bytes() for path in (RUNTIME / name for name in ("musicbrainz-corrections.js", "problematic-files-virtual-list.js", "utility-loaders-and-cover-lookup.js"))}
     try:
-        run(["git", "apply", "--ignore-whitespace", str(BEFORE / "without-the-cure.patch")], "take the cure out", r".")
+        run(["git", "apply", "--ignore-whitespace", str(BEFORE / patch)], f"take out: {patch}", r".")
         action()
     finally:
         for path, content in kept.items():
@@ -55,6 +55,9 @@ def test_print_the_results(capsys):
         node(list(dict.fromkeys(named)), "new code, all files that name a changed file")
         component("new code, every component test of the queue")
         component("new code, the other tests of the shared list", specs=LIST_SPECS)
-        without_the_cure(lambda: component("without the cure", "twelve open kinds|first rows are drawn at once"))
+        without_the_cure(lambda: component("without the cure", "twelve open kinds|a queue that got shorter"))
+        without_the_cure(lambda: component("without the cure, Problematic Files", "closed while scrolled down", LIST_SPECS[:1]))
+        without_the_cure(lambda: component("first form", "twelve open kinds|a queue that got shorter"), "first-form.patch")
+        without_the_cure(lambda: component("first form, Problematic Files", "closed while scrolled down", LIST_SPECS[:1]), "first-form.patch")
         for script in ("scripts/ci/validate-functional-shards.cjs", "scripts/check-e2e-production-parity.cjs", "scripts/ci/validate-performance-matrix.cjs"):
             run(["node", script], script, r".", 15)

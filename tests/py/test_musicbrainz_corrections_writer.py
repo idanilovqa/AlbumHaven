@@ -1229,7 +1229,7 @@ def test_the_folder_a_found_tracks_row_shows_is_the_one_its_file_goes_to(custom)
     album = _found_album()
     album["rows"][0].update(move_folder="2019 - - Northern Tales", move_folder_custom=custom, folder_year=2019,
                             folder_artist=None, folder_album="Northern Tales", folder_edition=None, folder_compilation=True)
-    page = _page_album({"album_title": "Northern Tales", **album["rows"][0], "rows": album["rows"]}, None)
+    page = _page_album({"album_title": "Northern Tales", "tag_title": "Northern Tales", **album["rows"][0], "rows": album["rows"]}, None)
     [row] = page["rows"]
     shown = row["move_folder"] if row["move_folder_custom"] else page["folder_name"]
     assert shown == ("2019 - - Northern Tales" if custom else "2019 - Various Artists - Northern Tales")

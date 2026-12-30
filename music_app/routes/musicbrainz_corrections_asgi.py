@@ -57,8 +57,9 @@ _FINISHED_ROW_FIELDS = ("made", "old_file")
 # Only on some rows: a change stored since the queue was read; one change of the album artist and its tracks' artists;
 # why its last write left it as it was; the folder an album's outside files leave, and the path of the one they move to;
 # what the songs' sound found: "sound" is an album's release and how many songs are on it, "found_by" a loose track's.
-# "undo_ref": the write that wrote it, for its Undo; "shown": a waiting change the app shows already.
-_OPTIONAL_ROW_FIELDS = (*_FINISHED_ROW_FIELDS, "undo_ref", "shown", "late", "artists_joined", "reason", "move_from", "move_home", "sound", "found_by")
+# "undo_ref": the write that wrote it, for its Undo; "shown": the app shows the change while it waits; "held": it waits
+# because its write was taken back; "to_write": Write to files writes it next; "shown_only": it never does.
+_OPTIONAL_ROW_FIELDS = (*_FINISHED_ROW_FIELDS, "undo_ref", "shown", "held", "to_write", "shown_only", "late", "artists_joined", "reason", "move_from", "move_home", "sound", "found_by")
 # A picked row is named by its change; a decision names at most a page of them.
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")

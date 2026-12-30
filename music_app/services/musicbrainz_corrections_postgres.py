@@ -1906,9 +1906,9 @@ _KEEP_STEP_FAILURES_SQL = _LISTED_SQL + f"""
     returning kept.album_key;
 """
 _STEP_ALBUMS_SQL = "select distinct album_key from library.musicbrainz_file_steps where id = any(%(step_ids)s::bigint[]);"
-# A page's rows by album first (each naming its kind), then each listed album's own facts by its keys, once. A track
-# row names its track by its tag title; an untagged track is disc 1, or disc 0 beside a tagged disc (as _SYNC_SQL
-# places it): the album's titles come by place ("disc:track"), read from the album's track index, and _kind_albums
+# A page's rows by album first (each naming its kind), then each listed album's own facts by its keys, once. The album,
+# its artist and a track row's track are named as the app shows them now; an untagged track is disc 1, or disc 0 beside a
+# tagged disc (as _SYNC_SQL places it): the album's titles come by place ("disc:track"), read from the album's track index, and _kind_albums
 # gives each row its own and lists the album under each of its kinds. No two sets of the page are joined to each
 # other: every step reads by a key, so the work is the page's rows and its albums' tracks whatever row counts the
 # planner expects.
@@ -1928,8 +1928,15 @@ def _kind_page_sql(*, filtered: bool = False) -> str:
                                       -- A finished change is a row of another table.
                                       'row_id', case when listed.old_files is null then listed.id end,
                                       'undo_ref', listed.undo_ref,
-                                      -- Whether the app shows a waiting change already.
-                                      'shown', listed.state = 'pending' and (listed.held or {_shown_waiting_sql("listed")}),
+                                      -- Whether the app shows a change while it waits (of an approved one: once it
+                                      -- waits again), and whether it waits because its write was taken back.
+                                      'shown', listed.state in ('pending', 'approved')
+                                               and (listed.held or {_shown_waiting_sql("listed")}),
+                                      'held', listed.state = 'pending' and listed.held,
+                                      -- What Write to files counts (_WRITE_GROUP_SQL), and what it never writes.
+                                      'to_write', listed.state in ('approved', 'applied') and not listed.shown_only
+                                                  and (listed.chosen or {_WRITES_AUTOMATIC_SQL}),
+                                      'shown_only', listed.shown_only,
                                       'old_files', listed.old_files, 'extra', listed.extra,
                                       'reason', case when listed.state in ('approved', 'applied')
                                                 then coalesce(removal.reason, {_failure_sql("listed")})
@@ -1963,8 +1970,9 @@ def _kind_page_sql(*, filtered: bool = False) -> str:
       and (%(patterns)s::text[] is null or listed.search_text like all(%(patterns)s::text[]))
     group by listed.library_id, listed.album_key
     )
-    select grouped.album_key, local.title as album_title, artists.name as artist_name,
-           local.release_year as year,
+    select grouped.album_key, coalesce(local.corrected_title, local.title) as album_title,
+           coalesce(local.corrected_album_artist, artists.name) as artist_name,
+           local.title as tag_title, local.release_year as year,
            local.cover_path, stored.source, stored.release_mbid::text as release_mbid, stored.discogs_release_id,
            coalesce(placed.track_count, 0) as track_count,
            {_FOLDER_FACTS_SQL},
@@ -1989,7 +1997,7 @@ def _kind_page_sql(*, filtered: bool = False) -> str:
       from (
         select placed.disc_number, placed.track_number, min(placed.title) as title, count(*) as tracks
         from (
-          select tracks.track_number, tracks.title,
+          select tracks.track_number, coalesce(tracks.corrected_title, tracks.title) as title,
                  case when coalesce(tracks.disc_number, 0) > 0 then tracks.disc_number
                       when bool_or(coalesce(tracks.disc_number, 0) > 0) over () then 0
                       else 1 end as disc_number
@@ -2865,20 +2873,22 @@ def _hand_over_sheets(connection: Any, album_ids: list[int]) -> None:
 
 def _page_album(album: dict[str, object], sort_title: str | None) -> dict[str, object]:
     """A _KIND_PAGE_SQL row as the queue lists the album; ``sort_title`` None is the groups' own (0768): the
-    album's title, lower case, at most 256 characters."""
+    album's title by its tags, lower case, at most 256 characters."""
     rows = _json(album["rows"])
     # A found track's album folder: the name the app gives it, unless the user named it.
     named = album_folder_name(album)
     for fact in ("folder_year", "folder_artist", "folder_album", "folder_edition", "folder_compilation"):
         album.pop(fact, None)
-    title = str(album["album_title"] or "").lower()[:256] if sort_title is None else sort_title
+    tagged = str(album.pop("tag_title") or "").lower()[:256]
+    title = tagged if sort_title is None else sort_title
     return {**album, "rows": rows, "sort_title": title,
             **({"folder_name": named} if any(row["field"] == "folder" for row in rows) else {})}
 
 
-def _page_statement(queue_filter: QueueFilter | None) -> tuple[str, dict[str, object]]:
-    """The statement of a page's rows, and the values a filtered one adds."""
-    return (_KIND_PAGE_SQL, {}) if queue_filter is None else (_FILTERED_PAGE_SQL, queue_filter.params)
+def _page_statement(queue_filter: QueueFilter | None, *, may_write: bool) -> tuple[str, dict[str, object]]:
+    """The statement of a page's rows, and the values it takes beside the page's own; a filtered one adds the filter's."""
+    given = {"may_write": may_write}
+    return (_KIND_PAGE_SQL, given) if queue_filter is None else (_FILTERED_PAGE_SQL, {**given, **queue_filter.params})
 
 
 def _connect_for_page(database_url: str) -> Any:
@@ -3179,7 +3189,7 @@ class MusicBrainzCorrectionsPostgresRepository:
         matched than that."""
         with self._connect_for_page(self._database_url) as connection:
             words = {f"word{number}": pattern for number, pattern in enumerate(patterns)}
-            statement, wanted = _page_statement(queue_filter)
+            statement, wanted = _page_statement(queue_filter, may_write=self._may_write)
             found = [_row_mapping(row) for row in connection.execute(*((
                 _search_albums_sql(len(patterns)), {**words, "limit": int(limit) + 1}) if queue_filter is None else (
                 _filtered_search_albums_sql(len(patterns)), {
@@ -3225,7 +3235,7 @@ class MusicBrainzCorrectionsPostgresRepository:
                   limit: int, now: datetime, queue_filter: QueueFilter | None = None) -> dict[str, dict[str, object]]:
         """``listed`` albums as pages by kind: the kept ones' rows in one read by their keys."""
         kept = [entry for entry in listed if entry["kept"]]
-        statement, wanted = _page_statement(queue_filter)
+        statement, wanted = _page_statement(queue_filter, may_write=self._may_write)
         albums = {(album["kind"], album["album_key"]): album for row in (connection.execute(
             statement, {"sections": [section], "kinds": list(kinds), "now": now, "patterns": None, **wanted,
                         "album_keys": sorted({entry["album_key"] for entry in kept})}).fetchall() if kept else ())

@@ -577,9 +577,51 @@ const EDITS_QUEUE_TAGS = new Set(['album', 'edition', 'album_artist', 'title', '
   'track_number', 'year', 'disc_subtitle']);
 function editsQueueWhereText(row) {
   if (!EDITS_QUEUE_TAGS.has(row.field) || row.save_id || ['track_order', 'broken_file', 'loose_track'].includes(row.kind)) return '';
-  const app = row.state === 'undone' || (row.state === 'pending' && !row.shown) ? 'old' : 'new';
-  const file = row.state === 'written' ? 'new' : row.state === 'approved' ? 'at the next write' : 'old';
-  return `App: ${app} · File: ${file}`;
+  const file = row.state === 'written' ? 'new' : row.to_write ? 'at the next write' : 'old';
+  return `App: ${editsQueueAppShows(row) ? 'new' : 'old'} · File: ${file}`;
+}
+
+// Whether the app shows a row's new value: not of an undone change, and of a waiting one where the server says so, or
+// where only its write was taken back (`held`).
+const editsQueueAppShows = (row) => row.state !== 'undone' && (row.state !== 'pending' || Boolean(row.shown || row.held));
+
+// A row's change once decided, as a fresh read of the queue gives it. An approved change of the automatic ones is applied
+// again. Write to files writes what was approved, but for a change it never writes; one that a Redo made automatic
+// again only where it writes those. After a Redo, or an approval that ends a taken back write's wait, the page does not
+// know whether the app would show the change if it waited again (`shown_unknown`).
+function editsQueueDecidedRow(row, action) {
+  const state = action === 'redo' ? editsQueueRedoneState(row)
+    : action === 'approve' ? (row.mode === 'auto' ? 'applied' : 'approved')
+      : action === 'undo' ? 'undone' : 'pending';
+  const stands = state === 'approved' || (state === 'applied' && (action === 'approve' || editsQueueWritesAutomatic()));
+  return { ...row, state, section: state === 'applied' ? 'applied' : action === 'redo' ? 'review' : row.section,
+    held: action === 'undo-write', to_write: stands && !row.shown_only,
+    shown_unknown: action === 'redo' || Boolean(row.held) };
+}
+
+// The names a row shows its album and song by, by the field that changes them.
+const EDITS_QUEUE_NAMED_BY = { title: 'track_title', album: 'album_title', album_artist: 'artist_name' };
+const editsQueueNameKey = (row, field) => JSON.stringify([field, row.album_key,
+  ...(field === 'title' ? [Number(row.disc_number || 0), Number(row.track_number || 0)] : [])]);
+
+// Every loaded row names its album and song as the app shows them once the `decided` rows stand as they are now: the
+// other changes of the same album or song too. The Flat view keeps an album where it stood (`placed_by`). A loose track
+// goes by its tags until they are written.
+function renameEditsQueueRows(decided) {
+  const albums = new Set(decided.map((row) => row.album_key));
+  const names = new Map(decided.filter((row) => EDITS_QUEUE_NAMED_BY[row.field] && row.kind !== 'loose_track' && !row.save_id
+    && (row.field !== 'title' || row.track_number))
+    .map((row) => [editsQueueNameKey(row, row.field), editsQueueAppShows(row) ? row.proposed_value : row.current_value]));
+  if (!names.size) return;
+  Object.values(editsQueue.pages).forEach((page) => {
+    page.rows = page.rows.map((row) => {
+      if (!albums.has(row.album_key)) return row;
+      const changed = Object.entries(EDITS_QUEUE_NAMED_BY).map(([field, name]) => [name, names.get(editsQueueNameKey(row, field))])
+        .filter(([name, now]) => now !== undefined && now !== row[name] && (name !== 'track_title' || row.track_number));
+      return changed.length ? { ...row, placed_by: row.placed_by || [row.artist_name || '', row.album_title || ''],
+        ...Object.fromEntries(changed) } : row;
+    });
+  });
 }
 
 // A row's buttons tell its state: a change waiting for approval shows its Approve (solid once approved), one applied
@@ -996,7 +1038,7 @@ function readEditsQueueUnreadable(kind) {
 
 // Flat lists every change by album, then track, so a track's changes sit together (a title losing its
 // "feat. …" beside the credit naming them), each still its own row.
-const editsQueueFlatOrder = (row) => [row.artist_name || '', row.album_title || '', row.album_key,
+const editsQueueFlatOrder = (row) => [...(row.placed_by || [row.artist_name || '', row.album_title || '']), row.album_key,
   Number(row.disc_number || 0), Number(row.members?.[0]?.track_number || row.track_number || 0), row.field];
 
 function compareEditsQueueFlat(left, right) {
@@ -2663,7 +2705,8 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   // The selection these rows were decided from is done with; one made elsewhere stays.
   const chosen = editsQueueSelectedRows().some((row) => ids.has(row.id)) ? [...editsQueue.selected] : [];
   // Read beside the decision, so the row waits for no second answer. One that fails: the queue is read again.
-  const placed = action === 'redo' ? readEditsQueueRedonePlace(rows).catch(() => null) : false;
+  const placed = ['redo', 'approve'].includes(action) && !rests.length
+    ? readEditsQueueDecidedPlace(rows.map((row) => editsQueueDecidedRow(row, action)), rows).catch(() => null) : false;
   let sent = 0;
   let decided = 0;
   for (const body of bodies) {
@@ -2694,11 +2737,12 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   chosen.forEach((id) => editsQueue.selected.delete(id));
   if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
   const place = await placed;
-  // Read again: a change that is no longer suggested, a redone one whose place is not known, one undone while the filter
-  // shows "Undone", which lists it among the applied ones, and an untagged folder's album or artist: decided for one
-  // song, it is decided for all of them.
+  // Read again: a change that is no longer suggested, one whose place is not known, one undone while the filter shows
+  // "Undone", which lists it among the applied ones, an untagged folder's album or artist: decided for one song, it is
+  // decided for all of them, and one waiting again of which only the server knows whether the app shows it.
   const moved = (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
-    || (action === 'redo' && (decided < rows.length || place === null))
+    || place === null || (action === 'redo' && decided < rows.length)
+    || (action === 'unapprove' && rows.some((row) => row.shown_unknown))
     || (action === 'undo' && editsQueue.filter.states.includes('undone') && rows.some((row) => row.section === 'review'));
   if (moved || editsQueueRegroups(rows, ids)) {
     await readEditsQueueAgain();
@@ -2706,35 +2750,35 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   }
   await changeEditsQueueRows((row) => {
     if (!ids.has(row.id)) return [row];
-    const next = action === 'redo' ? editsQueueRedoneState(row)
-      : { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
+    const next = editsQueueDecidedRow(row, action);
     // An undone waiting row leaves the queue; an undone automatic one stays in its history.
     // So does one that is no longer the filter's.
-    if ((next === 'undone' && row.section === 'review') || !editsQueueFilterKeeps(next)) return [];
-    // A redone change that needed approval waits in the other section again.
-    return [{ ...row, state: next, ...(action === 'redo' && next !== 'applied' ? { section: 'review' } : {}) }];
-  }, release, place);
+    if ((next.state === 'undone' && row.section === 'review') || !editsQueueFilterKeeps(next.state, next.to_write)) return [];
+    return [next];
+  }, release, place, rows.map((row) => editsQueueDecidedRow(row, action)));
 }
 
 // A redone change as the server stores it: an automatic one is applied again, one that needed approval is approved, and
 // a split or a conversion waits for its own dialog.
 const editsQueueRedoneState = (row) => (row.mode === 'auto' ? 'applied' : ['split', 'convert'].includes(row.field) ? 'pending' : 'approved');
 
-// Where a redone change goes in its kind's page of the waiting section, in the server's own order: the album listed
-// after its own one (`before`), read by the place of its album. False: the change moves nowhere, or stands beside
-// others of its album. Null: rows of several albums or kinds to place; the queue is read again for those.
-async function readEditsQueueRedonePlace(rows, stateOf = editsQueueRedoneState) {
-  const moving = rows.filter((row) => stateOf(row) !== 'applied' && editsQueueFilterKeeps(stateOf(row)));
+// Where changes go that a decision moves to the other section (`decided`: the `rows` as they are then): in their kind's
+// page of it, in the server's own order, before the album listed after their own one (`before`), read by the place of
+// their album. False: they move nowhere, or stand beside others of their album. Null: rows of several albums or kinds to
+// place; the queue is read again for those.
+async function readEditsQueueDecidedPlace(decided, rows) {
+  const moving = decided.filter((row, index) => row.section !== rows[index].section && editsQueueFilterKeeps(row.state, row.to_write));
   if (!moving.length) return false;
-  if (moving.some((row) => row.album_key !== moving[0].album_key)) return null;
+  const [{ section }] = moving;
+  if (moving.some((row) => row.album_key !== moving[0].album_key || row.section !== section)) return null;
   const [kind, ...others] = [...new Set(moving.map((row) => row.kind))].filter((name) => {
-    const listed = editsQueue.pages[`review:${name}`]?.rows || [];
+    const listed = editsQueue.pages[`${section}:${name}`]?.rows || [];
     return listed.length && !listed.some((row) => row.album_key === moving[0].album_key);
   });
   if (!kind) return false;
   if (others.length) return null;
   const after = encodeURIComponent(JSON.stringify([moving[0].sort_title, moving[0].album_key]));
-  const next = await readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=review&after=${after}&limit=1${
+  const next = await readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}&after=${after}&limit=1${
     editsQueueFilterParam()}`);
   return { kind, before: next.albums?.[0]?.album_key ?? null };
 }
@@ -2779,8 +2823,9 @@ function moveEditsQueueRowsBetweenSections(place) {
 }
 
 // The loaded rows as `change` returns each (none: it left the queue), every page and the selection of the others kept.
-async function changeEditsQueueRows(change, release = () => {}, place = null) {
+async function changeEditsQueueRows(change, release = () => {}, place = null, decided = []) {
   Object.values(editsQueue.pages).forEach((page) => { page.rows = page.rows.flatMap(change); });
+  renameEditsQueueRows(decided);
   moveEditsQueueRowsBetweenSections(place);
   // A read of the queue on its way may have started before this change.
   if (editsQueue.loading) editsQueue.outdated = true;
@@ -2962,16 +3007,23 @@ async function undoEditsQueueWrittenCue(row) {
 // undone. Any other gives its album another key, or its songs other places.
 const EDITS_QUEUE_PLACED_TAGS = new Set(['title', 'artist', 'disc_subtitle', 'disc_total']);
 
-// The written rows of `ids` once their write is undone: the change itself again, waiting (`held`: the app still shows
+// The written `rows` once their write is undone: the change itself again, waiting (`held`: the app still shows
 // it) or undone. One undone that needed approval leaves the queue, unless the filter lists what was undone.
-function showEditsQueueWritesUndone(ids, held, release, place) {
+function showEditsQueueWritesUndone(rows, held, release, place) {
+  const ids = new Set(rows.map((row) => row.id));
+  const undone = (row) => editsQueueUndoneWrite(row, held);
   return changeEditsQueueRows((row) => {
     if (!ids.has(row.id)) return [row];
-    const { undo_ref: _write, ...change } = row;
-    const back = { ...change, state: held ? 'pending' : 'undone', ...(held ? { section: 'review', shown: true } : {}) };
+    const back = undone(row);
     const leaves = !held && row.mode !== 'auto' && !editsQueue.filter.states.includes('undone');
     return leaves || !editsQueueFilterKeeps(back.state) ? [] : [{ ...back, id: editsQueueRowId(back) }];
-  }, release, place);
+  }, release, place, rows.map(undone));
+}
+
+// A written row once its write is undone: waiting again (`held`: the file alone has its old value back) or undone.
+function editsQueueUndoneWrite(row, held) {
+  const { undo_ref: _write, ...change } = editsQueueDecidedRow(row, held ? 'undo-write' : 'undo');
+  return { ...change, ...(held ? { section: 'review' } : {}) };
 }
 
 // Undo, or Undo write (`held`), of written tags: each album's write puts back the picked changes' old values in the
@@ -2982,7 +3034,7 @@ async function undoEditsQueueWrites(written, held) {
   rows.forEach((row) => writes.set(row.undo_ref, [...(writes.get(row.undo_ref) || []), row]));
   const release = holdEditsQueueRows(rows);
   // Read beside the undo, so the row waits for no second answer. One that fails: the queue is read again.
-  const placed = held ? readEditsQueueRedonePlace(rows, () => 'pending').catch(() => null) : false;
+  const placed = held ? readEditsQueueDecidedPlace(rows.map((row) => editsQueueUndoneWrite(row, held)), rows).catch(() => null) : false;
   const undone = [];
   for (const [ref, own] of writes) {
     for (let start = 0; start < own.length; start += EDITS_QUEUE_PICK_LIMIT) {
@@ -3014,7 +3066,7 @@ async function undoEditsQueueWrites(written, held) {
       // The same change suggested again beside it: both are one row now.
       && !listed.has(editsQueueRowId({ ...row, undo_ref: undefined }));
     if (place !== null && undone.every(stands) && !editsQueueRegroups(undone, ids)) {
-      await showEditsQueueWritesUndone(ids, held, release, place);
+      await showEditsQueueWritesUndone(undone, held, release, place);
     } else {
       await readEditsQueueAgain();
     }

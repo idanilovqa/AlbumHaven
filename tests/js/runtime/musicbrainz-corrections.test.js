@@ -1838,9 +1838,10 @@ test('each state of a tag row has its own buttons, with no word for what they te
   const row = (changes) => ({ ...WRITTEN_ROW, undo_ref: undefined, ...changes });
   const shown = (given) => [text(context.buildEditsQueueRowActionsHtml(given)).trim(), context.editsQueueWhereText(given)];
   assert.deepEqual(shown(row({ state: 'applied' })), ['Applied Undo', 'App: new · File: old']);
+  assert.deepEqual(shown(row({ state: 'applied', to_write: true })), ['Applied Undo', 'App: new · File: at the next write']);
   assert.deepEqual(shown(row({ state: 'pending', section: 'review', shown: true })), ['Approve Undo', 'App: new · File: old']);
   assert.deepEqual(shown(row({ state: 'pending', section: 'review', shown: false })), ['Approve Undo', 'App: old · File: old']);
-  assert.deepEqual(shown(row({ state: 'approved', section: 'review' })), ['Approve Undo', 'App: new · File: at the next write']);
+  assert.deepEqual(shown(row({ state: 'approved', section: 'review', to_write: true })), ['Approve Undo', 'App: new · File: at the next write']);
   assert.deepEqual(shown(WRITTEN_ROW), ['Undo write Undo', 'App: new · File: new']);
   assert.deepEqual(shown(row({ state: 'undone' })), ['Undone Redo', 'App: old · File: old']);
   const pressed = (state) => context.buildEditsQueueRowActionsHtml(row({ state, section: 'review' })).match(/aria-pressed="(\w+)"/)[1];
@@ -1857,6 +1858,80 @@ test('each state of a tag row has its own buttons, with no word for what they te
 });
 
 const HISTORY_UNDO = 'POST /api/musicbrainz/corrections/history/undo';
+
+test('where the library only shows its corrections, a redone automatic change is written by nothing, and an approved one is', () => {
+  const { context } = loadContext();
+  const row = { ...titleRow(5, 'quay dusk', 'Quay Dusk'), state: 'undone', section: 'applied' };
+  assert.equal(context.editsQueueWhereText(context.editsQueueDecidedRow(row, 'redo')), 'App: new · File: old');
+  assert.equal(context.editsQueueWhereText(context.editsQueueDecidedRow({ ...row, state: 'pending', section: 'review', held: true }, 'approve')),
+    'App: new · File: at the next write');
+  assert.equal(context.editsQueueWhereText(context.editsQueueDecidedRow({ ...row, mode: 'review', shown_only: true }, 'redo')), 'App: new · File: old');
+});
+
+test('an album renamed by a press stands where it stood in the Flat view', async () => {
+  const album = (key, title) => ({ ...ALBUM, album_key: key, album_title: title, sort_title: title, rows: [
+    { ...titleRow(0, title, `Zither ${title}`), field: 'album', track_title: null, state: 'undone' }] });
+  const { context } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED, kinds: [{ kind: 'case', albums: 2, rows: 2 }] } },
+    'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: { ...REVIEW, kinds: [], pages: {} } },
+    'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200, body: { albums: [album('amber', 'amber'), album('harbour', 'harbour')], next_after: null } },
+    'POST /api/musicbrainz/corrections/rows/redo': { status: 200, body: { decided: 1 } } });
+  await context.loadUtilityEditsQueue(true);
+  const listed = () => Array.from(context.editsQueueFlatRows(), (row) => row.album_title);
+  assert.deepEqual(listed(), ['amber', 'harbour']);
+  await context.decideEditsQueueRows('redo', [context.editsQueueFlatRows()[0]]);
+  assert.deepEqual(listed(), ['Zither amber', 'harbour']);
+});
+
+// One table for the page right after a press and for each fresh read of the queue (tests/py/edits_queue_presses.py).
+const PRESSES = JSON.parse(read('tests/fixtures/edits-queue-row-after-each-press.json'));
+for (const [presses, mode] of [['automatic', 'auto'], ['written_undone', 'auto'], ['waiting', 'review']]) {
+  for (const [field, name] of [['title', 'track_title'], ['album', 'album_title'], ['album_artist', 'artist_name']]) {
+    test(`right after each press a row of the ${name} says what a fresh read of the queue says (${presses})`, async () => {
+      const steps = PRESSES[presses];
+      const named = (value) => (value === 'new' ? 'Quay Dusk' : 'quay dusk');
+      const { state, section } = steps[0].row;
+      const change = { ...titleRow(field === 'title' ? 5 : 0, 'quay dusk', 'Quay Dusk'), field, mode, state,
+        track_title: field === 'title' ? named(steps[0].row.named) : null, ...(state === 'written' ? { undo_ref: 'tags:12' } : {}) };
+      // A second change of the same song or album is named with it; one of another album is not.
+      const beside = { ...change, field: field === 'title' ? 'artist' : 'year', current_value: 'a', proposed_value: 'b', state: 'applied', undo_ref: undefined };
+      const album = { ...ALBUM, album_key: 'night', sort_title: 'night', ...(field === 'title' ? {} : { [name]: named(steps[0].row.named) }) };
+      const kinds = [{ kind: 'case', albums: 2, rows: 3 }];
+      const pages = { case: { albums: [{ ...album, rows: [change, beside] }, { ...ALBUM, album_key: 'other', sort_title: 'other', [name]: 'quay dusk', rows: [beside] }], next_after: null } };
+      const sections = { review: { kinds: [], pages: {} }, applied: { kinds: [], pages: {} }, [section]: { kinds, pages } };
+      // "Write in tags": Write to files writes the automatic changes too.
+      const answers = { section: 'all', write_count: 0, settings: APPLIED.settings, sections,
+        choices: [{ key: 'to_write', label: 'To be written', states: ['state_applied', 'state_chosen'] }] };
+      const { context } = queueContext({ [`GET ${QUEUE_URL}`]: { status: 200, body: answers },
+        [HISTORY_UNDO]: { status: 200, body: { undone: true } },
+        ...Object.fromEntries(['approve', 'unapprove', 'undo', 'redo'].map((action) => [`POST /api/musicbrainz/corrections/rows/${action}`, { status: 200, body: { decided: 1 } }])) },
+      { allowed: ['library.files.edit_tags'] });
+      context.historyUndoStates = () => ({});
+      // Only the counts are read after a press: they say nothing of a row.
+      const answer = context.fetch;
+      context.fetch = (url, options) => (String(url).includes('collapsed=') ? answer(QUEUE_URL, options).then((response) => ({ ...response,
+        json: async () => ({ ...answers, sections: { review: { kinds, pages: {} }, applied: { kinds, pages: {} } } }) })) : answer(url, options));
+      await context.loadUtilityEditsQueue(true);
+      requests.length = 0;
+      const rows = () => context.editsQueueListedRows().filter((row) => row.album_key === 'night');
+      const pressed = () => rows().find((row) => row.field === field);
+      const says = (row) => {
+        const [, app, file] = context.editsQueueWhereText(row).match(/^App: (.+) · File: (.+)$/);
+        return { state: row.state, section: row.section, app, file, named: row[name] === 'Quay Dusk' ? 'new' : 'old' };
+      };
+      for (const { press, row: expected } of steps) {
+        // An album's own written title goes back with its album's key: the queue is read again for it.
+        if (press && pressed().state === 'written' && field !== 'title') await context.showEditsQueueWritesUndone([pressed()], press === 'undo-write', undefined, false);
+        else if (press && pressed().state === 'written') await context.undoEditsQueueWrites([pressed()], press === 'undo-write');
+        else if (press) await context.decideEditsQueueRows(press, [pressed()]);
+        assert.deepEqual(says(pressed()), expected, String(press));
+        assert.equal(rows().find((row) => row.field === beside.field)[name], named(expected.named), `beside it, after ${press}`);
+        assert.equal(context.editsQueueListedRows().find((row) => row.album_key === 'other')[name], 'quay dusk', 'another album keeps its names');
+      }
+      assert.equal(requests.filter(([method, url]) => method === 'GET' && url === QUEUE_URL && !steps.length).length, 0);
+    });
+  }
+}
+
 function writtenQueue(answer, routes = {}) {
   const written = (track, ref) => ({ ...titleRow(track, `quay ${track}`, `Quay ${track}`), state: 'written', undo_ref: ref });
   const queue = queueContext({

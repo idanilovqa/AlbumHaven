@@ -15,15 +15,15 @@ from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionServ
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from music_app.services.musicbrainz_history_undo import HistoryUndo
 from tests.e2e.support import isolatedPostgres
+from tests.py.edits_queue_presses import KEYS, PRESSES, row_says
 from tests.py.test_edits_always_save_rows_postgres import (  # noqa: F401 (live fixture)
     ALBUM, ARTIST, TITLES, _file_title, _rows, edit_route)
 from tests.py.test_edits_queue_writes_its_own_song_postgres import _publish
-from tests.py.test_musicbrainz_corrections_postgres import BOX, _credit, _medium, _store_release
+from tests.py.test_musicbrainz_corrections_postgres import BOX, _credit, _medium, _store_release, library_writes_tags
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
 from tests.py.test_undone_field_follows_written_title_postgres import CORRECTED, _matched, _tags
 
 SONG = f"{TITLES[0]}!"
-KEYS = ("album_key", "field", "disc_number", "track_number", "current_value", "proposed_value")
 
 
 @pytest.fixture
@@ -139,6 +139,21 @@ def test_undo_takes_back_the_files_tag_and_the_apps_title(written):
     assert written.listed()["title"]["state"] == "undone"
     _write_due(written)
     assert _file_title(written.song) == TITLES[0]
+
+
+@pytest.mark.parametrize("presses", ["automatic", "written_undone"])
+def test_a_written_titles_row_is_read_after_each_press_as_the_page_shows_it_then(written, presses):
+    library_writes_tags(written.route.setup_url, True)
+    for step in PRESSES[presses]:
+        row, press = written.listed()["title"], step["press"]
+        if row["state"] == "written" and press:
+            assert written.undo(row, held=press == "undo-write") == {"undone": True}
+        elif press:
+            assert written.service.decide_rows(action=press, section=row["section"], actor_account_id=None,
+                                               rows=[{key: row[key] for key in KEYS}]) == 1
+        now = written.listed()["title"]
+        assert row_says(now, "track_title") == step["row"], press
+        assert (now["track_title"] == _shown_title(written)) and bool(now["held"]) == (press == "undo-write"), press
 
 
 def test_an_album_title_goes_back_with_its_albums_key_and_ends_the_write(written):

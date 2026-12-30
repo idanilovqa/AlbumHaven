@@ -121,7 +121,7 @@ def _row_place(row):
 def _page(setup_url, sql, section):
     with isolatedPostgres._connect(setup_url) as connection:
         return [dict(row) for row in connection.execute(sql, {
-            "section": section, "sections": [section], "patterns": None, "kinds": KINDS, "now": NOW,
+            "section": section, "sections": [section], "patterns": None, "kinds": KINDS, "now": NOW, "may_write": True,
             "album_keys": [f"page::{number}" for number in range(1, PAGE_ALBUMS + 1)]}).fetchall()]
 
 
@@ -142,6 +142,11 @@ def test_the_page_statement_answers_as_the_one_before_it_for_every_kind_disc_and
         # Nor the write that wrote a row (none did here), nor whether the app shows a waiting change already.
         assert {row.pop("undo_ref") for album in listed for row in album["rows"]} == {None}
         assert {row.pop("shown") for album in listed for row in album["rows"]} <= {False, section == "review"}
+        # Nor did it give the title by the tags beside the one the app shows: the same, with nothing corrected.
+        assert all(album.pop("tag_title") == album["album_title"] for album in listed)
+        # Nor what Write to files writes next: nothing here, waiting or applied where files are not written.
+        assert {row.pop(name) for name in ("held", "to_write", "shown_only") for album in listed
+                for row in album["rows"]} == {False}
         # Nor did it name its rows: a Shift-click covers no change stored after the list was read, told by their ids.
         with isolatedPostgres._connect(setup_url) as connection:
             stored = {row["id"]: (row["album_key"], *_row_place(row)) for row in map(dict, connection.execute(
@@ -163,11 +168,41 @@ def test_the_page_statement_answers_as_the_one_before_it_for_every_kind_disc_and
         assert all(json.loads(album)["track_count"] >= 4 for album in after)
 
 
+def test_an_album_its_artist_and_its_songs_are_named_as_the_app_shows_them(monkeypatch):
+    setup_url, _repository, _ids, _albums = _seed(monkeypatch)
+    _add_queue_albums(setup_url, 1, 2)
+
+    def named():
+        [album] = [album for read in _page(setup_url, store._KIND_PAGE_SQL, "review") if read["album_key"] == "page::1"
+                   for album in store._kind_albums(read)][:1]
+        return album["album_title"], album["artist_name"]
+
+    def songs():
+        return {(row["disc_number"], row["track_number"]): row["track_title"]
+                for section in ("review", "applied") for read in _page(setup_url, store._KIND_PAGE_SQL, section)
+                if read["album_key"] == "page::1" for album in store._kind_albums(read) for row in album["rows"]
+                if row["track_title"]}
+
+    tagged, tagged_songs = named(), songs()
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set corrected_title = 'Harbour Meadow',"
+                           " corrected_album_artist = 'Copper Tide' where album_key = 'page::1'")
+        connection.execute("update library.local_tracks set corrected_title = 'Salt Roads ' || id where album_id ="
+                           " (select id from library.local_albums where album_key = 'page::1')")
+    assert named() == ("Harbour Meadow", "Copper Tide") != tagged
+    now = songs()
+    assert tagged_songs and now.keys() == tagged_songs.keys()
+    # The order, and the cursor of the next page, stay those of the stored groups: by the title in the tags.
+    [read] = [read for read in _page(setup_url, store._KIND_PAGE_SQL, "review") if read["album_key"] == "page::1"]
+    assert store._page_album(store._kind_albums(read)[0], None)["sort_title"] == tagged[0].lower()
+    assert all(title.startswith("Salt Roads ") for title in now.values())
+
+
 def _work(setup_url, section):
     """Every row the statement's steps produced or threw away, over all their repeats: its executor work."""
     with isolatedPostgres._connect(setup_url) as connection:
         plan = connection.execute("explain (analyze, format json) " + store._KIND_PAGE_SQL, {
-            "section": section, "sections": [section], "patterns": None, "kinds": KINDS, "now": NOW,
+            "section": section, "sections": [section], "patterns": None, "kinds": KINDS, "now": NOW, "may_write": True,
             "album_keys": [f"page::{number}" for number in range(1, PAGE_ALBUMS + 1)]}).fetchone()
     top = next(iter(dict(plan).values()))[0]["Plan"]
 

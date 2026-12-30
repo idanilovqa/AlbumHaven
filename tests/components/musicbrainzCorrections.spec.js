@@ -2705,14 +2705,14 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
           release_mbid: '00000000-0000-4000-8000-0000000000c2', ...given };
         return { ...made, id: editsQueueRowId(made) };
       };
-      const applied = [row(1, 'lantern song', 'Lantern Song', { state: 'applied' }),
+      const applied = [row(1, 'lantern song', 'Lantern Song', { state: 'applied', to_write: true }),
         row(5, 'low tide', 'Low Tide', { state: 'written', undo_ref: 'tags:12' }),
         row(6, 'ferry bell', 'Ferry Bell', { state: 'undone' }),
         row(7, 'the long way over the copper hills', 'The Long Way Over the Copper Hills', { state: 'written', undo_ref: 'tags:12' })];
       // Capitals alone apply by themselves: only another title waits for its Approve.
       const review = [row(2, 'Harbour Song', 'Quiet Water', { section: 'review', state: 'pending', shown: true }),
         row(3, 'the window', 'Only at First Light', { section: 'review', state: 'pending', shown: false }),
-        row(4, 'Old Mine Road', 'Copper Hills', { section: 'review', state: 'approved' })];
+        row(4, 'Old Mine Road', 'Copper Hills', { section: 'review', state: 'approved', to_write: true })];
       const kinds = (rows) => [{ kind: rows[0].kind, albums: 1, rows: rows.length }];
       Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 2, selected: new Set(),
         sections: { review: kinds(review), applied: kinds(applied) }, kinds: [{ kind: 'track_title', albums: 1, rows: 3, sections: ['review'] },
@@ -2725,7 +2725,7 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     await expect(rows).toHaveCount(7);
     // No word stands for what a button tells.
     await expect(rows.getByText(/\b(Waiting|Approved|Written)\b/)).toHaveCount(0);
-    for (const [song, label, buttons, where, approved] of [['Lantern Song', 'Applied', ['Undo'], 'App: new · File: old'],
+    for (const [song, label, buttons, where, approved] of [['Lantern Song', 'Applied', ['Undo'], 'App: new · File: at the next write'],
       ['Quiet Water', null, ['Approve', 'Undo'], 'App: new · File: old', false],
       ['Only at First Light', null, ['Approve', 'Undo'], 'App: old · File: old', false],
       ['Copper Hills', null, ['Approve', 'Undo'], 'App: new · File: at the next write', true],

@@ -24,12 +24,15 @@ function editsQueueFilterBody() {
 const editsQueueFilterParam = () => Object.entries(editsQueueFilterBody() || {})
   .filter(([, names]) => names.length).map(([name, names]) => `&${name}=${encodeURIComponent(names.join(','))}`).join('');
 
+// Whether Write to files writes the automatic changes too ("Write in tags"), as the choice of what it writes says.
+const editsQueueWritesAutomatic = () => (editsQueue.choices || [])
+  .some(({ key, states: held }) => key === 'to_write' && held.includes('state_applied'));
+
 // Whether a change decided just now is still one of the filter's.
-function editsQueueFilterKeeps(state) {
+function editsQueueFilterKeeps(state, toWrite = false) {
   const { states } = editsQueue.filter;
-  const automatic = (editsQueue.choices || []).some(({ key, states: held }) => key === 'to_write' && held.includes('state_applied'));
   const found = { pending: ['pending'], approved: ['to_write'], undone: ['undone'],
-    applied: ['applied', ...(automatic ? ['to_write'] : [])] }[state] || [];
+    applied: ['applied', ...(editsQueueWritesAutomatic() || toWrite === true ? ['to_write'] : [])] }[state] || [];
   return !states.length || found.some((key) => states.includes(key));
 }
 

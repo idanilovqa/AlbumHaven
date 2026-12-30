@@ -192,7 +192,8 @@ class _Library:
         # One row that answers every read of this repository for one album.
         return _Result([{
             "ready": True, "automatic": True,
-            "album_id": 1, "library_id": 1, "album_key": "album-1", "album_title": "Album 1", "title": "Album 1",
+            "album_id": 1, "library_id": 1, "album_key": "album-1", "album_title": "Album 1", "tag_title": "Album 1",
+            "title": "Album 1",
             "release_title": "Album 1", "artist_name": None, "year": 1999, "cover_path": None, "sort_title": "album 1",
             "page_key": "album-1", "page_title": "album 1",
             "signature": "new", "stored_signature": "old", "release_mbid": None, "rows": [], "kind": (params.get("kinds") or ["case"])[0],

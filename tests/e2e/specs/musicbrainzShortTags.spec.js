@@ -103,6 +103,15 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await utilityTabBarActions.openTab('problematic-files');
     await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
   };
+  // Found by its name: albums looked up meanwhile join the list and move its rows, and a search leaves none to scroll past.
+  const findAlbum = async (name) => {
+    await utilityProblematicFilesActions.search(name);
+    await utilityProblematicFilesActions.waitForSearchResults(name);
+  };
+  const selectAlbum = async (name) => {
+    await findAlbum(name);
+    await utilityProblematicFilesActions.selectAlbumByTitle(name);
+  };
   const openArtist = async (name) => {
     await galleryActions.goto('/?surface=albums');
     await galleryActions.waitForGalleryReady();
@@ -121,7 +130,7 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await utilityTabBarActions.openTab('problematic-files');
     await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
     await utilityProblematicFilesActions.applySingleProblemFilter(NOT_FOUND);
-    await utilityProblematicFilesActions.selectAlbumByTitle(album);
+    await selectAlbum(album);
     await expect(tab.detailTitle).toHaveText(album, { timeout: 60000 });
     expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual(listed);
     await expect(tab.detailMetaLines.filter({ hasText: 'MusicBrainz' })).toHaveText(['MusicBrainz suggests the matches below.']);
@@ -154,7 +163,7 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await openArtist(band.name);
     await openProblems();
     await utilityProblematicFilesActions.applySingleProblemFilter(NOT_FOUND);
-    await utilityProblematicFilesActions.selectAlbumByTitle(album);
+    await selectAlbum(album);
     await expect(tab.detailTitle).toHaveText(album, { timeout: 60000 });
     expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual(listed);
     await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
@@ -162,13 +171,15 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
 
   await stepLogger.step('An album without another tag is listed for a correction once a suggested release has half of its songs', async () => {
     await utilityProblematicFilesActions.applySingleProblemFilter('Data Correction Needed');
-    await utilityProblematicFilesActions.selectAlbumByTitle(unlabelled);
+    await selectAlbum(unlabelled);
     await expect(tab.detailTitle).toHaveText(unlabelled, { timeout: 60000 });
     expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual([
       { text: `${other.title} ${other.artist} · ${other.year} · 12 tracks 9 of 18 tracks agree`, pages: [group(other)] }]);
   });
 
   await stepLogger.step('On a phone the album\'s page lists them whole too, and Back returns to the albums', async () => {
+    await utilityProblematicFilesActions.clearProblemFilter('Data Correction Needed');
+    await findAlbum(album);
     await page.setViewportSize({ width: 390, height: 844 });
     await utilityProblematicFilesActions.openAlbumOnPhone(album);
     await readsWhole('phone-390');

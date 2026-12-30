@@ -838,13 +838,13 @@ def test_startup_recovery_claims_one_intent_at_a_time_before_reconciling(monkeyp
             pass
         def load_unfinished_intents(self, **_kwargs):
             return [{"id": "one"}, {"id": "two"}]
-        @contextmanager
         def files_saved_since(self, _intent_id):
             return set()
 
         def exceptions_set_since(self, _intent_id):
             return {}
 
+        @contextmanager
         def claim_unfinished_intent(self, intent_id, **_kwargs):
             events.append(("claim", intent_id))
             try:
@@ -918,13 +918,13 @@ def test_the_catch_up_rolls_back_a_prepared_intent_whose_files_were_put_back(mon
         def __init__(self, _config):
             pass
 
-        @contextmanager
         def files_saved_since(self, _intent_id):
             return set()
 
         def exceptions_set_since(self, _intent_id):
             return {}
 
+        @contextmanager
         def claim_unfinished_intent(self, intent_id, **_kwargs):
             yield dict(prepared, id=intent_id)
 

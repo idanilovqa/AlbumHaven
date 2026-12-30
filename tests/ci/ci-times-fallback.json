@@ -6,7 +6,7 @@
     "note": "Read only when no store can be restored. Shared-app batch members share their batch's measured span equally.",
     "browserMeasuredFrom": "pr-gates runs 51163929914 (attempt 1), 51154232605, 51153287462, 51153258270: each spec file's summed test durations from the list reporter; a job's setup is its wall time less its tests over its workers, the middle five samples kept",
     "functionalMeasuredFrom": "pr-gates runs 51163929914 (attempt 1) and 51154232605: each case the median of its passing blob results; invocation setup each later invocation's wall less its tests (as functional-times-report.cjs measures it); job setup each passing job's wall less its longest lane so predicted, the middle five kept",
-    "functionalEstimated": "Not yet measured on a full run, so it carries its file's median time until a run has timed it: FTC-IAR-W31, FTC-COVERS-075, FTC-GALLERY-PUBLICATION-003, FTC-MBID-075"
+    "functionalEstimated": "Not yet measured on a full run, so it carries its file's median time until a run has timed it: FTC-IAR-W31, FTC-COVERS-075, FTC-GALLERY-PUBLICATION-003"
   },
   "units": {
     "performance:album-title-search": [
@@ -1168,6 +1168,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/editTagsLayoutVisibility.spec.js|FTC-TAGS-049 a desktop owner sees and opens Edit Tags on Album Details, also after widening a page loaded at 800 px, and the phone width hides it": [
       4.8
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/galleryBehindOverlays.spec.js|FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation is not scrolled by wheel, touch, keys or a turn begun before, keeps its place and width, and scrolls again once the last one is closed": [
+      78.6
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/galleryCoverStability.spec.js|FTC-COVERS-014 keeps a decoded gallery cover stable across real gallery interactions": [
       9.4

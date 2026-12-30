@@ -2,6 +2,8 @@
 work before the commit, the albums it empties and the COMMIT itself."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from music_app.services import edit_tag_timings, saved_duplicate_results, scan_cache_persistence, user_titled_albums
@@ -85,8 +87,14 @@ def test_a_save_works_out_each_songs_path_and_destination_once(monkeypatch):
     rows = [{"private_path": path, "track_id": number, "album_id": 5, "album_key": "harbourline::low tide",
              "album_owner": "Harbourline", "track_metadata": {}} for number, path in enumerate(paths, 1)]
     built, asked = [], []
-    real_path, real_name = scan_cache_persistence.Path, scan_cache_persistence.joined_album_name
-    monkeypatch.setattr(scan_cache_persistence, "Path", lambda path: built.append(path) or real_path(path))
+    real_name = scan_cache_persistence.joined_album_name
+
+    class Counted(type(Path())):
+        def __new__(cls, path):
+            built.append(path)
+            return super().__new__(cls, path)
+
+    monkeypatch.setattr(scan_cache_persistence, "Path", Counted)
     monkeypatch.setattr(scan_cache_persistence, "joined_album_name",
                         lambda entry: asked.append(entry) or real_name(entry))
 

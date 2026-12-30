@@ -1321,6 +1321,18 @@
         ]
       ]
     },
+    "library.musicbrainz_write_tries": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ],
+        [
+          "track_id",
+          "track"
+        ]
+      ]
+    },
     "library.musicbrainz_written_cue_sheets": {
       "owner": [
         [

@@ -190,6 +190,27 @@ def test_live_a_change_no_longer_found_goes_but_a_written_or_undone_one_stays(wa
     assert _kept(fixture, written) == {"title": (f"Harbour Glass {written}", None)}
 
 
+def test_live_an_approval_stands_while_the_tag_is_the_one_it_was_given_for(watcher_repair_inventory):
+    """A later look-up may be surer of the same change, find none or find another value: none of them takes the user's approval back. Once the
+    tag itself is another, the change is done or void."""
+    fixture = watcher_repair_inventory
+    surer, unfound, retagged, other = _seeded(fixture, "review", "review", "review", "review")
+    _run(fixture, "update library.local_track_musicbrainz_corrections set decision = 'approved'")
+
+    _found_again(fixture, surer, _title(surer))
+    _found_again(fixture, unfound, ("year", "", "1998", "certain"))
+    _found_again(fixture, retagged, title=f"Harbour Glass {retagged}")
+    _found_again(fixture, other, _title(other, "Harbour Glass, Part Two"))
+
+    assert _kept(fixture, surer) == {"title": (f"Harbour Glass {surer}", "approved")}
+    assert _kept(fixture, unfound) == {"title": (f"Harbour Glass {unfound}", "approved"), "year": ("1998", None)}
+    assert _kept(fixture, retagged) == {}
+    assert _kept(fixture, other) == {"title": (f"Harbour Glass {other}", "approved")}
+    owed = {row["track_id"]: [change["field"] for change in row["changes"]]
+            for row in _edits(fixture).due(limit=5) if row["changes"][0]["field"] == "title"}
+    assert set(owed) >= {surer, unfound, other}, "all three are still written"
+
+
 def test_live_a_track_without_an_album_is_edited_unless_it_lies_beside_an_album_with_ordered_covers(
         watcher_repair_inventory):
     fixture = watcher_repair_inventory

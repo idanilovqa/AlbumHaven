@@ -9,14 +9,18 @@ const TAG_PREFIX = 'genre pills fixture';
 export const GENRE_PILLS_ARTIST = 'Functional Balance Artist 03';
 // The first album's genres, most votes first, then the tags: one classed as a genre (shown last, by its votes), one
 // mood and one never classified (neither shown).
-export const MANY_GENRES = ['art rock', 'progressive rock', 'symphonic rock', 'jazz fusion', 'krautrock',
+// Some are stored with capitals: their labels read in lower case all the same.
+const STORED_MANY_GENRES = ['Art Rock', 'Progressive Rock', 'symphonic rock', 'jazz fusion', 'krautrock',
   'space rock', 'psychedelic rock'];
+const asLabels = (names) => names.map((name) => name.toLowerCase());
+export const MANY_GENRES = asLabels(STORED_MANY_GENRES);
 export const GENRE_TAG = `${TAG_PREFIX} neo-prog`;
 export const MOOD_TAG = `${TAG_PREFIX} wistful`;
 export const UNCLASSIFIED_TAG = `${TAG_PREFIX} seen live`;
 export const ONE_GENRE = ['art rock'];
 // Short enough to stand together on the line of a desktop's Album Details header.
-export const SIX_SHORT_GENRES = ['art rock', 'folk', 'pop rock', 'ambient', 'soul', 'indie pop'];
+export const STORED_SIX_SHORT_GENRES = ['IDM', 'Folk', 'Pop Rock', 'ambient', 'soul', 'indie pop'];
+export const SIX_SHORT_GENRES = asLabels(STORED_SIX_SHORT_GENRES);
 
 const sql = (value) => `'${String(value).replaceAll("'", "''")}'`;
 
@@ -47,7 +51,7 @@ export async function seedGenrePillsFixture({ firstGenres } = {}) {
     ), groups as (
       insert into integration.musicbrainz_release_groups (mbid, title, genres, tags, refreshed_at)
       select md5('genre-pills-rg-' || album_key)::uuid, '${PREFIX} ' || n,
-             case when n = 1 then ${sql(genres(firstGenres || MANY_GENRES))} else ${sql(genres(ONE_GENRE))} end::jsonb,
+             case when n = 1 then ${sql(genres(firstGenres || STORED_MANY_GENRES))} else ${sql(genres(ONE_GENRE))} end::jsonb,
              case when n = 1 then ${sql(tags)} else '[]' end::jsonb, now()
       from picked returning mbid
     ), decisions as (

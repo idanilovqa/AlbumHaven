@@ -1416,7 +1416,8 @@ def test_a_right_cover_nothing_free_speaks_against_is_right_as_before_after_anot
                        library.id) == [{"free_look": False, "asked_from_state": None, "asked_from_priority": None}]
 
 
-def test_a_right_cover_is_left_alone_while_its_albums_match_stays_or_goes_and_can_be_brought_back_by_key(library):
+@pytest.mark.parametrize("back_by", ["the next match", "key"])
+def test_a_right_cover_is_left_alone_while_its_albums_match_stays_or_goes_and_comes_back_by_the_next_match_or_by_key(library, back_by):
     _found_right_for_another_release(library)
     before = _waits(library)
     # Every run writes its decision again; another certainty is no other release, and a match taken away tells nothing.
@@ -1424,10 +1425,13 @@ def test_a_right_cover_is_left_alone_while_its_albums_match_stays_or_goes_and_ca
     library.run("update library.local_album_musicbrainz_releases set certainty_tier = 'cautious', uncertain_evidence = array['lengths']"
                 " where album_key = %s", library.key)
     assert _waits(library) == before
-    library.undecided()
+    library.undecided()  # The row is deleted, as when the user unlinks the album.
     assert _waits(library) == before
 
-    library.run("select library.look_again_at_right_covers(%s, array[%s]::text[])", library.library_id, library.key)
+    if back_by == "key":
+        library.run("select library.look_again_at_right_covers(%s, array[%s]::text[])", library.library_id, library.key)
+    else:
+        library.matched()
     assert _waits(library) == {"state": "waiting", "priority": 3, "by_id_done": False, "free_look": True}
 
 

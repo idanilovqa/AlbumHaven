@@ -28,7 +28,7 @@ from typing import Any
 
 from music_app.services.artist_credit_parts import collapsed_credit, credit_artists_sql
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql
-from music_app.services.musicbrainz_correction_kinds import credited_album_artist
+from music_app.services.musicbrainz_correction_kinds import credited_album_artist, in_own_letters
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows, artist_not_shown_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _connect, _row_mapping
 from music_app.services.postgres_connections import gallery_addition_connection
@@ -89,7 +89,7 @@ def _apply_credited_artist(album: MutableMapping[str, object]) -> None:
     artist = album.get("musicbrainz_artist") or {}
     # A split name's label ("Twin Name (Poland)") gives way only to a really different credit.
     if shown and not (artist.get("group_label") and shown == artist.get("canonical_name")):
-        album["display_artist"] = shown
+        album["display_artist"] = in_own_letters(album.get("album_artist"), shown)
 
 
 def apply_correction_display(connection: Any, album: MutableMapping[str, object], *, album_id: object,
@@ -171,7 +171,8 @@ _PAYLOAD_SQL = _active_library_cte() + """
      and (jsonb_array_length(releases.artist_credit) > 1
           or releases.artist_credit -> 0 ->> 'name' is distinct from releases.artist_credit -> 0 ->> 'artist_name')
     left join library.local_album_latin_titles latin
-      on latin.album_id = albums.id and latin.source_title = albums.title and latin.latin is not null
+      on latin.album_id = albums.id and latin.source_title = coalesce(albums.corrected_title, albums.title)
+     and latin.latin is not null
     cross join lateral (select case when decision.state = 'release' then decision.edition_placement
                                     else """ + discogs_edition_sql("albums", "edition_placement") + """ end
                                  as edition_placement) placed
@@ -250,8 +251,9 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
     ``display_year`` from its stored corrected values, only when they differ from what it shows
     (album keys, sorting and the tag fields are unchanged), ``display_edition_year`` beside the
     original year, ``artist_corrected`` where the shown artist is a correction,
-    ``title_latin`` (with ``title_latin_language``) when its tag title
-    shows and has a stored Latin form, ``display_edition``, the edition its title loses, ``card_edition``, the edition a card names (only
+    ``title_latin`` (with ``title_latin_language``) when the title it shows, the
+    corrected one or the tag's, has a stored Latin form, ``display_edition``, the edition its title loses,
+    ``card_edition``, the edition a card names (only
     while the library holds another edition of the album), ``edition_on_tracks`` where Album Details heads the edition's own
     songs with its name, and ``album_artist_mbid``, the MusicBrainz artist the album resolves to
     (its own identity, else its artist's match), by which a gallery header joins only one artist's spellings, and
@@ -278,13 +280,13 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
             album["has_musicbrainz_id"] = True
         if row.get("corrected_title") and row["corrected_title"] != album.get("name"):
             album["display_title"] = row["corrected_title"]
-        elif row.get("title_latin"):
+        if row.get("title_latin"):
             album["title_latin"] = row["title_latin"]
             # D2 row 21: the language Settings "Exclude languages" hides it by.
-            album["title_latin_language"] = latin_form_language(album.get("name"),
+            album["title_latin_language"] = latin_form_language(row.get("corrected_title") or album.get("name"),
                                                                 evidence=row.get("title_latin_evidence") or "")
         credited = credited_artist_name(row.get("artist_credit"))
-        shown = row.get("corrected_album_artist") or credited
+        shown = row.get("corrected_album_artist") or in_own_letters(album.get("album_artist"), credited or "")
         if shown and shown != album.get("album_artist"):
             album["display_artist"] = shown
             if row.get("corrected_album_artist"):

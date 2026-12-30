@@ -3024,9 +3024,11 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     # 15,000 albums, and never more than 3.
     assert max(value_index_blocks) <= 3 * value_index_blocks[0], value_index_blocks
     # A batch is 250 albums of 250 artists, by key. The albums go round the artists, so by batch n each artist
-    # has ceil(250 n / artists) albums and that many gallery entries a header; its relation entries do not grow
-    # with its albums, but from its second album on a batch reads, deletes and rewrites them. The multiples of
-    # the first batch are provisional: they are set from the hosted record of this test at 15,000 albums.
+    # has ceil(250 n / artists) albums and that many gallery entries a header. The multiple of the first batch is
+    # provisional: it is set from the hosted record of this test at 15,000 albums. An artist's relation entries
+    # do not grow with its albums: one in each of four sections. A batch of new artists finds none to read, so
+    # the first batch is no measure of the others: from its second album on an artist's entries are found,
+    # deleted and rewritten, 20 or 21 rows an artist, all by key. One read of every entry would add 6,000.
     #
     # The gallery entries have one accepted read beyond the keyed ones. library.patch_gallery_membership reads
     # its affected artists' entries on a cached generic plan; chosen while the table was nearly empty, that
@@ -3048,7 +3050,7 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     assert all(rows <= headers * scope_entries + 3 * gallery[0] * most
                for rows, scope_entries, most in zip(gallery, replayed, albums_an_artist)), (headers, gallery)
     for read in relation_entries:
-        assert max(read) <= 7 * read[0], read  # 5.0 and 5.9 times by key, 8.9 and 10.9 times with every entry read
+        assert max(read) <= 6 * 4 * scoped.REPLAY_BATCH_ALBUMS, read  # 5,250 and 5,000 by key
     assert len(batches) == result["replayed"]["batches"] >= albums // scoped.REPLAY_BATCH_ALBUMS
     steps = [update["step"] for _, update in batches]
     assert steps == sorted(steps) and batches[-1][1] == {

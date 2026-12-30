@@ -7,14 +7,18 @@ when the ones before it found nothing:
 
 1. the releases already fetched, their headings read as the files that join the tracks under them, and the album
    without the karaoke or instrumental copies of its own songs (no request);
-2. every edition of a fetched release's master, the one with the files' count and lengths first;
+2. every edition of a fetched release's master, those likeliest the files' own first;
 3. the artist with a song's exact title, for an album titled otherwise;
-4. the artist's discography, the releases of the album's years first.
+4. the artist's discography, the releases nearest the album's year first;
+5. the one release read of the artist's that is titled otherwise and has every song's title, each file longer, or each
+   shorter, by a few seconds;
+6. the one release read of the artist's that has the files' lengths under translated titles (``translated``).
 """
 from __future__ import annotations
 
 import re
 
+from music_app.services.country_names import country_name
 from music_app.services.musicbrainz_discogs_fallback import (
     _FREE_TEXT_RELEASES,
     _FREE_TEXT_RESULTS,
@@ -29,20 +33,26 @@ from music_app.services.musicbrainz_discogs_fallback import (
     discogs_search_title,
 )
 from music_app.services.musicbrainz_enrichment import album_level
-from music_app.services.musicbrainz_evidence import RELEASE_IN_SEVERAL_FILES, fold, name_keys, year_of
+from music_app.services.musicbrainz_evidence import (
+    RELEASE_IN_SEVERAL_FILES, alternate_version, fold, name_keys, year_of)
 from music_app.services.musicbrainz_release_identity import sampled_titles
 from music_app.services.musicbrainz_track_order import file_runs, release_signals
+from music_app.services.release_versions import marked_files, mostly_other_recordings, whole_performance
 
-# All the requests one album may cost here, and of them: the editions of one master, the masters asked for them, the
-# songs searched by title and the releases read for each, and the releases read of a discography.
+# All the requests one album may cost here, and of them: the editions compared of one master, the masters asked for
+# them, the songs searched by title and the releases read for each. A discography is read while requests are left.
 MAX_FURTHER_REQUESTS = 40
 MAX_EDITIONS = 20
 _MAX_MASTERS = 2
 _MAX_SONGS = 2
 _MAX_SONG_RELEASES = 3
-_MAX_DISCOGRAPHY = 6
 # A release titled otherwise is the album from this many songs.
 _FEWEST_SONGS = 3
+# Lengths alone name a release from this many songs, each this close in seconds, as for a MusicBrainz release group
+# (musicbrainz_enrichment._translated).
+_FEWEST_LENGTHS = 8
+_TRANSLATED_SECONDS = 2
+TRANSLATED_TITLES = "translated_titles"
 NOT_AUDIO = ("dvd", "blu-ray", "vhs", "video")
 _SONGS_AGREE = frozenset({"track_list", "track_count"})
 _ALL_AGREES = _SONGS_AGREE | {"durations"}
@@ -51,7 +61,14 @@ _ALL_AGREES = _SONGS_AGREE | {"durations"}
 _ONLY_NEAR = frozenset({"superset", "bonus_extras", "incomplete", "partial_copy", "renamed_track", "length_offset",
                         "speed_shifted"})
 _KARAOKE = re.compile(r"\s*[-–—(\[~〜（]?\s*(?:instrumental|karaoke|off[ -]?vocal|カラオケ|インスト(?:ゥルメンタル)?)"
-                      r"(?:\s+(?:version|ver\.?|mix|track))?\s*[)\]~〜）]?\s*$", re.IGNORECASE)
+                      r"(?:\s+(?:version|ver\.?|mix|track))?\s*[-–—)\]~〜）]?\s*$", re.IGNORECASE)
+# The kinds of medium MusicBrainz's and Discogs' format names say ("12\" Vinyl" and "LP" are both vinyl).
+_MEDIA = {kind: re.compile(rf"(?<!\w)(?:{words})(?!\w)", re.IGNORECASE) for kind, words in {
+    "cd": "cd|cdr|sacd|hdcd|shm-cd", "vinyl": "vinyl|lp|7\"|10\"|12\"|shellac", "cassette": "cassette|cass",
+    "file": "file|digital media"}.items()}
+_COPIES = re.compile(r"(\d+)\s*x")
+# Discogs' own words for a country MusicBrainz gives as a code.
+_COUNTRY_CODES = {"UK": "GB", "USA": "US"}
 
 
 def further_release(album: dict[str, object], fetched: list, *, discogs, artist_known: bool = True,
@@ -66,6 +83,8 @@ def further_release(album: dict[str, object], fetched: list, *, discogs, artist_
              "editions": search.editions, "by_song": search.by_song}
     if artist_known:
         steps["discography"] = lambda: search.discography({} if artists is None else artists)
+        steps["length_offset"] = search.at_an_offset
+        steps[TRANSLATED_TITLES] = search.translated
     try:
         for name, step in steps.items():
             if found := step():
@@ -86,8 +105,9 @@ def closest_edition(album: dict[str, object], found: dict[str, object], *, disco
     if fits_whole(album, found) or not found.get("discogs_master_id") or not lengths_known(album, found):
         return {"classification": "found", "album": found}
     search = _Search(album, [], discogs)
+    search.releases[int(found["discogs_release_id"])] = {"tracks": found["tracks"]}
     try:
-        better = search.edition_of(int(found["discogs_master_id"]), besides={int(found["discogs_release_id"])})
+        better = search.edition_of(int(found["discogs_master_id"]))
     except _Failure as failure:
         return {"classification": failure.classification}
     return {"classification": "found", "album": better if better and fits_whole(album, better) else found}
@@ -109,6 +129,11 @@ class _Search:
         self.names = tuple(reversed(names.values()))
         self.releases = {release["id"]: release for _kind, release in fetched}
         self.readings = [album, *([bare] if (bare := without_karaoke(album)) is not album else [])]
+        self.masters: set[int] = set()
+        # The releases titled otherwise that are the album but for one offset of its lengths, one of each master.
+        self.offset: dict[int, dict[str, object]] = {}
+        # The releases of the discography within a year of the album's.
+        self.of_its_year: list[int] = []
 
     # What counts ------------------------------------------------------------------------------------
 
@@ -124,8 +149,16 @@ class _Search:
                 return certain
             if credited and not agreement and len(release["tracks"]) >= _FEWEST_SONGS:
                 signals = self.compared(reading, release)
-                if _ALL_AGREES <= signals and not signals & _ONLY_NEAR and not _another_part(self.album, release, signals):
+                near = signals & _ONLY_NEAR
+                if not _ALL_AGREES <= signals or near - {"length_offset"} or _another_part(self.album, release, signals):
+                    continue
+                if not near:
                     return _found_album(reading, release, release["tracks"], None, signals)
+                # Every title agrees, and every length is off one way. A live album of the same songs is another one.
+                if whole_performance(reading["tracks"], self.title) == whole_performance(
+                        release["tracks"], release["title"]):
+                    self.offset.setdefault(release.get("master_id") or -release["id"],
+                                           _found_album(reading, release, release["tracks"], None, signals))
         return None
 
     @staticmethod
@@ -133,8 +166,8 @@ class _Search:
         return release_signals(album, {"first_release_date": release.get("year"), "tracks": release["tracks"]})
 
     def read(self, release_id: int) -> dict[str, object] | None:
-        """A release not read before."""
-        if release_id in self.releases:
+        """A release not read before; None also once no request is left."""
+        if release_id in self.releases or self.budget.remaining <= 0:
             return None
         self.releases[release_id] = release = (_call(self.budget, self.discogs.release, release_id) or {}).get("release")
         return release
@@ -170,21 +203,46 @@ class _Search:
                 return found
         return None
 
-    def edition_of(self, master_id: int, *, besides=frozenset()) -> dict[str, object] | None:
-        """The master's edition the files are track for track, else the first otherwise certain one; those of the
-        album's year are read first."""
+    def edition_of(self, master_id: int) -> dict[str, object] | None:
+        """The master's edition the files are track for track, else the first otherwise certain one, those likeliest the
+        files' own read first (``unlike``). None for a master asked before."""
+        if master_id in self.masters:
+            return None
+        self.masters.add(master_id)
         listed = (_call(self.budget, self.discogs.master_versions, master_id) or {}).get("versions") or []
-        year = str(self.album.get("year") or "")
+        versions = [version for version in listed if not any(
+            word in version["format"].casefold() for word in NOT_AUDIO)]
+        read = [version for version in versions if version["id"] in self.releases]
+        unread = [version for version in versions if version["id"] not in self.releases]
+        other_counts = {_pressing(version) for version in read if self.of_another_count(self.releases[version["id"]])}
         first = None
-        for version in sorted((version for version in listed if version["id"] not in besides and not any(
-                word in version["format"].casefold() for word in NOT_AUDIO)),
-                key=lambda version: not year or version.get("year") != year)[:MAX_EDITIONS]:
+        for _edition in range(min(len(unread), MAX_EDITIONS - len(read))):
+            version = min(unread, key=lambda version: self.unlike(version, other_counts))
+            unread.remove(version)
             release = self.read(version["id"])
             found = release and self.fits(release)
             if found and fits_whole(self.readings[-1], found):
                 return found
             first = first or found
+            if self.of_another_count(release):
+                other_counts.add(_pressing(version))
         return first or None
+
+    def of_another_count(self, release: dict[str, object] | None) -> bool:
+        return bool(release) and len(release["tracks"]) not in {len(reading["tracks"]) for reading in self.readings}
+
+    def unlike(self, version: dict[str, object], other_counts: set[tuple]) -> tuple:
+        """What a master's version list says against an edition, before its page is read: another format than the album's
+        MusicBrainz release has; a track count that is not the files', told by an edition read of the same format and
+        country, as the list gives none, or by the number of discs; another country; another year."""
+        ours, theirs = _media_kinds(*(self.album.get("mb_formats") or [])), _media_kinds(version["format"])
+        copies = _COPIES.search(version["format"])
+        discs = len({track.get("disc_number") or 1 for track in self.album.get("tracks") or []})
+        countries = [_country(place) for place in (self.album.get("mb_country"), version.get("country"))]
+        year = str(self.album.get("year") or "")
+        return (bool(ours and theirs) and not ours & theirs, _pressing(version) in other_counts,
+                (int(copies[1]) if copies else 1) != discs, all(countries) and countries[0] != countries[1],
+                not year or version.get("year") != year)
 
     def by_song(self) -> dict[str, object] | None:
         if not self.names:
@@ -196,17 +254,26 @@ class _Search:
             unread.sort(key=lambda hit: not self.titled(hit))
             if found := self.first_fitting([hit["id"] for hit in unread[:_MAX_SONG_RELEASES]]):
                 return found
-        return None
+        # While requests are left: another edition of a release off by an offset may have the files' lengths.
+        return next((found for master in list(self.offset) if master > 0 and (found := self.edition_of(master))), None)
 
     def discography(self, artists: dict) -> dict[str, object] | None:
-        """The releases of the artist's own discography titled like the album or nearest its year. One of the same songs
-        at other lengths stands for its master, whose editions are compared."""
+        """The releases of the artist's own discography: those titled like the album, then those nearest its year, those
+        of an unknown year last; as Discogs lists them for an album without a year. Discogs' list says no track count.
+        One of the same songs at other lengths stands for its master, whose editions are compared."""
         year = year_of(self.album.get("year"))
-        items = [item for item in self.listing(artists) if _agreement(self.title, item["title"], self.names)
-                 or year and year_of(item.get("year")) and abs(year_of(item["year"]) - year) <= 1]
-        items.sort(key=lambda item: (not _agreement(self.title, item["title"], self.names),
-                                     abs((year_of(item.get("year")) or 0) - (year or 0))))
-        for item in items[:_MAX_DISCOGRAPHY]:
+
+        def far(item: dict[str, object]) -> tuple:
+            theirs = year_of(item.get("year"))
+            return (not _agreement(self.title, item["title"], self.names), bool(year) and not theirs,
+                    abs(theirs - year) if year and theirs else 0)
+
+        items = sorted(self.listing(artists), key=far)
+        self.of_its_year = [item["main_release"] or item["id"] for item in items
+                            if year and year_of(item.get("year")) and abs(year_of(item["year"]) - year) <= 1]
+        for item in items:
+            if self.budget.remaining <= 0:
+                break
             release = self.read(item["main_release"] or item["id"])
             if not release:
                 continue
@@ -217,6 +284,44 @@ class _Search:
             if found:
                 return found
         return None
+
+    def at_an_offset(self) -> dict[str, object] | None:
+        """The one release titled otherwise whose songs are the album's, each length off one way, or the edition of its
+        master whose lengths agree. Two such releases say nothing."""
+        if len(self.offset) != 1:
+            return None
+        (master, found), = self.offset.items()
+        return master > 0 and self.edition_of(master) or found
+
+    def translated(self) -> dict[str, object] | None:
+        """The artist's release of the album's year, give or take one, under titles in another language. Only where every
+        release of those years was read and no second one read, of any year, has the files' lengths. Marked
+        ``TRANSLATED_TITLES``: which language the files' titles belong to is not known."""
+        if any(release_id not in self.releases for release_id in self.of_its_year):
+            return None
+        fitting = {release.get("master_id") or -release["id"]: release
+                   for release in self.releases.values() if release and self.has_the_lengths(release)}
+        if len(fitting) != 1:
+            return None
+        (release,) = fitting.values()
+        if release["id"] not in self.of_its_year:
+            return None
+        return _found_album(self.readings[-1], release, release["tracks"], None,
+                            {"track_count", "durations", "year", TRANSLATED_TITLES}, titled=False)
+
+    def has_the_lengths(self, release: dict[str, object]) -> bool:
+        """Whether a release credited to the artist has as many tracks as the files, eight or more, each length in place,
+        and is no other version or part."""
+        files, tracks = marked_files(self.readings[-1]["tracks"], self.title), release["tracks"]
+        return len(tracks) == len(files) >= _FEWEST_LENGTHS \
+            and all(file.get("duration_seconds") and track.get("length") and abs(
+                float(file["duration_seconds"]) - float(track["length"]) / 1000) <= _TRANSLATED_SECONDS
+                for file, track in zip(files, tracks)) \
+            and any(_credits(name, release) for name in self.names) \
+            and not _another_part(self.album, release, ()) and not mostly_other_recordings(files, tracks) \
+            and whole_performance(files, self.title) == whole_performance(tracks, release["title"]) \
+            and not alternate_version(release["title"], [track["title"] for track in tracks], self.title,
+                                      local_titles=[file.get("title") for file in files])
 
     def listing(self, artists: dict) -> list[dict[str, object]]:
         # An answer cut short by the budget is never kept for the artist's other albums.
@@ -234,12 +339,31 @@ class _Search:
 
 def without_karaoke(album: dict[str, object]) -> dict[str, object]:
     """The album without the karaoke or instrumental copies of its own songs ("Slow Ember (Instrumental)" beside "Slow
-    Ember"); itself where it has none."""
+    Ember"); itself where it has none. A song that is only called "Karaoke" is a song."""
     tracks = album.get("tracks") or []
     sung = {fold(track.get("title")) for track in tracks if not _KARAOKE.search(str(track.get("title") or ""))}
-    kept = [track for track in tracks if not (
-        (bare := _KARAOKE.sub("", str(track.get("title") or ""))) != str(track.get("title") or "") and fold(bare) in sung)]
+
+    def copy(title: str) -> bool:
+        bare = fold(_KARAOKE.sub("", title))
+        return bool(bare) and bare != fold(title) and bare in sung
+
+    kept = [track for track in tracks if not copy(str(track.get("title") or ""))]
     return {**album, "tracks": kept} if len(kept) < len(tracks) else album
+
+
+def _media_kinds(*names: object) -> set[str]:
+    return {kind for kind, words in _MEDIA.items() if any(words.search(str(name or "")) for name in names)}
+
+
+def _country(place: object) -> str:
+    """A country's name, of MusicBrainz's code or as Discogs writes it."""
+    text = str(place or "").strip()
+    return country_name(_COUNTRY_CODES.get(text.upper(), text)).casefold() if text else ""
+
+
+def _pressing(version: dict[str, object]) -> tuple:
+    """Editions alike in this mostly hold the same tracks."""
+    return version["format"], version.get("country")
 
 
 def _joined_under_headings(tracks: list[dict[str, object]]) -> list[dict[str, object]] | None:

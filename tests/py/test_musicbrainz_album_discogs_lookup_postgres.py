@@ -649,7 +649,7 @@ def test_a_not_found_answer_of_an_earlier_search_is_asked_again_once_and_a_found
     with isolatedPostgres._connect(url) as connection:
         assert {row["search_version"] for row in connection.execute(
             "select search_version from library.local_album_discogs_lookups").fetchall()} == {SEARCH_VERSION}
-        connection.execute("update library.local_album_discogs_lookups set search_version = %s", (SEARCH_VERSION - 2,))
+        connection.execute("update library.local_album_discogs_lookups set search_version = %s", (SEARCH_VERSION - 3,))
         connection.commit()
     job, due = _queue_and_load(repository, artists["matched"], NOW + timedelta(days=1))
     assert [album["id"] for album in due] == [albums["lacking"], albums["credited"]]
@@ -674,6 +674,41 @@ def test_an_answer_only_the_part_rule_can_change_is_asked_again_for_a_title_nami
     assert repository.outdated_targets(after=(0, ""), limit=20) == ([{"local_artist_id": artists["matched"]}], None)
 
 
+def test_an_answer_of_search_5_is_asked_again_only_where_the_sixth_can_change_it(seeded):
+    url, repository, artists, albums = seeded
+    _answer(repository, artists["matched"])  # "lacking", of one song, not found
+    asked, nobody = ([{"local_artist_id": artists["matched"]}], None), ([], None)
+
+    def change(sql):
+        with isolatedPostgres._connect(url) as connection:
+            connection.execute(sql, (albums["lacking"],))
+            connection.commit()
+        return repository.outdated_targets(after=(0, ""), limit=20)
+
+    lookup = "update library.local_album_discogs_lookups set {} where album_key = (select album_key" \
+             " from library.local_albums where id = %s)"
+    assert change(lookup.format("search_version = 5, request_count = 14")) == nobody
+    assert change(lookup.format("request_count = 20")) == asked, "a master's editions were cut off"
+    assert change(lookup.format("request_count = null")) == nobody
+    assert change("update library.local_tracks set title = 'Opening -Karaoke-' where album_id = %s") == asked
+    assert change("update library.local_tracks set title = 'Karaoke' where album_id = %s") == nobody
+    assert change("insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, track_number,"
+                  " metadata) select library_id, id, artist_id, 'dl-more-' || number, 'Song ' || number, number,"
+                  " '{}'::jsonb from library.local_albums, generate_series(2, 3) number where id = %s") == asked
+    assert change(lookup.format("reason = 'no_artist_found'")) == nobody, "there is no discography to read"
+
+
+def test_an_album_carries_what_its_musicbrainz_release_says_of_its_edition(seeded):
+    url, repository, artists, albums = seeded
+    with isolatedPostgres._connect(url) as connection:
+        connection.execute("update integration.musicbrainz_releases set country = 'GB',"
+                           " media = '[{\"format\": \"CD\"}, {\"format\": null}]'::jsonb")
+        connection.commit()
+    due = {album["id"]: album for album in _queue_and_load(repository, artists["matched"])[1]}
+    assert (due[albums["credited"]]["mb_country"], due[albums["credited"]]["mb_formats"]) == ("GB", ["CD"])
+    assert (due[albums["lacking"]]["mb_country"], due[albums["lacking"]]["mb_formats"]) == (None, None)
+
+
 def test_the_sweep_reads_the_answers_of_an_earlier_search_by_key_and_queues_an_unfound_artist_again(seeded):
     from music_app.services.musicbrainz_album_discogs_lookup_postgres import SEARCH_VERSION
 
@@ -683,7 +718,7 @@ def test_the_sweep_reads_the_answers_of_an_earlier_search_by_key_and_queues_an_u
     _answer(repository, artists["matched"])
     assert repository.outdated_targets(after=(0, ""), limit=20) == ([], None), "current answers"
     with isolatedPostgres._connect(url) as connection:
-        connection.execute("update library.local_album_discogs_lookups set search_version = %s", (SEARCH_VERSION - 2,))
+        connection.execute("update library.local_album_discogs_lookups set search_version = %s", (SEARCH_VERSION - 3,))
         connection.commit()
     found, after = [], (0, "")
     while after is not None:

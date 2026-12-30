@@ -414,6 +414,10 @@ def _assert_never_analysed(fixture):
     never = _rows(fixture, """select relname, reltuples from pg_class
         where oid = any(array[%s, %s, %s, %s]::regclass[])""", INVENTORY_TABLES)
     assert all(row["reltuples"] == -1 for row in never), f"The tables were analysed: {never}."
+    # Column statistics outlive a TRUNCATE, which takes the row count back: with them a save is planned as analysed.
+    columns = _rows(fixture, """select tablename, count(*) as columns from pg_stats
+        where schemaname || '.' || tablename = any(%s) group by tablename""", (list(INVENTORY_TABLES),))
+    assert not columns, f"The tables keep the column statistics of an analysis: {columns}."
 
 
 @pytest.mark.parametrize("blank", ["", "   "], ids=["empty", "spaces"])

@@ -3896,6 +3896,22 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/spokenBits.functional.spec.js",
+      "case": "FTC-MBID-018 spoken bits tagged with their number alone show as [dialogue], and their files keep the number",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/correctedOriginalScript.functional.spec.js",
+      "case": "FTC-MBID-017 a name and titles corrected to their original script keep their Latin forms beside them, and search finds the album by both",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/correctedTrackValues.functional.spec.js",
       "case": "FTC-MBID-037 a search marks the Album Details row that shows a corrected title, typed with and without its accents",
       "area": "album-details",

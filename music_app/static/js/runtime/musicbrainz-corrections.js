@@ -572,11 +572,6 @@ function editsQueueRowActionOff(row, action) {
     || (writesFile && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true);
 }
 
-// The word a row's state is told by: plain text, as nothing there is pressed, before the row's buttons. A phone's rows
-// leave it out there (utilities.css).
-const editsQueueStateWord = (row) => (row.state === 'pending' ? 'Waiting' : MUSICBRAINZ_ROW_STATES[row.state] || 'Applied');
-const buildEditsQueueStateHtml = (row) => `<span class="edits-queue-row-state">${editsQueueStateWord(row)}</span>`;
-
 // The tags whose two values a row tells apart: what the app shows, and what the file holds.
 const EDITS_QUEUE_TAGS = new Set(['album', 'edition', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total',
   'track_number', 'year', 'disc_subtitle']);
@@ -587,19 +582,20 @@ function editsQueueWhereText(row) {
   return `App: ${app} · File: ${file}`;
 }
 
-// A row's own state: a change waiting for approval shows its Approve (solid once approved), one applied
+// A row's buttons tell its state: a change waiting for approval shows its Approve (solid once approved), one applied
 // automatically says so; both can be undone, and an undone one redone. A written tag has both ways back: Undo (the
-// file and the app show the old value) and Undo write (the file alone; the change waits again).
+// file and the app show the old value) and Undo write (the file alone; the change waits again). No word stands beside
+// a button that tells the state.
 function buildEditsQueueRowActionsHtml(row) {
   if (row.state === 'undone') {
-    return `<span class="edits-queue-row-actions">${buildEditsQueueStateHtml(row)}${
+    return `<span class="edits-queue-row-actions">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}${
       ButtonComponent.renderButton({ label: 'Redo', size: 'small',
         disabled: editsQueueRowActionOff(row, 'redo'),
         attributes: { 'data-edits-queue-row-action': 'redo', 'data-edits-queue-row-id': row.id } })}</span>`;
   }
   // A finished split or conversion has no Undo: its old file has left the library.
   if (row.state === 'finished') {
-    return `<span class="edits-queue-row-actions">${buildEditsQueueStateHtml(row)}</span>`;
+    return `<span class="edits-queue-row-actions">${buildStatusBadgeHtml({ label: 'Applied', size: 'small' })}</span>`;
   }
   // An album in one file is decided from its Split dialog, only where its file change is allowed: a split moves
   // files, a CUE sheet writes one.
@@ -610,10 +606,12 @@ function buildEditsQueueRowActionsHtml(row) {
   const decide = (oneFile || converts) && window.AlbumHavenCapabilities?.allows?.(needed) !== true ? ''
     : buildEditsQueueApproveHtml(converts ? 'Convert' : oneFile ? 'Split' : 'Approve', row.state === 'approved',
       { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }, { disabled: editsQueueRowActionOff(row, 'approve') });
-  const undoWrite = row.undo_ref ? ButtonComponent.renderButton({ label: 'Undo write', size: 'small',
+  const done = row.undo_ref ? ButtonComponent.renderButton({ label: 'Undo write', size: 'small',
+    ariaLabel: 'Undo write: this change is written to its file',
     disabled: editsQueueRowActionOff(row, 'undo-write'),
-    attributes: { 'data-edits-queue-row-action': 'undo-write', 'data-edits-queue-row-id': row.id } }) : '';
-  return `<span class="edits-queue-row-actions">${buildEditsQueueStateHtml(row)}${row.section === 'review' ? decide : undoWrite}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
+    attributes: { 'data-edits-queue-row-action': 'undo-write', 'data-edits-queue-row-id': row.id } })
+    : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
+  return `<span class="edits-queue-row-actions">${row.section === 'review' ? decide : done}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
     disabled: editsQueueRowActionOff(row, 'undo'),
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
 }
@@ -652,7 +650,7 @@ function buildEditsQueueOrderHtml(row) {
 // column headers are for screen readers only.
 // The change column is the one that gives way: its labels wrap, so the table fits a 1024 px window without scrolling.
 const EDITS_QUEUE_TABLE = {
-  columns: 'minmax(96px,5fr) minmax(120px,7fr) minmax(104px,5fr) minmax(84px,4fr) minmax(200px,14fr) 48px 218px',
+  columns: 'minmax(96px,13fr) minmax(120px,19fr) minmax(104px,14fr) minmax(84px,9fr) minmax(200px,42fr) 64px 150px',
   columnsConfig: [{ key: 'artist', label: 'Artist', visibility: 'desktop' }, { key: 'album', label: 'Album', visibility: 'desktop' },
     { key: 'track', label: 'Track', visibility: 'desktop' }, { key: 'field', label: 'Field', visibility: 'desktop' },
     { key: 'change', label: 'Change', visibility: 'desktop' }, { key: 'source', label: 'Source', visibility: 'desktop' },
@@ -856,7 +854,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
   // A broken file's row names its track; its change says the rest.
   const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
     : row.fieldLabel || editsQueueFieldLabel(row.field);
-  const phoneField = [escapeHtml(field), where || editsQueueStateWord(row)].filter(Boolean).join(' · ');
+  const phoneField = [escapeHtml(field), where].filter(Boolean).join(' · ');
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     busyLabel: editsQueueRowSaving(row) ? 'Saving' : '',
@@ -868,11 +866,11 @@ function editsQueueTableRow(row, { moves = false } = {}) {
       // beside its change, so the Move to line hangs from the change.
       summary: moves
         ? `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}`
-          + `<span class="edits-queue-row-field"> · ${phoneField}</span></div>`
+          + `${phoneField ? `<span class="edits-queue-row-field"> · ${phoneField}</span>` : ''}</div>`
           + `<div class="edits-queue-row-line edits-queue-row-change">${source}<span class="edits-queue-row-change__text">${change}</span></div>`
         : `<div class="edits-queue-row-line edits-queue-row-title"><span class="edits-queue-row-title__text">`
           + `${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</span>${source}</div>`
-          + `<div class="edits-queue-row-line edits-queue-row-change--field"><span class="edits-queue-row-field">${phoneField}</span>`
+          + `<div class="edits-queue-row-line edits-queue-row-change--field">${phoneField ? `<span class="edits-queue-row-field">${phoneField}</span>` : ''}`
           + `<span class="edits-queue-row-change__text">${change}</span></div>`,
       actions: buildEditsQueueRowActionsHtml(row) } };
 }

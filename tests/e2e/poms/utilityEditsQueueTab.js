@@ -33,7 +33,7 @@ export class UtilityEditsQueueTab extends BasePage {
     this.filterClearButton = this.filteredLine.getByRole('button', { name: 'Clear filter', exact: true });
     // What a search says when it lists only a part of what it found.
     this.searchPartialNotice = page.locator('[data-edits-queue-partial]');
-    this.rowStates = page.locator(`${ROW} .edits-queue-row-state`);
+    this.stateBadges = page.locator(`${ROW} [data-cdt-column="actions"] .ui-status-badge`);
     this.clearAppliedButton = page.locator('[data-edits-queue-clear-applied]');
     // Undo in the controls line: the whole queue, or the selection with its number.
     this.undoSelectionButton = page.locator('[data-edits-queue-top-action="undo"]');
@@ -84,14 +84,14 @@ export class UtilityEditsQueueTab extends BasePage {
     return this.kindRows(kind).filter({ has: this.page.locator(MANUAL_EDIT.selector, { hasText: MANUAL_EDIT.hasText }) });
   }
 
-  // A row's state, the word before its buttons (Applied, Undone).
-  rowState(row) {
-    return row.locator('.edits-queue-row-state');
+  // A row's state badge beside its buttons (Applied, Undone).
+  rowStateBadge(row) {
+    return row.locator('[data-cdt-column="actions"] .ui-status-badge');
   }
 
-  // The states of a kind's rows.
-  kindStates(kind) {
-    return this.rowState(this.kindGroup(kind));
+  // The state badges of a kind's rows.
+  kindStateBadges(kind) {
+    return this.rowStateBadge(this.kindGroup(kind));
   }
 
   // A track order row's line that opens its list, and the moves listed there: those of the layout on screen.

@@ -247,12 +247,12 @@ test('one page: every kind is a section, each row shows its own state, with no t
   assert.match(text(html), /Edition or version suffix 3 albums, 5 changes.*Whole albums to review.*Case only 1 album, 1 change/,
     'the kinds waiting for approval first, then those applied automatically');
   const applied = shownRow(html, 'sail out');
-  assert.match(applied, /edits-queue-row-state">Applied</);
+  assert.match(applied, /ui-status-badge[^>]*>Applied</);
   assert.match(applied, /data-edits-queue-row-action="undo"/);
   assert.doesNotMatch(applied, /data-edits-queue-row-action="approve"/, 'an automatic change is only undone');
   const waiting = shownRow(html, 'Lumor (Live)');
   assert.match(waiting, /data-edits-queue-row-action="approve"[^>]*aria-pressed="false"/);
-  assert.match(waiting, /edits-queue-row-state">Waiting</, 'its state\'s word stands before its Approve');
+  assert.doesNotMatch(waiting, /ui-status-badge/, 'its Approve alone tells its state');
   assert.match(html, /id="edits-queue-auto-submit"/);
   assert.match(text(html), /Write to files \(7\)/);
   assert.deepEqual(requests.map(([, url]) => url), [QUEUE_URL], 'one read');
@@ -718,7 +718,7 @@ test('an Edit Tags save with no answer is listed in its fields\' kinds like any 
   assert.match(text(html), /Other tags 1 album, 1 change/);
   for (const words of ['Sail Away', '1975', 'Chamber Folk']) {
     const row = shownRow(html, words);
-    assert.match(row, /edits-queue-row-state">Applied</, `${words}: Applied`);
+    assert.match(row, /ui-status-badge[^>]*>Applied</, `${words}: Applied`);
     assert.match(row, /data-edits-queue-row-action="undo"/, `${words}: Undo`);
     assert.doesNotMatch(row, /data-edits-queue-row-action="approve"/);
     assert.match(row, /data-cdt-column="change"[^>]*>.*ui-status-badge--small">Manual edit</s, `${words}: marked as the user's own edit`);
@@ -1700,7 +1700,7 @@ test('an undone row offers Redo, which applies its change again: the row reads A
   const { context, detail, requests } = undoneContext([undone, titleRow(6, 'slow tide', 'Slow Tide')], 1);
   await context.loadUtilityEditsQueue(true);
   const row = shownRow(detail.innerHTML, 'quay dusk');
-  assert.match(row, /edits-queue-row-state">Undone<[\s\S]*data-edits-queue-row-action="redo"[^>]*>[\s\S]*?Redo/);
+  assert.match(row, /ui-status-badge[^>]*>Undone<[\s\S]*data-edits-queue-row-action="redo"[^>]*>[\s\S]*?Redo/);
   assert.doesNotMatch(row, /data-edits-queue-row-action="undo"/);
 
   await clickRedo(context, row);
@@ -1709,7 +1709,7 @@ test('an undone row offers Redo, which applies its change again: the row reads A
   assert.deepEqual(posts, [['POST', '/api/musicbrainz/corrections/rows/redo', { section: 'applied', rows: [picked(undone, 'night')] }]]);
   assert.equal(requests.filter(([, url]) => url === QUEUE_URL).length, 1, 'the list stays where it is: only its counts are read again');
   const after = shownRow(detail.innerHTML, 'quay dusk');
-  assert.match(after, /edits-queue-row-state">Applied<[\s\S]*data-edits-queue-row-action="undo"/);
+  assert.match(after, /ui-status-badge[^>]*>Applied<[\s\S]*data-edits-queue-row-action="undo"/);
   assert.doesNotMatch(after, /edits-queue-row--undone|action="redo"/);
 });
 
@@ -1833,16 +1833,21 @@ test('Redo is off without the review capability, and for a CUE sheet where files
 
 const WRITTEN_ROW = { ...titleRow(5, 'quay dusk', 'Quay Dusk'), section: 'applied', state: 'written', undo_ref: 'tags:12', id: 'w' };
 
-test('each state of a tag row says its word, its buttons, and what the app shows and the file holds', () => {
+test('each state of a tag row has its own buttons, with no word for what they tell, and says what the app shows and the file holds', () => {
   const { context } = loadContext({ allowed: ['library.files.edit_tags'] });
   const row = (changes) => ({ ...WRITTEN_ROW, undo_ref: undefined, ...changes });
   const shown = (given) => [text(context.buildEditsQueueRowActionsHtml(given)).trim(), context.editsQueueWhereText(given)];
   assert.deepEqual(shown(row({ state: 'applied' })), ['Applied Undo', 'App: new · File: old']);
-  assert.deepEqual(shown(row({ state: 'pending', section: 'review', shown: true })), ['Waiting Approve Undo', 'App: new · File: old']);
-  assert.deepEqual(shown(row({ state: 'pending', section: 'review', shown: false })), ['Waiting Approve Undo', 'App: old · File: old']);
-  assert.deepEqual(shown(row({ state: 'approved', section: 'review' })), ['Approved Approve Undo', 'App: new · File: at the next write']);
-  assert.deepEqual(shown(WRITTEN_ROW), ['Written Undo write Undo', 'App: new · File: new']);
+  assert.deepEqual(shown(row({ state: 'pending', section: 'review', shown: true })), ['Approve Undo', 'App: new · File: old']);
+  assert.deepEqual(shown(row({ state: 'pending', section: 'review', shown: false })), ['Approve Undo', 'App: old · File: old']);
+  assert.deepEqual(shown(row({ state: 'approved', section: 'review' })), ['Approve Undo', 'App: new · File: at the next write']);
+  assert.deepEqual(shown(WRITTEN_ROW), ['Undo write Undo', 'App: new · File: new']);
   assert.deepEqual(shown(row({ state: 'undone' })), ['Undone Redo', 'App: old · File: old']);
+  const pressed = (state) => context.buildEditsQueueRowActionsHtml(row({ state, section: 'review' })).match(/aria-pressed="(\w+)"/)[1];
+  assert.deepEqual([pressed('pending'), pressed('approved')], ['false', 'true']);
+  assert.match(context.buildEditsQueueRowActionsHtml(WRITTEN_ROW), /aria-label="Undo write: this change is written to its file"/);
+  // A written sheet has its Undo alone, and says it is applied.
+  assert.equal(shown(row({ state: 'written' }))[0], 'Applied Undo');
   // A change of files, a loose track and a save on its way say nothing of the two.
   for (const other of [{ field: 'folder' }, { kind: 'broken_file' }, { kind: 'track_order' }, { kind: 'loose_track' }, { save_id: 's' }]) {
     assert.equal(context.editsQueueWhereText(row({ state: 'applied', ...other })), '');
@@ -2408,7 +2413,7 @@ test('an album in one file lists its written CUE sheet as applied with Undo, and
   assert.match(text(html), /Album in one file: split suggested 1 album, 1 change/);
   const cue = oneFileRow(html, 'tracks');
   assert.match(text(cue), /One file → 3 tracks/);
-  assert.match(cue, /edits-queue-row-state">Written</);
+  assert.match(cue, /ui-status-badge[^>]*>Applied</);
   assert.match(cue, /data-edits-queue-row-action="undo"/);
   const split = oneFileRow(html, 'files');
   assert.ok(split, 'the split row');
@@ -2426,8 +2431,7 @@ test('an approved one-file row whose write failed says so after its change, and 
   const split = oneFileRow(detail.innerHTML, 'files');
 
   assert.match(text(split), /One file → 3 files Couldn(&#39;|')t write CUE/, 'after its change, clear of the row\'s buttons');
-  assert.deepEqual(split.slice(split.indexOf('edits-queue-row-actions')).match(/edits-queue-row-state">[^<]*|ui-status-badge/g), ['edits-queue-row-state">Approved'],
-    'the state\'s word alone beside the buttons');
+  assert.deepEqual(split.slice(split.indexOf('edits-queue-row-actions')).match(/ui-status-badge/g), null, 'nothing beside the buttons');
   assert.match(split, /data-edits-queue-row-action="approve"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*data-edits-queue-row-action="approve"/);
   assert.doesNotMatch(detail.innerHTML, /data-edits-queue-top-action="approve"/,
     'with only an album in one file waiting, Approve all has nothing to approve (nor to unapprove)');
@@ -3957,7 +3961,7 @@ test('a loose track\'s title is listed under Loose Tracks by its track, counted 
   const html = detail.innerHTML;
 
   assert.match(text(html), /Loose Tracks 1 track, 2 changes/);
-  assert.match(text(html), /Year · Applied none → 1998 Applied Undo/, 'each corrected tag is a row of its own');
+  assert.match(text(html), /Year none → 1998 Applied Undo/, 'each corrected tag is a row of its own');
   const shown = shownRow(html, 'Harbuor Glass');
   assert.match(shown, /data-cdt-column="artist"[^>]*>Copper Tide</);
   assert.match(shown, /data-cdt-column="album"[^>]*></, 'a file that names no album shows none');

@@ -450,10 +450,7 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     const detail = page.locator('#utility-problematic-detail');
     const change = queueRow(detail, 'quiet water');
     await expect(change).toHaveCount(1);
-    // A phone's row has no room for the word: what the app shows and the file holds tells it.
-    const stateShown = (word, where) => expect(viewport.phone ? change.getByText(where).filter({ visible: true })
-      : change.getByText(word, { exact: true })).toBeVisible();
-    await stateShown('Applied', /App: new · File: old/);
+    await expect(change.getByText('Applied', { exact: true })).toBeVisible();
 
     const clear = detail.getByRole('button', { name: 'Clear applied', exact: true });
     await expect(clear).toBeEnabled();
@@ -476,7 +473,7 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     // Opened again, the queue reads once more by itself and lists the change as Undone.
     await page.evaluate(async () => { showTab('edits-queue'); await loadUtilityEditsQueue(); });
     await expect(change).toHaveCount(1);
-    await stateShown('Undone', /App: old · File: old/);
+    await expect(change.getByText('Undone', { exact: true })).toBeVisible();
     await expect(change.getByText('Applied', { exact: true })).toHaveCount(0);
     expect(await page.evaluate(() => window.server.requests)).toEqual([
       'GET /api/musicbrainz/corrections/edits', 'POST /api/musicbrainz/corrections/clear-applied',
@@ -674,21 +671,23 @@ test('R4: one page lists every kind, waiting first, each row with its own state'
   // A change applied automatically says so and can be undone; an undone one says so and can be redone.
   const quiet = queueRow(detail, 'quiet water');
   await expect(quiet.locator('[data-cdt-column="track"]')).toHaveText('1 · quiet water');
-  await expect(quiet.locator('.edits-queue-row-state')).toHaveText('Applied');
+  await expect(quiet.locator('.ui-status-badge')).toHaveText('Applied');
   await expect(quiet.getByRole('button')).toHaveText(['Undo']);
-  // The word stands on its Undo's center line.
-  const [word, undo] = await Promise.all([quiet.locator('.edits-queue-row-state'), quiet.getByRole('button', { name: 'Undo' })]
+  // The badge sits beside its Undo at the small button's height, text size and center line.
+  const [badge, undo] = await Promise.all([quiet.locator('.ui-status-badge'), quiet.getByRole('button', { name: 'Undo' })]
     .map((node) => node.evaluate((element) => {
       const box = element.getBoundingClientRect();
-      return { middle: box.top + box.height / 2 };
+      return { height: box.height, middle: box.top + box.height / 2, size: getComputedStyle(element).fontSize };
     })));
-  expect(Math.abs(word.middle - undo.middle)).toBeLessThanOrEqual(1);
+  expect(Math.abs(badge.height - undo.height)).toBeLessThanOrEqual(1);
+  expect(Math.abs(badge.middle - undo.middle)).toBeLessThanOrEqual(1);
+  expect(badge.size).toBe(undo.size);
   const undone = queueRow(detail, 'Café Lune');
-  await expect(undone.locator('.edits-queue-row-state')).toHaveText('Undone');
+  await expect(undone.locator('.ui-status-badge')).toHaveText('Undone');
   await expect(undone.getByRole('button')).toHaveText(['Redo']);
-  // A change waiting for approval says so and shows its Approve.
+  // A change waiting for approval shows its Approve.
   await expect(queueRow(detail, 'Copper Hills').getByRole('button')).toHaveText(['Approve', 'Undo']);
-  await expect(queueRow(detail, 'Copper Hills').locator('.edits-queue-row-state')).toHaveText('Waiting');
+  await expect(queueRow(detail, 'Copper Hills').locator('.ui-status-badge')).toHaveCount(0);
 
   await detail.locator('[data-edits-queue-top]').getByRole('button', { name: 'Undo all' }).click();
   await expect.poll(() => page.evaluate(() => window.sentDecisions)).toEqual([
@@ -705,7 +704,7 @@ test('R4: an Edit Tags save the server never answered is listed in its fields\' 
     'Track title: substantial change2 albums, 3 changes', 'Other tags1 album, 1 change']);
   for (const value of [/Morning Wren/, /Chamber Folk/]) {
     const row = queueRow(detail, value);
-    await expect(row.locator('.edits-queue-row-state')).toHaveText('Applied');
+    await expect(row.locator('[data-cdt-column="actions"] .ui-status-badge')).toHaveText('Applied');
     await expect(row.getByRole('button')).toHaveText(['Undo']);
     // A small "Manual edit" label on the row's line, right after its change.
     const [change, manual] = await Promise.all([row.locator('[data-cdt-column="change"] .alert-label-change'),
@@ -837,7 +836,7 @@ test('R4: on a phone a folder row reads as one unit (album and field, source bes
 
   // Two lines, not one per part: the album with its field, then the source icon beside the folder it moves from.
   await expect(summary.locator('> *')).toHaveCount(2);
-  await expect(summary.locator('> *').first()).toHaveText('Fixture Avenue · Ember Season · Folder · Waiting');
+  await expect(summary.locator('> *').first()).toHaveText('Fixture Avenue · Ember Season · Folder');
   const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
   // A folder name too long for a phone wraps: the icon sits beside its first line.
   const firstLine = (locator) => locator.evaluate((node) => {
@@ -1019,9 +1018,7 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
       [/Fixture Low Tide.*MP3/s, /1 file\s*→\s*MP3/, OLD_FILES.convert]]) {
       const row = queueRow(detail, album).first();
       await expect(row).toContainText(change);
-      // A phone has the state's word after the field.
-      await expect(viewport.phone ? row.locator('.edits-queue-row-field').getByText(/ · Applied$/)
-        : row.getByText('Applied', { exact: true })).toBeVisible();
+      await expect(row.getByText('Applied', { exact: true })).toBeVisible();
       await expect(row.getByRole('button', { name: /^(Undo|Split|Convert|Approve)$/ })).toHaveCount(0);
       const line = detail.getByText(said, { exact: true });
       await expect(line).toBeInViewport({ ratio: 1 });
@@ -2697,7 +2694,7 @@ async function showHeldQueue(page, view) {
 
 for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }],
   ['a small window (1024 px)', { width: 1024, height: 800 }], ['desktop (1440 px)', { width: 1440, height: 900 }]]) {
-  test(`EQ-WRITTEN: every state's row keeps its word and buttons on one line, and says what the app shows and the file holds, on ${name}`, async ({ page }, testInfo) => {
+  test(`EQ-WRITTEN: a row's buttons alone tell its state, on one line or a phone's two, and it says what the app shows and the file holds, on ${name}`, async ({ page }, testInfo) => {
     await mount(page, viewport);
     // The buttons as the app draws them: their style sheet after the page's own ones.
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
@@ -2728,34 +2725,44 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     const detail = page.locator('#utility-problematic-detail');
     const rows = detail.locator('[data-edits-queue-row]');
     await expect(rows).toHaveCount(7);
-    const middle = (locator) => locator.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect())
-      .map((box) => box.top + box.height / 2));
-    const edges = [];
-    for (const [song, word, buttons, where] of [['Lantern Song', 'Applied', ['Undo'], 'App: new · File: old'],
-      ['Quiet Water', 'Waiting', ['Approve', 'Undo'], 'App: new · File: old'],
-      ['Only at First Light', 'Waiting', ['Approve', 'Undo'], 'App: old · File: old'],
-      ['Copper Hills', 'Approved', ['Approve', 'Undo'], 'App: new · File: at the next write'],
-      ['Low Tide', 'Written', ['Undo write', 'Undo'], 'App: new · File: new'],
+    // No word stands for what a button tells.
+    await expect(rows.getByText(/\b(Waiting|Approved|Written)\b/)).toHaveCount(0);
+    for (const [song, label, buttons, where, approved] of [['Lantern Song', 'Applied', ['Undo'], 'App: new · File: old'],
+      ['Quiet Water', null, ['Approve', 'Undo'], 'App: new · File: old', false],
+      ['Only at First Light', null, ['Approve', 'Undo'], 'App: old · File: old', false],
+      ['Copper Hills', null, ['Approve', 'Undo'], 'App: new · File: at the next write', true],
+      ['Low Tide', null, ['Undo write', 'Undo'], 'App: new · File: new'],
       ['Ferry Bell', 'Undone', ['Redo'], 'App: old · File: old'],
-      ['The Long Way Over', 'Written', ['Undo write', 'Undo'], 'App: new · File: new']]) {
+      ['The Long Way Over', null, ['Undo write', 'Undo'], 'App: new · File: new']]) {
       const row = rows.filter({ hasText: song }).first();
       const actions = row.locator('[data-cdt-column="actions"]');
       await expect(actions.getByRole('button')).toHaveText(buttons);
-      const state = actions.locator('.edits-queue-row-state');
-      await expect(state).toHaveText(word);
+      await expect(actions.locator('.ui-status-badge')).toHaveText(label ? [label] : []);
+      if (approved !== undefined) {
+        const approve = actions.getByRole('button', { name: 'Approve', exact: true });
+        await expect(approve).toHaveAttribute('aria-pressed', String(approved));
+        await expect(approve).toHaveClass(approved ? /ui-button--primary/ : /ui-button--tonal/);
+      }
+      if (buttons[0] === 'Undo write') {
+        await expect(actions.getByRole('button', { name: 'Undo write: this change is written to its file', exact: true })).toBeVisible();
+      }
+      // The label and the buttons, nothing else, inside the cell and clear of each other.
+      const parts = await actions.locator('.edits-queue-row-actions > *').evaluateAll((nodes) => {
+        const cell = nodes[0].closest('[data-cdt-column]').getBoundingClientRect();
+        return nodes.map((node) => node.getBoundingClientRect()).map((box) => ({ middle: Math.round(box.top + box.height / 2),
+          inside: box.left >= cell.left - 1 && box.right <= cell.right + 1 }));
+      });
+      expect(parts, song).toHaveLength(buttons.length + (label ? 1 : 0));
+      expect(parts.every(({ inside }) => inside), `${song}: inside its cell`).toBe(true);
+      const middles = parts.map(({ middle }) => middle).sort((one, other) => one - other);
+      const lines = middles.filter((middle, index) => !index || middle - middles[index - 1] > 1).length;
+      expect(lines, `${song}: lines of buttons`).toBeLessThanOrEqual(viewport.phone ? 2 : 1);
       if (viewport.phone) {
-        await expect(state).toBeHidden();
         const field = row.locator('.edits-queue-row-field').filter({ visible: true });
         await expect(field).toHaveText(`Title · ${where}`);
         expect(await field.evaluate((node) => node.getClientRects().length), 'on the field\'s one line').toBe(1);
         continue;
       }
-      await expect(state, 'a word, no button').toHaveCSS('border-top-width', '0px');
-      const own = await state.boundingBox();
-      edges.push(own.x);
-      expect(own.x + own.width, `${song}: clear of its buttons`).toBeLessThan((await actions.getByRole('button').first().boundingBox()).x);
-      const parts = [...await middle(state), ...await middle(actions.getByRole('button'))];
-      expect(Math.max(...parts) - Math.min(...parts), `${song}: word and buttons on one line`).toBeLessThanOrEqual(1);
       const change = row.locator('[data-cdt-column="change"]');
       const said = change.locator('.edits-queue-where');
       await expect(said).toHaveText(where);
@@ -2772,7 +2779,6 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
       expect(room, song).toEqual({ inside: true, under: true });
       if (!song.startsWith('The Long')) expect((await row.boundingBox()).height % 1, `${song}: a row of whole pixels`).toBeCloseTo(0, 1);
     }
-    if (edges.length) expect(Math.max(...edges) - Math.min(...edges), 'the words line up').toBeLessThanOrEqual(1);
     const drawn = await detail.evaluate((node) => ({ wide: node.scrollWidth, own: node.clientWidth }));
     expect(drawn.wide, 'nothing scrolls sideways').toBeLessThanOrEqual(drawn.own + 1);
     if (viewport.phone) await insideScreen(page, detail);
@@ -2984,13 +2990,13 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     });
     await expect(redo).toBeEnabled();
     expect(await strength(redo)).toBe(1);
-    expect(await strength(row.locator('.edits-queue-row-state'))).toBeCloseTo(0.6);
+    expect(await strength(row.locator('.ui-status-badge'))).toBeCloseTo(0.6);
     expect(await strength(row.locator('.alert-label').filter({ visible: true }).first()), 'the change itself').toBeCloseTo(0.6);
-    expect(await strength(page.locator('[data-edits-queue-row]', { hasText: 'Quiet Water' }).locator('.edits-queue-row-state'))).toBe(1);
+    expect(await strength(page.locator('[data-edits-queue-row]', { hasText: 'Quiet Water' }).locator('.ui-status-badge'))).toBe(1);
 
     await redo.click();
 
-    await expect(row.locator('.edits-queue-row-state')).toHaveText('Applied');
+    await expect(row.locator('.ui-status-badge')).toHaveText('Applied');
     await expect(row.getByRole('button')).toHaveText(['Undo']);
     expect(await strength(row.locator('.alert-label').filter({ visible: true }).first())).toBe(1);
     const [[url, body]] = await page.evaluate(() => window.sent);

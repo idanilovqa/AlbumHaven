@@ -2327,6 +2327,13 @@ function noteServerUnreachable() {
   scheduleReachabilityProbe();
 }
 
+// The connection was lost again before a view from the device copy was brought up to date: the server's next answer
+// refreshes it, also when another request was answered meanwhile.
+function refreshCopyOnNextServerAnswer() {
+  serverReachability.copyServed = true;
+  noteServerUnreachable();
+}
+
 // The device going offline is known at once: the open page says so without waiting for a request.
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('offline', () => noteServerUnreachable());
@@ -31253,6 +31260,16 @@ function setGalleryEndOffline(message) {
   if (notice.hidden !== !message) notice.hidden = !message;
 }
 
+// Brings a view shown from the device copy up to date in place. The first requests after a reconnect can still fail:
+// such a refresh is asked for again once the server answers.
+async function refreshViewFromCopy(options = {}) {
+  try {
+    await refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, ...options });
+  } catch (error) {
+    if (error?.serverUnreachable) refreshCopyOnNextServerAnswer();
+  }
+}
+
 // The server answers again (onServerReachableAgain): the view that could not load loads, a view
 // shown from the device copy is brought up to date in place, and a gallery that could not load
 // more continues where it stopped.
@@ -31263,7 +31280,7 @@ function resumeGalleryAfterServerReachable({ copyServed = false } = {}) {
   if (state.ui?.galleryUnreachable) {
     void fetchAndRender(`${window.location.pathname}${window.location.search}`, false).catch(() => {});
   } else if (copyServed) {
-    void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true }).catch(() => {});
+    void refreshViewFromCopy();
   } else if (endWasOffline) {
     void loadNextRootGalleryPage();
   }
@@ -78523,7 +78540,7 @@ if (shouldStartImmediateHydration) {
 // still in flight for the kept ones, which would otherwise keep the refresh from running.
 window.AlbumHavenAppCopy?.onServerAnswer(async () => {
   const sourcesChanged = Boolean(await window.AlbumHavenDevicePreferences?.refresh?.() && applySavedGallerySources());
-  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, replaceInFlight: sourcesChanged });
+  void refreshViewFromCopy({ replaceInFlight: sourcesChanged });
 });
 // A view whose page was never kept may still have its data on the device (an artist opened
 // online, app-copy-worker.js): asked for once, it replaces the Offline message when the worker

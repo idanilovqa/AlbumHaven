@@ -118,6 +118,13 @@ function noteServerUnreachable() {
   scheduleReachabilityProbe();
 }
 
+// The connection was lost again before a view from the device copy was brought up to date: the server's next answer
+// refreshes it, also when another request was answered meanwhile.
+function refreshCopyOnNextServerAnswer() {
+  serverReachability.copyServed = true;
+  noteServerUnreachable();
+}
+
 // The device going offline is known at once: the open page says so without waiting for a request.
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('offline', () => noteServerUnreachable());

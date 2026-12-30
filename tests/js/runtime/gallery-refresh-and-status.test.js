@@ -9082,6 +9082,41 @@ test('IAR-W15: a view shown from the device copy is brought up to date in place 
   assert.equal(refreshed, 1);
 });
 
+test('IAR-W17: a copy whose refresh lost the connection again is refreshed at the next answer, once', async () => {
+  const { context } = createContext();
+  const asked = [];
+  let failure = Object.assign(new TypeError('Failed to fetch'), { serverUnreachable: true });
+  context.refreshCurrentViewAfterBackgroundCompletion = async (options) => {
+    asked.push(options);
+    if (failure) throw failure;
+    return true;
+  };
+  const answerAgain = async () => {
+    context.noteServerReachable();
+    await flushMicrotasks();
+  };
+
+  await context.refreshViewFromCopy({ replaceInFlight: true });
+  assert.equal(asked[0].replaceInFlight, true);
+  assert.equal(context.isServerUnreachable(), true, 'the server is asked until it answers');
+  await answerAgain();
+  assert.equal(asked.length, 2, 'the repeat failed too');
+  failure = null;
+  await answerAgain();
+  assert.equal(asked.length, 3);
+  assert.equal(asked[2].preserveScroll, true);
+
+  // Refreshed, it is not asked for at a later reconnect.
+  context.noteServerUnreachable();
+  await answerAgain();
+  assert.equal(asked.length, 3);
+
+  // The server's own error is not a lost connection.
+  failure = Object.assign(new Error('Broken'), { status: 500 });
+  await context.refreshViewFromCopy();
+  assert.equal(context.isServerUnreachable(), false);
+});
+
 test('a refreshed root window anchors on the section of the card on screen, not the first group holding its album', () => {
   // FTC-TAGS-011/012: the card at the top of the screen was a jointly credited album, also listed
   // under an artist far above; anchoring there ended the window before the artist on screen.

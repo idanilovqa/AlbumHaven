@@ -234,6 +234,8 @@ async function handleUtilityBootstrapClick(event) {
       }
     } else if (state.utility.activeTab === 'edits-queue') {
       loadUtilityEditsQueue(true, { render: false });
+    } else if (state.utility.activeTab === 'contributions') {
+      void loadUtilityContributions();
     } else if (!['appearance', 'android'].includes(state.utility.activeTab)) {
       const navigationToken = {};
       state.utility.problematicNavigationActiveToken = navigationToken;

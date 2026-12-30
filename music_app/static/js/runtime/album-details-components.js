@@ -1075,12 +1075,18 @@ function buildAlbumDetailsLabelsHtml(album, { inline = false } = {}) {
     : `<div class="album-details-series" data-album-details-labels><div class="section-split-label">${title}</div><span class="album-details-series__names">${names}</span></div>`;
 }
 
+// What this album could add to MusicBrainz, for whoever prepares its edits (Delivery 8).
+function buildAlbumDetailsContributeHtml(album) {
+  const button = typeof buildContributionButtonHtml === 'function' ? buildContributionButtonHtml('album_key', album?.key) : '';
+  return button ? `<div class="album-details-series" data-album-details-contribute>${button}</div>` : '';
+}
+
 // Web: under the cover. Phone: below the track table; the header never grows.
 function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
-  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc], #track-modal [data-album-details-labels]')
+  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc], #track-modal [data-album-details-labels], #track-modal [data-album-details-contribute]')
     .forEach((block) => block.remove());
   const html = buildAlbumDetailsBonusDiscHtml(album, { inline: !mobile }) + buildAlbumDetailsSeriesHtml(album, { inline: !mobile })
-    + buildAlbumDetailsLabelsHtml(album, { inline: !mobile });
+    + buildAlbumDetailsLabelsHtml(album, { inline: !mobile }) + buildAlbumDetailsContributeHtml(album);
   if (!html) return;
   if (mobile) list?.insertAdjacentHTML('afterend', html);
   else cover?.insertAdjacentHTML('beforeend', html);

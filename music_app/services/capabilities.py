@@ -123,6 +123,8 @@ ACTION_GRANT_ALIASES = MappingProxyType({
     "library.album_identity.edit": frozenset({"library.metadata_matches.review"}),
     # Likewise an artist's custom sections and album types: the library's owner and its administrators edit them.
     "library.artist_subsections.manage": frozenset({"library.metadata_matches.review", "capability.admin"}),
+    # And what they prepare for MusicBrainz (Delivery 8).
+    "library.musicbrainz_contributions.manage": frozenset({"library.metadata_matches.review", "capability.admin"}),
     "library.artwork.read": frozenset({"library.media.read", "library.browse.read"}),
     "library.covers.upload": frozenset({"library.covers.write"}),
     "library.covers.link": frozenset({"library.covers.write"}),
@@ -216,6 +218,9 @@ def client_allows_action(action: str, surface: str, *, administrator: bool) -> b
     # The section editor is the web page's, in a phone's browser too; a TV shows its layout without editing it,
     # and so does the phone app (PHONE_APP_DENIED_ACTIONS).
     if surface == "tv" and action == "library.artist_subsections.manage":
+        return False
+    # MusicBrainz's own pages open beside the web page's values.
+    if surface in {"mobile", "tv"} and action == "library.musicbrainz_contributions.manage":
         return False
     # Moving files is the owner preset's alone, on the web and the desktop alike; editing on the web needs administrator.
     if surface in {"private_web", "cloud_web"} and "edit" in capabilities and not administrator:

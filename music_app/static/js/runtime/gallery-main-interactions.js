@@ -1583,8 +1583,9 @@ function renderGalleryArtistInfo(anchor) {
   // Matched under another name: the MusicBrainz name is the title.
   const displayName = galleryArtistDisplayName(artist, group.artist_musicbrainz);
   const identities = buildGalleryArtistIdentitiesHtml(group.artist_musicbrainz);
+  const contribute = typeof buildContributionButtonHtml === 'function' ? buildContributionButtonHtml('artist', artist) : '';
   const closeAction = ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: 'Close artist information', presentation: 'bare', className: 'mobile-artist-info-close', attributes: { 'data-close-mobile-artist-info': '' } });
-  overlay.innerHTML = `${closeAction}<header>${imageUrl ? `<img class="artist-info-overlay__image" src="${escapeHtml(imageUrl)}" alt="" width="176" height="176" decoding="async" fetchpriority="high">` : '<div class="artist-info-overlay__image artist-info-overlay__image--empty" aria-hidden="true">♪</div>'}<div><span>Artist</span><h2>${escapeHtml(displayName)}</h2>${metadata ? `<div class="artist-info-overlay__metadata">${metadata}</div>` : ''}</div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-artist-info-summary${isLongBiography ? ' data-artist-info-long' : ''}>${escapeHtml(summary)} ${fullPage}</p>${biographySource}${links ? `<div class="artist-info-overlay__links">${links}</div>` : ''}${identities}</div>`;
+  overlay.innerHTML = `${closeAction}<header>${imageUrl ? `<img class="artist-info-overlay__image" src="${escapeHtml(imageUrl)}" alt="" width="176" height="176" decoding="async" fetchpriority="high">` : '<div class="artist-info-overlay__image artist-info-overlay__image--empty" aria-hidden="true">♪</div>'}<div><span>Artist</span><h2>${escapeHtml(displayName)}</h2>${metadata ? `<div class="artist-info-overlay__metadata">${metadata}</div>` : ''}</div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-artist-info-summary${isLongBiography ? ' data-artist-info-long' : ''}>${escapeHtml(summary)} ${fullPage}</p>${biographySource}${links ? `<div class="artist-info-overlay__links">${links}</div>` : ''}${identities}${contribute}</div>`;
   // A long biography that still fits in five lines needs no clamp or fade.
   const summaryElement = overlay.querySelector('[data-artist-info-long]');
   if (summaryElement && summaryElement.scrollHeight <= summaryElement.clientHeight + 1) summaryElement.removeAttribute('data-artist-info-long');
@@ -1751,6 +1752,7 @@ function handleSplitAlbumsSwitchKeydown(event) {
 
 function handleGalleryMainClick(event) {
   if (typeof handleSongInfoTriggerClick === 'function' && handleSongInfoTriggerClick(event)) return true;
+  if (typeof handleContributionEvent === 'function' && handleContributionEvent(event)) return true;
   const seriesLink = event.target.closest?.('[data-open-series]');
   if (seriesLink) { event.preventDefault(); openSeriesGallery(seriesLink.dataset.openSeries); return true; }
   // Another local album named by key (a bonus disc's main album): its Album Details, loaded by key.

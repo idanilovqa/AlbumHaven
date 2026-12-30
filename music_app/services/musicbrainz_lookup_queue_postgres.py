@@ -113,6 +113,15 @@ def start_album_lookup(connection: Any, *, album_key: str, actor_account_id: int
              look_again=True)
 
 
+def start_artist_lookup(connection: Any, *, local_artist_id: int, actor_account_id: int | None,
+                        observed_at: datetime) -> None:
+    """``start_album_lookup`` for an artist."""
+    _request(connection, {"target_kind": "artist", "observed_at": _aware_utc(observed_at),
+                          "account_id": actor_account_id, "local_artist_id": _positive_id(local_artist_id),
+                          "album_key": None},
+             look_again=True)
+
+
 def _request(connection: Any, params: dict[str, object], *, look_again: bool = False) -> dict[str, object] | None:
     # The same lookup asked for at the same moment: the one that waited for the other's commit
     # sees its row only in a statement of its own.

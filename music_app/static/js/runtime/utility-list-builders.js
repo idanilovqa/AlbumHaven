@@ -4573,7 +4573,8 @@ function buildMusicBrainzArtistProblemDetail(item) {
     body = buildMusicBrainzProviderStatusHtml(detail, view);
     actions = ButtonComponent.renderButton({ label: 'Retry now', variant: 'primary', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-retry': '1' } });
   }
-  actions = `${actionsAvailable ? buildMusicBrainzLookupButtonHtml({ subject: 'artist', disabled: ui.busy }) : ''}${actions}`;
+  actions = `${actionsAvailable ? buildMusicBrainzLookupButtonHtml({ subject: 'artist', disabled: ui.busy }) : ''}${item.problem_reasons?.includes('MBID: Not found') && typeof buildContributionButtonHtml === 'function'
+    ? buildContributionButtonHtml('local_artist_id', item.local_artist_id, 'Add to MusicBrainz') : ''}${actions}`;
   const pendingDots = view === 'pending'
     ? '<span class="artist-musicbrainz-pending" aria-hidden="true"><span data-pending-dot>.</span><span data-pending-dot>.</span><span data-pending-dot>.</span></span>'
     : '';
@@ -4679,7 +4680,18 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_unclear_recordings ? buildMusicBrainzUnclearRecordingsHtml(album.musicbrainz_unclear_recordings) : '',
     reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
     reasons.includes('MBID: Unknown album type') ? '<p class="utility-detail-meta">Neither MusicBrainz nor Discogs says what type of release this is. To choose one, open the artist, then Album types, and select Fix beside Unknown type.</p>' : '',
+    buildMusicBrainzContributeHtml(album, reasons),
   ].join('');
+}
+
+// The labels that say MusicBrainz lacks something: each can be prepared for it (Delivery 8). What only Discogs lacks is
+// in the Contribute list with a link to Discogs; this button names MusicBrainz, so no Discogs label shows it.
+const MUSICBRAINZ_CONTRIBUTION_LABELS = [MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, MUSICBRAINZ_EDITION_MISSING_LABEL,
+  'MBID: Remote info update needed', 'MBID: Unknown album type'];
+function buildMusicBrainzContributeHtml(album, reasons) {
+  const button = typeof buildContributionButtonHtml === 'function' && reasons.some((reason) => MUSICBRAINZ_CONTRIBUTION_LABELS.includes(reason))
+    ? buildContributionButtonHtml('album_key', album?.musicbrainz_album_key) : '';
+  return button ? `<div class="utility-detected-actions">${button}</div>` : '';
 }
 
 // "MBID: Rare edition": what makes it rare, then the releases the matcher suggests in its place, when it stored any.
@@ -4963,7 +4975,7 @@ function buildMusicBrainzRemoteLengthsHtml(remote) {
       } };
     }),
   });
-  return `<p class="utility-detail-meta">MusicBrainz has no ${escapeHtml(remote.field || 'track length')} for ${escapeHtml(remote.missing)} of this release's ${escapeHtml(remote.total)} tracks. Missing on MusicBrainz: ${escapeHtml(remote.field || 'track length')}. Adding them on MusicBrainz clears this; the app's own MusicBrainz editor will offer it later.</p>
+  return `<p class="utility-detail-meta">MusicBrainz has no ${escapeHtml(remote.field || 'track length')} for ${escapeHtml(remote.missing)} of this release's ${escapeHtml(remote.total)} tracks. Missing on MusicBrainz: ${escapeHtml(remote.field || 'track length')}. Adding them on MusicBrainz clears this.</p>
     <div class="utility-detected-table">${table}</div>`;
 }
 

@@ -2181,6 +2181,7 @@ function loadActiveUtilityTab(force = false, options = {}) {
     return null;
   }
   if (state.utility.activeTab === 'edits-queue') return loadUtilityEditsQueue(force, options);
+  if (state.utility.activeTab === 'contributions') return loadUtilityContributions();
   const freshPrefetch = state.utility.loaded
     && Date.now() - Number(state.utility.problematicPrefetchedAt || 0) < PROBLEMATIC_PREFETCH_FRESH_MS;
   return loadProblematicFiles(force && !freshPrefetch);

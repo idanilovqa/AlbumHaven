@@ -16,6 +16,8 @@ UTILITY_TAB_ACTIONS = MappingProxyType({
     "problematic-files": "library.problems.read",
     # MusicBrainz corrections and lookups waiting for the library owner (Delivery 2, S4).
     "edits-queue": "library.metadata_matches.review",
+    # What the library could add to MusicBrainz (Delivery 8).
+    "contributions": "library.musicbrainz_contributions.manage",
     "rules": "library.rules.read",
     "loops": "library.loops.read",
     "log-history": "library.logs.read",
@@ -71,6 +73,7 @@ ACTION_SELECTORS = MappingProxyType({
     "library.covers.link": ("[data-add-cover-lookup-remote]",),
     "library.covers.fetch": ("[data-fetch-problematic-cover]", '[data-status-action="fetch-covers"]'),
     "library.covers.fetch.cancel": ('[data-status-action="cancel-cover-scan"]',),
+    "library.musicbrainz_contributions.manage": ("[data-contribute]",),
     "library.artist_subsections.manage": ("[data-gallery-customize]", "[data-gallery-fix-types]"),
     "library.rules.manage": ("[data-revert-problem-ignore]",),
     "accounts.read": ('a[href="/admin/members"]',),

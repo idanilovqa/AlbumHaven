@@ -1,0 +1,456 @@
+{
+ "mode": "form",
+ "form": {
+  "method": "post",
+  "url": "https://musicbrainz.org/release/add"
+ },
+ "fields": [
+  {
+   "key": "title",
+   "label": "Title",
+   "value": "Quiet Tide",
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    },
+    {
+     "kind": "tags",
+     "name": "Your files' tags"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": true,
+   "needs": null,
+   "item": null,
+   "inputs": [
+    [
+     "name",
+     "Quiet Tide"
+    ]
+   ]
+  },
+  {
+   "key": "artist",
+   "label": "Artist",
+   "value": "Lantern Choir",
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    },
+    {
+     "kind": "tags",
+     "name": "Your files' tags"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": true,
+   "needs": null,
+   "item": null,
+   "inputs": [
+    [
+     "artist_credit.names.0.mbid",
+     "cccccccc-1111-4111-8111-111111111111"
+    ],
+    [
+     "artist_credit.names.0.name",
+     "Lantern Choir"
+    ],
+    [
+     "artist_credit.names.0.artist.name",
+     "Lantern Choir"
+    ]
+   ]
+  },
+  {
+   "key": "type",
+   "label": "Type",
+   "value": "Album",
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": null,
+   "item": null,
+   "inputs": [
+    [
+     "type",
+     "Album"
+    ]
+   ]
+  },
+  {
+   "key": "date",
+   "label": "Date",
+   "value": "1994-03",
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": null,
+   "item": null,
+   "inputs": [
+    [
+     "events.0.date.year",
+     "1994"
+    ],
+    [
+     "events.0.date.month",
+     "3"
+    ]
+   ]
+  },
+  {
+   "key": "country",
+   "label": "Country",
+   "value": "United Kingdom",
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": null,
+   "item": null,
+   "inputs": [
+    [
+     "events.0.country",
+     "GB"
+    ]
+   ]
+  },
+  {
+   "key": "label-1",
+   "label": "Label",
+   "value": "Harbour Records – HR 12",
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": null,
+   "item": "label-1",
+   "inputs": [
+    [
+     "labels.{}.name",
+     "Harbour Records"
+    ],
+    [
+     "labels.{}.catalog_number",
+     "HR 12"
+    ]
+   ]
+  },
+  {
+   "key": "barcode",
+   "label": "Barcode",
+   "value": "5012345678900",
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": null,
+   "item": null,
+   "inputs": [
+    [
+     "barcode",
+     "5012345678900"
+    ]
+   ]
+  },
+  {
+   "key": "disc-1-titles",
+   "label": "Disc 1: tracks",
+   "value": [
+    "A1. Ebb",
+    "B1. Neap"
+   ],
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": null,
+   "item": "disc-1",
+   "inputs": [
+    [
+     "mediums.{}.track.0.name",
+     "Ebb"
+    ],
+    [
+     "mediums.{}.track.0.number",
+     "A1"
+    ],
+    [
+     "mediums.{}.track.1.name",
+     "Neap"
+    ],
+    [
+     "mediums.{}.track.1.number",
+     "B1"
+    ]
+   ]
+  },
+  {
+   "key": "disc-1-format",
+   "label": "Disc 1: format",
+   "value": "12\" Vinyl",
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": "disc-1-titles",
+   "item": "disc-1",
+   "inputs": [
+    [
+     "mediums.{}.format",
+     "12\" Vinyl"
+    ]
+   ]
+  },
+  {
+   "key": "disc-1-lengths",
+   "label": "Disc 1: lengths",
+   "value": [
+    "3:20",
+    "3:21"
+   ],
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": "disc-1-titles",
+   "item": "disc-1",
+   "inputs": [
+    [
+     "mediums.{}.track.0.length",
+     "200000"
+    ],
+    [
+     "mediums.{}.track.1.length",
+     "201000"
+    ]
+   ]
+  },
+  {
+   "key": "disc-2-titles",
+   "label": "Disc 2: tracks",
+   "value": [
+    "C1. Slack"
+   ],
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": null,
+   "item": "disc-2",
+   "inputs": [
+    [
+     "mediums.{}.track.0.name",
+     "Slack"
+    ],
+    [
+     "mediums.{}.track.0.number",
+     "C1"
+    ]
+   ]
+  },
+  {
+   "key": "disc-2-format",
+   "label": "Disc 2: format",
+   "value": "12\" Vinyl",
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": "disc-2-titles",
+   "item": "disc-2",
+   "inputs": [
+    [
+     "mediums.{}.format",
+     "12\" Vinyl"
+    ]
+   ]
+  },
+  {
+   "key": "disc-2-lengths",
+   "label": "Disc 2: lengths",
+   "value": [
+    "3:19"
+   ],
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": "disc-2-titles",
+   "item": "disc-2",
+   "inputs": [
+    [
+     "mediums.{}.track.0.length",
+     "199000"
+    ]
+   ]
+  },
+  {
+   "key": "discogs-link",
+   "label": "Link",
+   "value": "https://www.discogs.com/release/4501",
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Discogs",
+     "url": "https://www.discogs.com/release/4501"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": null,
+   "item": "discogs",
+   "inputs": [
+    [
+     "urls.{}.url",
+     "https://www.discogs.com/release/4501"
+    ]
+   ]
+  },
+  {
+   "key": "page-https://shop.example/quiet-tide",
+   "label": "Link",
+   "value": "https://shop.example/quiet-tide",
+   "current": null,
+   "sources": [
+    {
+     "kind": "web",
+     "name": "shop.example",
+     "url": "https://shop.example/quiet-tide"
+    }
+   ],
+   "weak": "Only one web page says this.",
+   "on": false,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": null,
+   "item": "https://shop.example/quiet-tide",
+   "inputs": [
+    [
+     "urls.{}.url",
+     "https://shop.example/quiet-tide"
+    ]
+   ]
+  }
+ ],
+ "notes": [
+  "MusicBrainz shows the filled-in form and checks for duplicates. Nothing is saved until you submit it there."
+ ]
+}

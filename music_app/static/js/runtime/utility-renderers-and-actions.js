@@ -1191,6 +1191,8 @@ function renderUtilityModalContent(options = {}) {
     renderUtilityAndroid();
   } else if (activeTab === 'edits-queue') {
     renderUtilityEditsQueue();
+  } else if (activeTab === 'contributions') {
+    renderUtilityContributions();
   } else {
     renderProblematicFiles(options);
   }

@@ -7402,6 +7402,151 @@
       "rollback": "Test-only contract; MusicBrainz Info is unchanged. Reverting removes the test and returns this entry to unproven hazards, which the guard rejects."
     },
     {
+      "id": "js:runtime/musicbrainz-contributions.js#followContribution",
+      "action": "Copy a value or open the MusicBrainz page again beside a contribution",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-contributions.js#followContribution:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-contributions.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/musicbrainz-contributions.js#loadContributionPage",
+      "action": "Read one page of what the library could contribute",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-contributions.js#loadContributionPage:request:readContributions"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-contributions.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/contributions"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-contributions.js#openContributionsAbout",
+      "action": "List what one album, track or artist could contribute",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-contributions.js#openContributionsAbout:event:click",
+        "js:music_app/static/js/runtime/musicbrainz-contributions.js#openContributionsAbout:request:readContributions"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-contributions.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/contributions/about"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-contributions.js#readContributions",
+      "action": "Send one contributions request",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-contributions.js#readContributions:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-contributions.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "requestOwnership": {
+        "allowed": [
+          "/api/contributions",
+          "/api/contributions/about",
+          "/api/contributions/*",
+          "/api/contributions/*/state"
+        ],
+        "forbidden": []
+      },
+      "cardinalities": {
+        "small": 1,
+        "production": 500
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-contributions.test.js",
+      "performanceTargets": [],
+      "budgets": {
+        "requests": 4
+      },
+      "testIdentity": "request capture: contributions reach only their own endpoints, one page or one item at a time",
+      "rollback": "Test-only request-capture contract; the Contribute list is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
+    },
+    {
+      "id": "js:runtime/musicbrainz-contributions.js#reviewContribution",
+      "action": "Read one contribution with its evidence and choose what goes into it",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-contributions.js#reviewContribution:event:click",
+        "js:music_app/static/js/runtime/musicbrainz-contributions.js#reviewContribution:request:readContributions"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-contributions.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/contributions/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-contributions.js#saveContributionState",
+      "action": "Record what the user did with one contribution",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-contributions.js#saveContributionState:request:readContributions"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-contributions.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/contributions/*/state"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#changeEditsQueueRows",
       "action": "The Edits Queue's loaded rows changed in place, then the queue's counts read once",
       "entrypoints": [
@@ -18938,6 +19083,131 @@
       },
       "budgets": {
         "scanned_rows": 33
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/musicbrainz_contributions_asgi.py#contribution_returned",
+      "action": "Keep the release MusicBrainz made from one prepared contribution",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_contributions_asgi.py#contribution_returned:route:GET /{item_id}/returned/{return_key}"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_contributions_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 28
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/musicbrainz_contributions_asgi.py#contributions_about",
+      "action": "List what one album, track or artist could contribute",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_contributions_asgi.py#contributions_about:route:GET /about"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_contributions_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/musicbrainz_contributions_asgi.py#list_contributions",
+      "action": "List one page of what the library could contribute",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_contributions_asgi.py#list_contributions:route:GET "
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_contributions_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/musicbrainz_contributions_asgi.py#read_contribution",
+      "action": "Read one contribution and prepare its edit",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_contributions_asgi.py#read_contribution:route:GET /{item_id}"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_contributions_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 25
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/musicbrainz_contributions_asgi.py#set_contribution_state",
+      "action": "Record what the user did with one contribution",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_contributions_asgi.py#set_contribution_state:route:PUT /{item_id}/state"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_contributions_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 18
       },
       "growth": {
         "metric": "scanned_rows",

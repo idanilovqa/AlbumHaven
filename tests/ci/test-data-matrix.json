@@ -78792,6 +78792,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the review shows what would be sent, opens the form from the click and takes the user's word at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-review-shows-what-would-be-sent-opens"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the review shows what would be sent, opens the form from the click and takes the user's word at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-review-shows-what-would-be-sent-opens"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "a dialog acts on its own item alone, and an unfinished one can be kept for later",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-dialog-acts-on-its-own-item-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the list keeps its rows when its own tab is pressed again, and loads a tab chosen by key",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-list-keeps-its-rows-when-its-own"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/musicbrainzLookups.spec.js",
     "case": "F1: the album menu ends after its longest item, every item on its own row, in full MusicBrainz wording",
     "profile": null,

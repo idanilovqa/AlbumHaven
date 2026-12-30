@@ -64,7 +64,8 @@ function showAppFormDialog(options = {}) {
   const dismiss = () => { if (options.canDismiss?.() !== false) close(null); };
   const apply = async (event, handler = options.onSubmit) => {
     event?.preventDefault?.();
-    if (submit.disabled || closing || options.mode === 'reading') return;
+    // The second action does not wait for what the submit still lacks.
+    if (submitting || closing || (handler === options.onSubmit && !submitEnabled) || options.mode === 'reading') return;
     submitting = true; syncSubmit(); error.textContent = '';
     try { const result = await handler?.(content); if (activeAppFormDialog === owner) close(result ?? true); }
     catch (failure) { if (activeAppFormDialog === owner) error.textContent = failure.message || 'Unable to apply changes.'; }

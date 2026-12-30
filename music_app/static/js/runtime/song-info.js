@@ -170,6 +170,7 @@ function buildSongInfoHtml(page) {
     ${page.works.length ? `${buildUtilitySectionHeading('Song')}${page.works.map(songInfoWorkHtml).join('')}` : ''}
     ${songInfoFileSongsHtml(page)}${songInfoVersionsHtml(page)}${covers}${songInfoRelatedHtml(page)}${releases}
     ${page.can_review && !track.song ? songInfoCorrectionHtml(page) : ''}
+    ${recording && typeof buildContributionButtonHtml === 'function' ? buildContributionButtonHtml('track_id', track.track_id) : ''}
   </div>`;
 }
 

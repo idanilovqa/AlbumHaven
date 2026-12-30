@@ -484,7 +484,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-444:] == [
+    assert migration_names[-449:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -866,6 +866,11 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0627_find_people_of_the_librarys_bands.sql",
         "0628_queue_lineups_when_the_original_year_changes.sql",
         "0629_queue_discogs_biography_when_a_match_ends.sql",
+        "0650_create_musicbrainz_contribution_items.sql",
+        "0651_return_new_musicbrainz_releases.sql",
+        "0652_let_the_app_forget_release_recording_reads.sql",
+        "0653_list_what_the_discogs_edition_check_lacks.sql",
+        "0654_list_members_only_discogs_names.sql",
         "0726_look_further_for_albums_discogs_cannot_prove.sql",
         "0727_compare_a_discogs_release_read_again.sql",
         "0728_keep_a_cover_hint_with_an_answer.sql",

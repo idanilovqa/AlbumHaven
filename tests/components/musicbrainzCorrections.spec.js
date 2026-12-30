@@ -1658,6 +1658,14 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
       return { id: row.getAttribute('data-edits-queue-row'), top: row.getBoundingClientRect().top };
     });
   };
+  // A page that arrived with the kinds below on screen waits; the list takes it in once they are off the screen, and
+  // reads on when its new end is brought back.
+  const placeAtNewEnd = async () => {
+    await scroller.evaluate((node) => { node.scrollTop -= node.clientHeight; });
+    await settled();
+    await expect(summary).not.toBeInViewport();
+    return place();
+  };
   const strayed = (row, act) => rowStrayed(page, row, act);
   const nextPageArrives = async () => {
     const before = await rowsRead();
@@ -1671,11 +1679,11 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
   expect(row.id, 'the row at the top is one of the long kind').toContain('case');
   expect(await strayed(row, nextPageArrives), 'a page arriving, the list at its end').toBeLessThanOrEqual(1);
 
-  row = await place();
+  row = await placeAtNewEnd();
   await expect.poll(waiting, 'its end on the screen, the long kind asks for the page after it').toBeGreaterThan(0);
   expect(await strayed(row, nextPageArrives), 'a page arriving, the kinds below on screen').toBeLessThanOrEqual(1);
 
-  row = await place();
+  row = await placeAtNewEnd();
   await expect.poll(waiting, 'its end on the screen, the long kind asks for the page after it').toBeGreaterThan(0);
   expect(await strayed(row, () => summary.click()), 'the kind below closed').toBeLessThanOrEqual(1);
   await expect(page.locator('[data-edits-queue-kind-group="punctuation"]')).not.toHaveAttribute('open', /.*/);

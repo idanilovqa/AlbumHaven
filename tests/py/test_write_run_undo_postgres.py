@@ -360,14 +360,18 @@ def test_a_run_of_loose_tracks_goes_back_with_one_undo_also_once_its_changes_lef
             connection.execute(
                 "insert into library.local_track_musicbrainz_matches (library_id, track_id, state, reason, compared_title,"
                 " compared_artist, compared_album, compared_seconds, matcher_version, observed_at)"
-                " values (%s, %s, 'certain', 'matched', %s, %s, '', 200, 1, %s)", (run.library["id"], track, old, ARTIST, NOW))
+                " values (%s, %s, 'review', 'matched', %s, %s, '', 200, 1, %s)", (run.library["id"], track, old, ARTIST, NOW))
             connection.execute(
                 "insert into library.local_track_musicbrainz_corrections (library_id, track_id, field, state,"
-                " current_value, proposed_value, sort_title) values (%s, %s, 'title', 'certain', %s, %s, %s)",
+                " current_value, proposed_value, sort_title) values (%s, %s, 'title', 'review', %s, %s, %s)",
                 (run.library["id"], track, old, new, old.lower()))
             picked.append({"album_key": f"loose-track:{track}", "field": "title", "disc_number": 0, "track_number": 0,
                            "current_value": old, "proposed_value": new})
         connection.commit()
+    approved = [{"track_id": track, **{key: row[key] for key in ("field", "current_value", "proposed_value")}}
+                for track, row in zip(tracks, picked)]
+    assert writer_module._loose_edits(run.route.config).decide(
+        decision="approved", from_states=("pending",), picked=approved, actor_account_id=None, now=NOW) == 2
     run.write(picked)
     assert run.titles() == [*FIXED[:2], TITLES[2]]
     [entry] = run.entries("musicbrainz_write_run")

@@ -869,7 +869,7 @@ export const RELEASE_CANDIDATES = {
       tracksAgree: null, trackCount: 18 },
   ],
   other: { mbid: '0e2e0001-0000-4000-8000-000000000178', title: 'Quarry Lamps', year: 1991, artist: 'Slate Choir',
-    releaseTracks: 4, titleAgrees: true, tracksAgree: null, trackCount: 18 },
+    releaseTracks: 12, titleAgrees: true, tracksAgree: 9, trackCount: 18 },
 };
 
 // How many songs of FTC-MBID-058's album are on the release found by their sound.

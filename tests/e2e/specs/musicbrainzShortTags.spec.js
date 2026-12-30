@@ -163,11 +163,11 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
   });
 
-  await stepLogger.step('An album with a suggested release and no other tag is listed for a correction', async () => {
+  await stepLogger.step('An album without another tag is listed for a correction once a suggested release has half of its songs', async () => {
     await utilityProblematicFilesActions.applySingleProblemFilter('Data Correction Needed');
     await utilityProblematicFilesActions.selectAlbumByTitle(unlabelled);
     await expect(tab.detailTitle).toHaveText(unlabelled, { timeout: 60000 });
     expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual([
-      { text: `${other.title} ${other.artist} · ${other.year} · 4 tracks Title agrees`, pages: [group(other)] }]);
+      { text: `${other.title} ${other.artist} · ${other.year} · 12 tracks 9 of 18 tracks agree`, pages: [group(other)] }]);
   });
 });

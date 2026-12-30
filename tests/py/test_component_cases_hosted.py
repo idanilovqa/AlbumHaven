@@ -42,7 +42,21 @@ def test_the_log_history_component_cases(capsys):
     assert _component(capsys, "queue", "--workers=2", "--reporter=line") == 0
 
 
+def test_a_push_down_at_the_pages_end_is_what_lists_the_rows_that_wait(capsys):
+    """The two cases that only scroll down fail without the cure."""
+    source = ROOT / "music_app" / "static" / "js" / "runtime" / "problematic-files-virtual-list.js"
+    cured = source.read_bytes()
+    rule = b"(pushes && !pushedOn() && endInView())"
+    assert cured.count(rule) == 1
+    source.write_bytes(cured.replace(rule, b"(pushes && endInView())"))
+    try:
+        assert _component(capsys, "without-the-cure", "--workers=2", "--reporter=line",
+                          "--grep=a user who only scrolls down") == 1
+    finally:
+        source.write_bytes(cured)
+
+
 def test_the_node_cases(capsys):
     assert _shown(capsys, "node", "node", "--test", "--test-reporter=tap",
-                  "tests/js/runtime/musicbrainz-corrections.test.js", "tests/js/runtime/log-history-undo.test.js", "tests/js/validate-functional-shards.test.js",
+                  "tests/js/runtime/musicbrainz-corrections.test.js", "tests/js/runtime/log-history-undo.test.js", "tests/js/runtime/problematic-files-virtual-list.test.js", "tests/js/validate-functional-shards.test.js",
                   "tests/js/ci-plan-functional.test.js", "tests/js/ci-fixture-data-contracts.test.js", kept=("not ok", "error:", "# pass", "# fail")) == 0

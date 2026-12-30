@@ -56,8 +56,9 @@ def test_print_the_results(capsys):
         component("new code, every component test of the queue")
         component("new code, the other tests of the shared list", specs=LIST_SPECS)
         without_the_cure(lambda: component("without the cure", "twelve open kinds|a queue that got shorter"))
-        without_the_cure(lambda: component("without the cure, Problematic Files", "closed while scrolled down", LIST_SPECS[:1]))
+        without_the_cure(lambda: component("without the cure, Problematic Files", "closed while scrolled", LIST_SPECS[:1]))
         without_the_cure(lambda: component("first form", "twelve open kinds|a queue that got shorter"), "first-form.patch")
-        without_the_cure(lambda: component("first form, Problematic Files", "closed while scrolled down", LIST_SPECS[:1]), "first-form.patch")
+        without_the_cure(lambda: component("first form, Problematic Files", "closed while scrolled", LIST_SPECS[:1]), "first-form.patch")
+        without_the_cure(lambda: component("second form, Problematic Files", "closed while scrolled", LIST_SPECS[:1]), "second-form.patch")
         for script in ("scripts/ci/validate-functional-shards.cjs", "scripts/check-e2e-production-parity.cjs", "scripts/ci/validate-performance-matrix.cjs"):
             run(["node", script], script, r".", 15)

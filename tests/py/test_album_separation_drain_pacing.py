@@ -14,7 +14,7 @@ def test_the_pass_rests_as_long_as_each_batch_worked_and_one_second_at_most(monk
     clock, events = [0.0], []
     batches = iter([(0.2, 300), (3.0, 100), (0.05, 7), (0.01, None)])
 
-    def batch(_connection, _config, *, limit, announce_in):
+    def batch(_connection, _config, *, limit, pages):
         seconds, albums = next(batches)
         clock[0] += seconds
         return None if albums is None else {"albums": albums, "changed": 0, "waiting": 0, "remaining": 0}

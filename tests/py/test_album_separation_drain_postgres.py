@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 from music_app.services import album_separation_drain as separation
 from music_app.services.album_separation_postgres import matching_parameters
 from tests.e2e.support import isolatedPostgres
@@ -53,7 +55,6 @@ def test_the_pass_empties_the_queue_never_feeds_itself_and_a_second_pass_reads_n
 def test_the_pass_takes_the_locks_saves_wait_for_only_for_albums_it_changes(library):  # noqa: F811
     """A save holds both publication locks here: a pass that asks for one waits for it, and ends at the timeout."""
     import psycopg
-    import pytest
 
     from music_app.services import relation_projection_postgres as relations
 
@@ -153,6 +154,82 @@ def test_in_the_worker_web_hears_of_the_changed_albums_with_their_transaction(li
         heard = [json.loads(notice.payload) for notice in web.notifies(timeout=5, stop_after=1)]
         assert heard == [{"kind": INVENTORY_REVISION_ANNOUNCEMENT, "revision": _inventory_changes(web, library_id)[0]}]
     assert in_process == [], "the worker tells web through Postgres, not its own process"
+
+
+def _every_album_changes(connection, monkeypatch, library_id):
+    """Four due albums, decided one in a transaction and one in a batch, each changing its own key; their keys."""
+    monkeypatch.setattr(separation, "LOCKED_ALBUMS", 1)
+    keys = {row["id"]: row["album_key"] for row in connection.execute("""select id, album_key from library.local_albums
+        where library_id = %s and title like 'Other %%' order by id limit 4""", (library_id,)).fetchall()}
+    # A song in a second folder too: an album in one folder is cleared without a decision.
+    connection.execute("""insert into library.local_track_files (track_id, library_root_id, private_path, metadata)
+        select tracks.id, files.library_root_id, files.private_path || '-second/song.flac', files.metadata
+        from library.local_tracks tracks join library.local_track_files files on files.track_id = tracks.id
+        where tracks.album_id = any(%s)""", (list(keys),))
+    connection.execute("delete from library.album_separation_due where not album_id = any(%s)", (list(keys),))
+    connection.commit()
+    batch = separation.drain_batch
+    monkeypatch.setattr(separation, "TAKE_ALBUMS", 1)
+    monkeypatch.setattr(separation, "REST_MAX_SECONDS", 0.0)
+    monkeypatch.setattr(separation, "drain_batch", lambda connection, config, **options: batch(
+        connection, config, **{**options, "limit": 1},
+        look=lambda _c, _library, album_ids, _config: (set(album_ids), set()),
+        refresh=lambda _c, _library, album_ids, *_rest: tuple(keys[album_id] for album_id in album_ids),
+        publish=lambda _c, **_values: None))
+    return list(keys.values())
+
+
+def _quiet_end(monkeypatch):
+    from music_app.services import gallery_projection_postgres, musicbrainz_corrections_postgres
+
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda *_a, **_k: None)
+    monkeypatch.setattr(musicbrainz_corrections_postgres, "request_correction_refresh", lambda *_a, **_k: None)
+
+
+@pytest.mark.parametrize(("seconds", "told"), [(3600.0, [1, 3]), (0.0, [1, 1, 1, 1])])
+def test_a_long_pass_tells_open_pages_at_once_then_now_and_then_and_at_its_end(
+        library, monkeypatch, seconds, told):  # noqa: F811
+    """The first changed album at once, the others together, the last one always; each as often as the interval lets."""
+    from music_app.services.gallery_membership_catch_up import ANNOUNCE_CONFIG_KEY
+
+    setup_url, library_id, _root_id, _albums = library
+    announced = []
+    monkeypatch.setattr(separation, "ANNOUNCE_SECONDS", seconds)
+    _quiet_end(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as reader:
+        keys = _every_album_changes(reader, monkeypatch, library_id)
+        before, _named = _inventory_changes(reader, library_id)
+        reader.commit()
+        totals = separation.drain(
+            {**OFF, ANNOUNCE_CONFIG_KEY: lambda revision, album_keys: announced.append((revision, album_keys))},
+            connect=lambda _url: isolatedPostgres._connect(setup_url))
+        assert (totals["changed"], totals["batches"]) == (4, 4)
+        assert [len(album_keys) for _revision, album_keys in announced] == told
+        assert [key for _revision, album_keys in announced for key in album_keys] == keys
+        revision, named = _inventory_changes(reader, library_id)
+        assert revision == before + len(told)
+        assert named[-len(told):] == [told_revision for told_revision, _keys in announced]
+
+
+def test_a_stopped_pass_tells_of_the_albums_it_had_changed(library, monkeypatch):  # noqa: F811
+    from music_app.services.gallery_membership_catch_up import ANNOUNCE_CONFIG_KEY
+
+    setup_url, library_id, _root_id, _albums = library
+    announced, checks = [], []
+    monkeypatch.setattr(separation, "ANNOUNCE_SECONDS", 3600.0)
+
+    def stop_after_two():
+        checks.append(None)
+        if len(checks) == 2:
+            raise KeyboardInterrupt
+
+    with isolatedPostgres._connect(setup_url) as reader:
+        keys = _every_album_changes(reader, monkeypatch, library_id)
+        with pytest.raises(KeyboardInterrupt):
+            separation.drain({**OFF, ANNOUNCE_CONFIG_KEY: lambda _revision, album_keys: announced.append(album_keys)},
+                             connect=lambda _url: isolatedPostgres._connect(setup_url), checkpoint=stop_after_two)
+        assert announced == [(keys[0],), (keys[1],)]
+        assert len(_due(reader, library_id)) == 2, "the albums it did not reach stay queued"
 
 
 def test_the_locks_are_let_go_between_a_few_albums(library, monkeypatch):  # noqa: F811

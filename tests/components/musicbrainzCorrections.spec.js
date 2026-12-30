@@ -2316,6 +2316,88 @@ test('Flat changes over to its stored order with the next read, and the first ro
   expect(await first()).toEqual(before);
 });
 
+// The kinds below a long one fit under its end, so at the page's very end that end stays on screen however far the user
+// scrolls down. Its next page arrives there without moving anything; one more push down lists it, and so on to its end.
+for (const by of ['wheel', 'scroll bar']) {
+  test(`R27: a user who only scrolls down with the ${by} comes to every row of a long kind above short ones`, async ({ page }) => {
+    await mount(page, { width: 1440, height: 900 });
+    await page.evaluate(async () => {
+      document.querySelector('.utility-modal-dialog').style.height = '800px';
+      document.querySelector('.utility-modal-body').style.height = '100%';
+      const albums = (kind, count, offset = 0) => Array.from({ length: count }, (_, index) => ({
+        album_key: `${kind} ${offset + index}`, album_title: `${kind} album ${offset + index}`, artist_name: 'Glass Orchard',
+        rows: [{ field: 'title', disc_number: 1, track_number: 1, track_title: `song ${offset + index}`,
+          current_value: `song ${offset + index}`, proposed_value: `Song ${offset + index}`, kind, state: 'applied' }] }));
+      // Each next page of the long kind waits until the test lets it through.
+      window.pageGates = [];
+      let pagesRead = 0;
+      window.fetch = async (url) => {
+        const paged = /edits\/case\?/.test(url);
+        if (paged) await new Promise((resolve) => window.pageGates.push(resolve));
+        if (paged) pagesRead += 1;
+        const body = paged ? { albums: albums('case', 50, 50 * pagesRead), next_after: pagesRead < 3 ? '["x","y"]' : null }
+          : { write_count: 0, settings: {}, sections: { review: { kinds: [], pages: {} }, applied: {
+            kinds: [{ kind: 'case', albums: 200, rows: 200 }, { kind: 'spacing', albums: 4, rows: 4 }],
+            pages: { case: { albums: albums('case', 50), next_after: '["x","49"]' },
+              spacing: { albums: albums('spacing', 4), next_after: null } } } } };
+        return { ok: true, status: 200, json: async () => body };
+      };
+      Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+      await loadUtilityEditsQueue(true);
+      window.queueScroller = document.querySelector('#utility-problematic-detail');
+    });
+    const settled = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const atEnd = () => page.evaluate(() => queueScroller.scrollHeight - queueScroller.clientHeight - queueScroller.scrollTop <= 1);
+    const rowsRead = () => page.evaluate(() => editsQueue.pages['applied:case'].rows.length);
+    const row = (index) => page.locator(`[data-edits-queue-row^='["case ${index}"']`);
+    const heading = page.locator('[data-edits-queue-kind-group="spacing"] > summary');
+    const bar = (type) => page.evaluate((name) => {
+      const box = queueScroller.getBoundingClientRect();
+      queueScroller.dispatchEvent(new PointerEvent(name, { bubbles: true, buttons: name === 'pointerdown' ? 1 : 0,
+        clientX: box.right, clientY: box.top + 20 }));
+    }, type);
+    const down = async () => {
+      if (by === 'wheel') {
+        await page.mouse.wheel(0, 1500);
+      } else {
+        await page.evaluate(() => { queueScroller.scrollTop = queueScroller.scrollHeight; });
+      }
+      await settled();
+    };
+    const pageArrives = async () => {
+      await expect.poll(() => page.evaluate(() => window.pageGates.length), 'the next page is asked for').toBe(1);
+      const before = await rowsRead();
+      await page.evaluate(() => window.pageGates.shift()());
+      await expect.poll(rowsRead).toBe(before + 50);
+      await settled();
+    };
+    await page.mouse.move(700, 500);
+
+    for (let listed = 50; listed < 200; listed += 50) {
+      if (by === 'scroll bar') await bar('pointerdown');
+      for (let turns = 0; turns < 40 && !await atEnd(); turns += 1) await down();
+      expect(await atEnd(), 'the page is at its very end').toBe(true);
+      await expect(row(listed - 1), 'and shows the last row listed').toBeInViewport();
+      const place = await heading.boundingBox();
+      // The bar is let go after the page arrived, and once before it.
+      const letGoFirst = by === 'scroll bar' && listed === 100;
+      if (letGoFirst) await bar('pointerup');
+      if (letGoFirst) await settled();
+      await pageArrives();
+      if (!letGoFirst) {
+        await expect(row(listed), 'the page that arrived waits').toHaveCount(0);
+        expect((await heading.boundingBox()).y, 'and moves nothing').toBe(place.y);
+        if (by === 'wheel') await page.mouse.wheel(0, 100);
+        else await bar('pointerup');
+      }
+      await expect(row(listed), 'the push down lists it: its first row follows the last one').toBeInViewport();
+    }
+    for (let turns = 0; turns < 40 && !await atEnd(); turns += 1) await down();
+    await expect(row(199), 'the long kind\'s last row').toBeInViewport();
+    await expect(heading).toBeInViewport();
+  });
+}
+
 // Kinds are listed by name, so long kinds stand above others. One the user has scrolled past asked for its next page
 // while its end was still near: the page arrives above everything on screen. What is on screen stays where it is, the
 // kind reads no further while it is out of view, and reads on once its end is back.

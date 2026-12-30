@@ -66,8 +66,8 @@ with connect(database_url) as connection:
     credit = [{"name": artist, "artist_name": artist, "join_phrase": ""}]
     media = [{"position": 1, "tracks": [{"position": number, "title": song["released"], "artist_credit": credit,
                                         "length": 3000} for number, song in enumerate(songs, start=1)]}]
-    connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
-                       " values (%s, %s, now())", (group, album))
+    connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, primary_type, refreshed_at)"
+                       " values (%s, %s, 'Album', now())", (group, album))
     connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit,"
                        " media, refreshed_at) values (%s, %s, %s, %s, %s, now())",
                        (release, group, album, json.dumps(credit), json.dumps(media)))

@@ -31,6 +31,35 @@ test('search and gallery settlement use section headings and the owning single-a
   }
 });
 
+for (const barShown of [false, true]) {
+  test(`a search without a result ${barShown ? 'never settles while the Gallery bar still shows' : 'settles over a hidden Gallery bar that keeps'} the last artist`, async () => {
+    const { SearchToolbar } = await import(searchToolbarUrl);
+    const texts = {
+      '#library-loader-title': 'Nothing found',
+      '#library-loader-status': 'No artists, albums, or tracks matched your search.',
+    };
+    const toolbar = Object.create(SearchToolbar.prototype, {
+      productionViewObserver: { value: { read: () => ({
+        activeRequestCount: 0, pendingPayloadReadCount: 0, stateRevision: 1, latestFullPayload: { query: 'nothing' },
+      }) } },
+      input: { value: { inputValue: async () => 'nothing' } },
+      page: { value: {
+        url: () => 'http://localhost/?q=nothing',
+        evaluate: async () => ({ query: 'nothing', surface: 'albums', artists: [], sidebarArtists: [] }),
+        locator: selector => ({
+          isVisible: async () => selector === '#library-loader',
+          textContent: async () => texts[selector] || '',
+          allTextContents: async () => (selector.includes('data-gallery-context-name')
+            && (barShown || !selector.includes(':visible')) ? ['Previous Artist'] : []),
+        }),
+      } },
+    });
+    const settled = toolbar.waitForQuerySettled('nothing', { timeout: 200 });
+    if (barShown) await assert.rejects(settled, /"canonicalApplied":false/);
+    else await settled;
+  });
+}
+
 test('settled search query prefers the current runtime view after a local clear', async () => {
   const { resolveCurrentCanonicalQuery } = await import(searchToolbarUrl);
 

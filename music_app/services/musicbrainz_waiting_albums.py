@@ -5,8 +5,9 @@ same album. Each next job therefore finishes the album it asks first or marks it
 stored decision). A marked album takes more than a job: it queues no further job and waits for the usual re-check.
 Where a next job finishes none and ``_MOST_TURNS`` albums are marked already, the artist's others wait with them.
 
-An album that holds a release keeps it: a request left out never replaces a match. Its row only says that the next job
-asks it first (``ASKED_AGAIN``), or that it had its turn."""
+An album that holds a release keeps it, and one that holds only a release group keeps that where nothing was found: a
+request left out never replaces a match. Its row only says that the next job asks it first (``ASKED_AGAIN``), or that it
+had its turn."""
 from __future__ import annotations
 
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES
@@ -41,17 +42,24 @@ def waiting_first(context: dict[str, object]) -> dict[str, object]:
                                         key=lambda album: album.get("stored_state") != "waiting")}
 
 
+def holds_match(album: dict[str, object], result: dict[str, object]) -> bool:
+    """Whether the album's stored match stays where ``result`` was not asked to the end: a release always does, a
+    release group unless a release or a group was found."""
+    return bool(album.get("stored_release") or album.get("stored_group") and result.get("state") == "unresolved")
+
+
 def settle_waiting(context: dict[str, object], outcome: dict[str, object], *, continues: bool) -> bool:
     """Marks the albums that had their turn and still wait, and says whether others need the next job. An album holding
-    a release waits with it (``outcome["kept"]``: album id -> mark) where a request was left out (``unfinished``). A
-    job that ``continues`` another leaves an album decided before with its decision where the requests ended first, and
-    queues none for an album without one: the job before stored nothing for it (the user unlinked it)."""
+    a match (``holds_match``) waits with it (``outcome["kept"]``: album id -> mark) where a request was left out
+    (``unfinished``). A job that ``continues`` another leaves an album decided before with its decision where the
+    requests ended first, and queues none for an album without one: the job before stored nothing for it (the user
+    unlinked it)."""
     albums = {album.get("id"): album for album in context.get("albums") or []}
     stored = {key: album.get("stored_state") for key, album in albums.items()}
     asked = [album for album in outcome.get("albums") or [] if album.get("diagnostic") != "duplicate"]
     waiting, held = [], []
     for album in asked:
-        unfinished, holds = album.pop("unfinished", False), albums.get(album.get("local_album_id"), {}).get("stored_release")
+        unfinished, holds = album.pop("unfinished", False), holds_match(albums.get(album.get("local_album_id"), {}), album)
         if album.get("diagnostic") == WAITING or unfinished and holds:
             waiting.append(album)
             held += [album] if holds else []

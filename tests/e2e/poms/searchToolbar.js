@@ -144,6 +144,12 @@ export class SearchToolbar extends BasePage {
     return '#artist-groups .artist-name, [data-gallery-bar][data-gallery-context-kind="single-artist"] [data-gallery-context-name]';
   }
 
+  // The headings on show: a hidden Gallery bar keeps the name it had until the gallery shows again.
+  get shownArtistHeadingSelector() {
+    const [sectionHeadings, barName] = this.artistHeadingSelector.split(', ');
+    return `${sectionHeadings}, ${barName}:visible`;
+  }
+
   get artistGroupsSelector() {
     return '#artist-groups';
   }
@@ -918,6 +924,10 @@ export class SearchToolbar extends BasePage {
         || finalObservation.pendingPayloadReadCount > 0
         || observationChanged
         || domChanged;
+      // "Nothing found" covers the gallery and its bar: only a name still on show contradicts it.
+      const appliedArtists = settledEmpty
+        ? await this.page.locator(this.shownArtistHeadingSelector).allTextContents()
+        : finalAttachedArtists;
       const customCollectionsTree = runtimeView?.customCollectionsTree || null;
       const canonicalApplied = canonicalSurface === 'home' && customCollectionsTree
         ? customCollectionsTree.current && hasAppliedCanonicalArtistSurface(
@@ -931,7 +941,7 @@ export class SearchToolbar extends BasePage {
         )
         : hasAppliedCanonicalArtistSurface(
           canonicalArtists,
-          finalAttachedArtists,
+          appliedArtists,
           { loaderVisible, payloadPresent: payloadObserved, settledEmpty },
         );
       lastObservedState = {

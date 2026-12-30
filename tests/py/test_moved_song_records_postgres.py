@@ -386,6 +386,36 @@ def test_live_carrying_a_songs_data_reads_only_that_songs_rows(
     assert {number: rows for number, rows in read.items() if rows > 20} == {}, read
 
 
+@pytest.mark.parametrize("statistics", (False, True), ids=("no-statistics", "analyzed"))
+def test_live_the_later_saves_of_a_stopped_save_are_read_by_path(
+        watcher_repair_inventory, statistics, capsys):  # noqa: F811
+    """A stopped save of 12 songs, each saved again since, among many finished saves."""
+    from music_app.services.tag_edit_intents_postgres import _files_saved_since_sql
+
+    with isolatedPostgres._connect(watcher_repair_inventory.setup_url) as connection:
+        connection.execute("alter table library.tag_edit_intents set (autovacuum_enabled = false)")
+        connection.execute(_FILL_SQL[-1], {"rows": _OTHER_ROWS})
+        stopped = str(connection.execute(
+            """insert into library.tag_edit_intents (id, library_root_identity, status, changes, created_at)
+               select gen_random_uuid(), 'root', 'recovery_failed',
+                      jsonb_agg(jsonb_build_object('path', 'other/' || n)), now() - interval '1 day'
+               from generate_series(1, 12) n returning id""").fetchone()["id"])
+        # What the autovacuum does with rows just written.
+        connection.execute("select gin_clean_pending_list('library.tag_edit_intents_changes_path_idx'::regclass)")
+        if statistics:
+            connection.execute("analyze library.tag_edit_intents")
+        statement, values = _files_saved_since_sql(), {"intent_id": stopped}
+        rows = connection.execute(statement, values).fetchall()
+        explained = connection.execute("explain (analyze, format json) " + statement, values).fetchone()
+        plan = next(iter(explained.values()))[0]
+    with capsys.disabled():
+        print(f"\nlater saves of 12 songs, among {_OTHER_ROWS} finished: planned in {plan['Planning Time']:.2f} ms, "
+              f"run in {plan['Execution Time']:.2f} ms, {scanned_table_rows(plan['Plan'])} rows read")
+    assert {row["path"]: row["written_whole"] for row in rows} == {f"other/{number}": True for number in range(1, 13)}
+    assert "tag_edit_intents_changes_path_idx" in str(plan), plan
+    assert scanned_table_rows(plan["Plan"]) <= 20
+
+
 def _album(fixture, count=3):
     """Songs 1..count, each with its number as its rating and a length of its own."""
     songs = []

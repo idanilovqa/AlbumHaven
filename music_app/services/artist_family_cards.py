@@ -1,8 +1,9 @@
 """An artist's family as the gallery shows it (Delivery 7): one card per artist, each saying why it is there.
 
 MusicBrainz decides who is family (``musicbrainz_artist_family``); Discogs only adds artists MusicBrainz does not
-name at all; links the owner made by hand always stay. Read when an artist is opened, by key, from what the
-enrichment worker stored: a fixed number of statements whatever the library's size, and never a provider.
+name at all: members of the opened band, and the bands a person or a band's member belongs to; links the owner made
+by hand always stay. Read when an artist is opened, by key, from what the enrichment worker stored: a fixed number
+of statements whatever the library's size, and never a provider.
 No family is ever guessed: until MusicBrainz has answered for an artist, only the hand-made links show.
 A person the library has no artist of, who is of a band it has, is opened by name like an artist: the page shows
 the albums of their bands they are on.
@@ -12,8 +13,10 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 
+from music_app.services.artist_family_discogs import is_ensemble, load_bands_of_people
 from music_app.services.discogs_artist_relationships import load_discogs_artist_relationships
 from music_app.services.discogs_metadata import artist_name as discogs_artist_name
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
@@ -98,13 +101,15 @@ def load_artist_family(connection, artist: str, *, aliases: Sequence[str] = (),
             "album_lineups": lineups}
 
 
-def derived_family_links(connection, *, library_id: int, local_artist_id: int) -> dict[int, str]:
+def derived_family_links(connection, *, library_id: int, local_artist_id: int) -> tuple[dict[int, str], list[int]]:
     """The artists of the library that MusicBrainz or Discogs makes family of one, as its page shows them: local
-    artist id -> "musicbrainz" or "discogs". A name several artists share has none from MusicBrainz (a link is the
-    whole name's), only what Discogs adds to the name's own certain identity, as the name's page shows."""
+    artist id -> "musicbrainz" or "discogs"; and the Discogs ids of the people whose own Discogs pages can name more
+    of them. A name several artists share has none from MusicBrainz (a link is the whole name's), only what Discogs
+    adds to the name's own certain identity, as the name's page shows."""
     found = _all(connection, _FIND_BY_ID, {"library_id": library_id, "local_artist_id": local_artist_id})
-    return {local_id: source for local_id, source in _known_family(connection, found[0] if found else None)
-            .linked_artists().items() if local_id != local_artist_id}
+    family = _known_family(connection, found[0] if found else None)
+    return ({local_id: source for local_id, source in family.linked_artists().items() if local_id != local_artist_id},
+            family.discogs_people)
 
 
 def _known_family(connection, found: Mapping[str, object] | None) -> _Family:
@@ -126,11 +131,17 @@ def _known_family(connection, found: Mapping[str, object] | None) -> _Family:
         family.add_musicbrainz(connection, seed)
     facts = _facts(connection, found["library_id"], family.named(seed))
     family.describe(facts)
+    discogs = None
     if not found.get("split") and not found.get("person"):
         # A shared name's Discogs identity and hand-made links are the name's, not one of its artists'.
         discogs = load_discogs_artist_relationships(
-            connection, library_id=found["library_id"], local_artist_ids=[found["local_artist_id"]])
-        family.add_discogs(discogs.get(int(found["local_artist_id"])), facts, seed)
+            connection, library_id=found["library_id"], local_artist_ids=[found["local_artist_id"]]).get(
+            int(found["local_artist_id"]))
+        if discogs is not None and not discogs["certain"]:
+            discogs = None
+    known = _Known.of(facts.values(), seed, discogs)
+    family.add_discogs(discogs, known, seed)
+    family.add_discogs_bands(connection, found["library_id"], discogs, known, seed)
     return family
 
 
@@ -160,10 +171,59 @@ def artist_family_payload(family: Mapping[str, object] | None, artist: str, show
 
 
 _BY_HAND = "Linked in your library"
+_NO_YEARS = "Discogs gives no years"
+
+
+@dataclass(frozen=True)
+class _Known:
+    """Whom MusicBrainz's pages name, by whatever Discogs may have them under: one of them is MusicBrainz's decision,
+    shown or left out, and Discogs adds nothing to it."""
+    discogs_ids: frozenset[int] = frozenset()
+    # Also under the names the library has it by: Discogs keeps a band's older name as an artist of its own.
+    names: frozenset[str] = frozenset()
+    local_ids: frozenset[int] = frozenset()
+
+    @classmethod
+    def of(cls, facts: Iterable[Mapping[str, object]], seed: Mapping[str, object] | None,
+           discogs: Mapping[str, object] | None) -> _Known:
+        """The opened artist's own page, and the artist itself: a band named after its leader is this page."""
+        facts = list(facts)
+        own = [artist for artist in (seed, discogs) if artist is not None]
+        # Another name of the opened band is the band.
+        aliases = discogs["aliases"] if discogs is not None and _is_band(seed, discogs) else ()
+        return cls(
+            discogs_ids=frozenset(int(artist["discogs_artist_id"]) for artist in (*facts, *own, *aliases)
+                                  if artist.get("discogs_artist_id")),
+            names=frozenset(_band_name_key(name) for name in (
+                *(name for fact in facts for name in (fact["name"], fact["native_name"], *fact["local_names"])),
+                *(name for artist in own for name in (artist.get("name"), artist.get("native_name")))) if name),
+            local_ids=frozenset(int(local_id) for fact in facts
+                                for local_id in (*fact["local_artist_ids"], *fact["filed_ids"])))
+
+    @classmethod
+    def on_page(cls, page: Mapping[str, object]) -> _Known:
+        return cls(
+            discogs_ids=frozenset(int(item["discogs_artist_id"]) for item in page["relationships"]
+                                  if item.get("discogs_artist_id")),
+            names=frozenset(_band_name_key(name) for item in page["relationships"]
+                            for name in (item.get("name"), item.get("native_name")) if name))
+
+    def has(self, item: Mapping[str, object]) -> bool:
+        return item["discogs_artist_id"] in self.discogs_ids or _band_name_key(item["name"]) in self.names \
+            or not self.local_ids.isdisjoint(item["local_artist_ids"])
+
+
+def _is_band(seed: Mapping[str, object] | None, discogs: Mapping[str, object] | None) -> bool:
+    return is_group(seed) if seed is not None else bool(discogs and discogs["members"])
 
 
 class _Family:
     def __init__(self) -> None:
+        # The opened band's members by their Discogs id: what each is called, and whom the member's own MusicBrainz
+        # page names.
+        self._people: dict[int, tuple[str, _Known]] = {}
+        # Whose Discogs pages can name more of this family.
+        self.discogs_people: list[int] = []
         self._cards: dict[str, dict[str, object]] = {}
         self.pending = False
         self.cut = False
@@ -213,6 +273,9 @@ class _Family:
                 self.pending = True
                 continue
             self.cut = self.cut or not page["complete"]
+            if page.get("discogs_artist_id"):
+                self._people[int(page["discogs_artist_id"])] = (page["native_name"] or page["name"],
+                                                                _Known.on_page(page))
             for band in own_bands(page):
                 if band["mbid"] != seed["mbid"]:
                     self._add_band(band, member=member["mbid"], of=page["native_name"] or page["name"])
@@ -252,39 +315,64 @@ class _Family:
 
     # Discogs -------------------------------------------------------------------------------------------------------
 
-    def add_discogs(self, discogs: Mapping[str, object] | None, facts: Mapping[str, Mapping[str, object]],
+    def add_discogs(self, discogs: Mapping[str, object] | None, known: _Known,
                     seed: Mapping[str, object] | None) -> None:
-        """Artists MusicBrainz's page does not name at all. One it names is its decision, shown or left out."""
-        if discogs is None or not discogs["certain"]:
+        """What the opened artist's own Discogs page adds: a band's members, a person's other names."""
+        if discogs is None:
             return
-        known_ids = {fact["discogs_artist_id"] for fact in facts.values()} | {discogs["discogs_artist_id"]}
-        known_local = {local_id for fact in facts.values()
-                       for local_id in (*fact["local_artist_ids"], *fact["filed_ids"])}
-        # Also under the names the library has it by: Discogs keeps a band's older name as an artist of its own. And
-        # the artist's own name: a band named after its leader is this page.
-        known_names = {_band_name_key(name) for fact in facts.values()
-                       for name in (fact["name"], fact["native_name"], *fact["local_names"]) if name}
-        known_names.add(_band_name_key(discogs["name"]))
-        band = is_group(seed) if seed is not None else bool(discogs["members"])
-        listed = [("member", item) for item in discogs["members"] if item["active"] is not False] if band else [
-            *(("band", item) for item in discogs["groups"]), *(("name", item) for item in discogs["aliases"])]
+        listed = [("member", item) for item in discogs["members"] if item["active"] is not False] \
+            if _is_band(seed, discogs) else [("name", item) for item in discogs["aliases"]]
         for kind, item in listed:
-            if item["discogs_artist_id"] in known_ids or _band_name_key(item["name"]) in known_names \
-                    or not known_local.isdisjoint(item["local_artist_ids"]):
+            if known.has(item):
                 continue
-            if len(self._cards) >= MAX_CARDS:
-                self.cut = True
+            card = self._discogs_card(item, "member" if kind == "member" else "band")
+            if card is None:
                 return
-            former = item["active"] is False
-            card = self._card(f"discogs:{item['discogs_artist_id']}", "member" if kind == "member" else "band",
-                              name=item["name"], source="discogs", former=former,
-                              discogs_url=_discogs_url(item["discogs_artist_id"]),
-                              local_artist_ids=list(item["local_artist_ids"]))
-            card["reasons"].append(
-                "Also performs as" if kind == "name" else "Former member" if former
-                else "Current member" if item["active"] else "Member")
-            if kind != "name":
-                card["missing"].append("Discogs gives no years")
+            card["former"] = False
+            card["reasons"].append("Also performs as" if kind == "name" else "Current member" if item["active"]
+                                   else "Member")
+            if kind == "member":
+                card["missing"].append(_NO_YEARS)
+                self._people.setdefault(int(item["discogs_artist_id"]), (item["name"], _Known()))
+
+    def add_discogs_bands(self, connection, library_id: int, discogs: Mapping[str, object] | None, known: _Known,
+                          seed: Mapping[str, object] | None) -> None:
+        """The bands Discogs says the opened person, or a member of the opened band, belongs or belonged to. Playing in
+        an orchestra or a choir makes no family, whichever side is opened."""
+        own_id = next((artist["discogs_artist_id"] for artist in (discogs, seed)
+                       if artist is not None and artist.get("discogs_artist_id")), None)
+        if not _is_band(seed, discogs):
+            people = {int(own_id): (None, _Known())} if own_id else {}
+        elif is_ensemble((seed or discogs)["name"], [(seed or {}).get("artist_kind")]):
+            people = {}
+        else:
+            people = self._people
+        self.cut = self.cut or len(people) > MAX_MEMBERS
+        asked = list(people)[:MAX_MEMBERS]
+        # The library's own artists' pages are read with their identity.
+        self.discogs_people = [person for person in asked if discogs is None or person != discogs["discogs_artist_id"]]
+        for band in load_bands_of_people(connection, library_id=library_id, people=asked) if asked else ():
+            of, named = people[int(band["person"])]
+            if known.has(band) or named.has(band):
+                continue
+            card = self._discogs_card(band, "band")
+            if card is None:
+                return
+            former = band["active"] is False
+            card["former"] = card["former"] and former
+            reason = "former member" if former else "current member" if band["active"] and not of else "member"
+            card["reasons"].append(f"{of}: {reason}" if of else _sentence(reason))
+            card["missing"].append(_NO_YEARS)
+
+    def _discogs_card(self, item: Mapping[str, object], section: str) -> dict[str, object] | None:
+        """The card of an artist only Discogs names; None when the family is full."""
+        key = f"discogs:{item['discogs_artist_id']}"
+        if key not in self._cards and len(self._cards) >= MAX_CARDS:
+            self.cut = True
+            return None
+        return self._card(key, section, name=item["name"], source="discogs",
+                          discogs_url=_discogs_url(item["discogs_artist_id"]),
+                          local_artist_ids=list(item["local_artist_ids"]))
 
     # The library ---------------------------------------------------------------------------------------------------
 
@@ -553,11 +641,14 @@ def _pages(connection, mbids: Sequence[object]) -> dict[str, dict[str, object]]:
     return {str(row["mbid"]): dict(row) for row in _all(connection, """
         select artist.mbid::text as mbid, artist.name, artist.native_name, artist.artist_kind, artist.begin_date,
                artist.end_date, artist.ended, artist.complete, artist.read_at is not null as read,
+               artist.discogs_artist_id,
                coalesce(listed.relationships, '[]'::jsonb) as relationships
         from integration.musicbrainz_family_artists artist
         left join lateral (
           select jsonb_agg(jsonb_build_object(
                    'related_mbid', coalesce(related.merged_into, related.mbid), 'type', stored.relationship_type,
+                   'name', related.name, 'native_name', related.native_name,
+                   'discogs_artist_id', related.discogs_artist_id,
                    'forward', stored.forward, 'begin_date', stored.begin_date, 'end_date', stored.end_date,
                    'ended', stored.ended, 'attributes', stored.attributes) order by stored.position) as relationships
           from integration.musicbrainz_artist_relationships stored

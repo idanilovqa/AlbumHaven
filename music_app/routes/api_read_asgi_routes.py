@@ -861,6 +861,10 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         "album_lineup_fill_in_progress": bool(library_state.get("album_lineup_fill_in_progress")),
         "album_lineup_fill_checked": int(library_state.get("album_lineup_fill_checked") or 0),
         "album_lineup_fill_total": int(library_state.get("album_lineup_fill_total") or 0),
+        # Migration 0634: the one-time pass over the Discogs pages of bands' members (artist_family_discogs_pages).
+        "family_discogs_fill_in_progress": bool(library_state.get("family_discogs_fill_in_progress")),
+        "family_discogs_fill_checked": int(library_state.get("family_discogs_fill_checked") or 0),
+        "family_discogs_fill_total": int(library_state.get("family_discogs_fill_total") or 0),
         "startup_warmup_complete": bool(library_state.get("startup_warmup_complete")),
         "relation_projection": {
             "ready": bool(library_state.get("relation_projection_ready")),

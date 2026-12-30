@@ -502,7 +502,16 @@ def _discogs_item(number, name, *, active=True, local=()):
     return {"discogs_artist_id": number, "name": name, "active": active, "local_artist_ids": list(local)}
 
 
-def test_discogs_does_not_add_a_band_musicbrainz_names_under_another_spelling_or_an_older_name():
+def _bands_on_discogs(monkeypatch, *rows):
+    """What the stored Discogs pages say: (person, id, name, active) each. Returns whom the family asks about."""
+    asked = []
+    monkeypatch.setattr(cards, "load_bands_of_people", lambda _connection, *, library_id, people: asked.append(
+        list(people)) or [{"person": person, **_discogs_item(number, name, active=active)}
+                          for person, number, name, active in rows if person in people])
+    return asked
+
+
+def test_discogs_does_not_add_a_band_musicbrainz_names_under_another_spelling_or_an_older_name(monkeypatch):
     """MusicBrainz names "The Harbour Band" (in the library also as "Old Harbour"): Discogs' pages of the same band
     under its own spelling and its older name are no new artists. Nor is the band named after the artist."""
     family = cards._Family()
@@ -510,11 +519,147 @@ def test_discogs_does_not_add_a_band_musicbrainz_names_under_another_spelling_or
     family._card(named, "band")
     facts = {named: {"name": "The Harbour Band", "native_name": None, "discogs_artist_id": 21,
                      "local_names": ["The Harbour Band", "Old Harbour"], "local_artist_ids": [5], "filed_ids": []}}
-    family.add_discogs({"certain": True, "discogs_artist_id": 20, "name": "Bo Falk", "members": [], "aliases": [],
-                        "groups": [_discogs_item(22, "Harbour Band (2)", active=False),
-                                   _discogs_item(23, "Old Harbour"), _discogs_item(25, "Bo Falk (3)"),
-                                   _discogs_item(24, "Harbour Lights")]}, facts, {"artist_kind": "Person", "relationships": []})
-    assert [card["name"] for card in family._cards.values() if card["source"] == "discogs"] == ["Harbour Lights"]
+    discogs = {"certain": True, "discogs_artist_id": 20, "name": "Bo Falk", "members": [], "groups": [],
+               "aliases": [_discogs_item(26, "Night Falk", active=None)]}
+    seed = {"artist_kind": "Person", "relationships": []}
+    asked = _bands_on_discogs(monkeypatch, (20, 22, "Harbour Band (2)", False), (20, 23, "Old Harbour", True),
+                              (20, 25, "Bo Falk (3)", True), (20, 24, "Harbour Lights", True), (20, 27, "Lowtide", False))
+    known = cards._Known.of(facts.values(), seed, discogs)
+    family.add_discogs(discogs, known, seed)
+    family.add_discogs_bands(None, 1, discogs, known, seed)
+    assert asked == [[20]] and family.discogs_people == [], "the artist's own page is read with its identity"
+    assert [(card["name"], card["reasons"], card["former"]) for card in family._cards.values()
+            if card["source"] == "discogs"] == [
+        ("Night Falk", ["Also performs as"], False), ("Harbour Lights", ["Current member"], False),
+        ("Lowtide", ["Former member"], True)]
+
+
+def _band_with_members(monkeypatch, *guest_of):
+    """Velnar (Discogs 77) with Ada (81) and Bo (82); MusicBrainz's page of Bo names ``guest_of`` as well."""
+    velnar = page(relation(2, begin="1980"), relation(3, begin="1980"), begin="1980")
+    seed = {**velnar, "name": "Velnar", "native_name": None, "discogs_artist_id": 77, "complete": True, "read": True}
+    member = {"native_name": None, "read": True, "complete": True, "artist_kind": "Person"}
+    pages = {mbid(2): {**member, "name": "Ada Birk", "discogs_artist_id": 81, "relationships": []},
+             mbid(3): {**member, "name": "Bo Falk", "discogs_artist_id": 82, "relationships": list(guest_of)}}
+    monkeypatch.setattr(cards, "_pages", lambda _connection, asked: {key: pages[key] for key in asked})
+    family = cards._Family()
+    family.add_musicbrainz(None, seed)
+    facts = {key: {"name": pages[key]["name"], "native_name": None, "discogs_artist_id": pages[key]["discogs_artist_id"],
+                   "local_names": [], "local_artist_ids": [], "filed_ids": []} for key in pages}
+    return family, seed, cards._Known.of(facts.values(), seed, None)
+
+
+def test_a_band_on_a_members_discogs_page_is_family_and_names_every_member_that_connects_it(monkeypatch):
+    family, seed, known = _band_with_members(monkeypatch)
+    asked = _bands_on_discogs(
+        monkeypatch, (81, 77, "Velnar", True), (81, 90, "Harbour Lights", False), (81, 91, "Birk & Falk", None),
+        (82, 90, "Harbour Lights", True), (82, 92, "Velnar (4)", True))
+    family.add_discogs_bands(None, 1, None, known, seed)
+    assert asked == [[81, 82]] == [family.discogs_people]
+    found = [card for card in family._cards.values() if card["section"] == "band"]
+    assert [(card["name"], card["reasons"], card["former"], card["missing"]) for card in found] == [
+        ("Harbour Lights", ["Ada Birk: former member", "Bo Falk: member"], False, ["Discogs gives no years"] * 2),
+        ("Birk & Falk", ["Ada Birk: member"], False, ["Discogs gives no years"])], \
+        "a duo counts; the opened band under any spelling does not"
+    assert {card["name"] for card in family.result(own_names=("Velnar",))["cards"] if not card["in_library"]} >= {
+        "Harbour Lights", "Birk & Falk"}
+
+
+def test_a_band_the_members_musicbrainz_page_names_as_guest_work_stays_out_though_discogs_lists_it(monkeypatch):
+    guest = {**relation(5, forward=True, attributes=["guest"]), "name": "Old Harbour", "native_name": None,
+             "discogs_artist_id": 95}
+    by_name = {**relation(6, forward=True, attributes=["session"]), "name": "The Low Tides", "native_name": None,
+               "discogs_artist_id": None}
+    family, seed, known = _band_with_members(monkeypatch, guest, by_name)
+    _bands_on_discogs(monkeypatch, (82, 95, "Harbour, Old", True), (82, 96, "Low Tides", True))
+    family.add_discogs_bands(None, 1, None, known, seed)
+    assert [card["name"] for card in family._cards.values() if card["source"] == "discogs"] == []
+
+
+def test_the_members_of_an_orchestra_bring_no_band_and_nobody_is_asked_about(monkeypatch):
+    family, seed, known = _band_with_members(monkeypatch)
+    asked = _bands_on_discogs(monkeypatch, (81, 90, "Harbour Lights", True))
+    family.add_discogs_bands(None, 1, None, known, {**seed, "artist_kind": "Orchestra"})
+    assert asked == [] and family.discogs_people == []
+
+
+@pytest.mark.parametrize("name, kinds, ensemble", [
+    ("Velnar Symphony Orchestra", (), True), ("Orquesta del Puerto", (), True), ("Velnar Philharmonic", (), True),
+    ("Harbour Boys Choir", (), True), ("Velnar", ("Orchestra",), True), ("Velnar", ("Choir",), True),
+    # MusicBrainz's word is worth more than the name.
+    ("Electric Harbour Orchestra", ("Group",), False), ("Orchestral Harbour", (), False),
+    ("Choirboys of Velnar", (), False), ("Symphony V", (), False), ("Harbour Lights", (), False)])
+def test_an_orchestra_or_a_choir_is_told_by_musicbrainz_or_else_by_its_name(name, kinds, ensemble):
+    from music_app.services.artist_family_discogs import is_ensemble
+
+    assert is_ensemble(name, kinds) is ensemble
+
+
+# --- The Discogs pages of members ---------------------------------------------------------------------------------------
+
+class _Pages:
+    def __init__(self, due=(82,), progress=None):
+        self.due, self.done, self.progress = list(due), [], progress
+
+    def claim_due(self, *, now):
+        return self.due.pop(0) if self.due else None
+
+    def fill_progress(self):
+        return self.progress
+
+    def __getattr__(self, name):
+        return lambda **options: self.done.append((name, options["artist_id"], options.get("artist")))
+
+
+@pytest.mark.parametrize("answer, rests, kept, processed", [
+    ({"classification": "complete", "artist": {"id": 82}}, False, ("store", 82, {"id": 82}), True),
+    ({"classification": "not_found"}, False, ("store", 82, None), True),
+    ({"classification": "provider_unavailable"}, False, ("store_failure", 82, None), False),
+    ({"classification": "rate_limited"}, True, ("store_rest", 82, None), True)])
+def test_a_members_discogs_page_is_read_once_and_a_resting_discogs_is_no_failure(answer, rests, kept, processed):
+    from music_app.services.artist_family_discogs_pages import FamilyDiscogsPagesProcessor
+
+    asked, pages = [], _Pages()
+    discogs = type("Discogs", (), {"artist": lambda _self, artist_id: asked.append(artist_id) or answer})()
+    reader = FamilyDiscogsPagesProcessor(repository=pages, discogs=discogs, now=lambda: NOW, rests=lambda: rests)
+    assert reader.process_next(worker_id="w")["processed"] is processed
+    assert asked == [82] and pages.done == [kept]
+    assert reader.process_next(worker_id="w") == {"processed": False, "state": "idle"} and asked == [82]
+
+
+def test_the_fill_of_members_pages_reports_until_it_is_over_and_is_then_not_read_again(monkeypatch):
+    from music_app.services import artist_family_discogs_pages as module
+
+    clock, reported, pages = [1000.0], [], _Pages(due=(), progress={"looking": True, "total": 50, "waiting": 30})
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    reader = module.FamilyDiscogsPagesProcessor(repository=pages, discogs=None, progress=reported.append)
+    for _step in range(2):
+        reader.process_next(worker_id="w")
+    assert reported == [{"family_discogs_fill_in_progress": True, "family_discogs_fill_checked": 20,
+                         "family_discogs_fill_total": 50}], "not after every step"
+    pages.progress = None
+    for _step in range(2):
+        clock[0] += module.PROGRESS_EVERY_SECONDS
+        reader.process_next(worker_id="w")
+    assert reported[1:] == [{"family_discogs_fill_in_progress": False, "family_discogs_fill_checked": 0,
+                             "family_discogs_fill_total": 0}]
+
+
+def test_members_pages_are_read_after_the_backlog_and_not_while_discogs_rests():
+    from music_app.services.musicbrainz_enrichment_worker import MusicBrainzEnrichmentChain
+
+    for rests, expected in ((False, ["artists", "albums", "family", "biography", "pages"]),
+                            (True, ["artists", "albums", "family", "biography"])):
+        calls = []
+
+        def step(name):
+            return type("Step", (), {"process_next": lambda _self, *, worker_id: calls.append(name) or {
+                "processed": False}})()
+
+        MusicBrainzEnrichmentChain(step("artists"), step("albums"), family_processor=step("family"),
+                                   biography_processor=step("biography"), family_discogs_processor=step("pages"),
+                                   discogs_rests=lambda rests=rests: rests).process_next(worker_id="w")
+        assert calls == expected
 
 
 def test_one_name_in_two_spellings_is_one_artist_and_a_name_that_begins_like_the_article_keeps_it():

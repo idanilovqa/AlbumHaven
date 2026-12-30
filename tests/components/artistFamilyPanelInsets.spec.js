@@ -45,6 +45,21 @@ async function open(page, { width, rows }) {
   });
 }
 
+test('a switch of the panel has its knob as far from the track\'s end when on as from its start when off', async ({ page }) => {
+  await open(page, { width: 1280, rows: 2 });
+  await page.addStyleTag({ content: '.gallery-switch__knob { transition: none !important; }' });
+  const gaps = await page.evaluate(() => ['#artist-family-combine-similar', '#artist-family-all-albums'].map((id) => {
+    const element = document.querySelector(id);
+    const control = element.matches('[aria-checked]') ? element : element.closest('[aria-checked]');
+    const box = (selector) => control.querySelector(selector).getBoundingClientRect();
+    control.setAttribute('aria-checked', 'false');
+    const off = box('.gallery-switch__knob').left - box('.gallery-switch__track').left;
+    control.setAttribute('aria-checked', 'true');
+    return { off, on: box('.gallery-switch__track').right - box('.gallery-switch__knob').right };
+  }));
+  for (const gap of gaps) expect(Math.abs(gap.on - gap.off)).toBeLessThanOrEqual(0.5);
+});
+
 for (const width of [1280, 390]) {
   for (const rows of [2, 40]) {
     test(`the family panel has one inset at ${width}px with ${rows} rows`, async ({ page }) => {

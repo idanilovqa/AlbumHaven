@@ -3,19 +3,19 @@
 const CONTRIBUTION_ACTION = 'library.musicbrainz_contributions.manage';
 // [name, what is asked for, the button that does it].
 const CONTRIBUTION_KINDS = Object.freeze({
-  add_release: ['Missing album', 'MusicBrainz has no info on this album.', 'Add to MusicBrainz'],
-  add_edition: ['Missing edition', 'MusicBrainz has this album, but not this edition of it.', 'Add to MusicBrainz'],
-  add_artist: ['Missing artist', 'MusicBrainz has no info on this artist.', 'Add to MusicBrainz'],
-  tracklist: ['Tracks', 'Tracks are missing on MusicBrainz, or have other titles.', 'Fix in MusicBrainz'],
+  add_release: ['Album missing', 'MusicBrainz has no info on this album.', 'Add to MusicBrainz'],
+  add_edition: ['Edition missing', 'MusicBrainz has this album, but not this edition of it.', 'Add to MusicBrainz'],
+  add_artist: ['Artist missing', 'MusicBrainz has no info on this artist.', 'Add to MusicBrainz'],
+  tracklist: ['Track titles differ', 'Another source proves other track titles than MusicBrainz has.', 'Fix in MusicBrainz'],
   track_lengths: ['Track lengths', 'Lengths are missing on MusicBrainz, or differ from the files here.', 'Fix in MusicBrainz'],
-  credits: ['Credits', 'The artist credit on MusicBrainz differs.', 'Fix in MusicBrainz'],
-  release_details: ['Barcode, date, links', 'MusicBrainz lacks details of this release.', 'Fix in MusicBrainz'],
-  release_type: ['Release type', 'MusicBrainz does not say what type of release this is.', 'Fix in MusicBrainz'],
-  release_facts: ['Album facts', 'Web pages give facts MusicBrainz lacks.', 'Fix in MusicBrainz'],
-  artist_link: ['Discogs link', 'MusicBrainz does not link this artist to Discogs.', 'Fix in MusicBrainz'],
-  aliases: ['Aliases', 'MusicBrainz lacks names this artist is known by.', 'Fix in MusicBrainz'],
-  memberships: ['Members', 'MusicBrainz may lack members of this group.', 'Fix in MusicBrainz'],
-  artist_facts: ['Artist facts', 'Web pages give facts MusicBrainz lacks.', 'Fix in MusicBrainz'],
+  credits: ['Artist name differs', 'The artist credit on MusicBrainz differs.', 'Fix in MusicBrainz'],
+  release_details: ['Release details missing', 'MusicBrainz lacks details of this release.', 'Fix in MusicBrainz'],
+  release_type: ['Album type', 'MusicBrainz has no type for this album, or another one.', 'Fix in MusicBrainz'],
+  release_facts: ['Album facts missing', 'Web pages give facts MusicBrainz lacks.', 'Fix in MusicBrainz'],
+  artist_link: ['Discogs link missing', 'MusicBrainz does not link this artist to Discogs.', 'Fix in MusicBrainz'],
+  aliases: ['Aliases missing', 'MusicBrainz lacks names this artist is known by.', 'Fix in MusicBrainz'],
+  memberships: ['Members missing', 'MusicBrainz may lack members of this group.', 'Fix in MusicBrainz'],
+  artist_facts: ['Artist facts missing', 'Web pages give facts MusicBrainz lacks.', 'Fix in MusicBrainz'],
   recording_work: ['Songs without a work', 'This recording is not linked to its song.', 'Fix in MusicBrainz'],
   duplicate_recordings: ['Possible duplicates', 'One recording may be entered twice.', 'Fix in MusicBrainz'],
   series_albums: ['Series not full', 'The series on MusicBrainz lacks albums that its own list has.', 'Add to MusicBrainz'],
@@ -97,7 +97,10 @@ function buildContributionRowActionsHtml(item) {
 }
 
 // The album's lookup reads this library's MusicBrainz service, which may be a copy an hour behind.
-const CONTRIBUTION_MADE_NOTE = 'The album is matched to it here once this library\u2019s MusicBrainz source has the new release, which can take over an hour.';
+const CONTRIBUTION_MADE_NOTE = 'An album is matched to its new release here once this library\u2019s MusicBrainz source has it, which can take over an hour.';
+
+// The kind of problem, as the app's red problem label.
+const contributionLabelHtml = (item) => buildAlertLabelHtml({ severity: 'error', message: contributionKind(item)[0] });
 
 function contributionTableRow(item) {
   const state = item.view === 'submitted' ? (item.returned_mbid ? 'Created on MusicBrainz' : 'Waiting for MusicBrainz')
@@ -105,8 +108,7 @@ function contributionTableRow(item) {
   return { key: String(item.id), cells: {
     title: `${escapeHtml(item.title || '')}${state ? ` ${buildStatusBadgeHtml({ label: state, size: 'compact' })}` : ''}`,
     artist: escapeHtml(item.artist || ''),
-    kind: `${buildAlertLabelHtml({ severity: 'error', message: contributionKind(item)[0] })}${
-      item.view === 'submitted' && item.returned_mbid ? ` ${CONTRIBUTION_MADE_NOTE}` : ''}`,
+    kind: contributionLabelHtml(item),
     actions: `<span class="edits-queue-row-actions">${buildContributionRowActionsHtml(item)}</span>`,
   } };
 }
@@ -167,7 +169,7 @@ function buildContributionListHtml() {
     : failed ? '' : `<div class="utility-empty-state">${loading || (!about && !contributions.counts) ? 'Loading…'
       : about ? 'Nothing to add or fix on MusicBrainz here.' : contributions.searched ? CONTRIBUTION_SEARCH_EMPTY : CONTRIBUTION_EMPTY[view]}</div>`;
   return `<div class="contributions">
-    ${buildUtilitySectionHeading('MusicBrainz editor')}
+    <div class="contributions__bar">${buildUtilitySectionHeading('MusicBrainz editor')}</div>
     <p class="utility-detail-meta">Album Haven prepares an edit and opens MusicBrainz. You check it and submit it there, with your own account.</p>
     ${about ? `<div>${ButtonComponent.renderButton({ label: 'Show everything', size: 'small', attributes: { 'data-contributions-all': '1' } })}</div>`
     : buildInPageTabsHtml({ id: 'contribution-views', label: 'MusicBrainz editor lists', selectedKey: view,
@@ -178,6 +180,7 @@ function buildContributionListHtml() {
       ${failed ? buildOnPageAlertHtml({ severity: 'error', message: failed,
     actionsHtml: ButtonComponent.renderButton({ label: 'Try again', size: 'small', attributes: { 'data-contributions-retry': '1' } }) }) : ''}
       ${body}
+      ${items.some((item) => item.view === 'submitted') ? `<p class="utility-detail-meta">${CONTRIBUTION_MADE_NOTE}</p>` : ''}
       ${next && loading && !failed && !paged ? '<div class="utility-detail-meta contributions__more" role="status">Loading…</div>' : ''}
     </div>
   </div>`;
@@ -206,7 +209,10 @@ function renderUtilityContributions() {
 }
 
 function renderOpenContributions() {
-  if (state.utility.activeTab === 'contributions') renderUtilityContributions();
+  if (state.utility.activeTab !== 'contributions') return;
+  renderUtilityContributions();
+  // On a phone the page's own header names what is shown.
+  if (typeof syncMobileUtilityContext === 'function') syncMobileUtilityContext();
 }
 
 // The first page of the shown view and kind, or with `more` the page after the last row shown.
@@ -345,13 +351,6 @@ function contributionOpensText(draft) {
   return `Opens MusicBrainz's Add ${thing === 'artist' ? 'Artist' : 'Release'} page, filled in.`;
 }
 
-// Problem labels as Problematic Files shows them.
-function contributionLabelsHtml(labels) {
-  const tone = (label) => (typeof musicBrainzLabelSeverity === 'function' ? musicBrainzLabelSeverity(label) : 'error');
-  return labels.length ? `<div class="utility-album-problem-labels">${
-    labels.map((label) => buildAlertLabelHtml({ severity: tone(label), message: label })).join('')}</div>` : '';
-}
-
 // A new release's disc: its titles, lengths and track artists are each a value of their own, shown in one table.
 const CONTRIBUTION_DISC_PART = /^disc-(\d+)-(titles|lengths|artists)$/;
 const contributionDiscOf = (field) => (Array.isArray(field.value) && CONTRIBUTION_DISC_PART.exec(field.key)?.[1]) || '';
@@ -402,7 +401,7 @@ function contributionChosenFields(draft, chosen) {
 function contributionIsReady(draft, chosen) {
   const count = contributionChosenFields(draft, chosen).length;
   return draft.fields.every((field) => !field.required || (chosen.has(field.key) && !field.problem))
-    && (!draft.fields.length || count > 0) && count <= (draft.form?.most ?? Infinity);
+    && (draft.mode === 'link' || count > 0) && count <= (draft.form?.most ?? Infinity);
 }
 
 // The edit note names where the chosen values are from: public pages by address, the library's files in words that are
@@ -516,25 +515,35 @@ function readContributionNote() {
   return box ? box.value : null;
 }
 
+// The page header of the open review: the album, and under it its artist and year. Null where none is open.
+function contributionReviewHeader() {
+  const { review } = contributions;
+  if (!review) return null;
+  const { title, artist, year } = review.item || review.row;
+  return { title: title || '', summary: [artist, year].filter(Boolean).join(' \u00b7 ') };
+}
+
 function buildContributionReviewViewHtml() {
   const { review } = contributions;
   const { row, item, chosen, copies, failed } = review;
   const shown = item || row;
-  const [name, , action] = contributionKind(shown);
+  const action = contributionKind(shown)[2];
   const heading = !copies ? action : copies.length ? 'Copy these into MusicBrainz' : 'MusicBrainz is open in a new tab';
   const body = failed ? buildOnPageAlertHtml({ severity: 'error', message: failed })
     : !item ? '<div class="utility-empty-state">Loading…</div>'
       : copies ? buildContributionCopiesHtml(copies)
-        : `${buildContributionReviewHtml(item.draft, chosen)}${
+        : !item.draft.fields.length && item.draft.mode !== 'link' ? `<div class="utility-empty-state">${escapeHtml(item.draft.notes.at(-1) || '')}</div>`
+          : `${buildContributionReviewHtml(item.draft, chosen)}${
           item.draft.mode === 'link' ? '' : buildContributionNoteHtml(review)}${buildContributionProofHtml(item.draft)}`;
-  // The app's page header: its back arrow, the album and artist. The X that closes all of it is the Settings window's own.
+  // The app's page header with its back arrow. The X that closes all of it is the Settings window's own. A phone's page
+  // has a header of its own, which shows the same (syncMobileUtilityContext).
   const back = ButtonComponent.renderActionButton({ icon: 'back', presentation: 'bare', ariaLabel: 'Back to MusicBrainz editor',
     title: 'Back to MusicBrainz editor', className: 'gallery-action-button page-gallery-bar__back', attributes: { 'data-contribution-back': '1' } });
   return `<div class="contributions" data-contribution-review-view="${escapeHtml(shown.id)}">
-    <section class="gallery-bar page-gallery-bar" data-gallery-bar data-gallery-bar-instance="contribution-review" aria-label="MusicBrainz edit">
-      ${buildGalleryBarContentsHtml({ leadingHtml: back, title: shown.title || '', summary: shown.artist || '' })}
-    </section>
-    ${contributionLabelsHtml(item?.draft.labels?.length ? item.draft.labels : [name].filter(Boolean))}
+    <div class="contributions__bar"><section class="gallery-bar page-gallery-bar" data-gallery-bar data-gallery-bar-instance="contribution-review" aria-label="MusicBrainz edit">
+      ${buildGalleryBarContentsHtml({ leadingHtml: back, ...contributionReviewHeader() })}
+    </section></div>
+    ${shown.kind ? `<div class="utility-album-problem-labels">${contributionLabelHtml(shown)}</div>` : ''}
     ${buildUtilitySectionHeading(heading)}
     ${body}
   </div>`;
@@ -551,11 +560,11 @@ function syncContributionFooter() {
   }
   const { item, chosen, copies } = review;
   contributions.footer = Boolean(mountUtilityPageFooter('contributions', copies ? {
-    showReset: false, canSave: true, secondary: { label: 'Not yet', action: closeContributionReview },
-    primary: { label: 'I submitted it', action: () => { void changeContributionState(item.id, 'submitted').then(closeContributionReview); } },
+    showReset: false, canSave: true, secondary: { label: 'Not yet', action: leaveContributionReview },
+    primary: { label: 'I submitted it', action: () => { void changeContributionState(item.id, 'submitted').then(leaveContributionReview); } },
   } : {
     showReset: false, canSave: Boolean(item) && contributionIsReady(item.draft, chosen),
-    secondary: { label: 'Back', action: closeContributionReview },
+    secondary: { label: 'Back', action: leaveContributionReview },
     primary: { label: contributionKind(item || review.row)[2], action: openContributionFromReview },
   }));
 }
@@ -567,7 +576,7 @@ function openContributionFromReview() {
   // The note as it stands in its box, changed or not.
   review.note = readContributionNote();
   openContributionPage(item.draft, chosen, back, review.note);
-  if (item.draft.mode === 'link') { closeContributionReview(); return; }
+  if (item.draft.mode === 'link') { leaveContributionReview(); return; }
   review.copies = contributionCopies(item.draft, chosen, review.note);
   renderOpenContributions();
   void changeContributionState(item.id, 'opened', [...chosen], back?.key);
@@ -577,6 +586,17 @@ function openContributionFromReview() {
 function contributionScroller() {
   const { overlay, detail } = getUtilityModalElements();
   return (overlay?.classList?.contains?.('is-mobile-page') && document.getElementById('mobile-page-outlet')) || detail;
+}
+
+// Every way back out of a review. On a phone it is a step in the page's history, which then closes the review.
+function leaveContributionReview() {
+  if (typeof leaveMobileUtilityDetail !== 'function' || !leaveMobileUtilityDetail()) closeContributionReview();
+}
+
+// The review a phone's history step names, by its row's id; '' is the list.
+function showContributionReview(id) {
+  if (!id) closeContributionReview();
+  else if (String(contributions.review?.id) !== id) void openContributionReview(Number(id));
 }
 
 // Back to the list as it was left: its rows, its filter and its place.
@@ -598,6 +618,7 @@ async function openContributionReview(id, row = (contributions.about || contribu
   contributions.review = review;
   activeAppFormDialog?.close?.();
   if (!showContributionsTab()) { contributions.review = null; return; }
+  if (typeof openMobileUtilityDetail === 'function') openMobileUtilityDetail(String(id));
   try {
     review.item = await readContributions(`/api/contributions/${encodeURIComponent(id)}`);
     review.chosen = contributionChoice(review.item);
@@ -645,7 +666,7 @@ async function openContributionsAbout(by, value) {
 function handleContributionEvent(event, items = contributions.about || contributions.items) {
   const target = event.target;
   const shown = contributions.review;
-  if (target?.closest?.('[data-contribution-back]')) { closeContributionReview(); return true; }
+  if (target?.closest?.('[data-contribution-back]')) { leaveContributionReview(); return true; }
   if (target?.closest?.('[data-contributions-all]')) {
     contributions.about = null;
     if (contributions.counts) renderOpenContributions(); else void loadContributionPage();

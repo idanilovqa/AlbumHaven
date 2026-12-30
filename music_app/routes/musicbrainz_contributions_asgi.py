@@ -85,6 +85,7 @@ def read_contribution(request: Request, item_id: int):
     def read(repository):
         found = repository.load(account_id=_account(request), item_id=_id(item_id))
         return found and {**_item(found[0]), "chosen_fields": found[0]["chosen_fields"],
+                          "year": (found[1].get("album") or {}).get("year"),
                           "draft": build_draft(found[0]["kind"], found[1])}
 
     item = _guarded(request, read)

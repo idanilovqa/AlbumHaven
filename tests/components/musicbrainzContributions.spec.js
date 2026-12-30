@@ -8,9 +8,9 @@ const { mountProblematicFiles } = require('./support/problematicFilesPage.cjs');
 const root = path.join(__dirname, '..', '..');
 const staticRoot = path.join(root, 'music_app/static');
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(root, `tests/fixtures/musicbrainz_contributions/${name}.json`), 'utf8'));
-const DRAFT = { ...fixture('release_draft'), labels: ['MBID: Album not found'] };
+const DRAFT = fixture('release_draft');
 const SERIES_DRAFT = fixture('series_draft');
-const ITEM = { id: 4, kind: 'add_release', title: 'Quiet Tide', artist: 'Lantern Choir', state: 'new', state_at: null, view: 'open', chosen_fields: null };
+const ITEM = { id: 4, kind: 'add_release', title: 'Quiet Tide', artist: 'Lantern Choir', state: 'new', state_at: null, view: 'open', year: 1994, chosen_fields: null };
 const SIZES = [{ width: 1280, height: 800 }, { width: 390, height: 760 }];
 // What the page loads and the shared mount does not, in the page's order.
 const STYLES = ['css/runtime/compact-data-table.css', 'css/dialog-component.css', 'css/app-chrome.css', 'css/gallery-main.css', 'css/mobile-layout.css', 'css/appearance-backgrounds.css'];
@@ -48,18 +48,32 @@ async function mount(page, items, viewport = SIZES[0]) {
   for (const file of STYLES) await page.addStyleTag({ path: path.join(staticRoot, file) });
   if (!await page.evaluate(() => Boolean(window.EditorPage))) await page.addScriptTag({ path: path.join(staticRoot, 'js/editor-page.js') });
   await page.evaluate((phone) => {
-    const settings = document.getElementById('utility-modal');
-    settings.classList.toggle('is-mobile-page', phone);
     if (phone) {
       // As the app hosts it on a phone: a page inside the outlet, which scrolls.
       const surface = document.createElement('main');
-      surface.className = 'shell-main-surface has-mobile-page';
+      surface.id = 'shell-main-surface';
+      surface.className = 'shell-main-surface';
       surface.style.cssText = 'display:flex;flex-direction:column;height:100vh';
-      surface.innerHTML = '<div class="mobile-page-outlet" id="mobile-page-outlet"></div>';
+      surface.innerHTML = `<header class="gallery-bar mobile-page-header" id="mobile-page-header" data-gallery-bar hidden>
+          <button class="action-button action-button--bare mobile-bar-action" type="button" id="mobile-settings-button" aria-label="Settings sections" hidden></button>
+          <button class="action-button action-button--bare mobile-bar-action page-gallery-bar__back" type="button" id="mobile-back-button" data-mobile-back="1" aria-label="Back" hidden></button>
+          <div class="gallery-bar__context"><h1 class="gallery-bar__title" id="mobile-page-title"></h1><p class="gallery-bar__summary" id="mobile-page-summary"></p></div>
+          <div class="gallery-bar__actions" id="mobile-settings-actions" hidden></div></header>
+        <div class="mobile-page-outlet" id="mobile-page-outlet" hidden></div><button id="mobile-library-button" hidden></button>`;
       document.body.prepend(surface);
-      surface.firstElementChild.append(settings);
+      // The library history owner numbers entries, so a step back is known to be one.
+      let position = 0;
+      history.replaceState({ albumHavenNavigationPosition: position }, '');
+      window.AlbumHavenSettingsNavigation = { instance: { pushLibraryHistory(url, snapshot) {
+        position = (history.state?.albumHavenNavigationPosition ?? position) + 1;
+        history.pushState({ ...snapshot, albumHavenNavigationPosition: position }, '', url);
+      } } };
+      closeArtistsDrawer = () => false;
+      window.addEventListener('popstate', () => handleMobilePagePopState());
+      document.addEventListener('click', (event) => { if (event.target.closest('[data-mobile-back]')) navigateMobileBack(); });
     }
     state.utility.activeTab = 'contributions';
+    if (phone) presentMobileUtilityPage();
     renderUtilityModalContent();
     return loadUtilityContributions();
   }, viewport.width < 768);
@@ -73,7 +87,7 @@ for (const viewport of SIZES) {
   test(`the list names each problem in a red label with a short button at ${viewport.width}px`, async ({ page }, testInfo) => {
     const { detail, footer, errors } = await mount(page, [{ ...ITEM, draft: DRAFT }, { ...ITEM, id: 5, kind: 'series_albums', title: 'The Harbour List', artist: '', draft: SERIES_DRAFT }], viewport);
     await expect(detail.getByText('Quiet Tide')).toBeVisible();
-    await expect(detail.locator('.alert-label--error').filter({ hasText: 'Missing album' })).toBeVisible();
+    await expect(detail.locator('.alert-label--error').filter({ hasText: 'Album missing' })).toBeVisible();
     await expect(detail.getByRole('button', { name: 'Add to MusicBrainz' })).toHaveText(['Add', 'Add']);
     await expect(footer).toBeHidden();
     await fits(detail);
@@ -84,8 +98,14 @@ for (const viewport of SIZES) {
   test(`the review shows what would be sent, opens the form from the click and takes the user's word at ${viewport.width}px`, async ({ page }, testInfo) => {
     const { detail, footer, errors } = await mount(page, [{ ...ITEM, draft: DRAFT }], viewport);
     await detail.getByRole('button', { name: 'Add to MusicBrainz' }).click();
-    await expect(detail.getByRole('button', { name: 'Back to MusicBrainz editor' })).toBeVisible();
-    await expect(detail.getByText('MBID: Album not found')).toBeVisible();
+    // One header with one way back: the review's own on a PC, the page's on a phone.
+    const phone = viewport.width < 768;
+    await expect(page.locator('.gallery-bar__title:visible')).toHaveText(['Quiet Tide']);
+    await expect(page.locator('.gallery-bar__summary:visible')).toHaveText(['Lantern Choir \u00b7 1994']);
+    await expect(page.locator('.page-gallery-bar__back:visible')).toHaveCount(1);
+    await expect(page.locator(phone ? '#mobile-back-button' : '[data-contribution-back]')).toBeVisible();
+    await expect(page.locator('#utility-modal-close')).toBeVisible({ visible: !phone });
+    await expect(detail.locator('.alert-label--error')).toHaveText(['Album missing']);
     await expect(detail.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue('Quiet Tide');
     await expect(detail.getByRole('textbox', { name: 'Album type', exact: true })).toHaveValue('Album');
     await expect(detail.getByText('Only one web page says this.', { exact: false })).toHaveCount(1);
@@ -124,7 +144,8 @@ for (const viewport of SIZES) {
       .toEqual([['GET', ''], ['GET', ''], ['PUT', 'opened'], ['PUT', 'submitted']]);
     expect(await page.evaluate(() => window.requests[2][2].fields.includes('barcode'))).toBe(false);
     await expect(footer).toBeHidden();
-    await expect(detail.getByRole('heading', { name: 'MusicBrainz editor' })).toBeVisible();
+    if (phone) await expect(page.locator('#mobile-page-title')).toHaveText('MusicBrainz editor');
+    else await expect(detail.getByRole('heading', { name: 'MusicBrainz editor' })).toBeVisible();
     expect(errors).toEqual([]);
   });
 
@@ -147,6 +168,31 @@ for (const viewport of SIZES) {
   });
 }
 
+test('on a phone the page\'s arrow and the phone\'s own Back lead from a review to the list, and only then out of Settings', async ({ page }, testInfo) => {
+  const { detail, footer, errors } = await mount(page, [{ ...ITEM, draft: DRAFT }], SIZES[1]);
+  const title = page.locator('#mobile-page-title');
+  const add = detail.getByRole('button', { name: 'Add to MusicBrainz' });
+  await expect(title).toHaveText('MusicBrainz editor');
+  await expect(detail.getByRole('heading', { name: 'MusicBrainz editor' })).toBeHidden();
+  const leave = [() => page.locator('#mobile-back-button').click(), () => page.evaluate(() => history.back()),
+    () => footer.getByRole('button', { name: 'Back' }).click()];
+  for (const back of leave) {
+    await add.click();
+    await expect(title).toHaveText('Quiet Tide');
+    await expect(page.locator('.page-gallery-bar__back:visible')).toHaveCount(1);
+    await back();
+    await expect(title).toHaveText('MusicBrainz editor');
+    await expect(add).toBeVisible();
+    await expect(footer).toBeHidden();
+    await expect(page.locator('#utility-modal')).toBeVisible();
+  }
+  await page.evaluate(() => history.forward());
+  await expect(title).toHaveText('Quiet Tide');
+  await expect(detail.getByRole('textbox', { name: 'Title', exact: true })).toHaveValue('Quiet Tide');
+  await picture(page, testInfo, 'review-phone-header');
+  expect(errors).toEqual([]);
+});
+
 test('the search box\'s filter button narrows the list to the chosen kinds, none chosen at first', async ({ page }, testInfo) => {
   const { detail } = await mount(page, [{ ...ITEM, draft: DRAFT }, { ...ITEM, id: 5, kind: 'series_albums', title: 'The Harbour List', artist: '', draft: SERIES_DRAFT }]);
   await expect(detail.getByText('The Harbour List')).toBeVisible();
@@ -154,11 +200,11 @@ test('the search box\'s filter button narrows the list to the chosen kinds, none
   await expect(filter).toHaveAttribute('title', 'Filter by kind of problem');
   await filter.click();
   const choices = page.locator('#utility-problem-filter-menu');
-  await expect(choices.getByText('Missing album')).toBeVisible();
+  await expect(choices.getByText('Album missing')).toBeVisible();
   await expect(choices.getByText('Series not full')).toBeVisible();
   await expect(choices.locator('[aria-selected="true"], [aria-checked="true"]')).toHaveCount(0);
   await picture(page, testInfo, 'list-filter-1280');
-  await choices.getByText('Missing album').click();
+  await choices.getByText('Album missing').click();
   await expect(detail.getByText('The Harbour List')).toHaveCount(0);
   await expect(detail.getByText('Quiet Tide')).toBeVisible();
 });

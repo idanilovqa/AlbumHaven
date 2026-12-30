@@ -342,7 +342,8 @@
       "id": "compact-data-table",
       "name": "CompactDataTable",
       "owners": [
-        "music_app/static/js/runtime/compact-data-table.js"
+        "music_app/static/js/runtime/compact-data-table.js",
+        "music_app/templates/partials/compact-data-table.html"
       ],
       "css": [
         "music_app/static/css/runtime/compact-data-table.css"
@@ -353,7 +354,15 @@
         "compact-data-table-header"
       ],
       "hostClasses": [],
-      "hostAttributes": []
+      "hostAttributes": [
+        "data-cdt-density",
+        "data-cdt-frame",
+        "data-cdt-headers",
+        "data-cdt-mobile",
+        "data-cdt-overflow",
+        "data-cdt-row-key",
+        "data-cdt-selection"
+      ]
     },
     {
       "id": "album-track-table",
@@ -366,6 +375,83 @@
       ],
       "classes": [
         "album-track-table"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
+      "id": "fact-sheet",
+      "name": "FactSheet (what is known of one thing, a name and its value in each row)",
+      "owners": [
+        "music_app/static/js/runtime/compact-data-table.js"
+      ],
+      "css": [
+        "music_app/static/css/runtime/compact-data-table.css"
+      ],
+      "classes": [
+        "fact-sheet"
+      ],
+      "hostClasses": [],
+      "hostAttributes": []
+    },
+    {
+      "id": "usage-tile",
+      "name": "UsageTile (a budget and how much of it is used)",
+      "owners": [
+        "music_app/templates/partials/usage-tile.html"
+      ],
+      "css": [
+        "music_app/static/css/admin-server.css"
+      ],
+      "classes": [
+        "usage-tile"
+      ],
+      "macros": [
+        "usage_tile"
+      ],
+      "hostClasses": [],
+      "hostAttributes": [
+        "data-usage-amount",
+        "data-usage-note",
+        "data-usage-state"
+      ]
+    },
+    {
+      "id": "step-flow",
+      "name": "StepFlow (steps in their order, with arrows and counts)",
+      "owners": [
+        "music_app/templates/partials/step-flow.html"
+      ],
+      "css": [
+        "music_app/static/css/admin-server.css"
+      ],
+      "classes": [
+        "step-flow"
+      ],
+      "macros": [
+        "step_flow"
+      ],
+      "hostClasses": [],
+      "hostAttributes": [
+        "data-step-flow",
+        "data-step-flow-count"
+      ]
+    },
+    {
+      "id": "section-fold",
+      "name": "SectionFold (a section heading that folds its section)",
+      "owners": [
+        "music_app/templates/partials/section-heading.html",
+        "music_app/static/js/runtime/utility-list-builders.js"
+      ],
+      "css": [
+        "music_app/static/css/gallery-main.css"
+      ],
+      "classes": [
+        "utility-section-fold"
+      ],
+      "macros": [
+        "ui_section_fold"
       ],
       "hostClasses": [],
       "hostAttributes": []

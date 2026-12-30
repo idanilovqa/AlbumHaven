@@ -38,3 +38,13 @@ test('the one-time album lineup pass shows its progress only while it runs', () 
   const done = context.buildLoaderStatusLines({ album_lineup_fill_in_progress: false });
   assert.equal(done.some((entry) => entry.title === 'Working out album lineups'), false);
 });
+
+test('the one-time pass over members\' Discogs pages shows its progress only while it runs', () => {
+  const title = "Finding members' other bands on Discogs";
+  const lines = context.buildLoaderStatusLines({
+    family_discogs_fill_in_progress: true, family_discogs_fill_checked: 40, family_discogs_fill_total: 1300,
+  });
+  assert.equal(lines.find((entry) => entry.title === title)?.detail, '40 of 1,300 people');
+  const done = context.buildLoaderStatusLines({ family_discogs_fill_in_progress: false });
+  assert.equal(done.some((entry) => entry.title === title), false);
+});

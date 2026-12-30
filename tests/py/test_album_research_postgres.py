@@ -570,6 +570,26 @@ def test_a_doubtful_match_waits_with_its_reason_until_the_setting_covers_it(data
         database.research.save_settings(doubtful_matches=False)
 
 
+def test_a_run_for_one_group_takes_in_no_album_of_another(database, album, doubtful):
+    other = _another_album(database, album).key
+    _decide(database, album, "release", release=RELEASE, group=GROUP, tier="cautious")
+    _looked_at(database)
+    database.runs.switch(True)
+
+    def covered(group):
+        run_id = database.runs.start("albums", item_limit=100, cost_limit_usd=Decimal(1000), account_id=_owner(database),
+                                     items=run_items("albums", database.research, group))
+        with database.setup() as connection:
+            keys = {row["item_key"] for row in connection.execute("select item_key from ops.ai_run_items where run_id = %s", (run_id,))}
+        database.runs.stop("albums")
+        return keys & {album.key, other}
+    assert covered("doubtful_matches") == {album.key}
+    assert covered("unmatched") == {other}
+    assert covered(None) == {album.key, other}
+    assert database.runs.start("albums", item_limit=100, cost_limit_usd=Decimal(1000), account_id=_owner(database),
+                               items=run_items("albums", database.research, "extra_tracks")) is None, "that group is off"
+
+
 def test_a_claim_reads_only_the_runs_open_items_however_long_the_queue_is(database, album):
     from music_app.services import album_research_postgres as queries
 

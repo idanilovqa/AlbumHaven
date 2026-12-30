@@ -1275,7 +1275,8 @@ def test_a_plain_doubt_that_is_dropped_is_no_doubt_on_its_album_any_more(library
     assert reread_stored_doubts(library.config, apply=True)["albums_changed"] == 1
     state = library.state_of()
     assert (state["state"], state["reason"], state["nothing_against"]) == (NOT_SURE, REASON, True)
-    assert library.run("select 1 from library.problematic_index_dirty_albums where album_id = %s", library.id)
+    # It listed no label, so there is none to take away.
+    assert not library.run("select 1 from library.problematic_index_dirty_albums where album_id = %s", library.id)
 
 
 @pytest.mark.parametrize("standing", [
@@ -2821,7 +2822,7 @@ def problematic_index_labels():
     return LABELS
 
 
-def test_a_doubted_cover_is_marked_for_the_index_and_lists_no_label_of_its_own(library):
+def test_a_doubted_cover_lists_no_label_and_is_not_marked_for_the_index(library):
     from tests.py.test_musicbrainz_release_identity_postgres import _album_labels
 
     def labels():
@@ -2841,7 +2842,7 @@ def test_a_doubted_cover_is_marked_for_the_index_and_lists_no_label_of_its_own(l
     told = labels()
     # The doubt stays with the cover's state; Problematic Files lists nothing for it alone.
     assert library.state_of()["state"] == "not_sure" and not library.state_of()["nothing_against"]
-    assert dirty() and not {"Cover may be wrong", "Cover looks wrong"} & set(told["labels"]) and not told.get("cover_doubt")
+    assert not dirty() and not {"Cover may be wrong", "Cover looks wrong"} & set(told["labels"]) and not told.get("cover_doubt")
     from music_app.services import problematic_index
 
     browse = PostgresLibraryBrowseRepository({**library.config, problematic_index.ENABLED_KEY: "1"})
@@ -2852,7 +2853,29 @@ def test_a_doubted_cover_is_marked_for_the_index_and_lists_no_label_of_its_own(l
     assert "Cover may be wrong" not in problematic_index_labels()
     clear()
     library.run("update library.album_cover_states set state = 'confirmed' where album_id = %s", library.id)
-    assert dirty() and "Cover may be wrong" not in labels()["labels"]
+    assert not dirty() and "Cover may be wrong" not in labels()["labels"]
+
+
+def test_albums_without_a_folder_are_not_marked_for_the_index_and_a_suggestion_marks_each_time_it_changes(library):
+    dirty = lambda: library.run("delete from library.problematic_index_dirty_albums where album_id = %s returning 1", library.id)  # noqa: E731
+    library.run("delete from library.local_track_files files using library.local_tracks tracks"
+                " where tracks.id = files.track_id and tracks.album_id = %s", library.id)
+    library.matched()
+    dirty()
+    assert library.check()[0]["processed"]
+    state = library.state_of()
+    assert (state["state"], state["nothing_against"]) == (NOT_SURE, False) and "no folder of its own" in state["reason"]
+    assert not dirty()
+    # Waiting for another look, and the same end of it, change no label either.
+    library.run("update library.album_cover_states set state = 'waiting', by_id_done = false, next_attempt_at = now() where album_id = %s", library.id)
+    assert library.check()[0]["processed"] and library.state_of()["state"] == NOT_SURE and not dirty()
+    # The label reads the suggested cover and why it was suggested.
+    for change in ("suggested_over = md5('one'), suggested_because = 'It says so.'", "suggested_because = 'It says more.'",
+                   "suggested_over = md5('two')", "suggested_over = null"):
+        library.run(f"update library.album_cover_states set {change} where album_id = %s", library.id)
+        assert dirty(), change
+    library.run("update library.album_cover_states set suggested_because = null where album_id = %s", library.id)
+    assert not dirty()
 
 
 def test_covers_that_look_wrong_are_one_list_whose_count_follows_every_change(library):
@@ -2934,9 +2957,9 @@ def test_an_existing_cover_nothing_speaks_for_or_against_is_not_listed_as_doubtf
         library.run("delete from library.album_cover_verdicts")
         assert import_cover_answers(library.config, library.library_id, rows) == 1
         assert library.run("select nothing_against from library.album_cover_verdicts") == [{"nothing_against": nothing_against}]
-    # Something that speaks against it marks the album again, and still lists no label.
+    # Something that speaks against it lists no label either, and marks nothing.
     library.run("update library.album_cover_states set nothing_against = false where album_id = %s", library.id)
-    assert dirty() and "Cover may be wrong" not in labels()["labels"]
+    assert not dirty() and "Cover may be wrong" not in labels()["labels"]
 
 
 def test_an_album_in_one_file_is_read_with_the_songs_of_its_matched_release(library):

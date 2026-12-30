@@ -422,7 +422,7 @@ _BONUS_DISC_OF_SQL = """
 """
 
 # An album's labels, each read by key (0191's flag index, 0288's, 0196's and 0259's primary keys).
-# The cover the album shows was found wrong and another is suggested for it (its state row's primary key, 0716 marks
+# The cover the album shows was found wrong and another is suggested for it (its state row's primary key, 0799 marks
 # it). A cover the check is only not sure about is no problem here: its answer stays with the cover's state.
 _WRONG_COVER_SQL = """
     select coalesce(covers.suggested_because, '') as reason

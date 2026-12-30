@@ -3002,6 +3002,7 @@ async function watchSaveTask(taskId, context = {}) {
           return !listed.length || listed.length === savedAlbumsShown.length;
         };
         let modalUpdatedAlbums = finalizedAlbums;
+        let modalAlbumsOnPage = false;
         let viewRefreshed = destinationViewReconciled;
         let viewReconciledLocally = false;
         const currentViewContainsAffectedAlbum = () => {
@@ -3132,6 +3133,7 @@ async function watchSaveTask(taskId, context = {}) {
               }
               if (viewRefreshed && originalAlbum && !modalUpdatedAlbums.length) {
                 modalUpdatedAlbums = collectVisibleAlbumsUnique();
+                modalAlbumsOnPage = true;
               }
             } catch (refreshError) {
               console.warn('[AlbumHaven][SaveTask] Saved tags, but failed to refresh the view.', refreshError);
@@ -3209,6 +3211,7 @@ async function watchSaveTask(taskId, context = {}) {
             originalAlbum,
             modalUpdatedAlbums,
             {
+              albumsOnPage: modalAlbumsOnPage,
               patchVisibleState: !viewRefreshed,
               preserveHydratedModalAfterCanonicalSave: (
                 viewRefreshed
@@ -3257,6 +3260,7 @@ async function watchSaveTask(taskId, context = {}) {
                     originalAlbum,
                     modalUpdatedAlbums,
                     {
+                      albumsOnPage: true,
                       patchVisibleState: !viewRefreshed,
                       preserveHydratedModalAfterCanonicalSave: true,
                     },
@@ -3465,6 +3469,8 @@ function completeTagEditMergeDestination(candidate) {
   return candidate;
 }
 
+// ``albumsOnPage``: the save named no albums, so these are all the page's. The saved one may have left the page (it
+// went to an artist outside the family): then none of them stands for it, and Album Details keeps what it shows.
 function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options = {}) {
   const trackModal = document.getElementById('track-modal');
   const modalOpen = Boolean(trackModal && !trackModal.hidden);
@@ -3485,7 +3491,7 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
     ].map((alias) => String(alias || '').trim()).filter(Boolean));
     const sourceAliasOwner = candidates.find((candidate) => (
       albumsShareLogicalReleaseIdentity(candidate, originalAlbum)
-    )) || candidates[0];
+    )) || (options.albumsOnPage ? null : candidates[0]);
     cacheTagEditCandidateAlbums(candidates, sourceAliasOwner, aliases, {
       tagEditMutationClaim: options.tagEditMutationClaim || null,
     });
@@ -3518,7 +3524,9 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
   const updatedAlbum = remainingSourceAlbum
     || updatedCurrentAlbum
     || getUpdatedAlbumForTrackPaths(candidates, originalPaths)
-    || candidates[0];
+    || (options.albumsOnPage
+      ? candidates.find((candidate) => albumsShareLogicalReleaseIdentity(candidate, currentAlbum))
+      : candidates[0]);
   if (!updatedAlbum) return;
   const failedSaveModalAlbum = preserveHydratedModalAfterFailedSave(
     updatedAlbum,

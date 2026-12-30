@@ -17,8 +17,12 @@ pytestmark = pytest.mark.skipif(os.environ.get("GITHUB_ACTIONS") != "true", reas
 def _shown(capsys, label, *command, env=None, timeout=1500, kept=None):
     done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=timeout, env={**os.environ, **(env or {})})
+    lines = done.stdout.splitlines()
+    # A failure with the lines that follow it: what was expected, and where.
+    shown = {near for at, line in enumerate(lines) if kept and line.strip().startswith(kept)
+             for near in range(at, at + (40 if line.strip().startswith("not ok") else 1))}
     output = done.stdout[-14000:] if kept is None else "\n".join(
-        line[:400] for line in done.stdout.splitlines() if line.strip().startswith(kept))
+        line[:300] for at, line in enumerate(lines) if at in shown)
     text = f"\n===== {label}: {'GREEN' if done.returncode == 0 else 'RED'}\n{output}{done.stderr[-1500:]}"
     with capsys.disabled():
         print(text.encode("ascii", "replace").decode(), flush=True)

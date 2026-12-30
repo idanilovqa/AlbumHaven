@@ -757,12 +757,13 @@ class PostgresScanCacheAdapter:
         return payload
 
     def prepare_single_cover_save(self, *, track_paths: set[str]) -> None:
-        """A single-cover save's ordered-selection guard and demotion in one locked read of the album.
+        """A single-cover save's ordered-selection guard and demotion in one read of the album.
 
         A saved selection of at most one cover gives way, as `demote_single_ordered_cover_selection` does; a
         stack of two or three covers raises OrderedCoverSelectionConflict, and files naming no one album raise
         ValueError, as `assert_legacy_cover_mutation_allowed` does. When another save changed the selection
-        first, the demotion matches nothing and the guard reads the album again.
+        first, the demotion matches nothing and the guard reads the album again. Only a demotion waits for a
+        publication, as the save after it does: the inventory lock comes before the album's row.
         """
         paths = sorted({str(path or "").strip() for path in track_paths if str(path or "").strip()})
         if not paths:
@@ -770,7 +771,7 @@ class PostgresScanCacheAdapter:
         conflict = "Reload this album and use the full cover selection to change its artwork."
         with self._connect_to_database() as connection:
             row = _first_row(connection.execute(
-                _load_legacy_cover_mutation_scope_sql(lock=True), {"track_paths": paths},
+                _load_legacy_cover_mutation_scope_sql(), {"track_paths": paths},
             ))
             if row is None:
                 raise ValueError("Album cover selection could not be resolved.")
@@ -784,6 +785,7 @@ class PostgresScanCacheAdapter:
                 raise OrderedCoverSelectionConflict(conflict) from exc
             if len(selection["selected_covers"]) > 1:
                 raise OrderedCoverSelectionConflict(conflict)
+            connection.execute(_inventory_publication_advisory_lock_sql(shared=True, caller="cover_write"))
             updated = _first_row(connection.execute(_demote_single_ordered_cover_selection_sql(), {
                 "album_id": payload["album_id"],
                 "expected_revision": selection["selected_covers_revision"],
@@ -805,7 +807,7 @@ class PostgresScanCacheAdapter:
             return False
         with self._connect_to_database() as connection:
             row = _first_row(connection.execute(
-                _load_legacy_cover_mutation_scope_sql(lock=True), {"track_paths": paths},
+                _load_legacy_cover_mutation_scope_sql(), {"track_paths": paths},
             ))
             metadata = _row_mapping(row).get("metadata") if row is not None else None
             if not isinstance(metadata, Mapping) or "selected_covers" not in metadata:
@@ -816,6 +818,7 @@ class PostgresScanCacheAdapter:
                 return False
             if len(selection["selected_covers"]) > 1:
                 return False
+            connection.execute(_inventory_publication_advisory_lock_sql(shared=True, caller="cover_write"))
             updated = _first_row(connection.execute(_demote_single_ordered_cover_selection_sql(), {
                 "album_id": _row_mapping(row)["album_id"],
                 "expected_revision": selection["selected_covers_revision"],

@@ -97,3 +97,56 @@ test('the list closed while scrolled down opens at its place, with its rows in t
   const end = { top: 12 * 68 - 340, rows: ['album-7', 'album-8', 'album-9', 'album-10', 'album-11'] };
   expect(seen.shorter).toEqual(seen.shorter.map(() => end));
 });
+
+test('a strip that scrolls sideways, closed while scrolled on, keeps its rows and opens at its place', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const seen = await page.evaluate(async () => {
+    document.getElementById('list').insertAdjacentHTML('afterend', `<div id="strip"></div>
+      <style>#strip { display: flex; gap: 8px; width: 320px; overflow-x: auto; }
+        #strip > * { flex: none; } #strip button { width: 240px; height: 68px; box-sizing: border-box; }</style>`);
+    const strip = document.getElementById('strip');
+    const virtualList = window.ProblematicFilesVirtualList.create({
+      list: strip,
+      renderRow: item => `<button data-problematic-album-key="${item.key}">${item.key}</button>`,
+    });
+    virtualList.render(Array.from({ length: 800 }, (_, index) => ({ key: `album-${index}` })), '');
+    const painted = () => new Promise(resolve => requestAnimationFrame(() => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = resolve;
+      port2.postMessage(null);
+    }));
+    const settle = async () => { for (let frame = 0; frame < 4; frame += 1) await painted(); };
+    const rows = () => [...strip.querySelectorAll('[data-problematic-album-key]')];
+    const keys = () => rows().map(row => row.getAttribute('data-problematic-album-key'));
+    const look = () => {
+      const box = strip.getBoundingClientRect();
+      return { left: strip.scrollLeft, rows: rows().filter(row => {
+        const { left, right } = row.getBoundingClientRect();
+        return right > box.left + 1 && left < box.right - 1;
+      }).length, mounted: keys() };
+    };
+    strip.scrollLeft = 3000;
+    await settle();
+    const stood = look();
+    const watch = new MutationObserver(() => {});
+    watch.observe(strip, { childList: true });
+    strip.style.display = 'none';
+    await settle();
+    virtualList.sync();
+    const closed = { mounted: keys(), changes: watch.takeRecords().length };
+    strip.style.display = '';
+    virtualList.moved();
+    const opened = [];
+    for (let frame = 0; frame < 4; frame += 1) {
+      await painted();
+      opened.push(look());
+    }
+    return { axis: strip.dataset.problematicVirtualAxis, stood, closed, opened, changes: watch.takeRecords().length };
+  });
+  expect(seen.axis).toBe('horizontal');
+  expect(seen.stood.left).toBe(3000);
+  expect(seen.stood.rows).toBeGreaterThan(0);
+  expect(seen.closed, 'no row comes or goes while it is closed').toEqual({ mounted: seen.stood.mounted, changes: 0 });
+  expect(seen.opened).toEqual(seen.opened.map(() => seen.stood));
+  expect(seen.changes, 'nor when it opens').toBe(0);
+});

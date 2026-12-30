@@ -248,7 +248,18 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
         furthest = Math.max(furthest, Math.abs(await galleryTop() - top));
       }
     }
-    walked[name] = { visited, furthest: Math.round(furthest) };
+    // Run-only: what the page's own listeners take for one Tab, without the browser's move.
+    const press = await page.evaluate(() => {
+      const took = [];
+      for (let index = 0; index < 40; index += 1) {
+        const from = performance.now();
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+        took.push(performance.now() - from);
+      }
+      took.sort((a, b) => a - b);
+      return { median: Number(took[20].toFixed(2)), longest: Number(took[39].toFixed(2)) };
+    });
+    walked[name] = { visited, furthest: Math.round(furthest), press };
     expect.soft(Object.keys(visited).filter(area => area !== id && !(playerToo && area === 'player')), `${name}: places Tab went to outside it and the player`).toEqual([]);
     expect.soft(visited[id], `${name}: presses that stopped in it`).toBeGreaterThan(0);
     expect.soft(walked[name].furthest, `${name}: pixels the gallery moved by Tab`).toBe(0);

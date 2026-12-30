@@ -44414,21 +44414,23 @@ function mountAlertsAppearanceEditor(detail) {
   const barReleased = new Set();
   let afterRelease = [];
 
-  function takeInWaiting() {
+  function takeInWaiting(bar) {
+    const pulledTo = belowScreen(bar) <= 1 ? bar : null;
     const changes = afterRelease;
     afterRelease = [];
     changes.forEach((change) => change());
-    barReleased.forEach((released) => released());
+    barReleased.forEach((released) => released(pulledTo));
   }
 
 
   function releaseBar(event) {
     if (event.type === 'pointermove' && event.buttons) return;
+    const bar = heldBar;
     heldBar = null;
     global.removeEventListener('pointerup', releaseBar, true);
     global.removeEventListener('pointercancel', releaseBar, true);
     global.removeEventListener('pointermove', releaseBar, true);
-    global.requestAnimationFrame(takeInWaiting);
+    global.requestAnimationFrame(() => takeInWaiting(bar));
   }
 
   function pressBar(event) {
@@ -44446,6 +44448,36 @@ function mountAlertsAppearanceEditor(detail) {
 
 
   const barHeld = (node) => Boolean(heldBar) && heldBar !== node && heldBar.contains(node);
+
+
+  function belowScreen(scroller) {
+    return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  }
+
+
+
+  function watchPushDown(scroller, push) {
+    let touchedAt = null;
+    const wheel = (event) => { if (event.deltaY > 0 && !event.ctrlKey) push(); };
+    const touch = (event) => {
+      const at = event.touches.length === 1 ? event.touches[0].clientY : null;
+      if (at !== null && touchedAt !== null && at < touchedAt) push();
+      touchedAt = at;
+    };
+    const key = (event) => {
+      if (/^(ArrowDown|PageDown|End)$/.test(event.key) && !event.target.closest?.('input, textarea, select')) push();
+    };
+    scroller.addEventListener('wheel', wheel, { passive: true });
+    scroller.addEventListener('touchstart', touch, { passive: true });
+    scroller.addEventListener('touchmove', touch, { passive: true });
+    scroller.addEventListener('keydown', key);
+    return () => {
+      scroller.removeEventListener('wheel', wheel);
+      scroller.removeEventListener('touchstart', touch);
+      scroller.removeEventListener('touchmove', touch);
+      scroller.removeEventListener('keydown', key);
+    };
+  }
 
 
   const afterBarReleased = (change) => { afterRelease.push(change); };
@@ -44609,13 +44641,34 @@ function mountAlertsAppearanceEditor(detail) {
       const { bottom } = list.getBoundingClientRect();
       return bottom > 0 && bottom < visibleBottom(list, scroller);
     };
-    const mustWait = (pushes) => heldBar === list || barHeld(list) || (pushes && endInView());
+
+
+    let pushed = null;
+    const pushedOn = () => {
+      if (pushed && belowScreen(pushed) > getStride()) pushed = null;
+      return Boolean(pushed);
+    };
+    let stopWatching = null;
+
+    const watchPushes = () => {
+      const scroller = heldItems && heldPush ? scrolledDown(list) : null;
+      if (Boolean(scroller) === Boolean(stopWatching)) return;
+      if (stopWatching) stopWatching();
+      stopWatching = scroller && watchPushDown(scroller, () => {
+        if (pushed || belowScreen(scroller) > 1) return;
+        pushed = scroller;
+        schedule();
+      });
+    };
+    const mustWait = (pushes) => heldBar === list || barHeld(list) || (pushes && !pushedOn() && endInView());
 
 
 
     const renderNow = (above = 0) => {
       trimKeptRoom();
+      pushedOn();
       if (heldItems && !mustWait(heldPush)) above = countRowsAbove(releaseHeld);
+      watchPushes();
       if (scrollsItself || forcedOffset !== null) {
         renderPass(2, false);
         if (above) {
@@ -44794,11 +44847,13 @@ function mountAlertsAppearanceEditor(detail) {
 
 
 
+
     const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false, pushes = true } = {}) => {
       if (ahead && mustWait(pushes)) {
         heldItems = nextItems;
         heldTexts = [String(nextSelectedKey || ''), String(nextFooter || '')];
         heldPush = pushes;
+        watchPushes();
 
         schedule();
         return;
@@ -44843,7 +44898,8 @@ function mountAlertsAppearanceEditor(detail) {
       list.removeEventListener('keydown', handleKeydown);
       global.removeEventListener?.('resize', schedule);
       resizeObserver?.disconnect();
-      barReleased.delete(renderNow);
+      barReleased.delete(afterBar);
+      stopWatching?.();
       if (frame) global.cancelAnimationFrame(frame);
       delete list.dataset.problematicMountedCount;
       delete list.dataset.problematicVirtualStart;
@@ -44857,7 +44913,11 @@ function mountAlertsAppearanceEditor(detail) {
 
     scrollTarget.addEventListener('scroll', schedule, scrollListenerOptions);
     list.addEventListener('keydown', handleKeydown);
-    barReleased.add(renderNow);
+    const afterBar = (pulledTo) => {
+      if (pulledTo && pulledTo !== list && pulledTo.contains(list)) pushed = pulledTo;
+      renderNow();
+    };
+    barReleased.add(afterBar);
     global.addEventListener?.('resize', schedule, { passive: true });
 
     const sync = () => renderNow();

@@ -2492,6 +2492,85 @@ def test_an_album_leaves_its_group_for_the_owners_decision_and_is_back_when_it_i
     assert _group(database, "doubtful_matches")[0] == 1
 
 
+def _refuse(database, album, *, one, release=RELEASE):
+    """An unlink of the album (0271) from every release, or from this one alone (0973); without ``release``, from its group."""
+    with database.setup() as connection:
+        connection.execute("""insert into library.local_album_release_unlinks
+                                (library_id, album_key, unlinked_release_mbid, unlinked_release_group_mbid, unlinked_at, only_this_release)
+                              values (%s, %s, %s, %s, %s, %s) on conflict (library_id, album_key) do update
+                              set unlinked_release_mbid = excluded.unlinked_release_mbid, only_this_release = excluded.only_this_release""",
+                           (database.library_id, album.key, release, GROUP, NOW, one))
+
+
+def _found_only_the_refused(database, album, discogs_release_id=None):
+    """The look-up's one transaction: a suggestion, no decision, and then what the Discogs release is."""
+    with database.setup() as connection, connection.transaction():
+        connection.execute("""insert into library.local_album_musicbrainz_release_suggestions
+                                (library_id, album_key, rank, release_group_mbid, title_agrees, tracks_agree, track_count, matcher_version, observed_at)
+                              values (%s, %s, 1, %s, true, 2, 2, %s, %s)""", (database.library_id, album.key, GROUP, NEWEST, NOW))
+        connection.execute("delete from library.local_album_musicbrainz_releases where album_key = %s", (album.key,))
+        if discogs_release_id:
+            _same_release(connection, discogs_release_id)
+
+
+def _same_release(connection, discogs_release_id):
+    connection.execute("""insert into integration.discogs_release_musicbrainz_releases (discogs_release_id, state, release_mbid, how, checked_at)
+                          values (%s, 'found', %s, 'url_relation', %s) on conflict (discogs_release_id) do update
+                          set release_mbid = excluded.release_mbid""", (discogs_release_id, RELEASE, NOW))
+
+
+SONGS_ON_DISCOGS = [{"disc": 1, "title": title, "length": 200_000, "position": str(n), "artists": [], "section": None}
+                    for n, title in enumerate(("Song 1", "Harbor Lights"), 1)]
+
+
+@pytest.mark.parametrize("one, albums, priority", [(True, 1, 1), (False, 0, None)])
+def test_an_album_that_refuses_one_release_stays_open_and_one_that_refuses_all_is_settled(database, album, groups_on, one, albums, priority):
+    _decide(database, album)
+    _refuse(database, album, one=one)
+    assert (_group(database)[0], database.research.album(database.library_id, album.key)["priority"]) == (albums, priority)
+    _decide(database, album)
+    assert _group(database)[0] == albums, "nor does the next look-up change that"
+
+
+@pytest.mark.parametrize("one, albums, priority", [(True, 1, 1), (False, 0, None)])
+def test_an_album_whose_look_up_finds_only_the_refused_release_is_looked_for_elsewhere(database, album, groups_on, one, albums, priority):
+    """It has no decision then, as every unlinked album."""
+    _refuse(database, album, one=one)
+    assert _group(database)[0] == 0, "not looked up yet"
+    _found_only_the_refused(database, album)
+    read = database.research.album(database.library_id, album.key)
+    assert (_group(database)[0], read["priority"], read["unlinked_release_mbid"]) == (albums, priority, RELEASE if one else None)
+    assert (_free_look(database) is not None) is one
+
+
+def test_an_album_that_comes_to_refuse_every_release_leaves_its_group(database, album, groups_on):
+    _decide(database, album)
+    _refuse(database, album, one=True)
+    _refuse(database, album, one=False)
+    assert _group(database)[0] == 0 and database.research.album(database.library_id, album.key)["priority"] is None
+
+
+@pytest.mark.parametrize("release, same, priority", [(RELEASE, True, 1), (None, True, 1), (RELEASE, False, 0)])
+def test_the_refused_release_on_discogs_is_no_release_discogs_has_for_the_album(database, album, groups_on, release, same, priority):
+    """Known as the same release it leaves the album to the other steps; any other release of Discogs' is compared first."""
+    _on_discogs(database, album, 9_301, SONGS_ON_DISCOGS)
+    with database.setup() as connection:
+        connection.execute("delete from integration.discogs_release_musicbrainz_releases where discogs_release_id = 9301")
+    _refuse(database, album, one=True, release=release)
+    _found_only_the_refused(database, album, discogs_release_id=9_301 if same else None)
+    assert database.research.album(database.library_id, album.key)["priority"] == priority
+    with database.setup() as connection:
+        assert connection.execute("select priority from library.research_queue where album_key = %s", (album.key,)).fetchone()["priority"] == priority
+
+
+def test_an_answer_that_names_the_refused_release_is_history(database, album, groups_on):
+    _decide(database, album)
+    _answer(database, album, Checked("same", "Listed there.", sources=SOURCES, release={"mbid": RELEASE, "group": GROUP, "title": "Amber Cedar (1993)"}))
+    assert _current(database, album)
+    _refuse(database, album, one=True)
+    assert not _current(database, album)
+
+
 def test_a_stopped_run_to_search_again_leaves_nothing_waiting_and_pays_for_no_album_twice(database, album, groups_on):
     _decide(database, album)
     _work(database)

@@ -179,10 +179,24 @@ async function pollHistoryUndo(owner, ref) {
     followHistoryUndo(ref);
     return;
   }
-  // The undo's own entries join the list, and the queue shows the changes it put back.
+  // The queue shows the changes it put back.
   refreshEditsQueueAfterChange();
-  void getUtilityLogHistoryController().refreshNavigation();
+  await listHistoryUndoEntries(ref);
+}
+
+// The undo's own entries join the list. They are no news to ask a refresh for: not while it runs, nor once listed.
+async function listHistoryUndoEntries(ref) {
+  const owner = state.utility, controller = getUtilityLogHistoryController();
+  owner.historyUndoListing = ref;
   renderUtilityLogHistory();
+  try { await controller.refreshNavigation({ holdsNew: true }); } catch { /* The alert then says there is more. */ }
+  owner.historyUndoListing = null;
+  if (state.utility === owner && controller.getState().stale) renderUtilityLogHistory();
+}
+
+function historyUndoIsRecording(item) {
+  const ref = item?.undo_ref;
+  return Boolean(ref) && (state.utility.historyUndoListing === ref || state.utility.historyUndo?.[ref]?.state === 'undoing');
 }
 
 function buildHistoryUndo(item) {
@@ -235,10 +249,9 @@ async function undoHistoryWrite() {
     }
     if (response?.ok && (payload.undone || payload.state === 'undone')) {
       undo[ref] = { state: 'undone', ...(payload.note ? { note: payload.note } : {}) };
-      renderUtilityLogHistory();
-      // The undo's own entry joins the list, and the queue shows the changes it put back.
+      // The queue shows the changes it put back.
       refreshEditsQueueAfterChange();
-      return getUtilityLogHistoryController().refreshNavigation();
+      return listHistoryUndoEntries(ref);
     }
     if (response?.status === 409) undo[ref] = { state: 'refused', reason: payload.detail || 'This write cannot be undone.' };
     else { undo[ref] = shown; showToast(payload.detail || 'The write could not be undone.', 'error', 3200); }
@@ -256,8 +269,8 @@ function buildUtilityLogHistoryConsole(value) {
     ${selected ? `<p>${escapeHtml([formatLogHistoryTimestamp(selected.timestamp), selected.source, selected.artist, selected.album, selected.title].filter(Boolean).join(' · '))}</p>` : value.temporaryRowId ? `<p>${escapeHtml(value.periodLabel || '')}</p>` : ''}
     ${canRetryRelationCatchUp(selected) ? buildRelationCatchUpRetry() : ''}
     <div data-log-history-undo>${buildHistoryUndo(selected)}</div>
-    ${value.stale ? buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' }) : ''}
-    ${value.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error }) : ''}
+    ${value.stale && !historyUndoIsRecording(selected) ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' })}</div>` : ''}
+    ${value.error ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error })}</div>` : ''}
     ${buildConsoleLog(value.items)}</div>`;
 }
 

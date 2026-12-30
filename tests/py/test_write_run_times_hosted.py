@@ -47,7 +47,9 @@ def test_the_start_and_the_whole_of_a_write(run, capsys, monkeypatch):  # noqa: 
     from music_app.routes import musicbrainz_corrections_writer_asgi as writer_module
 
     real, starts, wholes = writer_module.WriteRun, {"without": [], "with": []}, {"without": [], "with": []}
-    for number in range(8):
+    in_order = []
+    # The first turn is not measured: it pays for what the app does only once.
+    for number in range(-1, 8):
         for label in ("without", "with") if number % 2 else ("with", "without"):
             monkeypatch.setattr(writer_module, "WriteRun", real if label == "with" else lambda **_run: None)
             by, first = run.writer(), []
@@ -65,8 +67,11 @@ def test_the_start_and_the_whole_of_a_write(run, capsys, monkeypatch):  # noqa: 
             rows = run.due(ALBUM, SECOND_ALBUM)
             began = time.perf_counter()
             run.write(rows, by=by)
-            wholes[label].append((time.perf_counter() - began) * 1000)
-            starts[label].append((first[0] - began) * 1000)
+            taken = (time.perf_counter() - began) * 1000
+            in_order.append(f"{'not measured, ' if number < 0 else ''}{label} {taken:.0f}")
+            if number >= 0:
+                wholes[label].append(taken)
+                starts[label].append((first[0] - began) * 1000)
             # Back to where it was, for the next turn.
             from music_app.services.musicbrainz_history_undo import HistoryUndo
             refs = [entry["undo_ref"] for entry in run.entries("musicbrainz_correction")][-2:]
@@ -79,3 +84,5 @@ def test_the_start_and_the_whole_of_a_write(run, capsys, monkeypatch):  # noqa: 
             run.repository.refresh(observed_at=NOW)
     _told(capsys, "the start of a write", starts)
     _told(capsys, "a write of two albums, real files", wholes)
+    with capsys.disabled():
+        print(f"[write-run-times] in order, ms: {'; '.join(in_order)}", flush=True)

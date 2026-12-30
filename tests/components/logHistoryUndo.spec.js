@@ -20,7 +20,7 @@ const wholeWrite = { id: 'e50', action: 'MusicBrainz changes written', source: '
 
 async function mountEntry(page, { shown = tagWrite, assess, undo = { status: 200, body: { undone: true } } }) {
   await page.setContent(`<!doctype html><html><body><section class="utility-detail" id="detail"></section>${dialogMarkup}</body></html>`);
-  for (const file of ['button-component.css', 'runtime/alert-components.css', 'dialog-component.css']) {
+  for (const file of ['runtime/non-album-and-player.css', 'button-component.css', 'runtime/alert-components.css', 'dialog-component.css']) {
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
   }
   await page.addScriptTag({ path: path.join(root, 'music_app/static/js/button-component.js') });
@@ -139,6 +139,17 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
       const told = page.locator('#detail .on-page-alert', { hasText: '340 changes put back.' });
       await expect(told).toContainText('01 - Lantern Song.flac');
       expect((await box(told)).right).toBeLessThanOrEqual(shown.width);
+
+      // Activity from elsewhere: its alert keeps the same gap to the log under it as to the alert over it.
+      await page.evaluate(() => getUtilityLogHistoryController().markStale('2'));
+      const news = page.locator('#detail .on-page-alert', { hasText: 'New activity is available.' });
+      await expect(news).toBeVisible();
+      const edges = locator => locator.evaluate(node => { const { top, bottom } = node.getBoundingClientRect(); return { top, bottom }; });
+      const [first, second, log] = [await edges(told), await edges(news), await edges(page.locator('#detail .console-log'))];
+      expect(second.top - first.bottom).toBe(12);
+      expect(log.top - second.bottom).toBe(12);
+      const lines = await page.locator('#detail .console-log__lines').evaluate(node => [node.scrollWidth, node.clientWidth]);
+      expect(lines[0], 'a long line wraps inside its box').toBeLessThanOrEqual(lines[1]);
       await picture(page, 'undone');
     });
 

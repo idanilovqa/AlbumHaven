@@ -20,7 +20,7 @@ const TAGGED = WRITE_UNDO_SONGS.map((song) => song.tagged);
 let fixtures = [];
 const { applyFixtureAppearance } = createRequire(import.meta.url)('../../components/appearanceFixture.js');
 
-// Evidence only: what the entry looks like in the app on a PC, in Solid Black.
+// Evidence only: what the entry looks like in the app on a PC and, in a tab of its own, at 390 px, in Solid Black.
 async function pictures(page, name) {
   const folder = path.resolve('test-results/playwright-artifacts/pictures');
   mkdirSync(folder, { recursive: true });
@@ -33,6 +33,23 @@ async function pictures(page, name) {
   }
   await page.setViewportSize(before);
   await page.waitForTimeout(600);
+  const entry = await page.locator('[data-utility-log-history-id][aria-current="true"]').getAttribute('data-utility-log-history-id');
+  const phone = await page.context().newPage();
+  try {
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await phone.goto(new URL(`/?mobile_page=utilities&utility_tab=log-history&utility_detail=${encodeURIComponent(entry)}`, page.url()).href);
+    const detail = phone.locator('#utility-problematic-detail');
+    await expect(detail.locator('.console-log__line')).toHaveCount(1, { timeout: 60_000 });
+    await expect(detail.locator('[data-log-history-undo] :is(button, .ui-status-badge)')).toBeVisible({ timeout: 30_000 });
+    await applyFixtureAppearance(phone, { palette_id: 'black', panel_index: 0 });
+    await phone.waitForTimeout(600);
+    await phone.screenshot({ path: path.join(folder, `write-run-app-${name}-390.png`) });
+    const [wide, room] = await detail.locator('.console-log__lines').evaluate((node) => [node.scrollWidth, node.clientWidth]);
+    console.log(`[write-run-phone] ${name}: the log line is ${wide} px wide in ${room} px`);
+    expect(wide).toBeLessThanOrEqual(room);
+  } finally {
+    await phone.close();
+  }
 }
 
 async function chooseDataCorrections({ librarySettingsActions, settingsModalAppBarActions }, mode) {
@@ -123,6 +140,7 @@ test('FTC-MBID-080 a whole Write to files is one entry in Log History, and its o
     await pictures(page, 'undone');
     expect(await readAllTitles()).toEqual([TAGGED, TAGGED]);
     expect(await utilityLogHistoryActions.readVisibleHistoryText()).toContain('4 changes put back.');
+    await utilityLogHistoryActions.expectNoNewActivityNotice();
     await utilityLogHistoryActions.selectEntryByAction('MusicBrainz changes undone', { timeout: 30_000 });
   });
 

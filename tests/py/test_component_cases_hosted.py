@@ -34,7 +34,7 @@ def _component(capsys, label, *grep):
                              text=True, timeout=120)
     assert written.returncode == 0, written.stderr[-800:]
     return _shown(capsys, label, "node", "node_modules/@playwright/test/cli.js", "test",
-                  "--config=playwright.component.config.js", "logHistoryUndo.spec.js", "musicbrainzCorrections.spec.js", "--retries=0", *grep,
+                  "--config=playwright.component.config.js", "logHistoryUndo.spec.js", "logHistoryRelationRetry.spec.js", "musicbrainzCorrections.spec.js", "--retries=0", *grep,
                   env={"PLAYWRIGHT_COMPONENT_RUN_ID": label})
 
 
@@ -58,5 +58,7 @@ def test_a_push_down_at_the_pages_end_is_what_lists_the_rows_that_wait(capsys):
 
 def test_the_node_cases(capsys):
     assert _shown(capsys, "node", "node", "--test", "--test-reporter=tap",
-                  "tests/js/runtime/musicbrainz-corrections.test.js", "tests/js/runtime/log-history-undo.test.js", "tests/js/runtime/problematic-files-virtual-list.test.js", "tests/js/validate-functional-shards.test.js",
+                  "tests/js/runtime/musicbrainz-corrections.test.js", "tests/js/runtime/log-history-undo.test.js", "tests/js/runtime/utility-log-history-live.test.js", "tests/js/runtime/utility-log-history-query.test.js",
+                  "tests/js/runtime/inline-alert-adoption.test.js", "tests/js/runtime/settings-lifecycle-regressions.test.js", "tests/js/runtime/utility-loaders-local-playlist-import.test.js",
+                  "tests/js/runtime/problematic-files-virtual-list.test.js", "tests/js/validate-functional-shards.test.js",
                   "tests/js/ci-plan-functional.test.js", "tests/js/ci-fixture-data-contracts.test.js", kept=("not ok", "error:", "# pass", "# fail")) == 0

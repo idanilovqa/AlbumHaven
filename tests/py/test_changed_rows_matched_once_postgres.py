@@ -3,7 +3,6 @@ ones once, also in a session whose first update changed one row. A session keeps
 made for a single row compared each old row of a later statement with each new one."""
 from __future__ import annotations
 
-import json
 import os
 import re
 from pathlib import Path
@@ -16,8 +15,17 @@ from tests.e2e.support import isolatedPostgres
 MIGRATION = (Path(__file__).resolve().parents[2] / "migrations" / "postgres"
              / "0904_match_changed_files_without_comparing_each_with_each.sql")
 ROWS = 1000
-FUNCTIONS = ("capture_relation_file_updates", "capture_loose_track_file_updates", "mark_file_identity_alias_albums",
-             "sync_track_file_text_correction_updates")
+BEFORE = {
+    "capture_relation_file_updates": "0321_mark_track_file_updates_per_statement.sql",
+    "capture_loose_track_file_updates": "0321_mark_track_file_updates_per_statement.sql",
+    "mark_file_identity_alias_albums": "0360_create_library_double_index_records.sql",
+    "sync_track_file_text_correction_updates": "0321_mark_track_file_updates_per_statement.sql",
+}
+FUNCTIONS = tuple(BEFORE)
+# The old and new rows each of them matches.
+ROW_SETS = {frozenset(names) for names in (
+    ("relation_old_files", "relation_new_files"), ("loose_old_files", "loose_new_files"),
+    ("old_files", "new_files"), ("corrections_old_files", "corrections_new_files"))}
 CHANGED_FILES = """update library.local_track_files
     set metadata = jsonb_set(metadata, '{scan_cache,file_entry,text_corrections}', '{"title": "Song"}'),
         file_volume_id = 1, file_object_id = id
@@ -66,49 +74,61 @@ def many_files():
         connection.close()
 
 
-def _compared_rows(connection, token, first) -> dict[str, int]:
-    """Row pairs each joining step of the triggers compared and dropped, after a first update of the files
-    ``first`` names."""
+def _joins(plan: str) -> dict[frozenset[str], str]:
+    """How the plan (PostgreSQL's own dump of it) joins two of a statement's row sets: their names, the join's node."""
+    joins: dict[frozenset[str], str] = {}
+    open_nodes: list[tuple[str, list[set[str]]]] = [("", [])]
+    for token in re.finditer(r"\\.|\{(\w*)|\}|:enrname (\w+)", plan):
+        if token.group(0).startswith("{"):
+            open_nodes.append((token.group(1), []))
+        elif token.group(2):
+            open_nodes[-1][1].append({token.group(2)})
+        elif token.group(0) == "}":
+            node, sides = open_nodes.pop()
+            names = set().union(*sides)
+            if node in {"NESTLOOP", "HASHJOIN", "MERGEJOIN"} and len(names) == 2:
+                joins[frozenset(names)] = node
+            if names:
+                open_nodes[-1][1].append(names)
+    return joins
+
+
+def _kept_joins(connection, token, first) -> dict[frozenset[str], str]:
+    """The joins of the plans the session keeps for the triggers after a first update of the files ``first`` names."""
     plans = []
-    connection.add_notice_handler(lambda notice: plans.append(notice.message_primary))
-    connection.execute("load 'auto_explain'")
-    for name, value in {
-        "auto_explain.log_min_duration": "0", "auto_explain.log_nested_statements": "on",
-        "auto_explain.log_analyze": "on", "auto_explain.log_timing": "off", "auto_explain.log_format": "json",
-        "auto_explain.log_level": "notice", "client_min_messages": "notice",
-    }.items():
-        connection.execute("select set_config(%s, %s, true)", (name, value))
+    connection.add_notice_handler(lambda notice: plans.append(notice.message_detail or ""))
+    connection.execute("set local debug_print_plan = on")
+    connection.execute("set local client_min_messages = log")
     connection.execute(CHANGED_FILES, (f"/{token}{first}",))
-    plans.clear()
     connection.execute(CHANGED_FILES, (f"/{token}%",))
-    compared: dict[str, int] = {}
-    joins = 0
-
-    def visit(node):
-        nonlocal joins
-        if node["Node Type"] in {"Nested Loop", "Hash Join", "Merge Join"}:
-            sides = re.findall(r'"Tuplestore Name": "(\w+)"', json.dumps(node))
-            if len(set(sides)) > 1:
-                joins += 1
-                label = f'{node["Node Type"]} {" ".join(sorted(set(sides)))}'
-                compared[label] = max(compared.get(label, 0), node.get("Rows Removed by Join Filter", 0))
-        for child in node.get("Plans", ()):
-            visit(child)
-
-    for message in plans:
-        if "plan:" in message:
-            visit(json.loads(message.split("plan:", 1)[1])["Plan"])
-    assert joins >= len(FUNCTIONS), "the plans of the triggers' joins were read"
-    return compared
+    connection.execute("set local debug_print_plan = off")
+    joins: dict[frozenset[str], str] = {}
+    for plan in plans:
+        joins.update(_joins(plan))
+    return {names: node for names, node in joins.items() if names in ROW_SETS}
 
 
 # New files fire the triggers with no row: their upsert updates nothing.
-@pytest.mark.parametrize("first", ("1", "none"), ids=("one file", "no file"))
-def test_many_changed_files_are_matched_once_whatever_was_updated_first(many_files, first):
-    compared = _compared_rows(*many_files, first)
+FIRST_UPDATES = pytest.mark.parametrize("first", ("1", "none"), ids=("one file", "no file"))
 
-    # Each row against each other is a million pairs.
-    assert {name: pairs for name, pairs in compared.items() if pairs > ROWS} == {}
+
+@FIRST_UPDATES
+def test_many_changed_files_are_matched_once_whatever_was_updated_first(many_files, first):
+    joins = _kept_joins(*many_files, first)
+
+    assert set(joins) == ROW_SETS, "each trigger's join was read"
+    # A nested loop over two sets without an index compares each row with each: a million pairs for a thousand files.
+    assert set(joins.values()) <= {"HASHJOIN", "MERGEJOIN"}, joins
+
+
+@FIRST_UPDATES
+def test_the_join_before_0904_compared_each_changed_file_with_each(many_files, first):
+    connection, token = many_files
+    for name, migration in BEFORE.items():
+        connection.execute(re.search(rf"create or replace function library\.{name}\(\).*?\nend \$\$;",
+                                     (MIGRATION.parent / migration).read_text(encoding="utf-8"), re.S).group(0))
+
+    assert _kept_joins(connection, token, first) == dict.fromkeys(ROW_SETS, "NESTLOOP")
 
 
 def _definitions(connection) -> dict[str, str]:

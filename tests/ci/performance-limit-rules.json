@@ -136,6 +136,10 @@
    "selected-artist.notificationDrawerOpenMs"
   ]
  },
+ "timeValuesFrom": {
+  "commit": "8ccff465012d0f6528a700f8f03e4ff87853ddb7",
+  "reason": "From this commit on a test's browser keeps its temporary profile on the checkout's drive on the hosted Windows runners. On the system drive the first page of a fresh browser came late in some starts, so every time measure may read otherwise before it. Only runs that contain it count; the older values are kept beside the measure, and each limit stays until enough runs hold the new ones."
+ },
  "frameClock": {
   "commit": "fbf90d7ab659bf5c2ebc16ed451ef70b1d1f38aa",
   "reason": "Its clock held a wait of the test process that looked again after growing pauses, or a step the test itself drives, so a value could read later than the page was ready. From this commit on the clock ends at the page's frame. Only runs that contain it count; the older values are an upper bound, kept beside the measure, and the limit stays until enough runs hold the new one.",

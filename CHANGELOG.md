@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.239 - 2026-12-30
+
+- Gallery: it no longer scrolls behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation, and it is at its place when the window closes.
+- Phone: after a confirmation such as "Keep editing" is closed, the app no longer takes a window for open.
+- A song or an album keeps its ratings, loves, plays and chosen cover when its files or folder are moved or renamed outside the app. A changed title or artist in the tags is not covered yet. A cover follows only when the picture in the new folder is the same one.
+- Edit Tags: when a save fails partway, each song that was already changed gets back the tags it had.
+- After a start or a reconnected drive, the app reads only the albums that changed, and a save waits only for the album it touches.
+- The first cover from the web after a start no longer waits for the security certificates to load.
+
 ## 0.12.238 - 2026-12-29
 
 - Phone: after a return to the app on a slow phone, the player shows the time the song is at now, not the time it was at a second or two before. This needs the new version of the Android app.

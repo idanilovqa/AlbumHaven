@@ -16,6 +16,7 @@ from tests.py.asgi_testing import run_asgi_request as _run_asgi_request
 from tests.py.asgi_testing import run_asgi_request_async as _run_asgi_request_async
 from tests.py.asgi_testing import runtime_app_from_asgi_app
 from tests.py.asgi_testing import InMemoryTrackReferences
+from tests.py.made_up_song_files import use_made_up_song_files
 
 # Responses name each track file by its opaque reference (cover_reference_boundary).
 track_reference = InMemoryTrackReferences.reference
@@ -26,6 +27,11 @@ def changed_files(payload):
     return [{"path": item["path"], "fields": item["fields"]} for item in payload["changed_files"]]
 from music_app.services.library_roots import normalize_library_root_settings
 from tests.py.test_settings_measured_listen_ledger import ledger
+
+
+@pytest.fixture(autouse=True)
+def _made_up_song_files(monkeypatch):
+    use_made_up_song_files(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -4936,16 +4942,16 @@ def test_selected_postgres_media_compensation_is_path_scoped_and_restores_except
     monkeypatch,
 ):
     from music_app.routes import api_wave_a_asgi_routes as asgi_routes
+    from music_app.services import edit_workflows
+    from music_app.services.held_tags import HeldTags
 
     first_path = "C:/Music/Artist/Album/01 First.flac"
     second_path = "C:/Music/Artist/Album/02 Second.flac"
-    applied_repairs: list[tuple[str, dict[str, str]]] = []
+    put_back: list[tuple[str, dict[str, list[str]]]] = []
     restored_exceptions: list[dict[str, str]] = []
     captured: dict[str, object] = {}
     monkeypatch.setattr(
-        asgi_routes,
-        "_apply_repairs_worker",
-        lambda path, repairs: applied_repairs.append((path, dict(repairs))) or (path, True, list(repairs)),
+        edit_workflows, "put_back_tags_worker", lambda path, held: put_back.append((path, held.tags)),
     )
     monkeypatch.setattr(
         asgi_routes,
@@ -4963,7 +4969,10 @@ def test_selected_postgres_media_compensation_is_path_scoped_and_restores_except
             SimpleNamespace(app=asgi_app, state=SimpleNamespace())
         )
     )
-    callback(config=asgi_app.state.config)
+    callback(config=asgi_app.state.config, held_tags={
+        first_path: HeldTags({"title": ["First"]}, {"title": "Renamed First"}),
+        second_path: HeldTags({"genre": ["Rock", "Folk"]}, {"genre": "Metal"}),
+    })
     captured["compensate_save_task"](
         changed_paths={first_path, second_path},
         previous_file_entries={
@@ -4993,9 +5002,10 @@ def test_selected_postgres_media_compensation_is_path_scoped_and_restores_except
         changed_field_names={"title", "genre", "exception_type"},
     )
 
-    assert applied_repairs == [
-        (first_path, {"title": "First"}),
-        (second_path, {"genre": "Rock"}),
+    assert "held_tags" not in captured
+    assert put_back == [
+        (first_path, {"title": ["First"]}),
+        (second_path, {"genre": ["Rock", "Folk"]}),
     ]
     assert restored_exceptions == [
         {first_path: "Non-album rarity"}

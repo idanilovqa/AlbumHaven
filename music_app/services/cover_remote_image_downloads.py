@@ -12,6 +12,7 @@ from music_app.services.cover_provider_http import (
     _http_ssl_context,
     _sanitize_url_for_log,
 )
+from music_app.services.foreground_requests import mark_request_step
 from music_app.services.public_http import open_public_url
 
 
@@ -67,7 +68,9 @@ def fetch_remote_image(
         ),
     )
     try:
-        with open_public_url(request, timeout=15, context=_http_ssl_context()) as response:
+        ssl_context = _http_ssl_context()
+        mark_request_step("remote_cover_certificates_ready")
+        with open_public_url(request, timeout=15, context=ssl_context) as response:
             final_url = str(getattr(response, "url", normalized_url) or normalized_url)
             header_mime = _content_type_mime(_response_header(response, "Content-Type"))
             inferred_mime = _infer_mime_type(header_mime, final_url)

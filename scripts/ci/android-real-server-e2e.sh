@@ -5,6 +5,7 @@
 # (tests/ci/android-connected-jobs.json): api36-real-server-return runs the returns to the app after
 # songs played away; api36-real-server the rest, the phone alone first;
 # then the phone and the web together: the web plays first, and the phone's run starts once it does.
+# api36-real-server-handover, which only the heavy gate android-handover asks for, is that pair alone.
 # Reports of each run are kept under $2.
 set -euo pipefail
 
@@ -78,7 +79,7 @@ case "$leg" in
     run_phone ReturnWhilePlayingTest
     exit 0
     ;;
-  api36-real-server) ;;
+  api36-real-server | api36-real-server-handover) ;;
   *)
     echo "::error::Unknown real-server leg: $leg"
     exit 1
@@ -86,11 +87,13 @@ case "$leg" in
 esac
 
 outage=0
-run_phone PhoneOutageAndFocusTest || outage=$?
 controls=0
-run_phone MediaControlsTest || controls=$?
 follow=0
-run_phone PlayerFollowsPhoneTest || follow=$?
+if [ "$leg" = api36-real-server ]; then
+  run_phone PhoneOutageAndFocusTest || outage=$?
+  run_phone MediaControlsTest || controls=$?
+  run_phone PlayerFollowsPhoneTest || follow=$?
+fi
 
 playing="$reports/web-playing"
 rm -f "$playing"

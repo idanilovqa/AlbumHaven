@@ -226,8 +226,46 @@ def test_a_song_under_a_translated_title_is_found_by_its_place_and_length_on_its
         assert [row["id"] for row in listed] == found
 
 
-def test_an_artist_is_found_whatever_its_accents_and_script(db, music):
-    db.execute("update library.local_artists set name = 'Órlo', artist_key = 'órlo' where library_id = %s and name = 'Orlo'", (music.id,))
+def found_ids(db, music, data) -> list[int]:
+    saved = playlist_import.preview(db, music.account, music.id, "Mine.fpl", data)
+    if saved["ref"] is None:
+        return []
+    return [row["id"] for row in playlist_import.read_import(db, music.account, music.id, saved["ref"], PLAYLIST)[0]]
+
+
+def test_a_renamed_folder_with_other_tags_is_known_by_its_files_names_and_lengths(db, music):
+    """Owner, 2026-12-30: albums whose folder and tags were translated or corrected since were said to be missing."""
+    dawn = music.albums["Dawn"]
+    lengths = lengths_of(db, dawn)
+    sent = [entry(f"X:\\Nord\\Morgen\\{number:02} {name}.flac", "Nord", "Morgen", title) for number, (name, title) in enumerate(
+        (("Arrival", "Ankunft"), ("Harbour", "Hafen"), ("Lanterns", "Laternen")), 1)]
+    assert found_ids(db, music, fpl(*sent, lengths=lengths)) == dawn
+    # A file of quite another length is another one, and one file alone says nothing.
+    assert found_ids(db, music, fpl(*sent, lengths=(*lengths[:2], lengths[2] + 9))) == dawn[:2]
+    assert found_ids(db, music, fpl(sent[0], lengths=lengths[:1])) == []
+
+
+def test_a_song_of_another_title_is_found_by_its_number_and_length_on_the_album_named(db, music):
+    third = music.albums["Static Bloom"][2]
+    [length] = lengths_of(db, [third])
+    sent = entry("X:\\gone\\a.mp3", "Orlo", "Static Bloom", "Langsomt Vann")
+    sent[1].append(("TRACKNUMBER", ["3"]))
+    assert found_ids(db, music, fpl(sent, lengths=(length + 0.5,))) == [third]
+    assert found_ids(db, music, fpl(sent, lengths=(length + 3,))) == []
+
+
+def test_of_an_artists_recordings_of_one_title_the_one_as_long_is_taken(db, music):
+    [other] = _add_album(music.library, "Orlo", "Evenings", ["Rooftops"])
+    db.execute("insert into library.local_track_files (track_id, private_path) values (%s, %s)", (other, f"{ROOT}\\Evenings\\1.flac"))
+    for song in (other, music.albums["Static Bloom"][1]):
+        sent = entry("X:\\gone\\a.mp3", "Orlo", "A Forgotten Collection", "Rooftops")
+        assert found_ids(db, music, fpl(sent, lengths=lengths_of(db, [song]))) == [song]
+
+
+@pytest.mark.parametrize("name", ["Órlo", "Ørlo"])
+def test_an_artist_is_found_whatever_its_accents_and_script(db, music, name):
+    db.execute("update library.local_artists set name = %s, artist_key = %s where library_id = %s and name = 'Orlo'",
+               (name, name.lower(), music.id))
     assert read(db, music, entry("X:\\gone\\1.mp3", "Orlo", "Static Bloom", "Rooftops"))["missing"] == 0
 
 

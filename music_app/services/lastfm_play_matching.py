@@ -68,6 +68,8 @@ _OTHER_RECORDING = re.compile(
 _YEAR_EDITION = re.compile(
     r"\s*(?:[\(\[]|\s-\s)\s*((?:19|20)\d\d)\s+(?:re-?mix(?:ed)?|re-?master(?:ed)?|re-?record(?:ed|ing)?|mix|version|edition)"
     r"\b[^)\]]*[\)\]]?\s*$", re.I)
+# Letters that are no accented form of another one, by the Latin letters they are commonly written with ("Bjørn").
+_LATIN_LETTERS = str.maketrans({"ø": "o", "æ": "ae", "œ": "oe", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "ı": "i"})
 _NUMBERS = {word: str(number) for number, words in enumerate((
     "one i", "two ii", "three iii", "four iv", "five v", "six vi", "seven vii", "eight viii", "nine ix", "ten x"), 1)
     for word in words.split()}
@@ -132,7 +134,8 @@ class SongPlays:
 def name_key(value: object) -> str:
     """One spelling for a name: case, accents, punctuation, "&" and Cyrillic aside; other scripts stay."""
     text = unicodedata.normalize("NFKC", str(value or "")).replace("&", " and ").replace("'", "").replace("’", "")
-    folded = (text if text.isascii() else unicodedata.normalize("NFKD", transliterate_cyrillic(text))).casefold()
+    folded = (text if text.isascii() else unicodedata.normalize("NFKD", transliterate_cyrillic(text))).casefold(
+    ).translate(_LATIN_LETTERS)
     words = "".join(
         " " if not (char.isalnum() or unicodedata.combining(char)) else char
         for char in folded if not "\u0300" <= char <= "\u036f"

@@ -240,6 +240,43 @@ def test_a_release_marked_translated_proposes_no_title_as_a_web_page_either(monk
     assert compared(["durations"])[0] == "web"
 
 
+def test_the_one_release_an_album_refuses_proposes_nothing_as_a_discogs_release_or_a_web_page(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_discogs(connection, DISCOGS, "Nothing At All", "Nobody Else", ["Song 1", "Song 2"])
+        _lookup(connection, "rel-none", DISCOGS)
+        refused, another = (row["mbid"] for row in connection.execute(
+            "select mbid from integration.musicbrainz_releases order by mbid limit 2").fetchall())
+        connection.execute(
+            "insert into library.local_album_release_unlinks (library_id, album_key, unlinked_release_mbid, unlinked_at, only_this_release)"
+            " select library_id, album_key, %s, %s, true from library.local_albums where album_key = 'rel-none'", (refused, NOW))
+        connection.execute(
+            "insert into integration.discogs_release_musicbrainz_releases (discogs_release_id, state, release_mbid, how, checked_at)"
+            " values (%s, 'found', %s, 'url_relation', %s)", (DISCOGS, another, NOW))
+
+    def compared(change=None):
+        with isolatedPostgres._connect(setup_url) as connection:
+            if change:
+                connection.execute(*change)
+            connection.execute("insert into library.musicbrainz_correction_refresh_marks (album_id)"
+                               " select id from library.local_albums where album_key = 'rel-none'")
+        repository.refresh(observed_at=NOW)
+        return {source for *_change, source in _changes(repository, "rel-none")}
+
+    assert compared() == {"discogs"}, "another release than the refused one"
+    assert compared(("update integration.discogs_release_musicbrainz_releases set release_mbid = %s", (refused,))) == set()
+    with isolatedPostgres._connect(setup_url) as connection:
+        pairs = [{"local_track_id": track["id"], "disc": 1, "number": track["track_number"], "artist": None} for track in connection.execute(
+            "select tracks.id, tracks.track_number from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id"
+            " where albums.album_key = 'rel-none' order by tracks.track_number").fetchall()]
+    page = json.dumps([{"disc": 1, "title": title, "length": 200000} for title in ("Song 1", "Song 2")])
+    assert compared((
+        "insert into library.web_release_pages (library_id, album_key, url, site, title, artist, tracks, proves_album, observed_at,"
+        " file_pairs, decided_by, file_count) select library_id, album_key, %s, 'discogs.com', 'Nothing At All', 'Nobody Else', %s::jsonb, true, %s,"
+        " %s::jsonb, 'm', %s from library.local_albums where album_key = 'rel-none'",
+        (f"https://www.discogs.com/release/{DISCOGS}", page, NOW, json.dumps(pairs), len(pairs)))) == set()
+
+
 def test_a_disc_of_a_discogs_release_takes_its_number_only_beside_another_of_its_discs(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
 

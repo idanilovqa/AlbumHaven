@@ -504,7 +504,8 @@ _RELEASE_SQL = """
 """
 
 # One album as it is asked about, by key. ``priority`` is null when nothing is to be asked: matched well, chosen or
-# unlinked by the library owner, only loose tracks, or a copy of another album, whose pages it shows; and 0 when Discogs
+# unlinked by the library owner (not from one release alone, 0973), only
+# loose tracks, or a copy of another album, whose pages it shows; and 0 when Discogs
 # has it, so that its release is checked instead. ``extra``: the tracks its matched release and every other one lack.
 _OLDER_DECISION_SQL = older_matcher_sql("albums", "decision", all_before=str(last_scoped("all")),
                                         uncertain_before=str(last_scoped("uncertain")), parts_before=str(last_scoped("parts")))
@@ -545,10 +546,10 @@ _ALBUM_SQL = f"""
            array_remove(array[case when not {album_has_genre_sql("albums")} then 'album' end,
                               case when artists.id is not null and lower(btrim(artists.name)) <> all({_VARIOUS_ARTISTS_SQL})
                                      and not {artist_has_genre_sql("artists")} then 'artist' end], null) as lacks_genre,
-           case when unlinks.album_key is not null or chosen.id is not null
+           case when unlinks.only_this_release is false or chosen.id is not null
                   or nullif(albums.metadata -> 'stray_duplicate_of', 'null'::jsonb) is not null or {out_of_scope_decision_sql("decision", "albums")} then null
                 when decision.album_key is null then
-                  case when matches.state = 'not_found'
+                  case when matches.state = 'not_found' or library.only_refused_release_found(albums.library_id, albums.album_key)
                     then library.unmatched_research_priority(albums.library_id, albums.album_key) end
                 else library.research_priority(decision) end as priority,
            -- What it begins with is fixed: another signature asks nothing by itself, it only counts the album as changed.
@@ -558,6 +559,9 @@ _ALBUM_SQL = f"""
            coalesce((select settings.second_search from app.album_research_settings settings
                      where settings.library_id = albums.library_id), false) as second_search,
            coalesce(extra.tracks, '[]'::jsonb) as extra, coalesce(refused.urls, '{{}}') as rejected,
+           -- The one release the album refuses (0973), or its release group.
+           case when unlinks.only_this_release then unlinks.unlinked_release_mbid::text end as unlinked_release_mbid,
+           case when unlinks.only_this_release then unlinks.unlinked_release_group_mbid::text end as unlinked_release_group_mbid,
            coalesce(refused.still_proven, false) as still_proven,
            -- The free step that has not answered: a decision the newest rules have not made, Discogs asked by older rules where
            -- it is asked again, or still to be asked, or not at all without a key. Matches are not asked about there.
@@ -635,6 +639,11 @@ _CANDIDATES_SQL = """
     from library.local_album_musicbrainz_release_suggestions suggestions
     join integration.musicbrainz_release_groups groups on groups.mbid = suggestions.release_group_mbid
     where suggestions.library_id = %(library_id)s and suggestions.album_key = %(album_key)s
+      -- None of a release group the album refuses as a whole.
+      and not exists (select 1 from library.local_album_release_unlinks unlinks
+                      where unlinks.library_id = suggestions.library_id and unlinks.album_key = suggestions.album_key
+                        and unlinks.only_this_release and unlinks.unlinked_release_mbid is null
+                        and unlinks.unlinked_release_group_mbid = suggestions.release_group_mbid)
     order by suggestions.rank
 """
 _ARTIST_SQL = """

@@ -279,7 +279,9 @@ _DISCOGS_RELEASE = f"""left join lateral (
       -- The album's one decision by its key, as a value: as an EXISTS test the planner may instead read every
       -- decision of the table once and look the album up in that.
       where (tag_source.source = 'discogs' and tag_source.reference = stored_release.id::text
-             or not coalesce((select true from library.local_album_musicbrainz_releases musicbrainz
+             -- Not the release the album refuses (0973).
+             or not library.album_refuses_page(albums.library_id, albums.album_key, 'https://www.discogs.com/release/' || stored_release.id)
+                and not coalesce((select true from library.local_album_musicbrainz_releases musicbrainz
                               where musicbrainz.library_id = albums.library_id
                                 and musicbrainz.album_key = albums.album_key and musicbrainz.state = 'release'
                                 and (not '{MALFORMED_TRACKLIST_SIGNAL}' = any(musicbrainz.signals)
@@ -289,7 +291,7 @@ _DISCOGS_RELEASE = f"""left join lateral (
 # research was answered with, where neither has a release or, with the page certain, where the release is not (0525): one with
 # a tier, or a Discogs one, whose certainty ``compare_stored_album`` finds (``beside_release``). Each only while it is about
 # these files (0512), and by itself never the Discogs release found under titles of another language, whose titles it would
-# propose. By key.
+# propose, nor the one the album refuses (0973). By key.
 _WEB_PAGE = f"""left join lateral (
       select pages.url, pages.title, pages.artist, pages.tracks, pages.file_pairs, pages.pairs_wait, pages.decided_by,
              pages.artists_own, pages.chosen_at is not null as chosen,
@@ -305,7 +307,8 @@ _WEB_PAGE = f"""left join lateral (
       from library.web_release_pages pages
       where pages.library_id = albums.library_id and pages.album_key = albums.album_key
         and pages.file_pairs is not null and pages.rejected_at is null
-        and (pages.chosen_at is not null or tag_source.source is not distinct from 'web' or not coalesce((
+        and (pages.chosen_at is not null or tag_source.source is not distinct from 'web'
+             or not library.album_refuses_page(pages.library_id, pages.album_key, pages.url) and not coalesce((
           select '{TRANSLATED_TITLES}' = any(lookup.signals)
                  and pages.url = 'https://www.discogs.com/release/' || lookup.discogs_release_id
           from library.local_album_discogs_lookups lookup
@@ -378,6 +381,7 @@ _RICHER_DISCOGS = f"""left join lateral (
               and lookup.state = 'found') matched
       join integration.discogs_releases matched_release on matched_release.id = matched.discogs_release_id
       where discogs.id is null and decision.state = 'release' and not '{TRANSLATED_TITLES}' = any(matched.signals)
+        and not library.album_refuses_page(albums.library_id, albums.album_key, 'https://www.discogs.com/release/' || matched_release.id)
       order by matched.rank limit 1
     ) richer on true"""
 

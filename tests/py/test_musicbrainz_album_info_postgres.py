@@ -711,6 +711,24 @@ def test_undo_of_a_chosen_release_puts_the_album_back_as_it_was(owned, quiet_und
     assert quiet_undo == ["gallery", "comparison"]
 
 
+def test_undo_of_a_second_choice_files_the_album_under_the_first_ones_band_again(owned, quiet_undo):
+    credit = [{"name": "Guest Swell", "artist_mbid": GUEST, "artist_name": "Guest Swell", "join_phrase": ""}]
+    other = _verified(Client(groups={GROUP: _group(credit=credit)}, releases={RELEASE: _release(credit=credit)}))
+    owned["rows"]("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at) values"
+                  f" ('{GUEST}', 'Guest Swell', now()) returning mbid")
+    assert owned["save"](_verified()) == "saved"
+    first = _musicbrainz_rows(owned)
+    assert _filed_under(owned) == ["Harbourline"]
+    assert owned["save"](other, at=NOW + timedelta(hours=1)) == "saved"
+    assert _filed_under(owned) == ["Guest Swell"]
+
+    _undo_of_last, _reference, run = _undo(owned, at=NOW + timedelta(hours=2))
+    assert run() == {"undone": True}
+
+    assert _musicbrainz_rows(owned) == first
+    assert _filed_under(owned) == ["Harbourline"]
+
+
 def test_undo_leaves_out_what_the_user_set_for_a_song_that_is_gone(album, quiet_undo):
     album["rows"](f"insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
                   f" values ('{GROUP}', 'Harbour Lights', now()) on conflict (mbid) do nothing returning mbid")

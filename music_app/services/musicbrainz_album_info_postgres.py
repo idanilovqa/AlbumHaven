@@ -16,7 +16,7 @@ from typing import Any
 
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.musicbrainz_album_identity_postgres import ALBUM_REVIEWER_SQL
-from music_app.services.musicbrainz_album_filing import file_album
+from music_app.services.musicbrainz_album_filing import album_owners, file_album
 from music_app.services.musicbrainz_album_unlink import end_suggestions_only, unlink
 from music_app.services.musicbrainz_unlink_rules import suggestions_only_sql
 from music_app.services.musicbrainz_client import discogs_release_url, release_group_url
@@ -114,11 +114,11 @@ class MusicBrainzAlbumInfoPostgresRepository:
                     connection.execute(_AUDIT_SQL, {**params, "reason_code": "musicbrainz_album_info_cleared",
                                                     "metadata": json.dumps({"album_key": album_key})})
                     return "saved"
-                _write_choice(connection, album, verified, artist, params)
+                _write_choice(connection, album, state, verified, artist, params)
         return "saved"
 
 
-def _write_choice(connection, album: Mapping[str, object], verified: dict[str, object],
+def _write_choice(connection, album: Mapping[str, object], state: Mapping[str, object], verified: dict[str, object],
                   artist: dict[str, object] | None, params: dict[str, object]) -> None:
     observed = params["observed_at"]
     decision, group, release = verified["decision"], verified["release_group"], verified.get("release")
@@ -163,7 +163,9 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
         "tag_differs": not (name_keys(album["local_artist_name"]) & name_keys(first.get("artist_name")
                                                                               or first.get("name"))),
     }
-    record_choice(connection, album, release_group_mbid=group_mbid, release_mbid=decision.get("release_mbid"),
+    owners = album_owners(connection, album["album_id"])
+    record_choice(connection, album, state=state, owners=owners, release_group_mbid=group_mbid,
+                  release_mbid=decision.get("release_mbid"),
                   title=(release or group).get("title") or album["title"], year=original_year,
                   actor_account_id=params["actor_account_id"], now=observed)
     connection.execute(_CLEAR_MATCHER_FLAGS_SQL, write)
@@ -171,7 +173,7 @@ def _write_choice(connection, album: Mapping[str, object], verified: dict[str, o
     connection.execute(_UPSERT_IDENTITY_SQL, write)
     # Only a release that is these files' album moves it; one that differs is stored and leaves it where its tags say.
     file_album(connection, album, first["artist_mbid"], first.get("artist_name") or first.get("name") or "",
-               another_band=write["tag_differs"] and matches)
+               another_band=write["tag_differs"] and matches, owners=owners)
     end_suggestions_only(connection, album["library_id"], params["album_key"])
     connection.execute(_DELETE_SUGGESTIONS_SQL, write)
     connection.execute(_AUDIT_SQL, {**params, "reason_code": "musicbrainz_album_info_saved", "metadata": json.dumps({
@@ -353,6 +355,7 @@ _LOCK_SQL = _active_library_cte(owner=True) + """
 _REVISION_SQL = """
     select identities.artist_mbid, identities.decision_source as identity_source,
            releases.release_group_mbid, releases.release_mbid, releases.decision_source as release_source,
+           to_jsonb(releases) as release_row, to_jsonb(identities) as identity_row,
 """ + _facts_sql(f"case when releases.album_key is not null then {_RELEASE_FACTS} end") + """
     from (values (%(album_id)s::bigint, %(library_id)s::bigint, %(album_key)s::text)) albums(id, library_id, album_key)
     left join library.local_album_artist_identities identities

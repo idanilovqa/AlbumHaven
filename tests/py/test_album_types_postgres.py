@@ -10,9 +10,10 @@ from types import SimpleNamespace
 import pytest
 
 from music_app.services.album_types_postgres import (
-    ALBUM_TYPES, choose_album_types, project_album_type, project_album_types,
+    ALBUM_TYPES, choose_album_types, project_album_type, project_album_types, type_fields,
 )
 from music_app.services.artist_subsections_postgres import PARENT_SECTIONS, LayoutRejected, save_layout
+from music_app.services.library_browse_postgres import _album_musicbrainz_detail
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
 from tests.py.test_musicbrainz_release_identity_postgres import _seed
@@ -455,6 +456,10 @@ def test_one_albums_own_payload_gets_the_type_the_user_chose_with_one_read(libra
     detail = project_album_type(library.config, {"key": album.key}, connect=lambda url: Counting(library.connect(url)))
     assert detail == {"key": album.key, "type_key": "single", "release_key": f"album:{album.id}", "type_chosen": True}
     assert len(statements) == 1
+    # Album Details has the same from the one statement behind its blocks, whatever else the album lacks.
+    with isolatedPostgres._connect(library.url) as connection:
+        stored = _album_musicbrainz_detail(connection, album.id)["type"]
+        assert {"key": album.key, **type_fields(stored)} == detail
     # An entry that is no album of the library (a CUE sheet, a loose group) is left as it is.
     assert project_album_type(library.config, {"key": "cue-sheet::none"}, connect=library.connect) == {"key": "cue-sheet::none"}
     assert project_album_type(library.config, None, connect=library.connect) is None

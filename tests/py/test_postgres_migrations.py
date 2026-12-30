@@ -800,6 +800,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0495_mark_series_only_for_albums_that_can_have_one.sql",
         "0496_keep_musicbrainz_written_cue_sheet_root.sql",
         "0498_count_only_an_artists_own_lookup_as_pending.sql",
+        "0548_compare_again_once_a_discogs_match_has_the_files_titles.sql",
         "0760_move_album_title_editions_to_the_edition_tag.sql",
         "0761_match_loose_tracks_with_musicbrainz.sql",
         "0762_store_musicbrainz_cover_credits.sql",

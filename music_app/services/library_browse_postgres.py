@@ -12584,16 +12584,23 @@ def _apply_corrected_track_credits(album: dict[str, object] | None,
                  if isinstance(track, Mapping) and track.get("display_artist")}
     if not corrected:
         return album
-    credits = {credit_text(track[kind]): track[kind]
-               for medium in (media if isinstance(media, list) else []) if isinstance(medium, Mapping)
-               for track in medium.get("tracks") or [] if isinstance(track, Mapping)
-               for kind in ("recording_artist_credit", "artist_credit") if isinstance(track.get(kind), list)}
+    # A release credits most of its tracks alike: each different credit, and each different line, is put together once.
+    listed = [track[kind] for medium in (media if isinstance(media, list) else []) if isinstance(medium, Mapping)
+              for track in medium.get("tracks") or [] if isinstance(track, Mapping)
+              for kind in ("recording_artist_credit", "artist_credit") if isinstance(track.get(kind), list)]
+    texts = {repr(credit): credit for credit in listed}
+    texts = {key: credit_text(credit) for key, credit in texts.items()}
+    credits = {texts[repr(credit)]: credit for credit in listed}
+    lines: dict[str, list[dict[str, str]]] = {}
     for row in album.get("track_rows") or []:
         track = corrected.get(str(row.get("path") or ""))
         if track is None:
             continue
         text = str(track["display_artist"])
-        parts = corrected_credit_parts(text, [credits[text]] if text in credits else [], album, track)
+        if text in credits:
+            parts = lines.get(text) or lines.setdefault(text, _release_credit_parts(credits[text], album))
+        else:
+            parts = corrected_credit_parts(text, [], album, track)
         row["secondary_artist"] = secondary_credit_text(parts)
         row["secondary_credit"] = [{key: value for key, value in part.items() if key != "artist_mbid"}
                                    for part in parts] or None

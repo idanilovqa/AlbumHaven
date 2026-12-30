@@ -327,11 +327,16 @@ _FILL_SQL = (
        select %(account)s, %(library)s, 'other/' || n, now() from generate_series(1, %(rows)s) n""",
     """insert into library.exception_overrides (library_id, track_key)
        select %(library)s, 'other/' || n from generate_series(1, %(rows)s) n""",
+    # Finished tag saves stay in their table; hardly any is ever unfinished.
+    """insert into library.tag_edit_intents (id, library_root_identity, status, changes)
+       select gen_random_uuid(), 'root', 'completed', jsonb_build_array(jsonb_build_object('path', 'other/' || n))
+       from generate_series(1, %(rows)s) n""",
 )
 
 
 @pytest.mark.parametrize("statistics", (False, True), ids=("no-statistics", "analyzed"))
-def test_live_carrying_a_songs_data_reads_only_that_songs_rows(watcher_repair_inventory, statistics):  # noqa: F811
+def test_live_carrying_a_songs_data_reads_only_that_songs_rows(
+        watcher_repair_inventory, statistics, capsys):  # noqa: F811
     """However much the user rated and played, one moved song reads its own rows by key."""
     from music_app.services import moved_track_files
 
@@ -339,6 +344,7 @@ def test_live_carrying_a_songs_data_reads_only_that_songs_rows(watcher_repair_in
     song = _song(fixture, "Owner/Album/first.flac")
     fixture.seed(song)
     tables = [table for table in moved_track_files.SONG_PATH_COLUMNS if table != "library.ignored_repairs"]
+    tables.append("library.tag_edit_intents")
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         for table in tables:  # this disposable database only: no ANALYZE may run behind the test
             connection.execute(f"alter table {table} set (autovacuum_enabled = false)")
@@ -366,6 +372,16 @@ def test_live_carrying_a_songs_data_reads_only_that_songs_rows(watcher_repair_in
                     "explain (analyze, format json) " + statement, values).fetchone().values()))
                 read[number] = scanned_table_rows(plan[0]["Plan"])
         with_data = connection.execute(moved_track_files._WITH_USER_DATA_SQL, {"track_ids": [record]}).fetchall()
+        # The time an album of 12 songs takes, when no save of it was stopped.
+        saves = next(statement for statement in moved_track_files._CARRY_SQL if "library.tag_edit_intents" in statement)
+        album = moved_track_files._carry_params([{
+            "track_id": record, "library_id": owner["library"], "old_path": f"old/{number}", "new_path": f"new/{number}",
+        } for number in range(12)])
+        plan = next(iter(connection.execute("explain (analyze, format json) " + saves, album).fetchone().values()))[0]
+    with capsys.disabled():
+        print(f"\nunfinished tag saves of 12 moved songs, among {_OTHER_ROWS} finished: planned in "
+              f"{plan['Planning Time']:.2f} ms, run in {plan['Execution Time']:.2f} ms")
+    assert scanned_table_rows(plan["Plan"]) <= 20
     assert [row["track_id"] for row in with_data] == [record]
     assert {number: rows for number, rows in read.items() if rows > 20} == {}, read
 

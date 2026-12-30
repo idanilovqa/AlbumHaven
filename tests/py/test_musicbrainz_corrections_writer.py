@@ -282,6 +282,24 @@ def test_a_tag_write_names_its_record_for_undo_each_field_read_before_and_after(
             (2, "total_discs", "", "1")}
 
 
+def test_a_composer_the_file_names_by_now_is_never_written_over(monkeypatch, saves, logged):
+    path = "/fixture/a/01.flac"
+    rows = [_row("composer", "Ada North", 1, 1, ""), _row("lyricist", "Ben South", 1, 1, ""),
+            _row("recording_id", "0000000c-0000-4000-8000-000000000001", 1, 1, "")]
+    monkeypatch.setattr(writer_module, "read_fields", lambda _updates: {path: {"composer": "First Writer", "lyricist": ""}})
+    monkeypatch.setattr(writer_module, "record_tag_write", lambda _config, **_kwargs: "tags:5")
+    _run(_writer(monkeypatch, Repository({"lumor": {**ALBUM, "rows": rows}})), actor_account_id=7, total_rows=3)
+    assert [payload["updates"] for payload, _scope in saves] == [{path: {
+        "lyricist": "Ben South", "musicbrainz_recording_id": "0000000c-0000-4000-8000-000000000001"}}]
+
+
+def test_a_composer_alone_that_the_file_names_by_now_saves_nothing(monkeypatch, saves, logged):
+    monkeypatch.setattr(writer_module, "read_fields", lambda updates: {path: {"composer": "First Writer"} for path in updates})
+    album = {**ALBUM, "rows": [_row("composer", "Ada North", 1, 1, "")]}
+    _run(_writer(monkeypatch, Repository({"lumor": album})), actor_account_id=7, total_rows=1)
+    assert (saves, logged) == ([], [])
+
+
 class Repository:
     def __init__(self, albums=None, *, settings=None, total=4):
         self.albums = albums if albums is not None else {"lumor": ALBUM}

@@ -140,10 +140,6 @@ class Identities:
         self.calls.append(("clear", track_id))
         return track_id == 5
 
-    def request_tag_proposals(self, *, track_id, actor_account_id, observed_at):
-        self.calls.append(("tags", track_id, actor_account_id))
-        return track_id == 5
-
 
 def app(*actions):
     made = app_for(actor_with(*actions), LookupService())
@@ -159,8 +155,7 @@ def app(*actions):
 def test_reading_and_asking_are_a_listeners_and_the_choice_is_a_reviewers():
     assert private_action_for_route("GET", "/api/songs/{track_id}") not in (None, REVIEW)
     assert private_action_for_route("POST", "/api/songs/{track_id}/lookup") == REQUEST
-    for method, path in (("PUT", "recording"), ("POST", "tag-proposals")):
-        assert private_action_for_route(method, f"/api/songs/{{track_id}}/{path}") == REVIEW
+    assert private_action_for_route("PUT", "/api/songs/{track_id}/recording") == REVIEW
 
 
 def test_song_pages_and_the_track_lane_are_turned_off_by_one_setting():
@@ -171,8 +166,7 @@ def test_song_pages_and_the_track_lane_are_turned_off_by_one_setting():
     off = app(READ, REVIEW, REQUEST)
     off.state.config = {**off.state.config, "MUSICBRAINZ_TRACK_IDENTITY_ENABLED": False}
     for method, path, body in (("GET", "/api/songs/5", None), ("POST", "/api/songs/5/lookup", None),
-                               ("PUT", "/api/songs/5/recording", {"clear": True}),
-                               ("POST", "/api/songs/5/tag-proposals", None)):
+                               ("PUT", "/api/songs/5/recording", {"clear": True})):
         status, answer = request(off, method, path, json_body=body)
         assert (status, answer["detail"]) == (404, "Song info is turned off on this server."), (method, path)
     assert off.mirror.requests == []
@@ -217,13 +211,6 @@ def test_a_named_recording_is_read_from_musicbrainz_before_it_is_kept():
     assert made.state.track_identity_repository.calls == []
     # A track there is not costs MusicBrainz no question: with the mirror down, asking would answer 503.
     assert request(made, "PUT", "/api/songs/6/recording", json_body={"recording": recording_id(9)})[0] == 404
-
-
-def test_tag_proposals_are_asked_for_by_the_signed_in_reviewer():
-    made = app(REVIEW)
-    assert request(made, "POST", "/api/songs/5/tag-proposals")[0] == 200
-    assert request(made, "POST", "/api/songs/6/tag-proposals")[0] == 404
-    assert made.state.track_identity_repository.calls == [("tags", 5, 7), ("tags", 6, 7)]
 
 
 def test_the_worker_answers_an_open_song_page_first_and_works_through_albums_last():

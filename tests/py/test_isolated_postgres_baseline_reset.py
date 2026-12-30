@@ -118,6 +118,27 @@ def test_a_reset_after_real_writes_leaves_no_row_of_the_previous_test(replayed_b
     ), "autovacuum's counters start over, as after a replay"
 
 
+def test_an_analyze_of_the_server_while_the_tables_are_emptied_replays_the_migrations(replayed_baseline, monkeypatch):
+    """An autovacuum worker the last test's changes called can analyze a table between the comparison of its
+    statistics and the reset of its counters: the next test then began with tables that were analyzed empty."""
+    fixture, replayed = replayed_baseline
+    reset_previews = isolatedPostgres._reset_generated_preview_storage
+
+    def analyzed_meanwhile(connection):
+        reset_previews(connection)
+        connection.commit()
+        with isolatedPostgres._connect(fixture.setup_url) as worker:
+            worker.execute("analyze library.local_albums")
+
+    replays = _count_replays(monkeypatch)
+    with monkeypatch.context() as patched:
+        patched.setattr(isolatedPostgres, "_reset_generated_preview_storage", analyzed_meanwhile)
+        isolatedPostgres.reset_to_prepared_baseline(fixture.setup_url, fixture.runtime_url)
+
+    assert replays == [fixture.setup_url]
+    assert _owned_state(fixture.setup_url) == replayed
+
+
 @pytest.mark.parametrize(
     "change",
     [

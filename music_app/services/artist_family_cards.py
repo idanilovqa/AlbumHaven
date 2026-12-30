@@ -176,8 +176,8 @@ class _Family:
         card = self._cards.setdefault(key, {
             "key": key, "section": section, "name": "", "latin_name": None, "disambiguation": None, "reasons": [],
             "missing": [], "former": True, "source": "musicbrainz", "musicbrainz_url": None, "discogs_url": None,
-            "local_names": [], "local_artist_ids": [], "albums_page": False, "albums_on": None,
-            "albums_total": None, **facts})
+            "local_names": [], "local_artist_ids": [], "filed_ids": [], "has_albums": False, "albums_page": False,
+            "albums_on": None, "albums_total": None, **facts})
         if section == "member":
             card["section"] = section
         return card
@@ -190,6 +190,8 @@ class _Family:
             for band in own_bands(seed):
                 self._add_band(band, member=seed["mbid"])
             return
+        # What the band itself has a part in: an act it formed on equal terms with others is a project of its own too.
+        projects = [project for project in own_bands(seed) if project["role"] != "own_name"]
         members = family_members(seed)
         self.cut = self.cut or len(members) > MAX_MEMBERS
         members = members[:MAX_MEMBERS]
@@ -201,6 +203,10 @@ class _Family:
             if member["uncertain"]:
                 card["missing"].append("not known to be an original or final member")
             card["former"] = "current" not in member["roles"]
+        for project in projects:
+            self._add_band(project, member=seed["mbid"])
+            if project["mbid"] in self._cards:
+                self._whole.add(project["mbid"])
         for member in members:
             page = pages.get(member["mbid"])
             if page is None or not page["read"]:
@@ -237,8 +243,9 @@ class _Family:
             card.update(
                 name=fact["native_name"] or fact["name"], musicbrainz_url=artist_url(mbid),
                 latin_name=fact["name"] if fact["native_name"] and fact["native_name"] != fact["name"] else None,
-                disambiguation=fact["disambiguation"], local_names=list(fact["local_names"]),
-                local_artist_ids=list(fact["local_artist_ids"]),
+                disambiguation=fact["disambiguation"], local_names=[*fact["local_names"], *fact["filed_names"]],
+                local_artist_ids=[*fact["local_artist_ids"], *fact["filed_ids"]],
+                filed_ids=list(fact["filed_ids"]), has_albums=fact["has_albums"],
                 discogs_url=_discogs_url(fact["discogs_artist_id"]))
             if fact["unidentified_namesake"] and not card["local_names"]:
                 card["missing"].append("your library's artist of this name is not identified yet")
@@ -251,7 +258,8 @@ class _Family:
         if discogs is None or not discogs["certain"]:
             return
         known_ids = {fact["discogs_artist_id"] for fact in facts.values()} | {discogs["discogs_artist_id"]}
-        known_local = {local_id for fact in facts.values() for local_id in fact["local_artist_ids"]}
+        known_local = {local_id for fact in facts.values()
+                       for local_id in (*fact["local_artist_ids"], *fact["filed_ids"])}
         # Also under the names the library has it by: Discogs keeps a band's older name as an artist of its own. And
         # the artist's own name: a band named after its leader is this page.
         known_names = {_band_name_key(name) for fact in facts.values()
@@ -323,9 +331,10 @@ class _Family:
         return {str(row["album_key"]): str(row["state"]) for row in rows}
 
     def linked_artists(self) -> dict[int, str]:
-        """Each card's local artists: local artist id -> the card's source."""
+        """Each card's local artists: local artist id -> the card's source. Not the artists it is only filed under: a
+        link is stored for the whole name, and nothing asks for it again when an album's own artist changes."""
         return {int(local_id): card["source"] for card in reversed(self._cards.values())
-                for local_id in card["local_artist_ids"]}
+                for local_id in card["local_artist_ids"] if local_id not in card["filed_ids"]}
 
     def add_manual(self, names: Sequence[str]) -> None:
         for name in names:
@@ -345,11 +354,12 @@ class _Family:
             # Two spellings of the artist itself can be two local artists.
             card["local_names"] = [name for name in dict.fromkeys(card["local_names"])
                                    if local_inventory_identity_key(name) not in own_keys]
-            card["in_library"] = bool(card["local_names"])
-            card["albums_page"] = card["albums_page"] and not card["in_library"]
+            card["albums_page"] = card["albums_page"] and not card["local_names"]
+            card["in_library"] = bool(card["local_names"]) or card["has_albums"]
             card["missing"] = list(dict.fromkeys(card["missing"]))
             card["reasons"] = list(dict.fromkeys(card["reasons"]))
-            del card["local_artist_ids"]
+            for key in ("local_artist_ids", "filed_ids", "has_albums"):
+                del card[key]
             cards.append(card)
         cards.sort(key=lambda card: (card["section"] != "member", card["former"], name_match_key(card["name"]),
                                      card["key"]))
@@ -560,10 +570,16 @@ def _pages(connection, mbids: Sequence[object]) -> dict[str, dict[str, object]]:
     """, {"mbids": [str(mbid) for mbid in mbids]})}
 
 
+# An album of an artist can be filed under a name MusicBrainz does not match: the album's own certain artist (0177) says
+# whose it is. Such a name is this artist's when every album under it is. Otherwise the artist only counts as in the
+# library (``has_albums``): the name is another act's too, and the gallery shows a name's albums together.
 _FACTS = """
     select artist.mbid::text as mbid, artist.name, artist.native_name, artist.disambiguation,
            artist.discogs_artist_id, coalesce(present.names, '{}'::text[]) as local_names,
            coalesce(present.ids, '{}'::bigint[]) as local_artist_ids,
+           coalesce(filed.names, '{}'::text[]) as filed_names, coalesce(filed.ids, '{}'::bigint[]) as filed_ids,
+           exists (select 1 from library.local_album_artist_identities identified
+                   where identified.library_id = %(library_id)s and identified.artist_mbid = any(own.mbids)) as has_albums,
            exists (
              select 1 from library.local_artists namesake
              left join library.local_artist_musicbrainz_matches undecided
@@ -574,15 +590,37 @@ _FACTS = """
                                                    lower(artist.native_name collate "und-x-icu") collate "default"])
                and coalesce(undecided.state, 'pending') not in ('matched', 'per_album')) as unidentified_namesake
     from integration.musicbrainz_family_artists artist
+    cross join lateral (
+      select array(select artist.mbid union all
+                   select merged.mbid from integration.musicbrainz_family_artists merged
+                   where merged.merged_into = artist.mbid) as mbids
+    ) own
     left join lateral (
       select array_agg(local.name order by local.name) as names, array_agg(local.id order by local.name) as ids
       from library.local_artist_musicbrainz_matches matches
       join library.local_artists local on local.id = matches.local_artist_id
       where matches.library_id = %(library_id)s and matches.state = 'matched'
-        and matches.artist_mbid = any(array(
-          select artist.mbid union all
-          select merged.mbid from integration.musicbrainz_family_artists merged where merged.merged_into = artist.mbid))
+        and matches.artist_mbid = any(own.mbids)
     ) present on true
+    left join lateral (
+      select array_agg(local.name order by local.name) as names, array_agg(local.id order by local.name) as ids
+      from library.local_artists local
+      where local.id = any(array(
+          select albums.artist_id from library.local_album_artist_identities identified
+          join library.local_albums albums
+            on albums.library_id = identified.library_id and albums.album_key = identified.album_key
+          where identified.library_id = %(library_id)s and identified.artist_mbid = any(own.mbids)))
+        and not exists (
+          select 1 from library.local_artist_musicbrainz_matches decided
+          where decided.library_id = %(library_id)s and decided.local_artist_id = local.id
+            and decided.state in ('matched', 'per_album'))
+        and not exists (
+          select 1 from library.local_albums other
+          left join library.local_album_artist_identities identified
+            on identified.library_id = other.library_id and identified.album_key = other.album_key
+          where other.artist_id = local.id
+            and (identified.artist_mbid is null or identified.artist_mbid <> all(own.mbids)))
+    ) filed on true
     where artist.mbid = any(%(mbids)s::uuid[])
 """
 

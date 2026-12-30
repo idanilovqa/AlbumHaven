@@ -334,6 +334,50 @@ def test_a_track_order_move_of_a_local_extra_keeps_its_extra_mark_and_every_othe
     assert marks[("track_number", 3, "track_order")] is True
     assert set(marks.values()) == {True, False} and list(marks.values()).count(True) == 1
 
+
+IDENTITY = [("recording_id", "rec"), ("work_id", "work"), ("composer", "Ada North"), ("lyricist", "Ben South")]
+
+
+def _identified(album, **extra):
+    """``album`` with every one of its songs' four identity values proposed."""
+    return {**album, "proposals": [{**_proposal(field, "", f"{value} {track}", "track_identity", 1, track), **extra}
+                                   for track in range(1, len(album["tracks"]) + 1) for field, value in IDENTITY]}
+
+
+def _identity_modes(album):
+    return {(field, track): mode for field, track, _value, kind, mode in _rows(album) if kind == "track_identity"}
+
+
+def test_a_songs_recording_work_and_credits_apply_by_themselves_where_its_own_pair_proves_it():
+    album = _perfect(_album(["One", "Two"], ["One", "Two"], pairing=ORDER_EXACT))
+    assert _identity_modes(_identified(album)) == {(field, track): "auto" for track in (1, 2) for field, _value in IDENTITY}
+
+    # The second song's length is another song's: nothing is proposed for it, and nobody is asked.
+    album["tracks"][1]["duration_seconds"] = 340
+    assert _identity_modes(_identified(album)) == {(field, 1): "auto" for field, _value in IDENTITY}
+
+    # Which song is which is not known, and the titles are mostly other songs'.
+    ambiguous = _album(["One"], ["One"], pairing={"match_quality": "ambiguous", "pairing": {}})
+    assert _identity_modes(_identified(ambiguous)) == {}
+    another = _perfect(_album(["One", "Two"], ["Distant Lantern", "Paper Harbour"], pairing=ORDER_EXACT))
+    assert compare_album(another)["review_whole"] and _identity_modes(_identified(another)) == {}
+
+
+def test_a_recording_the_library_owner_named_needs_no_other_proof():
+    album = _album(["One"], ["One"], pairing={"match_quality": "ambiguous", "pairing": {}})
+    assert _identity_modes(_identified(album, chosen=True)) == {(field, 1): "auto" for field, _value in IDENTITY}
+
+
+def test_an_identity_value_the_library_owner_kept_or_approved_is_never_changed_by_the_proof():
+    album = _perfect(_album(["One"], ["One"], pairing=ORDER_EXACT))
+    kept = {("composer", 1, 1, "", "Ada North 1"): "removed_correction"}
+    assert _identity_modes(_identified({**album, "exceptions": kept}))[("composer", 1)] == "review"
+
+    album["tracks"][0]["duration_seconds"] = 340
+    approved = {("composer", 1, 1, "", "Ada North 1")}
+    assert _identity_modes(_identified({**album, "approved": approved})) == {("composer", 1): "review"}
+
+
 def test_an_original_year_proposal_applies_automatically_on_a_perfect_match():
     album = _perfect(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT,
                             proposals=[_proposal("year", "", "1977", "original_year")]))

@@ -79123,7 +79123,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzEditorList.spec.js",
-    "case": "scrolling to the end of the list reads exactly one next page and appends it, with no button",
+    "case": "the list reads as far ahead as the screen needs and no further until it is scrolled, with no button",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

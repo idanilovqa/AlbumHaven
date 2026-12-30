@@ -139,17 +139,26 @@ def _holding_sql(columns, table, column, values, library_id, conditions=''):
           where library_id + 0 = {library_id}{conditions} and {column} @> array[wanted.value] offset 0) held"""
 
 
-def _entries_naming_sql(columns, table, sections=''):
+def _entries_naming_sql(columns, table):
     """Entries of library %s naming any of the names %s or holding any of the connection keys %s, each once
     (``_holding_sql``)."""
     searched = '(select {} from searched)'.format
     return f"""with searched as materialized (
           select %s::bigint as library_id, %s::text[] as names, %s::text[] as connections)
         select distinct on (section, entry_key) {columns} from (
-          {_holding_sql('*', table, 'artist_names', searched('names'), searched('library_id'), sections)}
+          {_holding_sql('*', table, 'artist_names', searched('names'), searched('library_id'))}
           union all
-          {_holding_sql('*', table, 'connection_keys', searched('connections'), searched('library_id'), sections)}
+          {_holding_sql('*', table, 'connection_keys', searched('connections'), searched('library_id'))}
         ) entry"""
+
+
+def _alias_names_sql(table):
+    """The names of each alias entry of library %s that holds any of the names %s (``_holding_sql``). The section is
+    tested without its btree too (``section || ''``): PostgreSQL 18 walks an index by its second column alone, and
+    each name then read every alias entry of the library."""
+    return f"""with searched as materialized (select %s::bigint as library_id, %s::text[] as names)
+        {_holding_sql('artist_names', table, 'artist_names', '(select names from searched)',
+                      '(select library_id from searched)', " and section || '' = 'canonical_to_aliases'")}"""
 
 
 def _upsert_entries(connection, library_id, entries, *, compatibility=False):
@@ -347,13 +356,10 @@ def _load_affected_component(connection, library_id, old, new, cancel_requested,
             break
         queried = (set(names), set(containers))
         # Removed alias edges need their surviving owners refreshed too.
-        searched_entries = (library_id, sorted(names), [])
-        alias_section = " and section='canonical_to_aliases'"
-        previous = connection.execute(_entries_naming_sql(
-            'artist_names', _entry_table(False), alias_section), searched_entries).fetchall()
+        previous = connection.execute(_alias_names_sql(_entry_table(False)), (library_id, sorted(names))).fetchall()
         if include_compatibility:
-            previous.extend(connection.execute(_entries_naming_sql(
-                'artist_names', _entry_table(True), alias_section), searched_entries).fetchall())
+            previous.extend(connection.execute(
+                _alias_names_sql(_entry_table(True)), (library_id, sorted(names))).fetchall())
         names.update(name for entry in previous for name in entry['artist_names'])
         keys = _artist_connection_keys(names) | containers
         batch = keys - searched

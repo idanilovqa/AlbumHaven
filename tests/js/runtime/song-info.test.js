@@ -189,15 +189,10 @@ test('an album track list has no Song info column, button or swipe', () => {
   assert.doesNotMatch(fs.readFileSync(path.join(root, '../css/runtime/album-track-table.css'), 'utf8'), /song-info/);
 });
 
-test('a reviewer asks for the album\'s tag proposals once per click and is told where they wait', async () => {
+test('Song info has no button for the identity tags: they apply by themselves', () => {
   const context = loadContext();
-  const content = { querySelector: () => null };
-  const click = { target: { closest: (selector) => (selector === '[data-song-info-propose]' ? {} : null) }, stopPropagation() {} };
-  assert.match(context.buildSongInfoHtml(page({ can_review: true, tags_proposable: true })), /data-song-info-propose/);
-  assert.doesNotMatch(context.buildSongInfoHtml(page({ can_review: true, tags_proposable: false })), /data-song-info-propose/);
-  await context.handleSongInfoClick(click, content, page());
-  assert.deepEqual(context.calls.map(([key]) => key), ['POST /api/songs/7/tag-proposals']);
-  assert.match(context.toasts[0], /Edits Queue will list/);
+  assert.doesNotMatch(context.buildSongInfoHtml(page({ can_review: true })), /data-song-info-propose|Propose album tags/);
+  assert.equal(vm.runInContext('typeof proposeSongInfoTags', context), 'undefined');
 });
 
 test('each opened song listens on its own page, so a save never reaches a song shown before', async () => {

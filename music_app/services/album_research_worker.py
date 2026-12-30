@@ -45,6 +45,7 @@ def start_album_research_worker(app):
     from music_app.services.album_research_postgres import AlbumResearchPostgresRepository
     from music_app.services.album_web_page import AlbumWebPageRepository
     from music_app.services.album_deezer import DeezerLook, ask_deezer
+    from music_app.services.album_wikipedia import WikipediaLook
     from music_app.services.album_youtube import KEY_SETTING, YouTubeLook, ask_youtube
     from music_app.services.musicbrainz_client import MusicBrainzClient
     from music_app.services.waited_connections import waited_connection
@@ -66,7 +67,7 @@ def start_album_research_worker(app):
                                       user_agent=str(config.get("MUSICBRAINZ_USER_AGENT") or "Album Haven")),
         discogs=discogs_client(config), lists=lists,
         youtube=YouTubeLook(ask_youtube(youtube_key), now=lambda: datetime.now(timezone.utc)) if youtube_key else None,
-        deezer=DeezerLook(ask_deezer()),
+        deezer=DeezerLook(ask_deezer()), wikipedia=WikipediaLook(),
         should_stop=stopping.is_set, wait=stopping.wait, asks=bool(configured_keys(config)))
     worker = MusicBrainzEnrichmentWorker(processor=_WaitedForFirst(given, processor), worker_id=f"album-research-{uuid.uuid4()}", batch_size=1,
                                          poll_seconds=_POLL_SECONDS)

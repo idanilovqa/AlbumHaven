@@ -1605,6 +1605,27 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
         """,
         ([schema for schema, _ in sorted(tables)], [table for _, table in sorted(tables)]),
     )
+    # An autovacuum worker that chose a table by the last test's counters can still analyze it while it is emptied,
+    # after its statistics were compared above. From here on the counters give it no reason to; the lock waits for one
+    # that is still at work.
+    connection.execute(
+        sql.SQL("lock table {} in share update exclusive mode").format(
+            sql.SQL(", ").join(sql.Identifier(*table) for table in sorted(tables))
+        )
+    )
+    counted = connection.execute(
+        """
+        select n.nspname as schema_name, c.relname as table_name, c.reltuples::text as rows
+        from pg_catalog.pg_class c
+        join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+        where c.relkind in ('r', 'p') and n.nspname = any(%s)
+        """,
+        (list(_APPLICATION_SCHEMAS),),
+    ).fetchall()
+    for row in counted:
+        table = (str(row["schema_name"]), str(row["table_name"]))
+        if table in tables and row["rows"] != baseline.statistics.get(table, "").split(":")[0]:
+            return "planner statistics (autovacuum)"
     return None
 
 

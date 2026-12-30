@@ -4855,7 +4855,9 @@ function buildMusicBrainzUnclearRecordingsHtml(unclear) {
       const lengths = remote && own && Math.abs(Number(track.seconds) - Number(track.release_seconds)) > 2
         ? `${escapeHtml(own)} ${musicBrainzDifferingHtml(remote)}` : escapeHtml(own || remote);
       const proposal = change ? escapeHtml(`${change.field === 'position' ? 'Position' : 'Track title'}: ${change.old ?? ''} \u2192 ${change.new ?? ''}`)
-        : escapeHtml(MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] || '');
+        : escapeHtml(track.artist && track.release_artist
+          ? `Artist on MusicBrainz: ${track.release_artist}; in your file: ${track.artist}`
+          : MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] || '');
       return {
         track: escapeHtml(track.position || ''),
         title: ButtonComponent.renderButton({ label: track.title || '—', className: 'ui-text-link', title: 'Song info',

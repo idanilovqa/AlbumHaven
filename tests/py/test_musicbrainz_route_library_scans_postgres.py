@@ -790,19 +790,11 @@ def _songs_identified(library) -> None:
             " array['same_artist', 'same_title'], recording_mbid, 1, %(now)s from scan_songs where work_mbid is not null"
             " on conflict do nothing", params)
         connection.execute(
-            "insert into library.track_identity_tag_requests (album_id, library_id, requested_at)"
-            " select distinct album_id, %(library_id)s::bigint, %(now)s::timestamptz from scan_songs on conflict do nothing",
-            params)
-        connection.execute(
             "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
             " select distinct %(library_id)s::bigint, 'album', album_key, 'automatic', %(reason)s from scan_songs"
             " on conflict (library_id, album_key, source, reason) where target_kind = 'album' do nothing",
             {**params, "reason": WORK_LINK_MISSING})
     isolatedPostgres.settle_maintenance(library.fixture.setup_url)
-
-
-def _propose_song_tags(library) -> None:
-    assert library.json("POST", f"/api/songs/{library.track_id}/tag-proposals") == {"status": "requested"}
 
 
 def _read_song(library) -> None:
@@ -926,6 +918,14 @@ def _everything_is_missing(library) -> None:
     assert set(library.state["contributions"]) == {"add_release", "add_artist"}, items
 
 
+def _contributions_about(library) -> None:
+    """What the album's button and the artist's in Problematic Files open."""
+    for kind, query in (("add_release", {"album_key": library.album_key}),
+                        ("add_artist", {"local_artist_id": str(library.artist_id)})):
+        items = library.json("GET", f"{_CONTRIBUTIONS}/about", query=query)["items"]
+        assert library.state["contributions"][kind] in [item["id"] for item in items], items
+
+
 def _read_contributions(library) -> None:
     """An album's draft and an artist's: the two readings of one item."""
     for kind, named in (("add_release", "Selected Album"), ("add_artist", "Selected Artist")):
@@ -991,14 +991,7 @@ def test_opening_a_contribution_from_problematic_files_asks_no_outside_service(l
     library.grow(SMALL)
     _everything_is_missing(library)
     with _providers_that_never_answer(library) as reached:
-        for kind, query in (("add_release", {"album_key": library.album_key}),
-                            ("add_artist", {"local_artist_id": str(library.artist_id)})):
-            counts = OperationCounts()
-            with counting_postgres(library.monkeypatch, counts):
-                items = library.json("GET", f"{_CONTRIBUTIONS}/about", query=query)["items"]
-            print(f"contributions_about ({kind}) at {SMALL} albums: scanned_rows={counts.scanned_rows} "
-                  f"sql_statements={counts.sql_statements}; largest reads: {largest_reads(counts)}")
-            assert library.state["contributions"][kind] in [item["id"] for item in items], items
+        _contributions_about(library)
         _read_contributions(library)
         settle_background_writes()
         assert reached == []
@@ -1095,7 +1088,6 @@ GROUPS = {
     },
     "songs": {
         "py:routes/song_pages_asgi.py#read_song": (_songs_identified, _read_song),
-        "py:routes/song_pages_asgi.py#propose_song_tags": (_songs_identified, _propose_song_tags),
         "py:routes/song_pages_asgi.py#set_song_recording": (_songs_identified, _correct_song),
     },
     "album_types": {
@@ -1103,6 +1095,8 @@ GROUPS = {
         "py:routes/artist_sections_asgi.py#put_artist_sections": (_sectioned, _change_sections),
     },
     "contributions": {
+        "py:routes/musicbrainz_contributions_asgi.py#contributions_about": (
+            _everything_is_missing, _contributions_about),
         "py:routes/musicbrainz_contributions_asgi.py#read_contribution": (_everything_is_missing, _read_contributions),
         "py:routes/musicbrainz_contributions_asgi.py#set_contribution_state": (
             _everything_is_missing, _submit_contributions),

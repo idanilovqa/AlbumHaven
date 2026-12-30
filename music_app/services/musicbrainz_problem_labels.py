@@ -608,6 +608,11 @@ _UNCLEAR_RECORDINGS_SQL = f"""
                'seconds', tracks.duration_seconds,
                -- What the release has at the track's place, and the places on that disc whose length is the file's.
                'release_title', place.title, 'release_seconds', place.length_ms / 1000.0,
+               -- The two artists, where it is they that differ.
+               'artist', case when identity.reason = 'credit_conflict' then tracks.metadata ->> 'artist' end,
+               'release_artist', case when identity.reason = 'credit_conflict' then (
+                 select recording.artist_credit from integration.musicbrainz_recordings recording
+                 where recording.mbid = place.recording_mbid) end,
                'fits', (select coalesce(jsonb_agg(other.track_position order by other.track_position), '[]'::jsonb)
                         from integration.musicbrainz_release_recordings other
                         where other.release_mbid = identity.release_mbid

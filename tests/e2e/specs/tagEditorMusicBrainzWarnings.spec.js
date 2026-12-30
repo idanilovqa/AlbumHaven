@@ -223,12 +223,18 @@ test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes thi
     await utilityProblematicFilesActions.waitForReady();
     await utilityProblematicFilesActions.applySingleProblemFilter('Data Correction Needed');
     await utilityProblematicFilesActions.selectAlbumByTitle(ALBUM);
-    const detail = utilityProblematicFilesActions.utilityProblematicFilesTab.mainBody.detail;
+    const tab = utilityProblematicFilesActions.utilityProblematicFilesTab;
+    const detail = tab.mainBody.detail;
     await expect(detail).toContainText('You unlinked this album from MusicBrainz.');
     await expect(detail).toContainText('No release fits this album');
     await expect(detail.getByRole('heading', { name: 'Connect it yourself', exact: true })).toBeVisible();
     await expect(detail.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
-    await expect(detail.getByRole('button', { name: 'Apply', exact: true })).toHaveCount(0);
+    // No release to pick or apply. The new album artist is not the tracks' artist, so the files' own problems are listed
+    // too, with the "Apply" of their suggested edits: there is none to apply.
+    await expect(detail.getByRole('table', { name: 'Suggested MusicBrainz releases', exact: true })).toHaveCount(0);
+    await expect(tab.releaseApplyButton).toHaveCount(0);
+    await expect(detail).toContainText('Album artist does not match track artist');
+    await expect(tab.suggestedEditsApplyButton).toBeDisabled();
   });
 });
 

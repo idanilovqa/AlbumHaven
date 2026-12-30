@@ -2525,7 +2525,7 @@ def test_a_rating_that_cannot_be_saved_fails_readably(config):
     assert (events, queued) == ([], [])
 
 
-def _approved_edit(config, tmp_path, monkeypatch, *, meanwhile, before_write=None):
+def _approved_edit(config, tmp_path, monkeypatch, *, meanwhile, before_write=None, **options):
     """Two songs' titles saved over what the library read of them; ``meanwhile`` says what each real file holds now."""
     from mutagen.id3 import ID3, TIT2
 
@@ -2576,7 +2576,7 @@ def _approved_edit(config, tmp_path, monkeypatch, *, meanwhile, before_write=Non
         build_affected_album_dicts=lambda *_args, **_kwargs: [], load_separate_release_keys=lambda _config: set(),
         normalize_exception_value=str, append_log_history=lambda _config, entry: history.append(entry),
         log_app_event=lambda *_args, **_kwargs: None, structural_edit_fields=set(), edit_write_workers=1,
-        save_track_exception_override=lambda *_args: "", approved_over=read)
+        save_track_exception_override=lambda *_args: "", approved_over=read, **options)
     return result, paths, titles(), asked_again, history
 
 
@@ -2592,7 +2592,8 @@ def test_a_tag_another_program_changed_is_not_written_over_though_the_files_size
     assert asked_again == [(paths[1], True)] and len(history) == 1
 
 
-def test_a_file_changed_between_the_check_and_its_own_write_is_left_alone(config, tmp_path, monkeypatch):
+@pytest.mark.parametrize("whole", [False, True], ids=["partly", "all or nothing"])
+def test_a_file_changed_between_the_check_and_its_own_write_is_left_alone(config, tmp_path, monkeypatch, whole):
     from mutagen.id3 import ID3
 
     def meanwhile(path):
@@ -2603,8 +2604,11 @@ def test_a_file_changed_between_the_check_and_its_own_write_is_left_alone(config
             os.utime(path, (1_000_000, 1_000_000))
 
     result, paths, titles, _asked_again, _history = _approved_edit(
-        config, tmp_path, monkeypatch, meanwhile=lambda _paths: {}, before_write=meanwhile)
+        config, tmp_path, monkeypatch, meanwhile=lambda _paths: {}, before_write=meanwhile, all_or_nothing=whole)
 
+    if whole:  # the first file, written by then, gets its own title back though its size and time are the save's
+        assert titles == ["Harbour Glass", "Harbour Glass (Live)"]
+        return
     assert titles == ["Harbor Glass", "Harbour Glass (Live)"]
     assert [track["path"] for track in result["unsaved_tracks"]] == [paths[1]]
 

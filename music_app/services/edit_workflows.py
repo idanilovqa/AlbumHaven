@@ -552,14 +552,15 @@ def _run_edit_jobs(
     keep_saved_files: Callable[[BaseException], bool] | None = None,
     held_tags: HeldTagsByPath,
     verified_media_write: Callable[..., AbstractContextManager[None]] | None = None,
+    compared: Mapping[str, list[float]] | None = None,
     file_stages: list[dict[str, float]] | None = None,
     left_alone: dict[str, str] | None = None,
 ) -> tuple[list[JsonDict], list[str], JsonDict | None]:
-    """Write every job's tags; ``held_tags``: what `read_held_tags` found before. A failure puts every written file
-    back and returns the logged failure. When
-    ``keep_saved_files`` accepts every failure and some file was saved, only the failed files are put back: the
-    saved files are returned as changed and the logged failure has the "partially_saved" outcome and its
-    ``unsaved_tracks``."""
+    """Write every job's tags; ``held_tags``: what `read_held_tags` found before; ``compared``: the size and time
+    of the files whose tags were compared, each written only while it has them. A failure puts every written file
+    back and returns the logged failure. When ``keep_saved_files`` accepts every failure and some file was saved, only
+    the failed files are put back: the saved files are returned as changed and the logged failure has the
+    "partially_saved" outcome and its ``unsaved_tracks``."""
     skipped_files: list[str] = []
     if not repair_jobs:
         return [], skipped_files, None
@@ -568,10 +569,12 @@ def _run_edit_jobs(
     completed_changes: list[tuple[int, str, JsonDict, dict[str, str], list[str]]] = []
     failures: list[tuple[int, str, Exception]] = []
     patience = HeldFilePatience(held_tags.wait_left)
+    # For the write alone: a file to put back has changed since, by this save's own write.
+    write_if_unchanged = _unchanged_since(compared, verified_media_write) if compared else verified_media_write
     with ThreadPoolExecutor(max_workers=edit_write_workers) as executor:
         for job_index, (raw_path, entry, repairs) in enumerate(repair_jobs):
             future = executor.submit(
-                _write_media_tags, apply_repairs_worker, verified_media_write, raw_path, entry, repairs,
+                _write_media_tags, apply_repairs_worker, write_if_unchanged, raw_path, entry, repairs,
                 held_tags[raw_path], file_stages, patience, held_tags.opened,
             )
             future_map[future] = (job_index, raw_path, entry, repairs)
@@ -1153,7 +1156,7 @@ def _handle_edit_tags_request_after_reservation(
     if refusal is not None:
         return refusal, 409
 
-    verified_media_write = getattr(structural_tag_edit_reservation, "verified_media_write", None)
+    compared: dict[str, list[float]] = {}
     if approved_over:
         changed_paths, compared = _changed_since_approval(repair_jobs, approved_over, edit_write_workers)
         if changed_paths:
@@ -1166,7 +1169,6 @@ def _handle_edit_tags_request_after_reservation(
                 config=config, logger=logger, append_log_history=append_log_history, log_app_event=log_app_event,
             )
             return {**refusal, "code": "tags_changed", "changed_files": changed_paths}, 409
-        verified_media_write = _unchanged_since(compared, verified_media_write)
 
     if prevalidate_structural_tag_edit is not None and (repair_jobs or exception_updates):
         prospective_entries: FileCache = {}
@@ -1354,6 +1356,7 @@ def _handle_edit_tags_request_after_reservation(
             else lambda _failure: True
         ),
         verified_media_write=verified_media_write,
+        compared=compared,
         file_stages=file_stages,
         left_alone=left_alone,
         held_tags=held_tags,

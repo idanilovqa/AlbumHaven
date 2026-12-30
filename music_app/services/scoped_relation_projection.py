@@ -387,14 +387,12 @@ def published_aliases(connection, library_id, names):
     """The published alias-to-canonical entries of exactly `names`, read by key on `connection`."""
     if not names:
         return {}
-    # The folded match changes nothing (a key's folding equals its own name's) but lets the 0341 folded index,
-    # which leads with library_id and section, narrow by key too: a planner without statistics picked it and
-    # scanned the whole alias section through it (the never-analysed save contract read every album's alias).
-    rows = connection.execute("""select entry_key,payload from library.local_relation_projection_entries
-        where library_id=%(library_id)s and section='alias_to_canonical' and entry_key=any(%(names)s::text[])
-          and library.fold_search_accents(pg_catalog.regexp_replace(entry_key, '\\s+', ' ', 'g')) = any(array(
-            select library.fold_search_accents(pg_catalog.regexp_replace(name, '\\s+', ' ', 'g'))
-            from unnest(%(names)s::text[]) name))""",
+    # One key at a time: each name is a whole primary key, which no other index answers. Asked for together, the names
+    # were at times looked up through the folded or the trigram index of 0341, as the statistics fell: half a second
+    # for some hundred names, while the publication held the inventory lock and the next save waited for it.
+    rows = connection.execute("""select entry.entry_key,entry.payload from unnest(%(names)s::text[]) wanted(name)
+        cross join lateral (select entry_key,payload from library.local_relation_projection_entries
+          where library_id=%(library_id)s and section='alias_to_canonical' and entry_key=wanted.name limit 1) entry""",
         {"library_id": library_id, "names": sorted(names)}).fetchall()
     return {row['entry_key']: row['payload'] for row in rows}
 

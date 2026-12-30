@@ -566,7 +566,7 @@ def test_support_gallery_artist_keeps_existing_canonical_alias_without_source_ex
         def execute(self, sql, params):
             assert 'local_relation_projection_entries' in sql
             assert "section='alias_to_canonical'" in sql
-            assert 'entry_key=any' in sql
+            assert 'entry_key=wanted.name limit 1' in sql and 'fold_search_accents' not in sql
             assert params == {'library_id': 1, 'names': ['A', 'guest alias']}
             return Cursor()
 

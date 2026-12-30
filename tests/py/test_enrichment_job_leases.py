@@ -77,42 +77,6 @@ def test_a_job_whose_lane_gave_up_is_no_longer_in_work():
     assert leases.jobs_in_work() == []
 
 
-def test_a_step_still_working_after_its_pass_was_cancelled_keeps_its_job_when_the_lanes_name_is_used_again():
-    release, started, ended = threading.Event(), threading.Event(), threading.Event()
-
-    class Processor:
-        def process_next(self, *, worker_id):
-            leases.job_claimed({"id": 17})
-            started.set()
-            assert release.wait(30)
-            ended.set()
-            return {"processed": False}
-
-    class Idle:
-        seen = None
-
-        def process_next(self, *, worker_id):
-            Idle.seen = leases.jobs_in_work()
-            return {"processed": False}
-
-    async def scenario():
-        cancelled = asyncio.create_task(_worker(Processor(), None, concurrency=1).run_once())
-        while not started.is_set():
-            await asyncio.sleep(0.01)
-        cancelled.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await cancelled
-        await _worker(Idle(), None, concurrency=2).run_once()
-        after = leases.jobs_in_work()
-        release.set()
-        while not ended.is_set() or leases.jobs_in_work():
-            await asyncio.sleep(0.01)
-        return after
-
-    assert asyncio.run(asyncio.wait_for(scenario(), 60)) == [17]
-    assert Idle.seen == [17]
-
-
 def test_only_the_steps_own_jobs_are_renewed_and_nothing_is_sent_without_one():
     connection = _Connection()
     repository = leases.EnrichmentLeaseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"},

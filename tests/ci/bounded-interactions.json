@@ -9931,7 +9931,7 @@
     },
     {
       "id": "js:runtime/shell-navigation-drawer.js#installBackgroundOverlayWatch",
-      "action": "MutationObserver observers installed by installBackgroundOverlayWatch",
+      "action": "Hold the gallery and move the focus when one of the fixed list of big windows opens or closes (MutationObserver)",
       "entrypoints": [
         "js:music_app/static/js/runtime/shell-navigation-drawer.js#installBackgroundOverlayWatch:observer:MutationObserver"
       ],
@@ -9942,7 +9942,22 @@
         "BI-09"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 5000
+      },
+      "budgets": {
+        "domQueries": 215,
+        "itemsVisited": 15
+      },
+      "growth": {
+        "metric": "domQueries",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test tests/js/runtime/background-overlay-watch-bounded.test.js",
+      "testIdentity": "BI opening and closing big windows reads the fixed list of windows, whatever the gallery holds",
+      "rollback": "Revert the focus of the big windows together with its contract."
     },
     {
       "id": "js:runtime/shell-navigation-drawer.js#installMobileLibraryModeRailGestures",

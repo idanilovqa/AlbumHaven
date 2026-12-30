@@ -1189,6 +1189,44 @@ def _touched_albums(repository):
     return touched
 
 
+def test_on_an_unsure_match_a_placeholder_shows_the_release_s_name_at_once_and_is_written_once_approved(monkeypatch):
+    # "Unknown Artist" and "Track 01" name nothing, so the release's names show although its match waits. The album's
+    # own title is a name: another one is not shown before it is approved.
+    setup_url, _repository, ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_artists set name = 'Unknown Artist' where id = %s", (ids["amber"],))
+        connection.execute("update library.local_tracks set title = 'Track 01' where track_key = 'rel-cedar-1'")
+        _store_release(connection, RELEASE, "Silver Window", _credit("Amberline"),
+                       [_medium(1, ("Sail Out", "Amberline"), ("Song 2", "Amberline"))])
+        _decide(connection, "rel-cedar", tier="cautious")
+    repository = MusicBrainzCorrectionsPostgresRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=lambda _url: isolatedPostgres._connect(setup_url))
+    assert repository.refresh(observed_at=NOW) == 1
+
+    assert set(_rows(repository, "rel-cedar")) == {
+        ("album", "Amber Cedar", "Silver Window", "album_title", "review", "pending"),
+        ("album_artist", "Unknown Artist", "Amberline", "placeholder", "review", "pending"),
+        ("artist", "Unknown Artist", "Amberline", "placeholder", "auto", "applied"),
+        ("title", "Track 01", "Sail Out", "placeholder", "auto", "applied")}
+
+    def shown():
+        with isolatedPostgres._connect(setup_url) as connection:
+            row = connection.execute("select corrected_album_artist, corrected_title from library.local_albums"
+                                     " where album_key = 'rel-cedar'").fetchone()
+        return row["corrected_album_artist"], row["corrected_title"]
+
+    def written():
+        return {row["field"] for row in repository.album_write(album_key="rel-cedar")["rows"]} & {"album", "album_artist"}
+
+    assert shown() == ("Amberline", None)
+    library_writes_tags(setup_url, True)
+    assert written() == set(), "what waits is not written"
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    assert decide_all(service, action="approve", section="review") == 2
+    assert shown() == ("Amberline", "Silver Window")
+    assert written() == {"album", "album_artist"}
+
+
 def library_writes_tags(setup_url, on: bool) -> None:
     """Store the library's Data Corrections setting: "Write in tags" (on) or Display only."""
     with isolatedPostgres._connect(setup_url) as connection:

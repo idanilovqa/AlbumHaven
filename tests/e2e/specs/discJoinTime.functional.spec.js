@@ -10,18 +10,18 @@ const { albums, artist, release, title } = TWO_DISCS;
 const APART = JSON.stringify(albums.map(({ album, songs }) => [album, songs.length]));
 const JOINED = JSON.stringify([[title, albums.flatMap(({ songs }) => songs).length]]);
 const JOINED_WITHIN = 150000;
-let fixture = null;
+let fixtures = [];
 let decision = null;
 
 test.afterEach(async ({ appBarActions, galleryActions, managedAppLifecycle }) => {
   await decision?.dispose();
   decision = null;
-  if (!fixture) return;
+  if (!fixtures.length) return;
   try {
     await managedAppLifecycle.stop();
-    await removeTaggedAlbums(fixture);
+    for (const fixture of fixtures) await removeTaggedAlbums(fixture);
   } finally {
-    fixture = null;
+    fixtures = [];
     await managedAppLifecycle.restart();
     await galleryActions.goto();
     await galleryActions.waitForGalleryReady();
@@ -40,7 +40,9 @@ test('FTC-MBID-078 two folders the matcher finds to be the two discs of one rele
   test.setTimeout(600000);
   await managedAppLifecycle.stop();
   try {
-    fixture = await createTaggedAlbums('disc-join-time', [...albums, ...BEHIND]);
+    // The other artists in a folder of their own: artists that share one are a family, which the page shows as well.
+    fixtures.push(await createTaggedAlbums('disc-join-time', albums));
+    fixtures.push(await createTaggedAlbums('disc-join-time-behind', BEHIND));
   } finally {
     await managedAppLifecycle.restart();
   }

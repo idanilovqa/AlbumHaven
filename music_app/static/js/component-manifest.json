@@ -92,6 +92,7 @@
       "js/runtime/album-research.js",
       "js/runtime/discogs-information.js",
       "js/runtime/album-page-link.js",
+      "js/runtime/unmatched-album-detail.js",
       "js/runtime/artist-family-cards.js",
       "js/runtime/artist-biography.js",
       "js/runtime/musicbrainz-album-info.js",
@@ -918,7 +919,6 @@
         "js/button-component.js",
         "js/runtime/album-track-table.js",
         "js/runtime/alert-components.js",
-        "js/runtime/compact-data-table.js",
         "js/runtime/gallery-album-types.js",
         "js/runtime/gallery-card-component.js",
         "js/runtime/gallery-main-components.js",
@@ -1433,6 +1433,7 @@
         "js/runtime/gallery-album-types.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/gallery-section-editor.js",
         "js/runtime/library-settings.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/modal-and-overlay-helpers.js",
@@ -1454,6 +1455,7 @@
         "js/runtime/tag-editor-and-optimistic-updates.js",
         "js/runtime/track-modal-lightbox-helpers.js",
         "js/runtime/trigger-anchor.js",
+        "js/runtime/unmatched-album-detail.js",
         "js/runtime/utility-loaders-and-cover-lookup.js",
         "js/runtime/utility-log-history-ui.js",
         "js/runtime/utility-loop-playback.js",
@@ -1466,9 +1468,13 @@
     "js/runtime/problematic-detail-builders.js": {
       "requires": [
         "js/button-component.js",
+        "js/runtime/album-artbox.js",
         "js/runtime/alert-components.js",
         "js/runtime/compact-data-table.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/markup-format-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
         "js/runtime/utility-list-builders.js"
       ],
       "hostReads": []
@@ -1761,20 +1767,22 @@
     "js/runtime/discogs-information.js": {
       "requires": [
         "js/button-component.js",
+        "js/runtime/album-page-link.js",
         "js/runtime/alert-components.js",
         "js/runtime/compact-data-table.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/notification-ui-helpers.js",
+        "js/runtime/problematic-detail-builders.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/utility-list-builders.js",
-        "js/runtime/utility-loaders-and-cover-lookup.js"
+        "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-renderers-and-actions.js"
       ],
       "hostReads": []
     },
     "js/runtime/album-page-link.js": {
       "requires": [
         "js/button-component.js",
-        "js/runtime/album-details-components.js",
         "js/runtime/album-research.js",
         "js/runtime/alert-components.js",
         "js/runtime/browser-dialog-helpers.js",
@@ -1782,9 +1790,27 @@
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/musicbrainz-album-info.js",
         "js/runtime/notification-ui-helpers.js",
+        "js/runtime/problematic-detail-builders.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js",
         "js/runtime/utility-renderers-and-actions.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/unmatched-album-detail.js": {
+      "requires": [
+        "js/runtime/album-page-link.js",
+        "js/runtime/album-research.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/musicbrainz-album-info.js",
+        "js/runtime/musicbrainz-lookups.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/problematic-detail-builders.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js"
       ],
       "hostReads": []
     },
@@ -1813,6 +1839,7 @@
         "js/runtime/album-research.js",
         "js/runtime/alert-components.js",
         "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/compact-data-table.js",
         "js/runtime/discogs-information.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/musicbrainz-lookups.js",
@@ -1853,6 +1880,7 @@
         "js/runtime/gallery-main-components.js",
         "js/runtime/in-page-tabs.js",
         "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/problematic-files-virtual-list.js",
@@ -2144,6 +2172,7 @@
         "js/runtime/musicbrainz-lookups.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-and-waveform.js",
+        "js/runtime/problematic-detail-builders.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
         "js/runtime/tag-editor-musicbrainz-hints.js",
@@ -2216,6 +2245,7 @@
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-home.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/musicbrainz-contributions.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-and-waveform.js",
         "js/runtime/player-loop-playback.js",

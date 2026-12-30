@@ -650,7 +650,7 @@ test('the button is there only for whoever may contribute', () => {
 
 // The entry is in Problematic Files only, not on Album Details or anywhere else.
 test('nothing but Problematic Files offers a way into Contribute', () => {
-  const offers = /buildContributionButtonHtml\(|openContributionsAbout\(|data-contribute\b|musicbrainz-contribute/;
+  const offers = /buildContributionButtonHtml\(|contributionButton\(|openContributionsAbout\(|data-contribute\b|musicbrainz-contribute/;
   const runtime = path.join(js, 'runtime');
   const offering = fs.readdirSync(runtime).filter((name) => name.endsWith('.js')
     && offers.test(fs.readFileSync(path.join(runtime, name), 'utf8'))).sort();
@@ -661,19 +661,31 @@ test('nothing but Problematic Files offers a way into Contribute', () => {
 });
 
 test('Problematic Files offers the button for what MusicBrainz lacks, never for a Discogs label alone', () => {
-  const source = fs.readFileSync(path.join(js, 'runtime/utility-list-builders.js'), 'utf8');
-  const from = source.indexOf('const MUSICBRAINZ_CONTRIBUTION_LABELS');
-  const context = vm.createContext({ MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL: 'MBID: Album not found',
-    MUSICBRAINZ_EDITION_MISSING_LABEL: 'MBID: Edition missing on MusicBrainz', buildContributionButtonHtml: (by, value) => `<button>${by}=${value}</button>` });
-  vm.runInContext(`${source.slice(from, source.indexOf('// "MBID: Rare edition"', from))}; this.build = buildMusicBrainzContributeHtml;`, context);
-  const album = { musicbrainz_album_key: 'k' };
-  for (const label of ['MBID: Album not found', 'MBID: Edition missing on MusicBrainz',
-    'MBID: Remote info update needed', 'MBID: Unknown album type']) {
-    assert.match(context.build(album, ['Missing cover art', label]), /<button>album_key=k<\/button>/, label);
+  const context = vm.createContext({ console, URL, state: { utility: {} }, document: { getElementById: () => null, querySelector: () => null }, typesAllowed: true });
+  context.window = context;
+  context.AlbumHavenCapabilities = { allows: (action) => (action === 'library.artist_subsections.manage' ? context.typesAllowed : true) };
+  context.openGalleryAlbumTypeEditor = () => {};
+  for (const file of ['button-component.js', 'navigation-tree.js', ...['markup-format-helpers', 'alert-components', 'compact-data-table',
+    'utility-list-builders', 'problematic-detail-builders', 'musicbrainz-contributions'].map((name) => `runtime/${name}.js`)]) {
+    vm.runInContext(fs.readFileSync(path.join(js, file), 'utf8'), context, { filename: file });
   }
+  const footer = (labels, options) => context.buildMusicBrainzAlbumFooterHtml({ musicbrainz_album_key: 'k', problem_reasons: labels }, options);
+  const buttons = (labels, options) => [...footer(labels, options)
+    .matchAll(/<button[^>]*class="([^"]*)"([^>]*)>.*?__content">([^<]*)</g)]
+    .map(([, classes, attributes, label]) => `${label}${classes.includes('utility-detail-apply') ? ' (solid)' : ''}${/data-contribute="album_key" data-contribute-value="k"/.test(attributes) ? ' k' : ''}`);
+  // The solid button stands last, and is hollow among an album's other problems.
+  assert.deepEqual(buttons(['Missing cover art', 'MBID: Edition missing on MusicBrainz']), ['Add to MusicBrainz (solid) k']);
+  assert.deepEqual(buttons(['MBID: Edition missing on MusicBrainz'], { beside: true }), ['Add to MusicBrainz k']);
+  assert.deepEqual(buttons(['MBID: Remote info update needed']), ['Fix in MusicBrainz (solid) k']);
+  assert.deepEqual(buttons(['MBID: Unknown album type']), ['Choose type', 'Fix in MusicBrainz (solid) k']);
+  assert.deepEqual(buttons(['MBID: Edition missing on MusicBrainz', 'MBID: Remote info update needed']), ['Add to or fix in MusicBrainz (solid) k']);
   for (const label of ['Discogs: Missing the album', 'Discogs: Missing the edition', 'Discogs: Remote info update needed', 'Missing cover art']) {
-    assert.equal(context.build(album, [label]), '', label);
+    assert.equal(footer([label]), '', label);
   }
+  assert.equal(context.buildMusicBrainzAlbumFooterHtml({ problem_reasons: ['MBID: Edition missing on MusicBrainz'] }), '', 'an album without its key');
+  // Whoever may not give a type has no button that refuses.
+  context.typesAllowed = false;
+  assert.deepEqual(buttons(['MBID: Edition missing on MusicBrainz', 'MBID: Unknown album type']), ['Add to or fix in MusicBrainz (solid) k']);
 });
 
 // Request-capture contract (tests/ci/bounded-interactions.json): the helper takes its target at runtime.

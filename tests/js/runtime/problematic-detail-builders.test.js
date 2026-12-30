@@ -166,3 +166,41 @@ test('a detail\u2019s footer keeps its quiet buttons hollow and its one solid bu
   assert.equal(text(context.buildDetailFooterHtml({ apply: { label: 'Add to MusicBrainz' } })), 'Add to MusicBrainz');
   assert.equal(context.buildDetailFooterHtml(), '');
 });
+
+test('a suggestion with a picture shows it before its name, and a list that is only shown has no choice in it', () => {
+  const context = loadContext();
+  const row = { value: 'a', name: 'Harbour Archive', facts: '1400 \u00d7 1400', evidence: ['Checked'], artHtml: '<i>art</i>' };
+  const shown = context.buildDetailSuggestedLinksHtml({ id: 'covers', ariaLabel: 'Suggested cover', rows: [row] });
+  assert.match(shown, /<span class="utility-detail-suggestion"><span class="utility-detail-suggestion__art"><i>art<\/i><\/span><span class="musicbrainz-identity-line"><strong>Harbour Archive</);
+  assert.match(shown, /data-cdt-selection="none"/);
+  assert.doesNotMatch(shown, /<input|aria-selected/);
+  const picked = context.buildDetailSuggestedLinksHtml({ id: 'covers', ariaLabel: 'Suggested covers', inputName: 'cover', selected: 'a', rows: [row] });
+  assert.match(picked, /type="radio" name="cover" value="a" checked[\s\S]*utility-detail-suggestion__art/);
+});
+
+test('what was looked at links a page that is no service\u2019s by its name', () => {
+  const html = loadContext().buildDetailLookedAtHtml([{ label: 'Harbour <pages>', url: 'https://pages.example/a' }, { label: 'Odd', url: 'http://pages.example/b' }]);
+  assert.match(html, /<li><span><a class="ui-text-link[^>]*href="https:\/\/pages\.example\/a"[^>]*>Harbour &lt;pages&gt;<\/a><\/span><\/li><li><span>Odd<\/span><\/li>/);
+});
+
+test('a decision is a title and at most two whole sentences of its reason', () => {
+  const context = loadContext();
+  const short = context.conciseDetailReason;
+  assert.equal(short('It shows a harbour. It names another album. A third remark follows.'), 'It shows a harbour. It names another album.');
+  assert.equal(short('This cover looks wrong. It shows a harbour. The verdict is wrong.'), 'It shows a harbour.');
+  // A full stop in an address, a number, an abbreviation or an initial ends no sentence.
+  const dotted = 'The page pages.example lists Vol. 2 at 3.5 minutes by J. Marlow feat. Cedar Row. It names another title.';
+  assert.equal(short(`${dotted} A third remark follows.`), dotted);
+  assert.equal(short('This cover looks wrong.'), 'This cover looks wrong.', 'never empty while something was said');
+  assert.equal(short(null), '');
+  const html = context.buildDetailDecisionHtml({ title: 'The <cover>', reason: 'It names <b>another</b> album.' });
+  assert.match(html, /on-page-alert--flat on-page-alert--compact on-page-alert--wrapped/);
+  assert.match(html, /The &lt;cover&gt;<\/strong><p class="on-page-alert__message">It names &lt;b&gt;another&lt;\/b&gt; album\.<\/p>/);
+  assert.doesNotMatch(context.buildDetailDecisionHtml({ title: 'Alone' }), /on-page-alert__message/);
+});
+
+test('the buttons of one finding are marked as standing in its text', () => {
+  const context = loadContext();
+  assert.match(context.buildDetailFooterHtml({ inText: true, apply: { label: 'Open' } }), /^<div class="utility-detected-actions utility-detected-actions--in-text">/);
+  assert.match(context.buildDetailFooterHtml({ apply: { label: 'Open' } }), /^<div class="utility-detected-actions">/);
+});

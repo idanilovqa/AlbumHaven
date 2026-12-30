@@ -30,7 +30,7 @@ const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").repl
 // ``answers``: by "METHOD path", one body or the bodies of one call after another; an Error's text is a refusal.
 function open(link, { answers = {}, item = {}, allows = () => true } = {}) {
   const album = { key: 'musicbrainz-album:k1', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'k1', name: 'Amber Cedar',
-    problem_reasons: ['MBID: Match not confirmed'], musicbrainz_link: link, musicbrainz_resources: [], ...item };
+    problem_reasons: ['MBID: Missing tracks'], musicbrainz_link: link, musicbrainz_resources: [], ...item };
   const requests = [];
   const toasts = [];
   const timers = [];
@@ -68,7 +68,7 @@ function open(link, { answers = {}, item = {}, allows = () => true } = {}) {
   }
   context.renderProblematicFiles = () => {
     page.renders += 1;
-    page.html = context.buildMusicBrainzAlbumSectionsHtml(album) + (album.musicbrainz_album_key ? context.buildAlbumLinkHtml(album) : '');
+    page.html = context.buildMusicBrainzAlbumSectionsHtml(album) + context.buildMatchedAlbumLinkHtml(album);
     context.followAlbumLink(album);
   };
   context.renderProblematicFiles();
@@ -125,6 +125,16 @@ test('the resources an opened album reads are drawn in its panel alone', async (
   assert.match(panel.shown(), /^Connected Resources Resource How it got here Actions Amber Cedar lanterns\.example chosen by you/);
 });
 
+test('the resources of an album Discogs lacks draw its whole detail: its Apply rests on what is connected', async () => {
+  const panel = open(NONE, { item: { musicbrainz_resources: undefined }, answers: { [`GET ${PAGE}`]: CONNECTED } });
+  const [{ url }] = CONNECTED.resources;
+  panel.album.discogs_lacks = {};
+  panel.context.buildDiscogsLacksHtml = ({ musicbrainz_resources: resources }) => `<p>${resources?.some((resource) => resource.url === url) ? 'is connected' : 'may apply'}</p>`;
+  await panel.settled();
+  assert.deepEqual([panel.page.renders, panel.page.panels, panel.requests.length], [2, 0, 1]);
+  assert.match(panel.shown(), /^is connected Connected Resources Resource/);
+});
+
 test('a detail whose panel was drawn anew is not drawn again by the next render of the same entry', () => {
   const source = fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/utility-renderers-and-actions.js'), 'utf8');
   const context = {};
@@ -138,6 +148,19 @@ test('a detail whose panel was drawn anew is not drawn again by the next render 
   assert.equal(draws, 1);
   context.show(pane, 'k1', '<h3>Amber</h3><p>other</p>');
   assert.equal(draws, 2, 'anything else that changed is drawn');
+});
+
+test('a pasted web address has the button that opens it at the right of the field', async () => {
+  const panel = open(NONE);
+  const opened = [];
+  panel.context.open = (...args) => opened.push(args);
+  panel.type(URL_GIVEN);
+  assert.match(panel.nodes['[data-musicbrainz-info-action]'].innerHTML, /aria-label="Open entered page"[^>]*data-album-link-open|data-album-link-open[^>]*aria-label="Open entered page"/);
+  await panel.press('album-link-open');
+  assert.deepEqual(opened, [[URL_GIVEN, '_blank', 'noopener,noreferrer']]);
+  panel.type(`https://musicbrainz.org/release/${RELEASE}`);
+  assert.match(panel.nodes['[data-musicbrainz-info-action]'].innerHTML, /Open entered release on MusicBrainz/);
+  assert.equal(panel.requests.length, 0);
 });
 
 test('typing changes the field alone, and Connect takes a page or a release only', () => {

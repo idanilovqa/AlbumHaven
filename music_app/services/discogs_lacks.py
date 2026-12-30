@@ -3,7 +3,8 @@
 
 They are read with an album's other labels (``musicbrainz_problem_labels``), from its stored edition check by key: every
 release of the title was compared, for the album's present tags, and none is the album, or none fits its files. A
-Discogs release found any way takes the label away, and so does the owner's "Not on Discogs", which later checks keep.
+Discogs release found any way takes the label away, one connected to the album as a page too (0506 marks the album
+then), and so does the owner's "Not on Discogs", which later checks keep.
 A newer scorer blanks nothing: an older one's answer, label and detail from the one row, stands until the album's own
 recompare replaces it.
 """
@@ -30,6 +31,10 @@ DISCOGS_LACKS_SQL = f"""
         and (editions.not_on_discogs is null
              or (editions.not_on_discogs = 'album' and editions.discogs_lacks = 'edition'))
         and {discogs_release_id_sql("albums")} is null
+        and not exists (select 1 from library.web_release_pages pages
+                        where pages.library_id = albums.library_id and pages.album_key = albums.album_key
+                          and pages.site = 'discogs.com' and pages.rejected_at is null
+                          and (pages.chosen_at is not null or pages.match_kind is not null or pages.proves_album))
 """
 
 # Only the label shown is dismissed: not one an edit took back.
@@ -46,9 +51,9 @@ _KEEP_OFF_SQL = _active_library_cte() + """
 def lacks_detail(album_key: str, missing: str, searched: Mapping[str, object], *,
                  proposed: bool = False) -> dict[str, object]:
     """``missing``: "album" or "edition"; what Discogs was asked, how many editions were compared, the closest one with
-    what differs, and for an album the releases seen that something speaks for (``fits``; one stored without is not
-    a suggestion). Each release has its page. ``proposed``: the closest
-    edition holds part of the files, so it is proposed; nothing is matched to it."""
+    what differs (``tracks``: track by track), and for an album the releases seen that something speaks for (``fits``;
+    one stored without is not a suggestion). Each release has its page. ``proposed``: the closest edition holds part of
+    the files, so it is proposed; nothing is matched to it."""
     closest = searched.get("closest")
     return {"album_key": album_key, "missing": missing, "asked": list(searched.get("asked") or []),
             "compared": int(searched.get("compared") or 0), "closest": _with_page(closest) if closest else None,

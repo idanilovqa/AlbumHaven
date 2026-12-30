@@ -558,6 +558,9 @@ class CoverJudgmentPostgresRepository:
                                    {**params, "covers": json.dumps([*found[:_SNAPSHOT_LIMIT - 1], listed])})
             if because is not None:
                 connection.execute(_SUGGEST_SQL, params)
+                # Problematic Files names the suggested cover: another one for the same reason changes its item too.
+                connection.execute("select library.mark_problematic_album_dirty(library_id, id) from library.local_albums"
+                                   " where id = %(album_id)s", params)
             generation = connection.execute("select search_generation from library.local_album_cover_candidate_snapshots"
                                             " where album_id = %(album_id)s", params).fetchone()["search_generation"]
         return {"cover": known or listed, "told": state["told"], "generation": str(generation)}

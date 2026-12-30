@@ -110,7 +110,7 @@ _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz
                  "musicbrainz_one_file", "musicbrainz_edition_missing", "musicbrainz_edition_parts",
                  "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions", "discogs_lacks", "musicbrainz_research",
                  "musicbrainz_web_facts", "musicbrainz_web_match", "musicbrainz_link", "musicbrainz_unclear_recordings",
-                 "cover_doubt")
+                 "cover_doubt", "cover_suggestion")
 # Whether a persisted index item (``item``) carries a label or a label's field, as ``label_item`` wrote them.
 ITEM_LABELLED_SQL = """(item ?| %(musicbrainz_label_fields)s::text[]
       or item -> 'problem_reasons' ?| %(musicbrainz_labels)s::text[])"""
@@ -427,9 +427,20 @@ _BONUS_DISC_OF_SQL = """
 
 # An album's labels, each read by key (0191's flag index, 0288's, 0196's and 0259's primary keys).
 # The cover the album shows was found wrong and another is suggested for it (its state row's primary key, 0799 marks
-# it). A cover the check is only not sure about is no problem here: its answer stays with the cover's state.
+# it). A cover the check is only not sure about is no problem here: its answer stays with the cover's state. With it,
+# for the detail: the suggested cover as the album's own row of found covers has it (its primary key), when the shown
+# one was checked, and where covers were looked for.
 _WRONG_COVER_SQL = """
-    select coalesce(covers.suggested_because, '') as reason
+    select coalesce(covers.suggested_because, '') as reason,
+           jsonb_strip_nulls(jsonb_build_object('checked_at', covers.checked_at, 'places', covers.places, 'cover', (
+             select jsonb_build_object('id', found.cover -> 'id', 'url', found.cover -> 'url',
+                      'thumbnail_url', found.cover -> 'thumbnail_url', 'source', found.cover -> 'source_label',
+                      'width', found.cover -> 'width', 'height', found.cover -> 'height', 'year', found.cover -> 'year',
+                      'page_url', found.cover -> 'album_url')
+             from library.local_album_cover_candidate_snapshots snapshots
+             cross join lateral jsonb_array_elements(snapshots.candidates) found(cover)
+             where snapshots.album_id = covers.album_id and found.cover ->> 'id' = covers.suggested_candidate_id
+             limit 1))) as suggestion
     from library.album_cover_states covers
     where covers.album_id = albums.id and not library.cover_is_chosen(albums.metadata)
       and coalesce(covers.suggested_over = library.shown_cover_key(albums.cover_path, albums.metadata), false)"""
@@ -766,7 +777,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole,
-           wrong_cover.reason as cover_doubt,
+           wrong_cover.reason as cover_doubt, wrong_cover.suggestion as cover_suggestion,
            remote_lengths.rows as remote_length_rows, remote_lengths.total as remote_length_total,
            exists (select 1 from library.musicbrainz_contribution_flags flags
                    where flags.library_id = albums.library_id and flags.album_key = albums.album_key
@@ -992,10 +1003,13 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
     into, its tracks repeating one title and one length, and its tracks several files hold as parts; each with the
     release's MusicBrainz page; the album whose edition holds it as a bonus disc; and the releases suggested in place
     of a rare edition; what album research said when it could not settle the album; and the web page that proves it with
-    a difference; how the album stands with a page its owner gives; and what the cover check doubts."""
+    a difference; how the album stands with a page its owner gives; and what the cover check
+    doubts, with the cover it suggests."""
     details: dict[str, object] = {}
     if doubt := album.get("cover_doubt"):
         details["cover_doubt"] = str(doubt)
+    if suggestion := album.get("cover_suggestion"):
+        details["cover_suggestion"] = dict(suggestion)
     if gaps := edition_gaps(album):
         details["musicbrainz_edition_gaps"] = gaps
     for field, prefix in (("musicbrainz_edition_mapping", "mapping"), ("musicbrainz_copied_lengths", "copied"),

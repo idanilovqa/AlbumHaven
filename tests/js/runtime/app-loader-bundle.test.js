@@ -126,6 +126,7 @@ const expectedRuntimeOrder = [
   'album-research.js',
   'discogs-information.js',
   'album-page-link.js',
+  'unmatched-album-detail.js',
   'artist-family-cards.js',
   'artist-biography.js',
   'musicbrainz-album-info.js',

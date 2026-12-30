@@ -131,7 +131,9 @@ test('every notice of the cover check is the same compact alert, with every word
     // Undo stands in the alert's own action place, beside the text.
     assert.equal(notice.includes('<button>Undo</button>'), notice.includes('on-page-alert--inline-actions'));
   }
-  assert.match(context.buildAddedCoversBlockHtml({ added_covers: 2, kept_selection_id: 'kept' }), compact);
+  const added = context.buildAddedCoversBlockHtml({ added_covers: 2, kept_selection_id: 'kept' });
+  assert.match(added, compact);
+  assert.match(added, /on-page-alert--inline-actions[\s\S]*<button>Undo<\/button>/);
 });
 
 test('no cover is said to be missing while a found one is listed in the window', () => {

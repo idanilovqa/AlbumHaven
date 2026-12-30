@@ -222,15 +222,9 @@ def test_gallery_template_hosts_exact_controls_and_album_type_defaults(render):
     album_types = shell.one(**{"data-anchored-surface": "album-types"})
     assert album_types.attrs["role"] == "group"
     assert album_types.attrs["aria-label"] == "Album types"
-    choices = album_types.find_all("button", **{"data-gallery-album-type": None})
-    assert [choice.attrs["data-gallery-album-type"] for choice in choices] == [
-        "studio", "ep", "live", "demo", "compilation", "single",
-    ]
-    assert all(choice.attrs["aria-pressed"] == "true" for choice in choices)
-    choices_by_type = {choice.attrs["data-gallery-album-type"]: choice for choice in choices}
-    for release_type in ("studio", "ep", "live", "demo", "compilation", "single"):
-        assert "disabled" in choices_by_type[release_type].attrs
-        assert choices_by_type[release_type].attrs["aria-disabled"] == "true"
+    # The rows are made as the menu opens, from the types the page holds.
+    album_types.one(**{"data-gallery-album-type-list": None})
+    assert not album_types.find_all("button", **{"data-gallery-album-type": None})
     split_albums = album_types.one("button", **{"data-gallery-split-albums": "1"})
     assert "gallery-switch--tri" in split_albums.attrs["class"]
     assert split_albums.attrs["role"] == "slider"
@@ -423,7 +417,7 @@ def test_account_detail_keeps_its_desktop_back_to_users(render):
     assert "page-gallery-bar__back--narrow-only" not in back.attrs["class"].split()
 
 
-def test_the_enhancement_tab_has_a_tile_per_key_and_no_place_for_other_paid_work_while_there_is_none(render):
+def test_the_enhancement_tab_has_a_tile_per_key_and_the_other_paid_work_folded_like_the_rest(render):
     keys = [{"provider": "claude", "label": "Claude key 1"}, {"provider": "openai", "label": "OpenAI key 1"}]
     document = render("admin-server.html", ai_keys=keys)
     tab = document.one("section", **{"data-album-research": None})
@@ -435,7 +429,22 @@ def test_the_enhancement_tab_has_a_tile_per_key_and_no_place_for_other_paid_work
     for group in ("unmatched", "extra_tracks", "doubtful_matches", "genres"):
         for control in (tab.one("button", **{"data-ai-rest": group}), tab.one("button", **{"data-ai-run": f"again_{group}"}), tab.one("input", name=group)):
             assert "disabled" in control.attrs and "checked" not in control.attrs, group
-    assert not document.find_all("section", **{"data-other-paid-work": None})
+    # Paid work with an approval of its own: a fold each, off and locked until the script knows it may be switched on.
+    other = document.one("section", **{"data-other-paid-work": None})
+    assert [fold.one("h3").text.strip() for fold in other.find_all("details")] == ["Cover checks", "Covers of other editions", "Title translations"]
+    for name, left, cost, rows in (
+        ("cover-checks", "Not checked yet", "Cost to check the rest", ["missing", "unsettled", "asked", "existing", "all"]),
+        ("edition-covers", "Not compared yet", "Cost to compare the rest", ["all"]),
+        ("title-translations", "Not translated yet", "Cost to translate the rest", ["all"]),
+    ):
+        work = other.one("div", **{f"data-{name}": None})
+        switch = work.one("input", **{f"data-{name}-switch": None})
+        assert "disabled" in switch.attrs and "checked" not in switch.attrs, name
+        assert work.one("section", **{f"data-{name}-error": None}).attrs["role"] == "alert"
+        assert "hidden" in work.one("p", **{f"data-{name}-why": None}).attrs and work.one("div", **{f"data-{name}-waiting": None})
+        assert [header.text.strip() for header in work.find_all("div", role="columnheader")] == ["Group", left, cost, "Numbers and cost"]
+        for row in rows:
+            assert all(work.find_all(tag, **{"data-paid-number": f"{row}:{column}"}) for tag, column in (("span", "left"), ("span", "cost"), ("small", "numbers"))), row
 
 
 def test_server_settings_compose_shared_radio_path_and_button_components(render):

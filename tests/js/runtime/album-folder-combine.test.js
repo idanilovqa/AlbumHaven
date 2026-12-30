@@ -83,7 +83,7 @@ test('the entry\'s problem labels sit under its info block, above its copies and
   assert.ok(label < html.indexOf('Album folders</h4>'), 'the label row comes before the folder tables');
   assert.equal(html.slice(html.indexOf('Album folders</h4>')).includes('>Album in multiple folders<'), false);
   const source = fs.readFileSync(path.join(runtime, 'utility-list-builders.js'), 'utf8');
-  assert.match(source, /buildDetectedProblemsHtml\(album, buildMusicBrainzAlbumSectionsHtml\(album\),\s*buildDuplicateCopyReviewHtml\(album\) \+ buildAlbumFolderReviewHtml\(album\)\)/,
+  assert.match(source, /buildDetectedProblemsHtml\(album, buildMusicBrainzAlbumSectionsHtml\(album, \{ beside: true \}\),\s*buildDuplicateCopyReviewHtml\(album\) \+ buildAlbumFolderReviewHtml\(album\)\)/,
     'the open entry passes its copies, then its album folders, to follow the label row');
 });
 

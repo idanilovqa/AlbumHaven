@@ -251,8 +251,10 @@ class GallerySectionEditor {
     const add = canAdd ? ButtonComponent.renderButton({
       label: 'Add subsection', ariaLabel: `Add a subsection to ${title}`, attributes: { 'data-gallery-lane-add': parent },
     }) : '';
-    const heading = title ? `<div class="gallery-lane-group__heading"><h4>${escapeHtml(title)}</h4>${add}</div>` : '';
-    return `<section class="gallery-lane-group">${heading}
+    // A section has the heading it has in the gallery. Its count stays: an album never leaves its section here.
+    const albumCount = lanes.reduce((total, lane) => total + lane.albums.length, 0);
+    const heading = title ? `<div class="gallery-lane-group__heading">${buildGalleryDividerHtml({ label: title, albumCount })}${add}</div>` : '';
+    return `<section class="gallery-lane-group"${title ? ` aria-label="${escapeHtml(title)}"` : ''}>${heading}
       <div class="gallery-lane-group__lanes">${lanes.map((lane) => this.laneHtml(lane)).join('')}</div></section>`;
   }
 

@@ -1,6 +1,7 @@
 """What a look-up by sound suggests: the tags of a loose track, or the release group an album's songs are on.
 
-Nothing is read or written here, and nothing found is ever certain: each suggestion waits for a person. The score only
+Nothing is read or written here, and nothing found is ever certain: each suggestion waits for a person, but for a tag
+that changes in capitals alone, which is the same name whatever song was found (``is_case_only``). The score only
 ranks the recordings (acoustid_client gives them the best first); no limit is put on it. A recording counts where its
 length is the song's, as the matching by names counts it.
 """

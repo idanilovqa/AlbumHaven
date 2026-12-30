@@ -494,7 +494,7 @@ def _marked_store(monkeypatch, fails, count=5, run_id=None, counted=None):
             elif sql is store._CHECK_RUNS_SQL and counted is not None:
                 counted.append(params["run_ids"])
             elif sql is store._UPKEEP_DUE_SQL:
-                rows = [dict.fromkeys(("left_groups", "left_written", "left_loose", "search_texts", "flat_order", "states", "state_counts"), False)]
+                rows = [dict.fromkeys(("left_groups", "left_written", "left_loose", "loose_capitals", "search_texts", "flat_order", "states", "state_counts"), False)]
             return type("Result", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: next(iter(rows), None)})()
 
     repository = store.MusicBrainzCorrectionsPostgresRepository(

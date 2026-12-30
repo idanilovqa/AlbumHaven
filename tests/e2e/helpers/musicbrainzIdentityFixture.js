@@ -636,9 +636,10 @@ const CASES = {
     await fixture.albumUnknown(artist, artist.keys[onDiscogs.album]);
     await fixture.discogsEditionMusicBrainzLacks(band.name, onDiscogs.album, onDiscogs.release);
     await fixture.albumUnknown(artist, artist.keys[nowhere]);
+    await fixture.discogsEditionMusicBrainzLacks(band.name, knownGroup.album, knownGroup.release);
+    // Decided after its Discogs answer: the matcher asks an album again whose Discogs answer is the newer one.
     await fixture.releaseGroupDecision(artist, artist.keys[knownGroup.album],
       { group: knownGroup.group, title: knownGroup.album, artistMbid: band.mbid });
-    await fixture.discogsEditionMusicBrainzLacks(band.name, knownGroup.album, knownGroup.release);
     await fixture.albumsDecided(artist, band.mbid);
     await fixture.discogsLookupsRest(artist);
     await undecidedHarbourline(fixture);

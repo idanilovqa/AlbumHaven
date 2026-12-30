@@ -9,6 +9,13 @@
 - Phone: holding a button down no longer selects its label and opens Android's Copy and Share menu.
 - Tests: the Android tests against the real server take less of the test phone's processor, start each class with the network back, and record a lost connection.
 
+## 0.12.240 - 2026-12-30
+
+- Player: the Space key now always pauses and resumes the song, also after a button was clicked. In a text field it still types a space. The album art no longer stays highlighted after a click.
+- If the app stops during a tag save and the songs are moved before the next start, the save is now settled on the moved songs. A save that is finished late never replaces tags changed since; only when another program wrote exactly the value the save asked for can the app not tell the two apart.
+- Edit Queue: a failed save that the app finishes later leaves the queue by itself. When another program changed the song in between, the entry stays until it is discarded.
+- Saving a cover while the same album's tags are being saved no longer fails because the two saves block each other.
+
 ## 0.12.239 - 2026-12-30
 
 - Gallery: it no longer scrolls behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation, and it is at its place when the window closes.

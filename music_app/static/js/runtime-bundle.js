@@ -56141,6 +56141,7 @@ const pendingTagEdits = (() => {
   let timer = 0;
   let delayMs = PENDING_TAG_EDIT_FIRST_DELAY_MS;
   let running = false;
+  let answeredSinceLoad = false;
   const listeners = new Set();
 
   function readStoredEntries() {
@@ -56161,6 +56162,14 @@ const pendingTagEdits = (() => {
   function expired(entry) {
     const created = Number(entry.created_at || 0);
     return entry.state !== 'failed' && created > 0 && Date.now() - created > PENDING_TAG_EDIT_MAX_AGE_MS;
+  }
+
+
+
+  function isAskedAbout(entry) {
+    if (entry.state !== 'failed') return true;
+    return entry.may_finish === true
+      && (!answeredSinceLoad || Date.now() - Number(entry.created_at || 0) <= PENDING_TAG_EDIT_MAX_AGE_MS);
   }
 
   function readEntries() {
@@ -56208,7 +56217,7 @@ const pendingTagEdits = (() => {
 
   function schedule(ms) {
     if (typeof clearTimeout === 'function') clearTimeout(timer);
-    if (!entries.some((entry) => entry.state !== 'failed') || typeof setTimeout !== 'function') return;
+    if (!entries.some(isAskedAbout) || typeof setTimeout !== 'function') return;
     timer = setTimeout(() => { void run(); }, ms);
   }
 
@@ -56265,6 +56274,7 @@ const pendingTagEdits = (() => {
 
 
   function keepWaiting(entry, error) {
+    if (entry.state === 'failed') return;
     if (entry.state !== 'finishing') entry.state = 'waiting';
     entry.last_error = String(error?.message || error || '');
   }
@@ -56279,11 +56289,12 @@ const pendingTagEdits = (() => {
 
     const current = (id) => (removedIds.has(id) ? null : entries.find((item) => item.id === id) || null);
     try {
-      const waitingIds = entries.filter((item) => item.state !== 'failed').map((item) => item.id);
+      const waitingIds = entries.filter(isAskedAbout).map((item) => item.id);
       let statuses;
       try {
         statuses = await readStatuses(waitingIds);
         reachedServer = true;
+        answeredSinceLoad = true;
       } catch (error) {
         waitingIds.map(current).filter(Boolean).forEach((entry) => keepWaiting(entry, error));
         return;
@@ -56291,6 +56302,17 @@ const pendingTagEdits = (() => {
       for (const id of waitingIds) {
         let entry = current(id);
         if (!entry) continue;
+        if (entry.state === 'failed') {
+          const known = statuses[id];
+          if (known?.found && PENDING_TAG_EDIT_SAVED.has(known.status)) {
+            entries = entries.filter((item) => item.id !== id);
+            removedIds.add(id);
+            settledAny = true;
+          } else if (known && known.status !== 'recovery_failed') {
+            entry.may_finish = false;
+          }
+          continue;
+        }
         let outcome;
         try {
           outcome = await settle(entry, statuses[id]);
@@ -56307,6 +56329,7 @@ const pendingTagEdits = (() => {
           settledAny = true;
         } else if (outcome === 'failed') {
           entry.state = 'failed';
+          entry.may_finish = statuses[id]?.status === 'recovery_failed';
           entry.last_error = entry.last_error || 'The server could not save this edit.';
           settledAny = true;
           if (typeof showToast === 'function') {
@@ -56452,7 +56475,7 @@ const pendingTagEdits = (() => {
       return () => listeners.delete(listener);
     },
     resume() {
-      if (entries.some((entry) => entry.state !== 'failed')) schedule(1000);
+      if (entries.some(isAskedAbout)) schedule(1000);
     },
   };
 })();
@@ -69511,32 +69534,36 @@ function isPlayerNativeKeyboardAction(target) {
     || ['button', 'menuitem', 'checkbox', 'radio', 'switch', 'tab'].includes(role)
     || Boolean(target.closest?.('button:not([data-loop-range-handle]), a, select, [role="button"], [role="menuitem"]'));
 }
-function handlePlayerKeyboardPlayback(event) {
+
+
+function togglePlaybackForSpacePress(event, target) {
   if (
-    !event
-    || event.defaultPrevented
+    event.defaultPrevented
     || event.isComposing
-    || event.repeat
     || event.altKey
     || event.ctrlKey
     || event.metaKey
     || event.shiftKey
+    || isTextEntryElement(target)
   ) return false;
-  if (event.key !== ' ' && event.key !== 'Spacebar' && event.code !== 'Space') return false;
-  const target = event.target instanceof HTMLElement ? event.target : null;
-  if (isTextEntryElement(target) || isPlayerNativeKeyboardAction(target)) return false;
-  if (
-    typeof handleUtilityLoopSpacePlayback === 'function'
-    && handleUtilityLoopSpacePlayback(event)
-  ) {
-    event.preventDefault();
-    event.stopPropagation?.();
-    return true;
-  }
+  if (typeof handleUtilityLoopSpacePlayback === 'function' && handleUtilityLoopSpacePlayback(event)) return true;
   const playback = getPlayerPlaybackSnapshot();
   if (!(playback.src || state.player.current?.src)) return false;
-  if (!isPlayerSurfaceVisible()) return false;
-  if (!togglePlayerPlayback({ focusTimelineOnResume: false })) return false;
+  return isPlayerSurfaceVisible() && Boolean(togglePlayerPlayback({ focusTimelineOnResume: false }));
+}
+
+let playerSpacePressTaken = false;
+
+function handlePlayerKeyboardPlayback(event) {
+  if (!event || (event.key !== ' ' && event.key !== 'Spacebar' && event.code !== 'Space')) return false;
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (event.repeat) {
+
+    if (!playerSpacePressTaken || !isPlayerNativeKeyboardAction(target)) return false;
+  } else {
+    playerSpacePressTaken = togglePlaybackForSpacePress(event, target);
+    if (!playerSpacePressTaken) return false;
+  }
   event.preventDefault();
   event.stopPropagation?.();
   return true;
@@ -69735,7 +69762,9 @@ function attachPlayerEvents() {
   els.player?.addEventListener('pointerdown', claimGlobalPlayerSpaceOwnership);
   els.player?.addEventListener('focusin', claimGlobalPlayerSpaceOwnership);
   els.play?.addEventListener('click', () => togglePlayerPlayback());
-  els.albumLink?.addEventListener('click', () => {
+  els.albumLink?.addEventListener('click', (event) => {
+
+    if (event.detail > 0) els.albumLink.blur();
     void openPlayerTrackAlbum(state.player.current);
   });
 
@@ -69744,7 +69773,8 @@ function attachPlayerEvents() {
     if (typeof usesMobilePageLayout !== 'function' || !usesMobilePageLayout()) return;
     void openPlayerTrackAlbum(state.player.current);
   });
-  els.coverButton?.addEventListener('click', () => {
+  els.coverButton?.addEventListener('click', (event) => {
+    if (event.detail > 0) els.coverButton.blur();
     void openPlayerTrackAlbum(state.player.current, { coverLightboxGallery: false, foreground: true });
   });
   els.timeline?.addEventListener('keydown', handlePlayerTimelineKeydown);
@@ -70321,7 +70351,9 @@ function initCompactPlayer() {
   els.play?.addEventListener('click', () => togglePlayerPlayback());
   els.previous?.addEventListener('click', () => playCompactQueueOffset(-1));
   els.next?.addEventListener('click', () => playCompactQueueOffset(1));
-  const openCurrentAlbumDetails = () => {
+  const openCurrentAlbumDetails = event => {
+
+    if (event.detail > 0) event.currentTarget.blur();
     void openPlayerTrackAlbum(state.player.current, { coverLightboxGallery: false, foreground: true });
   };
   els.albumLink?.addEventListener('click', openCurrentAlbumDetails);
@@ -70336,19 +70368,22 @@ function initCompactPlayer() {
       }, 300);
       return;
     }
-    if (!shouldOpenCompactPlayerAlbum({ style: compactPlayerPresentation, eventType: event.type, detail: event.detail })) return;
-    openCurrentAlbumDetails();
+    if (!shouldOpenCompactPlayerAlbum({ style: compactPlayerPresentation, eventType: event.type, detail: event.detail })) {
+      els.cover.blur();
+      return;
+    }
+    openCurrentAlbumDetails(event);
   });
   els.cover?.addEventListener('dblclick', event => {
     clearCompactPlayerArtClick();
     event.preventDefault();
-    openCurrentAlbumDetails();
+    openCurrentAlbumDetails(event);
   });
   els.cover?.addEventListener('keydown', event => {
     if (['docked', 'rail_artbox'].includes(compactPlayerPresentation) && event.key === 'ArrowUp') {
       event.preventDefault();
       clearCompactPlayerArtClick();
-      openCurrentAlbumDetails();
+      openCurrentAlbumDetails(event);
     }
   });
   const revealArt = visible => {

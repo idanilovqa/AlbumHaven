@@ -23,7 +23,8 @@ from datetime import datetime, timezone
 from time import sleep
 from typing import Any
 
-from music_app.services import edits_queue_flat_order, edits_queue_states, foreground_requests, musicbrainz_rules_refresh
+from music_app.services import (
+    edits_queue_flat_order, edits_queue_states, foreground_requests, loose_track_capitals, musicbrainz_rules_refresh)
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
@@ -1448,6 +1449,7 @@ _UPKEEP_DUE_SQL = _active_library_cte() + f"""
            exists (select 1 from library.replaced_file_changes
                    where undo_ref is not null and leaves_at <= %(now)s) as left_written,
            exists ({_LEFT_LOOSE_SQL} limit 1) as left_loose,
+           {_fill_due_sql(_ALL_LIBRARIES_SQL, loose_track_capitals.REASON)} as loose_capitals,
            {_fill_due_sql(_ALL_LIBRARIES_SQL, SEARCH_FILL_REASON)} as search_texts,
            {_fill_due_sql(_ALL_LIBRARIES_SQL, edits_queue_flat_order.FILL_REASON)} as flat_order,
            {_fill_due_sql("active_library", edits_queue_states.FILL_REASON)} as states,
@@ -2937,6 +2939,8 @@ class MusicBrainzCorrectionsPostgresRepository:
             self._remove_left_written(connection)
         if due["left_loose"]:
             self._mark_left_loose(connection)
+        if due["loose_capitals"]:
+            self._apply_loose_capitals(connection)
         if due["search_texts"]:
             self._fill_search_texts(connection)
         if due["flat_order"]:
@@ -2978,6 +2982,17 @@ class MusicBrainzCorrectionsPostgresRepository:
                 marked = write_many(connection, _MARK_LEFT_LOOSE_SQL, {"now": _utc_now(), "limit": LEFT_GROUPS_BATCH})
             if marked["written"] < LEFT_GROUPS_BATCH:
                 return
+
+    @staticmethod
+    def _apply_loose_capitals(connection: Any) -> None:
+        """Apply, once per library, the loose tracks' waiting changes of capitals alone, a batch per transaction."""
+        with _transaction(connection):
+            loose_track_capitals.open_runs(connection)
+        applied: Mapping[str, object] | None = {}
+        while applied is not None:
+            foreground_requests.step_aside()
+            with _transaction(connection):
+                applied = loose_track_capitals.apply_batch(connection, now=_utc_now())
 
     def _fill_search_texts(self, connection: Any) -> None:
         """The one-time fill of the search texts (0774), a batch per transaction. No read waits for it."""

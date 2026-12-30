@@ -168,9 +168,11 @@ _WARM_POOLS = (
 # A user's save is warm too: on cold backends the first save after a start took 2-3 times as long as the next
 # (FTC-TAGS-032P). It holds its intent lock's session lease throughout, so after its first reads it leases one
 # level deeper. One connection each: a backend stays slower until it has run a save's writes once, and
-# consecutive saves reuse the one the last save warmed. The session lease's connection is never reused, but one
-# stands open for it. Background work stays cold.
-_SAVE_POOLS = (("session", 0), ("save", 0), ("save", 1), ("browse", 1), ("playback", 0))
+# consecutive saves reuse the one the last save warmed. A session lease's connection is never reused, so three
+# stand open: the job listener holds one for the app's whole life, and a save takes two, its media-write
+# reservation's and its intent's lock. With fewer, a save after an idle spell waited for each missing one to open.
+# Background work stays cold.
+_SAVE_POOLS = {("session", 0): 3, ("save", 0): 1, ("save", 1): 1, ("browse", 1): 1, ("playback", 0): 1}
 # Connections above the minimum close after this long unused.
 _MAX_IDLE_SECONDS = 120
 # A connection last lent this long ago is checked before it is lent again, so one the server dropped while it
@@ -414,7 +416,7 @@ def _pool_key(database_url: str, workload: str, depth: int) -> tuple:
 
 def _warm_minimum(workload: str, depth: int) -> int:
     if (workload, depth) in _SAVE_POOLS:
-        return 1
+        return _SAVE_POOLS[workload, depth]
     return POOL_MIN_CONNECTIONS if (workload, depth) in _WARM_POOLS else 0
 
 

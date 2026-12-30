@@ -98,11 +98,11 @@ test('FTC-MBID-052 a Shift-click across two kinds takes the changes the page has
       } catch (error) {
         const tab = queue.utilityEditsQueueTab;
         // parity-check: allow-read-only-measurement-evaluate -- describes what the page lists, for the failure's message
-        const listed = await tab.tables.evaluate((tables, { kindGroup, row }) => ({
+        const listed = await tab.tables.evaluate((tables, { kindGroup, kindLoading, row }) => ({
           inert: tables.hasAttribute('inert'),
           kinds: [...tables.querySelectorAll(kindGroup)].map((group) => (
             `${group.dataset.editsQueueKindGroup} ${group.querySelectorAll(row).length}`
-            + `${/Loading…/.test(group.textContent) ? ' loading' : ''}`)),
+            + `${group.querySelector(kindLoading) ? ' loading' : ''}`)),
           text: tables.innerText.slice(0, 600),
         }), tab.selectors).catch((failure) => `unreadable: ${failure.message}`);
         const stored = await describeShiftClickChange(fixture, change.album).catch((failure) => `unreadable: ${failure.message}`);

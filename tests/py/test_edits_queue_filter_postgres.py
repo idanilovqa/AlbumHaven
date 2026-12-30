@@ -160,6 +160,50 @@ def test_a_change_undone_while_it_waited_is_listed_under_undone_alone_and_redone
     assert _grouped(service, undone) == _flat(service, undone) == {}
 
 
+def test_the_album_after_a_redone_changes_own_is_the_one_listed_after_it_whatever_the_letters(monkeypatch, capsys):
+    setup_url, service = _queue(monkeypatch)
+    titles = ["Zulu", "\u00c9t\u00e9", "Eta", "etude", "\u0416\u0430\u0440", "\u041b\u0435\u0442\u043e", "\u6d77\u8fba", "'Quoted", "(Brackets)", "\u00d8rken", "Orken", "10 Lamps"]
+    _add_albums(setup_url, 1, len(titles), waiting=len(titles))
+    with isolatedPostgres._connect(setup_url) as connection:
+        for number, title in enumerate(titles, 1):
+            connection.execute("update library.local_albums set title = %s where album_key = %s", (title, f"scale::{number}"))
+            connection.execute("update integration.musicbrainz_releases set title = %s where mbid = md5(%s)::uuid",
+                               (f"{title} (Deluxe)", f"scale{number}"))
+            connection.execute("update integration.musicbrainz_release_groups set title = %s where mbid = md5(%s)::uuid",
+                               (title, f"scale group{number}"))
+        rules = connection.execute("select datcollate, datlocprovider from pg_database where datname = current_database()").fetchone()
+    MusicBrainzCorrectionsPostgresRepository({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
+                                             connect=lambda _url: isolatedPostgres._connect(setup_url)).refresh(observed_at=NOW)
+    wanted = _choice(service, "pending", "to_write", "undone")
+    chosen = {}
+    for key, state in _grouped(service, wanted).items():
+        if key[0].startswith("scale::") and state == "pending":
+            chosen.setdefault(key[0], key)
+    kinds = {album["album_key"]: kind["kind"]
+             for kind in service.edits_queue_sections(wanted=wanted)["sections"]["review"]["kinds"]
+             for album in service.edits_queue_page(section="review", kind=kind["kind"], after=None, limit=50, wanted=wanted)["albums"]
+             for row in album["rows"]
+             if chosen.get(album["album_key"], ())[1:] == tuple(row[field] for field in _KEY)}
+    assert len(chosen) == len(titles) and set(chosen) <= set(kinds)
+
+    def listed(section, kind, **page):
+        return service.edits_queue_page(section=section, kind=kind, wanted=wanted, **{"after": None, "limit": 50, **page})["albums"]
+
+    by_code = 0
+    for album_key, key in chosen.items():
+        kind = kinds[album_key]
+        assert service.decide_rows(action="undo", section="review", rows=[_named(key)], actor_account_id=None) == 1
+        own = next(album for album in listed("applied", kind) if album["album_key"] == album_key)
+        following = listed("review", kind, after=(own["sort_title"], album_key), limit=1)
+        assert service.decide_rows(action="redo", section="applied", rows=[_named(key)], actor_account_id=None) == 1
+        order = [album["album_key"] for album in listed("review", kind)]
+        assert [album["album_key"] for album in following] == order[order.index(album_key) + 1:][:1], own["sort_title"]
+        names = [album["sort_title"] for album in listed("review", kind)]
+        by_code += names != sorted(names)
+    with capsys.disabled():
+        print(f"\n[edits-queue-order] {dict(rules)}: {'other than' if by_code else 'the same as'} the order of the letters' codes")
+
+
 def test_clear_applied_also_takes_an_album_whose_only_undone_change_had_waited(monkeypatch):
     setup_url, service = _queue(monkeypatch)
     waited = min(_grouped(service, _choice(service, "pending")))

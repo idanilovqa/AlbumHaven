@@ -7774,6 +7774,28 @@
       "rollback": "Test-only request-capture contract; the Edits Queue is unchanged. Reverting returns this entry to an unresolved dynamic target, which the guard rejects."
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueRedonePlace",
+      "action": "The one album listed after a redone change's own, read once a Redo",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueueRedonePlace:request:readEditsQueueJson"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/edits/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#sendEditsQueueDecisions",
       "action": "The decisions on given rows, 500 a request",
       "entrypoints": [

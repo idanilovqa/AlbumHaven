@@ -1192,6 +1192,27 @@ trigger, on `library.local_artist_discogs_identities`, makes a matched artist wi
 certain Discogs identity is found: the look-up before it could ask Wikipedia only. It changes no stored row.
 Rollback: drop the three triggers and their two functions.
 
+## 0607: an album's type with fewer reads
+
+Migration `0607_read_an_album_type_once.sql` replaces the refresh of 0606 and its trigger of 0600 and changes no stored
+row. An answer stored again as it was refreshes nothing; one that changed hands the album its trigger found to the
+refresh, which reads the stored type once, where it locks it, and marks a matched album for the Problematic Files index
+by that same read. The foreign key of `library_id` goes: the album's own row already ties the type to its library.
+Rollback: create the refresh again as 0606 has it and its trigger function as 0600 has it.
+
+## 0659: an album's Contribute items with fewer reads
+
+Migration `0659_read_an_albums_contributions_once.sql` replaces the album refresh of 0657 and its trigger of 0650 and
+changes no stored row. An answer stored again as it was refreshes nothing, the album is read once, and its artist's
+name and its Discogs comparison are read only for an album that needs them. Rollback: create both functions again.
+
+## 0724: covers that wait after another release
+
+Migration `0724_wait_for_a_releases_covers_once.sql` puts the album's own cover (0713, 0720) and its editions' covers
+(0718) back into their queues with one read of the album, and leaves a row alone that already waits as it should. It
+changes no stored row. Rollback: create `wait_for_cover` again as 0713 has it and `wait_for_cover_of_release_change` as
+0720 has it, and drop `wait_for_covers_of`.
+
 ## 0725: the facts below an album's tracks
 
 Migration `0725_store_musicbrainz_release_facts.sql` adds `integration.musicbrainz_release_facts`, one row per

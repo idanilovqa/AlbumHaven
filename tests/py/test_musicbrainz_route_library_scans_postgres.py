@@ -11,8 +11,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import socket
 import struct
+import threading
+import time
 import traceback
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -997,6 +1001,69 @@ def _correct_song(library) -> None:
     assert library.json("PUT", path, json_body={"recording": recording_id(1)}) == {"status": "saved"}
     assert library.json("PUT", path, json_body={"clear": True}) == {"status": "saved"}
     library.state["song_corrected"] = True
+
+
+@contextmanager
+def _providers_that_never_answer(library):
+    """Every provider address of the configuration names a local port that is open and says nothing. Yields the
+    connections made to it: a caller that swallows a provider's failure is still seen."""
+    from config import Config
+
+    reached: list[object] = []
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        def listen() -> None:
+            while True:
+                try:
+                    reached.append(server.accept()[0])
+                except OSError:  # closed below
+                    return
+
+        address = f"http://127.0.0.1:{server.getsockname()[1]}"
+        names = [name for name in dir(Config) if name.endswith(("_BASE_URL", "_API_ROOT"))
+                 and str(getattr(Config, name) or "").startswith("https://")]
+        assert {"MUSICBRAINZ_BASE_URL", "DISCOGS_API_BASE_URL"} <= set(names), names
+        with library.monkeypatch.context() as patch:
+            for name in names:
+                patch.setattr(Config, name, address)
+                patch.setitem(library.app.state.config, name, address)
+            thread = threading.Thread(target=listen, daemon=True)
+            thread.start()
+            # The port does count: one connection of the test's own.
+            socket.create_connection(server.getsockname(), timeout=5).close()
+            while not reached:
+                time.sleep(0.01)
+            reached.pop().close()
+            try:
+                yield reached
+            finally:
+                # Wakes the waiting accept, which closing alone does not do everywhere.
+                seen = len(reached)
+                socket.create_connection(server.getsockname(), timeout=5).close()
+                while len(reached) == seen:
+                    time.sleep(0.01)
+                reached.pop().close()
+    thread.join(timeout=5)
+    for connection in reached:
+        connection.close()
+
+
+def test_opening_a_contribution_from_problematic_files_asks_no_outside_service(library):
+    """What the click on Add or Fix waits for: the album's or the artist's rows, then the one row's draft. Neither
+    reaches a provider, whatever became of the answer."""
+    library.grow(SMALL)
+    _everything_is_missing(library)
+    with _providers_that_never_answer(library) as reached:
+        for kind, query in (("add_release", {"album_key": library.album_key}),
+                            ("add_artist", {"local_artist_id": str(library.artist_id)})):
+            counts = OperationCounts()
+            with counting_postgres(library.monkeypatch, counts):
+                items = library.json("GET", f"{_CONTRIBUTIONS}/about", query=query)["items"]
+            print(f"contributions_about ({kind}) at {SMALL} albums: scanned_rows={counts.scanned_rows} "
+                  f"sql_statements={counts.sql_statements}; largest reads: {largest_reads(counts)}")
+            assert library.state["contributions"][kind] in [item["id"] for item in items], items
+        _read_contributions(library)
+        settle_background_writes()
+        assert reached == []
 
 
 _RETURN_KEY, _MADE = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"

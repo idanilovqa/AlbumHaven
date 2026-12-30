@@ -1682,8 +1682,6 @@ def album_details(request: Request) -> JSONResponse:
     # A session revoked during the reads above gets no album.
     reauthorize_action(request, "library.browse.read")
     payload = _project_album_payload_for_request(request, payload, include_duplicate_copy_review=True)
-    # The header's type is the stored one: a type the user chose is there the next time the album opens.
-    project_album_type(_app_config(request), payload)
     if isinstance(payload, dict) and any(
         isinstance(slot, dict) and slot.get("kind") == "local" for slot in payload.get("selected_covers") or []
     ):

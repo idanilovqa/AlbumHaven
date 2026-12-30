@@ -347,13 +347,13 @@ def _load_affected_component(connection, library_id, old, new, cancel_requested,
             break
         queried = (set(names), set(containers))
         # Removed alias edges need their surviving owners refreshed too.
-        previous = connection.execute("""select artist_names from library.local_relation_projection_entries
-            where library_id=%s and section='canonical_to_aliases' and artist_names && %s::text[]""",
-            (library_id, sorted(names))).fetchall()
+        searched_entries = (library_id, sorted(names), [])
+        alias_section = " and section='canonical_to_aliases'"
+        previous = connection.execute(_entries_naming_sql(
+            'artist_names', _entry_table(False), alias_section), searched_entries).fetchall()
         if include_compatibility:
-            previous.extend(connection.execute("""select artist_names from library.local_relation_compatibility_entries
-              where library_id=%s and section='canonical_to_aliases' and artist_names && %s::text[]""",
-              (library_id, sorted(names))).fetchall())
+            previous.extend(connection.execute(_entries_naming_sql(
+                'artist_names', _entry_table(True), alias_section), searched_entries).fetchall())
         names.update(name for entry in previous for name in entry['artist_names'])
         keys = _artist_connection_keys(names) | containers
         batch = keys - searched

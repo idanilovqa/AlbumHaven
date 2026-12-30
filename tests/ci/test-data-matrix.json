@@ -79348,21 +79348,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzContributions.spec.js",
-    "case": "a dialog acts on its own item alone, and an unfinished one can be kept for later",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a-dialog-acts-on-its-own-item-alone"
-    ],
-    "ownerApproval": "pending"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzContributions.spec.js",
     "case": "the list keeps its rows when its own tab is pressed again, and loads a tab chosen by key",
     "profile": null,
     "setupScope": "suite",

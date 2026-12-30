@@ -2397,9 +2397,11 @@ test('Artist Family panel uses fixed-width reusable filter pills with optional a
   const markup = buildGalleryFamilyPanelBody();
   const textOnlyPill = buildFilterPillHtml({ label: 'Text only', count: 3 });
 
-  assert.match(markup, /class="ui-filter-pill artist-family-panel__artist is-active is-primary"[^>]*data-gallery-family-artist="Neal Morse"/);
-  assert.match(markup, /class="ui-filter-pill artist-family-panel__artist is-active"[^>]*data-gallery-family-artist="Cosmic Cathedral"/);
-  assert.match(markup, /title="Cosmic Cathedral"/);
+  assert.match(markup, /class="ui-filter-pill ui-filter-pill--clipped artist-family-panel__artist is-active is-primary"[^>]*data-gallery-family-artist="Neal Morse"/);
+  assert.match(markup, /class="ui-filter-pill ui-filter-pill--clipped artist-family-panel__artist is-active"[^>]*data-gallery-family-artist="Cosmic Cathedral"/);
+  // A cut name is shown whole by the HoverLabel, not by the browser's own title.
+  assert.match(markup, /artist-family-panel__name" data-hover-label>Cosmic Cathedral</);
+  assert.doesNotMatch(markup, / title=/);
   assert.match(galleryMainCssSource, /\.artist-family-panel\s*\{[^}]*width:\s*min\(390px, 92vw\)/);
   assert.doesNotMatch(galleryMainCssSource, /\.artist-family-panel\s*\{[^}]*width:\s*max-content/);
   assert.match(markup, /ui-filter-pill__artwork artist-family-panel__artwork/);

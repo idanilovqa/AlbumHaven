@@ -10,9 +10,10 @@ from types import SimpleNamespace
 import pytest
 
 from music_app.services.album_types_postgres import (
-    ALBUM_TYPES, choose_album_types, project_album_type, project_album_types,
+    ALBUM_TYPES, choose_album_types, project_album_type, project_album_types, type_fields,
 )
 from music_app.services.artist_subsections_postgres import PARENT_SECTIONS, LayoutRejected, save_layout
+from music_app.services.library_browse_postgres import _album_musicbrainz_detail
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
 from tests.py.test_musicbrainz_release_identity_postgres import _seed
@@ -193,6 +194,27 @@ def test_only_the_albums_a_write_touches_are_refreshed_and_only_a_change_is_writ
     _sql(library, "update integration.musicbrainz_release_groups set primary_type = 'Single' where mbid = %s", (touched.group,))
     after = [_sql(library, stamp, (album.id,))[0]["updated_at"] for album in (touched, untouched)]
     assert after[0] > before[0] and after[1] == before[1]
+
+
+def test_an_answer_stored_again_as_it_was_refreshes_nothing_and_a_changed_one_does(library):
+    album, group = _typed(library, "Album"), _group(library, "EP")
+    # A type that is gone comes back only with a refresh.
+    _sql(library, "delete from library.local_album_types where album_id = %s", (album.id,))
+    _decide(library, album, album.group)
+    assert _stored(library, album) is None
+    for change, expected in (((group, ()), "ep"), ((group, ("box_set_discs",)), "boxset"), ((None, ()), "unknown")):
+        _decide(library, album, change[0], signals=change[1])
+        assert _stored(library, album)[0] == expected
+    release = _discogs(library, album, [{"name": "CD", "descriptions": ["Single"]}])
+    assert _stored(library, album)[0] == "single"
+    _sql(library, "delete from library.local_album_types where album_id = %s", (album.id,))
+    _sql(library, "update library.local_album_discogs_lookups set observed_at = now() where discogs_release_id = %s", (release,))
+    assert _stored(library, album) is None
+    # A lookup that ran out of its budget is unfinished, so the album waits for its type again.
+    other = _album(library)
+    _decide(library, other)
+    _decide(library, other, diagnostic="budget_exhausted")
+    assert _stored(library, other) is None
 
 
 def test_a_matched_album_becoming_and_leaving_unknown_is_marked_for_problematic_files_with_its_label(library):
@@ -455,6 +477,10 @@ def test_one_albums_own_payload_gets_the_type_the_user_chose_with_one_read(libra
     detail = project_album_type(library.config, {"key": album.key}, connect=lambda url: Counting(library.connect(url)))
     assert detail == {"key": album.key, "type_key": "single", "release_key": f"album:{album.id}", "type_chosen": True}
     assert len(statements) == 1
+    # Album Details has the same from the one statement behind its blocks, whatever else the album lacks.
+    with isolatedPostgres._connect(library.url) as connection:
+        stored = _album_musicbrainz_detail(connection, album.id)["type"]
+        assert {"key": album.key, **type_fields(stored)} == detail
     # An entry that is no album of the library (a CUE sheet, a loose group) is left as it is.
     assert project_album_type(library.config, {"key": "cue-sheet::none"}, connect=library.connect) == {"key": "cue-sheet::none"}
     assert project_album_type(library.config, None, connect=library.connect) is None

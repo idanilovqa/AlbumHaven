@@ -29,7 +29,7 @@ from music_app.services.discogs_album_matches_postgres import discogs_edition_sq
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.album_bonus_joins import joined_disc_titles_sql
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL, FLAT_READY_SQL
-from music_app.services.edits_queue_states import QueueFilter
+from music_app.services.edits_queue_states import QueueFilter, leaving_hour_sql
 from music_app.services.musicbrainz_album_filing import filed_sql
 from music_app.services.musicbrainz_corrections_search import (
     FILL_REASON as SEARCH_FILL_REASON, SEARCH_EXAMINED_LIMIT, TITLE_FIELDS, contains_indexed, contains_patterns, fill_search_texts, joined_kinds,
@@ -147,18 +147,8 @@ def _failure_sql(row: str) -> str:
           and failure.proposed_value = {row}.proposed_value)"""
 
 
-# A finished row (applied, written or undone) leaves the Edits Queue this long after it finished, at the next full
-# hour, as Clear applied does; the hour bounds how many leaving times a kind's totals hold. Hours, not days: a day's
-# length follows the session's time zone.
-QUEUE_KEEPS_FINISHED_HOURS = 7 * 24
 # The groups that left are removed this many at a time, by the background refresh.
 LEFT_GROUPS_BATCH = 500
-
-
-def leaving_hour_sql(finished_at: str) -> str:
-    """When a row that finished at ``finished_at`` leaves the Edits Queue."""
-    return f"""date_trunc('hour', {finished_at} + interval '{QUEUE_KEEPS_FINISHED_HOURS + 1} hours'
-        - interval '1 microsecond', 'UTC')"""
 
 
 def _leaves_at_sql(state: str, decided_at: str) -> str:

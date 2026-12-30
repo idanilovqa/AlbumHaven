@@ -10,6 +10,7 @@ from typing import Any
 from psycopg.rows import dict_row
 
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL
+from music_app.services.edits_queue_states import leaving_hour_sql
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
 from music_app.services.loose_track_states import HELD_SQL, HOLD_TRACK_SQL
 from music_app.services.musicbrainz_correction_kinds import SOUND_FIELD
@@ -222,7 +223,8 @@ _FINISH_SQL = f"""
             and decision.decision = 'approved')
     where id = %(id)s
 """
-# A change the matching by names proposes, or a person decided, is never replaced by one found by sound.
+# A change the matching by names proposes, or a person decided, is never replaced by one found by sound. A certain one is
+# applied from the moment it is found, as the names' own (musicbrainz_loose_tracks_postgres).
 _DROP_SOUND_CHANGES_SQL = f"""{HOLD_TRACK_SQL}
     delete from library.local_track_musicbrainz_corrections
     where library_id = %(library_id)s and track_id = %(track_id)s and field <> all(%(fields)s::text[])
@@ -230,18 +232,22 @@ _DROP_SOUND_CHANGES_SQL = f"""{HOLD_TRACK_SQL}
 """
 _STORE_SOUND_CHANGES_SQL = f"""
     insert into library.local_track_musicbrainz_corrections as kept (
-      library_id, track_id, field, state, current_value, proposed_value, sort_title, flat_title, flat_artist, found_by)
-    select %(library_id)s, %(track_id)s, found.field, 'review', found.current_value, found.proposed_value,
+      library_id, track_id, field, state, current_value, proposed_value, leaves_at, sort_title, flat_title, flat_artist,
+      found_by)
+    select %(library_id)s, %(track_id)s, found.field, found.state, found.current_value, found.proposed_value,
+           case when found.state = 'certain' then {leaving_hour_sql("%(now)s::timestamptz")} else 'infinity' end,
            left(lower(%(artist)s::text || ' ' || %(title)s::text), 256),
            {FLAT_NAMES_SQL.format(artist="%(artist)s::text", title="%(album)s::text")}, 'sound'
-    from unnest(%(fields)s::text[], %(current_values)s::text[], %(proposed_values)s::text[])
-      as found(field, current_value, proposed_value)
+    from unnest(%(fields)s::text[], %(states)s::text[], %(current_values)s::text[], %(proposed_values)s::text[])
+      as found(field, state, current_value, proposed_value)
     order by found.field
     on conflict (library_id, track_id, field) do update
-      set current_value = excluded.current_value, proposed_value = excluded.proposed_value,
+      set state = excluded.state, leaves_at = excluded.leaves_at,
+          current_value = excluded.current_value, proposed_value = excluded.proposed_value,
           sort_title = excluded.sort_title, flat_title = excluded.flat_title, flat_artist = excluded.flat_artist
       where kept.found_by = 'sound' and kept.decision is null and kept.written_at is null
-        and (kept.current_value, kept.proposed_value) is distinct from (excluded.current_value, excluded.proposed_value)
+        and (kept.state, kept.current_value, kept.proposed_value)
+            is distinct from (excluded.state, excluded.current_value, excluded.proposed_value)
 """
 
 
@@ -320,7 +326,7 @@ class SoundLookups:
         """What was found, and of a loose ``track`` the tags it corrects, in one transaction."""
         with self._connect(self._database_url) as connection:
             if track is not None:
-                self._store_changes(connection, lookup, track, changes)
+                self._store_changes(connection, lookup, track, changes, now)
             connection.execute(_FINISH_SQL, {
                 "id": lookup["id"], "due_at": due_at, "now": now, "result": found["result"],
                 **{name: found.get(name) for name in (
@@ -344,8 +350,9 @@ class SoundLookups:
 
     @staticmethod
     def _store_changes(connection, lookup: Mapping[str, object], track: Mapping[str, object],
-                       changes: list[Mapping[str, object]]) -> None:
-        params = {"library_id": lookup["library_id"], "track_id": lookup["track_id"],
+                       changes: list[Mapping[str, object]], now: datetime) -> None:
+        params = {"now": now, "states": [change["state"] for change in changes],
+                  "library_id": lookup["library_id"], "track_id": lookup["track_id"],
                   "title": track["compared_title"], "artist": track["compared_artist"], "album": track["compared_album"],
                   "fields": [change["field"] for change in changes],
                   "current_values": [change["current_value"] for change in changes],

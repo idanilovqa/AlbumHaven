@@ -34,6 +34,18 @@ LEFT_PREFIX = "state_left_"
 LEFT_SECTION_SQL = f"'{LEFT_PREFIX}' || substr({{state}}, {len('state_') + 1})"
 
 
+# A finished row (applied, written or undone) leaves the Edits Queue this long after it finished, at the next full
+# hour, as Clear applied does; the hour bounds how many leaving times a kind's totals hold. Hours, not days: a day's
+# length follows the session's time zone.
+QUEUE_KEEPS_FINISHED_HOURS = 7 * 24
+
+
+def leaving_hour_sql(finished_at: str) -> str:
+    """When a row that finished at ``finished_at`` leaves the Edits Queue."""
+    return f"""date_trunc('hour', {finished_at} + interval '{QUEUE_KEEPS_FINISHED_HOURS + 1} hours'
+        - interval '1 microsecond', 'UTC')"""
+
+
 def left_section(state: str) -> str:
     return LEFT_PREFIX + state[len("state_"):]
 

@@ -1,6 +1,7 @@
 import { seedLongAlbumCorrections } from '../helpers/musicbrainzLongAlbumCorrectionsFixture.js';
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
+import { lookAtThePage } from '../helpers/editsQueuePageLook.js';
 import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 import {
   evaluateTimingBudget, expectLongTaskBudget, expectTimingBudgetOutcome, longTaskKey, measureInteractionToPaint,
@@ -64,6 +65,10 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     const warm = await open('Load the page again and open the Edits Queue warm');
 
     const { utilityEditsQueueTab: tab } = utilityEditsQueueActions;
+    // Run-only: the look at the page, then the case as it is, in a page loaded anew.
+    await lookAtThePage({ page, open, tab, settings: settingsModalAppBarActions, tabs: utilityTabBarActions, queue: utilityEditsQueueActions,
+      gallery: galleryActions, searchInput: '#search-input' });
+    await open('Load the page again for the case itself');
     const rowButton = (id, name) => tab.rowById(id).getByRole('button', { name, exact: true });
     const queueRead = () => page.waitForResponse((response) => new URL(response.url()).pathname === QUEUE_PATHNAME, { timeout: 60000 });
     const firstRowIds = async (kind, count) => {

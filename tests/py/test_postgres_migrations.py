@@ -858,6 +858,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0971_keep_every_song_set_of_a_folder.sql",
         "0972_try_failed_musicbrainz_writes_again.sql",
         "0973_let_an_unlink_refuse_one_release_only.sql",
+        "0974_ask_again_albums_beside_a_group_of_their_year.sql",
     ]
 
 

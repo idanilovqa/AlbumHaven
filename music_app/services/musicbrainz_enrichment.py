@@ -1499,9 +1499,10 @@ def _better_fitting_group(album: dict[str, object], best: dict[str, object], oth
     """Another of the artist's release groups titled as near the album whose lengths fit the files better: more
     of them within 3 s, or as many and a median more than ``_MEDIAN_ALIKE`` closer. Between equal fits the
     album's year decides (``named_years``): a group first released in it wins over one that neither began nor has a
-    certain edition then. A release lacking a file ``best`` holds never wins. Each group speaks by its best edition,
-    the chosen one's by a disc of a larger edition too. Nothing is asked when every length of ``best`` fits already,
-    unless a rival is of the album's year or another recording of the album holds the same group (``contested``)."""
+    certain edition then; an edition whose songs last otherwise (a median over 3 s) is none of the album.
+    A release lacking a file ``best`` holds never wins. Each group speaks by its best edition, the chosen one's by a
+    disc of a larger edition too. Nothing is asked when every length of ``best`` fits already, unless a rival is of
+    the album's year or another recording of the album holds the same group (``contested``)."""
     tracks = album.get("tracks") or []
     release = {"media": [{"position": 1, "tracks": [{**track, "position": n} for n, track in enumerate(
         best["remote"].get("tracks") or [], start=1)]}]}
@@ -1519,7 +1520,7 @@ def _better_fitting_group(album: dict[str, object], best: dict[str, object], oth
     if near == len(tracks) and not by_year and not contested or not rivals or mirror.remaining <= _RETRY_RESERVE:
         return None
     for _held, own_near, own_median, trial in _certain_editions(album, best, mirror, discs=True):
-        if of_its_year(trial["edition_date"]):
+        if of_its_year(trial["edition_date"]) and not 3 < own_median < math.inf:
             by_year = []  # A reissue of the chosen group's in the album's year.
         if (own_near, -own_median) > (near, -median):
             near, median = own_near, own_median

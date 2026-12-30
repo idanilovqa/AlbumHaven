@@ -36,10 +36,16 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     expect(seeded.waiting, 'about 15,000 changes wait for approval').toBeGreaterThanOrEqual(14900);
 
     const requests = [];
-    const reads = { started: 0, ended: 0 };
+    const reads = { started: 0, open: new Set() };
     const isQueueRead = (request) => new URL(request.url()).pathname.startsWith(QUEUE_PATHNAME);
-    page.on('request', (request) => { if (isQueueRead(request)) reads.started += 1; });
-    for (const end of ['requestfinished', 'requestfailed']) page.on(end, (request) => { if (isQueueRead(request)) reads.ended += 1; });
+    page.on('request', (request) => {
+      // A read that a load of the page cuts off may never be said to have ended.
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) reads.open.clear();
+      if (!isQueueRead(request)) return;
+      reads.started += 1;
+      reads.open.add(request);
+    });
+    for (const end of ['requestfinished', 'requestfailed']) page.on(end, (request) => reads.open.delete(request));
     page.on('requestfinished', (request) => {
       const { pathname, search } = new URL(request.url());
       if (!pathname.startsWith(QUEUE_PATHNAME)) return;
@@ -97,7 +103,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     const scrollReadsEnded = async () => {
       let known = -1;
       await expect.poll(() => {
-        const quiet = reads.started === reads.ended && reads.started === known;
+        const quiet = !reads.open.size && reads.started === known;
         known = reads.started;
         return quiet;
       }, { message: 'the pages read by scrolling have arrived', intervals: [300], timeout: 30000 }).toBe(true);

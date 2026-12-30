@@ -71,8 +71,12 @@ _request_steps: ContextVar[dict | None] = ContextVar("album_haven_request_steps"
 # a commit nor a lock, and nothing said where).
 # The status steps say which of /status's reads a slow one waited in (a /status took 3.2 s on 16 ms of processor
 # time, between its background-status warning and its watcher-health read, and nothing said where).
+# The remote cover steps say what a card's image waited for: its stored preview's read, the certificates a process
+# loads once, the provider, the shrinking, or the write of the new preview.
 _STEPS = (
     "authenticated", "threadpool_queued", "handler_started", "cover_source_found", "cover_preview_ready",
+    "remote_cover_row_read", "remote_cover_certificates_ready", "remote_cover_downloaded", "remote_cover_shrunk",
+    "remote_cover_row_written",
     "status_background_read", "status_background_warning_logged", "status_catch_up_read",
     "status_watcher_health_read", "status_history_revision_read",
     "handler_finished",

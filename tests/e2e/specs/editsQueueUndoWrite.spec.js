@@ -76,7 +76,10 @@ test('FTC-MBID-077 a written change stays in the Edits Queue as Written: Undo wr
 
   await stepLogger.step('Write to files writes both titles, and both rows stay, Written, each with Undo write and Undo', async () => {
     await openQueue();
-    for (const song of [HELD, UNDONE]) await utilityEditsQueueActions.expectChangeState('case', fixture.album, song.released, 'Applied');
+    for (const song of [HELD, UNDONE]) {
+      await utilityEditsQueueActions.expectChangeState('case', fixture.album, song.released, 'Applied');
+      await expect(row(song)).toContainText('App: new · File: at the next write');
+    }
     const toast = await utilityEditsQueueActions.writeToFilesAndWait();
     expect(toast).not.toMatch(/could not be written/u);
     await expect.poll(() => readWriteUndoTitles(fixture), { timeout: 60_000 }).toEqual([HELD.released, UNDONE.released]);
@@ -99,6 +102,37 @@ test('FTC-MBID-077 a written change stays in the Edits Queue as Written: Undo wr
     await utilityEditsQueueActions.undoWrittenChange('case', fixture.album, UNDONE.released, 'Undo', 'Undone');
     expect(await readWriteUndoTitles(fixture)).toEqual([HELD.tagged, UNDONE.tagged]);
     await expect(row(UNDONE)).toContainText('App: old · File: old');
+  });
+
+  await stepLogger.step('Each row reads the same right after a press and after the page is loaded again, the song under the name the app shows', async () => {
+    const said = () => Promise.all([HELD, UNDONE].map(async (song) => (await row(song).innerText()).split(/\s+/u).join(' ')));
+    const readAgain = async () => {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await openQueue();
+    };
+    const same = async () => {
+      const pressed = await said();
+      await readAgain();
+      await expect.poll(said, { timeout: 30_000 }).toEqual(pressed);
+    };
+    const track = (song) => row(song).locator('[data-cdt-column="track"]');
+    await expect(track(HELD)).toContainText(HELD.released);
+    await expect(track(UNDONE)).toContainText(UNDONE.tagged);
+    await same();
+    // Letters alone need no approval: approved, the change is applied again, and the next write takes it.
+    await utilityEditsQueueActions.approveChange('case', fixture.album, HELD.released);
+    await utilityEditsQueueActions.expectChangeState('case', fixture.album, HELD.released, 'Applied');
+    await expect(row(HELD)).toContainText('App: new · File: at the next write');
+    await same();
+    await utilityEditsQueueActions.redoChange('case', fixture.album, UNDONE.released);
+    await expect(track(UNDONE)).toContainText(UNDONE.released);
+    await expect(row(UNDONE)).toContainText('App: new · File: at the next write');
+    await same();
+    await utilityEditsQueueActions.undoChange('case', fixture.album, UNDONE.released);
+    await expect(track(UNDONE)).toContainText(UNDONE.tagged);
+    await expect(row(UNDONE)).toContainText('App: old · File: old');
+    await same();
   });
 
   await stepLogger.step('The album shows the held title as corrected and the undone one as before', async () => {

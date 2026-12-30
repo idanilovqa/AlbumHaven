@@ -1,0 +1,19 @@
+{
+  "about": "What an Edits Queue row says after each press: the page right after it, and every fresh read of the queue. Named: whether the row names its song or album by the new value.",
+  "automatic": [
+    { "press": null, "row": { "state": "written", "section": "applied", "app": "new", "file": "new", "named": "new" } },
+    { "press": "undo-write", "row": { "state": "pending", "section": "review", "app": "new", "file": "old", "named": "new" } },
+    { "press": "approve", "row": { "state": "applied", "section": "applied", "app": "new", "file": "at the next write", "named": "new" } },
+    { "press": "undo", "row": { "state": "undone", "section": "applied", "app": "old", "file": "old", "named": "old" } },
+    { "press": "redo", "row": { "state": "applied", "section": "applied", "app": "new", "file": "at the next write", "named": "new" } }
+  ],
+  "written_undone": [
+    { "press": null, "row": { "state": "written", "section": "applied", "app": "new", "file": "new", "named": "new" } },
+    { "press": "undo", "row": { "state": "undone", "section": "applied", "app": "old", "file": "old", "named": "old" } }
+  ],
+  "waiting": [
+    { "press": null, "row": { "state": "pending", "section": "review", "app": "old", "file": "old", "named": "old" } },
+    { "press": "approve", "row": { "state": "approved", "section": "review", "app": "new", "file": "at the next write", "named": "new" } },
+    { "press": "unapprove", "row": { "state": "pending", "section": "review", "app": "old", "file": "old", "named": "old" } }
+  ]
+}

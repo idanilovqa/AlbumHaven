@@ -222,7 +222,7 @@ test('FTC-MBID-080 a whole Write to files is one entry in Log History, and its o
     for (const change of [written, waiting, approved]) await queue.expectChangeState(...change, 'Written', { timeout: 60_000 });
     for (const change of [waiting, approved]) await queue.undoWrittenChange(...change, 'Undo write', 'Waiting');
     await queue.approveChange(...approved);
-    await queue.expectChangeState(...approved, 'Approved');
+    await queue.expectChangeState(...approved, 'Applied');
     await queuePictures(page, 'states');
     await queue.redoChange(...undone);
     await queuePictures(page, 'applied');

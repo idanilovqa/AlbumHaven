@@ -12,6 +12,7 @@ from music_app.services.library_browse_postgres import _album_musicbrainz_detail
 from music_app.services.musicbrainz_correction_display import apply_correction_display, project_correction_display
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from tests.e2e.support import isolatedPostgres
+from tests.py.edits_queue_presses import KEYS, PRESSES, row_says
 from tests.py.test_album_edition_corrections_postgres import TITLE, _titled
 from tests.py.test_musicbrainz_corrections_postgres import (
     NOW, RELEASE, _corrections, _listened, _own_fields, _propose, _rows, _search,
@@ -99,6 +100,28 @@ def test_a_waiting_title_and_the_edition_taken_from_it_are_both_shown_until_undo
     assert named() == [("Harbor Field", "Deluxe Edition")] * 2
     assert decide_album(service, "undo", "rel-harbor", "review") == 2
     assert named() == [(None, None)] * 2
+
+
+def test_a_waiting_titles_row_is_read_after_each_press_as_the_page_shows_it_then(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _of_something_else(connection)
+    repository.refresh(observed_at=NOW)
+
+    def listed():
+        [(row, album)] = [(row, album) for kind in service.edits_queue(section="review")["kinds"]
+                          for album in service.edits_queue_page(section="review", kind=kind["kind"], after=None,
+                                                                limit=50)["albums"]
+                          for row in album["rows"] if (album["album_key"], row["field"]) == ("rel-harbor", "album")]
+        return {**row, "section": "review", "album_key": "rel-harbor", "album_title": album["album_title"]}
+
+    for step in PRESSES["waiting"]:
+        if step["press"]:
+            row = listed()
+            assert service.decide_rows(action=step["press"], section="review", actor_account_id=None,
+                                       rows=[{key: row[key] for key in KEYS}]) == 1
+        assert row_says(listed(), "album_title") == step["row"], step["press"]
 
 
 def test_0764_marks_an_album_that_shows_a_waiting_edition(monkeypatch):

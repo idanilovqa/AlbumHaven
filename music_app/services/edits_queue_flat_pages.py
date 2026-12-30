@@ -95,6 +95,7 @@ _LOOSE_SQL = _active_library_cte() + f"""
       select changes.queue_section, jsonb_agg(jsonb_build_object(
                'field', changes.field, 'current_value', changes.current_value,
                'proposed_value', changes.proposed_value, 'certain', changes.state = 'certain',
+               'written', changes.written_at is not null,
                'found_by', changes.found_by, 'reason', {FAILURE_SQL}, 'state', {_STATE_SQL})) as changes
       from {_CHANGES} changes
       where changes.library_id = page.library_id and changes.track_id = page.track_id and {_LISTED_NOW}
@@ -121,7 +122,7 @@ class EditsQueueFlatPages(MusicBrainzCorrectionsPostgresRepository):
                   "moved_at": after["moved_at"] if after else None, "moved_key": after["moved_key"] if after else "",
                   "limit": int(limit) + 1, **(queue_filter.params if queue_filter else {}), **loose_params(queue_filter)}
         kinds = None if queue_filter is None else queue_filter.kinds
-        statement, wanted = _page_statement(queue_filter)
+        statement, wanted = _page_statement(queue_filter, may_write=self._may_write)
         with self._connect_for_page(self._database_url) as connection:
             read = [_row_mapping(row) for row in connection.execute(
                 _ALBUMS_SQL if queue_filter is None else _FILTERED_ALBUMS_SQL, params).fetchall()]

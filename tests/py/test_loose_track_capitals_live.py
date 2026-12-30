@@ -25,9 +25,10 @@ def _refresh(fixture):
 
 
 def _stored(fixture):
+    """The changes as stored; one that does not leave the queue ('infinity', which no datetime holds) leaves at None."""
     return {(row["track_id"], row["field"]): dict(row) for row in _run(
         fixture, "select track_id, field, state, current_value, proposed_value, decision, after_undo, queue_section,"
-                 f" leaves_at from {_CHANGES}")}
+                 f" nullif(leaves_at, 'infinity') as leaves_at from {_CHANGES}")}
 
 
 def _library(fixture):

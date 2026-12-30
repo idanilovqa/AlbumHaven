@@ -96,6 +96,7 @@ _PAGE_SQL = _active_library_cte() + f"""
       select jsonb_agg(jsonb_build_object(
                'field', changes.field, 'current_value', changes.current_value,
                'proposed_value', changes.proposed_value, 'certain', changes.state = 'certain',
+               'written', changes.written_at is not null,
                'found_by', changes.found_by, 'reason', {FAILURE_SQL}, 'state', {_STATE_SQL})) as changes
       from {_CHANGES} changes
       where changes.library_id = page.library_id and changes.track_id = page.track_id

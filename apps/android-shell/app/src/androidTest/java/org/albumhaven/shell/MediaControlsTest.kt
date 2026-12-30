@@ -208,8 +208,7 @@ class MediaControlsTest {
         }
         val heard = phone.playback().positionMs - heardAtRemoval
         assertTrue("heard $heard ms in the $AFTER_REMOVAL_MS ms after the swipe", heard >= AFTER_REMOVAL_MS - 1_000)
-        waitUntil("the claim renewed after the swipe", 40_000) {
-            val claim = phone.serverClaim(clientId)
+        phone.waitForClaim("the claim renewed after the swipe", clientId, 40_000) { claim ->
             claim.getBoolean("is_playing_here") &&
                 OffsetDateTime.parse(claim.getString("expiresAt")).toInstant().isAfter(removed.plusSeconds(5))
         }
@@ -263,8 +262,7 @@ class MediaControlsTest {
             resumed.positionMs >= pausedAt - 1_000 && resumed.positionMs <= pausedAt + sinceKey + 1_000,
         )
         waitUntil("output past where it was paused") { phone.playback().positionMs >= pausedAt + 2_000 }
-        waitUntil("the server's claim has the phone playing the saved song", 30_000) {
-            val claim = phone.serverClaim(resumed.clientId)
+        phone.waitForClaim("the server's claim has the phone playing the saved song", resumed.clientId, 30_000) { claim ->
             claim.getBoolean("is_playing_here") && claim.optJSONObject("track")?.optString("title") == LONG_TRACK
         }
 

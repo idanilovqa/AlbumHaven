@@ -18,6 +18,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.webkit.CookieManager
@@ -373,6 +374,27 @@ class RealServerPhone : AutoCloseable {
             return JSONObject(request.inputStream.bufferedReader().readText())
         } finally {
             request.disconnect()
+        }
+    }
+
+    /**
+     * Waits until the server's claim is as [accept] wants it. A read that got no answer over the
+     * emulator's network is logged with its time and asked again within the same limit; an answer
+     * other than 200 fails at once.
+     */
+    fun waitForClaim(what: String, clientId: String, timeoutMs: Long, accept: (JSONObject) -> Boolean) {
+        val unanswered = mutableListOf<String>()
+        waitUntil({ "$what; reads without an answer: $unanswered" }, timeoutMs) {
+            val asked = SystemClock.elapsedRealtime()
+            val claim = try {
+                serverClaim(clientId)
+            } catch (failure: IOException) {
+                val read = "${failure.javaClass.simpleName} after ${SystemClock.elapsedRealtime() - asked} ms"
+                unanswered += read
+                Log.w("RealServerPhone", "GET /playback/state without an answer: $read")
+                null
+            }
+            claim != null && accept(claim)
         }
     }
 

@@ -52,13 +52,13 @@ function discogsBonusHtml(held) {
 // MusicBrainz Info's Discogs block: the release's link always, then only the facts the server sends. Where
 // MusicBrainz names the album's one release, those are the facts that release lacks, without marks or other
 // editions. `used` is the certain release tag suggestions compare the album with, which may be another edition
-// than the one that fits best.
-function buildDiscogsEditionHtml(edition, used = null) {
-  const usedHtml = used && used.id !== edition?.release?.id
+// than the one that fits best; `listed` says that the album's connected resources name it already.
+function buildDiscogsEditionHtml(edition, used = null, listed = false) {
+  const usedHtml = used && !listed && used.id !== edition?.release?.id
     ? discogsEditionLineHtml(edition?.release ? 'Used for tag suggestions:' : 'Release:', used) : '';
   if (!edition?.release) {
     const message = { waiting: 'This album still waits to be compared with Discogs editions.',
-      not_found: used ? '' : edition?.reasons?.[0]?.text || 'Discogs has no release that matches this album.' }[edition?.state];
+      not_found: used || listed ? '' : edition?.reasons?.[0]?.text || 'Discogs has no release that matches this album.' }[edition?.state];
     if (!usedHtml && !message) return '';
     return buildUtilitySectionHeading('Discogs') + usedHtml
       + (message ? `<p class="musicbrainz-info__line"><span>${escapeHtml(message)}</span></p>` : '');

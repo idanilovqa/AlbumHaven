@@ -30,7 +30,7 @@ const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").repl
 // ``answers``: by "METHOD path", one body or the bodies of one call after another; an Error's text is a refusal.
 function open(link, { answers = {}, item = {}, allows = () => true } = {}) {
   const album = { key: 'musicbrainz-album:k1', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'k1', name: 'Amber Cedar',
-    problem_reasons: ['MBID: Match not confirmed'], musicbrainz_link: link, musicbrainz_resources: [], ...item };
+    problem_reasons: ['MBID: Missing tracks'], musicbrainz_link: link, musicbrainz_resources: [], ...item };
   const requests = [];
   const toasts = [];
   const timers = [];
@@ -111,6 +111,19 @@ test('the field stands in the panel of every album, under its connected resource
   assert.match(panel.shown(), /Connect Paste raw info/);
   assert.match(open(undefined).shown(), /^Connected Resources No connected resources yet\./, 'an album with a certain match too');
   assert.doesNotMatch(open(NONE, { item: { musicbrainz_album_key: '' } }).page.html, /data-album-link/);
+  assert.equal(panel.requests.length, 0);
+});
+
+test('a pasted web address has the button that opens it at the right of the field', async () => {
+  const panel = open(NONE);
+  const opened = [];
+  panel.context.open = (...args) => opened.push(args);
+  panel.type(URL_GIVEN);
+  assert.match(panel.nodes['[data-musicbrainz-info-action]'].innerHTML, /aria-label="Open entered page"[^>]*data-album-link-open|data-album-link-open[^>]*aria-label="Open entered page"/);
+  await panel.press('album-link-open');
+  assert.deepEqual(opened, [[URL_GIVEN, '_blank', 'noopener,noreferrer']]);
+  panel.type(`https://musicbrainz.org/release/${RELEASE}`);
+  assert.match(panel.nodes['[data-musicbrainz-info-action]'].innerHTML, /Open entered release on MusicBrainz/);
   assert.equal(panel.requests.length, 0);
 });
 

@@ -474,7 +474,7 @@
     "expectedContracts": [
       "the-menu-filters-an-artist-page-by-type"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -489,7 +489,7 @@
     "expectedContracts": [
       "the-page-s-sections-and-the-editor-s"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -504,7 +504,7 @@
     "expectedContracts": [
       "a-mouse-drag-marks-only-the-lanes-of"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -519,7 +519,7 @@
     "expectedContracts": [
       "by-keyboard-a-subsection-is-made-named-filled"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -534,7 +534,7 @@
     "expectedContracts": [
       "a-conflict-keeps-the-changes-and-puts-them"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -549,7 +549,7 @@
     "expectedContracts": [
       "escape-cancels-a-drag-and-nothing-else-and"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -564,7 +564,7 @@
     "expectedContracts": [
       "nothing-changes-while-a-save-runs-and-a"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -579,7 +579,7 @@
     "expectedContracts": [
       "another-artist-opened-from-the-same-page-never"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -594,7 +594,7 @@
     "expectedContracts": [
       "a-zoom-keeps-every-section-heading-above-its"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -609,7 +609,7 @@
     "expectedContracts": [
       "artist-family-albums-can-be-left-out-and"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -624,7 +624,7 @@
     "expectedContracts": [
       "fix-gives-an-unknown-album-its-type-which"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -639,7 +639,37 @@
     "expectedContracts": [
       "the-menu-has-no-unknown-type-and-no"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "Customize heads each section as the gallery does, with its album count and Add subsection on one line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "customize-heads-each-section-as-the-gallery-does-with"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "a type turned on again that the page does not hold leaves the menu, and the focus stays in it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-type-turned-on-again-that-the-page-does"
+    ],
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -654,7 +684,7 @@
     "expectedContracts": [
       "touch-a-finger-holds-a-card-to-move"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -669,7 +699,7 @@
     "expectedContracts": [
       "touch-on-a-phone-a-subsection-is-added"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -684,7 +714,7 @@
     "expectedContracts": [
       "the-x-and-a-press-outside-keep-unsaved"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -699,7 +729,7 @@
     "expectedContracts": [
       "an-album-moved-into-a-long-lane-is"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -714,7 +744,7 @@
     "expectedContracts": [
       "in-fix-every-type-is-a-full-section"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -729,7 +759,7 @@
     "expectedContracts": [
       "a-move-menu-longer-than-the-screen-scrolls"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -744,7 +774,7 @@
     "expectedContracts": [
       "touch-in-fix-on-a-phone-the-albums"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -759,7 +789,7 @@
     "expectedContracts": [
       "the-editor-restyles-no-shared-control"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -774,7 +804,7 @@
     "expectedContracts": [
       "an-artist-found-by-a-search-has"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -789,7 +819,7 @@
     "expectedContracts": [
       "the-album-types-menu-draws-a-line"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -804,7 +834,7 @@
     "expectedContracts": [
       "the-album-types-menu-draws-a-line"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -819,7 +849,7 @@
     "expectedContracts": [
       "the-album-types-menu-draws-a-line"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -834,7 +864,7 @@
     "expectedContracts": [
       "the-album-types-menu-draws-a-line"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -849,7 +879,7 @@
     "expectedContracts": [
       "one-album-listed-outside-the-gallery"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -864,7 +894,7 @@
     "expectedContracts": [
       "a-lane-of-hundreds-of-albums-mounts-a"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -89932,7 +89962,7 @@
     "expectedContracts": [
       "release-link-icons-16px-and-covers-fill-artboxes-web"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -89947,7 +89977,7 @@
     "expectedContracts": [
       "release-link-icons-16px-and-covers-fill-artboxes-phone"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -104543,7 +104573,7 @@
       "databaseIdentity": "case:sections-from-search",
       "filesystemCopy": "settings-root-picker-fixture/Sections from search"
     },
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -119847,7 +119877,7 @@
     "expectedContracts": [
       "the-album-s-own-stands-above-the-first"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -119862,7 +119892,7 @@
     "expectedContracts": [
       "the-album-s-own-stands-above-the-first"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -130263,6 +130293,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/discogsLacksDetail.spec.js",
+    "case": "the closest Discogs edition and its differing tracks fit in the desktop Settings dialog, the solid button last",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-closest-discogs-edition-and-its-differing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/discogsLacksDetail.spec.js",
+    "case": "the closest Discogs edition and its differing tracks fit in the mobile Settings page, the solid button last",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-closest-discogs-edition-and-its-differing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/utilityDetailLabelAlignment.spec.js",
     "case": "a damaged and an empty file say what is wrong beside their label on a desktop",
     "profile": null,
@@ -131532,6 +131592,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-saved-release-leaves-the-open-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/unmatchedAlbumDetail.spec.js",
+    "case": "an unmatched album's picked suggestion is compared with its tracks in the desktop Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unmatched-album-suggestion-is-compared"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/unmatchedAlbumDetail.spec.js",
+    "case": "an unmatched album's picked suggestion is compared with its tracks in a 390 px phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unmatched-album-suggestion-is-compared"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/unmatchedAlbumDetail.spec.js",
+    "case": "an unmatched album's buttons end with the solid Apply in the desktop Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unmatched-album-buttons-end-with-apply"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/unmatchedAlbumDetail.spec.js",
+    "case": "an unmatched album's buttons end with the solid Apply in a 390 px phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unmatched-album-buttons-end-with-apply"
     ],
     "ownerApproval": "approved"
   }

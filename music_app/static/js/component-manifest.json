@@ -92,6 +92,7 @@
       "js/runtime/album-research.js",
       "js/runtime/discogs-information.js",
       "js/runtime/album-page-link.js",
+      "js/runtime/unmatched-album-detail.js",
       "js/runtime/musicbrainz-album-info.js",
       "js/runtime/song-info.js",
       "js/runtime/musicbrainz-corrections.js",

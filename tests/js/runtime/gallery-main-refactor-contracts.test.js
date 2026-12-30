@@ -1717,15 +1717,7 @@ test('a search with an artist selected loads that artist\'s loose tracks only on
 test('the live Album types menu starts with unavailable loose tracks disabled', () => {
   assert.match(
     indexTemplateSource,
-    /\[\('studio', 'Studio'\), \('ep', 'EP'\), \('live', 'Live'\), \('demo', 'Demo'\), \('compilation', 'Compilation'\), \('single', 'Single'\)\]/,
-  );
-  assert.match(
-    indexTemplateSource,
-    /data-gallery-album-type="\{\{ value \}\}"[^>]*aria-pressed="true" disabled aria-disabled="true"/,
-  );
-  assert.match(
-    indexTemplateSource,
-    /\{% endfor %\}[\s\S]*?<div class="gallery-menu-group">[\s\S]*?data-gallery-featured-on="1"[^>]*aria-pressed="true"[\s\S]*?<div class="gallery-menu-group">[\s\S]*?data-open-non-album-tracks="1"/,
+    /data-gallery-album-type-list><\/div>\s*<div class="gallery-menu-group">[\s\S]*?data-gallery-featured-on="1"[^>]*aria-pressed="true"[\s\S]*?<div class="gallery-menu-group">[\s\S]*?data-open-non-album-tracks="1"/,
   );
   assert.match(
     indexTemplateSource,
@@ -1737,7 +1729,7 @@ test('the live Album types menu starts with unavailable loose tracks disabled', 
   );
   assert.match(
     galleryMainInteractionsSource,
-    /typeAnchor[\s\S]*?openGalleryMainSurface\('album-types'[\s\S]*?hydrateDeferredNonAlbumTracksForAlbumTypes\(\)/,
+    /typeAnchor[\s\S]*?syncGalleryAlbumTypeControls\([^\n]*opening: true[\s\S]*?openGalleryMainSurface\('album-types'[\s\S]*?hydrateDeferredNonAlbumTracksForAlbumTypes\(\)/,
   );
   assert.match(
     galleryMainCssSource,

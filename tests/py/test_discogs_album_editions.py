@@ -320,6 +320,8 @@ def test_an_edition_no_step_found_is_missing_only_once_all_of_them_were_compared
     closest = last["searched"]["closest"]
     assert closest["id"] == last["edition"]["release"]["id"] == 600
     assert closest["differs"] == ["1 of your 4 tracks is not on it: Lantern Hill"]
+    assert [(row["change"], row["position"], row["title"]) for row in closest["tracks"]] == [("absent", "4", "Lantern Hill")]
+    assert closest["album_differs"] == [] and "3 of your 4 tracks" in closest["fits"]
     assert "not_compared" not in {reason["key"] for reason in last["edition"]["reasons"]}
     assert len(last["others"]) == 4 and closest["id"] not in {other["id"] for other in last["others"]}
     read = [call[1] for call in discogs.calls if call[0] == "release" and call[1] != 600]

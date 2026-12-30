@@ -487,6 +487,12 @@ def test_a_song_some_seconds_off_waits_with_every_change():
         "title": ("Harbour Glass", "review"), "year": ("1998", "review")}
 
 
+def test_a_title_in_other_capitals_applies_also_where_the_song_waits_for_a_person():
+    assert _changes({"title": "harbour glass", "album": "Salt Roads", "duration_seconds": 210},
+                    editions=[_dated(("Harbour Glass", 200))]) == {
+        "title": ("Harbour Glass", "certain"), "year": ("1998", "review")}
+
+
 @pytest.mark.parametrize(("artist", "credited", "change"), [
     ("Coper Tide", [MBID], ("Copper Tide", "review")),       # misspelt: a person looks
     ("Tide of Copper", [MBID], None),                        # another name of the act stays

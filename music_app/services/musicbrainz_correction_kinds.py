@@ -306,11 +306,19 @@ def _components(text: str) -> set[str]:
     return {plain_letters(part) for part in _JOINED.split(text) if part and plain_letters(part)}
 
 
+def is_case_only(row: Mapping[str, object]) -> bool:
+    """Whether a changed name differs in capitals alone, whatever its row is listed as (a numbered sequence's title). It
+    is the same name whichever song, artist or release it is found for, so nobody is asked about it."""
+    return row["field"] in _TAG_FIELDS and classify(row["field"], row["current_value"], row["proposed_value"]) == "case"
+
+
 def _is_small_fix(row: Mapping[str, object]) -> bool:
     """Whether a changed name is the same one written otherwise, so it applies whatever the match. A letter or two off
     is that only in a title long enough to tell ("No Day" is not "No Way") and never in a part number, which a song's
     own track number before its title ("05. Sail Out") is not; a title that names an edition moves with it
     (edition_rows). Writing in another script is no spelling."""
+    if is_case_only(row):
+        return True
     current, proposed = row["current_value"], row["proposed_value"]
     if (row["kind"] not in SMALL_FIX_KINDS or row["field"] == "album" and split_edition(current)[1]
             or _latin_only(current) and not _latin_only(proposed)):
@@ -959,7 +967,8 @@ def _doubtful_extras(album: Mapping[str, object], pairs) -> set[int]:
 def _hold_crossed_titles(rows: list[dict[str, object]], pairs) -> None:
     """A title that is another song's of the release is never replaced without approval, whatever its kind. Where the
     file paired with that other song changes its title too, the titles stand on each other's songs: all of them are
-    the album's one track order change, a reworded title among them included, not renames of their own."""
+    the album's one track order change, a reworded title among them included, not renames of their own. A title that
+    changes in capitals alone already stands on its own song."""
     def letters(title: object) -> str:
         return plain_letters(comparable(title))
 
@@ -970,7 +979,7 @@ def _hold_crossed_titles(rows: list[dict[str, object]], pairs) -> None:
         paired.setdefault((disc, number, str(local.get("title") or "")), set()).add(id(remote))
     changed: dict[int, list[dict[str, object]]] = {}
     for row in rows:
-        if row["field"] == "title" and row["kind"] not in ("suite_part", "part_number"):
+        if row["field"] == "title" and row["kind"] not in ("suite_part", "part_number") and not is_case_only(row):
             for song in paired.get((row["disc_number"], row["track_number"], row["current_value"]), ()):
                 changed.setdefault(song, []).append(row)
     for song, found in changed.items():
@@ -1627,11 +1636,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         elif marker and certain and not review_whole and not kept and not symbols:
             row.update(kind="edition_suffix", mode="auto")
         else:
-            # An ambiguous pairing does not tell which song a song's change is for.
+            # An ambiguous pairing does not tell which song a song's change is for: only its capitals are no question.
             # A song's shown-only title changes no file, so nothing about it is to be approved.
             row["mode"] = "auto" if not kept and not symbols and (
                 row["kind"] in automatic and not review_whole or row.get("shown_only") and quality != "ambiguous"
-                or _is_small_fix(row) and quality != "ambiguous") else "review"
+                or _is_small_fix(row) and (quality != "ambiguous" or is_case_only(row))) else "review"
     if replaced_by:
         # The songs' same change is one with it, and waits with it; a song by a third artist keeps its own rule.
         for row in rows:

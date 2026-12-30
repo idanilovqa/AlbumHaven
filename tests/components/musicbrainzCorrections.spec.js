@@ -2706,7 +2706,7 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
       window.AlbumHavenCapabilities = { ...window.AlbumHavenCapabilities, allows: () => true };
       const row = (number, from, to, given) => {
         const made = { section: 'applied', album_key: 'ferry', album_title: 'Night Ferry', artist_name: 'Harbor Lights', field: 'title',
-          disc_number: 1, track_number: number, track_title: from, current_value: from, proposed_value: to, kind: 'case',
+          disc_number: 1, track_number: number, track_title: from, current_value: from, proposed_value: to, kind: given.section ? 'track_title' : 'case',
           release_mbid: '00000000-0000-4000-8000-0000000000c2', ...given };
         return { ...made, id: editsQueueRowId(made) };
       };
@@ -2714,13 +2714,15 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
         row(5, 'low tide', 'Low Tide', { state: 'written', undo_ref: 'tags:12' }),
         row(6, 'ferry bell', 'Ferry Bell', { state: 'undone' }),
         row(7, 'the long way over the copper hills', 'The Long Way Over the Copper Hills', { state: 'written', undo_ref: 'tags:12' })];
-      const review = [row(2, 'quiet watr', 'Quiet Water', { section: 'review', state: 'pending', shown: true }),
+      // Capitals alone apply by themselves: only another title waits for its Approve.
+      const review = [row(2, 'Harbour Song', 'Quiet Water', { section: 'review', state: 'pending', shown: true }),
         row(3, 'the window', 'Only at First Light', { section: 'review', state: 'pending', shown: false }),
-        row(4, 'copper hils', 'Copper Hills', { section: 'review', state: 'approved' })];
-      const kinds = (rows) => [{ kind: 'case', albums: 1, rows: rows.length }];
+        row(4, 'Old Mine Road', 'Copper Hills', { section: 'review', state: 'approved' })];
+      const kinds = (rows) => [{ kind: rows[0].kind, albums: 1, rows: rows.length }];
       Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 2, selected: new Set(),
-        sections: { review: kinds(review), applied: kinds(applied) }, kinds: [{ kind: 'case', albums: 1, rows: 7, sections: ['review', 'applied'] }],
-        pages: { 'review:case': { rows: review, nextAfter: null }, 'applied:case': { rows: applied, nextAfter: null } } });
+        sections: { review: kinds(review), applied: kinds(applied) }, kinds: [{ kind: 'track_title', albums: 1, rows: 3, sections: ['review'] },
+          { kind: 'case', albums: 1, rows: 4, sections: ['applied'] }],
+        pages: { 'review:track_title': { rows: review, nextAfter: null }, 'applied:case': { rows: applied, nextAfter: null } } });
       renderUtilityEditsQueue();
     });
     const detail = page.locator('#utility-problematic-detail');
@@ -2775,6 +2777,43 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     expect(drawn.wide, 'nothing scrolls sideways').toBeLessThanOrEqual(drawn.own + 1);
     if (viewport.phone) await insideScreen(page, detail);
     await page.screenshot({ path: testInfo.outputPath(`written-rows-${viewport.width}.png`) });
+  });
+}
+
+for (const view of ['Grouped', 'Flat']) {
+  test(`EQ-WRITTEN: a phone's rows end in a clear line with room around it, in every theme, in the ${view} view`, async ({ page }) => {
+    await mount(page, { width: 390, height: 844, phone: true });
+    await showQueue(page);
+    if (view === 'Flat') await page.getByRole('button', { name: 'Flat', exact: true }).click();
+    const rows = page.locator('.compact-data-table-row + [data-edits-queue-row]');
+    await expect(rows.first()).toBeVisible();
+    const { palettes } = require('../../music_app/static/js/appearance-palettes.js');
+    for (const palette of palettes) {
+      for (let panel = 0; panel < palette.panels.length; panel += 1) {
+        await require('./appearanceFixture').applyFixtureAppearance(page, { palette_id: palette.id, panel_index: panel });
+        const lines = await rows.evaluateAll((nodes) => {
+          const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+          canvas.canvas.width = canvas.canvas.height = 1;
+          const drawn = (colors) => {
+            canvas.clearRect(0, 0, 1, 1);
+            for (const color of colors) { canvas.fillStyle = color; canvas.fillRect(0, 0, 1, 1); }
+            const [red, green, blue] = [...canvas.getImageData(0, 0, 1, 1).data].map((value) => (value / 255 <= 0.03928 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4));
+            return 0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05;
+          };
+          return nodes.map((node) => {
+            const under = [];
+            for (let at = node; at; at = at.parentElement) under.unshift(getComputedStyle(at).backgroundColor);
+            const [style, surface] = [getComputedStyle(node), drawn(under)];
+            const line = drawn([...under, style.borderTopColor]);
+            return { contrast: Math.max(line, surface) / Math.min(line, surface), width: style.borderTopWidth, room: [style.paddingTop, style.paddingBottom] };
+          });
+        });
+        for (const line of lines) {
+          expect(line.contrast, `${palette.id} ${panel}: the line is seen on its panel`).toBeGreaterThan(1.8);
+          expect(line, palette.id).toMatchObject({ width: '1px', room: ['9px', '9px'] });
+        }
+      }
+    }
   });
 }
 

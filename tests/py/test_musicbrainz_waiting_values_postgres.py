@@ -307,6 +307,27 @@ def test_values_stored_before_the_rules_are_compared_once_with_progress(monkeypa
     assert repository.refresh(observed_at=NOW) == 0, "once per library"
 
 
+def test_stored_changes_of_capitals_that_wait_are_compared_once_and_apply(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set title = 'the harbour field' where album_key = 'rel-harbor'")
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        # As stored under older rules: the change of capitals waits.
+        connection.execute("update library.local_album_musicbrainz_correction_rows set mode = 'review'"
+                           " where album_key = 'rel-harbor' and field = 'album'")
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older rules'")
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("delete from library.musicbrainz_correction_refresh_runs where reason = %s",
+                           (rules.CAPITALS_REASON,))
+    assert _own_fields(repository, "rel-harbor") == {"album": ("review", "pending")}
+
+    assert repository.refresh(observed_at=NOW) == 1, "the album with such a change alone"
+
+    assert _own_fields(repository, "rel-harbor") == {"album": ("auto", "applied")}
+    assert repository.refresh(observed_at=NOW) == 0, "once per library"
+
+
 def test_changes_stored_with_letters_of_another_script_are_compared_once_and_no_others(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     repository.refresh(observed_at=NOW)

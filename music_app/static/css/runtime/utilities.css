@@ -2335,6 +2335,10 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 /* A phone has a row's buttons under each other beside its three lines, and no word for its state. */
 #utility-modal.is-mobile-page .edits-queue-row-actions { flex-direction: column; align-items: flex-end; gap: 5px; }
 #utility-modal.is-mobile-page .edits-queue-row-state { display: none; }
+/* A phone's row is three lines or more: a clear line ends it, in the muted ink every theme draws strongly on its panel,
+   with more room at the line than between the row's own lines. */
+#utility-modal.is-mobile-page .edits-queue-tables { --cdt-divider: color-mix(in srgb, var(--muted) 75%, transparent); }
+#utility-modal.is-mobile-page [data-edits-queue-row] { --cdt-row-padding: 9px 10px; }
 .edits-queue-row-field { color: var(--muted); }
 .edits-queue-row-line { padding-right: 12px; }
 .edits-queue-row-title { display: flex; align-items: center; gap: 6px; }

@@ -13,12 +13,12 @@ from pathlib import Path
 
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 
-# The released version, and this line before the answer read each album once.
-SIDES = {"released": "3d3d92ce1ad25a30934776dc7482217a9cc78a5a", "earlier": "f04672995269dd577c012ad97a68d74166595916"}
+# The released version, and this line before its changes of the save.
+SIDES = {"released": "3d3d92ce1ad25a30934776dc7482217a9cc78a5a", "earlier": "0b4f592d9510ad909885426d959392f984f923cc"}
 OUT = "SAVE_COST_OUT"
 NOW = datetime(2026, 12, 28, tzinfo=timezone.utc)
 SIZES = {"12 songs": 12, "150 songs": 150}
-ROUNDS, WARM = 12, 2
+ROUNDS, WARM = 4, 2
 SAVES = {"album renamed, no answer": ("all", {"album": "Copper Morning"}, None),
          "album artist of all, continue": ("all", {"album_artist": "Lumo Duo"}, "continue"),
          "artist of one, continue": ("one", {"artist": "Lumo Duo"}, "continue"),
@@ -37,7 +37,7 @@ def test_a_save_and_an_approval_before_and_after(tmp_path):
             subprocess.run(["git", *step], check=True, timeout=600)
         (places[side] / "tests" / "py" / Path(__file__).name).write_bytes(Path(__file__).read_bytes())
     found = {side: [] for side in ("released", "earlier", "now")}
-    for turn, side in enumerate(("released", "earlier", "now", "now", "earlier", "released")):
+    for turn, side in enumerate(("released", "earlier", "now")):
         out = tmp_path / f"{turn}.jsonl"
         begun = time.monotonic()
         run = subprocess.run(
@@ -51,6 +51,8 @@ def test_a_save_and_an_approval_before_and_after(tmp_path):
         for case, row in found[side][-1].items():
             _say(f"PASS {turn} {side} | {case} | {row['statements']} statements, {statistics.median(row['ms']):.1f} ms"
                  f" | {row['note']}")
+        for line in Path(f"{out}.plans").read_text(encoding="utf-8").splitlines():
+            _say(f"PLAN {side} | {line}")
     _say("MEASURE case | side: statements, median ms (each run's median), of it in statements")
     for case in found["now"][0]:
         for side, runs in found.items():
@@ -81,6 +83,32 @@ def _say(line):
     print(line, file=sys.__stdout__, flush=True)
 
 
+# The statements whose plans are read: the save's main one, its songs' artists, and the comparison's two reads.
+PLANNED = {"as separate_release_key;": "persist", "update library.local_tracks tracks set artist_id = edited": "song artists",
+           "held where held.album_id = albums.id": "compared"}
+
+
+def _plan_lines(name, document):
+    """A plan's time, its triggers and the ten nodes that took longest themselves."""
+    def nodes(node):
+        yield node
+        for child in node.get("Plans", ()):
+            yield from nodes(child)
+
+    def spent(node):
+        return node["Actual Total Time"] * node["Actual Loops"]
+
+    yield f"{name} | plan {document['Planning Time']:.1f} ms, run {document['Execution Time']:.1f} ms"
+    for trigger in document.get("Triggers", ()):
+        yield f"{name} | trigger {trigger['Trigger Name']} {trigger['Calls']}x {trigger['Time']:.1f} ms"
+    every = [(spent(node) - sum(map(spent, node.get("Plans", ()))), node) for node in nodes(document["Plan"])]
+    for own, node in sorted(every, key=lambda one: -one[0])[:10]:
+        yield (f"{name} | {own:.1f} ms | {node['Node Type']} {node.get('Operation', '')} {node.get('Relation Name', '')}"
+               f" {node.get('Index Name', '')} {node.get('CTE Name', '')} {node.get('Function Name', '')}"
+               f" | {node.get('Subplan Name', '')} | {node['Actual Rows']} rows {node['Actual Loops']}x"
+               f" | removed {node.get('Rows Removed by Filter', 0)} | {str(node.get('Filter', ''))[:160]}")
+
+
 def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
     import psycopg
 
@@ -95,9 +123,27 @@ def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
     from tests.e2e.support import isolatedPostgres
     from tests.py.test_edits_always_save_postgres import _hold_background_owners
 
-    counted = {"n": 0, "texts": {}}
+    counted, planned = {"n": 0, "texts": {}}, {"case": None, "busy": False, "lines": []}
+
+    def plan(cursor, args):
+        """The statement's plan with its real times, taken back before the statement itself runs."""
+        name = next((name for mark, name in PLANNED.items()
+                     if args and isinstance(args[0], str) and mark in " ".join(args[0].split())), None)
+        if name is None:
+            return
+        planned["busy"] = True
+        try:
+            with cursor.connection.transaction(force_rollback=True):
+                row = cursor.connection.execute("explain (analyze, format json) " + args[0], *args[1:2]).fetchone()
+                document = (row["QUERY PLAN"] if isinstance(row, dict) else row[0])[0]
+            planned["lines"] += [f"{planned['case']} | {line}" for line in _plan_lines(name, document)]
+        finally:
+            planned["busy"] = False
+
     for name in ("execute", "executemany"):
         def counting(self, *args, _run=getattr(psycopg.Cursor, name), **kwargs):
+            if planned["case"] and not planned["busy"]:
+                plan(self, args)
             counted["n"] += 1
             begun = time.perf_counter()
             try:
@@ -232,6 +278,22 @@ def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
             service.decide_rows(action="unapprove", section="review", rows=rows, actor_account_id=None)
             queued.run_owners()
             repository.refresh()
+    title, band = f"Harbour {max(SIZES.values())}", f"Band Harbour {max(SIZES.values())}"
+    for name in ("artist of all, continue", "album renamed, no answer"):
+        _which, values, choice = SAVES[name]
+        planned["case"] = f"save, {name}"
+        save(songs[title], values, choice)
+        if MusicBrainzCorrectionService is not None:
+            planned["case"] = f"comparison after, {name}"
+            repository.refresh()
+        planned["case"] = None
+        save(songs[title], {field: {"album": title}.get(field, band) for field in values}, None)
+        queued.run_owners()
+        match(title, band, 2, max(SIZES.values()))
+        if MusicBrainzCorrectionService is not None:
+            repository.refresh()
+    assert planned["lines"], "no statement was planned"
+    Path(f"{os.environ[OUT]}.plans").write_text("\n".join(planned["lines"]), encoding="utf-8")
     setup.close()
     isolatedPostgres.quiesce_background_executors()
     postgres_connections.close_pools()

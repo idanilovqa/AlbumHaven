@@ -1,0 +1,259 @@
+"""Test-only measurement, never merged: a whole tag save, the comparison that follows it and an approval, on the
+released code (the save alone: it has no comparison), the earlier code and this one, in turns on one machine. Every run is a process of its own, from its own code and
+migrations; the database is built anew for each. Statements are counted, never judged: the figures are printed."""
+import hashlib
+import json
+import os
+import statistics
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
+
+# The released version, and this line before the answer read each album once.
+SIDES = {"released": "3d3d92ce1ad25a30934776dc7482217a9cc78a5a", "earlier": "f04672995269dd577c012ad97a68d74166595916"}
+OUT = "SAVE_COST_OUT"
+NOW = datetime(2026, 12, 28, tzinfo=timezone.utc)
+SIZES = {"12 songs": 12, "150 songs": 150}
+ROUNDS, WARM = 12, 2
+SAVES = {"album renamed, no answer": ("all", {"album": "Copper Morning"}, None),
+         "album artist of all, continue": ("all", {"album_artist": "Lumo Duo"}, "continue"),
+         "artist of one, continue": ("one", {"artist": "Lumo Duo"}, "continue"),
+         "artist of one, unlink": ("one", {"artist": "Lumo Duo"}, "unlink"),
+         "artist of all, continue": ("all", {"artist": "Lumo Duo"}, "continue")}
+
+
+def test_a_save_and_an_approval_before_and_after(tmp_path):
+    root = Path(__file__).parents[2]
+    places = {"now": root}
+    for side, sha in SIDES.items():
+        places[side] = tmp_path / side
+        for step in (["init", "-q", str(places[side])],
+                     ["-C", str(places[side]), "fetch", "-q", "--depth", "1", "https://github.com/idanilovqa/AlbumHaven", sha],
+                     ["-C", str(places[side]), "-c", "core.longpaths=true", "checkout", "-q", "--detach", sha]):
+            subprocess.run(["git", *step], check=True, timeout=600)
+        (places[side] / "tests" / "py" / Path(__file__).name).write_bytes(Path(__file__).read_bytes())
+    found = {side: [] for side in ("released", "earlier", "now")}
+    for turn, side in enumerate(("released", "earlier", "now", "now", "earlier", "released")):
+        out = tmp_path / f"{turn}.jsonl"
+        begun = time.monotonic()
+        run = subprocess.run(
+            [sys.executable, "-m", "pytest", f"tests/py/{Path(__file__).name}::test_one_run", "-q", "-x",
+             f"--basetemp={tmp_path / f'run{turn}'}"],
+            cwd=places[side], env={**os.environ, OUT: str(out)}, timeout=2400,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+        assert run.returncode == 0, f"{side}, turn {turn}:\n{run.stdout[-9000:]}"
+        found[side].append({row["case"]: row for row in map(json.loads, out.read_text(encoding="utf-8").splitlines())})
+        _say(f"{side}, turn {turn}: {time.monotonic() - begun:.0f} s")
+        for case, row in found[side][-1].items():
+            _say(f"PASS {turn} {side} | {case} | {row['statements']} statements, {statistics.median(row['ms']):.1f} ms"
+                 f" | {row['note']}")
+    _say("MEASURE case | side: statements, median ms (each run's median), of it in statements")
+    for case in found["now"][0]:
+        for side, runs in found.items():
+            rows = [run[case] for run in runs if case in run]
+            if rows:
+                _say(f"MEASURE {case} | {side}: {sorted({row['statements'] for row in rows})},"
+                     f" {statistics.median(ms for row in rows for ms in row['ms']):.1f} ms"
+                     f" {[round(statistics.median(row['ms']), 1) for row in rows]},"
+                     f" {statistics.median(ms for row in rows for ms in row['sql_ms']):.1f} ms | {rows[0].get('note', '')}")
+        for side in SIDES:
+            before, now = ([run[case]["texts"] for run in found[one] if case in run] for one in (side, "now"))
+            if not before:
+                continue
+            def of(runs, text):
+                return statistics.mean(run.get(text, [0, 0])[0] for run in runs), max(run.get(text, [0, 0])[1] for run in runs)
+            moved = sorted(((of(now, text)[0] - of(before, text)[0], text) for text in {*before[0], *now[0]}), reverse=True)
+            for change, text in [*moved[:8], *moved[-8:]]:
+                if abs(change) >= 0.5:
+                    _say(f"STATEMENT {case} | {side} -> now {change:+.1f} ms | {of(before, text)[1]}x {of(before, text)[0]:.1f}"
+                         f" -> {of(now, text)[1]}x {of(now, text)[0]:.1f} | {text}")
+
+
+def _say(line):
+    path = Path(__file__).parents[2] / "test-results" / "regression-gates" / "focused" / "save-cost.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as report:
+        report.write(line + "\n")
+    print(line, file=sys.__stdout__, flush=True)
+
+
+def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
+    import psycopg
+
+    from music_app.services import postgres_connections
+    try:
+        from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
+        from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
+    except ImportError:  # the released code
+        MusicBrainzCorrectionService = None
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+    from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
+    from tests.e2e.support import isolatedPostgres
+    from tests.py.test_edits_always_save_postgres import _hold_background_owners
+
+    counted = {"n": 0, "texts": {}}
+    for name in ("execute", "executemany"):
+        def counting(self, *args, _run=getattr(psycopg.Cursor, name), **kwargs):
+            counted["n"] += 1
+            begun = time.perf_counter()
+            try:
+                return _run(self, *args, **kwargs)
+            finally:
+                query = args[0] if args else kwargs["query"]
+                text = query if isinstance(query, str) else query.decode() if isinstance(query, bytes) else repr(query)
+                timed = counted["texts"].setdefault(text, [0.0, 0])
+                timed[0] += 1000 * (time.perf_counter() - begun)
+                timed[1] += 1
+        monkeypatch.setattr(psycopg.Cursor, name, counting)
+
+    def measured(case, work, into):
+        counted.update(n=0, texts={})
+        begun = time.perf_counter()
+        result = work()
+        into.setdefault(case, []).append((1000 * (time.perf_counter() - begun), counted["n"], counted["texts"]))
+        counted.update(n=0, texts={})  # What follows is no part of the case.
+        return result
+
+    fixture, state, songs = watcher_repair_inventory, {}, {}
+
+    def album(title, count):
+        for number in range(1, count + 1):
+            entry = fixture.entry(f"Band {title}/{title}/{number:03}.flac", artist=f"Band {title}", album=title)
+            entry.update(album_artist=f"Band {title}", artists=[f"Band {title}"], title=f"Song {number}", track_number=number)
+            state[entry["path"]] = entry
+            songs.setdefault(title, []).append(entry["path"])
+
+    for size, count in SIZES.items():
+        album(f"Harbour {count}", count)
+        album(f"Lantern {count}", count)
+    for index in range(300):
+        album(f"Other {index}", 10)
+    fixture.seed(*state.values())
+    setup = isolatedPostgres._connect(fixture.setup_url)
+
+    def match(title, credit, number, count):
+        """The album's release, stored anew: every song under ``credit``."""
+        if MusicBrainzCorrectionService is None:
+            return
+        group, release = (f"00000000-0000-4000-8000-000000{kind}{number:04}" for kind in ("0a", "0b"))
+        parts = [{"name": credit, "artist_name": credit}]
+        media = [{"position": 1, "tracks": [{"position": n, "title": f"Song {n}", "artist_credit": parts}
+                                            for n in range(1, count + 1)]}]
+        setup.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                      " values (%s, %s, %s) on conflict do nothing", (group, title, NOW))
+        setup.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media,"
+                      " refreshed_at) values (%s, %s, %s, %s::jsonb, %s::jsonb, %s) on conflict do nothing",
+                      (release, group, title, json.dumps(parts), json.dumps(media), NOW))
+        for table in ("local_album_tag_exceptions", "local_album_musicbrainz_releases"):
+            setup.execute(f"delete from library.{table} where album_key in"
+                          " (select album_key from library.local_albums where title = %s)", (title,))
+        setup.execute("insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+                      " release_mbid, decision_source, matcher_version, observed_at, match_quality) select library_id,"
+                      " album_key, 'release', %s, %s, 'automatic', 1, %s, 'order_exact' from library.local_albums"
+                      " where title = %s", (group, release, NOW, title))
+        setup.commit()
+
+    def one(sql, *values):
+        row = setup.execute(sql, values).fetchone()
+        setup.commit()
+        return next(iter(row.values()))
+
+    queued = _hold_background_owners(monkeypatch)
+    adapter, intents = PostgresScanCacheAdapter(fixture.config), PostgresTagEditIntentRepository(fixture.config)
+    if MusicBrainzCorrectionService is not None:
+        repository = MusicBrainzCorrectionsPostgresRepository(fixture.config)
+        service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    for number, count in enumerate(SIZES.values(), 1):
+        match(f"Harbour {count}", f"Band Harbour {count}", number, count)
+        match(f"Lantern {count}", "Robin Example", number + 10, count)
+    setup.autocommit = True
+    setup.execute("analyze")
+    setup.autocommit = False
+    if MusicBrainzCorrectionService is not None:
+        repository.refresh()
+
+    def save(paths, values, choice):
+        """A save as the route makes it, without writing the files: its intent, its check and its one transaction."""
+        previous = {path: dict(state[path]) for path in paths}
+        updated = {path: {**state[path], **values, **({"artists": [values["artist"]]} if "artist" in values else {})}
+                   for path in paths}
+        options = {"changed_paths": set(paths), "previous_file_entries": previous, "updated_file_entries": updated,
+                   "changed_field_names": set(values)}
+        lease = intents.intent_lease()
+        try:
+            intent = lease.prepare_intent(library_root_identity="measured", changes=[
+                {"path": path, "old_values": {field: state[path][field] for field in values}, "requested_values": values}
+                for path in paths], **(
+                {"match_choice": (choice, None)} if choice and MusicBrainzCorrectionService is not None else {}))
+            intents.mark_files_verified(intent)
+            adapter.validate_structural_tag_edit(**options)
+            adapter.persist_structural_tag_edit(**options, before_commit=lambda connection: intents.complete_in_transaction(
+                connection, intent, exception_updates={}))
+        finally:
+            lease.release()
+        state.update(updated)
+
+    results, notes = {}, {}
+    for number, (size, count) in enumerate(SIZES.items(), 1):
+        title, band = f"Harbour {count}", f"Band Harbour {count}"
+        for name, (which, values, choice) in SAVES.items():
+            paths = songs[title] if which == "all" else songs[title][:1]
+            for _round in range(ROUNDS):
+                measured(f"{size}: save, {name}", lambda: save(paths, values, choice), results)
+                if MusicBrainzCorrectionService is not None:
+                    measured(f"{size}: comparison after, {name}", repository.refresh, results)
+                    if choice:
+                        kept = one("select count(*) from library.local_album_tag_exceptions kept join library.local_albums"
+                                   " albums on albums.album_key = kept.album_key where albums.title = %s", title)
+                        matched = one("select count(*) from library.local_album_musicbrainz_releases decision"
+                                      " join library.local_albums albums on albums.album_key = decision.album_key"
+                                      " where albums.title = %s and decision.state = 'release'", title)
+                        notes[f"{size}: save, {name}"] = f"kept {kept}, matched {matched}"
+                save(paths, {field: {"album": title}.get(field, band) for field in values}, None)
+                queued.run_owners()
+                match(title, band, number, count)
+                if MusicBrainzCorrectionService is not None:
+                    repository.refresh()
+        if MusicBrainzCorrectionService is None:
+            continue
+        key = one("select album_key from library.local_albums where title = %s", f"Lantern {count}")
+        for _round in range(ROUNDS):
+            rows = [{field: row[field] for field in ("field", "disc_number", "track_number", "current_value", "proposed_value")}
+                    | {"album_key": key} for row in repository.album_rows(album_key=key)
+                    if (row["mode"], row["state"]) == ("review", "pending")]
+            assert rows, "the album's artist waits"
+            decided = measured(f"{size}: approval", lambda: service.decide_rows(
+                action="approve", section="review", rows=rows, actor_account_id=None), results)
+            notes[f"{size}: approval"] = f"{decided} of {len(rows)} rows"
+            service.decide_rows(action="unapprove", section="review", rows=rows, actor_account_id=None)
+            queued.run_owners()
+            repository.refresh()
+    setup.close()
+    isolatedPostgres.quiesce_background_executors()
+    postgres_connections.close_pools()
+    with open(os.environ[OUT], "w", encoding="utf-8") as out:
+        for case, rounds in results.items():
+            warm = rounds[WARM:]
+            texts = {}
+            for _ms, _n, timed in warm:
+                for text, (ms, times) in timed.items():
+                    short = " ".join(text.split())
+                    short = f"{hashlib.sha256(short.encode()).hexdigest()[:6]} {short[:150]} … {short[-60:]}"
+                    known = texts.setdefault(short, [0.0, 0])
+                    known[0] += ms / len(warm)
+                    known[1] += times
+            out.write(json.dumps({
+                "case": case, "ms": [ms for ms, _n, _t in warm], "statements": warm[-1][1], "note": notes.get(case, ""),
+                "sql_ms": [sum(ms for ms, _times in timed.values()) for _ms, _n, timed in warm],
+                "texts": {text: [ms, round(times / len(warm), 1)] for text, (ms, times) in texts.items()}}) + "\n")
+
+
+# One of the two in each process, so that neither is skipped.
+if OUT in os.environ:
+    del test_a_save_and_an_approval_before_and_after
+else:
+    del test_one_run

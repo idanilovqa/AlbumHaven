@@ -55,7 +55,7 @@ test('FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chose
     await expect(tab.rows).toHaveCount(CHANGES, { timeout: 30000 });
     await expect(tab.kindRows(CHOSEN.kind)).toHaveCount(CHANGES);
     await expect(tab.kindGroups, 'no other kind is listed').toHaveCount(1);
-    await expect(tab.stateBadges).toHaveText(badges('Applied'));
+    await expect(tab.rowStates).toHaveText(badges('Applied'));
     await expect(tab.filteredLine).toContainText(`Applied · ${CHOSEN.name}`);
     await expect(tab.filteredLine).toContainText(`${CHANGES} changes.`);
   });
@@ -63,7 +63,7 @@ test('FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chose
   await stepLogger.step('Flat lists the same changes under the filter', async () => {
     await utilityEditsQueueActions.switchView('Flat');
     await expect(tab.rows).toHaveCount(CHANGES, { timeout: 30000 });
-    await expect(tab.stateBadges).toHaveText(badges('Applied'));
+    await expect(tab.rowStates).toHaveText(badges('Applied'));
     await expect(tab.filteredLine).toContainText(`Applied · ${CHOSEN.name}`);
     await utilityEditsQueueActions.switchView('Grouped');
     await expect(tab.kindRows(CHOSEN.kind)).toHaveCount(CHANGES, { timeout: 30000 });
@@ -85,7 +85,7 @@ test('FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chose
     await utilityEditsQueueActions.closeFilter();
     await expect(tab.kindRows(CHOSEN.kind)).toHaveCount(CHANGES, { timeout: 30000 });
     await expect(tab.rows).toHaveCount(CHANGES);
-    await expect(tab.stateBadges).toHaveText(badges('Undone'));
+    await expect(tab.rowStates).toHaveText(badges('Undone'));
     await expect(tab.filteredLine).toContainText(`Undone · ${CHOSEN.name}`);
   });
 
@@ -95,7 +95,7 @@ test('FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chose
     await expect(tab.kindGroups).toHaveCount(kindsListed, { timeout: 30000 });
     await tab.kindSummary(OTHER.kind).scrollIntoViewIfNeeded();
     await expect(tab.kindRows(OTHER.kind)).toHaveCount(CHANGES, { timeout: 30000 });
-    await expect(tab.kindStateBadges(OTHER.kind)).toHaveText(badges('Applied'));
+    await expect(tab.kindStates(OTHER.kind)).toHaveText(badges('Applied'));
     await utilityEditsQueueActions.openFilter();
     expect(await utilityEditsQueueActions.readFilterNumber(OTHER.name)).toBe(CHANGES);
     expect(await utilityEditsQueueActions.readFilterNumber('Undone')).toBe(undoneBefore + CHANGES);

@@ -2327,7 +2327,9 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 #utility-modal.is-mobile-page .edits-queue-auto-submit > * { flex-direction: row-reverse; }
 /* A kind's rows: actions side by side, also beside a phone's one-cell row; the field muted. A phone's first line ends
    with the change's source. */
-.edits-queue-row-actions { display: inline-flex; align-items: center; gap: 8px; }
+.edits-queue-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+/* The state's word: plain text, every row's at the same edge, clear of what can be pressed. */
+.edits-queue-row-state { margin-right: auto; color: var(--muted); white-space: nowrap; }
 /* A phone has a row's buttons under each other beside its three lines, and no word for its state. */
 #utility-modal.is-mobile-page .edits-queue-row-actions { flex-direction: column; align-items: flex-end; gap: 5px; }
 #utility-modal.is-mobile-page .edits-queue-row-state { display: none; }
@@ -2342,13 +2344,9 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 .edits-queue-row-line.edits-queue-row-change--field { flex-direction: column; gap: 2px; }
 .edits-queue-row-change--field > .edits-queue-row-change__text { flex: none; max-width: 100%; }
 .edits-queue-change { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; min-width: 0; max-width: 100%; }
-/* What the app shows and the file holds, after the change on its line. It gives way first: where it does not fit whole it
-   wraps out of its one line's height. */
-.edits-queue-change-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.edits-queue-change-line > :first-child { flex: 0 1 auto; min-width: 0; }
-.edits-queue-where { display: flex; flex: 1 1 0; flex-wrap: wrap; min-width: 0; height: 1lh; overflow: hidden; color: var(--muted); white-space: nowrap; }
-.edits-queue-where::before { content: ""; width: 0; height: 1lh; }
-/* An undone row is dimmed; its Redo is not: every other cell, and beside the button the badge. */
+/* What the app shows and the file holds: a line of its own under the change, in every row. */
+.edits-queue-where { display: block; margin-top: 2px; color: var(--muted); }
+/* An undone row is dimmed; its Redo is not: every other cell, and beside the button the state's word. */
 .edits-queue-row--undone > [data-cdt-column]:not([data-cdt-column="actions"]),
 .edits-queue-row--undone .edits-queue-row-actions > :not(button) { opacity: .6; }
 /* A found track's "New folder" line (an attached row): its label, then the shared PathInput. */

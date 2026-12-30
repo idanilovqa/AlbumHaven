@@ -393,12 +393,12 @@ def test_a_cue_segment_ref_is_answered_with_a_segment_reference(
                 return SimpleNamespace(fetchone=lambda: {"library_id": params[1]})
             assert "cue_issue_segment" in sql
             seen.append(params[1])
-            return SimpleNamespace(fetchone=lambda: {
-                "track_id": 41, "program_id": 51, "media_source_id": 61,
+            return SimpleNamespace(fetchall=lambda: [{
+                "track_key": "cue:" + "b" * 64, "track_id": 41, "program_id": 51, "media_source_id": 61,
                 "private_path": str(media), "root_path": str(root),
                 "start_frame": 750, "end_frame": 1500, "sample_rate": sample_rate,
                 "revision_sha256": "a" * 64,
-            })
+            }])
 
     configured = playback_control_asgi.playback_config
     monkeypatch.setattr(playback_control_asgi, "playback_config",
@@ -412,7 +412,7 @@ def test_a_cue_segment_ref_is_answered_with_a_segment_reference(
     })
 
     assert status == expected_status
-    assert seen == ["cue:" + "b" * 64]
+    assert seen == [["cue:" + "b" * 64]]
     assert str(root) not in body.decode()
     if expected_status == 200:
         [issued] = decode_json(body)["tracks"]

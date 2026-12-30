@@ -3580,17 +3580,29 @@ function setAlbumPlaybackQueue(album, startingTrackPath) {
   );
 }
 
-function peekNextQueuedTrack() {
-  const queue = state.player.playbackQueue;
-  if (!queue || !Array.isArray(queue.tracks) || !queue.tracks.length) return null;
+// Where the queue goes on after the current song: in it, or in the queue of an album after it. A song the
+// phone's queue was given without (its file is gone) is passed.
+function nextQueuedPlace() {
+  let queue = state.player.playbackQueue;
+  if (!Array.isArray(queue?.tracks) || !queue.tracks.length) return null;
   const currentPath = String(state.player.current?.path || '');
   const currentIndex = queue.tracks.findIndex((track) => String(track.path || '') === currentPath);
-  const resolvedIndex = currentIndex >= 0 ? currentIndex : Number(queue.currentIndex) || 0;
-  const nextIndex = resolvedIndex + 1;
-  if (nextIndex >= queue.tracks.length) {
-    return resolveNextPlaybackContextQueue(queue)?.tracks?.[0] || null;
+  let from = (currentIndex >= 0 ? currentIndex : Number(queue.currentIndex) || 0) + 1;
+  const albums = new Set();
+  while (queue && !albums.has(queue.albumRef)) {
+    const index = queue.tracks.findIndex((track, place) => place >= from
+      && !(typeof isLeftOutOfAndroidNativeQueue === 'function' && isLeftOutOfAndroidNativeQueue(track)));
+    if (index >= 0) return { queue, index };
+    albums.add(queue.albumRef);
+    queue = resolveNextPlaybackContextQueue(queue);
+    from = 0;
   }
-  return queue.tracks[nextIndex];
+  return null;
+}
+
+function peekNextQueuedTrack() {
+  const place = nextQueuedPlace();
+  return place ? place.queue.tracks[place.index] : null;
 }
 
 // Natural playback into `track` crosses a consecutive album boundary only when `track` is the very
@@ -3606,29 +3618,11 @@ function isConsecutiveAlbumSuccessor(track) {
 }
 
 function getNextQueuedTrack() {
-  const queue = state.player.playbackQueue;
-  const nextTrack = peekNextQueuedTrack();
-  if (!queue || !Array.isArray(queue.tracks) || !queue.tracks.length || !nextTrack) {
-    if (queue && Array.isArray(queue.tracks)) {
-      const currentPath = String(state.player.current?.path || '');
-      const currentIndex = queue.tracks.findIndex((track) => String(track.path || '') === currentPath);
-      const resolvedIndex = currentIndex >= 0 ? currentIndex : Number(queue.currentIndex) || 0;
-      if (resolvedIndex + 1 >= queue.tracks.length) {
-        state.player.playbackQueue = resolveNextPlaybackContextQueue(queue);
-      }
-    }
-    return state.player.playbackQueue?.tracks?.[0] || null;
-  }
-  const currentPath = String(state.player.current?.path || '');
-  const currentIndex = queue.tracks.findIndex((track) => String(track.path || '') === currentPath);
-  const resolvedIndex = currentIndex >= 0 ? currentIndex : Number(queue.currentIndex) || 0;
-  const nextIndex = resolvedIndex + 1;
-  if (nextIndex >= queue.tracks.length) {
-    state.player.playbackQueue = resolveNextPlaybackContextQueue(queue);
-    return state.player.playbackQueue?.tracks?.[0] || null;
-  }
-  queue.currentIndex = nextIndex;
-  return nextTrack;
+  const place = nextQueuedPlace();
+  state.player.playbackQueue = place?.queue || null;
+  if (!place) return null;
+  place.queue.currentIndex = place.index;
+  return place.queue.tracks[place.index];
 }
 
 // Album Details and Loose Tracks show playback through the same AlbumTrackTable rows.

@@ -24,7 +24,7 @@ import kotlin.math.abs
 /**
  * What the app shows when it is opened and the server is gone or slow, against the real server (see
  * [RealServerPhone]): the saved library, with its line only when the server is gone, or, with no saved
- * page, the app's own screen with Retry. Each case leaves its pictures in the job's reports.
+ * page to show, the app's own screen with Retry. Each case leaves its pictures in the job's reports.
  */
 @RealServerReturnJob
 @RunWith(AndroidJUnit4::class)
@@ -127,17 +127,7 @@ class OpeningWithoutServerTest {
         before.close()
 
         val app = ActivityScenario.launch(ShellActivity::class.java).also { scenario = it }
-        waitUntil("the app's own screen with Retry", 30_000) { shown(app, R.id.recovery_alert) && shown(app, R.id.recovery_action) }
-        var words = ""
-        var button = Rect()
-        app.onActivity {
-            val retry = it.findViewById<Button>(R.id.recovery_action)
-            words = "${it.findViewById<TextView>(R.id.recovery_alert_title).text} / ${retry.text}"
-            val place = IntArray(2)
-            retry.getLocationOnScreen(place)
-            button = Rect(place[0], place[1], place[0] + retry.width, place[1] + retry.height)
-        }
-        assertEquals("Can\u2019t connect to the server / Retry", words)
+        val button = waitOwnRetry(app, "opening-no-saved-page")
         val resting = phone.picture("opening-no-saved-page")
         val held = phone.instrumentation.holdScreen(button.centerX(), button.centerY()) {
             waitUntil("the button pressed", 5_000) {
@@ -155,6 +145,65 @@ class OpeningWithoutServerTest {
         // Only Retry shows this; the app's own quiet attempts leave the words standing.
         waitUntil("Connecting as the answer to the tap", 5_000) { shown(app, R.id.recovery_loading) }
         phone.waitLibrary(phone.screen(app))
+    }
+
+    /** FTC-SHELL-034: the page kept on the phone is too old to show. The app's own screen, then the library by itself. */
+    @Test
+    fun ftcShell034ATooOldSavedPageLeavesTheAppsOwnRetryAndOpensByItself() {
+        val before = phone.launch().also { scenario = it }
+        waitStarted(before)
+        savePage(before, "/")
+        phone.setServerGone(true)
+        phone.js(before, AGE_PAGES)
+        phone.waitShowing(before, "the kept pages aged") { phone.js(before, "window.pagesAged") == true }
+        ShellPreferences(phone.context).keepCopy(phone.origin, System.currentTimeMillis() - EIGHT_DAYS_MS)
+        before.close()
+
+        val app = ActivityScenario.launch(ShellActivity::class.java).also { scenario = it }
+        waitOwnRetry(app, "opening-too-old-page")
+        phone.setServerGone(false)
+        phone.waitShowing(app, "the library by itself", OPENS_ITSELF_MS) { phone.visible(app, PLAYER) }
+        phone.picture("opening-too-old-page-server-back")
+    }
+
+    /** FTC-SHELL-035: signed out. Nothing of the library shows, only the app's own screen, then the sign-in form by itself. */
+    @Test
+    fun ftcShell035AfterSigningOutTheAppsOwnRetryThenTheSignInFormByItself() {
+        val before = phone.launch().also { scenario = it }
+        waitStarted(before)
+        phone.js(before, "document.querySelector('form[action=\"/logout\"]').requestSubmit(); true")
+        phone.waitShowing(before, "the sign-in form") { phone.visible(before, SIGN_IN) }
+        phone.setServerGone(true)
+        before.close()
+
+        val app = ActivityScenario.launch(ShellActivity::class.java).also { scenario = it }
+        waitOwnRetry(app, "opening-signed-out")
+        phone.setServerGone(false)
+        phone.waitShowing(app, "the sign-in form by itself", OPENS_ITSELF_MS) { phone.visible(app, SIGN_IN) }
+        assertFalse("the library", phone.visible(app, PLAYER))
+        phone.picture("opening-signed-out-server-back")
+    }
+
+    /**
+     * FTC-SHELL-036: Android ended the app at an address never kept and opens it there again. The app's own
+     * screen, and Retry loads that address, unchanged.
+     */
+    @Test
+    fun ftcShell036AnAddressNeverKeptLeavesTheAppsOwnRetryWhichOpensThatAddress() {
+        val app = phone.launch().also { scenario = it }
+        waitStarted(app)
+        phone.setServerGone(true)
+        phone.js(app, "history.pushState({}, '', '$NEVER_KEPT'); true")
+        // The app hears of the new address a moment later.
+        Thread.sleep(1_000)
+        app.recreate()
+
+        val button = waitOwnRetry(app, "opening-never-kept")
+        phone.setServerGone(false)
+        assertTrue("tap on Retry", phone.instrumentation.pressScreen(button.centerX(), button.centerY()))
+        phone.waitShowing(app, "the library", OPENS_ITSELF_MS) { phone.visible(app, PLAYER) }
+        assertEquals("the address loaded", phone.origin + NEVER_KEPT, phone.js(app, "performance.getEntriesByType('navigation')[0].name"))
+        phone.picture("opening-never-kept-server-back")
     }
 
     /**
@@ -192,6 +241,24 @@ class OpeningWithoutServerTest {
         val waited = phone.js(app, "Number(sessionStorage.getItem('retryAsked')) - Number(sessionStorage.getItem('retryTapped'))") as Number
         assertTrue("the server was asked ${waited.toLong()} ms after the tap", waited.toLong() in 0..1_000)
         waitStarted(app)
+    }
+
+    /** Waits for the app's own screen, with nothing of a page or a kept picture over it, leaves its [picture], and gives Retry's place. */
+    private fun waitOwnRetry(app: ActivityScenario<ShellActivity>, picture: String): Rect {
+        waitUntil("the app's own screen with Retry", 30_000) { shown(app, R.id.recovery_alert) && shown(app, R.id.recovery_action) }
+        var words = ""
+        var button = Rect()
+        app.onActivity {
+            val retry = it.findViewById<Button>(R.id.recovery_action)
+            words = "${it.findViewById<TextView>(R.id.recovery_alert_title).text} / ${retry.text}"
+            val place = IntArray(2)
+            retry.getLocationOnScreen(place)
+            button = Rect(place[0], place[1], place[0] + retry.width, place[1] + retry.height)
+        }
+        phone.picture(picture)
+        assertEquals("Can\u2019t connect to the server / Retry", words)
+        assertFalse("a kept picture of the library", shown(app, R.id.last_screen))
+        return button
     }
 
     /** The library itself shows: the page's start screen is gone from above it. */
@@ -332,6 +399,29 @@ class OpeningWithoutServerTest {
     private companion object {
         const val RETRY = "[data-startup-retry]"
         const val LINE = "#app-copy-offline-notice"
+        const val PLAYER = "#player-play"
+        const val SIGN_IN = ".login-submit"
+        const val NEVER_KEPT = "/?artist=Never%20Opened"
+        const val EIGHT_DAYS_MS = 8L * 24 * 60 * 60 * 1000
+
+        /** The app's own pauses between two attempts reach 30 s. */
+        const val OPENS_ITSELF_MS = 70_000L
+
+        /** The worker's own record of its pages (app-copy-worker.js), eight days older. */
+        const val AGE_PAGES = """(() => {
+          void (async () => {
+            const record = location.origin + '/__app-copy__/meta';
+            for (const name of await caches.keys()) {
+              const cache = await caches.open(name);
+              const meta = await (await cache.match(record))?.json();
+              if (!meta) continue;
+              for (const page of Object.values(meta.pages)) page.savedAt -= $EIGHT_DAYS_MS;
+              await cache.put(record, new Response(JSON.stringify(meta), { headers: { 'Content-Type': 'application/json' } }));
+              window.pagesAged = true;
+            }
+          })();
+          return true;
+        })()"""
 
         /** The kept page, the shell's note of it, and the worker that keeps it. */
         const val FORGET_PAGE = """(() => {

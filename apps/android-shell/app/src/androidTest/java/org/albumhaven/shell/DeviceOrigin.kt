@@ -219,9 +219,17 @@ class TcpRelay : AutoCloseable {
     private val open = Collections.synchronizedSet(mutableSetOf<Socket>())
     val port: Int get() = listener.port
 
+    /** While set, every connection is reset, open ones at once, as when the server is gone but the network is not. */
+    @Volatile
+    var refusing = false
+        set(value) {
+            field = value
+            if (value) cut()
+        }
+
     fun start(port: Int, targetHost: String, targetPort: Int) = listener.start(port) { client ->
         open += client
-        thread(isDaemon = true, name = "TcpRelayConnect") { connect(client, targetHost, targetPort) }
+        if (refusing) reset(client) else thread(isDaemon = true, name = "TcpRelayConnect") { connect(client, targetHost, targetPort) }
     }
 
     private fun connect(client: Socket, targetHost: String, targetPort: Int) {
@@ -230,8 +238,8 @@ class TcpRelay : AutoCloseable {
         // (fdsan; CI, run 51042636434: the process ended in DeviceOriginTest in both flavors).
         val upstream = Socket().apply { setSoLinger(true, 0) }
         open += upstream
-        // Accepted as close ran: close's cut may have missed both.
-        if (listener.isClosed) {
+        // Accepted as close or refusing's cut ran: it may have missed both.
+        if (listener.isClosed || refusing) {
             reset(client)
             reset(upstream)
             return

@@ -18,6 +18,7 @@ function readOverlaySnapshot() {
   const failureMessageVisible = rendered(message);
   const barBox = bar.getBoundingClientRect();
   const fillBox = fill.getBoundingClientRect();
+  const action = root.querySelector('[data-startup-retry]');
   const colored = (element) => {
     const color = getComputedStyle(element).backgroundColor;
     return color !== 'transparent' && !/rgba\([^)]*,\s*0\)$/.test(color);
@@ -32,7 +33,9 @@ function readOverlaySnapshot() {
     fillColored: colored(fill),
     fillPercent: barBox.width > 0 ? (fillBox.width / barBox.width) * 100 : 0,
     failureMessage: failureMessageVisible ? message.textContent.trim() : '',
-    reloadVisible: rendered(root.querySelector('[data-startup-retry]')),
+    failureTitle: failureMessageVisible ? root.querySelector('[data-startup-error-title]').textContent.trim() : '',
+    reloadVisible: rendered(action) && action.textContent.trim() === 'Reload',
+    retryVisible: rendered(action) && action.textContent.trim() === 'Retry',
   };
 }
 

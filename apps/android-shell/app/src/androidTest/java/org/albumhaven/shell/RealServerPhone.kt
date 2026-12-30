@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.media.AudioManager
 import android.media.MediaMetadata
@@ -18,6 +20,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import android.view.View
 import android.webkit.CookieManager
@@ -59,6 +62,10 @@ class RealServerPhone : AutoCloseable {
     val context: Context = instrumentation.targetContext
     private val serverPort = checkNotNull(InstrumentationRegistry.getArguments().getString(SERVER_PORT_ARGUMENT)?.toInt()) {
         "Pass -e $SERVER_PORT_ARGUMENT <port> with the real server listening on the host"
+    }
+    /** Where the test app takes orders ([setSessionsHeld]). */
+    private val controlPort by lazy {
+        checkNotNull(InstrumentationRegistry.getArguments().getString(CONTROL_PORT_ARGUMENT)?.toInt()) { "Pass -e $CONTROL_PORT_ARGUMENT <port>" }
     }
     private val relay = TcpRelay()
     private var connection: ServiceConnection? = null
@@ -206,6 +213,12 @@ class RealServerPhone : AutoCloseable {
         pagePath(screen).let { it != null && it != SIGN_IN_PATH } &&
             js(screen, "!!document.querySelector('#player-play') && typeof state !== 'undefined'") == true
 
+    fun waitLibrary(screen: Screen) = waitShowing(screen, "the library with its player") { libraryShown(screen) }
+
+    /** Waits for the library to show in a page loaded anew: one without the page's own [mark]. */
+    fun waitLibraryLoadedAnew(screen: Screen, mark: String) =
+        waitShowing(screen, "the library in a page loaded anew") { libraryShown(screen) && js(screen, "window.$mark === undefined") == true }
+
     /** Waits for [condition]; a timeout names the page's address and what it shows. */
     fun waitShowing(
         screen: Screen,
@@ -230,7 +243,7 @@ class RealServerPhone : AutoCloseable {
     }
 
     /** Opens the fixture album's details through the library, until [title]'s row shows. */
-    fun openAlbum(screen: Screen, title: String) {
+    fun openAlbum(screen: Screen, title: String, retapMs: Long = ALBUM_RETAP_MS) {
         screen.onActivity { webView(it).loadUrl("$origin/?artist=${Uri.encode(ARTIST)}") }
         // The fixture artist has this one album.
         val album = "[data-open-tracklist]"
@@ -240,7 +253,7 @@ class RealServerPhone : AutoCloseable {
         var tapped = 0L
         waitShowing(screen, "$title in the album") {
             visible(screen, play) || false.also {
-                if (SystemClock.elapsedRealtime() - tapped >= ALBUM_RETAP_MS) {
+                if (SystemClock.elapsedRealtime() - tapped >= retapMs) {
                     tap(screen, album)
                     tapped = SystemClock.elapsedRealtime()
                 }
@@ -376,6 +389,56 @@ class RealServerPhone : AutoCloseable {
         }
     }
 
+    /**
+     * Waits until the server's claim is as [accept] wants it. A read that got no answer over the
+     * emulator's network is logged with its time and asked again within the same limit; an answer
+     * other than 200 fails at once.
+     */
+    fun waitForClaim(what: String, clientId: String, timeoutMs: Long, accept: (JSONObject) -> Boolean) {
+        val unanswered = mutableListOf<String>()
+        waitUntil({ "$what; reads without an answer: $unanswered" }, timeoutMs) {
+            val asked = SystemClock.elapsedRealtime()
+            val claim = try {
+                serverClaim(clientId)
+            } catch (failure: IOException) {
+                val read = "${failure.javaClass.simpleName} after ${SystemClock.elapsedRealtime() - asked} ms"
+                unanswered += read
+                Log.w("RealServerPhone", "GET /playback/state without an answer: $read")
+                null
+            }
+            claim != null && accept(claim)
+        }
+    }
+
+    /** The server gone for the app while the phone's network stays: every connection to it is refused. */
+    fun setServerGone(gone: Boolean) {
+        relay.refusing = gone
+    }
+
+    /**
+     * The server slow for everything that asks who is signed in, which then gets no answer at all,
+     * while /health is answered as ever: its test app locks its own sessions table (phase7AuthApp.py).
+     */
+    fun setSessionsHeld(held: Boolean) {
+        Socket().use { socket ->
+            socket.soTimeout = 20_000
+            socket.connect(InetSocketAddress(HOST_LOOPBACK, controlPort), 5_000)
+            val action = if (held) "hold-sessions" else "release-sessions"
+            socket.getOutputStream().write("POST /database/$action HTTP/1.0\r\nContent-Length: 0\r\n\r\n".toByteArray())
+            val answer = socket.getInputStream().bufferedReader().readText()
+            check(answer.lineSequence().first().contains(" 200 ")) { "$action answered: $answer" }
+        }
+    }
+
+    /** The screen as it is now, also left on the CI emulator for the job's reports as `ah-picture-[name].png`. */
+    fun picture(name: String): Bitmap {
+        val file = "/data/local/tmp/ah-picture-$name.png"
+        shell("screencap -p $file")
+        val png = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("cat $file"))
+            .use { it.readBytes() }
+        return checkNotNull(BitmapFactory.decodeByteArray(png, 0, png.size)) { "No picture of the screen for $name" }
+    }
+
     /** Airplane mode: the emulator's Wi-Fi and mobile data both go, and with them every route to the server. */
     fun setNetwork(on: Boolean) {
         shell("cmd connectivity airplane-mode ${if (on) "disable" else "enable"}")
@@ -407,24 +470,25 @@ class RealServerPhone : AutoCloseable {
     fun tap(screen: Screen, selector: String, text: String = "") {
         js(screen, "${find(selector, text)}.scrollIntoView({ block: 'center' }); true")
         Thread.sleep(300)
+        val place = placeOnScreen(screen, selector, text)
+        assertTrue("tap on $selector", instrumentation.pressScreen(place.centerX(), place.centerY()))
+    }
+
+    /** Where the first shown element [selector] matches (containing [text]) is, in the screen's pixels. */
+    fun placeOnScreen(screen: Screen, selector: String, text: String = ""): Rect {
         val box = js(
             screen,
             """(() => {
               const box = ${find(selector, text)}.getBoundingClientRect();
-              return { x: box.left + box.width / 2, y: box.top + box.height / 2, ratio: window.devicePixelRatio };
+              const px = (value) => value * window.devicePixelRatio;
+              return { left: px(box.left), top: px(box.top), right: px(box.right), bottom: px(box.bottom) };
             })()""",
         ) as JSONObject
-        var onScreen = Rect()
-        screen.onActivity {
-            val location = IntArray(2)
-            webView(it).getLocationOnScreen(location)
-            onScreen = Rect(location[0], location[1], 0, 0)
-        }
-        val ratio = box.getDouble("ratio")
-        assertTrue(
-            "tap on $selector",
-            instrumentation.pressScreen(onScreen.left + (box.getDouble("x") * ratio).toInt(), onScreen.top + (box.getDouble("y") * ratio).toInt()),
-        )
+        val location = IntArray(2)
+        screen.onActivity { webView(it).getLocationOnScreen(location) }
+        return Rect(
+            box.getDouble("left").toInt(), box.getDouble("top").toInt(), box.getDouble("right").toInt(), box.getDouble("bottom").toInt(),
+        ).apply { offset(location[0], location[1]) }
     }
 
     fun visible(screen: Screen, selector: String, text: String = ""): Boolean =
@@ -511,6 +575,7 @@ class RealServerPhone : AutoCloseable {
 
     companion object {
         const val SERVER_PORT_ARGUMENT = "albumHavenRealServerPort"
+        const val CONTROL_PORT_ARGUMENT = "albumHavenControlPort"
 
         /** The emulator's alias for the host's loopback. */
         const val HOST_LOOPBACK = "10.0.2.2"

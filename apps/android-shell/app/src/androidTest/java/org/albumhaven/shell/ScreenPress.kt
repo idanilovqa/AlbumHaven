@@ -18,6 +18,22 @@ fun Instrumentation.pressScreen(x: Int, y: Int): Boolean {
     Log.d("ScreenPress", "Pressing ($x, $y).")
     val lifted = SystemClock.uptimeMillis()
     val pressed = lifted - PRESS_MS
+    return touch(MotionEvent.ACTION_DOWN, x, y, pressed, pressed, wait = false) &&
+        touch(MotionEvent.ACTION_UP, x, y, pressed, lifted, wait = true)
+}
+
+/** Runs [held] while a finger rests at ([x], [y]) of the screen, then takes the press back: nothing is clicked. */
+fun <T> Instrumentation.holdScreen(x: Int, y: Int, held: () -> T): T {
+    val pressed = SystemClock.uptimeMillis()
+    check(touch(MotionEvent.ACTION_DOWN, x, y, pressed, pressed, wait = true)) { "The press at ($x, $y) was not taken." }
+    try {
+        return held()
+    } finally {
+        touch(MotionEvent.ACTION_CANCEL, x, y, pressed, SystemClock.uptimeMillis(), wait = true)
+    }
+}
+
+private fun Instrumentation.touch(action: Int, x: Int, y: Int, pressed: Long, at: Long, wait: Boolean): Boolean {
     val finger = MotionEvent.PointerProperties().apply {
         id = 0
         toolType = MotionEvent.TOOL_TYPE_FINGER
@@ -28,11 +44,8 @@ fun Instrumentation.pressScreen(x: Int, y: Int): Boolean {
         pressure = 1f
         size = 1f
     }
-    fun send(action: Int, at: Long, wait: Boolean): Boolean {
-        val event = MotionEvent.obtain(
-            pressed, at, action, 1, arrayOf(finger), arrayOf(place), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
-        )
-        return uiAutomation.injectInputEvent(event, wait).also { event.recycle() }
-    }
-    return send(MotionEvent.ACTION_DOWN, pressed, wait = false) && send(MotionEvent.ACTION_UP, lifted, wait = true)
+    val event = MotionEvent.obtain(
+        pressed, at, action, 1, arrayOf(finger), arrayOf(place), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0,
+    )
+    return uiAutomation.injectInputEvent(event, wait).also { event.recycle() }
 }

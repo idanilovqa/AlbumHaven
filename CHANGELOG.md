@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.242 - 2026-12-30
+
+- When the app cannot load at all, its start screen says "Can't connect to the server" and has a Retry button. It also keeps trying on its own and opens as soon as the server answers.
+- Phone: the "Offline" and "Server unavailable" line at the top goes away by itself shortly after the server answers in time again.
+- Phone: the app no longer says "Server unavailable" while the server is only slow to confirm the account.
+- Phone: opening the app without the server when nothing saved can be shown (signed out, or the saved library is over a week old) shows "Can't connect to the server" with Retry, not Android's error page.
+- Phone: holding a button down no longer selects its label and opens Android's Copy and Share menu.
+- Tests: the Android tests against the real server take less of the test phone's processor, start each class with the network back, and record a lost connection.
+
 ## 0.12.240 - 2026-12-30
 
 - Player: the Space key now always pauses and resumes the song, also after a button was clicked. In a text field it still types a space. The album art no longer stays highlighted after a click.

@@ -5,17 +5,19 @@
   const meter = root.querySelector('[data-startup-meter]');
   const percentLabel = root.querySelector('[data-startup-percent]');
   const error = root.querySelector('[data-startup-error]');
+  const heading = root.querySelector('[data-startup-heading]');
   const previousInert = new Map();
   // A load always starts with only the bar (owner 2026-12-05): a failure message kept by an earlier load, or by
   // a saved copy of the page, never shows beside a running bar.
   const showOnlyTheBar = () => {
     if (error) error.hidden = true;
+    if (heading) heading.hidden = false;
     if (meter) meter.hidden = false;
   };
   showOnlyTheBar();
   // A load that keeps progressing, or whose server keeps answering however slowly, shows only the bar
   // (owner 2026-12-06: "no reload or unable to read library messages when progress bar is normally
-  // loading"). The message and Reload show only under the app's reachability rule
+  // loading"). A failure message shows only under the app's reachability rule
   // (pending-projection-fetch.js): the device offline, or the server refused, a gateway failure, or no
   // answer for NO_ANSWER_MS confirmed by a second check. A failed step on an answering server is asked
   // again, after a wait that grows to RETRY_MAX_MS; a step with no progress for NO_ANSWER_MS checks the
@@ -29,10 +31,20 @@
   // for two liveness windows, each ending with the server answering (owner 2026-12-09: a load that goes
   // on, and a server restarting, never show "Unable to load the library").
   const BROKEN_STALL_MS = 2 * NO_ANSWER_MS;
-  const messages = {
-    offline: "You're offline. Can't load the library, check your network or try again later",
-    server: "Server unavailable. Can't reach the server to load the library, try again later",
-    broken: 'Unable to load the library. Reload and try again.',
+  // The app itself can't load (owner 2026-12-22): "Can't connect to the server" with Retry, the words of
+  // the Android app's own screen (RecoveryPanel). Offline names the device's network as the reason.
+  const failures = {
+    offline: {
+      title: "Can't connect to the server",
+      message: "You're offline. Album Haven opens on its own as soon as you're connected again.",
+      action: 'Retry',
+    },
+    server: {
+      title: "Can't connect to the server",
+      message: 'Album Haven opens on its own as soon as it can.',
+      action: 'Retry',
+    },
+    broken: { title: 'Just a sec', message: 'Unable to load the library. Reload and try again.', action: 'Reload' },
   };
   // Timers come from the page (absent in a bare script host, where nothing is scheduled).
   const setTimer = (task, ms) => (typeof window.setTimeout === 'function' ? window.setTimeout(task, ms) : 0);
@@ -40,10 +52,14 @@
   const reloadPage = () => window.location.reload();
   const isOffline = () => window.navigator?.onLine === false;
   const wait = ms => new Promise((resolve) => { if (!setTimer(resolve, ms)) resolve(); });
+  // The check on its way, and whether Retry asked for a fresh one in its place.
+  let activeCheck = null;
+  let askedAgain = false;
   const checkServer = async (limitMs) => {
     if (isOffline()) return 'down';
     if (typeof window.fetch !== 'function') return 'reachable';
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    activeCheck = controller;
     let timedOut = false;
     const giveUp = setTimer(() => { timedOut = true; controller?.abort(); }, limitMs);
     try {
@@ -57,13 +73,19 @@
     } catch (_error) {
       return timedOut ? 'silent' : 'down';
     } finally {
+      activeCheck = null;
       clearTimer(giveUp);
     }
   };
   const serverUnreachable = async () => {
+    askedAgain = false;
     for (let check = 0; check < 2; check += 1) {
       if (check > 0) await wait(CONFIRM_GAP_MS);
       if (await checkServer(check === 0 ? NO_ANSWER_MS : CONFIRM_CHECK_MS) === 'reachable') return false;
+      if (askedAgain) {
+        askedAgain = false;
+        check = -1;
+      }
     }
     return true;
   };
@@ -76,17 +98,21 @@
   let lastProgressAt = 0;
   let checking = false;
   let brokenReported = false;
-  // Offline and Server unavailable resume by themselves once the server answers, so only a broken
-  // load offers Reload.
+  let retryPressed = false;
+  // Offline and an unreachable server resume by themselves once it answers; Retry only asks sooner.
+  // A broken load does not, so it offers Reload.
   const showFailure = (kind) => {
     failure = kind;
-    const message = root.querySelector('[data-startup-error-message]');
-    if (message) message.textContent = messages[kind];
-    const reload = root.querySelector('[data-startup-retry]');
-    reload.hidden = kind !== 'broken';
+    const words = failures[kind];
+    root.querySelector('[data-startup-error-title]').textContent = words.title;
+    root.querySelector('[data-startup-error-message]').textContent = words.message;
+    root.querySelector('[data-startup-retry-label]').textContent = words.action;
+    heading.hidden = true;
     error.hidden = false;
     meter.hidden = true;
-    if (kind === 'broken') reload.focus();
+    // Its button is the only way on, or was just pressed and hidden while the server was asked.
+    if (kind === 'broken' || retryPressed) root.querySelector('[data-startup-retry]').focus();
+    retryPressed = false;
   };
   const runRetry = () => {
     clearTimer(retryTimer);
@@ -101,6 +127,7 @@
   const recover = () => {
     if (!failure || failure === 'broken' || completed) return;
     failure = '';
+    retryPressed = false;
     showOnlyTheBar();
     retryDelayMs = 0;
     runRetry();
@@ -128,6 +155,28 @@
       retryTimer = setTimer(runRetry, retryDelayMs);
     }
   };
+  // Asks the server now, in place of a check already on its way.
+  const askAtOnce = () => {
+    if (!checking) {
+      void judge();
+      return;
+    }
+    askedAgain = true;
+    activeCheck?.abort();
+  };
+  // Retry asks the server at once, with the bar as the answer to the press. The page is never loaded
+  // again while the server is silent; the failed step goes on once it answers (recover).
+  const retryNow = async () => {
+    if (failure === 'broken') {
+      reloadPage();
+      return;
+    }
+    if (!failure) return;
+    retryPressed = true;
+    showOnlyTheBar();
+    if (isOffline()) await wait(CONFIRM_GAP_MS);
+    if (failure) askAtOnce();
+  };
   const watchLiveness = () => {
     clearTimer(livenessTimer);
     livenessTimer = 0;
@@ -142,7 +191,8 @@
       }
     }, NO_ANSWER_MS);
   };
-  window.addEventListener('online', () => { if (failure === 'offline') recover(); });
+  // The network being back says nothing about the server: the load goes on once it answers.
+  window.addEventListener('online', () => { if (failure === 'offline') askAtOnce(); });
   let completed = false;
   let percent = 0;
   let targetPercent = 0;
@@ -228,6 +278,7 @@
     driftStartedAt = null;
     root.hidden = false;
     failure = '';
+    retryPressed = false;
     brokenReported = false;
     showOnlyTheBar();
     lastProgressAt = Date.now();
@@ -299,7 +350,7 @@
     },
     reset() {
       completed = false; targetPercent = 0;
-      failure = ''; pendingRetry = null; retryDelayMs = 0; brokenReported = false;
+      failure = ''; pendingRetry = null; retryDelayMs = 0; brokenReported = false; retryPressed = false;
       clearTimer(retryTimer);
       clearTimer(livenessTimer);
       retryTimer = 0;
@@ -311,10 +362,10 @@
       driftStartedAt = null;
       completionRenderedAt = null;
       lastFrameTime = 0;
-      render(0); error.hidden = true; meter.hidden = false; hide();
+      render(0); showOnlyTheBar(); hide();
     },
   };
-  root.querySelector('[data-startup-retry]').addEventListener('click', reloadPage);
+  root.querySelector('[data-startup-retry]').addEventListener('click', () => { void retryNow(); });
   // The app's script not arriving is a failed step (asked again by reloading); any other script error
   // is not a loading failure and leaves the bar running (owner 2026-12-06).
   document.addEventListener('error', event => {

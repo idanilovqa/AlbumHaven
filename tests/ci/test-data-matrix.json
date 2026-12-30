@@ -9987,7 +9987,7 @@
         "provesConsistency": true,
         "evidence": "no server data is written; browser copy state belongs to the discarded case context"
       },
-      "integrity": "samples every startup frame of a normal load and of a load across a server stop and start: no \"Unable to load the library\", no Reload, any message is Offline or Server unavailable and never beside the bar; the gallery becomes ready",
+      "integrity": "samples every startup frame of a normal load and of a load across a server stop and start: no \"Unable to load the library\", no Reload, any message is Can't connect to the server with Retry and never beside the bar; the gallery becomes ready",
       "processGroup": "own-app: stops and starts the managed app while a page loads",
       "boundary": {
         "kind": "cold-start",
@@ -83690,7 +83690,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/startupProgress.spec.js",
-    "case": "the startup screen offers Reload only for a broken load, never beside the bar",
+    "case": "an unreachable server says it cannot connect, with Retry; Reload is only for a broken load, never beside the bar",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

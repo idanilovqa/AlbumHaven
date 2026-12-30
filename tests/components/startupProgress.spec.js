@@ -138,10 +138,12 @@ test('a startup failure hides the whole meter, never a lone percent', async ({ p
 });
 
 // Owner 2026-12-09: a normal, slow or restarting load never shows Reload or "Unable to load the library".
-test('the startup screen offers Reload only for a broken load, never beside the bar', async ({ page }) => {
+test('an unreachable server says it cannot connect, with Retry; Reload is only for a broken load, never beside the bar', async ({ page }) => {
   await loadProgress(page, 50);
   await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
   const reload = page.getByRole('button', { name: 'Reload' });
+  const retry = page.getByRole('button', { name: 'Retry' });
+  await expect(retry).toBeHidden();
   await expect(reload).toBeHidden();
   await expect(page.getByText('Unable to load the library')).toBeHidden();
 
@@ -151,7 +153,16 @@ test('the startup screen offers Reload only for a broken load, never beside the 
   await expect(page.getByText('Unable to load the library')).toBeHidden();
 
   await page.evaluate(() => window.AlbumHavenStartupProgress.fail({ serverUnreachable: true }));
-  await expect(page.getByRole('alert')).toContainText('Server unavailable');
+  await expect(page.getByRole('heading', { name: "Can't connect to the server" })).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('Album Haven opens on its own as soon as it can.');
+  await expect(page.getByText('Just a sec')).toBeHidden();
+  await expect(retry).toBeVisible();
+  const [icon, label, button] = await Promise.all([
+    retry.locator('svg').boundingBox(), retry.getByText('Retry').boundingBox(), retry.boundingBox(),
+  ]);
+  expect(icon.x + icon.width, 'the icon stands before the label').toBeLessThan(label.x);
+  expect(Math.abs((icon.y + icon.height / 2) - (button.y + button.height / 2)), 'the icon is centred').toBeLessThanOrEqual(1);
+  expect(button.height).toBe(34);
   await expect(reload).toBeHidden();
   await expect(page.getByText('Unable to load the library')).toBeHidden();
 

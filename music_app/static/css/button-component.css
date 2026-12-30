@@ -29,6 +29,9 @@ vertical-align: middle;
 /* The page's font, not the browser's default button font (Arial on Windows). */
 font-family: inherit;
 cursor: pointer;
+/* Held down on a phone, the label would be selected as text, with Android's Copy and Share menu over the page. */
+-webkit-user-select: none;
+user-select: none;
 outline: 1px solid transparent;
 outline-offset: -1px;
 transition: background 150ms ease, border-color 150ms ease, color 150ms ease, outline-color 150ms ease;
@@ -40,6 +43,8 @@ transition: background 150ms ease, border-color 150ms ease, color 150ms ease, ou
    has no label to trim and keeps its centred content box, so its icon does not move. */
 .ui-button__content { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
 .ui-button:not(.action-button) > .ui-button__content { display: block; text-box: trim-both cap alphabetic; padding-block: calc((1em - 1cap) / 2); }
+/* An icon before the label: one centred row. */
+.ui-button:not(.action-button) > .ui-button__content:has(> .ui-icon) { display: inline-flex; gap: 0.5em; text-box: normal; padding-block: 0; }
 /* A label written straight into a button has no box of its own to trim, and a flex container cannot trim its
    text, so that button lays out as a block, which a native button centres vertically by itself. Only the
    fixed-height sizes do, so trimming never changes a button's height. */

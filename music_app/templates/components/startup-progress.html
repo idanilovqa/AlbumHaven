@@ -1,13 +1,14 @@
 {% set startup_progress_percent = startup_progress_initial | default(0) %}
 <section class="startup-progress" data-startup-progress="{{ startup_progress_percent }}"{% if not startup_progress_percent %} hidden{% endif %} aria-label="Loading Album Haven">
-  <h1>Just a sec</h1>
+  <h1 data-startup-heading>Just a sec</h1>
   <div class="startup-progress-meter" data-startup-meter>
     <div class="progress-bar" role="progressbar" aria-label="Completed loading stages" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ startup_progress_percent }}"><div class="progress-fill" style="width: {{ startup_progress_percent }}%"></div></div>
     <output data-startup-percent aria-hidden="true">{{ startup_progress_percent }}%</output>
   </div>
   <div data-startup-error hidden role="alert">
-    <p data-startup-error-message>Unable to load the library. Reload and try again.</p>
-    <button type="button" class="ui-button ui-button--primary ui-button--medium" data-startup-retry hidden><span class="ui-button__content">Reload</span></button>
+    <h1 data-startup-error-title>Can't connect to the server</h1>
+    <p data-startup-error-message>Album Haven opens on its own as soon as it can.</p>
+    <button type="button" class="ui-button ui-button--primary ui-button--medium" data-startup-retry><span class="ui-button__content"><svg class="ui-icon ui-icon--refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66M20 5v6h-6"></path></svg><span data-startup-retry-label>Retry</span></span></button>
   </div>
 </section>
 <script src="/static/js/startup-progress.js?v={{ runtime_asset_version | default(app_version | default('')) }}"></script>

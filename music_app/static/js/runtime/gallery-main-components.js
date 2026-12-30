@@ -314,13 +314,13 @@ function openMetadataPillList(root) {
 }
 
 // Replaces a header's markup. A list the user opened goes on in the new header while its genres are the same, with
-// its focus and scroll; with other genres it closes.
-function replaceHtmlKeepingOpenMetadataPillList(root, html) {
+// its focus and scroll; with other genres it closes. `write` puts the markup on the page.
+function replaceHtmlKeepingOpenMetadataPillList(root, html, write) {
   const open = openMetadataPillList(root);
   const popover = open?.lastElementChild;
   const scrollTop = popover?.scrollTop;
   const focused = open?.contains(document.activeElement) ? document.activeElement : null;
-  root.innerHTML = html;
+  write(root, html);
   if (!open) return;
   const redrawn = root.querySelector('[data-metadata-pill-list]');
   if (redrawn?.dataset.metadataPillValues !== open.dataset.metadataPillValues) {

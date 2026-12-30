@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { getProductionViewObserver } from '../helpers/productionViewObserver.js';
+import { observeDocumentWaits, reportLongDocumentWaits, takeDocumentWaits } from '../helpers/firstDocumentGap.js';
 import { expect, test as base } from '@playwright/test';
 import invocationMarks from '../../../scripts/ci/invocation-marks.cjs';
 import {
@@ -416,6 +417,7 @@ async function queueLongTasks(collector, observer, name) {
 
 function observePageRuntimeLogs(page, configuredOrigin = '', longTaskEvidence = false) {
   const longTasks = longTaskEvidence ? observeLongTasks(page) : null;
+  const stopDocumentWaits = observeDocumentWaits(page);
   const entries = [];
   // Every same-origin response to a request that is not a read, successful ones too: a second start of an action
   // answers 200 and is in no error log. A ring of its own, so console lines cannot push a request out.
@@ -493,6 +495,7 @@ function observePageRuntimeLogs(page, configuredOrigin = '', longTaskEvidence = 
     },
     stop() {
       longTasks?.stop();
+      stopDocumentWaits();
       page.off('console', onConsole);
       page.off('pageerror', onPageError);
       page.off('requestfailed', onRequestFailed);
@@ -1103,6 +1106,8 @@ export const test = base.extend({
   // pull request or an issue.
   testArtifacts: [async ({ context, page, longTaskEvidence }, use, testInfo) => {
     const collector = createAttachmentCollector(testInfo);
+    // Documents of an earlier test's pages that ended late belong to no test.
+    takeDocumentWaits();
     const configuredBaseUrl = String(testInfo.project.use?.baseURL || '');
     const configuredOrigin = configuredBaseUrl ? new URL(configuredBaseUrl).origin : '';
     const runtimeLogObserver = observePageRuntimeLogs(page, configuredOrigin, longTaskEvidence);
@@ -1143,6 +1148,8 @@ export const test = base.extend({
 
     runtimeLogObserver.stop();
     otherTabs.stop();
+    // A document whose first byte took long says where the time went, passed or failed (firstDocumentGap.js).
+    await reportLongDocumentWaits(testInfo);
 
     if (didTestFail(testInfo)) {
       const stepLoggerState = collector.getStepLoggerState();

@@ -684,7 +684,7 @@ async function adoptAndroidNativePlayback(persistedState) {
   if (live.state === 'playing') native.ownership = 'owned';
   native.mode = { playing: 'playing', paused: 'paused', loading: 'starting', buffering: 'buffering' }[live.state];
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(live.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(live),
     duration: Number(track.durationSeconds) || Math.max(0, Number(live.durationMs) || 0) / 1000,
     paused: !playing,
     ended: false,
@@ -956,7 +956,7 @@ function followAndroidNativeSystemStep(payload) {
   native.streamId += 1;
   native.firstFrameNotified = false;
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(payload.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(payload),
     duration: Number(incoming.durationSeconds) || 0,
     src: incoming.src || '',
     ended: false,
@@ -974,11 +974,29 @@ function followAndroidNativeSystemStep(payload) {
   if (typeof updatePlayerUi === 'function') updatePlayerUi();
 }
 
+// The place Android plays at now. A slow phone handles an answer or an event a second or two after Android
+// read its position; Android names that moment on the same phone's clock, and a playing song has gone on
+// since. Never past the song's end, nor past the end of the loop it is in. The position stands as sent when
+// an older app names no moment, and when the wait reads as impossible: the clock was set meanwhile.
+const ANDROID_NATIVE_POSITION_MAX_WAIT_MS = 10_000;
+
+function androidNativeSecondsNow(payload) {
+  const native = androidNativePlayback;
+  const read = Math.max(0, Number(payload.positionMs) || 0) / 1000;
+  const readAtMs = Number(payload.positionAtMs) || 0;
+  const waitedMs = Date.now() - readAtMs;
+  if (payload.state !== 'playing' || !readAtMs
+      || waitedMs < 0 || waitedMs > ANDROID_NATIVE_POSITION_MAX_WAIT_MS) return read;
+  const loopEnd = native.loop && read <= native.loop.endSeconds ? native.loop.endSeconds : 0;
+  const end = loopEnd || Math.max(0, Number(payload.durationMs) || 0) / 1000 || Infinity;
+  return Math.max(read, Math.min(end, read + waitedMs / 1000));
+}
+
 // Android reports the seek target from the moment it takes a seek; a position it sent before that
 // still names the old place and would pull the seekbar back, so it reads as the target.
 function androidNativeReportedSeconds(payload) {
   const native = androidNativePlayback;
-  const reported = Math.max(0, Number(payload.positionMs) || 0) / 1000;
+  const reported = androidNativeSecondsNow(payload);
   const hold = native.seekHold;
   if (!hold) return reported;
   if (hold.streamId !== native.streamId || performance.now() > hold.untilMs
@@ -1131,7 +1149,7 @@ function handleAndroidNativeCurrentItem(payload) {
   native.index = payload.currentIndex;
   native.streamId += 1;
   Object.assign(native.snapshot, {
-    currentTime: Math.max(0, Number(payload.positionMs) || 0) / 1000,
+    currentTime: androidNativeSecondsNow(payload),
     duration: Number(incoming.durationSeconds) || 0,
     src: incoming.src || '',
     ended: false,

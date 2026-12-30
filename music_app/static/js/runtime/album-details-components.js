@@ -463,9 +463,18 @@ function shownAlbumDetailsCoverActions(container) {
     || container.closest('.mobile-album-overview')?.querySelector(':scope > .mobile-album-actions') || null;
 }
 
+// Puts what stands beside [drawn] beside [kept], in place of what stood there. [kept] never leaves the page, not even
+// within this call: that alone drops a press, hover and focus.
+function writeAroundAlbumDetailsElement(kept, drawn) {
+  [...kept.parentNode.childNodes].forEach((node) => { if (node !== kept) node.remove(); });
+  const siblings = [...drawn.parentNode.childNodes];
+  const at = siblings.indexOf(drawn);
+  kept.before(...siblings.slice(0, at));
+  kept.after(...siblings.slice(at + 1));
+}
+
 // Puts [content] in the cover column around the buttons already shown, when it was built with the same buttons
-// (FTC-COVERS-019P: replaced under the pointer, they faded out and in, and a press on one was lost). The block and the
-// elements that hold it never leave the page, not even within this call: that alone drops a press, hover and focus.
+// (FTC-COVERS-019P: replaced under the pointer, they faded out and in, and a press on one was lost).
 // False, with nothing changed, when the buttons differ or the page holds them in another shape.
 function writeAroundAlbumDetailsCoverActions(container, content) {
   const next = content.querySelector('.album-artbox__overlay');
@@ -489,11 +498,7 @@ function writeAroundAlbumDetailsCoverActions(container, content) {
   }
   if (kept !== container || drawn !== content) return false;
   levels.forEach(([element, replacement]) => {
-    [...element.parentNode.childNodes].forEach((node) => { if (node !== element) node.remove(); });
-    const siblings = [...replacement.parentNode.childNodes];
-    const at = siblings.indexOf(replacement);
-    element.before(...siblings.slice(0, at));
-    element.after(...siblings.slice(at + 1));
+    writeAroundAlbumDetailsElement(element, replacement);
     if (element === shown) return;
     [...element.attributes].forEach(({ name }) => {
       // The stack's pointer tracking stays bound to the element, with the tilt it set.
@@ -815,6 +820,30 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const secondaryHtml = secondaryParts.join('') + tagHtml;
   const primary = layout === 'classic_bar' ? compactIdentity : (layout === 'editorial_canvas' ? album : stackedPrimary);
   return `<header class="album-details-header" data-album-details-layout="${layout}"><div class="album-details-header__identity"><div class="album-details-header__primary-row"><h3 class="album-details-header__primary" id="${titleId}" data-hover-label>${primary}</h3></div>${buildAlbumDetailsRomanizedArtistHtml(artistRomanized)}${layout === 'classic_bar' ? `<div class="album-details-header__tags">${releaseType ? `<span class="album-details-header__release-type">${releaseType}</span>` : ''}${tagHtml}</div>` : `<div class="album-details-header__secondary" id="${subtitleId}">${secondaryHtml}</div>`}</div>${actionHtml ? `<div class="album-details-header__actions">${actionHtml}</div>` : ''}${layout === 'classic_bar' ? `<div class="track-modal-subtitle" id="${subtitleId}"></div>` : ''}</header>`;
+}
+
+// The markup each header button block was built from: the page then writes the album's key on its buttons.
+const albumDetailsHeaderActionsBuilt = new WeakMap();
+
+// Writes the Album Details header. Buttons built the same stay on the page while the text around them changes: a save
+// changes the title or the year, and a click on Close met a button that had just been replaced.
+function writeAlbumDetailsHeader(container, html) {
+  const template = typeof container.replaceChildren === 'function' ? document.createElement('template') : null;
+  if (!template?.content) {
+    container.innerHTML = html;
+    return;
+  }
+  template.innerHTML = html;
+  const drawn = template.content.querySelector('.album-details-header__actions');
+  const built = drawn.outerHTML;
+  const shown = container.querySelector('.album-details-header__actions');
+  if (shown && albumDetailsHeaderActionsBuilt.get(shown) === built) {
+    shown.parentNode.dataset.albumDetailsLayout = drawn.parentNode.dataset.albumDetailsLayout;
+    writeAroundAlbumDetailsElement(shown, drawn);
+    return;
+  }
+  albumDetailsHeaderActionsBuilt.set(drawn, built);
+  container.replaceChildren(template.content);
 }
 
 // UI-ARTQ: the poor-art warning sits on the album art's top-right corner (desktop) or the album page

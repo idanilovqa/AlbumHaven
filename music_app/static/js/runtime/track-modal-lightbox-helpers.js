@@ -61,7 +61,7 @@ function renderTrackModalLoadingState(album) {
   if (!els.overlay || !album) return;
   if (typeof disposeAlbumTrackCreditMotion === 'function') disposeAlbumTrackCreditMotion(els.list);
   if (els.header && typeof buildTrackModalHeaderHtml === 'function') {
-    els.header.innerHTML = buildTrackModalHeaderHtml(album);
+    writeAlbumDetailsHeader(els.header, buildTrackModalHeaderHtml(album));
     if (typeof watchAlbumDetailsTitle === 'function') watchAlbumDetailsTitle(els.header);
     els = getTrackModalElements();
   } else {

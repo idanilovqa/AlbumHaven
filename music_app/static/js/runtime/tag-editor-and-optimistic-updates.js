@@ -2930,7 +2930,7 @@ function renderTrackModalRelease(album) {
     const rendered = renderedTrackModalHeaderHtml.get(els.header);
     if (typeof restoreAlbumDetailsTitle === 'function') restoreAlbumDetailsTitle(els.header.querySelector?.('.album-details-header__primary'));
     if (rendered?.built !== headerHtml || !isHtmlAroundMetadataPillList(els.header, rendered.around)) {
-      replaceHtmlKeepingOpenMetadataPillList(els.header, headerHtml);
+      replaceHtmlKeepingOpenMetadataPillList(els.header, headerHtml, writeAlbumDetailsHeader);
       writtenHeaderHtml = headerHtml;
       els = getTrackModalElements();
     }

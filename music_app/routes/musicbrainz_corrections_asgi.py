@@ -189,7 +189,8 @@ def _queue_progress(value: object) -> dict[str, int] | None:
 
 def _queue_section(result: Mapping[str, object]) -> dict[str, object]:
     """A section's kinds with their counts, and the first pages read with them."""
-    return {"kinds": [{field: row.get(field) for field in ("kind", "albums", "rows")} for row in result.get("kinds") or ()],
+    return {"kinds": [{**{field: row.get(field) for field in ("kind", "albums", "rows")},
+                       **({"in_both": row["in_both"]} if row.get("in_both") else {})} for row in result.get("kinds") or ()],
             "pages": {kind: _queue_page(page) for kind, page in (result.get("pages") or {}).items()}}
 
 

@@ -11,6 +11,7 @@ from typing import Any
 
 from psycopg.rows import dict_row
 
+from music_app.services.edits_queue_both_sections import BOTH
 from music_app.services.edits_queue_states import QueueFilter
 from music_app.services.loose_track_states import (
     CHANGES as _CHANGES, FOLDERS_HELD_SQL, HELD_SQL, HOLD_TRACK_SQL, held_folders_sql, keys_of, listed_keys,
@@ -70,15 +71,19 @@ def match_of_sql(source: str) -> str:
 
 
 _COUNTS_SQL = _active_library_cte() + f"""
-    select changes.queue_section as section,
-           count(distinct changes.track_id) filter (where changes.leaves_at > %(now)s) as tracks,
-           count(*) filter (where changes.leaves_at > %(now)s) as rows,
-           -- Also those that left the queue: the writer's list holds them.
-           count(*) filter (where {LOOSE_WRITTEN_NOW_SQL}) as due
-    from active_library
-    join {_CHANGES} changes on changes.library_id = active_library.library_id
-    where changes.leaves_at > %(now)s or changes.pending_write in ('approved', 'auto')
-    group by changes.queue_section
+    select count(*) filter (where tracks.review > 0) as review_tracks, sum(tracks.review) as review_rows,
+           count(*) filter (where tracks.applied > 0) as applied_tracks, sum(tracks.applied) as applied_rows,
+           count(*) filter (where tracks.review > 0 and tracks.applied > 0) as both_tracks, sum(tracks.due) as due
+    from (
+      select count(*) filter (where changes.queue_section = 'review' and changes.leaves_at > %(now)s) as review,
+             count(*) filter (where changes.queue_section = 'applied' and changes.leaves_at > %(now)s) as applied,
+             -- Also those that left the queue: the writer's list holds them.
+             count(*) filter (where {LOOSE_WRITTEN_NOW_SQL}) as due
+      from active_library
+      join {_CHANGES} changes on changes.library_id = active_library.library_id
+      where changes.leaves_at > %(now)s or changes.pending_write in ('approved', 'auto')
+      group by changes.track_id
+    ) tracks
 """
 # The page's tracks first, in the order of the queue's index; then each one's changes of the section by its key.
 _PAGE_AFTER = """(%(after_title)s::text is null
@@ -329,10 +334,13 @@ class LooseTrackEdits:
             return int(write_many(connection, statement, params)["written"])
 
     def counts(self, *, now: datetime) -> tuple[dict[str, tuple[int, int]], int]:
-        """How many loose tracks and changes each section lists, and how many changes Write to files writes now."""
-        counted = self._rows(_COUNTS_SQL, {"now": now, "may_write": self._may_write})
-        return ({str(row["section"]): (int(row["tracks"]), int(row["rows"])) for row in counted if row["tracks"]},
-                sum(int(row["due"]) for row in counted))
+        """How many loose tracks and changes each section lists, how many tracks stand in both, with no changes of
+        their own there, and how many changes Write to files writes now."""
+        counted = self._rows(_COUNTS_SQL, {"now": now, "may_write": self._may_write})[0]
+        listed = {section: (int(counted[f"{section}_tracks"]), int(counted[f"{section}_rows"] or 0))
+                  for section in ("review", "applied")}
+        return ({section: numbers for section, numbers in {**listed, BOTH: (int(counted["both_tracks"]), 0)}.items()
+                 if numbers[0]}, int(counted["due"] or 0))
 
     def page(self, *, section: str, after: tuple[str, int] | None, limit: int, now: datetime,
              queue_filter: QueueFilter | None = None) -> tuple[list[dict[str, object]], bool]:

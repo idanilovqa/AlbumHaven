@@ -372,12 +372,18 @@ class Tries:
         self.items = {item["item"]: item for item in due}
         self.started, self.left, self.waits, self.asked = [], [], [], 0
 
-    def start(self, *, account_id, albums, loose, anew, now):
-        self.started.append((account_id, albums, loose, anew))
-        return frozenset() if anew else frozenset(key for key, item in self.items.items() if item["attempts"])
+    def start_all(self, *, account_id, anew, now, limit):
+        self.started.append((account_id, None, None, anew))
+        # None: the writer reads the first page from the test's repository.
+        return None, frozenset() if anew else frozenset(key for key, item in self.items.items() if item["attempts"])
 
-    def due(self, *, now, limit):
+    def start(self, *, account_id, albums, loose, now):
+        self.started.append((account_id, albums, loose, True))
+
+    def due(self, *, now, limit, done):
         self.asked += 1
+        if done:
+            self.done(done)
         return [dict(item) for item in self.items.values() if item["next_at"] <= now][:limit]
 
     def failed(self, *, library_id, account_id, rows, tried, reason, now, album_id=None, track_id=None):
@@ -1927,8 +1933,11 @@ def test_a_loose_track_whose_file_is_gone_or_is_not_saved_stays_owed(monkeypatch
 
     _run(writer, actor_account_id=7, total_rows=2)
 
-    assert loose_edits.marked == [] and loose_history == []
-    assert writer.progress()["failed"] == 2
+    assert loose_edits.marked == [] and writer.progress()["failed"] == 2
+    # A refused save has its own entry; for a file that is gone nothing was saved, so the writer tells of it.
+    [(entry, account)] = loose_history
+    assert (entry["event_type"], entry["message"], entry["file_names"], account) == (
+        "musicbrainz_write_failed", "Title: Harbuor Glass → Harbour Glass", [], 7)
 
 
 def test_an_undo_puts_the_old_title_back_and_writes_nothing_else(monkeypatch, saves, loose_edits, loose_history):
@@ -2075,11 +2084,11 @@ def test_what_a_stopped_write_never_came_to_goes_on_with_what_was_approved_when_
 def test_a_started_write_is_kept_before_its_first_file_and_a_run_that_breaks_off_leaves_the_rest_to_it(
         monkeypatch, tries):
     order = []
-    tries.start = lambda **started: order.append(started) or frozenset()
+    tries.start_all = lambda **started: order.append(started) or (None, frozenset())
     asked = _failing_saves(monkeypatch, 1, 2, 3)
     monkeypatch.setattr(tries, "done", lambda done: order.append(done))
     _run(_writer(monkeypatch, Repository(FOUR_ALBUMS)), actor_account_id=7, total_rows=12)
-    assert order == [{"account_id": 7, "albums": None, "loose": None, "anew": True, "now": NOW}]
+    assert order == [{"account_id": 7, "anew": True, "now": NOW, "limit": writer_module._PAGE}]
     assert len(asked) == 3
 
 
@@ -2098,10 +2107,12 @@ def test_no_try_is_made_or_counted_while_a_scan_runs_writing_is_off_or_a_write_i
 
 def test_a_drive_that_is_away_is_looked_at_once_and_counts_no_try(monkeypatch, tries, drives, saves):
     drives.state["/fixture"] = False
-    for number in range(5, 9):
-        tries.items[f"album:{number}"] = _again(f"album:{number}")
+    albums = {key: {**ALBUM, "album_id": number} for number, key in enumerate(FOUR_ALBUMS, start=5)}
+    for key, album in albums.items():
+        item = f"album:{album['album_id']}"
+        tries.items[item] = _again(item, album_key=key, album_id=album["album_id"])
     clock = {"now": NOW}
-    writer = _writer(monkeypatch, Repository())
+    writer = _writer(monkeypatch, Repository(albums))
     writer._now = lambda: clock["now"]
     _retry(writer)
     assert (saves, drives.looked) == ([], ["/fixture"])
@@ -2137,7 +2148,8 @@ def test_a_song_left_out_of_a_save_is_the_only_one_tried_again(monkeypatch, trie
     assert [row["proposed_value"] for row in tries.items["album:5"]["rows"]] == ["Lantern Song"]
 
 
-def test_a_loose_track_is_tried_again_and_says_why_it_was_not_written(monkeypatch, tries, drives, loose_edits, logged):
+def test_a_loose_track_is_tried_again_and_says_why_it_was_not_written(
+        monkeypatch, tries, drives, loose_edits, logged, loose_history):
     busy = "Its file is in use."
     scopes = _refusing(monkeypatch, busy, busy, "Its file is read-only.", None)
     loose_edits.owed.append(_loose_due())
@@ -2163,6 +2175,61 @@ def test_an_undone_loose_change_is_not_tried_again(monkeypatch, tries, drives, l
     loose_edits.owed.append(_loose_due(put_back=True))
     _retry(_writer(monkeypatch, Repository({})))
     assert saves == [] and tries.items == {}
+
+
+def test_what_a_write_wrote_is_taken_off_with_the_next_look_or_before_the_next_write_starts(
+        monkeypatch, tries, drives, saves):
+    writer = _writer(monkeypatch, Repository())
+    _run(writer, actor_account_id=7, total_rows=3)
+    assert tries.left == [], "no statement of its own"
+    _retry(writer)
+    _retry(writer)
+    assert tries.left == [{"album:5": None}]
+
+    _run(writer, actor_account_id=7, total_rows=3)
+    order = []
+    tries.done, tries.start_all = order.append, lambda **_started: order.append("start") or (None, frozenset())
+    _run(writer, actor_account_id=7, total_rows=3)
+    assert order == [{"album:5": None}, "start"]
+
+
+@pytest.mark.parametrize("compared", [True, False], ids=["compared again", "stopped before it was compared again"])
+def test_an_app_that_stops_before_the_next_look_writes_nothing_twice_and_takes_the_written_album_off(
+        monkeypatch, tries, drives, saves, logged, compared):
+    repository = Repository()
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=3)
+    assert len(saves) == 1 and tries.left == []
+    told = list(logged)
+
+    # The start kept the album and nothing took it off. Its rows left the queue with the write's own comparison, or do
+    # with the one its changed files ask for.
+    tries.items["album:5"] = _again(rows=None, attempts=0)
+    written = {**ALBUM, "rows": []}
+    repository.albums["lumor"] = written if compared else {
+        **ALBUM, "rows": [{**row, "marked": True} for row in ALBUM["rows"]]}
+    refresh = repository.refresh
+
+    def compare(*, album_ids):
+        refresh(album_ids=album_ids)
+        repository.albums["lumor"] = written
+
+    monkeypatch.setattr(repository, "refresh", compare)
+    restarted = _writer(monkeypatch, repository)
+    _retry(restarted)
+    assert (len(saves), logged, tries.items) == (1, told, {})
+    assert tries.left == [{"album:5": None}]
+
+
+def test_an_app_that_stops_before_the_next_look_writes_no_loose_track_twice(
+        monkeypatch, tries, drives, loose_edits, saves):
+    loose_edits.owed.append(_loose_due())
+    _run(_writer(monkeypatch, Repository({})), actor_account_id=7, total_rows=1)
+    assert len(saves) == 1 and tries.left == []
+    tries.items["track:7"] = _again("track:7", album_id=None, track_id=7, attempts=0, rows=[
+        {"field": "title", "current_value": "Harbuor Glass", "proposed_value": "Harbour Glass"}])
+    loose_edits.owed.clear()  # Written: nothing is owed.
+    _retry(_writer(monkeypatch, Repository({})))
+    assert len(saves) == 1 and tries.items == {}
 
 
 def test_the_writers_minute_asks_for_due_tries_once_and_reads_nothing_of_the_queue(monkeypatch, tries, drives):

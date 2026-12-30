@@ -2470,6 +2470,55 @@ test('updateOpenTrackModalAfterTagEdit retains the hydrated modal when an empty 
   );
 });
 
+for (const modalOpen of [true, false]) {
+  test(`a saved album that left the page never gives way to another album of the page (Album Details ${modalOpen ? 'open' : 'closed'})`, async () => {
+    const context = loadHelpers();
+    const trackPath = 'D:\\Synthetic Music\\Quillmere\\North Shore\\01.flac';
+    const originalAlbum = {
+      key: 'quillmere::north shore', name: 'North Shore', album_artist: 'Quillmere', year: 2026, tracks: [{ path: trackPath }],
+    };
+    const savedAlbum = { ...originalAlbum, key: 'quillmere collective::north shore', album_artist: 'Quillmere Collective' };
+    // A gallery card: it lists no tracks.
+    const otherAlbum = {
+      key: 'quillmere::south shore', name: 'South Shore', album_artist: 'Quillmere', year: 2026, track_count_preview: 2, preview_only: true, tracks: [],
+    };
+    const group = { artist: 'Quillmere', albums: [otherAlbum] };
+    Object.assign(context.state, {
+      ui: { viewStateRevision: 7 }, modalReleases: modalOpen ? [savedAlbum] : [], modalReleaseIndex: 0,
+      view: { ...context.state.view, selected_artist: 'Quillmere', artist_groups: [group], primary_artist_groups: [group], family_artist_groups: [] },
+    });
+    const drawn = [];
+    const aliased = [];
+    context.document.getElementById = (id) => (id === 'track-modal' ? { hidden: !modalOpen } : null);
+    context.getAlbumRequestKey = (album) => String(album?.key || '');
+    context.getAlbumIdentity = (album) => String(album?.key || '');
+    context.getAlbumReleaseSet = (album) => ({ releases: [album], selectedIndex: 0 });
+    context.renderTrackModalRelease = (album) => drawn.push(album.name);
+    context.cacheHydratedTrackModalAlbum = (_key, album, options = {}) => {
+      if (Array.from(options.aliases || []).includes(originalAlbum.key)) aliased.push(album.name);
+    };
+    context.buildApiUrl = () => '/view-data?artist=Quillmere';
+    context.showRepairAlert = () => {};
+    let refreshes = 0;
+    context.fetchAndRender = async () => { refreshes += 1; return true; };
+
+    await context.watchSaveTask('album-artist-task', {
+      originalAlbum,
+      originatingViewStateRevision: 7,
+      tagEdits: { [trackPath]: { artist: 'Quillmere Collective', album_artist: 'Quillmere Collective' } },
+      terminalPayload: {
+        ok: true, save_task_id: 'album-artist-task', save_task_status: 'completed', requires_view_refresh: true,
+        inventory_mutation_revision: 2, destination_artist: 'Quillmere Collective', destination_album_key: savedAlbum.key,
+      },
+    });
+
+    assert.equal(refreshes, 1, 'the page was drawn again from the server');
+    assert.deepEqual(drawn, []);
+    assert.deepEqual(aliased, [], 'the old key opens no other album');
+    if (modalOpen) assert.strictEqual(context.state.modalReleases[context.state.modalReleaseIndex], savedAlbum);
+  });
+}
+
 test('updateOpenTrackModalAfterTagEdit refreshes same-count membership aliases while modal is closed', () => {
   const context = loadHelpers();
   const retainedPath = 'D:\\Synthetic Music\\Rarity Artist\\Two Tracks\\01 Retained.mp3';

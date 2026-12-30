@@ -25,7 +25,7 @@ const SHEET_WAIT_MS = 150_000;
 // app itself. The fixture compares the album in its own process, so the running app never hands it to its sheet
 // writer; a start of the app does, by the writer's catch-up of the albums it missed. Waited for by the sheet's file
 // and its Log History entry, so no case's first look depends on when the writer happens to run.
-async function waitForAutomaticSheet({ settingsModalAppBarActions, utilityLogHistoryActions, utilityTabBarActions }) {
+async function waitForAutomaticSheet({ galleryActions, settingsModalAppBarActions, utilityLogHistoryActions, utilityTabBarActions }) {
   const sheet = `${fixture.album}.cue`;
   const started = Date.now();
   let folder = [];
@@ -37,9 +37,17 @@ async function waitForAutomaticSheet({ settingsModalAppBarActions, utilityLogHis
     await new Promise((resolve) => { setTimeout(resolve, 1000); });
   }
   console.log(`[one-file-sheet-wait] {"ms": ${Date.now() - started}}`);
-  await settingsModalAppBarActions.openSettings();
+  // The entry follows the file once the write is stored, and Log History lists what there was when it opened: opened anew
+  // until it has the entry.
   try {
-    await readHistoryEntry({ utilityLogHistoryActions, utilityTabBarActions }, 'MusicBrainz CUE sheet written');
+    await expect(async () => {
+      await galleryActions.goto();
+      await galleryActions.waitForGalleryReady();
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('log-history');
+      await utilityLogHistoryActions.waitForReady();
+      await utilityLogHistoryActions.selectEntryByAction('MusicBrainz CUE sheet written', { timeout: 5_000 });
+    }).toPass({ timeout: 60_000, intervals: [1_000] });
   } catch (error) {
     throw new Error(`The CUE sheet "${sheet}" is in the album's folder, but Log History has no "MusicBrainz CUE `
       + `sheet written" entry for it: ${String(error?.message || error).split('\n')[0]}`);
@@ -63,7 +71,7 @@ async function setUp({ appBarActions, galleryActions, managedAppLifecycle, ...hi
   await managedAppLifecycle.restart();
   await galleryActions.goto();
   await galleryActions.waitForGalleryReady();
-  await waitForAutomaticSheet(history);
+  await waitForAutomaticSheet({ galleryActions, ...history });
 }
 
 test.afterEach(async ({ appBarActions, galleryActions, managedAppLifecycle }) => {

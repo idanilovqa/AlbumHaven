@@ -62,6 +62,8 @@ class OpeningWithoutServerTest {
 
         phone.setServerGone(false)
         phone.waitShowing(app, "the line gone by itself", LINE_GOES_MS) { !phone.visible(app, LINE) }
+        // The page has already changed; the phone's screen draws it a moment later.
+        Thread.sleep(SETTLE_MS)
         phone.picture("opening-saved-page-server-back")
     }
 
@@ -163,6 +165,8 @@ class OpeningWithoutServerTest {
         waitOwnRetry(app, "opening-too-old-page")
         phone.setServerGone(false)
         waitPage(app, "the library by itself", PLAYER)
+        waitStarted(app)
+        Thread.sleep(SETTLE_MS)
         phone.picture("opening-too-old-page-server-back")
     }
 
@@ -203,6 +207,8 @@ class OpeningWithoutServerTest {
         assertTrue("tap on Retry", phone.instrumentation.pressScreen(button.centerX(), button.centerY()))
         waitPage(app, "the library", PLAYER)
         assertEquals("the address loaded", phone.origin + NEVER_KEPT, phone.js(app, "performance.getEntriesByType('navigation')[0].name"))
+        waitStarted(app)
+        Thread.sleep(SETTLE_MS)
         phone.picture("opening-never-kept-server-back")
     }
 

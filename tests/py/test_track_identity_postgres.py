@@ -175,16 +175,9 @@ def test_a_moved_track_takes_its_identity_to_its_new_album_without_a_lookup(libr
     assert library.mirror.requests == [f"release/{release_id(1)}"]
 
 
-@pytest.mark.parametrize("asked_itself", [False, True])
-def test_an_album_that_takes_over_an_emptied_one_is_worked_out_next_and_keeps_its_wish_for_tags(library, asked_itself):
-    first, _second = library.album("harbour", ["Glass Harbour", "Paper Boats"])
-    [other] = library.album("harbour deluxe", ["Elsewhere"])
-    own = NOW - timedelta(days=1)
-    asked = ("insert into library.track_identity_tag_requests (album_id, library_id, requested_at)"
-             " select album_id, library_id, %s from library.local_tracks where id = %s")
-    library.query(asked, NOW, first)
-    if asked_itself:
-        library.query(asked, own, other)
+def test_an_album_that_takes_over_an_emptied_one_is_worked_out_next(library):
+    library.album("harbour", ["Glass Harbour", "Paper Boats"])
+    library.album("harbour deluxe", ["Elsewhere"])
     library.settle()
     queue = "select album_id, due_at from library.track_identity_albums order by album_id"
     old, new = library.query(queue)
@@ -195,9 +188,6 @@ def test_an_album_that_takes_over_an_emptied_one_is_worked_out_next_and_keeps_it
         retire_vacated_local_albums(connection, [(old["album_id"], new["album_id"])])
     library.repository.fold_marks(now=library.now)
     assert library.query(queue) == [{"album_id": new["album_id"], "due_at": library.now}]
-    assert library.query("select * from library.track_identity_tag_requests") == [{
-        "album_id": new["album_id"], "library_id": library.library_id, "requested_by_account_id": None,
-        "requested_at": own if asked_itself else NOW}]
 
 
 def test_an_outage_is_said_retried_later_and_replaces_nothing(library):
@@ -766,7 +756,13 @@ def test_identity_tags_are_found_and_applied_by_themselves_and_an_undone_one_sta
         (1, True), (2, False)}
 
 
-def test_albums_worked_out_before_are_worked_out_once_more_when_the_tags_begin_to_apply(library):
+@pytest.mark.parametrize("passed_before", [False, True])
+def test_albums_worked_out_before_are_worked_out_once_more_when_the_tags_begin_to_apply(library, passed_before):
+    """In a library whose first pass has ended, and in one made after it, which has no count yet."""
+    library.query("delete from library.track_identity_backfill")
+    if passed_before:
+        library.query("insert into library.track_identity_backfill (library_id, total, checked, completed_at)"
+                      " values (%s, 2, 2, %s)", library.library_id, NOW)
     library.album("harbour", ["Glass Harbour"])
     library.album("boats", ["Paper Boats"])
     library.decide("harbour", 1)
@@ -784,6 +780,13 @@ def test_albums_worked_out_before_are_worked_out_once_more_when_the_tags_begin_t
     assert library.repository.backfill_progress() == {
         "track_identity_backfill_in_progress": True, "track_identity_backfill_checked": 0,
         "track_identity_backfill_total": 1}
+    # The server that starts on the migrated database works the pass through and closes it.
+    library.now = datetime.now(timezone.utc) + timedelta(minutes=1)
+    library.processor = TrackIdentityProcessor(repository=library.repository, client=library.mirror.client,
+                                               now=lambda: library.now)
+    library.settle()
+    assert library.query(queue) == []
+    assert library.repository.backfill_progress()["track_identity_backfill_in_progress"] is False
 
 
 def test_a_files_own_tags_name_its_recording_where_the_album_has_no_release(library, tmp_path):

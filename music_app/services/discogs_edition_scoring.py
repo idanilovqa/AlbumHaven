@@ -34,9 +34,11 @@ _CERTAIN = frozenset({"track_list", "track_count"})
 # A partial fit still holds this share of the album's songs, and at least two of them.
 _PARTIAL_SHARE = 0.6
 _LENGTHS_ALONE_TRACKS = 3
-# A release of another title is the album from this many songs of the same titles, or from this many of the same lengths.
+# A release of another title is the album from this many songs of the same titles, or from this many of the same lengths,
+# each this close in seconds: a song sung again in another language is mostly further off.
 _FEWEST_SAME_SONGS = 3
 _FEWEST_SAME_LENGTHS = 5
+_SAME_LENGTH_SECONDS = 2
 # One file's length against a whole release's: gaps and transfers differ by less.
 _ONE_FILE_SHARE = 0.05
 _TITLES_NAMED = 5
@@ -211,17 +213,22 @@ def _best_reading(album, release, agreement) -> tuple | None:
 
 def same_songs(album: dict[str, object], release: dict[str, object]) -> str | None:
     """Whether a release of the album's artist under another title (translated, misspelt) holds the album's songs, as
-    many as the files: "album" when it is the album, its lengths agreeing too, or alone from five songs (titles in
-    another language); "songs" when only the titles agree, so another edition of it may be; None when it does not."""
+    many as the files: "album" when it is the album, its lengths agreeing too, or every length alone within 2 s from
+    five songs (titles in another language or script, or none in the files); "songs" when only the titles agree, so
+    another edition of it may be; None when it does not."""
     local, tracks = marked_files(album.get("tracks") or [], album.get("title")), release.get("tracks") or []
     if len(local) != len(tracks) or len(local) < _FEWEST_SAME_SONGS or mostly_other_recordings(local, tracks):
         return None
     signals = album_signals({**album, "tracks": local}, {"tracks": tracks})
     if _another_part(album, release, signals):
         return None
+    # Titles that cannot be compared count as agreeing in the signals once the lengths do ("lengths_only").
+    if "lengths_only" in signals or not _CERTAIN <= signals:
+        return "album" if len(local) >= _FEWEST_SAME_LENGTHS and all(
+            file.get("duration_seconds") and track.get("length") and abs(
+                float(file["duration_seconds"]) - float(track["length"]) / 1000) <= _SAME_LENGTH_SECONDS
+            for file, track in zip(local, tracks)) else None
     in_place = lengths_agree_in_place(local, tracks)
-    if not _CERTAIN <= signals:
-        return "album" if in_place and len(local) >= _FEWEST_SAME_LENGTHS else None
     # At other lengths a live album of the same songs, or the studio one of a live one, is another album.
     if not in_place and whole_performance(local, album.get("title")) != whole_performance(
             tracks, *_album_names(release, tracks)):

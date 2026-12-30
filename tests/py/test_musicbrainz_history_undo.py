@@ -166,7 +166,7 @@ def test_an_undo_that_cannot_be_done_speaks_of_a_full_disc_as_a_disc_and_of_bonu
     from music_app.services.musicbrainz_history_undo import _TAKE_APART_SQL, HistoryUndo
     from music_app.services.scoped_relation_projection import _CONTEXT
 
-    row = {"state": "apart", "reason": "album_changed", "applied": False, "album_key": key, "album_title": title,
+    row = {"id": 7, "state": "apart", "reason": "album_changed", "applied": False, "album_key": key, "album_title": title,
            "edition": edition, "disc_of_release": disc_of_release}
     record = {"kind": "bonus_join", "ids": [7], "undo_ref": "bonus_join:7", "undone": False, "library_id": 1,
               "album_key": key, "album": {"album_title": title, "artist_name": "Band"}, "rows": [row]}
@@ -226,7 +226,8 @@ def test_a_join_taken_apart_queues_the_drain_of_what_it_left_for_the_gallery_onc
     monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain",
                         lambda used: done.append(("drain", used)))
     record = {"kind": "bonus_join", "ids": [7], "undo_ref": "bonus_join:7", "undone": False, "library_id": 1,
-              "album_key": "fixture band|harbor lights extras", "rows": [{"album_title": "Harbor Lights Extras"}],
+              "album_key": "fixture band|harbor lights extras",
+              "rows": [{"id": 7, "album_title": "Harbor Lights Extras"}],
               "album": {"album_title": "Harbor Lights Extras"}}
 
     for changed, expected in ((("a", "b"), ["published", "committed", ("drain", config)]), ((), ["committed"])):

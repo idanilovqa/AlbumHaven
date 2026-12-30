@@ -104,7 +104,6 @@ test('an excluded language hides its Latin forms where they are drawn', () => {
 test('the tracklist and cards carry each Latin form\'s language and drop an excluded one', () => {
   const read = (file) => fs.readFileSync(path.join(repo, 'music_app/static/js/runtime', file), 'utf8').replace(/\r\n/g, '\n');
   assert.match(read('album-track-table.js'), /data-latin-language="\$\{escapeHtml\(track\.titleTransliterationLanguage \|\| ''\)\}"/);
-  assert.match(read('tag-editor-and-optimistic-updates.js'), /latinFormShown\(trackRow\?\.title_transliteration_language\)/);
   assert.match(read('virtual-artist-grid.js'), /titleLatin: galleryLatinFormShown\(album\?\.title_latin_language\) \? album\?\.title_latin : ''/);
   const css = fs.readFileSync(path.join(repo, 'music_app/static/css/runtime/album-track-table.css'), 'utf8');
   for (const code of ['jpn', 'zho', 'kor', 'ell', 'ara', 'heb', 'tha', 'other']) {

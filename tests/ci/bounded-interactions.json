@@ -19414,7 +19414,7 @@
     },
     {
       "id": "py:routes/musicbrainz_corrections_writer_asgi.py#MusicBrainzCorrectionsWriter._run_writer",
-      "action": "Write approved library data corrections to files, one album at a time; every file, tag and Log History write runs off the event loop (first measured budget; the counts are repository calls through the contract's stand-ins, not SQL statements; every counter equal at 20 and 160000 tracks, and 7 + 16 per album written)",
+      "action": "Write approved library data corrections to files, one album at a time; every file, tag and Log History write runs off the event loop (first measured budget; the counts are repository calls through the contract's stand-ins, not SQL statements; every counter equal at 20 and 160000 tracks, and 6 + 16 per album written)",
       "entrypoints": [
         "py:music_app/routes/musicbrainz_corrections_writer_asgi.py#MusicBrainzCorrectionsWriter._run_writer:background:task"
       ],
@@ -19432,7 +19432,7 @@
         "production": 160000
       },
       "budgets": {
-        "sql_statements": 23,
+        "sql_statements": 22,
         "returned_rows": 55,
         "affected_rows": 10,
         "builder_calls": 1,

@@ -309,6 +309,10 @@ def test_the_albums_songs_under_another_title_are_told_by_titles_and_lengths_or_
     assert same_songs(album(), release(title="Other")) == "album"
     assert same_songs(album(five), release(abroad, title="Other")) == "album", "titles in another language"
     assert same_songs(album(), release(abroad[:4], title="Other")) is None, "four lengths alone are too few"
+    for script in (abroad, [(f"Sang {number}", seconds) for number, (_title, seconds) in enumerate(five)]):
+        for apart, found in ((2, "album"), (3, None)):
+            near = [*script[:4], (script[4][0], script[4][1] + apart)]
+            assert same_songs(album(five), release(near, title="Other")) == found, "alone, every length is within 2 s"
     longer = release([(title, seconds - 11) for title, seconds in SONGS], title="Other")
     assert same_songs(album(), longer) == "album", "every file longer by a few seconds"
     assert same_songs(album(), release([(title, seconds - 11) for title, seconds in SONGS], title="Other (Live)")) is None

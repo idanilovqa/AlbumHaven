@@ -1029,20 +1029,22 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   const infoAt = markup.indexOf('data-artist-info-trigger');
   const countryAt = markup.indexOf('Russia');
   const countAt = markup.indexOf('4 albums');
-  const firstGenreAt = markup.indexOf('Heavy Metal');
+  // Genre labels read in lower case, whatever the source's spelling.
+  const firstGenreAt = markup.indexOf('heavy metal');
   assert.ok(nameAt >= 0 && nameAt < infoAt && infoAt < countryAt && countryAt < countAt && countAt < firstGenreAt);
-  assert.match(markup, /gallery-bar__title[\s\S]*data-artist-info-trigger[\s\S]*data-gallery-context-metadata[\s\S]*Russia[\s\S]*<\/div>[\s\S]*<span class="gallery-bar__summary"[\s\S]*4 albums[\s\S]*Heavy Metal/);
+  assert.match(markup, /gallery-bar__title[\s\S]*data-artist-info-trigger[\s\S]*data-gallery-context-metadata[\s\S]*Russia[\s\S]*<\/div>[\s\S]*<span class="gallery-bar__summary"[\s\S]*4 albums[\s\S]*heavy metal/);
   assert.match(markup, /class="ui-metadata-pill ui-metadata-pill--country"[^>]*>Russia</);
   // Line two, desktop and phone alike, holds only the highest-ranked genre (the info panel lists more).
   assert.equal((markup.match(/ui-metadata-pill--genre/g) || []).length, 2, 'one top genre on each of the two summary lines');
-  assert.match(markup, />Heavy Metal</);
-  assert.doesNotMatch(markup, /Power Metal|Hard Rock|Fourth Genre/);
+  assert.match(markup, />heavy metal</);
+  assert.doesNotMatch(markup, /Power Metal|Hard Rock|Fourth Genre/i);
   assert.doesNotMatch(markup, /gallery-bar__actions[\s\S]*MusicBrainz/);
   // The information panel keeps the country and up to three genres.
   const panelMetadata = requireContract(context, 'buildGalleryArtistInfoMetadataHtml')(projection);
   assert.match(panelMetadata, /^<span class="ui-metadata-pill ui-metadata-pill--country">Russia<\/span>/);
   assert.equal((panelMetadata.match(/ui-metadata-pill--genre/g) || []).length, 3);
-  assert.doesNotMatch(panelMetadata, /Fourth Genre/);
+  assert.match(panelMetadata, />heavy metal<[\s\S]*>power metal<[\s\S]*>hard rock</);
+  assert.doesNotMatch(panelMetadata, /Fourth Genre/i);
   assert.match(galleryMainInteractionsSource, /buildGalleryArtistInfoMetadataHtml\(group\.artist_musicbrainz\)/);
 
   assert.match(buttonComponentCssSource, /\.ui-metadata-pill\s*\{[^}]*display:\s*inline-flex/s);
@@ -1059,9 +1061,9 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   assert.match(markup, /data-gallery-context-metadata><span class="gallery-bar__artist-country"><span class="ui-metadata-pill ui-metadata-pill--country">Russia<\/span><\/span><\/span>/,
     'the first line ends with the country pill');
   // Owner (ARTIST-HEADER-LABELS, 2026-11-24): the phone's second line is the count and only the top genre.
-  assert.match(markup, /data-gallery-context-mobile-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">Heavy Metal<\/span><\/span><\/span><\/span>/,
+  assert.match(markup, /data-gallery-context-mobile-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">heavy metal<\/span><\/span><\/span><\/span>/,
     'mobile line two carries the count and only the top genre');
-  assert.match(markup, /data-gallery-context-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">Heavy Metal<\/span><\/span><\/span><\/span>/,
+  assert.match(markup, /data-gallery-context-summary><span class="gallery-bar__summary-count">4 albums<\/span><span class="gallery-bar__artist-genres"><span class="gallery-bar__artist-genre"><span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">heavy metal<\/span><\/span><\/span><\/span>/,
     'desktop line two, like the phone\'s, carries the count and only the top genre');
   assert.doesNotMatch(galleryMainCssSource, /\.gallery-bar__artist-country::before\s*\{[^}]*content:/s);
   // Owner (2026-12-01): one fat dot, owned by the genres group and shown only before a visible genre; no dot
@@ -1261,7 +1263,7 @@ test('GalleryBar shows no genre pill or text for an artist with no genre and nev
     contextKind: 'family', primaryArtist: 'Kipelov', artistCount: 2, albumCount: 6,
     artist_musicbrainz: { country: 'Russia', genres: ['Heavy Metal'] },
   });
-  assert.doesNotMatch(family, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/);
+  assert.doesNotMatch(family, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/i);
 
   const familyHeader = requireContract(context, 'buildFamilyArtistHeaderHtml')({
     artist: 'Kipelov', albumCount: 4,
@@ -1271,8 +1273,8 @@ test('GalleryBar shows no genre pill or text for an artist with no genre and nev
     label: 'Family', albumCount: 2,
     artist_musicbrainz: { country: 'Russia', genres: ['Heavy Metal'] },
   });
-  assert.doesNotMatch(familyHeader, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/);
-  assert.doesNotMatch(separator, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/);
+  assert.doesNotMatch(familyHeader, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/i);
+  assert.doesNotMatch(separator, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/i);
 });
 
 test('stored artist metadata survives the existing sticky-context projection into current owners', () => {

@@ -533,7 +533,7 @@ async function undecidedHarbourline(fixture) {
   ]);
 }
 
-// These cases match their album themselves, once their own files are scanned: nothing is seeded before the app
+// These cases seed or match their album themselves, once the app runs: nothing is seeded before it
 // starts. They are listed so their app runs with the MusicBrainz workers on, as every "musicbrainz:" case's does.
 const seedsItself = async () => {};
 
@@ -545,6 +545,8 @@ const CASES = {
   'FTC-MBID-052': seedsItself,
   'FTC-MBID-061': seedsItself,
   'FTC-MBID-010': seedsItself,
+  'FTC-MBID-017': seedsItself,
+  'FTC-MBID-018': seedsItself,
   'FTC-MBID-036': seedsItself,
   'FTC-MBID-055': seedsItself,
   'FTC-MBID-063': seedsItself,
@@ -563,7 +565,8 @@ const CASES = {
       mbid: '0e2e0001-0000-4000-8000-000000000001', name: 'Compilation Signal Lead',
       country: { code: 'FI', name: 'Finland' },
       genres: [
-        { name: 'progressive rock', voteCount: 12 }, { name: 'art rock', voteCount: 8 },
+        // Stored with capitals: every genre label reads in lower case.
+        { name: 'Progressive Rock', voteCount: 12 }, { name: 'art rock', voteCount: 8 },
         { name: 'doom metal', voteCount: 4 }, { name: 'folk rock', voteCount: 2 },
         { name: 'melancholy', voteCount: 100, isGenre: false },
       ],
@@ -583,7 +586,7 @@ const CASES = {
     await fixture.renamedMatchedArtist('Solo Voice', 'Zero Vote Artist', 'Zero Vote Album', {
       mbid: '0e2e0001-0000-4000-8000-000000000016', name: 'Zero Vote Artist',
       country: { code: 'FI', name: 'Finland' }, genres: [
-        { name: 'dark wave', voteCount: 0 }, { name: 'ambient', voteCount: 0 },
+        { name: 'Dark Wave', voteCount: 0 }, { name: 'Ambient', voteCount: 0 },
       ], discogsArtistId: 424242,
     });
     await fixture.renamedMatchedArtist('Onségen Ensemble', 'Quillmere Duo', 'First Embers', {
@@ -845,8 +848,10 @@ const STAND_IN_SONGS = ['Lantern Keeper', 'Remain Ashore', 'Tide Table', 'Salt R
   'Breakwater', 'Signal Flags', 'Evening Slack', 'Net Menders', 'Last Mooring'];
 export const DISCOGS_STAND_IN = Object.freeze({
   lookup: { artist: RARITY, album: 'Two Track Rarity Fixture', release: 9100501 },
-  details: { artist: RARITY, album: 'Sparse Year Edit Fixture', release: 9100601, genres: ['Rock'], styles: ['Folk Rock'] },
-  header: { artist: 'Playback Start Signals', discogsArtist: 9100701, country: 'SE', genres: ['Rock', 'Folk Rock'] },
+  details: { artist: RARITY, album: 'Sparse Genre Edit Fixture', release: 9100601, genres: ['Rock'], styles: ['Folk Rock', 'IDM'],
+    // The genre its files and their stored rows carry (this album's do): Edit Tags shows it with its capitals.
+    fileGenre: 'Fixture Progressive', file: '01 - Sparse Genre Track 1.mp3' },
+  header: { artist: 'Playback Start Signals', discogsArtist: 9100701, country: 'SE', genres: ['IDM', 'Folk Rock'] },
   corrections: {
     artist: RARITY, album: 'Sparse Title Edit Fixture', release: 9100801,
     // Track 1's tag lacks the capitals its language writes (applies by itself); track 2 is a new title (waits for

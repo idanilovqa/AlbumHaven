@@ -68,12 +68,17 @@ function galleryArtistCountryPillHtml(artistMusicBrainz) {
   return country ? `<span class="ui-metadata-pill ui-metadata-pill--country">${escapeHtml(country)}</span>` : '';
 }
 
+// Every genre label reads in lower case, however its source spells the genre: MusicBrainz in lower case, Discogs with
+// capitals. For labels only: a tag's value keeps its own spelling.
+function genreLabelNames(genres) {
+  return (Array.isArray(genres) ? genres : []).map((genre) => String(genre ?? '').trim().toLowerCase()).filter(Boolean);
+}
+
 // No genre shows no pill: the server's "Genre unavailable" placeholder for a matched
 // artist without genres is not a genre.
 function galleryArtistGenrePillsHtml(artistMusicBrainz) {
-  return (Array.isArray(artistMusicBrainz?.genres) ? artistMusicBrainz.genres : [])
-    .map((genre) => String(genre || '').trim())
-    .filter((genre) => genre && genre !== 'Genre unavailable')
+  return genreLabelNames(artistMusicBrainz?.genres)
+    .filter((genre) => genre !== 'genre unavailable')
     .map((genre) => `<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span>`);
 }
 
@@ -100,7 +105,7 @@ function metadataPillHtml(value, tone, size, { rest = 0, opens = false, total = 
 }
 
 function buildMetadataPillListHtml(values, { className = '', countRest = false, reveal = false, size = 'compact' } = {}) {
-  const names = (Array.isArray(values) ? values : []).map((value) => String(value ?? '').trim()).filter(Boolean);
+  const names = genreLabelNames(values);
   if (!names.length) return '';
   const tone = 'gold';
   const listClass = `ui-metadata-pill-list${className ? ` ${escapeHtml(className)}` : ''}`;

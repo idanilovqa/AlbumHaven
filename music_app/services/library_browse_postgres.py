@@ -4724,18 +4724,13 @@ class PostgresLibraryBrowseRepository:
             params,
         ).fetchall())
 
-    def _load_want_list_rows(
-        self, view_state: Mapping[str, object], *, connection: Any | None = None,
-    ) -> _SearchPreviewRows:
+    def _load_want_list_rows(self, *, connection: Any | None = None) -> _SearchPreviewRows:
         """The want list is the added albums alone; no library album or track is searched."""
-        from music_app.services.gallery_projection_postgres import gallery_projection_scope_key
-
         if connection is None:
             with self._connect_to_database() as owned_connection:
-                return self._load_want_list_rows(view_state, connection=owned_connection)
+                return self._load_want_list_rows(connection=owned_connection)
         found = _SearchPreviewRows([])
-        found.missing_album_rows.extend(added_release_gallery.load_scope_added_rows(
-            connection, scope_key=gallery_projection_scope_key(view_state)))
+        found.missing_album_rows.extend(added_release_gallery.load_want_list_rows(connection))
         return found
 
     def _load_search_rows(
@@ -4749,7 +4744,7 @@ class PostgresLibraryBrowseRepository:
         connection: Any | None = None,
     ) -> _SearchPreviewRows:
         if added_release_gallery.is_want_list_query(query):
-            return self._load_want_list_rows(view_state, connection=connection)
+            return self._load_want_list_rows(connection=connection)
         query_utf8_prefilter = (
             query
             if "%" not in query

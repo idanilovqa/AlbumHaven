@@ -238,3 +238,11 @@ test('bounded interaction: every gesture on an added card does the same work how
     growth: { metric: 'domQueries', largeMinusSmallMax: 0 },
   });
 });
+
+test('while the want list is open the remove action names it, so an owned album does not seem to lose its files', () => {
+  const { context } = load({ ButtonComponent: { renderButton: ({ label }) => label } });
+  const label = () => context.buildReleaseLibraryActionHtml({ key: 'home-release:7', release_added: true, release_can_remove: true });
+  assert.equal(label(), 'Remove from Library');
+  context.state.view.query = ' :Want ';
+  assert.equal(label(), 'Remove from want list');
+});

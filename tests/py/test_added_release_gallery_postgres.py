@@ -156,6 +156,13 @@ def test_live_the_library_s_own_copy_of_the_album_is_the_only_one_shown(library,
     assert _shown_in(library, release_id) == set()
     assert _browse(library).build_root_counts_payload(query_params={}) == before
 
+    # The want list keeps it until it is removed (owner, 2026-12-29), and its details still open.
+    key = f"added-release::{release_id}"
+    assert key in _albums(_browse(library).build_search_payload(query_params={"q": ":want"}))
+    assert _browse(library).build_album_detail_payload(key)["inventory_status"] == "added"
+    _remove(library, release_id)
+    assert key not in _albums(_browse(library).build_search_payload(query_params={"q": ":want"}))
+
 
 def test_live_adding_and_removing_one_album_reads_no_more_at_production_library_size(
     watcher_repair_inventory, release, tmp_path, monkeypatch,  # noqa: F811

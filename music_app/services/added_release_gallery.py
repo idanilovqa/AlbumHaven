@@ -5,7 +5,7 @@ stored gallery membership (its `missing_album_key` names `added-release::<releas
 key. Its `inventory_status` is `added`, never `missing`. Only the gallery's own reads load these rows; the missing
 album lists of Problematic Files never do.
 
-An added album whose album the library holds as files is not shown: its membership entry is withheld when the
+An added album whose album the library holds as files is shown by the want list alone, until it is removed: its membership entry is withheld when the
 entry is published, so the counts and the cards agree. Whatever changes one of those two sides publishes the entry
 again by key: adding and removing (`publish_added_release`), and a publication of local albums by the same artist
 (`added_keys_of_changed_albums`).
@@ -20,7 +20,7 @@ from psycopg.types.json import Jsonb
 from music_app.services.release_identity import artist_identity, release_identity_key
 
 ADDED_RELEASE_KEY_PREFIX = "added-release::"
-# The search command that shows the want list: every added album, released or not, until it is removed.
+# The search command that shows the want list: every added album, released or in the library or not, until it is removed.
 WANT_LIST_QUERY = ":want"
 
 _BOOTSTRAP_LIBRARY_SQL = """(
@@ -130,6 +130,13 @@ def load_published_added_rows(connection: Any, album_keys: Iterable[str]) -> lis
                                    only="and added.release_id = any(%(release_ids)s::bigint[])"),
         {"release_ids": release_ids},
     ).fetchall()
+    return [_gallery_row(row) for row in rows]
+
+
+def load_want_list_rows(connection: Any) -> list[dict[str, object]]:
+    """Every album the library's members added, the ones it holds as files included."""
+    rows = connection.execute(
+        _ADDED_RELEASES_SQL.format(library=_BOOTSTRAP_LIBRARY_SQL, titles="null::text[]", only="")).fetchall()
     return [_gallery_row(row) for row in rows]
 
 

@@ -350,10 +350,15 @@ function hideHomeReleaseMenu() {
   menu.scrollOrigin = null;
   if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(menu);
 }
+// The want list also holds albums whose files the library has; taking one off it leaves those files alone.
+function releaseListName() {
+  const query = typeof state === 'undefined' ? '' : String(state?.view?.query || '');
+  return query.trim().toLowerCase() === ':want' ? 'want list' : 'Library';
+}
 function showHomeReleaseMenu(x, y, id, release = findHomeRelease(id)) {
   if (!release) return false;
   const item = release.added === true
-    ? (release.can_remove === true ? ['remove', 'Remove from Library'] : null)
+    ? (release.can_remove === true ? ['remove', `Remove from ${releaseListName()}`] : null)
     : (homeReleasesAllowed('add') ? ['add', 'Add to Library'] : null);
   if (!item) { hideHomeReleaseMenu(); return false; }
   if (typeof hideAlbumCardContextMenu === 'function') hideAlbumCardContextMenu();
@@ -381,7 +386,7 @@ async function setHomeReleaseInLibrary(id, add) {
     }
     syncReleaseLibraryAction(id, known);
     refreshGalleryAfterReleaseChange();
-    showToast(add ? 'Added to your library.' : 'Removed from your library.', 'success', 2600);
+    showToast(add ? 'Added to your library.' : `Removed from your ${releaseListName().toLowerCase()}.`, 'success', 2600);
   } catch (_error) {
     showToast(add ? 'Unable to add this release.' : 'Unable to remove this release.', 'error', 3200);
   }
@@ -391,7 +396,7 @@ function buildReleaseLibraryActionHtml(album) {
   const id = HOME_RELEASE_KEY.exec(String(album?.key || ''))?.[1];
   const added = album?.release_added === true;
   if (!id || typeof album.release_added !== 'boolean' || !(added ? album.release_can_remove : homeReleasesAllowed('add'))) return '';
-  const label = added ? 'Remove from Library' : 'Add to Library';
+  const label = added ? `Remove from ${releaseListName()}` : 'Add to Library';
   return ButtonComponent.renderButton({ size: 'small', icon: added ? 'delete' : 'add', label, className: 'album-details-release-library', attributes: { 'data-release-library': id, 'data-release-library-add': added ? '0' : '1' } });
 }
 function syncReleaseLibraryAction(id, { added, can_remove: canRemove }) {

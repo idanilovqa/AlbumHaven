@@ -62621,12 +62621,12 @@ function discogsBonusHtml(held) {
 
 
 
-function buildDiscogsEditionHtml(edition, used = null) {
-  const usedHtml = used && used.id !== edition?.release?.id
+function buildDiscogsEditionHtml(edition, used = null, listed = false) {
+  const usedHtml = used && !listed && used.id !== edition?.release?.id
     ? discogsEditionLineHtml(edition?.release ? 'Used for tag suggestions:' : 'Release:', used) : '';
   if (!edition?.release) {
     const message = { waiting: 'This album still waits to be compared with Discogs editions.',
-      not_found: used ? '' : edition?.reasons?.[0]?.text || 'Discogs has no release that matches this album.' }[edition?.state];
+      not_found: used || listed ? '' : edition?.reasons?.[0]?.text || 'Discogs has no release that matches this album.' }[edition?.state];
     if (!usedHtml && !message) return '';
     return buildUtilitySectionHeading('Discogs') + usedHtml
       + (message ? `<p class="musicbrainz-info__line"><span>${escapeHtml(message)}</span></p>` : '');
@@ -63257,8 +63257,8 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
     ${release ? '' : musicBrainzInfoSuggestionsHtml(info.suggestions || [])}
     ${info.resources?.length ? buildAlbumResourcesHtml({ musicbrainz_resources: info.resources }, false,
     { id: 'musicbrainz-info-resources', actions: false }) : ''}
-    ${buildDiscogsEditionHtml(info.discogs_edition, info.resources?.some((resource) => /(^|\.)discogs\.com$/.test(resource.site || ''))
-    ? null : info.discogs_release)}
+    ${buildDiscogsEditionHtml(info.discogs_edition, info.discogs_release,
+    info.resources?.some((resource) => /^https?:\/\/(www\.)?discogs\.com\//.test(resource.url)))}
     ${info.research ? `${buildUtilitySectionHeading('Album research')}${buildAlbumResearchHtml(info.research)}` : ''}
     ${info.artist_research ? `${buildUtilitySectionHeading('Artist research')}${buildAlbumResearchHtml(info.artist_research)}` : ''}
     ${info.web_facts?.length || info.web_genres?.length ? `${buildUtilitySectionHeading('Also found on the web')}${

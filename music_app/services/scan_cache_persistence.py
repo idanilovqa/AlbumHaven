@@ -28,7 +28,10 @@ from music_app.services.file_lock_keys import local_path_key
 from music_app.services.publication_cancellation import NO_CANCELLATION
 from music_app.services.library_reachability import MISSING_DELETED, missing_reasons
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted, untouched_deleted
-from music_app.services.moved_track_files import adopt_moved_files, files_now_elsewhere, reported_sources
+from music_app.services.moved_track_files import (
+    PictureRead, adopt_moved_files, files_now_elsewhere, move_chosen_covers, pictures_of, pictures_of_moves,
+    reads_moved_pictures, reported_sources,
+)
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
 from music_app.services.cover_mutation import (
@@ -1342,6 +1345,7 @@ class PostgresScanCacheAdapter:
             caller="album_move",
         )
 
+    @reads_moved_pictures
     def persist_targeted_inventory_mutation(
         self,
         *,
@@ -1358,6 +1362,7 @@ class PostgresScanCacheAdapter:
         rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
         still_deleted: Callable[[str], bool] | None = None,
         caller: str = "unnamed",
+        moved_pictures: Mapping[str, PictureRead] | None = None,
     ) -> dict[str, object]:
         """Publish one targeted inventory mutation without rebuilding relations.
 
@@ -1569,7 +1574,8 @@ class PostgresScanCacheAdapter:
                     and stored_identities[path] != (int(entry["file_volume_id"]), int(entry["file_object_id"])))
             ]
             if moved_entries and retirement is None:
-                adopted = adopt_moved_files(connection, moved_entries, reported=reported)
+                adopted = adopt_moved_files(
+                    connection, moved_entries, reported=reported, moved_pictures=moved_pictures)
                 existing_track_paths |= adopted.paths
                 for path, exception in adopted.exceptions.items():
                     file_cache[path] = {**file_cache[path], "exception_type": exception or None}
@@ -3797,12 +3803,20 @@ class PostgresScanCacheAdapter:
             def unchanged_file_rows(rows: list[dict[str, object]]) -> set[str]:
                 return _unchanged_row_fingerprints(connection, _unchanged_local_track_file_rows_sql(), rows)
 
+            def identified_rows_to_write() -> list[dict[str, object]]:
+                return [
+                    row for row in track_file_rows
+                    if row.get("file_object_id") is not None and _row_fingerprint(row) not in unchanged_track_file_rows
+                ]
+
             snapshot_file_cache = file_cache
             albums, file_cache, (artist_rows, album_rows, featured_artist_rows, track_rows, track_file_rows) = (
                 inventory_rows(snapshot_file_cache)
             )
             # Compare before the lock; under it, write only what changed.
             unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
+            written_rows = identified_rows_to_write()
+            moved_pictures = pictures_of_moves(connection, written_rows)
             cancellation.check()
             with persistence_stage("publication.lock_wait"):
                 connection.execute(_inventory_publication_advisory_lock_sql(caller="snapshot_save"))
@@ -3838,6 +3852,7 @@ class PostgresScanCacheAdapter:
                         inventory_rows(snapshot_file_cache)
                     )
                     unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
+                    written_rows = identified_rows_to_write()
             current_private_paths = [
                 str(row["private_path"])
                 for row in track_file_rows
@@ -3852,15 +3867,11 @@ class PostgresScanCacheAdapter:
                 )
             # A moved file's rows take its new path before the upserts, so its track and album carry over. A new path
             # is never an unchanged row, so only the rows this publication writes are looked up.
-            written_paths = {
-                str(row["private_path"]) for row in track_file_rows
-                if row.get("file_object_id") is not None and _row_fingerprint(row) not in unchanged_track_file_rows
-            }
-            moved_exceptions = {
-                path: exception or None for path, exception in adopt_moved_files(connection, (
-                    {**entry, "path": path} for path, entry in snapshot_file_cache.items() if path in written_paths
-                )).exceptions.items()
-            }
+            written_paths = {str(row["private_path"]) for row in written_rows}
+            adopted = adopt_moved_files(connection, (
+                {**entry, "path": path} for path, entry in snapshot_file_cache.items() if path in written_paths
+            ), moved_pictures=moved_pictures)
+            moved_exceptions = {path: exception or None for path, exception in adopted.exceptions.items()}
             if moved_exceptions:
                 snapshot_file_cache = {**snapshot_file_cache, **{
                     path: {**snapshot_file_cache[path], "exception_type": exception}
@@ -4152,6 +4163,8 @@ class PostgresScanCacheAdapter:
                 self._config, deferred_missing_job, connect=self._connect_to_database,
                 after_batches=self._after_missing_marks_job(deferred_missing_job, after_missing_marks),
             )
+        if adopted.undecided:
+            repaired_cover_entries.update(self._follow_chosen_covers(adopted.undecided))
         if repaired_cover_entries or newer_cover_selections or moved_exceptions:
             # The caller applies these to the in-memory library, so it shows the
             # covers saved during the scan as well as repaired ones, and moved songs' exceptions.
@@ -4161,6 +4174,33 @@ class PostgresScanCacheAdapter:
                 applied[path] = {**applied.get(path, {}), "exception_type": exception}
             committed_relation_state["repaired_cover_entries"] = applied
         return committed_relation_state
+
+    def _follow_chosen_covers(self, moved: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, object]]:
+        """After a full scan, for the few albums whose move it learned of only under the lock: their chosen pictures
+        are read now, and followed under a short lock of their own. Returns their files' entries; on an error the
+        choice stays as recorded, and the scan is finished all the same."""
+        moved = list(moved)
+        try:
+            with self._connect_to_database() as connection:
+                pictures = pictures_of(connection, moved)
+            if not pictures:
+                return {}
+            with self._connect_to_database() as connection:
+                connection.execute(_inventory_publication_advisory_lock_sql(caller="moved_covers"))
+                move_chosen_covers(connection, moved, pictures)
+                rows = connection.execute(
+                    _synchronize_album_cover_file_entries_sql(by_album_ids=True),
+                    {"album_ids": sorted({int(row["album_id"]) for row in moved})}).fetchall()
+            from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
+
+            queue_journaled_relation_drain(self._config, connect=self._connect, **replay_connect_options(self._connect))
+        except Exception:
+            _LOGGER.exception("The chosen pictures of %s moved song(s) stay as they were recorded.", len(moved))
+            return {}
+        return {
+            str(payload["private_path"]): _row_mapping(payload.get("file_entry"))
+            for row in rows if (payload := _row_mapping(row)).get("private_path")
+        }
 
     def finish_quick_scan(
         self,

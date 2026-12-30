@@ -16,7 +16,7 @@ from music_app.services.library_reachability import (
     missing_reason_for_path,
 )
 from music_app.services.missing_album_removal_postgres import MissingAlbumNotFound, _connect, _row_mapping
-from music_app.services.moved_track_files import repoint_track_files
+from music_app.services.moved_track_files import PictureRead, reads_moved_pictures, repoint_track_files
 from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
 
 RESTORED = "restored"
@@ -223,7 +223,11 @@ class MissingAlbumRescan:
                         return root_id, candidate
         return None
 
-    def _repoint_tracks(self, album_dir: Path, destination: Path, destination_root_id: str, paths: list[Path]) -> None:
+    @reads_moved_pictures
+    def _repoint_tracks(
+        self, album_dir: Path, destination: Path, destination_root_id: str, paths: list[Path],
+        moved_pictures: Mapping[str, PictureRead] | None = None,
+    ) -> None:
         """Give each moved file's track and file rows its new path before the folder is re-read."""
         root = self._roots[destination_root_id]
         moves = [
@@ -236,7 +240,7 @@ class MissingAlbumRescan:
             return
         with self._connect(self._database_url) as connection:
             connection.execute(inventory_publication_advisory_lock_sql(caller="missing_album_rescan"))
-            repointed = repoint_track_files(connection, moves)
+            repointed = repoint_track_files(connection, moves, moved_pictures=moved_pictures)
         if repointed:
             self._hand_journaled_albums_to_owner()
 

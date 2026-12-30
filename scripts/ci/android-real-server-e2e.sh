@@ -3,7 +3,7 @@
 # (tests/e2e/support/phase7AuthApp.py --android-handover-media on port $1, its certificate signed by
 # the throwaway CA $3, which only the debug build installed here trusts). The leg $4 names
 # (tests/ci/android-connected-jobs.json): api36-real-server-return runs the returns to the app after
-# songs played away; api36-real-server the rest, the phone alone first;
+# songs played away and the start screen's Retry; api36-real-server the rest, the phone alone first;
 # then the phone and the web together: the web plays first, and the phone's run starts once it does.
 # api36-real-server-handover, which only the heavy gate android-handover asks for, is that pair alone.
 # Reports of each run are kept under $2.
@@ -123,6 +123,9 @@ run_phone() {
     "-Pandroid.testInstrumentationRunnerArguments.albumHavenRealServerPort=$port") || status=$?
   mkdir -p "$reports/$class"
   cp -r "$shell_dir/app/build/reports/androidTests" "$shell_dir/app/build/outputs/androidTest-results" "$reports/$class/" 2>/dev/null || true
+  for picture in $(adb shell 'ls /data/local/tmp/ah-picture-*.png 2>/dev/null' | tr -d '\r'); do
+    adb pull "$picture" "$reports/$class/" >/dev/null 2>&1 || true
+  done
   { adb devices; adb shell getprop sys.boot_completed; adb shell settings get global airplane_mode_on; } \
     > "$reports/$class/device-after.txt" 2>&1 || true
   return "$status"
@@ -130,8 +133,12 @@ run_phone() {
 
 case "$leg" in
   api36-real-server-return)
-    run_phone ReturnWhilePlayingTest
-    exit 0
+    returning=0
+    retry=0
+    run_phone ReturnWhilePlayingTest || returning=$?
+    run_phone StartScreenRetryTest || retry=$?
+    test "$returning" -eq 0 && test "$retry" -eq 0
+    exit
     ;;
   api36-real-server | api36-real-server-handover) ;;
   *)

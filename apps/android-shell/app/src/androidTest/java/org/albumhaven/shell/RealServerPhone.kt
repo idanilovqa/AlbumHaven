@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.media.AudioManager
 import android.media.MediaMetadata
@@ -207,6 +209,10 @@ class RealServerPhone : AutoCloseable {
         pagePath(screen).let { it != null && it != SIGN_IN_PATH } &&
             js(screen, "!!document.querySelector('#player-play') && typeof state !== 'undefined'") == true
 
+    /** Waits for the library to show in a page loaded anew: one without the page's own [mark]. */
+    fun waitLibraryLoadedAnew(screen: Screen, mark: String) =
+        waitShowing(screen, "the library in a page loaded anew") { libraryShown(screen) && js(screen, "window.$mark === undefined") == true }
+
     /** Waits for [condition]; a timeout names the page's address and what it shows. */
     fun waitShowing(
         screen: Screen,
@@ -398,6 +404,20 @@ class RealServerPhone : AutoCloseable {
         }
     }
 
+    /** The server gone for the app while the phone's network stays: every connection to it is refused. */
+    fun setServerGone(gone: Boolean) {
+        relay.refusing = gone
+    }
+
+    /** The screen as it is now, also left on the CI emulator for the job's reports as `ah-picture-[name].png`. */
+    fun picture(name: String): Bitmap {
+        val file = "/data/local/tmp/ah-picture-$name.png"
+        shell("screencap -p $file")
+        val png = ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand("cat $file"))
+            .use { it.readBytes() }
+        return checkNotNull(BitmapFactory.decodeByteArray(png, 0, png.size)) { "No picture of the screen for $name" }
+    }
+
     /** Airplane mode: the emulator's Wi-Fi and mobile data both go, and with them every route to the server. */
     fun setNetwork(on: Boolean) {
         shell("cmd connectivity airplane-mode ${if (on) "disable" else "enable"}")
@@ -429,24 +449,25 @@ class RealServerPhone : AutoCloseable {
     fun tap(screen: Screen, selector: String, text: String = "") {
         js(screen, "${find(selector, text)}.scrollIntoView({ block: 'center' }); true")
         Thread.sleep(300)
+        val place = placeOnScreen(screen, selector, text)
+        assertTrue("tap on $selector", instrumentation.pressScreen(place.centerX(), place.centerY()))
+    }
+
+    /** Where the first shown element [selector] matches (containing [text]) is, in the screen's pixels. */
+    fun placeOnScreen(screen: Screen, selector: String, text: String = ""): Rect {
         val box = js(
             screen,
             """(() => {
               const box = ${find(selector, text)}.getBoundingClientRect();
-              return { x: box.left + box.width / 2, y: box.top + box.height / 2, ratio: window.devicePixelRatio };
+              const px = (value) => value * window.devicePixelRatio;
+              return { left: px(box.left), top: px(box.top), right: px(box.right), bottom: px(box.bottom) };
             })()""",
         ) as JSONObject
-        var onScreen = Rect()
-        screen.onActivity {
-            val location = IntArray(2)
-            webView(it).getLocationOnScreen(location)
-            onScreen = Rect(location[0], location[1], 0, 0)
-        }
-        val ratio = box.getDouble("ratio")
-        assertTrue(
-            "tap on $selector",
-            instrumentation.pressScreen(onScreen.left + (box.getDouble("x") * ratio).toInt(), onScreen.top + (box.getDouble("y") * ratio).toInt()),
-        )
+        val location = IntArray(2)
+        screen.onActivity { webView(it).getLocationOnScreen(location) }
+        return Rect(
+            box.getDouble("left").toInt(), box.getDouble("top").toInt(), box.getDouble("right").toInt(), box.getDouble("bottom").toInt(),
+        ).apply { offset(location[0], location[1]) }
     }
 
     fun visible(screen: Screen, selector: String, text: String = ""): Boolean =

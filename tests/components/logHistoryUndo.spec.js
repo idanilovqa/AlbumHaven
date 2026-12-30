@@ -29,7 +29,7 @@ async function mountEntry(page, { shown = tagWrite, assess, undo = { status: 200
       .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
     window.formatLogHistoryTimestamp = value => String(value || '');
     window.state = { utility: { activeTab: 'log-history', logHistory: [], allowedActions: { 'library.logs.read': true } } };
-    window.getUtilityModalElements = () => ({ overlay: { hidden: false } });
+    window.getUtilityModalElements = () => ({ overlay: { hidden: false }, detail: document.getElementById('detail') });
     window.showToast = () => {};
     window.queueRefreshes = 0;
     window.refreshEditsQueueAfterChange = () => { window.queueRefreshes += 1; };
@@ -40,7 +40,7 @@ async function mountEntry(page, { shown = tagWrite, assess, undo = { status: 200
         return reply({ status: 200, body: { ok: true, items: [entry], snapshot: 's', revision: '1', allowed_actions: { 'library.logs.read': true } } });
       }
       if (options.method === 'POST') { window.undoPosts.push(JSON.parse(options.body)); return reply(undo); }
-      return reply(assess);
+      return reply(undo.body.state === 'undoing' && window.undoPosts.length ? undo : assess);
     };
   }, { entry: shown, assess, undo });
   for (const file of ['alert-components.js', 'browser-dialog-helpers.js', 'utility-log-history-query.js', 'utility-log-history-ui.js']) {

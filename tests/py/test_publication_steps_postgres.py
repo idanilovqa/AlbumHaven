@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import cProfile
 import io
+import logging
 import pstats
 import re
 import sys
@@ -101,6 +102,13 @@ def test_steps(watcher_repair_inventory, capsys):  # noqa: F811
     def say(text):
         with capsys.disabled():
             print(f"[steps] {text}", flush=True)
+
+    # The app's own line names how long the publication lock was waited for and held.
+    app_lines = logging.Handler()
+    app_lines.emit = lambda record: "publication" in record.getMessage() and say(f"app: {record.getMessage()}")
+    logger = persistence._LOGGER
+    logger.addHandler(app_lines)
+    logger.setLevel(logging.INFO)
 
     fixture.adapter.save_snapshot(_entries(root), "watcher-repair", 1.0, observed_library_root_ids=roots)
     _finish_live_startup(fixture.config)

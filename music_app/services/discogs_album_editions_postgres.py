@@ -43,14 +43,14 @@ _ALBUMS_READ = 50
 
 # The scope's albums, each with its stored answer and what its songs are compared with. What a correction shows counts
 # from that moment, before it is approved or written (``_with_copy``). ``known`` is what its MusicBrainz release says of
-# its edition; the year in the files' tags is no evidence and is not read. ``known_release_ids``: the certain releases
-# other jobs found. ``release_media`` and ``matched_tracks``: the songs of the release an album's one file or few files
+# its edition; ``year``, the one in the files' tags, is no evidence and only orders what is read.
+# ``known_release_ids``: the certain releases other jobs found. ``release_media`` and ``matched_tracks``: the songs of the release an album's one file or few files
 # hold, MusicBrainz's or, where it has none, Discogs'. ``year_master_id``: the master of its certain Discogs release,
 # whose year is not read yet, where MusicBrainz has nothing for the album: it makes the album due for that year alone
 # (``year_only``). ``asks``: due whatever its songs are.
 _ALBUMS = f"""
-    select albums.library_id, albums.id, albums.title, named.local_name, albums.corrected_title,
-           albums.corrected_album_artist, remote.canonical_name,
+    select albums.library_id, albums.id, albums.title, albums.release_year as year, named.local_name,
+           albums.corrected_title, albums.corrected_album_artist, remote.canonical_name,
            decision.release_mbid::text as release_mbid, decision.signals as release_signals,
            case when decision.signals && {_IN_FILES_SQL} then released.media end as release_media,
            in_files.tracks as matched_tracks,

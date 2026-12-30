@@ -74,17 +74,6 @@ def set_song_recording(request: Request, track_id: int, body: dict):
     return {"status": "saved"}
 
 
-@router.post("/{track_id}/tag-proposals")
-def propose_song_tags(request: Request, track_id: int):
-    """Asks for tag changes of the track's album; the Edits Queue lists them, and only its approval writes them."""
-    asked = _guarded(request, lambda: _identities(request).request_tag_proposals(
-        track_id=_track_id(track_id), actor_account_id=request.state.current_actor.account_id,
-        observed_at=datetime.now(timezone.utc)))
-    if not asked:
-        raise HTTPException(404, "Track was not found.")
-    return {"status": "requested"}
-
-
 def _track_id(value: int) -> int:
     if not 0 < value <= _MAX_ID:
         raise HTTPException(404, "Track was not found.")

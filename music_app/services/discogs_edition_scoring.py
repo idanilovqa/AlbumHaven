@@ -11,7 +11,8 @@ the library holds as one file); and whole, or one disc of it.
 "strong", certainly this album with every file on it, a length unknown or off or its tracks titled otherwise;
 "partial", most of the album's songs, some missing or extra; None, not this album. ``holds_all``: every file is on it,
 so the files can be this edition with tracks missing. ``reordered``: it holds them in another order, so it is the
-album's edition only when no other certainly is the album with the files in theirs.
+album's edition only when no other certainly is the album with the files in theirs. ``aside``: how many karaoke or
+instrumental copies of the album's own songs were not counted, as it lists none of them; an edition with them is closer.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import re
 from collections import Counter
 
 from music_app.services.country_names import COUNTRY_NAMES
+from music_app.services.discogs_album_search import without_karaoke
 from music_app.services.musicbrainz_discogs_fallback import _another_part, pair_discogs_tracks, release_credits_artist
 from music_app.services.musicbrainz_evidence import album_level, album_signals, fold, year_of
 from music_app.services.musicbrainz_track_order import lengths_agree_in_place, paired_lengths_agree, same_track_title
@@ -26,12 +28,15 @@ from music_app.services.release_versions import (
     is_other_performance, marked_files, may_pair, mostly_other_recordings, one_sided_performance, whole_performance)
 
 # Raised when the rules below change: every album is then compared again as its artist's job next runs.
-SCORER_VERSION = 5
+SCORER_VERSION = 6
 FIT_RANK = {"exact": 3, "strong": 2, "partial": 1}
 _CERTAIN = frozenset({"track_list", "track_count"})
 # A partial fit still holds this share of the album's songs, and at least two of them.
 _PARTIAL_SHARE = 0.6
 _LENGTHS_ALONE_TRACKS = 3
+# A release of another title is the album from this many songs of the same titles, or from this many of the same lengths.
+_FEWEST_SAME_SONGS = 3
+_FEWEST_SAME_LENGTHS = 5
 # One file's length against a whole release's: gaps and transfers differ by less.
 _ONE_FILE_SHARE = 0.05
 _TITLES_NAMED = 5
@@ -166,6 +171,33 @@ def score_release(album: dict[str, object], release: dict[str, object], *, agree
     """The release's best reading for the album (title, tracks in disc and track order, ``known``, ``names``),
     or None when it is not this album. ``agreement`` is how the titles agree. ``unpaired``: the places in the
     album's tracks of the files the release does not hold."""
+    best, aside = _best_reading(album, release, agreement), 0
+    bare = without_karaoke(album)
+    if bare is not album and not (best and best[-1]["holds_all"]):
+        alone = _best_reading(bare, release, agreement)
+        if alone and alone[-1]["holds_all"]:
+            best, aside = alone, len(album["tracks"]) - len(bare["tracks"])
+    if best is None:
+        return None
+    _rank, disc, joined, fitted = best
+    reasons = fitted["reasons"]
+    if aside:
+        reasons.append({"key": "copies", "agrees": None, "text": (
+            "1 karaoke or instrumental copy is" if aside == 1 else f"{aside} karaoke or instrumental copies are")
+            + " not counted"})
+    if disc is not None:
+        reasons.append({"key": "disc", "agrees": None, "text": f"Your album is disc {disc} of this release"})
+    if joined or fitted["split"]:
+        reasons.append({"key": "joined", "agrees": True, "text": "Its multi-part tracks are one file each"})
+    points, facts = edition_facts(album, release, linked=linked)
+    return {"fit": "strong" if aside and fitted["fit"] == "exact" else fitted["fit"], "holds_all": fitted["holds_all"],
+            "reordered": fitted["reordered"], "aside": aside, "unpaired": fitted["unpaired"],
+            "score": max(0, min(100, round(fitted["points"] + points))),
+            "reasons": reasons + facts, "disc_position": disc}
+
+
+def _best_reading(album, release, agreement) -> tuple | None:
+    """(rank, disc, joined, fit) of the release's reading that fits best, None when none does."""
     best = None
     for disc, joined, tracks in _readings(release.get("tracks") or []):
         fitted = _fit(album, release, tracks, agreement, disc)
@@ -174,19 +206,27 @@ def score_release(album: dict[str, object], release: dict[str, object], *, agree
         rank = (FIT_RANK[fitted["fit"]], fitted["points"], disc is None, not joined)
         if best is None or rank > best[0]:
             best = (rank, disc, joined, fitted)
-    if best is None:
+    return best
+
+
+def same_songs(album: dict[str, object], release: dict[str, object]) -> str | None:
+    """Whether a release of the album's artist under another title (translated, misspelt) holds the album's songs, as
+    many as the files: "album" when it is the album, its lengths agreeing too, or alone from five songs (titles in
+    another language); "songs" when only the titles agree, so another edition of it may be; None when it does not."""
+    local, tracks = marked_files(album.get("tracks") or [], album.get("title")), release.get("tracks") or []
+    if len(local) != len(tracks) or len(local) < _FEWEST_SAME_SONGS or mostly_other_recordings(local, tracks):
         return None
-    _rank, disc, joined, fitted = best
-    reasons = fitted["reasons"]
-    if disc is not None:
-        reasons.append({"key": "disc", "agrees": None, "text": f"Your album is disc {disc} of this release"})
-    if joined or fitted["split"]:
-        reasons.append({"key": "joined", "agrees": True, "text": "Its multi-part tracks are one file each"})
-    points, facts = edition_facts(album, release, linked=linked)
-    return {"fit": fitted["fit"], "holds_all": fitted["holds_all"], "reordered": fitted["reordered"],
-            "unpaired": fitted["unpaired"],
-            "score": max(0, min(100, round(fitted["points"] + points))),
-            "reasons": reasons + facts, "disc_position": disc}
+    signals = album_signals({**album, "tracks": local}, {"tracks": tracks})
+    if _another_part(album, release, signals):
+        return None
+    in_place = lengths_agree_in_place(local, tracks)
+    if not _CERTAIN <= signals:
+        return "album" if in_place and len(local) >= _FEWEST_SAME_LENGTHS else None
+    # At other lengths a live album of the same songs, or the studio one of a live one, is another album.
+    if not in_place and whole_performance(local, album.get("title")) != whole_performance(
+            tracks, *_album_names(release, tracks)):
+        return None
+    return "album" if in_place or "durations" in signals else "songs"
 
 
 def _album_names(release, tracks) -> list[object]:
@@ -360,10 +400,10 @@ def _named(texts: list[str]) -> str:
 
 
 def edition_order(edition: dict[str, object]) -> tuple:
-    """Sorts scored editions best first, the same on every run: the fit, the fewest files it lacks, the files' own
-    order before another, the score, then the lower id."""
-    return (-FIT_RANK[edition["fit"]], len(edition["unpaired"]), edition["reordered"], -edition["score"],
-            int(edition["release"]["id"]))
+    """Sorts scored editions best first, the same on every run: the fit, the fewest files it lacks or that were not
+    counted, the files' own order before another, the score, then the lower id."""
+    return (-FIT_RANK[edition["fit"]], len(edition["unpaired"]) + edition["aside"], edition["reordered"],
+            -edition["score"], int(edition["release"]["id"]))
 
 
 def promising_versions(album: dict[str, object], versions: list[dict[str, object]], *,

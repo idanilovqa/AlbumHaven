@@ -786,19 +786,11 @@ def _songs_identified(library) -> None:
             " array['same_artist', 'same_title'], recording_mbid, 1, %(now)s from scan_songs where work_mbid is not null"
             " on conflict do nothing", params)
         connection.execute(
-            "insert into library.track_identity_tag_requests (album_id, library_id, requested_at)"
-            " select distinct album_id, %(library_id)s::bigint, %(now)s::timestamptz from scan_songs on conflict do nothing",
-            params)
-        connection.execute(
             "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
             " select distinct %(library_id)s::bigint, 'album', album_key, 'automatic', %(reason)s from scan_songs"
             " on conflict (library_id, album_key, source, reason) where target_kind = 'album' do nothing",
             {**params, "reason": WORK_LINK_MISSING})
     isolatedPostgres.settle_maintenance(library.fixture.setup_url)
-
-
-def _propose_song_tags(library) -> None:
-    assert library.json("POST", f"/api/songs/{library.track_id}/tag-proposals") == {"status": "requested"}
 
 
 def _read_song(library) -> None:
@@ -949,7 +941,6 @@ GROUPS = {
     },
     "songs": {
         "py:routes/song_pages_asgi.py#read_song": (_songs_identified, _read_song),
-        "py:routes/song_pages_asgi.py#propose_song_tags": (_songs_identified, _propose_song_tags),
         "py:routes/song_pages_asgi.py#set_song_recording": (_songs_identified, _correct_song),
     },
     "album_types": {

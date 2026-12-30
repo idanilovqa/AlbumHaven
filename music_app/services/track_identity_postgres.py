@@ -273,10 +273,9 @@ class TrackIdentityPostgresRepository:
             connection.execute(_ASSIGN_SQL, {
                 "track_id": track_id, "library_id": track["library_id"], "recording": answer["recording_mbid"],
                 "seconds": track["duration_seconds"], "version": TRACK_IDENTITY_VERSION, "now": now}),
-            # Tag proposals asked for name the new recording.
-            connection.execute("""insert into library.track_identity_marks (album_id)
-                                  select album_id from library.track_identity_tag_requests
-                                  where album_id = %(album_id)s""", {"album_id": track["album_id"]})))
+            # The album's tag changes follow the new recording.
+            connection.execute("insert into library.track_identity_marks (album_id) values (%(album_id)s)",
+                               {"album_id": track["album_id"]})))
 
     def clear_assignment(self, *, track_id: int, observed_at: datetime) -> bool:
         """Back to automatic: the owner's choice goes and the album is worked out again."""
@@ -286,15 +285,6 @@ class TrackIdentityPostgresRepository:
                                {"track_id": track_id}),
             connection.execute("insert into library.track_identity_marks (album_id) values (%(album_id)s)",
                                {"album_id": track["album_id"]})))
-
-    # Tag proposals (0561).
-
-    def request_tag_proposals(self, *, track_id: int, actor_account_id: int | None, observed_at: datetime) -> bool:
-        """The owner asks for the identity tags of this track's album: worked out next, listed in the Edits Queue."""
-        with self._connect(self._database_url) as connection, _transaction(connection):
-            row = connection.execute(_REQUEST_TAGS_SQL, {
-                "track_id": track_id, "actor": actor_account_id, "now": _aware_utc(observed_at)}).fetchone()
-            return row is not None
 
     def has_track(self, track_id: int) -> bool:
         with self._connect(self._database_url) as connection:
@@ -309,12 +299,10 @@ class TrackIdentityPostgresRepository:
             return {int(row["track_id"]): str(row["path"]) for row in _rows(connection, _TRACK_PATHS_SQL, {
                 "track_ids": list(track_ids)})}
 
-    def tag_proposal_tracks(self, album_id: int) -> list[dict[str, object]] | None:
-        """The album's identified tracks with their files and what their tags should say; None when not asked for."""
+    def tag_proposal_tracks(self, album_id: int) -> list[dict[str, object]]:
+        """The album's identified tracks with their files (none before a release is decided) and what their tags
+        should say."""
         with self._connect(self._database_url) as connection:
-            if connection.execute("select 1 from library.track_identity_tag_requests where album_id = %(album_id)s",
-                                  {"album_id": album_id}).fetchone() is None:
-                return None
             return _rows(connection, _TAG_TRACKS_SQL, {"album_id": album_id})
 
     def store_tag_proposals(self, album_id: int, rows: list[dict[str, object]], *, observed_at: datetime) -> None:
@@ -435,25 +423,16 @@ def _infer(connection: Any, library_id: int, songs: Iterable[Mapping[str, object
     connection.execute(_FLAG_ALBUMS_SQL, params)
 
 
-_REQUEST_TAGS_SQL = _active_library_cte() + """
-    , asked as (
-      insert into library.track_identity_tag_requests (album_id, library_id, requested_by_account_id, requested_at)
-      select albums.id, albums.library_id, %(actor)s, %(now)s
-      from library.local_tracks tracks
-      join active_library on active_library.library_id = tracks.library_id
-      join library.local_albums albums on albums.id = tracks.album_id
-      where tracks.id = %(track_id)s
-      on conflict (album_id) do update set requested_at = excluded.requested_at,
-        requested_by_account_id = excluded.requested_by_account_id
-      returning album_id
-    )
-    insert into library.track_identity_marks (album_id) select album_id from asked returning album_id
-"""
 # A track with a live file of its own (a CUE sheet's has none), and its single work: a medley's files keep their
 # own credits. The disc is numbered as the album's comparison numbers it, over all of its tracks.
 _TAG_TRACKS_SQL = f"""
     select tracks.id as track_id, tracks.disc_number, coalesce(tracks.track_number, 0) as track_number,
-           case when identity.state = 'matched' then files.private_path end as path,
+           case when identity.state = 'matched' and exists (
+             select 1 from library.local_albums albums
+             join library.local_album_musicbrainz_releases decision
+               on decision.library_id = albums.library_id and decision.album_key = albums.album_key
+             where albums.id = tracks.album_id and decision.state = 'release') then files.private_path end as path,
+           coalesce(identity.decision_source = 'manual', false) as chosen,
            identity.recording_mbid::text as recording_id, work.mbid::text as work_id,
            (select string_agg(credits.artist_name, '; ' order by credits.artist_name)
             from integration.musicbrainz_work_credits credits
@@ -490,7 +469,7 @@ _REPLACE_TAG_PROPOSALS_SQL = """
       select library_id, album_key from library.local_albums where id = %(album_id)s
     ), wanted as (
       select album.library_id, album.album_key, rows.* from album cross join jsonb_to_recordset(%(rows)s::jsonb) as rows(
-        field text, disc_number integer, track_number integer, current_value text, proposed_value text)
+        field text, disc_number integer, track_number integer, current_value text, proposed_value text, chosen boolean)
     ), stale as (
       delete from library.local_album_musicbrainz_proposals proposal using album
       where proposal.library_id = album.library_id and proposal.album_key = album.album_key
@@ -499,14 +478,15 @@ _REPLACE_TAG_PROPOSALS_SQL = """
                                                  = (proposal.field, proposal.disc_number, proposal.track_number))
     )
     insert into library.local_album_musicbrainz_proposals as held (
-      library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, observed_at)
+      library_id, album_key, field, disc_number, track_number, current_value, proposed_value, kind, chosen, observed_at)
     select library_id, album_key, field, disc_number, track_number, current_value, proposed_value, 'track_identity',
-           %(now)s
+           chosen, %(now)s
     from wanted
     on conflict (library_id, album_key, field, disc_number, track_number) do update
     set current_value = excluded.current_value, proposed_value = excluded.proposed_value,
-        observed_at = excluded.observed_at
-    where (held.current_value, held.proposed_value) is distinct from (excluded.current_value, excluded.proposed_value)
+        chosen = excluded.chosen, observed_at = excluded.observed_at
+    where (held.current_value, held.proposed_value, held.chosen)
+      is distinct from (excluded.current_value, excluded.proposed_value, excluded.chosen)
 """
 
 _FOLD_MARKS_SQL = """

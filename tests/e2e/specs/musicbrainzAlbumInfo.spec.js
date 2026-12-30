@@ -41,8 +41,8 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
   await stepLogger.step('An album with a stored release shows it, its band and its Discogs release', async () => {
     await musicBrainzInfoActions.open(scenes.stored, EDIT);
     expect(await musicBrainzInfoActions.read()).toEqual({
-      headings: ['MusicBrainz', 'Discogs'],
-      lines: [`Release: ${title(stored)}`, `This album belongs to ${BAND}`, `Release: ${title(discogs.stored)}`],
+      headings: ['MusicBrainz', 'Connected Resources', 'Discogs'],
+      lines: [`Release: ${title(stored)}`, `This album belongs to ${BAND}`, stored.title, `Release: ${title(discogs.stored)}`],
       alerts: [], candidates: [], reference: stored.release, helper: expect.any(String), saveEnabled: false,
     });
     // The field holds a release's ID, so its link opens the release's page, never a release group's.
@@ -108,7 +108,8 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
     await openArtist({ galleryActions, searchToolbarActions }, pasted.artist.name);
     await musicBrainzInfoActions.open(scenes.pasted, EDIT);
     expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining({
-      headings: ['MusicBrainz'], lines: [`Release: ${title(pasted)}`, `This album belongs to ${pasted.artist.name}`],
+      headings: ['MusicBrainz', 'Connected Resources'],
+      lines: [`Release: ${title(pasted)}`, `This album belongs to ${pasted.artist.name}`, pasted.title],
       alerts: [], reference: pasted.release, saveEnabled: false,
     }));
     await musicBrainzInfoActions.closeDialog();

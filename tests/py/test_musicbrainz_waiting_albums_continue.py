@@ -150,11 +150,12 @@ def test_an_album_the_user_unlinked_stores_no_turn_and_queues_no_job_after_the_n
     assert library.stored[3]["diagnostic"] == "no_title_match"
 
 
-def _held(*states, diagnostic="no_title_match", state="unresolved", unfinished=True, continues=False):
-    """The outcome for albums 1, 2, .. that hold a release, their next decision ``unfinished``."""
+def _held(*states, diagnostic="no_title_match", state="unresolved", unfinished=True, continues=False,
+          holding="stored_release"):
+    """The outcome for albums 1, 2, .. that hold a match, their next decision ``unfinished``."""
     from music_app.services.musicbrainz_waiting_albums import settle_waiting
 
-    context = {"albums": [{"id": key, "stored_state": stored, "stored_release": True} for key, stored in enumerate(states, 1)]}
+    context = {"albums": [{"id": key, "stored_state": stored, holding: True} for key, stored in enumerate(states, 1)]}
     outcome = {"albums": [{"local_album_id": key, "state": state, "diagnostic": diagnostic, "signals": [],
                            **({"unfinished": True} if unfinished else {})} for key in range(1, len(states) + 1)]}
     queued = settle_waiting(context, outcome, continues=continues)
@@ -170,6 +171,20 @@ def test_a_request_left_out_never_replaces_the_release_an_album_holds(result):
     assert _held("waiting", "asked_first", continues=True, **result) == (False, {1: "asked_first", 2: "asked_first"}, [])
     # Decided by the job before: nothing changes, not even its mark.
     assert _held("waiting", "decided", continues=True, **result) == (False, {1: "asked_first"}, [])
+
+
+@pytest.mark.parametrize("result", [{"diagnostic": "budget_exhausted", "unfinished": False}, {"diagnostic": "no_title_match"}])
+def test_a_request_left_out_never_takes_the_release_group_an_album_holds(result):
+    result["holding"] = "stored_group"
+    assert _held(None, None, **result) == (True, {1: "asked_first", 2: "asked_again"}, [])
+    assert _held("waiting", "asked_first", continues=True, **result) == (False, {1: "asked_first", 2: "asked_first"}, [])
+    assert _held("waiting", "decided", continues=True, **result) == (False, {1: "asked_first"}, [])
+
+
+@pytest.mark.parametrize("result", [{"state": "release", "diagnostic": None}, {"state": "release_group", "diagnostic": None},
+                                    {"unfinished": False}])
+def test_what_is_found_or_answered_whole_replaces_a_release_group(result):
+    assert _held(None, holding="stored_group", **result) == (False, {}, [1])
 
 
 def test_a_decision_every_request_was_asked_for_replaces_the_release():

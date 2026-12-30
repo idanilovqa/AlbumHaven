@@ -146,7 +146,7 @@ def test_cue_segment_reference_resolves_an_immutable_authorized_boundary_snapsho
         service.resolve_cue_track_segment(actor, str(media))
 
 
-def test_listing_references_read_every_file_id_in_one_statement_and_refuse_an_unknown_path(tmp_path):
+def test_listing_references_read_every_file_id_in_one_statement_and_leave_out_an_unknown_path(tmp_path):
     root = tmp_path / "music"
     root.mkdir()
     rows = {str(root / f"{index}.flac"): index for index in range(1, 4)}
@@ -177,12 +177,8 @@ def test_listing_references_read_every_file_id_in_one_statement_and_refuse_an_un
     # No file exists: the listing names inventory rows only, and each token names its own file.
     for path, file_id in rows.items():
         assert service._resume_file_id(actor, issued[path]["resumeToken"]) == file_id
-    try:
-        service.issue_for_listing(actor, [*rows, str(root / "gone.flac")])
-    except PlaybackContractError as error:
-        assert error.status_code == 404
-    else:
-        raise AssertionError("an unknown path must refuse the listing")
+    # One song that is gone leaves the others playable: its row in the listing has no reference.
+    assert list(service.issue_for_listing(actor, [*rows, str(root / "gone.flac")])[1]) == list(rows)
 
 
 def test_a_reference_names_the_rate_the_scan_read_so_the_first_open_is_not_refused(tmp_path):

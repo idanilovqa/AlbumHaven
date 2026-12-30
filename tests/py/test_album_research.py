@@ -571,7 +571,7 @@ def test_a_proposed_release_is_looked_up_on_musicbrainz_before_it_counts():
     _processor(repository, Calls(reply(_answer(pages=[], musicbrainz_release=f"https://musicbrainz.org/release/{RELEASE}"))),
                client).process_next(worker_id="w")
 
-    assert repository.answers[0][0].release == {"mbid": RELEASE, "title": "Amber Cedar (1993)"} and client.lookups == 1
+    assert repository.answers[0][0].release == {"mbid": RELEASE, "group": GROUP, "title": "Amber Cedar (1993)"} and client.lookups == 1
 
 
 @pytest.mark.parametrize("change", [{"priority": None}, {"tracks": []}, {"tracks": ALBUM["tracks"] * 41}])
@@ -1574,7 +1574,8 @@ class HeldTwice:
     def transaction(self):
         return self
 
-    def execute(self, sql, _params):
+    def execute(self, sql, params):
+        sql % params  # As the real one, it refuses a statement that names a value it is not given.
         files = [{"id": first + number, "title": title, "corrected_title": None, "duration_seconds": seconds, "disc_number": disc, "track_number": number, "artist": ALBUM["artist"],
                   "folder": folder, "format": "mp3", "image": False, "copy": copy}
                  for copy, (first, folder, disc) in enumerate(((10, "A", 1), (20, "B", None)), 1)

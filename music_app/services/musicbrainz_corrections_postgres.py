@@ -44,7 +44,7 @@ from music_app.services.musicbrainz_one_file import (
 from music_app.services.musicbrainz_evidence import name_keys
 from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD, CONVERT_KIND
 from music_app.services.musicbrainz_release_folders import album_folder_name, told_apart, usual_parent
-from music_app.services.musicbrainz_decision_places import change_of, followed, name_songs, wait_after_undo
+from music_app.services.musicbrainz_decision_places import change_of, followed, followed_release, name_songs, wait_after_undo
 from music_app.services.musicbrainz_enrichment_postgres import (
     _active_library_cte,
     _aware_utc,
@@ -258,7 +258,7 @@ _MUSICBRAINZ_DECISION = f"""left join library.album_tag_sources tag_source
 # album ("offset 0"): joined as a table, the planner may read every stored release once instead.
 _DISCOGS_RELEASE = f"""left join lateral (
       select stored_release.id, stored_release.title, stored_release.tracks, stored_release.artists
-      from (select {discogs_release_id_sql("albums")} as id offset 0) matched_id
+      from lateral (select {discogs_release_id_sql("albums")} as id offset 0) matched_id
       cross join lateral (select release.id, release.title, release.tracks, release.artists
                           from integration.discogs_releases release
                           where release.id = matched_id.id offset 0) stored_release
@@ -778,20 +778,22 @@ _DECISIONS_SQL = """
     from library.local_album_musicbrainz_correction_decisions
     where library_id = %(library_id)s and album_key = any(%(album_keys)s::text[])
 """
-# The changes whose place or track the comparison found anew (musicbrainz_decision_places.followed), taken out whole and
+# The changes whose place, track or current release (``to_current``, null for any other) the comparison found anew
+# (musicbrainz_decision_places.followed, followed_release), taken out whole and
 # then put in at their new place: numbers can be exchanged, so none is put in before all are out. Two that meet at one
 # place are one change; there an Undo holds against an approval. A decision's clearing from the queue goes with it.
 _TAKE_MOVED_SQL = """
     delete from {table} stored
     using jsonb_to_recordset(%(moved)s::jsonb) as moved(
       album_key text, field text, disc_number integer, track_number integer, current_value text, proposed_value text,
-      to_disc integer, to_track integer, track_id bigint)
+      to_disc integer, to_track integer, track_id bigint, to_current text)
     where stored.library_id = %(library_id)s and stored.album_key = any(%(album_keys)s::text[])
       and stored.album_key = moved.album_key and stored.field = moved.field
       and stored.disc_number = moved.disc_number and stored.track_number = moved.track_number
       and stored.current_value = moved.current_value and stored.proposed_value = moved.proposed_value
     returning to_jsonb(stored) || jsonb_build_object(
-      'disc_number', moved.to_disc, 'track_number', moved.to_track{track}) as stored
+      'disc_number', moved.to_disc, 'track_number', moved.to_track,
+      'current_value', coalesce(moved.to_current, stored.current_value){track}) as stored
 """
 _PUT_MOVED_SQL = """
     insert into {table} as kept
@@ -1257,6 +1259,19 @@ _ALBUM_ROWS_SQL = _active_library_cte() + f"""
 # A song's empty disc number filled in: listed as "Disc number missing", apart from a disc told otherwise.
 _DISC_MISSING_SQL = "field = 'disc_number' and current_value in ('', '0')"
 
+# Whether a release found by sound (``correction``) stands back: research proposes a release its own lengths prove, and
+# the library owner has not refused that one. Read as values, by the album's key and the decision's: for such a row alone.
+_BEHIND_PROOF_SQL = f"""(correction.kind = '{SOUND_KIND}' and coalesce((
+      select coalesce((select refused.decision not in ('undone', 'skipped')
+                       from library.local_album_musicbrainz_correction_decisions refused
+                       where refused.library_id = proven.library_id and refused.album_key = proven.album_key
+                         and refused.field = proven.field and refused.disc_number = proven.disc_number
+                         and refused.track_number = proven.track_number and refused.current_value = proven.current_value
+                         and refused.proposed_value = proven.proposed_value), true)
+      from library.local_album_musicbrainz_correction_rows proven
+      where proven.library_id = correction.library_id and proven.album_key = correction.album_key
+        and proven.kind = '{RESEARCH_RELEASE_KIND}' limit 1), false))"""
+
 # The Edits Queue: "applied" (the automatic history) or "review" (waiting, and approved until it is
 # written), by kind; albums sent to review whole form their own review group. These are the given albums'
 # rows with section and group. A row has at most one decision (its primary key is _DECISION_MATCH),
@@ -1309,7 +1324,9 @@ def _listed_sql(*, named: bool = False, states: bool = False) -> str:
              {_leaves_at_sql("correction.state", "correction.decided_at")} as leaves_at,
              correction.*
       from paired correction
-      where state in ('pending', 'approved', 'applied', 'written') or (state = 'undone'{"" if states else " and mode = 'auto'"})
+      where (state in ('pending', 'approved', 'applied', 'written') or (state = 'undone'{"" if states else " and mode = 'auto'"}))
+        -- Approved, it is the user's choice and stays.
+        and not (state = 'pending' and {_BEHIND_PROOF_SQL})
       union all
       -- The finished splits and conversions: their rows left with the files they replaced, and nothing writes or
       -- undoes them again ('finished'). In the row's own columns, so this list follows them.
@@ -3707,6 +3724,7 @@ class MusicBrainzCorrectionsPostgresRepository:
             moved.extend(anew)
             result = compare_stored_album(compared, exceptions.get(signed["album_key"]), {
                 change_of(decision) for decision in decided if decision["decision"] == "approved"})
+            moved.extend(followed_release(result["rows"], decided))
             wait_after_undo(result["rows"], decided)
             name_songs(result["rows"], _json(compared.get("tracks")) or ())
             auto = sum(1 for row in result["rows"] if row["mode"] == "auto")

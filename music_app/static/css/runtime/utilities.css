@@ -2100,7 +2100,7 @@
 .foobar-number.is-total dd { font-size: 1.3rem; font-weight: 700; }
 .foobar-numbers > .foobar-note { margin-top: 18px; }
 .foobar-setting { display: grid; gap: 4px; max-width: 688px; }
-.foobar-setting + .foobar-setting { margin-top: 4px; padding-top: 14px; border-top: 1px solid var(--foobar-rule); }
+.foobar-setting + .foobar-setting { margin-top: 18px; }
 .foobar-setting .gallery-switch { width: fit-content; gap: 14px; padding-inline: 0; font: inherit; font-weight: 650; }
 .foobar-setting .gallery-switch:disabled { opacity: .45; cursor: default; background: transparent; }
 .foobar-setting .ui-checkbox { font-weight: 650; }

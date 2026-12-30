@@ -1367,14 +1367,14 @@ test('S05 opening artwork focuses lightbox Close and closing restores its origin
   assert.equal(context.document.activeElement, trigger);
 });
 
-test('S05 lightbox wraps Tab and Shift+Tab inside its enabled controls', () => {
-  const { context, close, next, keydown } = lightboxFocusHarness();
+test('S05 Tab goes to the one round of the open windows, whichever of them is open', () => {
+  const { context, keydown } = lightboxFocusHarness();
+  const pressed = [];
+  context.keepTabInWindow = event => { pressed.push(Boolean(event.shiftKey)); event.preventDefault(); };
+  assert.equal(keydown({ key: 'Tab' }), true, 'also without a full-size cover');
   context.openImageLightbox('/cover.png', 'Test artwork');
-  close.focus();
-  assert.equal(keydown({ key: 'Tab' }), true);
-  assert.equal(context.document.activeElement, next);
   assert.equal(keydown({ key: 'Tab', shiftKey: true }), true);
-  assert.equal(context.document.activeElement, close);
+  assert.deepEqual(pressed, [false, true]);
 });
 
 test('S05 closing artwork never restores focus to a detached trigger', () => {

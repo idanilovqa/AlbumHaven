@@ -1,7 +1,7 @@
 {% from "partials/button.html" import action_button %}
 {% from "partials/search-input.html" import search_input, search_filter_icon %}
   <div class="utility-modal" id="utility-modal" hidden>
-    <div class="utility-modal-dialog" role="dialog" aria-modal="true" aria-label="Settings">
+    <div class="utility-modal-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-label="Settings">
       <div class="utility-modal-header">
       <div class="utility-modal-tabs" role="tablist" aria-label="Settings sections">
         <button class="utility-tab is-active" type="button" id="utility-problematic-tab" data-utility-tab="problematic-files" aria-selected="true">Problematic files</button>
@@ -42,7 +42,7 @@
           {% endcall %}
           <div class="utility-problem-filter-menu" id="edits-queue-filter-menu" data-edits-queue-filter-menu role="listbox" aria-label="Filters" aria-multiselectable="true" hidden></div>
         </div></template>
-        <section class="utility-detail" id="utility-problematic-detail">
+        <section class="utility-detail" id="utility-problematic-detail" data-window-focus tabindex="-1">
           <div class="utility-empty-state" id="utility-empty-state">Loading problematic albums...</div>
         </section>
       </div>
@@ -51,7 +51,7 @@
   </div>
 
   <div class="tag-editor-modal" id="tag-editor-modal" hidden>
-    <div class="tag-editor-dialog" role="dialog" aria-modal="true" aria-labelledby="tag-editor-title">
+    <div class="tag-editor-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="tag-editor-title">
       <div class="tag-editor-header">
         <div>
           <h3 class="tag-editor-title" id="tag-editor-title">Edit tags</h3>
@@ -63,7 +63,7 @@
         <aside class="tag-editor-track-pane">
           <div class="tag-editor-track-list" id="tag-editor-track-list"></div>
         </aside>
-        <form class="tag-editor-form" id="tag-editor-form">
+        <form class="tag-editor-form" id="tag-editor-form" data-window-focus tabindex="-1">
           <div class="tag-editor-view-tabs" id="tag-editor-view-tabs" hidden></div>
           <section class="tag-editor-cue-structure" id="tag-editor-cue-structure" aria-label="CUE structure" hidden>
             <label>INDEX 01<input id="tag-editor-cue-index-01" type="text" inputmode="numeric" placeholder="00:00:00" data-cue-field="index_01"></label>
@@ -109,7 +109,7 @@
   </div>
 
   <div class="track-modal" id="track-modal" hidden>
-    <div class="track-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="track-modal-title">
+    <div class="track-modal-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="track-modal-title">
       <div class="track-modal-header">
         <div class="track-modal-title-wrap">
           <h3 id="track-modal-title">Album</h3>
@@ -128,7 +128,7 @@
           <div class="track-modal-missing-warning" id="track-modal-missing-warning" hidden></div>
           <div class="track-modal-duplicate-warning" id="track-modal-duplicate-warning" hidden></div>
           <div class="track-modal-duplicate-tabs" id="track-modal-duplicate-tabs" hidden></div>
-          <div class="track-modal-list" id="track-modal-list"></div>
+          <div class="track-modal-list" id="track-modal-list" data-window-focus tabindex="-1"></div>
           <div class="track-modal-footer" id="track-modal-footer"></div>
         </div>
       </div>
@@ -136,7 +136,7 @@
   </div>
 
   <div class="cover-lookup-modal" id="cover-lookup-modal" hidden>
-    <div class="cover-lookup-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="cover-lookup-modal-title">
+    <div class="cover-lookup-modal-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="cover-lookup-modal-title">
       <div class="cover-lookup-modal-header">
         <div>
           <h3 class="cover-lookup-modal-title" id="cover-lookup-modal-title">Cover Art Look Up Gallery</h3>
@@ -144,7 +144,7 @@
         </div>
         {% call action_button('Close cover art look up gallery', class_name='cover-lookup-modal-close', attributes={'data-close-cover-lookup-modal': '1'}) %}<svg class="ui-icon action-button__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>{% endcall %}
       </div>
-      <div class="cover-lookup-modal-body" id="cover-lookup-modal-body"></div>
+      <div class="cover-lookup-modal-body" id="cover-lookup-modal-body" data-window-focus tabindex="-1"></div>
       <div class="cover-lookup-modal-actions">
         <div class="cover-lookup-search-action">
           <button class="button ui-button ui-button--primary ui-button--medium" type="button" id="cover-lookup-find-better-button" data-start-cover-lookup="1">Find Better Art</button>
@@ -161,7 +161,7 @@
   <div class="non-album-modal" id="non-album-modal" hidden>
     <div class="non-album-modal-dialog" role="region" aria-labelledby="non-album-modal-title">
       <div class="non-album-modal-header gallery-bar page-gallery-bar" id="non-album-modal-header" data-gallery-bar data-gallery-bar-instance="page"></div>
-      <div class="non-album-modal-table-wrap">
+      <div class="non-album-modal-table-wrap" data-window-focus tabindex="-1">
         <div class="non-album-modal-table" id="non-album-modal-table"></div>
       </div>
     </div>

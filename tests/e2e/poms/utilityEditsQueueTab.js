@@ -3,6 +3,8 @@ import { StartupProgress } from './startupProgress.js';
 
 const ROW = '[data-edits-queue-row]';
 const KIND_GROUP = '[data-edits-queue-kind-group]';
+// A kind's line while its first changes are being read.
+const KIND_LOADING = '[data-edits-queue-kind-loading]:not([hidden])';
 const MANUAL_EDIT = { selector: '.ui-status-badge', hasText: /^Manual edit$/ };
 
 // Settings → Edits Queue (MusicBrainz Delivery 2): one page, a table per Data Correction kind under the controls line.
@@ -12,6 +14,9 @@ export class UtilityEditsQueueTab extends BasePage {
     this.rows = page.locator(ROW);
     this.controls = page.locator('.edits-queue-controls');
     this.body = page.locator('.edits-queue-body');
+    // The queue's own line while it is being read as a whole.
+    this.loadingLine = this.body.locator('.utility-empty-state:not([data-edits-queue-kind-loading])')
+      .filter({ hasText: 'Loading the Edits Queue' });
     // Rows of the user's own Edit Tags saves, which the server never answered.
     this.manualEditRows = page.locator(ROW).filter({ has: page.locator(MANUAL_EDIT.selector, { hasText: MANUAL_EDIT.hasText }) });
     this.openKindGroups = page.locator(`${KIND_GROUP}[open]`);
@@ -48,8 +53,10 @@ export class UtilityEditsQueueTab extends BasePage {
     this.startupCover = new StartupProgress(page).overlay;
     // For read-only measurements in the page: a row, and the cells every row fills in.
     this.selectors = {
+      shownTab: '#utility-modal[data-active-tab="edits-queue"]',
       row: ROW,
       kindGroup: KIND_GROUP,
+      kindLoading: KIND_LOADING,
       controls: '.edits-queue-controls',
       filledCells: ['artist', 'album', 'field', 'change'].map((column) => `[data-cdt-column="${column}"]`),
     };
@@ -120,6 +127,10 @@ export class UtilityEditsQueueTab extends BasePage {
 
   summaryOf(section) {
     return section.locator(':scope > summary');
+  }
+
+  rowById(id) {
+    return this.page.locator(this.rowSelector(id));
   }
 
   rowSelector(id) {

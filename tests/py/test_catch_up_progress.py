@@ -122,4 +122,5 @@ def test_a_long_catch_up_logs_its_phase_and_ends_with_the_time_stepped_aside(tmp
     assert any(frame.startswith("music_app/services/library_change_catch_up.py:") for frame in running["frames"])
     [finished] = _lines(caplog, "Library change catch-up finished")
     assert finished["stepped_aside_ms"] == 0.0
+    assert {"journal_ms", "look_up_ms", "looked_up_folders", "records", "elapsed_ms", "cpu_ms"} <= finished.keys()
     assert not made[0]._timer.is_alive()

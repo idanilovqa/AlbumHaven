@@ -7,8 +7,10 @@ import { resolvePreferredPsqlCommand } from './postgresClientCommand.js';
 
 const READY_MARKER = 'ALBUM_HAVEN_STRUCTURAL_SAVE_GATE_READY';
 const PREPARED_MARKER = 'ALBUM_HAVEN_STRUCTURAL_SAVE_GATE_PREPARED';
+const REACHED_MARKER = 'ALBUM_HAVEN_STRUCTURAL_SAVE_GATE_REACHED';
 const COMMITTED_AT = 'ALBUM_HAVEN_STRUCTURAL_SAVE_GATE_COMMITTED_AT';
 const EXIT_TIMEOUT_MS = 15000;
+const REACHED_TIMEOUT_MS = 10000;
 const TERMINATION_TIMEOUT_MS = 5000;
 
 function resolvePsqlConnection(environment) {
@@ -131,10 +133,22 @@ async function waitForCleanExit(child, exitPromise, operation) {
   }
 }
 
-// A save records its intent before it writes any file, so held here, none has been written.
+// A save records its intent before it writes any file, so held here, none has been written. Before that it reads
+// its files: a test that renames or replaces one of them first awaits reached(), when the save waits for this lock.
 export function holdSaveBeforeMediaWrite(options = {}) {
   return holdStructuralSavePersistence({
-    ...options, lockSql: 'LOCK TABLE library.tag_edit_intents IN SHARE MODE;',
+    ...options,
+    lockSql: 'LOCK TABLE library.tag_edit_intents IN SHARE MODE;',
+    reachedSql: `DO $$
+      DECLARE give_up timestamptz := clock_timestamp() + interval '${REACHED_TIMEOUT_MS} milliseconds';
+      BEGIN
+        WHILE NOT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND locktype = 'relation'
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+          AND relation = 'library.tag_edit_intents'::regclass) LOOP
+          IF clock_timestamp() > give_up THEN RAISE EXCEPTION 'No save reached this gate.'; END IF;
+          PERFORM pg_sleep(0.02);
+        END LOOP;
+      END $$;`,
   });
 }
 
@@ -169,6 +183,7 @@ export function holdFoldDecisionThenOutdateIt(options = {}) {
 export async function holdStructuralSavePersistence({
   lockSql = 'LOCK TABLE library.local_albums IN SHARE MODE;',
   prepareSql = null,
+  reachedSql = null,
   releaseSql = 'COMMIT;',
   env = process.env,
   platform = process.platform,
@@ -228,6 +243,12 @@ export async function holdStructuralSavePersistence({
       if (!prepareSql || closed) throw new Error('This structural save gate has nothing to prepare.');
       child.stdin.write(`${prepareSql}\n\\echo ${PREPARED_MARKER}\n`);
       await waitForReady(child, output, PREPARED_MARKER);
+    },
+    // Returns once a save waits at this gate.
+    async reached() {
+      if (!reachedSql || closed) throw new Error('This structural save gate cannot tell who waits at it.');
+      child.stdin.write(`${reachedSql}\n\\echo ${REACHED_MARKER}\n`);
+      await waitForReady(child, output, REACHED_MARKER);
     },
     async release() {
       await close(releaseSql, 'release');

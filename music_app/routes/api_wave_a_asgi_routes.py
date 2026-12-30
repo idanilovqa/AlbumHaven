@@ -13,6 +13,7 @@ import time
 from collections import ChainMap
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from threading import Event
 from time import perf_counter
@@ -131,13 +132,13 @@ from music_app.services.utility_rules import (
     build_utility_rules_payload as build_cached_utility_rules_payload,
     invalidate_utility_rules_payload_cache,
 )
+from music_app.services.held_tags import HeldTags
 from music_app.services.edit_workflows import (
     ALBUM_IDENTITY_EDIT_FIELDS,
     HeldFilePatience,
     handle_edit_tags_request,
     handle_repair_album_request,
-    previous_tag_values,
-    restore_media_tag_values,
+    put_back_media_tags,
     track_names_for_refusal,
     tracks_not_in_library_text,
 )
@@ -1229,6 +1230,7 @@ def _asgi_bridge_queue_finalize_save_task_builder(
 ):
     history_scope = history_scope or getattr(request.state, 'history_scope', None)
     def queue_finalize_with_asgi_state(**kwargs: Any) -> None:
+        kwargs.pop("held_tags", None)  # for a finalizer that puts files back; this one never does
         _bridge_queue_finalize_save_task(
             get_state=lambda: _library_state(request),
             wait_for_completion=wait_for_completion,
@@ -1244,6 +1246,8 @@ def _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request
     history_scope = history_scope or getattr(request.state, 'history_scope', None)
     def compensate_media_write(
         *,
+        held_tags: Mapping[str, HeldTags],
+        verified_media_write,
         changed_paths: set[str],
         previous_file_entries: dict[str, dict[str, object]],
         updated_file_entries: dict[str, dict[str, object]] | None = None,
@@ -1269,14 +1273,13 @@ def _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request
                 exception_rollbacks[path] = normalize_exception_value(
                     previous_entry.get("exception_type")
                 )
-            reverse_repairs = previous_tag_values(
-                previous_entry, path_field_names & _MEDIA_TAG_EDIT_FIELDS,
-            )
-            if not reverse_repairs:
+            if path not in held_tags:
+                if path_field_names & _MEDIA_TAG_EDIT_FIELDS:
+                    failures.append(f"{path}: the file's own tags were not read")
                 continue
             try:
-                restore_media_tag_values(
-                    _apply_repairs_worker, path, reverse_repairs, patience=restore_patience,
+                put_back_media_tags(
+                    path, held_tags[path], patience=restore_patience, verified_media_write=verified_media_write,
                 )
             except Exception as exc:
                 failures.append(f"{path}: {exc}")
@@ -1298,7 +1301,13 @@ def _asgi_selected_postgres_media_write_queue_finalize_save_task_builder(request
         _selected_postgres_media_write_queue_finalize_save_task(
             get_state=lambda: _library_state(request),
             wait_for_completion=True,
-            compensate_save_task=compensate_media_write,
+            compensate_save_task=partial(
+                compensate_media_write,
+                held_tags=kwargs.pop("held_tags", {}),
+                verified_media_write=getattr(
+                    kwargs.get("structural_tag_edit_reservation"), "verified_media_write", None,
+                ),
+            ),
             append_log_history=lambda config, entry: append_log_history(config, entry, scope=history_scope),
             log_app_event=lambda config, logger, message, **extra: log_app_event(config, logger, message, history_scope=history_scope, **extra),
             **kwargs,

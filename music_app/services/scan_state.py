@@ -253,7 +253,8 @@ def _entries_saved_since(
     library it `loaded`: publishing that library would put the older tags back until the scan's end."""
     return {
         path: entry for path, entry in live.items()
-        if entry is not at_start.get(path) and _published_entry_is_newer(entry, loaded.get(path))
+        if entry is not at_start.get(path)
+        and _published_entry_is_newer(entry, loaded.get(path), at_start.get(path))
     }
 
 

@@ -17,11 +17,15 @@ _PART = re.compile(r"(?:_\s*){5,}|<hr\b[^>]*>", re.I)
 _HEADING = re.compile(
     r"<h([1-6])\b[^>]*>(?P<heading>.*?)</h\1>|<p\b[^>]*>\s*<(strong|b)\b[^>]*>(?P<bold>.*?)</\3>\s*(?:<br[^>]*>\s*)?</p>", re.I | re.S)
 _CALLED = re.compile(
-    r"\b(?:called|titled|entitled|named)\s+(?:<(em|i|strong|b)\b[^>]*>(?P<set>.{1,120}?)</\1>|[‘“\"](?P<quoted>.{1,90}?)[’”\"]"
+    r"(?<![\w-])(?:called|titled|entitled|named)\s+(?:<(em|i|strong|b)\b[^>]*>(?P<set>.{1,120}?)</\1>|[‘“\"](?P<quoted>.{1,90}?)[’”\"]"
     r"|(?P<plain>[^\s<,.;:]+(?:\s+[A-Z0-9][^\s<,.;:]*)*))", re.I | re.S)
 _SET_TITLE = re.compile(r"(?P<before>.{0,40})<(em|i)\b[^>]*>(?P<title>.{1,120}?)</\2>", re.I | re.S)
 # "their amazing 2025 EP <em>…</em>", "since 2024's <em>…</em>": an earlier album, not the one reviewed.
 _EARLIER = re.compile(r"(?:\b(?:19|20)\d\d(?:[’']s)?(?:\s+(?:album|ep|lp|record|debut))?|\b(?:previous|last|earlier)\s+\w+)\s*$", re.I)
+# "His new album <em>…</em>": the one reviewed, whichever others the text names first.
+_NEW = re.compile(r"\bnew(?:est)?\s+(?:album|ep|lp|record|release)\W*$", re.I)
+# What a WordPress site adds below its article: share buttons, tags, comments.
+_BELOW = re.compile(r'<div\b[^>]*\b(?:id="jp-post-flair"|class="[^"]*\bsharedaddy\b)', re.I)
 _IMAGE = re.compile(r"<img\b[^>]*>", re.I | re.S)
 _SHORTEST_PART = 200
 MAX_ALBUMS = 12
@@ -71,10 +75,9 @@ def _title(part: str) -> str:
     named = _CALLED.search(part)
     if named:
         return _text(named["set"] or named["quoted"] or named["plain"])
-    for found in _SET_TITLE.finditer(part):
-        if not _EARLIER.search(_text(found["before"])):
-            return _text(found["title"])
-    return ""
+    titles = [found for found in _SET_TITLE.finditer(part) if not _EARLIER.search(_text(found["before"]))]
+    new = next((found for found in titles if _NEW.search(_text(found["before"]))), None)
+    return _text((new or titles[0])["title"]) if titles else ""
 
 
 def _headed(document: str) -> list[tuple[str, str, str]]:
@@ -114,6 +117,8 @@ def featured_albums(headline: str, document: str) -> list[FeaturedAlbum]:
     # The article alone, without its site's menus and footer.
     start = re.search(r'<div\b[^>]*class="[^"]*\bentry-content\b[^"]*"[^>]*>|<article\b[^>]*>', body, re.I)
     body = body[start.end():] if start else body
+    below = _BELOW.search(body)
+    body = body[:below.start()] if below else body
     artists = _headline_artists(headline)
     found = _headed(body)
     if len(found) < 2:

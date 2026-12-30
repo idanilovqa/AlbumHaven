@@ -66,6 +66,18 @@ def test_a_triple_feature_is_told_apart_with_its_titles_and_covers():
     assert len({album.anchor for album in albums}) == 3
 
 
+def test_the_site_s_own_footer_and_older_albums_named_first_are_no_review():
+    """The Prog Mind: the footer's "Related" was taken for an album, "self-titled 2018 album" and a side remark too."""
+    page = '<div class="entry-content">' + "<p>____________</p>".join((
+        _part(1, "Oskar is back with <em>Far Shore</em>."),
+        _part(2, "Lantern Gate made <em>Paper Harbour</em>, better than their self-titled 2018 album."),
+        _part(3, "Ada Quill (hear the recent <em>Old Weather</em>) is here. Her new album <em>Tidewords</em> is out."),
+    )) + f'<p>____________</p><div id="jp-post-flair" class="sharedaddy"><em>Related</em> Tags: Oskar Venn {FILLER}</div></div>'
+    albums = featured_albums("Triple Feature – Oskar Venn, Lantern Gate, Ada Quill", page)
+    assert [(album.artist, album.title) for album in albums] == [
+        ("Oskar Venn", "Far Shore"), ("Lantern Gate", "Paper Harbour"), ("Ada Quill", "Tidewords")]
+
+
 def test_an_article_with_a_heading_for_each_album_is_told_apart_on_any_site():
     page = "<article>" + "".join(
         f"<h3>{name}</h3><p>{FILLER} Rating: {score}/10</p>" for name, score in (("Lantern Gate – Paper Harbour", 8), ("Ada Quill – Tidewords", 7))) + "</article>"

@@ -953,3 +953,14 @@ def test_recovery_never_writes_the_rating_tag_a_save_journaled_before_ratings_mo
 
     assert [(change["path"], change["old_values"], change["requested_values"]) for change in changes] == [
         ("/music/a.mp3", {"title": "A"}, {"title": "B"})]
+
+
+def test_recovery_puts_back_the_other_tags_of_a_save_that_also_noted_the_files_rating():
+    from music_app.services.tag_edit_recovery import _normalized_changes
+
+    change, = _normalized_changes([{
+        "path": "/music/a.mp3", "old_values": {"title": "Shown", "album_rating": "6"},
+        "requested_values": {"title": "B", "album_rating": "8"},
+        "held_tags": {"title": ["A"], "albumrating": ["6"]}}])
+
+    assert (change["held_tags"], change["old_values"]) == ({"title": ["A"]}, {"title": "A"})

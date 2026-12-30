@@ -48,6 +48,9 @@ def test_a_save_and_an_approval_before_and_after(tmp_path):
         assert run.returncode == 0, f"{side}, turn {turn}:\n{run.stdout[-9000:]}"
         found[side].append({row["case"]: row for row in map(json.loads, out.read_text(encoding="utf-8").splitlines())})
         _say(f"{side}, turn {turn}: {time.monotonic() - begun:.0f} s")
+        for case, row in found[side][-1].items():
+            _say(f"PASS {turn} {side} | {case} | {row['statements']} statements, {statistics.median(row['ms']):.1f} ms"
+                 f" | {row['note']}")
     _say("MEASURE case | side: statements, median ms (each run's median), of it in statements")
     for case in found["now"][0]:
         for side, runs in found.items():

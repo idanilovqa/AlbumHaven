@@ -1773,7 +1773,6 @@
     "js/runtime/album-page-link.js": {
       "requires": [
         "js/button-component.js",
-        "js/runtime/album-details-components.js",
         "js/runtime/album-research.js",
         "js/runtime/alert-components.js",
         "js/runtime/browser-dialog-helpers.js",
@@ -1812,6 +1811,7 @@
         "js/runtime/album-research.js",
         "js/runtime/alert-components.js",
         "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/compact-data-table.js",
         "js/runtime/discogs-information.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/musicbrainz-lookups.js",
@@ -1852,6 +1852,7 @@
         "js/runtime/gallery-main-components.js",
         "js/runtime/in-page-tabs.js",
         "js/runtime/markup-format-helpers.js",
+        "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/problematic-files-virtual-list.js",
@@ -2215,6 +2216,7 @@
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-home.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/musicbrainz-contributions.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-and-waveform.js",
         "js/runtime/player-loop-playback.js",

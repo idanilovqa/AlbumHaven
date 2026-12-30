@@ -9,9 +9,15 @@ const build = () => execFileSync(process.execPath, [path.join(root, 'scripts', '
 const names = ['musicbrainz-corrections.js', 'edits-queue-filter.js'];
 const kept = names.map((name) => fs.readFileSync(path.join(runtime, name)));
 try {
-  names.forEach((name) => fs.copyFileSync(path.join(__dirname, `${name}.txt`), path.join(runtime, name)));
-  build();
-  fs.copyFileSync(path.join(root, 'music_app', 'static', 'js', 'runtime-bundle.js'), path.join(__dirname, 'bundle.js'));
+  // The queue before both cures, then (redo/) with the Redo cure alone: its filter code is this commit's.
+  for (const folder of [__dirname, path.join(__dirname, 'redo')]) {
+    names.forEach((name, index) => {
+      const earlier = path.join(folder, `${name}.txt`);
+      fs.writeFileSync(path.join(runtime, name), fs.existsSync(earlier) ? fs.readFileSync(earlier) : kept[index]);
+    });
+    build();
+    fs.copyFileSync(path.join(root, 'music_app', 'static', 'js', 'runtime-bundle.js'), path.join(folder, 'bundle.js'));
+  }
 } finally {
   names.forEach((name, index) => fs.writeFileSync(path.join(runtime, name), kept[index]));
 }

@@ -1757,6 +1757,7 @@ for (const [name, viewport] of VIEWPORTS) {
     await page.evaluate(() => { editsQueue.drawn = null; renderUtilityEditsQueue(); });
     const drawn = await layouts() - before;
     await session.detach();
+    console.log(`Drawn in ${drawn} layouts on ${name}`);
     expect(await mounted(), 'the same rows are drawn').toEqual(opened);
     expect(drawn, 'layouts of the page while twelve kinds are drawn').toBeLessThanOrEqual(24);
 

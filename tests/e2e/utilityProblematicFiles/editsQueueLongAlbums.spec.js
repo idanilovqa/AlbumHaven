@@ -76,7 +76,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     };
 
     let round = 0;
-    const measureAll = async (cured) => {
+    const measureAll = async (code) => {
     // Rows of its own each round, so a waiting change stays beside the redone one and the kind keeps its place.
     round += 1;
     // An undone change that needed approval is listed only by the filter; one that was applied by itself always is.
@@ -106,8 +106,8 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         await expect(rowButton(id, 'Undo')).toBeEnabled();
       }, { settle: async () => { await (await counted).finished(); } });
       const again = requests.filter((line) => line.startsWith(`${QUEUE_PATHNAME}?`) && !line.includes('collapsed='));
-      console.log(`[edits-queue-timing] ${cured ? 'cured' : 'before'} round ${round} redo ${kind} ${JSON.stringify({ ms: Math.round(measured.durationMs), longestTaskMs: measured.maxLongTaskMs, requests: requests.slice(), longFrames: measured.longFrames })}`);
-      if (cured) expect(again, 'the row takes its place without the queue being read again').toEqual([]);
+      console.log(`[edits-queue-timing] ${code} round ${round} redo ${kind} ${JSON.stringify({ ms: Math.round(measured.durationMs), longestTaskMs: measured.maxLongTaskMs, requests: requests.slice(), longFrames: measured.longFrames })}`);
+      if (code !== 'before') expect(again, 'the row takes its place without the queue being read again').toEqual([]);
       return measured;
     });
     const redone = [['a change applied by itself', await redo('case', applied)], ['a change that needed approval', await redo('track_title', waiting)]];
@@ -121,27 +121,29 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       }, () => utilityEditsQueueActions.waitForFirstChanges(), { settle: async () => { await (await listed).finished(); } });
     });
 
-    console.log(`[edits-queue-timing] ${cured ? 'cured' : 'before'} round ${round} reopen ${JSON.stringify({ ms: Math.round(reopened.durationMs), longestTaskMs: reopened.maxLongTaskMs, longFrames: reopened.longFrames })}`);
+    console.log(`[edits-queue-timing] ${code} round ${round} reopen ${JSON.stringify({ ms: Math.round(reopened.durationMs), longestTaskMs: reopened.maxLongTaskMs, longFrames: reopened.longFrames })}`);
     return { redone, reopened };
     };
-    const { redone, reopened } = await measureAll(true);
-    // The two states of the page code in turn, on the same server and data; the app serves the file as it stands on disk.
+    const { redone, reopened } = await measureAll('both cures');
+    // The three states of the page code in turn (before; the Redo cure alone; both cures), on the same server and data; the app serves the file as it stands on disk.
     // A page loaded anew has no filter. A round that ends early says why and stops no other.
     const bundle = 'music_app/static/js/runtime-bundle.js';
     const own = fs.readFileSync(bundle);
-    for (const cured of [false, true, false, true, false]) {
+    for (const code of ['before', 'redo cure', 'both cures', 'before', 'redo cure', 'both cures']) {
       try {
-        fs.writeFileSync(bundle, cured ? own : fs.readFileSync('tests/py/edits_queue_before/bundle.js'));
-        await open(`Load the page with the ${cured ? 'cured' : 'earlier'} code`);
+        fs.writeFileSync(bundle, code === 'both cures' ? own : fs.readFileSync(`tests/py/edits_queue_before/${code === 'before' ? 'bundle' : 'redo/bundle'}.js`));
+        await open(`Load the page with the code: ${code}`);
         // parity-check: allow-read-only-measurement-evaluate -- run-only, says which code the page runs
-        const loaded = await page.evaluate(() => typeof window.readEditsQueueRedonePlace === 'function');
-        if (loaded !== cured) throw new Error('the page runs the other code');
-        await measureAll(cured);
+        const loaded = await page.evaluate(() => (typeof window.mountEditsQueueLists === 'function' ? 'both cures'
+          : typeof window.readEditsQueueRedonePlace === 'function' ? 'redo cure' : 'before'));
+        if (loaded !== code) throw new Error('the page runs the other code');
+        await measureAll(code);
       } catch (error) {
-        console.log(`[edits-queue-timing] ${cured ? 'cured' : 'before'} round ${round} ended early: ${error.message.slice(0, 600)}`);
+        console.log(`[edits-queue-timing] ${code} round ${round} ended early: ${error.message.slice(0, 600)}`);
       }
     }
-    fs.writeFileSync(bundle, own);
+    for (const code of ['redo cure', 'both cures']) {
+    fs.writeFileSync(bundle, code === 'both cures' ? own : fs.readFileSync('tests/py/edits_queue_before/redo/bundle.js'));
     await open('Load the page for the probe');
     // Which calls make the browser lay the page out while Settings opens again, and how large the page is.
     await page.evaluate(() => {
@@ -174,9 +176,10 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('edits-queue');
     await utilityEditsQueueActions.waitForFirstChanges();
-    console.log(`[edits-queue-timing] layout ${JSON.stringify(await page.evaluate(() => ({ calls: window.layoutCalls,
+    console.log(`[edits-queue-timing] layout, ${code} ${JSON.stringify(await page.evaluate(() => ({ calls: window.layoutCalls,
       nodes: document.querySelectorAll('*').length, settings: document.querySelectorAll('#utility-modal *').length,
       gallery: document.querySelectorAll('#albums-scroll *').length })))}`);
+    }
 
     const timings = [['cold', cold], ['warm', warm]]
       .map(([label, { elapsedMs }]) => [label, evaluateTimingBudget(elapsedMs, USABLE_BUDGET)]);

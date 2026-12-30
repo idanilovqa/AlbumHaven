@@ -55,4 +55,4 @@ def test_the_edits_queues_component_cases(capsys):
 def test_the_node_cases(capsys):
     assert _shown(capsys, "node", "node", "--test", "--test-reporter=tap",
                   "tests/js/runtime/musicbrainz-corrections.test.js", "tests/js/validate-functional-shards.test.js",
-                  "tests/js/ci-plan-functional.test.js", kept=("not ok", "error:", "# pass", "# fail")) == 0
+                  "tests/js/ci-plan-functional.test.js", "tests/js/ci-fixture-data-contracts.test.js", kept=("not ok", "error:", "# pass", "# fail")) == 0

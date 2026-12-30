@@ -19,6 +19,8 @@ export class SettingsIntegrations {
     this.searchEmpty = page.locator('[data-integration-search-empty]');
     this.playbackStatistics = this.detail.getByRole('heading', { name: 'Playback statistics', exact: true });
     this.importButton = this.detail.getByRole('button', { name: 'Import', exact: true });
+    this.playlistImport = page.getByRole('dialog', { name: 'Import playlist', exact: true });
+    this.playlistImportNotFound = this.playlistImport.locator('summary');
     this.foobarDatabase = this.detail.getByRole('textbox', { name: 'Database', exact: true });
     this.foobarStatistics = this.detail.getByRole('textbox', { name: 'Playback statistics', exact: true });
     this.instructions = this.detail.getByRole('button', { name: 'Setup instructions' });
@@ -37,6 +39,11 @@ export class SettingsIntegrations {
     } else {
       await this.navigation(label).click();
     }
+  }
+  async choosePlaylist(name, text) {
+    const chooser = this.page.waitForEvent('filechooser');
+    await this.importButton.click();
+    await (await chooser).setFiles({ name, mimeType: 'audio/x-mpegurl', buffer: Buffer.from(text) });
   }
   async isRetainedField(handle) {
     // parity-check: allow-read-only-measurement-evaluate -- search must retain the actual unsaved input, not mount a lookalike

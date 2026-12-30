@@ -1106,7 +1106,7 @@ validatorTest('playback restores three wave baselines and isolates conflicting e
       'FTC-ALBUM-DETAILS-036 Album Details open at phone width is open again for the same album when its address loads in a new page',
       'FTC-PLAYBACK-TAKEOVER-004 after a playing browser closes without a word, the first press in another browser plays the song and never stops it',
       'FTC-SETTINGS-H04 Period includes complete local dates across skipped midnight',
-      'FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import',
+      'FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help lead to an import that names a missing song',
       'FTC-SETTINGS-S06 searches preserve independent tab queries and unsaved editors',
       'FTC-TAGS-024 completes a verified Album and Exception intent during app restart',
       'FTC-UTIL-PROBLEMS-001 scopes exclusions with optimistic persistence and reload',

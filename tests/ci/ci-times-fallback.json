@@ -1906,7 +1906,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/settingsIntegrations.functional.spec.js|FTC-SETTINGS-I01 real folder picking preserves Cancel and validates saved root membership": [
       10.1
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/settingsIntegrations.functional.spec.js|FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/settingsIntegrations.functional.spec.js|FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help lead to an import that names a missing song": [
       3.9
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/settingsIntegrationsLayout.functional.spec.js|FTC-SETTINGS-I04 Integrations tabs use PF section headings and golden Library subsections at 1440 px": [

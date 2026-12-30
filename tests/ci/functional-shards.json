@@ -3283,7 +3283,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/settingsIntegrations.functional.spec.js",
-      "case": "FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help retain disabled playlist import",
+      "case": "FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help lead to an import that names a missing song",
       "area": "integrations",
       "suite": "playback-utilities"
     },

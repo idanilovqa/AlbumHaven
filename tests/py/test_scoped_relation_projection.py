@@ -345,7 +345,7 @@ def test_compilation_coappearance_does_not_traverse_guest_discographies():
     records = scoped._fact_records(rows, {row['album_id']: str(row['album_id']) for row in rows})
     current = build_postgres_relation_views(rows)
     connection = IndexedFactsConnection(records, current)
-    _, names, _, views = scoped._load_affected_component(connection, 1, [records[0]], [records[0]], None)
+    _, names, _, views, _ = scoped._load_affected_component(connection, 1, [records[0]], [records[0]], None)
     assert connection.loaded_ids == {1, 2}
     assert names == {'A'}
     assert views['artists_sidebar'] == [{'artist': 'A', 'count': 2}]
@@ -360,12 +360,33 @@ def test_actual_folder_family_expands_and_preserves_complete_artist_counts():
     records = scoped._fact_records(rows, {row['album_id']: str(row['album_id']) for row in rows})
     current = build_postgres_relation_views(rows)
     connection = IndexedFactsConnection(records, current)
-    _, names, _, views = scoped._load_affected_component(connection, 1, [records[0]], [records[0]], None)
+    _, names, _, views, _ = scoped._load_affected_component(connection, 1, [records[0]], [records[0]], None)
     assert connection.loaded_ids == {1, 2, 3, 4}
     assert names == {'A', 'B'}
     assert views['artists_sidebar'] == [{'artist': 'A', 'count': 1}, {'artist': 'B', 'count': 3}]
     assert views['family_to_artists'] == current['family_to_artists']
     assert views['folder_related'] == current['folder_related']
+
+
+def test_a_components_views_are_built_once_for_the_albums_they_hold(monkeypatch):
+    rows = [source(1, 'A', 'Family/A'), source(2, 'B', 'Family/B'), source(3, 'B', 'Solo'),
+            source(4, 'Various Artists', 'Soundtrack', member='B')]
+    records = scoped._fact_records(rows, {row['album_id']: str(row['album_id']) for row in rows})
+    connection = IndexedFactsConnection(records, build_postgres_relation_views(rows))
+    build, built = scoped.build_component_relation_views, []
+
+    def counted(sources, **options):
+        built.append((options.get('alias_policy'), len(sources)))
+        return build(sources, **options)
+
+    monkeypatch.setattr(scoped, 'build_component_relation_views', counted)
+    component, names, _, views, legacy_views = scoped._load_affected_component(
+        connection, 1, [records[0]], [records[0]], None, include_compatibility=True)
+    assert len(built) == len(set(built)), built
+    sources = [source for record in component.values() for source in record['source_rows']]
+    assert views == scoped._restrict_component_views(build(sources), names)
+    assert legacy_views == scoped._restrict_component_views(
+        build(sources, alias_policy=scoped.LEGACY_ALIAS_POLICY), names)
 
 
 def test_foreground_edit_refuses_an_unpublished_library_level_journal_row():
@@ -449,7 +470,7 @@ def test_removed_canonical_recomputes_surviving_alias_without_guest_expansion():
     old = scoped._fact_records(original[:2], {1: 'one', 2: 'two'})
     remaining = scoped._fact_records(original[2:], {3: 'soundtrack', 4: 'guest'})
     connection = IndexedFactsConnection(remaining, build_postgres_relation_views(original))
-    _, names, _, views = scoped._load_affected_component(connection, 1, old, [], None)
+    _, names, _, views, _ = scoped._load_affected_component(connection, 1, old, [], None)
     assert connection.loaded_ids == {3}
     assert names == {'Artist', 'artist'}
     assert views['artists_sidebar'] == [{'artist': 'artist', 'count': 1}]
@@ -465,7 +486,7 @@ def _typo_correction_component(before, corrected):
     after = [corrected, *before[1:], *unrelated]
     connection = IndexedFactsConnection(scoped._fact_records(after, keys),
                                         build_postgres_relation_views([*before, *unrelated]))
-    _, names, _, views = scoped._load_affected_component(
+    _, names, _, views, _ = scoped._load_affected_component(
         connection, 1, scoped._fact_records(before[:1], keys), scoped._fact_records([corrected], keys), None)
     full = build_postgres_relation_views(after)
     for section in ('artists_sidebar', 'family_to_artists', 'folder_related', 'sidebar_families'):

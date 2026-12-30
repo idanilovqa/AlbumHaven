@@ -375,13 +375,23 @@ def _artist_connection_keys(names):
 
 
 def _load_affected_component(connection, library_id, old, new, cancel_requested, *, include_compatibility=False):
-    """Coappearance supplies counts; only aliases and actual families propagate."""
+    """Coappearance supplies counts; only aliases and actual families propagate. Returns the component's albums, its
+    names, the searched keys and its views, with ``include_compatibility`` the legacy alias policy's views too."""
     from music_app.services import relation_projection_postgres as relations
+    cooperate = (lambda: relations._cooperate_with_foreground(cancel_requested)) if cancel_requested is not None else None
+
+    def built_views():
+        sources = [source for record in component.values() for source in record['source_rows']]
+        legacy = build_component_relation_views(
+            sources, alias_policy=LEGACY_ALIAS_POLICY, cooperate=cooperate) if include_compatibility else None
+        return build_component_relation_views(sources, cooperate=cooperate), legacy
+
     names = _names([*old, *new])
     component = {row['album_id']: row for row in new}
     containers = {key for row in [*old, *new] for key in row['connection_keys'] if key.startswith('container:')}
     searched = set()
     queried = None
+    views = legacy_views = None
     while True:
         relations._raise_if_projection_cancelled(cancel_requested)
         if queried == (names, containers):
@@ -410,16 +420,8 @@ def _load_affected_component(connection, library_id, old, new, cancel_requested,
             where library_id = (select library_id from searched) and album_id = any(array({holding}))""",
             (library_id, sorted(batch))).fetchall()
         component.update((row['album_id'], row) for row in related)
-        views = build_component_relation_views(
-            [source for record in component.values() for source in record['source_rows']],
-            cooperate=(lambda: relations._cooperate_with_foreground(cancel_requested)) if cancel_requested is not None else None)
-        alias_views = [views]
-        if include_compatibility:
-            alias_views.append(build_component_relation_views(
-                [source for record in component.values() for source in record['source_rows']],
-                alias_policy=LEGACY_ALIAS_POLICY,
-                cooperate=(lambda: relations._cooperate_with_foreground(cancel_requested)) if cancel_requested is not None else None))
-        for policy_views in alias_views:
+        views, legacy_views = built_views()
+        for policy_views in filter(None, (views, legacy_views)):
             for canonical, aliases in policy_views['canonical_to_aliases'].items():
                 if names.intersection([canonical, *aliases]):
                     names.update([canonical, *aliases])
@@ -431,11 +433,12 @@ def _load_affected_component(connection, library_id, old, new, cancel_requested,
         for record in component.values():
             if target_keys.intersection(record['connection_keys']):
                 containers.update(key for key in record['connection_keys'] if key.startswith('container:'))
-    views = build_component_relation_views(
-        [source for record in component.values() for source in record['source_rows']],
-        cooperate=(lambda: relations._cooperate_with_foreground(cancel_requested)) if cancel_requested is not None else None)
-    _restrict_component_views(views, names)
-    return component, names, searched, views
+    if views is None:
+        views, legacy_views = built_views()
+    # The last round's views hold every album: the component has not grown since they were built.
+    for policy_views in filter(None, (views, legacy_views)):
+        _restrict_component_views(policy_views, names)
+    return component, names, searched, views, legacy_views
 
 
 def _restrict_component_views(views, names):
@@ -974,7 +977,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
                                    compatibility_preparer=compatibility_preparer)
 
     with persistence_stage('relation_publication.component_load'):
-        component, affected_names, _, views = _load_affected_component(
+        component, affected_names, _, views, legacy_component = _load_affected_component(
             connection, library_id, old, new, cancel_requested,
             include_compatibility=compatibility_state is not None)
     with persistence_stage('relation_publication.entry_contract'):
@@ -982,10 +985,6 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
             connection, library_id, views, affected_names)
     if compatibility_state is not None:
         with persistence_stage('relation_publication.compatibility_patch'):
-            legacy_component = _restrict_component_views(build_component_relation_views(
-                [source for record in component.values() for source in record['source_rows']],
-                alias_policy=LEGACY_ALIAS_POLICY,
-            ), affected_names)
             _patch_entry_contract(connection, library_id, legacy_component, affected_names, compatibility=True)
             _patch_family_links(connection, legacy_component, affected_names, stamp, legacy=True)
             _patch_search_rows(connection, legacy_component, affected_names, metadata, stamp, legacy=True)

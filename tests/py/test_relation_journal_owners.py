@@ -162,7 +162,7 @@ def test_repointed_tracks_hand_their_album_to_the_owner(owners, tmp_path, monkey
     from music_app.services import missing_album_rescan
     from music_app.services.missing_album_rescan import MissingAlbumRescan
 
-    monkeypatch.setattr(missing_album_rescan, "repoint_track_files", lambda _connection, moves: len(moves))
+    monkeypatch.setattr(missing_album_rescan, "repoint_track_files", lambda _connection, moves, **_pictures: len(moves))
 
     album_dir, destination = tmp_path / "old" / "Album", tmp_path / "new" / "Album"
     destination.mkdir(parents=True)

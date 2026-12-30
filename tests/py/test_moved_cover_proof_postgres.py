@@ -167,8 +167,11 @@ def test_live_a_second_picture_needs_a_proof_of_its_own(library, way, second):  
         str(new / "chosen.jpg"), str((new if second == "moved" else old) / SECOND)]
 
 
-@pytest.mark.parametrize("way", WAYS)
-@pytest.mark.parametrize("swapped", [False, True], ids=["unchanged", "swapped after the read"])
+@pytest.mark.parametrize(("way", "swapped"), [
+    # A catch-up offers the folder's picture itself, with the content it read before: a swap then follows that rule
+    # (_user_cover_follows_its_file_sql). Songs seen in the new place first were followed by it already, unread.
+    ("catch_up", False), ("full_rescan", False), ("full_rescan", True),
+], ids=["catch_up", "full_rescan", "full_rescan, swapped after the read"])
 def test_live_the_picture_is_read_once_without_the_lock_and_confirmed_under_it(
         library, monkeypatch, way, swapped):  # noqa: F811
     from music_app.services import moved_track_files

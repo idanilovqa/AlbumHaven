@@ -130062,6 +130062,38 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on desktop › a whole write counts what it puts back in its Undo, and says at the end what stayed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-desktop-a-whole-write-counts-what-it-puts-back",
+      "log-history-undo-says-at-the-end-what-stayed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on 390 px › a whole write counts what it puts back in its Undo, and says at the end what stayed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-390-px-a-whole-write-counts-what-it-puts-back",
+      "log-history-undo-says-at-the-end-what-stayed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
     "case": "Log History Undo on desktop › a write is undone from its entry: hollow small Undo, then Undone at the same height",
     "profile": null,
     "setupScope": "suite",

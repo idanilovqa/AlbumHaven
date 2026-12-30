@@ -47,6 +47,8 @@ ALBUM_CHILD_TABLES = frozenset(
         "library.local_album_musicbrainz_correction_groups",
         # Why a change's last write left its file as it was (0961), with the change's album.
         "library.local_album_musicbrainz_correction_failures",
+        # A started write still to be tried for the album (0972): its changes go with the album, and so does the try.
+        "library.musicbrainz_write_tries",
         # Album Latin titles (S7, 0256), remade from the title by the background refresh.
         "library.local_album_latin_titles",
         # What Problematic Files proposes for an undecided album (0259), remade by a re-check.

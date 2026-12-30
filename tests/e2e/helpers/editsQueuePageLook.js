@@ -44,17 +44,24 @@ export async function lookAtThePage({ page, open, tab, settings, tabs, queue, ga
     if (between.tasks || sent.length) say(`${label}: left over from between the steps`, { ...between, requests: counted(sent) });
     sent.length = 0;
     const from = Date.now();
-    await action();
-    await ready();
+    // A step that finds nothing to click or never gets its result says so; the round goes on with the next one.
+    let failed = '';
+    try {
+      await action();
+      await ready();
+    } catch (error) {
+      failed = String(error.message).slice(0, 400);
+      await page.screenshot({ path: `test-results/page-look-${label.replace(/[^a-z0-9]+/gi, '-')}.png` }).catch(() => {});
+    }
     const ms = Date.now() - from;
     const until = await taken();
     await page.waitForTimeout(after);
-    say(label, { ms, until, later: await taken(), requests: counted(sent) });
+    say(label, { ...(failed && { failed }), ms, until, later: await taken(), requests: counted(sent) });
     return ms;
   };
   const button = (id, name) => tab.rowById(id).getByRole('button', { name, exact: true });
   // Waits look at every frame; an expectation asks again only after 100, 250 and 500 ms, too coarse for a time.
-  const shows = (id, name) => tab.rowById(id).getByRole('button', { name, exact: true, disabled: false }).waitFor({ timeout: 60000 });
+  const shows = (id, name) => tab.rowById(id).getByRole('button', { name, exact: true, disabled: false }).waitFor();
   const firstIds = async (kind, count) => {
     await tab.kindSummary(kind).scrollIntoViewIfNeeded();
     await expect.poll(() => tab.kindRows(kind).count()).toBeGreaterThanOrEqual(count);
@@ -63,18 +70,30 @@ export async function lookAtThePage({ page, open, tab, settings, tabs, queue, ga
   const cards = page.locator('#albums-scroll .album-card');
   const details = page.locator('#track-modal');
   const input = page.locator(searchInput);
+  // The search is for an album the gallery shows further down: its card comes first, and the first one again after it.
+  const title = '.album-title-button';
+  const firstCardIs = (name) => cards.first().locator(title).filter({ hasText: name }).waitFor();
+  let [first, wanted] = ['', ''];
+  const chooseSearch = async () => {
+    await cards.first().locator(title).waitFor();
+    const names = (await cards.locator(title).allInnerTexts()).map((name) => name.trim()).filter(Boolean);
+    [first, wanted] = [names[0], names.filter((name) => !names[0].includes(name) && !name.includes(names[0])).at(-1)];
+    say('searched for', { first, wanted, cards: names.length });
+  };
   const nextClicks = async (label, after = 1000) => {
     await step(`${label}: gallery, album details open`, () => gallery.clickFirstAlbumDetailsInView(),
       async () => { await details.waitFor(); await page.locator('#track-modal-list > *').first().waitFor(); }, after);
     await step(`${label}: album details close`, () => page.keyboard.press('Escape'), () => details.waitFor({ state: 'hidden' }), 300);
-    await step(`${label}: search`, async () => { await input.fill('Long Fixture Album 00042'); await input.press('Enter'); },
-      () => cards.first().filter({ hasText: '00042' }).waitFor(), after);
+    await step(`${label}: search`, async () => { await input.fill(wanted); await input.press('Enter'); },
+      () => firstCardIs(wanted), after);
     await step(`${label}: search cleared`, async () => { await input.fill(''); await input.press('Enter'); },
-      () => cards.nth(5).waitFor(), after);
+      () => firstCardIs(first), after);
   };
   const session = await page.context().newCDPSession(page);
   const own = fs.readFileSync(BUNDLE);
   let round = 0;
+  // Without this a wait for something that never comes lasts until the whole run is stopped.
+  page.setDefaultTimeout(20000);
   for (const [code, slower] of [['before', 1], ['now', 1], ['before', 1], ['now', 1], ['before', 4], ['now', 4]]) {
     round += 1;
     const name = `${round} ${code}${slower > 1 ? `, processor ${slower} times slower` : ''}`;
@@ -88,6 +107,7 @@ export async function lookAtThePage({ page, open, tab, settings, tabs, queue, ga
       await session.send('Emulation.setCPUThrottlingRate', { rate: slower });
       await settings.closeSettings();
       await page.waitForTimeout(2000);
+      await chooseSearch();
       await nextClicks(`${name}, before any decision`);
 
       const openQueue = async (label) => step(`${name}: ${label}`, async () => { await settings.openSettings(); await tabs.openTab('edits-queue'); },
@@ -129,5 +149,6 @@ export async function lookAtThePage({ page, open, tab, settings, tabs, queue, ga
     }
   }
   await session.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+  page.setDefaultTimeout(0);
   fs.writeFileSync(BUNDLE, own);
 }

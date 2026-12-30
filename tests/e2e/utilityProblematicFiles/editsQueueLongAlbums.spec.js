@@ -26,7 +26,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     utilityEditsQueueActions,
     utilityTabBarActions,
   }, testInfo) => {
-    testInfo.setTimeout(3600000);
+    testInfo.setTimeout(2700000);
     expect(process.env.PLAYWRIGHT_ISOLATED_LIBRARY_APP).toBe('1');
     const seeded = await stepLogger.step('Store 5,667 long albums\' changes in the isolated database', async () => (
       seedLongAlbumCorrections()

@@ -97,7 +97,7 @@ async function useEditor(albumCount) {
   const context = vm.createContext({
     AbortController, console, document: page, escapeHtml: String, bindGalleryLaneDrag() {},
     ButtonComponent: { renderButton: html, renderActionButton: html, renderSwitch: html },
-    galleryMainPlural: html, buildGalleryPickCardHtml: html, buildUtilityAlbumArtbox: html, albumShownYear: html,
+    galleryMainPlural: html, buildGalleryDividerHtml: html, buildGalleryPickCardHtml: html, buildUtilityAlbumArtbox: html, albumShownYear: html,
     isGallerySplitAlbum: () => false, getAlbumRequestKey: (album) => album.key, cssEscape: String,
     state: { gallery: {}, view: {
       selected_artist: 'Lantern Choir', primary_artist_groups: [{ albums }],

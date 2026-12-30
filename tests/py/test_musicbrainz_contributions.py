@@ -495,11 +495,11 @@ def test_a_recording_s_work_and_a_possible_duplicate():
 
 def test_a_discogs_gap_is_a_link_and_nothing_is_prepared():
     assert build_draft("discogs_facts", _album()) == {
-        "mode": "link", "page": "https://www.discogs.com/release/4501", "fields": [], "notes": [], "labels": []}
+        "mode": "link", "page": "https://www.discogs.com/release/4501", "fields": [], "notes": []}
 
 
 def test_an_album_discogs_lacks_opens_discogs_and_a_missing_edition_its_closest_one():
-    nothing = {"mode": "link", "page": "https://www.discogs.com/", "fields": [], "notes": [], "labels": []}
+    nothing = {"mode": "link", "page": "https://www.discogs.com/", "fields": [], "notes": []}
     assert build_draft("discogs_missing", _album(discogs=None)) == nothing
     edition = build_draft("discogs_missing", _album(discogs=None, discogs_closest="4502"))
     assert (edition["page"], edition["fields"], len(edition["notes"])) == ("https://www.discogs.com/release/4502", [], 1)

@@ -84,6 +84,8 @@ ALBUM_CHILD_TABLES = frozenset(
         # A difference from the matched release, or an unlink, the user confirmed (0271).
         "library.local_album_tag_exceptions",
         "library.local_album_release_unlinks",
+        # The releases picked by hand, each with the album's rows of before, for its Undo (0975).
+        "library.musicbrainz_release_choices",
         # The user's choice to keep an Edit Tags merge as one album (0429).
         "library.album_keep_together",
         # The join album separation remembers for the family (0464), remade by the pass.

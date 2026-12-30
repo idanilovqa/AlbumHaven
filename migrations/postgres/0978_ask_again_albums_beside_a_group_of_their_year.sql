@@ -1,8 +1,9 @@
 -- depends on: 0967_ask_again_the_albums_release_rules_19_can_change.sql
 -- MusicBrainz Delivery 2: albums that may belong to another release group of their own year are looked up again.
 --
--- An edition of the album's year whose songs last otherwise no longer keeps an album in a group begun in another
--- year (matcher 19). Looked up again are the automatic decisions with every sign that rule needs: a certain release,
+-- An edition of the album's year keeps an album in a group begun in another year only when it fits the files as well
+-- as the group of that year does (matcher 19). Looked up again, whichever version decided them, are the automatic
+-- decisions with every sign that rule needs: a certain release,
 -- undated or of another year than the album's, in a group begun in another year; and either a stored group of the
 -- same title and artist begun in the album's year, or an album of another year decided into the same group.
 -- One album-release job is queued per artist (or per album without one), never over an active job. A release a person

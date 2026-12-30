@@ -202,10 +202,18 @@ def test_an_edition_of_the_albums_year_with_other_lengths_does_not_keep_it_from_
     """The original's group lists the re-recording undated, and under the album's year the original's own lengths."""
     original = [(title, seconds + 9) for title, seconds in LONG]
     assert _sibling((LONG, [(LONG, None), (original, "1998"), (original, "1975")]), LONG) == (_id(701), 2)
-    # An edition of that year lasting as long, or listing no lengths, is still a reissue of the album.
-    alike, untimed = [(title, seconds + 2) for title, seconds in LONG], [(title, None) for title, _seconds in LONG]
+    # An edition of that year fitting as well as the sibling is a reissue of the album; one listing no lengths may be
+    # one, so it keeps the album where it is.
+    alike, untimed = [(title, seconds + 1) for title, seconds in LONG], [(title, None) for title, _seconds in LONG]
     for reissue in (alike, untimed):
         assert _sibling((LONG, [(LONG, None), (reissue, "1998")]), LONG)[0] is None
+    # Within 3 s but fitting worse than the sibling, it is not.
+    worse = [(title, seconds + 2) for title, seconds in LONG]
+    assert _sibling((LONG, [(LONG, None), (worse, "1998")]), LONG)[0] == _id(701)
+    # The original album itself stays, also when the re-recording's album holds the same group.
+    group = (LONG, [(original, None), (LONG, "1998"), (LONG, "1975")])
+    assert _sibling(group, original, year=1975) == (None, 0)
+    assert _sibling(group, original, year=1975, contested=True)[0] is None
 
 
 def test_two_recordings_in_one_group_are_each_compared_with_its_sibling():

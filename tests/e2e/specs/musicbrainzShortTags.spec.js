@@ -127,20 +127,11 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await expect(tab.detailMetaLines.filter({ hasText: 'MusicBrainz' })).toHaveText(['MusicBrainz suggests the matches below.']);
   });
 
-  await stepLogger.step('The list reads whole at PC width and on a phone, the pages\' badges included', async () => {
-    const wide = page.viewportSize();
-    const readsWhole = async (name) => {
-      await utilityProblematicFilesActions.expectReleaseCandidatesWhole(listed.length);
-      await utilityProblematicFilesActions.savePicture(test.info().outputPath(`release-candidates-${name}.png`));
-    };
-    await readsWhole('pc');
-    await page.setViewportSize({ width: 390, height: 844 });
-    await utilityProblematicFilesActions.openAlbumOnPhone(album);
-    await readsWhole('phone-390');
-    await utilityProblematicFilesActions.returnToListOnPhone();
-    await page.setViewportSize(wide);
-    await utilityProblematicFilesActions.selectAlbumByTitle(album);
-  });
+  const readsWhole = async (name) => {
+    await utilityProblematicFilesActions.expectReleaseCandidatesWhole(listed.length);
+    await utilityProblematicFilesActions.savePicture(test.info().outputPath(`release-candidates-${name}.png`));
+  };
+  await stepLogger.step('The list reads whole at PC width, the pages\' badges included', () => readsWhole('pc'));
 
   await stepLogger.step('Picked in MusicBrainz Info, the release is the album\'s, and the album leaves that list', async () => {
     await tab.pickMatchButton.click();
@@ -175,5 +166,12 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await expect(tab.detailTitle).toHaveText(unlabelled, { timeout: 60000 });
     expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual([
       { text: `${other.title} ${other.artist} · ${other.year} · 12 tracks 9 of 18 tracks agree`, pages: [group(other)] }]);
+  });
+
+  await stepLogger.step('On a phone the album\'s page lists them whole too, and Back returns to the albums', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await utilityProblematicFilesActions.openAlbumOnPhone(album);
+    await readsWhole('phone-390');
+    await utilityProblematicFilesActions.returnToListOnPhone();
   });
 });

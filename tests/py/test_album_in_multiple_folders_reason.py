@@ -65,3 +65,15 @@ def test_an_album_with_files_in_a_mixed_folder_is_left_to_that_problem(reasons):
     # A folder holding several albums' files is its own problem; Combine never joins into or out of it.
     entries = [{**track, "_mixed_album_folder": track["path"].startswith("N:")} for track in SPLIT]
     assert REASON not in reasons(_album(SPLIT, _file_entries=entries))
+
+
+def test_the_songs_of_an_album_in_one_folder_are_not_compared(monkeypatch):
+    from music_app.services import album_local_membership, album_separation
+
+    asked, place = [], album_local_membership.physical_album_folder
+    monkeypatch.setattr(album_local_membership, "physical_album_folder",
+                        lambda path: asked.append(path) or place(path))
+    monkeypatch.setattr(album_separation, "album_folder_groups", lambda _tracks: pytest.fail("songs compared"))
+    album = _album([_track(f"M:/Band/Album/{number:03}.flac", number, f"Song {number}") for number in range(1, 151)])
+    assert REASON not in _problematic_album_reasons(album)
+    assert asked == ["M:/Band/Album/150.flac"], "one song names the folder of them all"

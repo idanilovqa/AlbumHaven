@@ -100,3 +100,33 @@ def test_the_mark_of_a_year_edit_is_told_from_a_persons_by_the_source_the_edit_w
     from music_app.services import scan_cache_persistence
 
     assert emptied_album_choices.EDIT_SPLIT_SOURCE == scan_cache_persistence._SOURCE
+
+
+def test_the_carry_of_an_unlink_works_out_its_rows_once():
+    """Nearly all its time is planning: the rows it takes were written out, and planned, twice."""
+    from music_app.services import emptied_album_choices
+
+    assert emptied_album_choices._UNLINK_CARRY.count("distinct on") == 1
+
+
+def test_the_match_of_known_artists_is_queued_without_the_library_sweep():
+    """A split that keeps a choice queues its artists: planned with the sweep over every album, that took longer than
+    any other statement of the choices."""
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_release_identity_postgres import enqueue_artists
+
+    sent = []
+
+    class Connection:
+        def execute(self, sql, parameters):
+            sent.append((sql, parameters))
+            return self
+
+        def fetchone(self):
+            return {"enqueued": 2}
+
+    assert enqueue_artists(Connection(), [7, 9], reason="album_split", observed_at=datetime.now(timezone.utc)) == 2
+    [(sql, parameters)] = sent
+    assert parameters["local_artist_ids"] == [7, 9]
+    assert "albums_due" not in sql and "local_album_musicbrainz_releases" not in sql

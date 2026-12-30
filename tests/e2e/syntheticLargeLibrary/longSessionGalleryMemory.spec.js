@@ -15,19 +15,60 @@ const LIVE = {
   templates: path.join(ROOT, 'music_app', 'templates'),
 };
 const BUNDLE = 'runtime-bundle.js';
-const TREE = 'navigation-tree.js';
-const BEFORE_FIX = path.join(ROOT, 'tests', 'e2e', 'first-page-before-fix', TREE);
 // Which parts are main's; [bundle] is part of [js], [scripts] is every other script the two have in common.
 const VERSIONS = {
   a_main: { css: true, js: true, bundle: true, templates: true },
   b_d2: {},
-  // The control: Delivery 2 as it was before its text segmenter waited for the first path that is cut.
-  b_before_fix: { beforeFix: true },
   f_main_scripts: { scripts: true },
   g_main_scripts_and_bundle: { scripts: true, bundle: true },
-  h_main_css_and_html: { css: true, templates: true },
 };
-const ROUNDS = 25;
+const ROUNDS = 16;
+const PROFILES = path.join(ROOT, 'test-results', 'regression-gates', 'pictures', 'first-page-profiles.json');
+const SAMPLE_MICROSECONDS = 100;
+
+// The source file each line of a bundle came from.
+function bundleModules(content) {
+  let module = BUNDLE;
+  return content.toString('utf8').split('\n').map((line) => {
+    if (line.startsWith('// BEGIN ')) module = path.basename(line.slice(9).trim());
+    return module;
+  });
+}
+
+// Milliseconds up to `until` (the profile's clock): each function's own (`self`), and with what it called (`total`,
+// once per stack), and each source file's own.
+function readProfile(profile, until, modules) {
+  const nodes = new Map(profile.nodes.map((node) => [node.id, node]));
+  const parents = new Map(profile.nodes.flatMap((node) => (node.children || []).map((child) => [child, node.id])));
+  const places = new Map();
+  const place = (id) => {
+    if (!places.has(id)) {
+      const { functionName, url, lineNumber } = nodes.get(id).callFrame;
+      const file = path.basename(url.split('?')[0]);
+      const source = file === BUNDLE ? modules[lineNumber] || file : file || '-';
+      const above = parents.get(id);
+      const name = functionName || (above && url ? `(in ${nodes.get(above).callFrame.functionName || 'top'})` : '(top)');
+      places.set(id, { source, key: `${name} ${source}` });
+    }
+    return places.get(id);
+  };
+  if (!(until > profile.startTime && until < profile.endTime)) throw new Error('The page was not ready within the profile.');
+  const result = { self: {}, total: {}, file: {} };
+  const add = (map, key, value) => { map[key] = (map[key] || 0) + value; };
+  let at = profile.startTime;
+  profile.samples.forEach((id, index) => {
+    at += profile.timeDeltas[index];
+    const next = profile.timeDeltas[index + 1];
+    if (at > until || !(next > 0)) return;
+    const ms = next / 1000;
+    add(result.self, place(id).key, ms);
+    add(result.file, place(id).source, ms);
+    const seen = new Set();
+    for (let node = id; node; node = parents.get(node)) seen.add(place(node).key);
+    seen.forEach((key) => add(result.total, key, ms));
+  });
+  return result;
+}
 
 function filesUnder(directory) {
   return new Map(fs.readdirSync(directory, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
@@ -62,7 +103,6 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       if (part === 'css' && parts.css && !parts.templates) {
         for (const file of own.css.keys()) if (!wanted.has(file)) wanted.set(file, Buffer.from('/* empty */\n'));
       }
-      if (part === 'js' && parts.beforeFix) wanted.set(TREE, fs.readFileSync(BEFORE_FIX));
       const present = filesUnder(directory);
       for (const [file, content] of wanted) {
         if (present.get(file)?.equals(content)) continue;
@@ -73,7 +113,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
     }
   };
   // Every load is the first one of a browser process just started, as a visit's first page is.
-  const load = async () => {
+  const load = async (modules = null) => {
     const browser = await playwright[browserName].launch({ ...launchOptions, channel, headless });
     try {
       const session = await freshBrowserSession.create({ browser });
@@ -81,10 +121,18 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       // A system without a clock of processor time gives the tasks' plain duration instead, and each load says so.
       const clock = await devtools.send('Performance.enable', { timeDomain: 'threadTicks' }).then(() => 'processor',
         () => devtools.send('Performance.enable').then(() => 'plain'));
+      if (modules) {
+        // A small file of the same server first: the page then loads in the process the profile was started in.
+        await session.page.goto('/static/css/scrollbar.css');
+        await devtools.send('Profiler.enable');
+        await devtools.send('Profiler.setSamplingInterval', { interval: SAMPLE_MICROSECONDS });
+        await devtools.send('Profiler.start');
+      }
       await session.page.goto('/?surface=albums', { waitUntil: 'domcontentloaded' });
       // The work of the page's main thread up to here, in ms: by the processor's clock, waiting for a busy machine is not in it.
       const { metrics } = await devtools.send('Performance.getMetrics');
       const spent = Object.fromEntries(metrics.map(({ name, value }) => [name, value * 1000]));
+      const profiled = modules ? readProfile((await devtools.send('Profiler.stop')).profile, spent.DomContentLoaded * 1000, modules) : null;
       await session.galleryActions.galleryPage.waitForFirstDecodedVisibleCover({ timeout: 30000 });
       const covers = await session.galleryActions.galleryPage.readDecodedVisibleCovers();
       const paint = await session.galleryActions.galleryPage.readFirstGalleryCoverPaint(covers.sources);
@@ -115,6 +163,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       });
       marks.cover = paint?.renderTime ?? null;
       marks.clock = clock;
+      if (profiled) marks.profiled = profiled;
       for (const name of ['TaskDuration', 'ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration']) marks[name] = spent[name];
       return marks;
     } finally {
@@ -128,6 +177,9 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
     await new Promise((resolve) => { setTimeout(resolve, 1500); });
     return (await load()).version;
   };
+  const modules = Object.fromEntries(Object.entries(VERSIONS).map(([name, parts]) => [
+    name, bundleModules((parts.js || parts.bundle ? main : own).js.get(BUNDLE))]));
+  const profiles = Object.fromEntries(Object.keys(VERSIONS).map((name) => [name, {}]));
   const measured = Object.fromEntries(Object.keys(VERSIONS).map((name) => [name, []]));
   const failures = [];
   const attempt = async (label, work) => {
@@ -146,12 +198,28 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       for (const name of round % 2 ? turned.reverse() : turned) {
         await attempt(`${name} ${round}`, async () => {
           const version = await settle(name);
-          const marks = await load();
+          const { profiled, ...marks } = await load(modules[name]);
+          if (!Object.keys(profiled.file).some((file) => file.startsWith('virtual-artist-grid'))) throw new Error('The profile holds no page.');
           if (marks.version !== version) throw new Error('The files changed between the two loads.');
           measured[name].push(marks);
+          profiles[name][round] = profiled;
           print(`load ${name} ${round}`, marks);
         });
       }
+    }
+    fs.mkdirSync(path.dirname(PROFILES), { recursive: true });
+    fs.writeFileSync(PROFILES, JSON.stringify(profiles));
+    // The bundle alone: both versions have main's other scripts. The median of the rounds' differences, in ms.
+    const [ours, mains] = [profiles.f_main_scripts, profiles.g_main_scripts_and_bundle];
+    const rounds = Object.keys(ours).filter((round) => mains[round]);
+    for (const kind of ['file', 'self', 'total']) {
+      const keys = new Set(rounds.flatMap((round) => [...Object.keys(ours[round][kind]), ...Object.keys(mains[round][kind])]));
+      const rows = [...keys].map((key) => {
+        const differences = rounds.map((round) => (ours[round][kind][key] || 0) - (mains[round][kind][key] || 0));
+        return [key, Math.round(median(differences) * 100) / 100, differences.filter((value) => value > 0).length];
+      }).sort((left, right) => right[1] - left[1]);
+      rows.slice(0, 40).forEach((row) => print(`bundle ${kind}`, row));
+      rows.slice(-8).forEach((row) => print(`bundle ${kind} less`, row));
     }
     for (const name of names) {
       const keys = Object.keys(measured[name][0] || {}).filter((key) => !['version', 'clock'].includes(key));

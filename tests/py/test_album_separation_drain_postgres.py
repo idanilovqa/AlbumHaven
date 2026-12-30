@@ -50,6 +50,59 @@ def test_the_pass_empties_the_queue_never_feeds_itself_and_a_second_pass_reads_n
         assert separation.drain_batch(connection, OFF) is None
 
 
+def test_the_pass_takes_the_locks_saves_wait_for_only_for_albums_it_changes(library):  # noqa: F811
+    """A save holds both publication locks here: a pass that asks for one waits for it, and ends at the timeout."""
+    import psycopg
+    import pytest
+
+    from music_app.services import relation_projection_postgres as relations
+
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    with isolatedPostgres._connect(setup_url) as connection, isolatedPostgres._connect(setup_url) as save:
+        waiting = _album_ids(connection, library_id, solenium["album_key"])
+        connection.execute("delete from library.album_separation_due where album_id = any(%s)", (list(waiting),))
+        connection.commit()
+        assert len(_due(connection, library_id)) > 1
+        save.execute(relations.inventory_publication_advisory_lock_sql(caller="tag_edit"))
+        save.execute(relations.relation_projection_advisory_lock_sql())
+        connection.execute("set lock_timeout = '1s'")
+        connection.commit()
+        _drain(connection)
+        assert _due(connection, library_id) == set(), "albums the pass leaves as they are never wait for a save"
+        assert separation.drain_batch(connection, OFF) is None
+        connection.execute("select library.queue_album_separation(array[%s]::bigint[], array[%s]::bigint[])",
+                           (library_id, solenium["id"]))
+        connection.commit()
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            _drain(connection)
+        connection.rollback()
+        assert solenium["id"] in _due(connection, library_id), "an album that separates waits, and stays queued"
+        save.rollback()
+        assert len(_drain(connection)) == 1
+        assert sorted(_family(connection, library_id, solenium["album_key"]).values()) == [9, 10]
+        # Decided again with the same outcome: nothing to write, so no lock either.
+        connection.execute("select library.queue_album_separation(array_agg(%s::bigint), array_agg(id))"
+                           " from unnest(%s::bigint[]) id",
+                           (library_id, sorted(_album_ids(connection, library_id, solenium["album_key"]))))
+        connection.commit()
+        save.execute(relations.inventory_publication_advisory_lock_sql(caller="tag_edit"))
+        assert _drain(connection) == [] and _due(connection, library_id) == set()
+
+
+def test_the_locks_are_let_go_between_a_few_albums(library, monkeypatch):  # noqa: F811
+    setup_url, library_id, _root_id, _albums = library
+    monkeypatch.setattr(separation, "LOCKED_ALBUMS", 2)
+    given = []
+    with isolatedPostgres._connect(setup_url) as connection:
+        due = sorted(_due(connection, library_id))[:5]
+        separation.drain_batch(
+            connection, OFF, look=lambda _c, _library, album_ids, _config: (set(due), set()),
+            refresh=lambda _c, _library, album_ids, *_rest: given.append(list(album_ids)) or (),
+            publish=lambda _c, **_values: None)
+    assert given == [due[:2], due[2:4], due[4:]], "each its own transaction, under locks of its own"
+
+
 def test_a_change_committed_while_a_batch_runs_stays_queued(library):  # noqa: F811
     setup_url, library_id, _root_id, albums = library
     other = albums["Other 000"]
@@ -107,11 +160,9 @@ def test_an_album_in_one_folder_is_cleared_without_reading_its_songs(library):  
     setup_url, library_id, _root_id, albums = library
     decided = []
 
-    def refresh(connection, library, album_ids, *rest):
-        from music_app.services.album_separation_postgres import refresh_album_separation_parts
-
+    def look(connection, library, album_ids, config):
         decided.extend(album_ids)
-        return refresh_album_separation_parts(connection, library, album_ids, *rest)
+        return separation.albums_to_write(connection, library, album_ids, config)
 
     with isolatedPostgres._connect(setup_url) as connection:
         due = _due(connection, library_id)
@@ -120,7 +171,7 @@ def test_an_album_in_one_folder_is_cleared_without_reading_its_songs(library):  
                from library.local_tracks tracks join library.local_track_files files on files.track_id = tracks.id
                where tracks.library_id = %s group by tracks.album_id""", (library_id,)).fetchall()}
         batches = 0
-        while separation.drain_batch(connection, OFF, refresh=refresh, publish=lambda _c, **_values: None) is not None:
+        while separation.drain_batch(connection, OFF, look=look, publish=lambda _c, **_values: None) is not None:
             batches += 1
         assert _due(connection, library_id) == set() and batches == 1
         assert set(decided) == {album_id for album_id in due if folders.get(album_id, 0) > 1}
@@ -131,7 +182,7 @@ def test_an_album_in_one_folder_is_cleared_without_reading_its_songs(library):  
         decided.clear()
         connection.execute("select library.queue_album_separation(array_agg(%s::bigint), array_agg(id))"
                            " from unnest(%s::bigint[]) id", (library_id, sorted(parts)))
-        separation.drain_batch(connection, OFF, refresh=refresh, publish=lambda _c, **_values: None)
+        separation.drain_batch(connection, OFF, look=look, publish=lambda _c, **_values: None)
         assert set(decided) == parts
 
 
@@ -266,19 +317,17 @@ def test_a_job_that_ends_while_a_batch_decides_its_family_waiting_wakes_it(libra
     setup_url, library_id, _root_id, albums = library
     solenium = albums["Solenium"]
     with isolatedPostgres._connect(setup_url) as connection, isolatedPostgres._connect(setup_url) as writer:
-        from music_app.services.album_separation_postgres import refresh_album_separation_parts
-
         _job(connection, library_id, solenium["id"], "queued")
         connection.commit()
 
         def decide_then_the_job_ends(*arguments):
-            changed = refresh_album_separation_parts(*arguments)
+            decided = separation.albums_to_write(*arguments)
             writer.execute("update ops.metadata_enrichment_jobs set state = 'exhausted'"
                            " where library_id = %s and state = 'queued'", (library_id,))
             writer.commit()
-            return changed
+            return decided
 
-        while separation.drain_batch(connection, MATCHING_ON, limit=500, refresh=decide_then_the_job_ends,
+        while separation.drain_batch(connection, MATCHING_ON, limit=500, look=decide_then_the_job_ends,
                                      publish=lambda _c, **_values: None) is not None:
             if solenium["id"] in _due(connection, library_id) | _due(connection, library_id, waiting=True):
                 break

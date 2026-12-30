@@ -34,7 +34,7 @@ from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
 from music_app.services.musicbrainz_one_file import CUE_KIND, CUE_REPLACE_FIELD, SPLIT_KIND
 from music_app.services.musicbrainz_corrections_write import (
     BONUS_DISC_FIELD, TAG_FIELDS, TRACK_ORDER_KIND, AlbumNotWritable, album_folder_moves, album_updates, broken_files,
-    file_renames, folder_moves, row_identity, with_joined_rows, written_identity)
+    file_renames, folder_moves, row_identity, with_joined_rows, without_named_credits, written_identity)
 from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.musicbrainz_file_steps import replaced_file
 from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record, scope
@@ -589,17 +589,18 @@ class MusicBrainzCorrectionsWriter:
         for track, reason in stays:
             await run_in_threadpool(steps.keep_folder, library_id=int(album["library_id"]), album_key=album_key,
                                     track=track, reason=reason)
+        # Each written field read before and after the write, for its Undo from Log History.
+        before = await run_in_threadpool(read_fields, updates) if updates else {}
+        updates = without_named_credits(updates, before)
         if not updates and not cue and not broken and not bonus_items and not relocations and not one_file \
                 and not converting:
             return await failed(stays[0][1]) if stays else 0
         tag_rows = [row for row in album["rows"] if row["field"] in TAG_FIELDS and row.get("kind") != "broken_file"
                     and (wanted is None or row_identity(row) in wanted)]
         if updates:
-            # Each written field read before and after the write, for its Undo from Log History.
             renamed = dict(renames)
             track_ids = {renamed.get(str(track["path"]), str(track["path"])): int(track["track_id"])
                          for track in album["tracks"] if track.get("path") and track.get("track_id") is not None}
-            before = await run_in_threadpool(read_fields, updates)
             renamed_steps: list[int] = []
             refused: list[str] = []
             if await self._write_tags(album, album_key, updates, renames, actor_account_id, track_ids=track_ids,

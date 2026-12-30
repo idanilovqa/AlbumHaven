@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 
-from music_app.services.metadata import FILE_ONLY_TAG_FIELDS, read_editable_tag_values
+from music_app.services.metadata import FILE_ONLY_TAG_FIELDS, FILE_ONLY_TAG_SUFFIXES, read_editable_tag_values
 from music_app.services.musicbrainz_recordings_client import (
     browse_recording_releases,
     lookup_recording,
@@ -105,13 +105,11 @@ class TrackIdentityProcessor:
         return _outcome(failed or unnamed)
 
     def _propose_tags(self, album_id: int, now: datetime) -> None:
-        """For an album the owner asked for: its files' tags against its tracks' identities. Files are only read."""
+        """The album's files' tags against its tracks' identities. Files are only read."""
         tracks = self._repository.tag_proposal_tracks(album_id)
-        if tracks is None:
-            return
         tags = {}
         for track in tracks:
-            if track["path"]:
+            if track["path"] and Path(track["path"]).suffix.lower() in FILE_ONLY_TAG_SUFFIXES:
                 try:
                     tags[int(track["track_id"])] = self._read_tags(Path(track["path"]), set(FILE_ONLY_TAG_FIELDS))
                 except (OSError, RuntimeError):

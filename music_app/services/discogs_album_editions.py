@@ -3,8 +3,10 @@
 For each album: the Discogs releases already known to be it (its MusicBrainz release's own Discogs link, the
 certain release a lookup or the artist fallback found, the release with the MusicBrainz release's barcode), else
 the titles its Discogs artist's page lists, else a search; then the versions of the same master, so the edition in
-the library is picked over its reissues. An album has a bounded number of requests a step: until an edition certainly
-is the album and holds its files as they are, a later job goes on where the last one stopped (``_Search.fits``).
+the library is picked over its reissues. Where Discogs has nothing of the title, the artist's releases with the album's
+songs, then the others on the artist's page, are compared by their songs and lengths (``same_songs``). An album has a
+bounded number of requests a step: until an edition certainly is the album and holds its files as they are, a later
+job goes on where the last one stopped (``_Search.fits``).
 ``discogs_edition_scoring`` decides what counts and ranks it.
 
 The answer is stored beside the MusicBrainz match and never changes it: it is Discogs-derived information, not
@@ -22,6 +24,7 @@ from music_app.services.discogs_edition_scoring import (
     edition_differences,
     edition_order,
     may_be_one_file,
+    same_songs,
     suggestion_evidence,
     suggestion_order,
     promising_versions,
@@ -34,7 +37,8 @@ from music_app.services.musicbrainz_discogs_fallback import (
     release_credits_artist,
     release_title_agreement,
 )
-from music_app.services.musicbrainz_evidence import name_keys
+from music_app.services.musicbrainz_evidence import name_keys, year_of
+from music_app.services.musicbrainz_release_identity import sampled_titles
 
 # A job stays short, so the app can stop: each album costs at most MAX_REQUESTS paced requests.
 MAX_ALBUMS_PER_JOB = 5
@@ -45,6 +49,11 @@ _MAX_MASTERS = 2
 _MAX_VERSIONS = 5
 _SEARCH_RESULTS = 10
 _LISTING_PAGES = 3
+# For an album Discogs has no title of: the songs searched for, the releases read for each, and the releases read of the
+# artist's page, those nearest the album's year.
+_MAX_SONGS = 2
+_MAX_SONG_RELEASES = 3
+_MAX_BROWSED = 40
 VERSIONS_PAGE = 100
 OTHERS_KEPT = 4
 # The editions kept from step to step that hold most of the files: one of them may hold another's missing files.
@@ -96,6 +105,13 @@ class ArtistListing:
                 int(self._artist_id), max_pages=_LISTING_PAGES)).get("releases") or []
         return [item for item in self._items if _searched_title(album, item["title"], names)]
 
+    def by_year(self, year: int | None) -> list[int]:
+        """The releases of the page already read, a master by its main one, those nearest the year first."""
+        items = sorted(self._items or [], key=lambda item: (
+            not (year and year_of(item.get("year"))), abs((year_of(item.get("year")) or 0) - (year or 0))))
+        return list(dict.fromkeys(int(release_id) for item in items if (
+            release_id := item["main_release"] if item["kind"] == "master" else item["id"])))
+
 
 def _searched_title(album: dict[str, object], title: object, names: tuple[str, ...]) -> str | None:
     """How a result's title agrees with the one searched for, or with the one compared."""
@@ -105,7 +121,8 @@ def _searched_title(album: dict[str, object], title: object, names: tuple[str, .
 
 class _Search:
     """One album's comparison: the releases read, and what is left for a later step (``tasks``), each as it is stored:
-    ["release", id, credited], ["versions", master id, page, versions on it and after] or ["search", fields]."""
+    ["release", id, credited], ["versions", master id, page, versions on it and after], ["search", fields], or, only
+    while Discogs has nothing of the album's title, ["song", title, artist] and ["browse", id]."""
 
     def __init__(self, album: dict[str, object], discogs) -> None:
         self.album, self.discogs = album, discogs
@@ -157,6 +174,12 @@ class _Search:
         return sorted(self.seen.values(), key=lambda seen: (
             suggestion_order(seen["fits"]), _SEEN_WHY.index(seen["why"])))[:SEEN_KEPT]
 
+    def credits_artist(self, release: dict[str, object]) -> bool:
+        """Whether the release's own credit is the album's artist, by name or as the matched Discogs artist."""
+        matched = self.album.get("discogs_artist_id")
+        return release_credits_artist(self.names, release) or bool(matched) and any(
+            str(credit.get("id")) == str(matched) for credit in release.get("artists") or [])
+
     def consider(self, release_id: object, *, linked: bool = False, credited: bool = True) -> None:
         """Read and score one release. ``credited`` False: only a title search found it, so its credit has to
         name the artist."""
@@ -173,10 +196,15 @@ class _Search:
             self.linked = int(release_id)
         credited = credited or release_credits_artist(self.names, release)
         titles = release_title_agreement(self.album["title"], release["title"], self.names)
-        # MusicBrainz's own link says it is this album, however Discogs titles it.
-        agreement = titles or ("exact" if linked else None)
+        # MusicBrainz's own link, or the certain release another job found, says it is this album, however Discogs
+        # titles it; so do the album's own songs under its artist.
+        told = linked or int(release_id) in map(int, self.album.get("known_release_ids") or [])
+        songs = None if told or titles in _SAME_TITLE or not self.credits_artist(release) else same_songs(self.album, release)
+        credited = credited or bool(songs)
+        agreement = "exact" if songs == "album" else titles or ("exact" if told else None)
         scored = credited and agreement and score_release(self.album, release, agreement=agreement, linked=linked)
-        if scored or linked or (credited and titles in _SAME_TITLE):
+        ours = told or bool(songs) or credited and titles in _SAME_TITLE
+        if scored or ours:
             # A search result's own line may have named another artist.
             self.seen.pop(int(release["id"]), None)
         if scored:
@@ -187,7 +215,7 @@ class _Search:
                 self.holders[int(release["id"])] = {
                     "id": int(release["id"]), "title": str(release["title"])[:_SEEN_TEXT], "year": release.get("year"),
                     "unpaired": scored["unpaired"]}
-        elif linked or (credited and titles in _SAME_TITLE):
+        elif ours:
             self.compared += 1
             if may_be_one_file(self.album, release):
                 self.one_file = True
@@ -220,7 +248,7 @@ class _Search:
         """An edition certainly is the album and holds its files in their order, or the one file can be a whole
         release: nothing more is looked for."""
         return self.one_file or any(
-            edition["fit"] != "partial" and not edition["reordered"] for edition in self.editions)
+            edition["fit"] != "partial" and not edition["reordered"] and not edition["aside"] for edition in self.editions)
 
     def settled(self) -> bool:
         """An exact edition named by a link or barcode: no other version can be the better one."""
@@ -234,9 +262,10 @@ class _Search:
         return self.one_file or any(edition["holds_all"] for edition in self.editions) or bool(self.with_bonus())
 
     def fits(self) -> bool:
-        """No further edition is read: one is the files' own (``own``). An edition that holds them in another order or
-        but for another edition's bonus tracks ends the comparison only once nothing is left to compare, one that
-        holds them among tracks they lack also after ``_ENOUGH_READ`` releases: a later one may be the files' own."""
+        """No further edition is read: one is the files' own (``own``). An edition that holds them in another order, but
+        for karaoke copies or but for another edition's bonus tracks ends the comparison only once nothing is left to
+        compare, one that holds them among tracks they lack also after ``_ENOUGH_READ`` releases: a later one may be
+        the files' own."""
         if self.own():
             return True
         # With a certain edition in another order every edition is read: one may be the files' own.
@@ -353,6 +382,25 @@ def _start(search: _Search, listing: ArtistListing, musicbrainz) -> None:
         if version not in search.read:
             search.later("release", version, True)
     _masters_later(search, master_ids[_MAX_MASTERS:])
+    if not (search.compared or search.blocked):
+        waiting = bool(search.tasks)
+        _look_by_songs(search, listing)
+        if not waiting:
+            _compare(search)
+
+
+def _look_by_songs(search: _Search, listing: ArtistListing) -> None:
+    """Discogs has nothing of the album's title so far: it may have the album under another one."""
+    artist = str(search.album.get("search_artist") or next(iter(search.names), ""))
+    songs = sampled_titles(search.album)[:_MAX_SONGS] if artist and not name_keys(artist) & _VARIOUS else []
+    for song in songs:
+        search.later("song", song, artist)
+    year = year_of((search.album.get("known") or {}).get("year")) or year_of(search.album.get("year"))
+    unread = [release_id for release_id in listing.by_year(year) if release_id not in search.read]
+    for release_id in unread[:_MAX_BROWSED]:
+        search.later("browse", release_id)
+    if songs:
+        search.asked.append(f"{' and '.join(f'“{song}”' for song in songs)} as songs by {artist}"[:_SEEN_TEXT])
 
 
 def _masters_later(search: _Search, master_ids: list[int]) -> None:
@@ -374,12 +422,21 @@ def _go_on(search: _Search, left: dict[str, object]) -> None:
     search.holders = {int(holder["id"]): holder for holder in left.get("holders") or []}
     search.compared = searched["compared"] - (closest is not None)
     search.consider(closest, linked=closest == search.linked)
+    _compare(search)
+
+
+def _compare(search: _Search) -> None:
+    """What is left, while this step has requests and no edition is the files' own."""
     while search.tasks and search.remaining > 0 and not search.fits():
         kind, *task = search.tasks.pop(0)
         if kind == "release":
             search.consider(task[0], credited=task[1])
         elif kind == "search":
             _search_title(search, task[0])
+        elif kind in ("song", "browse"):
+            # An edition of the album is known by now: only its master's others are left to compare.
+            if not search.compared:
+                _search_song(search, *task) if kind == "song" else search.consider(task[0], credited=False)
         else:
             versions = search.versions(task[0], page=task[1], left=task[2])
             waiting = {item[1] for item in search.tasks if item[0] == "release"}
@@ -449,6 +506,17 @@ def _search_title(search: _Search, fields: dict[str, str]) -> None:
     for release_id in ids[_MAX_MASTERS:]:
         if release_id in mine and release_id not in search.read:
             search.later("release", release_id, credited)
+
+
+def _search_song(search: _Search, song: str, artist: str) -> None:
+    """The artist's releases with a song of that title, one of each master."""
+    found = search.ask(search.discogs.search_releases, artist=artist, track=song, limit=_SEARCH_RESULTS).get("releases") or []
+    by_master: dict[object, int] = {}
+    for item in found:
+        if item["id"] not in search.read:
+            by_master.setdefault(item.get("master_id") or f"release-{item['id']}", item["id"])
+    # Before what is left: a release with the album's song is the likelier one.
+    search.tasks[:0] = [["browse", release_id] for release_id in list(by_master.values())[:_MAX_SONG_RELEASES]]
 
 
 def _answer(search: _Search) -> dict[str, object]:

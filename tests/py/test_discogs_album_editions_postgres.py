@@ -675,6 +675,32 @@ def test_0544_queues_the_albums_an_older_scorer_answered_and_takes_their_label_b
     assert rows(url, "select album_id from library.problematic_index_dirty_albums") == [{"album_id": albums["unknown"]}]
 
 
+def test_0547_looks_again_for_the_albums_an_older_check_did_not_match_and_for_no_other(seeded):  # noqa: F811
+    url, _lookups, artists, _albums = seeded
+    compare(url, artists["unknown"], Discogs())
+    jobs = f"select local_artist_id, reason from ops.metadata_enrichment_jobs where job_kind = '{JOB_KIND}'" \
+           " and state = 'queued'"
+
+    def again():
+        with isolatedPostgres._connect(url) as connection:
+            connection.execute(Path("migrations/postgres/0547_look_again_for_albums_discogs_did_not_match.sql").read_text(
+                encoding="utf-8"))
+            connection.commit()
+
+    again()
+    assert rows(url, jobs) == [], "this check's answer stands"
+    rows(url, "update library.local_album_discogs_editions set scorer_version = 5")
+    for _again in range(2):
+        again()
+        assert rows(url, jobs) == [{"local_artist_id": artists["unknown"], "reason": "discogs_scorer_6"}]
+    answer = "select discogs_lacks, search_outdated from library.local_album_discogs_editions"
+    assert rows(url, answer) == [{"discogs_lacks": "album", "search_outdated": False}], "its label stands until replaced"
+    compare(url, artists["unknown"], unknown_album(), now=NOW + timedelta(days=1))
+    rows(url, "update library.local_album_discogs_editions set scorer_version = 5")
+    again()
+    assert rows(url, jobs) == [], "a matched album is not looked for again"
+
+
 def test_no_background_discogs_job_makes_an_artist_pending_when_it_is_counted_again(seeded):  # noqa: F811
     url = seeded[0]
     [artist] = rows(url, "insert into library.local_artists (library_id, artist_key, name)"

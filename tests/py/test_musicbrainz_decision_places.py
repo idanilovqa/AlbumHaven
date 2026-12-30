@@ -96,3 +96,19 @@ def test_a_decision_about_a_proposed_release_follows_it_to_another_current_relea
     assert [(entry["proposed_value"], entry["current_value"], entry["to_current"]) for entry in moved] == [
         ("exact", "Slate Songs", "")]
     assert followed_release(rows[:1], [about("exact")]) == []
+
+
+def test_an_undone_recording_or_composer_follows_its_song_to_its_new_number():
+    """Its value in the file is on no compared track: the one track at its place names it."""
+    stored = [decision(3, "", "Ada North", field="composer"), decision(3, "old", "new", field="recording_id")]
+    before = [song(31, 3, "quiet water"), song(41, 4, "slow tide")]
+    named, _moved = followed(stored, before)
+    assert places(named) == [(1, 3, 31), (1, 3, 31)]
+
+    now, _moved = followed(named, [song(31, 4, "quiet water"), song(41, 3, "slow tide")])
+    assert places(now) == [(1, 4, 31), (1, 4, 31)]
+    rows = [{**{key: change[key] for key in ("field", "disc_number", "track_number", "current_value")},
+             "proposed_value": value, "mode": "auto"} for change, value in zip(now, ("Ada North", "another"))]
+    wait_after_undo(rows, now)
+    assert [(row["mode"], row.get("after_undo", False)) for row in rows] == [("auto", False), ("review", True)], \
+        "the undone change stays undone, and another value there waits"

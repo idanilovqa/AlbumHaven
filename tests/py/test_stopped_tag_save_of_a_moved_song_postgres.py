@@ -19,6 +19,7 @@ from tests.py.test_moved_song_keeps_its_users_data_postgres import (  # noqa: F4
     ALBUM, SONG, _connect, _entries, _read_plays, _read_preference, _rename, _reconcile, _save_play, _save_preference,
     _seed, _song_row, _write_song, library,
 )
+from tests.py.test_queued_tag_save_of_renamed_songs_postgres import no_save_left_waiting  # noqa: F401 (every test)
 
 SECOND = "02 Second.flac"
 

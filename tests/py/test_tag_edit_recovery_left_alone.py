@@ -48,6 +48,10 @@ class _Library:
             def claim_unfinished_intent(self, _intent_id, **_kwargs):
                 return nullcontext(library.record)
 
+            def files_known_at(self, _numbers, *, also_missed):
+                assert not also_missed, "at a start"
+                return set()  # the library has missed the files too
+
             def complete_in_transaction(self, _connection, _intent_id, **kwargs):
                 library.calls.append((kwargs["status"], kwargs.get("unsaved_paths")))
 

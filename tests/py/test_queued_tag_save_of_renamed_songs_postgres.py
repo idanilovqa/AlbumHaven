@@ -82,6 +82,16 @@ def _nine_seconds(tmp_path):
     return longer
 
 
+@pytest.fixture(autouse=True)
+def no_save_left_waiting():
+    """A save that waits for the library waits in this process, and a later test's publication would look at it."""
+    from music_app.services import tag_edit_catch_up
+
+    yield
+    tag_edit_catch_up._EXECUTOR.submit(lambda: None).result(timeout=60)
+    tag_edit_catch_up._WAITING.clear()
+
+
 @pytest.fixture(params=("other-length", "same-length"))
 def songs(request, edit_route, tmp_path, monkeypatch):  # noqa: F811
     """Two songs of one album, known to the library by their file numbers, and what an open page shows of them."""
@@ -429,8 +439,8 @@ def test_live_a_page_from_before_the_sign_in_key_was_replaced_never_writes_into_
 
 
 def test_live_recovery_settles_a_save_whose_every_file_is_gone(songs):
-    """The app stopped in a save and the album was deleted before the next start. The record is closed, with its files
-    still named in it."""
+    """The app stopped in a save and the album was deleted before the next start. The files may only have been moved, so
+    the record is closed at the start after the library missed them, with its files still named in it."""
     from music_app.services.library_roots import library_root_cache_identity
     from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
     from music_app.services.tag_edit_recovery import reconcile_unfinished_tag_edit_intents_on_startup
@@ -443,12 +453,22 @@ def test_live_recovery_settles_a_save_whose_every_file_is_gone(songs):
     for path in (first, second):
         Path(path).unlink()
 
-    summary = reconcile_unfinished_tag_edit_intents_on_startup(
-        SimpleNamespace(config=route.config, logger=logging.getLogger(__name__)))
+    def start():
+        summary = reconcile_unfinished_tag_edit_intents_on_startup(
+            SimpleNamespace(config=route.config, logger=logging.getLogger(__name__)))
+        records = _rows(
+            route.setup_url, "select status, jsonb_array_length(changes) as files from library.tag_edit_intents")
+        return summary, [(row["status"], row["files"]) for row in records]
 
+    summary, records = start()
+    assert summary["waiting"] == 1 and summary["failed"] == 0, summary
+    assert records == [("prepared", 2)]
+
+    _rows(route.setup_url, "update library.local_track_files set scan_cache_stale = true where private_path = any(%s)",
+          ([first, second],))
+    summary, records = start()
     assert summary["rolled_back"] == 1 and summary["failed"] == 0, summary
-    records = _rows(route.setup_url, "select status, jsonb_array_length(changes) as files from library.tag_edit_intents")
-    assert [(row["status"], row["files"]) for row in records] == [("rolled_back", 2)]
+    assert records == [("rolled_back", 2)]
 
 
 def test_live_recovery_after_a_stop_never_puts_old_tags_into_another_song(songs):

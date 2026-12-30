@@ -70,6 +70,26 @@ def test_the_names_of_a_long_answer_are_collected_without_a_call_for_each_of_its
     assert len(calls) < 10, f"{len(calls)} calls for {len(rows)} rows"
 
 
+def test_of_a_track_row_only_the_credit_line_is_looked_at():
+    """Album Details names an album's songs in rows of some forty values each, twice: none but the galleries its
+    credit line opens is an artist's name."""
+    walked = []
+
+    class Row(dict):
+        def items(self):
+            walked.append(self)
+            return super().items()
+
+    rows = [Row(title=f"Song {number}", track_stats=Row(scrobble_count=0), playback_state=Row(status_label=""),
+                secondary_credit=[{"name": "guest", "join": " / ", "artist": "星門"}, {"name": "Other", "join": "",
+                                                                                      "artist": None}])
+            for number in range(150)]
+    rows.append(Row(title="Alone", secondary_credit=None))
+    names, shown_for = artist_labels._artist_names(
+        {"album": {"album_artist": "Avlen", "track_rows": rows, "gallery_list_block": {"track_rows": list(rows)}}})
+    assert (names, shown_for, walked) == ({"Avlen", "星門"}, [], [])
+
+
 def test_only_the_named_original_script_artists_are_read_and_an_unmatched_one_answers_empty():
     connection = Connection([matched("早見 航", "Jon Hayami", "JP"), matched("唐朝", "Tang Dynasty", "CN")])
     payload = attach({

@@ -73,11 +73,11 @@ def _change_metadata(library, path, expression, **values):  # noqa: F811
                 where a.id = t.album_id and f.private_path = %(song)s""", {"song": str(path), **values})
 
 
-def _choose_two(library, folder):  # noqa: F811
+def _choose_two(library, folder, names=("chosen.jpg", SECOND)):  # noqa: F811
     """The user's cover, and a second picture beside it, as an ordered Save records them."""
     (folder / SECOND).write_bytes(OTHER)
     covers = [{"selection_id": str(uuid.uuid4()), "kind": "local", "path": str(folder / name)}
-              for name in ("chosen.jpg", SECOND)]
+              for name in names]
     _change_metadata(library, folder / SONG, "a.metadata || %(chosen)s::jsonb", chosen=json.dumps(
         {"selected_covers": covers, "selected_covers_revision": 1}))
 
@@ -220,13 +220,18 @@ def _assert_followed(library, old, new, swapped):  # noqa: F811
     assert shown in (None, str(old / "chosen.jpg")) if swapped else shown == str(new / "chosen.jpg")
 
 
-def test_live_a_cover_shown_as_absent_returns_with_its_folder_and_its_size(library):  # noqa: F811
-    """Its songs were missed first. Only the move knows where the folder of its picture, not the songs' own, went."""
+@pytest.mark.parametrize("ordered", [False, True], ids=["one cover", "a selection"])
+@pytest.mark.parametrize("place", ["Art/front.jpg", "chosen.jpg"])
+def test_live_a_cover_shown_as_absent_returns_with_its_folder_and_its_size(library, place, ordered):  # noqa: F811
+    """Its songs were missed first. It is shown again by the pass that finds the songs in their new folder, not by a
+    later one. Only the move knows where a folder of pictures went that is not the songs' own."""
     old = _seed(library, library.roots[0], "Owner/Old Folder")
     _chosen(library, old)
-    art = old / "Art" / "front.jpg"
-    art.parent.mkdir()
+    art = old / place
+    art.parent.mkdir(exist_ok=True)
     shutil.move(old / "chosen.jpg", art)
+    if ordered:
+        _choose_two(library, old, (place, SECOND))
     size = {"local_cover_width": 600, "local_cover_height": 600}
     _change_metadata(library, old / SONG, """(a.metadata || %(absent)s::jsonb)
         - array['selected_local_cover_source_path', 'local_cover_width', 'local_cover_height']::text[]""",
@@ -239,7 +244,9 @@ def test_live_a_cover_shown_as_absent_returns_with_its_folder_and_its_size(libra
     _catch_up(library, old, new)
 
     after = _album(library, new)
-    assert after["cover_path"] == str(new / "Art" / "front.jpg")
+    assert after["cover_path"] == str(new / place)
+    if ordered:
+        assert after["metadata"]["selected_covers"][0]["path"] == str(new / place)
     assert "absent_cover" not in after["metadata"]
     assert {key: after["metadata"].get(key) for key in size} == size
 

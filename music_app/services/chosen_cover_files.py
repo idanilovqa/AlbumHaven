@@ -8,6 +8,10 @@ folders and reads pictures there, compares each file's date and size once more a
 CoverProof. Under the lock a proof is compared with the album's stored choice alone, never with the disk. The date
 and size stay with a choice that followed its file (``followed_cover``) until the next proof finds the same file
 there, so a picture replaced in between is not kept.
+
+So a save waits for the disk only when a watcher's pass has reserved its album's files: the pass keeps them while it
+asks about that album's cover. A root that lists its folders but hangs on single files is not told apart from a slow
+one.
 """
 from __future__ import annotations
 

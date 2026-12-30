@@ -47056,7 +47056,9 @@
       "media:utility-problematic-files"
     ],
     "expectedContracts": [
-      "edits-queue-long-albums-usable"
+      "edits-queue-long-albums-usable",
+      "edits-queue-long-albums-redo",
+      "settings-reopened-after-redo"
     ],
     "mutationOwnership": {
       "databaseIdentity": "utility-problematic-files:musicbrainz-long-albums"
@@ -131305,6 +131307,81 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-FILTER: while its numbers are being read the menu says the same as the queue does while it opens",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-filter"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-SOUND: \"Saving\" passing over the rows of a long queue touches only the row it stands on, with no long task",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-saving-overlay-cost"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a row selected with Shift held shows its selection alone, with no frame around it; the keyboard still draws its own",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-selected-row-frame"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a row selected with ControlOrMeta held shows its selection alone, with no frame around it; the keyboard still draws its own",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-selected-row-frame"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a solid button keeps its colour under the pointer and glows",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "solid-button-hover"
     ],
     "ownerApproval": "approved"
   },

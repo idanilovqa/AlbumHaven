@@ -484,7 +484,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-461:] == [
+    assert migration_names[-466:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -862,6 +862,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0573_keep_the_year_and_kind_of_related_recordings.sql",
         "0574_drop_the_track_identity_marks_of_a_removed_album.sql",
         "0575_apply_track_identity_tags_by_themselves.sql",
+        "0576_match_changed_track_identities_without_comparing_each_with_each.sql",
         "0600_create_local_album_types.sql",
         "0601_create_artist_subsections.sql",
         "0602_choose_album_types_in_turn.sql",
@@ -877,6 +878,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0628_queue_lineups_when_the_original_year_changes.sql",
         "0629_queue_discogs_biography_when_a_match_ends.sql",
         "0630_skip_a_family_already_due.sql",
+        "0633_compare_discogs_relationships_without_a_join.sql",
         "0726_look_further_for_albums_discogs_cannot_prove.sql",
         "0727_compare_a_discogs_release_read_again.sql",
         "0728_keep_a_cover_hint_with_an_answer.sql",
@@ -944,7 +946,10 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0972_try_failed_musicbrainz_writes_again.sql",
         "0973_let_an_unlink_refuse_one_release_only.sql",
         "0978_ask_again_albums_beside_a_group_of_their_year.sql",
+        "0979_mark_corrections_of_changed_songs_once.sql",
         "0980_keep_both_parts_of_the_label_and_correction_functions.sql",
+        "0981_let_lookup_requests_follow_a_renamed_album.sql",
+        "0982_match_changed_rows_without_comparing_each_with_each.sql",
         "0983_look_on_for_albums_that_refuse_one_release.sql",
     ]
 

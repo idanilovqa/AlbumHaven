@@ -743,7 +743,7 @@ test('I1: album details show the a.k.a. title dimmed, at the title size, after t
 });
 
 // Phones too, on the phone settings page.
-test('R4: on a phone each row is one two-line cell beside Approve and Undo at the small button size, within the screen', async ({ page }) => {
+test('R4: on a phone each row is one cell beside Approve and, under it, Undo at the small button size, within the screen', async ({ page }) => {
   await mount(page, { width: 390, height: 844, phone: true });
   await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
@@ -776,7 +776,8 @@ test('R4: on a phone each row is one two-line cell beside Approve and Undo at th
     expect(first.top - frame.top).toBeLessThanOrEqual(1);
   }
   const [approve, undo] = await Promise.all(['Approve', 'Undo'].map((name) => row.getByRole('button', { name, exact: true }).boundingBox()));
-  expect(Math.abs(undo.y - approve.y), 'side by side').toBeLessThanOrEqual(1);
+  expect(undo.y, 'under each other').toBeGreaterThanOrEqual(approve.y + approve.height);
+  expect(Math.abs(undo.x + undo.width - approve.x - approve.width), 'ending at the same edge').toBeLessThanOrEqual(1);
   for (const target of [approve, undo]) {
     expect(Math.round(target.height), 'the small size, as the Undone badge').toBe(26);
     expect(target.x).toBeGreaterThanOrEqual(0);

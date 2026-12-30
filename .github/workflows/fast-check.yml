@@ -1,0 +1,58 @@
+name: Fast check
+on:
+  push:
+    branches: [claude/musicbrainz-page-files]
+permissions:
+  contents: read
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [js, components-1, components-2, components-3]
+    runs-on: ${{ matrix.part == 'js' && 'ubuntu-latest' || 'windows-2025' }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: git config --global core.autocrlf false && git checkout -q -f bf89a995f926fe9e2cdff5c5487cf606ec370f77
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - id: chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: "151.0.7922.138"
+      - run: npm ci
+      - run: python -m pip install jinja2
+      - run: python -m pip install -r requirements-runtime.txt
+        if: matrix.part == 'js'
+      - name: Page files
+        run: |
+          node scripts/component-manifest.cjs --write
+          node scripts/build-runtime-bundle.cjs
+          c=$(node -p "require('./scripts/build-runtime-bundle.cjs').RUNTIME_SCRIPT_PATHS.length")
+          sed -i -E "s/bundledScriptCount: [0-9]+/bundledScriptCount: $c/" music_app/static/app.js
+      - name: Test register
+        if: ${{ !cancelled() }}
+        run: node scripts/ci/validate-foundation-gates.cjs --list
+      - name: JavaScript tests
+        if: ${{ !cancelled() && matrix.part == 'js' }}
+        env:
+          PLAYWRIGHT_PYTHON: ${{ env.pythonLocation }}/bin/python
+        run: npm run test:js:all
+      - name: Component tests
+        if: ${{ !cancelled() && matrix.part != 'js' }}
+        env:
+          PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.chrome.outputs.chrome-path }}
+          PLAYWRIGHT_PYTHON: ${{ env.pythonLocation }}\python.exe
+          PART: ${{ matrix.part }}
+        run: node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js --shard="${PART#components-}/3"

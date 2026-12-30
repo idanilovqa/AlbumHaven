@@ -134,6 +134,9 @@ test('an album not compared yet, without a release or never queued says just tha
   assert.doesNotMatch(going, /no release that matches/);
   assert.equal(text(context.buildDiscogsEditionHtml({ state: 'not_found' }, { id: 700, title: 'Tidewater' })), 'Discogs Release: Tidewater');
   assert.equal(context.buildDiscogsEditionHtml(null), '');
+  // Named among the album's connected resources: neither named again nor called missing.
+  assert.equal(context.buildDiscogsEditionHtml({ state: 'not_found' }, { id: 700, title: 'Tidewater' }, true), '');
+  assert.equal(context.buildDiscogsEditionHtml(null, { id: 700, title: 'Tidewater' }, true), '');
 });
 
 const NOT_FOUND = { album_key: 'vela::tidewater', missing: 'album', compared: 0, closest: null, asked: ['“Tidewater” by Vela <Coast>', 'the barcode 0123'], seen: [

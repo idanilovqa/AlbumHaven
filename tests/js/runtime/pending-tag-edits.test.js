@@ -103,6 +103,35 @@ test('a save the server reports as rolled back stays in the queue as failed and 
   assert.equal(timers.length, 0, 'a failed save waits for Retry or Discard');
 });
 
+test('a failed save the server finishes later leaves the Edit Queue, unsent and without a second message', async () => {
+  const { api, requests, calls, runNext, timers } = loadPendingTagEdits({
+    answers: [
+      known(true, 'recovery_failed'), new Error('network down'), known(true, 'recovery_failed'), known(true, 'completed'),
+    ],
+  });
+  api.add({ id: SAVE_ID, payload, album: { name: 'Album' } });
+  for (let pass = 0; pass < 3; pass += 1) {
+    await runNext();
+    assert.equal(api.list()[0].state, 'failed');
+  }
+  await runNext();
+  assert.equal(api.list().length, 0);
+  assert.equal(calls.toasts.length, 1);
+  assert.equal(timers.length, 0);
+  assert.ok(requests.every(([, url]) => url === STATUS_URL), 'it is never sent again');
+});
+
+test('an old failed save the server may finish is asked about once per page load', async () => {
+  const stored = [{ id: SAVE_ID, payload, album: { name: 'Album' }, state: 'failed', may_finish: true, created_at: 1 }];
+  const open = loadPendingTagEdits({ answers: [known(true, 'recovery_failed')], stored });
+  await open.runNext();
+  assert.equal(open.api.list()[0].state, 'failed');
+  assert.equal(open.timers.length, 0);
+  const finished = loadPendingTagEdits({ answers: [known(true, 'completed')], stored });
+  await finished.runNext();
+  assert.equal(finished.api.list().length, 0);
+});
+
 test('a save still running or already received keeps waiting; no answer keeps it and backs off', async () => {
   const { api, requests, runNext } = loadPendingTagEdits({
     answers: [
@@ -192,6 +221,26 @@ test('bounded interaction: a retry pass sends one status request per 500 waiting
     budgets: { requests: 3, timers: 1, renderCommits: 1 },
     growth: { metric: 'requests', largeMinusSmallMax: 2 },
   });
+
+  // A page load asks about all failed saves the server may still finish in one request, once, and about nothing else.
+  const pageLoad = async (count, fields) => {
+    const page = loadPendingTagEdits({
+      answers: ({ ids }) => ({ status: 200, body: { ok: true, invalid: [], requests: Object.fromEntries(
+        ids.map((id) => [id, { found: true, status: 'recovery_failed' }])) } }),
+      stored: Array.from({ length: count }, (_, index) => (
+        { id: `failed-${index}`, payload, state: 'failed', created_at: 1, ...fields })),
+    });
+    const timers = page.timers.length;
+    if (timers) await page.runNext();
+    assert.equal(page.timers.length, 0, 'saves older than a day are not asked about again on this page');
+    assert.equal(page.api.list().length, count);
+    return { timers, asked: page.requests.map(([, url, body]) => [url, body.ids.length]) };
+  };
+  for (const count of [1, 50]) {
+    assert.deepEqual(await pageLoad(count, { may_finish: true }), { timers: 1, asked: [[STATUS_URL, count]] });
+  }
+  assert.deepEqual(await pageLoad(0, {}), { timers: 0, asked: [] }, 'an empty queue sends nothing');
+  assert.deepEqual(await pageLoad(50, {}), { timers: 0, asked: [] }, 'saves the server refused are not asked about');
 });
 
 // Owner (2026-11-23): a save whose files are written is saved; while the library catches up ("finishing"),

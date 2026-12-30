@@ -247,6 +247,23 @@ _CARRY_SQL = (
       where kept.library_id = moved.library_id and split_part(kept.repair_key, '::', 1) = moved.old_path
         and (select true from library.ignored_repairs newer where newer.library_id = kept.library_id
              and newer.repair_key = moved.new_path || substr(kept.repair_key, length(moved.old_path) + 1) limit 1) is null""",
+    # An unfinished tag save is settled on its songs, wherever they lie by then (tag_edit_recovery). One pass over the
+    # few unfinished ones. A save at work holds its record's lock: that record stays as the save knows it.
+    f"""with {_MOVED}, named as materialized (
+        select records.id from library.tag_edit_intents records
+        where records.status in ('prepared', 'files_verified', 'recovery_failed')
+          and exists (select 1 from jsonb_array_elements(records.changes) as change
+                      where change ->> 'path' = any(%(old_paths)s::text[]))
+      ), free as materialized (
+        select id from named where pg_try_advisory_xact_lock(hashtextextended('album-haven:tag-edit:' || id::text, 0))
+      )
+      update library.tag_edit_intents kept set updated_at = now(), changes = (
+        select jsonb_agg(coalesce((
+          select jsonb_set(recorded.change, '{{path}}', to_jsonb(moved.new_path)) from moved
+          where moved.old_path = recorded.change ->> 'path' limit 1), recorded.change) order by recorded.position)
+        from jsonb_array_elements(kept.changes) with ordinality as recorded(change, position))
+      from free
+      where kept.id = free.id and kept.status in ('prepared', 'files_verified', 'recovery_failed')""",
 )
 
 # Which of these songs carry anything of the user's, by path or by track.

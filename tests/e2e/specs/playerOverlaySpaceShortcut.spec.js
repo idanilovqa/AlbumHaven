@@ -16,7 +16,7 @@ function expectedPlayback(paused) {
   };
 }
 
-test(`${CASE_ID} Space preserves native overlay actions and range playback across Album Details, notifications, and Settings`, { tag: '@area:playback' }, async ({
+test(`${CASE_ID} Space controls background playback across Album Details, notifications, and Settings`, { tag: '@area:playback' }, async ({
   coverLookupActions,
   galleryActions,
   globalPlayerActions,
@@ -56,12 +56,11 @@ test(`${CASE_ID} Space preserves native overlay actions and range playback acros
     expect(evidence.renderedFrameDelta).toBeGreaterThan(0);
   });
 
-  // Task 4 explicitly preserves native button activation; range Space remains a playback shortcut.
-  // Keep real PCM evidence so the shortcut cannot pass on a label-only state change.
-  async function resumeWithRangeSpace() {
+  // Real PCM evidence, so Space cannot pass on a label-only state change.
+  async function expectSpaceResumes(pressSpace) {
     const playbackMark = await playbackEvidence.playbackMark();
-    expect(await globalPlayerActions.togglePlaybackWithSpace({ paused: false }))
-      .toEqual(expectedPlayback(false));
+    await pressSpace({ afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: false }) });
+    await globalPlayerActions.expectSettledPlaybackSummary(expectedPlayback(false));
     const evidence = await playbackEvidence.waitForTrackPlaybackEvidence({
       after: playbackMark,
       path: playbackPath,
@@ -70,74 +69,50 @@ test(`${CASE_ID} Space preserves native overlay actions and range playback acros
     expect(evidence.renderedFrameDelta).toBeGreaterThan(0);
   }
 
-  await stepLogger.step('Let full cover occlude the player while its native Space close preserves playback', async () => {
+  async function expectSpacePauses(pressSpace) {
+    await pressSpace({ afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: true }) });
+    await globalPlayerActions.expectSettledPlaybackSummary(expectedPlayback(true));
+  }
+
+  await stepLogger.step('Let full cover occlude the player while Space on its Close pauses and resumes', async () => {
     await trackModalActions.openCoverLightbox();
     await trackModalActions.expectFullCoverAbovePlayer();
-    const playbackMark = await playbackEvidence.playbackMark();
-    await trackModalActions.pressSpaceOnFocusedLightboxClose({
-      afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: false }),
-    });
-    await globalPlayerActions.expectSettledPlaybackSummary(expectedPlayback(false));
-    expect((await playbackEvidence.waitForTrackPlaybackEvidence({
-      after: playbackMark,
-      path: playbackPath,
-    })).renderedFrameDelta).toBeGreaterThan(0);
+    await expectSpacePauses(options => trackModalActions.pressSpaceOnFocusedLightboxClose(options));
+    await expectSpaceResumes(options => trackModalActions.pressSpaceOnFocusedLightboxClose(options));
+    await trackModalActions.closeCoverLightbox();
   });
 
-  await stepLogger.step('Keep the player foregrounded and close Album Details with native Space without resuming', async () => {
+  await stepLogger.step('Keep the player foregrounded and resume with Space on the Album Details Close', async () => {
     await globalPlayerActions.expectForegroundPlayerAndToggle('albumDetails', { paused: true });
-    await globalPlayerActions.waitForPlaybackState({ paused: true });
     await globalPlayerActions.expectSettledPlaybackSummary(expectedPlayback(true));
-    await trackModalActions.pressSpaceOnFocusedCloseControl({
-      afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: true }),
-    });
-    expect(await globalPlayerActions.readCurrentPlaybackSummary()).toEqual(expectedPlayback(true));
-    await resumeWithRangeSpace();
+    await expectSpaceResumes(options => trackModalActions.pressSpaceOnFocusedCloseControl(options));
+    await trackModalActions.close();
   });
 
-  await stepLogger.step('Activate the focused Notifications opener with Space without pausing playback', async () => {
-    const playbackMark = await playbackEvidence.playbackMark();
-    await coverLookupActions.pressSpaceOnFocusedDrawerOpener({
-      afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: false }),
-    });
-    await globalPlayerActions.expectSettledPlaybackSummary(expectedPlayback(false));
-    expect((await playbackEvidence.waitForTrackPlaybackEvidence({
-      after: playbackMark,
-      path: playbackPath,
-    })).nonZeroSamples).toBeGreaterThan(0);
+  await stepLogger.step('Pause and resume with Space on the Notifications opener, which stays closed', async () => {
+    await expectSpacePauses(options => coverLookupActions.pressSpaceOnFocusedDrawerOpener(options));
+    await expectSpaceResumes(options => coverLookupActions.pressSpaceOnFocusedDrawerOpener(options));
   });
 
-  await stepLogger.step('Keep the player foregrounded and close Notifications with Space without resuming', async () => {
+  await stepLogger.step('Keep the player foregrounded and resume with Space on the Notifications Close', async () => {
+    await coverLookupActions.openDrawer();
     await globalPlayerActions.expectForegroundPlayerAndToggle('notifications', { paused: true });
-    await globalPlayerActions.waitForPlaybackState({ paused: true });
     await globalPlayerActions.expectSettledPlaybackSummary(expectedPlayback(true));
-    await coverLookupActions.pressSpaceOnFocusedDrawerClose({
-      afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: true }),
-    });
-    expect(await globalPlayerActions.readCurrentPlaybackSummary()).toEqual(expectedPlayback(true));
-    await resumeWithRangeSpace();
+    await expectSpaceResumes(options => coverLookupActions.pressSpaceOnFocusedDrawerClose(options));
+    await coverLookupActions.closeDrawer();
   });
 
-  await stepLogger.step('Open the account menu and Settings with native Space without pausing playback', async () => {
-    const playbackMark = await playbackEvidence.playbackMark();
-    await settingsModalAppBarActions.pressSpaceOnFocusedSettingsOpener({
-      afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: false }),
-    });
-    await globalPlayerActions.expectSettledPlaybackSummary(expectedPlayback(false));
-    expect((await playbackEvidence.waitForTrackPlaybackEvidence({
-      after: playbackMark,
-      path: playbackPath,
-    })).nonZeroSamples).toBeGreaterThan(0);
+  await stepLogger.step('Pause and resume with Space on the Settings opener, whose menu stays closed', async () => {
+    await expectSpacePauses(options => settingsModalAppBarActions.pressSpaceOnFocusedSettingsOpener(options));
+    await expectSpaceResumes(options => settingsModalAppBarActions.pressSpaceOnFocusedSettingsOpener(options));
   });
 
-  await stepLogger.step('Keep the player foregrounded and close Settings with Space without resuming', async () => {
+  await stepLogger.step('Keep the player foregrounded and resume with Space on the Settings Close', async () => {
+    await settingsModalAppBarActions.openSettings();
     await globalPlayerActions.expectForegroundPlayerAndToggle('settings', { paused: true });
     await globalPlayerActions.expectSettledPlaybackSummary(expectedPlayback(true));
-    await settingsModalAppBarActions.pressSpaceOnFocusedSettingsClose({
-      afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: true }),
-    });
-    expect(await globalPlayerActions.readCurrentPlaybackSummary()).toEqual(expectedPlayback(true));
-    await resumeWithRangeSpace();
+    await expectSpaceResumes(options => settingsModalAppBarActions.pressSpaceOnFocusedSettingsClose(options));
+    await settingsModalAppBarActions.closeSettings();
   });
 
   await stepLogger.step('Preserve literal Space in editable search text', async () => {

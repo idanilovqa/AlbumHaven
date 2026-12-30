@@ -41,6 +41,7 @@ async function pictures(page, name) {
     const detail = phone.locator('#utility-problematic-detail');
     await expect(detail.locator('.console-log__line')).toHaveCount(1, { timeout: 60_000 });
     await expect(detail.locator('[data-log-history-undo] :is(button, .ui-status-badge)')).toBeVisible({ timeout: 30_000 });
+    await expect(phone.getByRole('heading', { name: 'Just a sec' })).toBeHidden({ timeout: 60_000 });
     await applyFixtureAppearance(phone, { palette_id: 'black', panel_index: 0 });
     await phone.waitForTimeout(600);
     await phone.screenshot({ path: path.join(folder, `write-run-app-${name}-390.png`) });

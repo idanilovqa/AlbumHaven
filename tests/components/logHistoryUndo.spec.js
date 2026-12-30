@@ -150,6 +150,9 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
       expect(log.top - second.bottom).toBe(12);
       const lines = await page.locator('#detail .console-log__lines').evaluate(node => [node.scrollWidth, node.clientWidth]);
       expect(lines[0], 'a long line wraps inside its box').toBeLessThanOrEqual(lines[1]);
+
+      await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'undone', note } } });
+      await expect(told).toContainText('01 - Lantern Song.flac');
       await picture(page, 'undone');
     });
 

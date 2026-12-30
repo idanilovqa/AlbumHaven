@@ -167,10 +167,10 @@ def test_live_the_due_tries_are_read_by_their_index(watcher_repair_inventory):
     _run(fixture, "insert into library.musicbrainz_write_tries (library_id, album_id, account_id, started_at, next_at)"
                   " select library_id, id, %s, %s, 'infinity' from library.local_albums", (owner, NOW))
     _run(fixture, "analyze library.musicbrainz_write_tries")
-    plan = "\n".join(next(iter(row.values())) for row in _run(
-        fixture, "explain " + module._DUE_SQL, {
-            "now": NOW, "limit": 50, "done": "[]", "done_items": []}))
-    assert "musicbrainz_write_tries_due_idx" in plan and "Seq Scan on musicbrainz_write_tries" not in plan, plan
+    for done in ({}, {f"album:{album['id']}": None}, {f"album:{number}": [_row("Harbour")] for number in range(1, 51)}):
+        plan = "\n".join(next(iter(row.values())) for row in _run(
+            fixture, "explain " + module._DUE_SQL, {"now": NOW, "limit": 50, **module._done(done)}))
+        assert "musicbrainz_write_tries_due_idx" in plan and "Seq Scan on musicbrainz_write_tries" not in plan, plan
 
 
 def test_live_the_time_of_keeping_a_started_write_is_printed(watcher_repair_inventory, capsys):

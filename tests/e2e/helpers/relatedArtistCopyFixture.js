@@ -4,7 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import { resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
-import { executeFixtureSql } from './seriesTreeFixture.js';
+import { executeFixtureSql, fixtureText } from './seriesTreeFixture.js';
 
 const require = createRequire(import.meta.url);
 const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
@@ -76,12 +76,12 @@ export async function createRelatedArtistCopyFixture(owner) {
 
 // Links the band and the member's solo name both ways, as the library's owner does.
 export async function linkRelatedArtistCopyArtists({ band, solo }) {
-  const name = (value) => `'${value.replaceAll("'", "''")}'`;
+  const names = `${fixtureText(band)}, ${fixtureText(solo)}`;
   const linked = Number(await executeFixtureSql(`with linked as (
     insert into library.local_artist_family_links (library_id, artist_id, related_artist_id, source_family)
     select artist.library_id, artist.id, related.id, 'manual' from library.local_artists artist
     join library.local_artists related on related.library_id = artist.library_id and related.id <> artist.id
-    where artist.name in (${name(band)}, ${name(solo)}) and related.name in (${name(band)}, ${name(solo)})
+    where artist.name in (${names}) and related.name in (${names})
     returning 1) select count(*) from linked`));
   if (linked !== 2) throw new Error(`Expected both ways of one family link, made ${linked}.`);
 }

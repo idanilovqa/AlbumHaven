@@ -484,7 +484,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-506:] == [
+    assert migration_names[-508:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -947,6 +947,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0795_look_again_at_right_covers_of_rematched_albums.sql",
         "0796_compare_held_albums_again_when_a_cover_choice_changes.sql",
         "0797_keep_a_proven_release_beside_its_own_group.sql",
+        "0799_mark_only_covers_that_look_wrong.sql",
         "0930_add_musicbrainz_correction_decision_runs.sql",
         "0931_keep_the_track_of_a_correction_decision.sql",
         "0932_index_albums_filed_by_choice.sql",
@@ -991,6 +992,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0981_let_lookup_requests_follow_a_renamed_album.sql",
         "0982_match_changed_rows_without_comparing_each_with_each.sql",
         "0983_look_on_for_albums_that_refuse_one_release.sql",
+        "0984_mark_albums_of_web_pages_when_their_songs_change.sql",
     ]
 
 

@@ -5,7 +5,7 @@ release the album certainly is: the artwork equals the reference (``cover_judgme
 kept as "nothing against it". Only stored data is read: the answer's own picture signature and the signatures of the
 release's own fronts. Nothing is asked and no cover changes. An album whose shown state came from that very doubt is
 told what the corrected answer means, in the same transaction, so that its label in Problematic Files goes with it
-(the state row's own trigger marks the album for the index, 0716); no album is put in line for a look.
+(the state row's own trigger marks the album for the index, 0799); no album is put in line for a look.
 
 Nothing starts this by itself: ``scripts/cover_answers.py doubts`` does, and writes only with ``--apply``.
 """

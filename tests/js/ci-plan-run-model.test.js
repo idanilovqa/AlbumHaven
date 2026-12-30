@@ -101,18 +101,18 @@ test('no unplanned job is placed by minutes far below the last recorded run', ()
 // keeps current. The checked-in minutes above are only the fallback for a job the store has no sample of.
 test('an unplanned job is placed by the store\'s measured minutes when the store has them, else by the checked-in ones', () => {
   const { unplannedJobs } = require('../../tests/ci/ci-run-model.json');
-  const plan = { ...planAt(780), times: { source: 'store', jobMinutes: { 'Python Tests: 1/10': [21.5, 19], 'Python Tests: 2/10': [3.1] } } };
+  const plan = { ...planAt(780), times: { source: 'store', jobMinutes: { 'Python Tests: 1/12': [21.5, 19], 'Python Tests: 2/12': [3.1] } } };
   const placed = Object.fromEntries(model.runJobs(plan).filter((job) => !job.planned).map((job) => [job.id, job]));
-  assert.equal(placed['Python Tests: 1/10'].minutes, 21.5);
-  assert.deepEqual(placed['Python Tests: 1/10'].samples, [21.5, 19]);
-  assert.equal(placed['Python Tests: 2/10'].minutes, 3.1);
-  assert.equal(placed['Python Tests: 3/10'].minutes, Math.max(...unplannedJobs['Python Tests: 3/10'].minutes));
+  assert.equal(placed['Python Tests: 1/12'].minutes, 21.5);
+  assert.deepEqual(placed['Python Tests: 1/12'].samples, [21.5, 19]);
+  assert.equal(placed['Python Tests: 2/12'].minutes, 3.1);
+  assert.equal(placed['Python Tests: 3/12'].minutes, Math.max(...unplannedJobs['Python Tests: 3/12'].minutes));
   // A job the model does not name is not added, and the prediction names how many jobs each source placed.
   const predicted = model.predictRun({ ...plan, times: { ...plan.times, jobMinutes: { ...plan.times.jobMinutes, 'Some Other Job': [99] } } });
   assert.deepEqual(predicted.unplannedPlacedBy, { store: 2, fallback: Object.keys(unplannedJobs).length - 2 });
   assert.equal(model.predictRun(planAt(780)).unplannedPlacedBy.store, 0);
   // The slowest job measured long is in wave one, whatever the checked-in minutes say.
-  assert.ok(predicted.waves[0].includes('Python Tests: 1/10'));
+  assert.ok(predicted.waves[0].includes('Python Tests: 1/12'));
 });
 
 test('the CI Times job hands the merge this run\'s job list and, on main, the reused run\'s', () => {
@@ -140,7 +140,7 @@ function listsPlan() {
   return { run: { lists: {
     e2e_performance_ci: ['p1', 'p2'], e2e_performance_ci_wave3: ['p3'],
     test_android_instrumentation: [legs[1].job], test_android_instrumentation_wave2: legs.filter((_, index) => index !== 1).map((leg) => leg.job),
-    test_python: ['6'], test_python_wave2: ['1', '2', '3', '4', '5', '7', '8', '9', '10'],
+    test_python: ['6'], test_python_wave2: ['1', '2', '3', '4', '5', '7', '8', '9', '10', '11', '12'],
     e2e_functional: ['f1', 'f3'], e2e_functional_wave2: ['f2'],
     e2e_mobile: ['3', '2', '1'], e2e_mobile_wave2: [],
     test_android: [], test_android_wave2: ['build', 'sandbox-unit-tests'],
@@ -158,7 +158,7 @@ test('the wave lists the jobs read come from the plan alone, and an empty one st
   assert.deepEqual(parsed(outputs), {
     e2e_performance_ci_wave1_json: ['p1'], e2e_performance_ci_wave3_json: ['p3'],
     test_android_instrumentation_wave1_json: [legs[1]], test_android_instrumentation_wave2_json: legs.filter((_, index) => index !== 1),
-    test_python_wave1_json: [6], test_python_wave2_json: [1, 2, 3, 4, 5, 7, 8, 9, 10],
+    test_python_wave1_json: [6], test_python_wave2_json: [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12],
     e2e_functional_wave1_json: [functionalJob('f1')], e2e_functional_wave2_json: [functionalJob('f2')],
     e2e_mobile_wave1_json: ['3', '2', '1'], e2e_mobile_wave2_json: [],
     test_android_wave1_json: [], test_android_wave2_json: androidUnits,
@@ -168,7 +168,7 @@ test('the wave lists the jobs read come from the plan alone, and an empty one st
   const off = parsed(waveListOutputs(plan, { runUnits: runUnits(['p1', 'p2', 'p3']), copies: 'off' }));
   const everything = {
     e2e_performance_ci_wave1_json: ['p1', 'p2', 'p3'], test_android_instrumentation_wave1_json: legs,
-    test_python_wave1_json: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], e2e_functional_wave1_json: ['f1', 'f2', 'f3'].map(functionalJob),
+    test_python_wave1_json: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], e2e_functional_wave1_json: ['f1', 'f2', 'f3'].map(functionalJob),
     e2e_mobile_wave1_json: ['1', '2', '3'], test_android_wave1_json: androidUnits,
   };
   const copiesEmpty = Object.fromEntries(ciWaves.copies().map((copy) => [ciWaves.listOutput(copy), []]));
@@ -196,7 +196,7 @@ test('a unit the plan puts in no wave or in both waves is an error that names it
   delete older.run.lists.test_python;
   delete older.run.lists.test_python_wave2;
   const fromOlder = parsed(waveListOutputs(older, { runUnits: runUnits(['p1', 'p2', 'p3']) }));
-  assert.deepEqual([fromOlder.test_python_wave1_json, fromOlder.test_python_wave2_json], [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], []]);
+  assert.deepEqual([fromOlder.test_python_wave1_json, fromOlder.test_python_wave2_json], [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], []]);
   assert.deepEqual(fromOlder.e2e_functional_wave2_json, [functionalJob('f2')]);
   // One list of the two is enough to hold the plan to it.
   delete older.run.lists.e2e_functional_wave2;
@@ -220,7 +220,7 @@ test('review_scope writes the lists even when the run made no plan', () => {
   assert.deepEqual(lines.map((line) => line.split('=')[0]).sort(), split.map(ciWaves.listOutput).sort());
   assert.ok(lines.includes('e2e_performance_ci_wave1_json=["scan-library"]') && lines.includes('e2e_performance_ci_wave3_json=[]'));
   assert.ok(lines.includes('e2e_functional_wave1_json=[{"name":"functional-job-1","lanes":["a"]}]') && lines.includes('e2e_mobile_wave1_json=["1"]'));
-  assert.ok(lines.includes('test_python_wave1_json=[1,2,3,4,5,6,7,8,9,10]') && lines.includes('test_python_wave2_json=[]'));
+  assert.ok(lines.includes('test_python_wave1_json=[1,2,3,4,5,6,7,8,9,10,11,12]') && lines.includes('test_python_wave2_json=[]'));
   // review_scope hands the step every run input the lists are cut to.
   const workflow = readPrGates().replace(/\r\n/g, '\n');
   const step = workflow.slice(workflow.indexOf('- name: Split the plan\'s units over the waves\n')).split('\n      - name: ', 1)[0];
@@ -304,7 +304,7 @@ test('the run summary sets the real end of the tests against the prediction and 
   const jobs = [
     { name: 'PR Review Scope', created_at: at(0), started_at: at(0.1), completed_at: at(0.6), conclusion: 'success' },
     { name: 'E2E: functional-job-1', created_at: at(1), started_at: at(1.1), completed_at: at(15), conclusion: 'success' },
-    { name: 'Python Tests: 2/10', created_at: at(1), started_at: at(2), completed_at: at(21.5), conclusion: 'failure' },
+    { name: 'Python Tests: 2/12', created_at: at(1), started_at: at(2), completed_at: at(21.5), conclusion: 'failure' },
     { name: 'Cloud Verification Gate', created_at: at(22), started_at: at(22), completed_at: at(23), conclusion: 'success' },
   ];
   const summary = model.formatRunAgainstModel(plan, jobs, [
@@ -322,7 +322,7 @@ test('the run summary says how many slots other runs took and replays the waves 
   const running = (count, from, to) => Array.from({ length: count }, (_, index) => ({
     name: `E2E: functional-job-${index + 1}`, created_at: at(from), started_at: at(from), completed_at: at(to), conclusion: 'success' }));
   // 30 jobs run from 1 to 12 min; one waits from 3 to 12 (the account was full with 30 of this run's), then starts.
-  const waited = { name: 'Python Tests: 1/10', created_at: at(3), started_at: at(12), completed_at: at(20), conclusion: 'success' };
+  const waited = { name: 'Python Tests: 1/12', created_at: at(3), started_at: at(12), completed_at: at(20), conclusion: 'success' };
   const skipped = { name: 'Android Instrumentation ()', created_at: at(3), started_at: at(3), completed_at: at(3), conclusion: 'skipped' };
   assert.deepEqual(model.heldSlots([...running(30, 1, 12), waited, skipped]), { held: 30, waitedMinutes: 9 });
   // When no job waited, nothing was taken from it.

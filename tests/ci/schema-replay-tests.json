@@ -18,7 +18,9 @@
     "tests": [
       "test_a_change_a_reset_cannot_restore_replays_the_migrations",
       "test_a_harmless_catalog_rewrite_keeps_the_baseline_without_a_replay",
-      "test_a_reset_after_real_writes_leaves_no_row_of_the_previous_test"
+      "test_a_reset_after_real_writes_leaves_no_row_of_the_previous_test",
+      "test_an_analyze_of_the_server_before_a_table_is_truncated_replays_the_migrations",
+      "test_an_analyze_of_the_server_while_the_tables_are_emptied_replays_the_migrations"
     ]
   },
   "tests/py/test_isolated_postgres_live.py": {

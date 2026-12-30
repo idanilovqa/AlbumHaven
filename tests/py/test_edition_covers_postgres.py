@@ -453,7 +453,8 @@ def test_a_cover_that_may_be_another_releases_is_doubted_without_a_label_unless_
             told = {"labels": []}
     assert "Cover may be wrong" not in told["labels"] and editions.state_of()["state"] == ("not_sure" if doubted else state)
     marked = editions.run("select 1 from library.problematic_index_dirty_albums where album_id = %s", editions.id)
-    assert bool(marked) is doubted and not told.get("cover_doubt")
+    # Only a cover found wrong lists a label, so a doubt marks nothing.
+    assert not marked and not told.get("cover_doubt")
     assert _suggested(editions) == (URL if doubted else None)
     assert cover.read_bytes() == before and "selected_covers" not in editions.row()["metadata"]
 

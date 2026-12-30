@@ -1874,6 +1874,8 @@ def test_loader_replace_existing_resets_normal_product_tables_inside_load_transa
     monkeypatch.setattr(loader, "validate_projected_ignored_repairs", lambda *_args: None)
     monkeypatch.setattr(loader, "validate_projected_scan_discovery_absence", lambda *_args: None)
     monkeypatch.setattr(loader, "validate_projected_problematic_files_scenario", lambda *_args: None)
+    monkeypatch.setattr(loader, "link_functional_artist_families", lambda *_args: events.append(
+        ("linked", list(connection.events))))
 
     prepared = []
     def prepare(database_url):
@@ -1894,7 +1896,8 @@ def test_loader_replace_existing_resets_normal_product_tables_inside_load_transa
 
     # Maintenance settles last: after the load committed and after any projection preparation.
     assert events.pop() == ("settled", 1 if relation_projection == "ready" else 0, ["begin", "commit"])
-    assert events == ["identity", "reset"]
+    # The families are linked inside the load's transaction, before any projection is prepared from them.
+    assert events == ["identity", "reset", ("linked", ["begin"])]
     assert connection.events == ["begin", "commit"]
     assert [statement for statement, _parameters in connection.executed[:3]] == [
         "stage",
@@ -1903,6 +1906,51 @@ def test_loader_replace_existing_resets_normal_product_tables_inside_load_transa
     ]
 
     assert len(prepared) == (1 if relation_projection == "ready" else 0)
+
+
+class _FamilyLinkConnection:
+    def __init__(self, missing: str = "") -> None:
+        self.missing = missing
+        self.executed: list[tuple[str, tuple[object, ...]]] = []
+        self.rowcount = 0
+
+    def execute(self, statement: str, parameters: tuple[object, ...]) -> "_FamilyLinkConnection":
+        self.executed.append((" ".join(statement.split()), parameters))
+        if statement.lstrip().startswith("insert"):
+            artists = [key for key in parameters[0] if key != self.missing]
+            self.rowcount = len(artists) * (len(artists) - 1)
+        return self
+
+
+def test_functional_families_are_linked_by_hand_and_never_taken_from_folders() -> None:
+    loader = _load_fixture_loader_module()
+    connection = _FamilyLinkConnection()
+
+    loader.link_functional_artist_families(connection, "functional-core")
+
+    (removal, removed), *links = connection.executed
+    assert removal.startswith("delete from library.local_artist_family_links")
+    assert removed == ("functional-core", ["folder_derived_runtime", "folder_derived_current_v11"])
+    assert all("'manual'" in statement for statement, _parameters in links)
+    families = [set(parameters[0]) for _statement, parameters in links]
+    # The one-off project named after its members is family of each of them.
+    assert {"neal-morse", "morse-portnoy-george", "transatlantic"} <= families[0]
+    # The two artists are linked; the name that joins them in one credit is no third artist.
+    assert {"control-lead", "control-partner"} in families
+    assert not any("control-combined" in family for family in families)
+
+
+def test_functional_families_fail_closed_when_an_artist_is_not_loaded() -> None:
+    loader = _load_fixture_loader_module()
+    with pytest.raises(ValueError, match="artist family is not fully loaded: control-lead, control-partner"):
+        loader.link_functional_artist_families(_FamilyLinkConnection("control-partner"), "functional-core")
+
+
+def test_other_profiles_keep_their_family_links() -> None:
+    loader = _load_fixture_loader_module()
+    connection = _FamilyLinkConnection()
+    loader.link_functional_artist_families(connection, "synthetic-large-library")
+    assert connection.executed == []
 
 
 def test_loader_reset_targets_only_application_tables_and_preserves_migration_authority() -> None:

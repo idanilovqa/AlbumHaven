@@ -34,11 +34,18 @@ export function repaintsAfterFirstPopulatedFrame(frames) {
   return { first, repaints };
 }
 
+// The artist's section: the one under their name, or the page's only section when it has no header
+// (an artist without a family is named by the Gallery bar alone).
+export function artistSectionOf(frame, artist) {
+  return frame.sections.find(section => section.name === artist)
+    || (frame.sections.length === 1 && !frame.sections[0].name ? frame.sections[0] : undefined);
+}
+
 // Album titles of the named subsection ("Featured On") and of the artist's own section, per frame.
 export function featuredOnViolations(frames, artist, featuredAlbums) {
   const violations = [];
   for (const frame of frames) {
-    const section = frame.sections.find(candidate => candidate.name === artist);
+    const section = artistSectionOf(frame, artist);
     if (!section) continue;
     const featuredBlocks = section.blocks.filter(block => block.title === 'Featured On');
     const owned = section.blocks.filter(block => block.title !== 'Featured On').flatMap(block => block.albums);

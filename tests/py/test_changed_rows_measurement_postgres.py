@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-import statistics
 from pathlib import Path
 from time import perf_counter
 
@@ -63,6 +62,7 @@ def test_measure(watcher_repair_inventory, capsys):  # noqa: F811
     started = perf_counter()
     fixture.adapter.save_snapshot(_entries(root), "watcher-repair", 1.0,
                                   observed_library_root_ids={item["id"] for item in fixture.roots})
+    from music_app.services.scoped_relation_projection import ensure_pending_relation_projection_ready
     from tests.py.test_isolated_postgres_live import _finish_live_startup
     _finish_live_startup(fixture.config)
     say(f"library of {SONGS} songs ready in {perf_counter() - started:.0f} s")
@@ -90,7 +90,10 @@ def test_measure(watcher_repair_inventory, capsys):  # noqa: F811
         begun = perf_counter()
         adapter.save_snapshot(entries, "watcher-repair", 2.0, publish_paths=paths,
                               observed_library_root_ids={item["id"] for item in fixture.roots})
-        return perf_counter() - begun
+        seconds = perf_counter() - begun
+        # As the app does after a scan: a new album's relations are published before the next scan may be.
+        ensure_pending_relation_projection_ready(fixture.config)
+        return seconds
 
     def publication(state, changed, first):
         nonlocal version, added
@@ -114,6 +117,16 @@ def test_measure(watcher_repair_inventory, capsys):  # noqa: F811
         finally:
             session.connection.close()
         say(f"publication changed={changed} {began} {state}: {seconds:.2f} s")
+
+    # The first run measured rows of a few short fields. A stored entry with many tags is longer: 1,500 characters that
+    # do not compress, below the size PostgreSQL moves out of the row.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""update library.local_track_files files set metadata = files.metadata || jsonb_build_object(
+            'long', (select string_agg(md5(files.id || '-' || part), '') from generate_series(1, 47) part))
+            where files.id in (select id from library.local_track_files order by id limit 3000)""")
+        connection.commit()
+        connection.autocommit = True
+        connection.execute("vacuum analyze library.local_track_files")
 
     # A removed folder: the one statement the watcher marks all its files with, rolled back each time.
     for state in ("before", "after", "before", "after"):
@@ -144,27 +157,7 @@ def test_measure(watcher_repair_inventory, capsys):  # noqa: F811
             say(f"mark files={count} {state}: new session {fresh:.0f} ms, after one file {after_one:.0f} ms, "
                 f"after no file {after_none:.0f} ms")
 
-    # One song: the same statement for one file, 200 times in one session.
     for state in ("before", "after", "before", "after"):
-        install(state)
-        with isolatedPostgres._connect(fixture.runtime_url) as connection:
-            chosen = [row["id"] for row in connection.execute(
-                "select id from library.local_track_files order by id limit 201").fetchall()]
-            times = []
-            for file_id in chosen:
-                begun = perf_counter()
-                connection.execute(persistence._mark_missing_track_files_sql(), {
-                    "ids": [file_id], "reasons": ["deleted"], "source": persistence._SOURCE,
-                    "published_at": None}).fetchall()
-                times.append((perf_counter() - begun) * 1000)
-                connection.rollback()
-        say(f"one file {state}: first {times[0]:.1f} ms, then median {statistics.median(times[1:]):.2f} ms, "
-            f"slowest {max(times[1:]):.2f} ms")
-
-    for first in ("one song", "new album"):
-        for state in ("before", "after", "before", "after"):
-            publication(state, 3000, first)
-    for state in ("before", "after"):
-        publication(state, 3000, None)
+        publication(state, 3000, "new album")
     for state in ("after", "before"):
         publication(state, SONGS, "new album")

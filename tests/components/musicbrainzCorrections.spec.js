@@ -2783,27 +2783,6 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 1000,
     expect(drawn.wide, 'nothing scrolls sideways').toBeLessThanOrEqual(drawn.own + 1);
     if (viewport.phone) await insideScreen(page, detail);
     await page.screenshot({ path: testInfo.outputPath(`written-rows-${viewport.width}.png`) });
-    // Evidence only: a proposal drawn over the rows, in no code of the app. Out of the page: the file alone. Out of it and
-    // on: the file and the change. The arrow alone: no file is touched.
-    const shape = await detail.evaluate((node) => {
-      const paths = { write: 'M10 7V3h6l5 5v13H10v-3M16 17.5c0-3-1.5-5-4.5-5H3M7 8.5l-4 4 4 4',
-        both: 'M10 7V3h6l5 5v13H10v-3M17 17.5c0-3-1.5-5-4.5-5H7M6 8.5l-4 4 4 4M11 8.5l-4 4 4 4',
-        app: 'M20 18v-2c0-3.3-2.2-5.5-5.5-5.5H4M8.5 6 4 10.5 8.5 15' };
-      for (const actions of node.querySelectorAll('.edits-queue-row-actions')) {
-        const writes = actions.querySelector('[data-edits-queue-row-action="undo-write"]');
-        const undo = actions.querySelector('[data-edits-queue-row-action="undo"]');
-        for (const [button, name] of [[writes, 'write'], [undo, writes ? 'both' : 'app']]) {
-          button?.querySelector('.ui-button__content').insertAdjacentHTML('afterbegin', window.ButtonComponent.renderIconSvg('undo-write',
-            { className: 'ui-button__icon' }).replace(/ d="[^"]+"/, ` d="${paths[name]}"`));
-        }
-      }
-      return [...node.querySelectorAll('.edits-queue-row-actions')].map((actions) => {
-        const [cell, buttons] = [actions.closest('[data-cdt-column]').getBoundingClientRect(), [...actions.querySelectorAll('button')].map((button) => button.getBoundingClientRect())];
-        return { lines: new Set(buttons.map((box) => Math.round(box.top))).size, over: Math.round(Math.max(...buttons.map((box) => box.right)) - cell.right) };
-      });
-    });
-    console.log(`PROPOSAL ${viewport.width} ${JSON.stringify(shape)}`);
-    await page.screenshot({ path: testInfo.outputPath(`written-rows-proposal-${viewport.width}.png`) });
   });
 }
 

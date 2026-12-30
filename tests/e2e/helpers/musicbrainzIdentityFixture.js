@@ -848,9 +848,9 @@ const STAND_IN_SONGS = ['Lantern Keeper', 'Remain Ashore', 'Tide Table', 'Salt R
   'Breakwater', 'Signal Flags', 'Evening Slack', 'Net Menders', 'Last Mooring'];
 export const DISCOGS_STAND_IN = Object.freeze({
   lookup: { artist: RARITY, album: 'Two Track Rarity Fixture', release: 9100501 },
-  details: { artist: RARITY, album: 'Sparse Year Edit Fixture', release: 9100601, genres: ['Rock'], styles: ['Folk Rock', 'IDM'],
-    // The genre its files carry: Edit Tags shows it with its capitals.
-    fileGenre: 'Fixture Progressive', file: '01 - Sparse Year Track 1.mp3' },
+  details: { artist: RARITY, album: 'Sparse Genre Edit Fixture', release: 9100601, genres: ['Rock'], styles: ['Folk Rock', 'IDM'],
+    // The genre its files and their stored rows carry (this album's do): Edit Tags shows it with its capitals.
+    fileGenre: 'Fixture Progressive', file: '01 - Sparse Genre Track 1.mp3' },
   header: { artist: 'Playback Start Signals', discogsArtist: 9100701, country: 'SE', genres: ['IDM', 'Folk Rock'] },
   corrections: {
     artist: RARITY, album: 'Sparse Title Edit Fixture', release: 9100801,

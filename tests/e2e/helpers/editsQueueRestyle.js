@@ -1,12 +1,10 @@
-// Run-only, never merged: which elements a reopening of Settings restyles, and by which call and rule. Printed, not judged.
-const TIMES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.stack'];
-const RULES = [...TIMES, 'disabled-by-default-devtools.timeline.invalidationTracking', 'disabled-by-default-blink.debug'];
+// Run-only, never merged: what the page does when the queue is drawn anew. Printed, not judged.
+const TIMES = ['devtools.timeline', 'v8', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.stack'];
 
 const called = (event) => {
   const stack = event.args?.beginData?.stackTrace || event.args?.data?.stackTrace || [];
   return stack.slice(0, 4).map((frame) => `${frame.functionName || '?'}:${frame.lineNumber}`).join(' < ');
 };
-const top = (map, count) => Object.fromEntries([...map].sort((a, b) => b[1] - a[1]).slice(0, count));
 const add = (map, key, value = 1) => map.set(key, (map.get(key) || 0) + value);
 
 function times(events) {
@@ -20,44 +18,41 @@ function times(events) {
   };
 }
 
-function rules(events) {
-  const why = new Map();
-  events.filter((event) => /InvalidationTracking$/.test(event.name)).forEach(({ name, args: { data = {} } }) => {
-    add(why, [name.replace('InvalidationTracking', ''), data.nodeName, data.reason, data.changedClass, data.changedAttribute, data.changedPseudo,
-      data.extraData, data.selectorPart].filter(Boolean).join(' | ').slice(0, 220));
+// The page's own thread, each moment counted once, for the innermost thing it did: style, layout, script, HTML, memory.
+const KINDS = [['style', /^UpdateLayoutTree$/], ['layout', /^Layout$/], ['html', /^ParseHTML$/], ['memory', /GC/],
+  ['script', /^(FunctionCall|EvaluateScript|FireAnimationFrame|EventDispatch|RunMicrotasks|TimerFire|v8\.|V8\.)/], ['paint', /^(PrePaint|Paint|Layerize|Commit)$/]];
+function shares(events) {
+  const thread = events.find((event) => event.name === 'UpdateLayoutTree' && event.args?.beginData);
+  const own = events.filter((event) => event.ph === 'X' && event.dur && event.pid === thread?.pid && event.tid === thread?.tid
+    && KINDS.some(([, names]) => names.test(event.name))).sort((a, b) => a.ts - b.ts || b.dur - a.dur);
+  const spent = new Map();
+  const open = [];
+  own.forEach((event) => {
+    while (open.length && open.at(-1).ts + open.at(-1).dur <= event.ts) open.pop();
+    const kind = ([name]) => name;
+    const of = ({ name }) => kind(KINDS.find(([, names]) => names.test(name)));
+    if (open.length) add(spent, of(open.at(-1)), -event.dur);
+    add(spent, of(event), event.dur);
+    open.push(event);
   });
-  const [spent, tried] = [new Map(), new Map()];
-  events.filter((event) => event.name === 'SelectorStats').forEach((event) => {
-    const timings = Object.values(event.args || {}).find((value) => value?.selector_timings)?.selector_timings || [];
-    timings.forEach((timing) => {
-      const name = String(timing.selector).slice(0, 200);
-      add(spent, name, Number(timing['elapsed (us)'] || 0));
-      add(tried, name, Number(timing.match_attempts || 0));
-    });
-  });
-  return { why: top(why, 25), selectorsUs: top(spent, 25), selectorsTried: top(tried, 12),
-    allSelectorsUs: Math.round([...spent.values()].reduce((sum, us) => sum + us, 0)) };
+  return Object.fromEntries([...spent].map(([name, us]) => [name, Math.round(us / 100) / 10]));
 }
 
-export async function lookAtTheRestyling({ page, print, reopen }) {
+export async function lookAtTheRestyling({ page, print, leave, come }) {
   const browser = page.context().browser();
-  const elements = () => page.evaluate(() => {
-    const count = (selector) => document.querySelectorAll(selector).length;
-    return { page: count('*'), settings: count('#utility-modal *'), queue: count('.edits-queue-tables *'), rows: count('.edits-queue-tables [data-edits-queue-row]'),
-      insideRows: count('.edits-queue-tables [data-edits-queue-row] *'), gallery: count('#albums-scroll *') };
-  });
-  print('elements', await elements());
-  // The first reopening after the page was loaded is not read.
-  await reopen();
-  for (const [label, categories, read] of [['times', TIMES, times], ['times again', TIMES, times], ['rules', RULES, rules]]) {
-    await browser.startTracing(page, { categories });
+  // The first return after the page was loaded is not read.
+  await leave();
+  await come();
+  for (const look of [1, 2, 3]) {
+    await leave();
+    await page.waitForTimeout(1000);
+    await browser.startTracing(page, { categories: TIMES });
     let events = [];
     try {
-      await reopen();
+      await come();
     } finally {
       events = JSON.parse((await browser.stopTracing()).toString()).traceEvents;
     }
-    print(`restyled, ${label}`, read(events));
+    print(`back from another tab, look ${look}`, { shares: shares(events), ...times(events) });
   }
-  print('elements after it', await elements());
 }

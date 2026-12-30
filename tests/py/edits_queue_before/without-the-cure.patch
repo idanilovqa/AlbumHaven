@@ -17,7 +17,7 @@ index 5ae911895..b4e2317df 100644
      editsQueueTableRoom = shown.height - sample.body.getBoundingClientRect().height;
      editsQueueRowStride = sample.rowStride;
 diff --git a/music_app/static/js/runtime/problematic-files-virtual-list.js b/music_app/static/js/runtime/problematic-files-virtual-list.js
-index 3d2145680..b433c4c6b 100644
+index 3a04ed4b0..b433c4c6b 100644
 --- a/music_app/static/js/runtime/problematic-files-virtual-list.js
 +++ b/music_app/static/js/runtime/problematic-files-virtual-list.js
 @@ -304,16 +304,9 @@
@@ -40,24 +40,29 @@ index 3d2145680..b433c4c6b 100644
      // The list's scroll offset and visible extent along its axis. `reach`: how much of that extent the list mounts.
      // One a page scrolls mounts its whole first screen of rows until it lies a screen below what is seen, then less
      // of it, and past two screens only the overscan: the lists of a long page do not add up, and the rows of one
-@@ -321,19 +314,13 @@
+@@ -321,21 +314,13 @@
      const readViewport = () => {
        if (knownPlace) return knownPlace;
        if (forcedOffset !== null) return { offset: forcedOffset, viewport: Number(global.innerHeight) };
 -      // Not drawn (its window is closed), a list has no place: read as the top of the screen, every list of the page
 -      // would mount a whole screen of rows, to drop them one list after another when the window opens again, and one
--      // scrolled down would open without the rows it stands at. What opens the window calls `moved`.
--      if (seenPlace && list.getClientRects?.().length === 0) return seenPlace;
-       if (scrollsItself) {
--        seenPlace = horizontal
-+        return horizontal
-           ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
-           : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
+-      // scrolled down would open without the rows it stands at. What opens the window calls `moved`. It is told by the
+-      // sizes read here anyway: a list that is drawn is measured no more than before.
+-      const known = (width, height, place) => {
+-        if (!seenPlace || width !== 0 || height !== 0) seenPlace = place;
 -        return seenPlace;
+-      };
+       if (scrollsItself) {
+-        const width = Number(list.clientWidth), height = Number(list.clientHeight);
+-        return known(width, height, horizontal ? { offset: Number(list.scrollLeft), viewport: width }
+-          : { offset: Number(list.scrollTop), viewport: height });
++        return horizontal
++          ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
++          : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
        }
-       const { top } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
--      seenPlace = { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
--      return seenPlace;
+-      const { top, width, height } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
+-      return known(width, height, { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) });
++      const { top } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
 +      return { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
      };
      const mountedRange = ({ offset, viewport, reach = viewport }) => (

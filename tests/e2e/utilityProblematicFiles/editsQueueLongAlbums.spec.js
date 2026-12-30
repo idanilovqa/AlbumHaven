@@ -163,11 +163,11 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     const own = fs.readFileSync(bundle);
     const load = async (code) => {
       await session.send('Emulation.setCPUThrottlingRate', { rate: 1 });
-      fs.writeFileSync(bundle, code === 'with the cure' ? own : fs.readFileSync('tests/py/edits_queue_before/bundle.js'));
+      fs.writeFileSync(bundle, code.startsWith('with the cure') ? own : fs.readFileSync('tests/py/edits_queue_before/bundle.js'));
       await open(`Load the page ${code}`);
       // parity-check: allow-read-only-measurement-evaluate -- run-only, says which code the page runs
       const runs = await page.evaluate(() => (String(window.ProblematicFilesVirtualList.create).includes('seenPlace') ? 'with the cure' : 'without the cure'));
-      if (runs !== code) throw new Error('the page runs the other code');
+      if (!code.startsWith(runs)) throw new Error('the page runs the other code');
     };
     const reopen = async () => {
       await settingsModalAppBarActions.closeSettings();
@@ -184,20 +184,23 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       }],
     };
     // A round that ends early says why and stops no other. The last six run on a processor slowed four times.
-    const turns = ['without the cure', 'with the cure'];
-    for (const [code, slower] of [1, 4].flatMap((rate) => [...turns, ...turns, ...turns].map((turn) => [turn, rate]))) {
+    // The code without the cure is there twice under two names: what differs between those two is chance. Each comes
+    // first, second and last equally often.
+    const turns = ['without the cure', 'with the cure', 'without the cure, once more'];
+    const orders = [[0, 1, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0], [0, 2, 1], [1, 0, 2]].map((order) => order.map((index) => turns[index]));
+    for (const [code, slower] of [...orders.slice(0, 3).flat().map((turn) => [turn, 1]), ...orders.flat().map((turn) => [turn, 4])]) {
       round += 1;
       const name = `${code}${slower > 1 ? `, processor ${slower} times slower` : ''}, round ${round}`;
       try {
         await load(code);
-        for (const [visit, [leave, come]] of Object.entries(visits)) {
+        for (const [visit, [leave, come]] of Object.entries(visits).slice(0, slower > 1 ? 1 : 2)) {
           await session.send('Emulation.setCPUThrottlingRate', { rate: slower });
           await leave();
           await page.waitForTimeout(1000);
           const from = await counts();
           const measured = await measureInteractionToPaint(page, come, () => utilityEditsQueueActions.waitForFirstChanges());
           print(`${name}, ${visit}`, { ms: Math.round(measured.durationMs), longestTaskMs: measured.maxLongTaskMs,
-            longFrames: measured.longFrames, page: since(from, await counts()) });
+            longFrames: measured.longFrames, page: since(from, await counts()), rows: await page.locator('[data-edits-queue-row]').count() });
           await page.waitForTimeout(1000);
         }
       } catch (error) {
@@ -206,9 +209,12 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     }
     await session.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     try {
-      for (const code of turns) {
+      for (const code of [...turns, ...turns]) {
         await load(code);
-        await lookAtTheRestyling({ page, print: (label, value) => print(`${code}: ${label}`, value), reopen });
+        await session.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+        const [leave, come] = visits['back from another tab'];
+        await lookAtTheRestyling({ page, print: (label, value) => print(`${code}, slowed: ${label}`, value), leave,
+          come: async () => { await come(); await utilityEditsQueueActions.waitForFirstChanges(); } });
       }
     } catch (error) {
       print('restyled, ended early', error.message.slice(0, 600));
@@ -252,5 +258,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     editsQueueLongAlbumsLocalReport.recordTerminalTimingOutcome(USABLE_BUDGET.metricId, 'editsQueueUsableMs', slowest);
     editsQueueLongAlbumsLocalReport.recordContractCompletion();
     for (const [label, outcome] of timings) expectTimingBudgetOutcome(expect, outcome, `Edits Queue of long albums usable, ${label}`);
+    const checks = JSON.parse(fs.readFileSync('tests/py/edits_queue_before/unexpected.json', 'utf8'));
+    expect(checks, 'every check printed before ended as expected').toEqual([]);
   });
 });

@@ -1,5 +1,5 @@
 diff --git a/music_app/static/js/runtime/problematic-files-virtual-list.js b/music_app/static/js/runtime/problematic-files-virtual-list.js
-index 3d2145680..22712c20e 100644
+index 3a04ed4b0..22712c20e 100644
 --- a/music_app/static/js/runtime/problematic-files-virtual-list.js
 +++ b/music_app/static/js/runtime/problematic-files-virtual-list.js
 @@ -306,14 +306,9 @@
@@ -20,3 +20,32 @@ index 3d2145680..22712c20e 100644
      // The list's scroll offset and visible extent along its axis. `reach`: how much of that extent the list mounts.
      // One a page scrolls mounts its whole first screen of rows until it lies a screen below what is seen, then less
      // of it, and past two screens only the overscan: the lists of a long page do not add up, and the rows of one
+@@ -323,19 +318,17 @@
+       if (forcedOffset !== null) return { offset: forcedOffset, viewport: Number(global.innerHeight) };
+       // Not drawn (its window is closed), a list has no place: read as the top of the screen, every list of the page
+       // would mount a whole screen of rows, to drop them one list after another when the window opens again, and one
+-      // scrolled down would open without the rows it stands at. What opens the window calls `moved`. It is told by the
+-      // sizes read here anyway: a list that is drawn is measured no more than before.
+-      const known = (width, height, place) => {
+-        if (!seenPlace || width !== 0 || height !== 0) seenPlace = place;
+-        return seenPlace;
+-      };
++      // scrolled down would open without the rows it stands at. What opens the window calls `moved`.
++      if (seenPlace && list.getClientRects?.().length === 0) return seenPlace;
+       if (scrollsItself) {
+-        const width = Number(list.clientWidth), height = Number(list.clientHeight);
+-        return known(width, height, horizontal ? { offset: Number(list.scrollLeft), viewport: width }
+-          : { offset: Number(list.scrollTop), viewport: height });
++        seenPlace = horizontal
++          ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
++          : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
++        return seenPlace;
+       }
+-      const { top, width, height } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
+-      return known(width, height, { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) });
++      const { top } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
++      seenPlace = { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
++      return seenPlace;
+     };
+     const mountedRange = ({ offset, viewport, reach = viewport }) => (
+       calculateRange({ count: items.length, offset, viewport: reach, stride: getStride(), overscan }));

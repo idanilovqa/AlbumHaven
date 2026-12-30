@@ -4,6 +4,8 @@ import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { UtilityAppearanceTab } from '../poms/utilityAppearanceTab.js';
 
 const ONE_ALBUM_ARTIST = 'Album Haven Last.fm Fixture';
+const PLAYABLE_ALBUM = 'Signed Scrobble Journey';
+const LONG_ALBUM = { artist: 'Neal Morse', name: 'The Transatlantic Demos' };
 
 test.use({
   // The gallery's scroll bar must be there: its room is what a change of width would come from.
@@ -208,5 +210,159 @@ test('FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover 
 
   testArtifacts.queueJsonAttachment('what-scrolled-the-gallery', moved);
   console.log(`[gallery-behind-overlays] ${JSON.stringify(moved)}`);
+  expect(errors).toEqual([]);
+});
+
+test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round between it and the player, Page Down and the arrows scroll it, Space plays, and closing it gives the focus back to the card without moving the gallery', { tag: '@area:gallery-search' }, async ({
+  artistPageSettingsActions,
+  coverLookupActions,
+  galleryActions,
+  globalPlayerActions,
+  page,
+  settingsModalAppBarActions,
+  stepLogger,
+  tagEditorActions,
+  testArtifacts,
+  trackModalActions,
+}) => {
+  test.setTimeout(300_000);
+  const { dialog: albumDetails } = trackModalActions.trackModal;
+  const { tagEditor } = tagEditorActions;
+  const { galleryPage } = galleryActions;
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const walked = {};
+  const focus = () => galleryPage.readKeyboardFocus();
+  const galleryTop = async () => (await galleryPage.readGalleryBehind()).top;
+
+  // Every press is made before anything is judged, so one run names every place Tab went to.
+  const expectRound = async (name, id, { playerToo = true } = {}) => {
+    const top = await galleryTop();
+    const visited = {};
+    let furthest = 0;
+    for (const key of ['Tab', 'Shift+Tab']) {
+      for (let press = 0; press < 24; press += 1) {
+        await page.keyboard.press(key);
+        const { area } = await focus();
+        visited[area] = (visited[area] || 0) + 1;
+        furthest = Math.max(furthest, Math.abs(await galleryTop() - top));
+      }
+    }
+    walked[name] = { visited, furthest: Math.round(furthest) };
+    expect.soft(Object.keys(visited).filter(area => area !== id && !(playerToo && area === 'player')), `${name}: places Tab went to outside it and the player`).toEqual([]);
+    expect.soft(visited[id], `${name}: presses that stopped in it`).toBeGreaterThan(0);
+    expect.soft(walked[name].furthest, `${name}: pixels the gallery moved by Tab`).toBe(0);
+  };
+  // Softly, so one run names all that is wrong.
+  const expectFocus = (what, wanted, message) => expect.configure({ soft: true })
+    .poll(async () => (await focus())[what], { message, timeout: 3000 }).toBe(wanted);
+  const expectOnWindow = async (name, id) => {
+    await expectFocus('area', id, `${name}: it has the focus`);
+    const { onWindow, outline } = await focus();
+    expect.soft({ onWindow, outline }, `${name}: the window itself has it, and nothing shows it`).toEqual({ onWindow: true, outline: 'none' });
+  };
+  const openGallery = async (address, by) => {
+    await galleryActions.goto(address);
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.scrollGalleryBy(by);
+    await galleryActions.readSettledGalleryTopAlbum();
+  };
+
+  await stepLogger.step('Album Details takes the focus, Tab stays in it and the player, and closing gives it back to the card', async () => {
+    await page.setViewportSize({ width: 1400, height: 760 });
+    for (const [name, close] of [['the close button', () => trackModalActions.close()], ['Escape', () => trackModalActions.closeForegroundWithEscape()]]) {
+      await openGallery('/?surface=albums&all_artists=1', 700);
+      const top = await galleryTop();
+      expect(top).toBeGreaterThan(300);
+      const index = await galleryActions.clickFirstAlbumDetailsInView();
+      const card = await galleryPage.readAlbumCardKeyAt(index);
+      await trackModalActions.waitForInteractiveSummary();
+      await expectOnWindow('Album Details', 'track-modal');
+      await expectRound(`Album Details, closed by ${name}`, 'track-modal');
+      await close();
+      await expectFocus('card', card, `the card has the focus after ${name}`);
+      expect.soft(await galleryTop(), `the gallery's place after ${name}`).toBe(top);
+    }
+    expect.soft(Object.values(walked).some(({ visited }) => visited.player > 0), 'the player was reached').toBe(true);
+  });
+
+  await stepLogger.step('Page Down, End, Home and the arrows scroll the songs of Album Details', async () => {
+    await page.setViewportSize({ width: 1400, height: 560 });
+    await galleryActions.goto(`/albums?artist=${encodeURIComponent(LONG_ALBUM.artist)}`);
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.clickAlbumDetailsByAlbumName(LONG_ALBUM.name);
+    await trackModalActions.waitForInteractiveSummary();
+    await expectOnWindow('Album Details', 'track-modal');
+    const top = await galleryTop();
+    expect.soft((await focus()).scrollable, 'its songs are longer than the window').toBeGreaterThan(40);
+    const places = {};
+    for (const key of ['ArrowDown', 'End', 'Home', 'PageDown']) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(400);
+      places[key] = (await focus()).scrolled;
+    }
+    walked['Album Details scrolled to'] = places;
+    expect.soft([places.ArrowDown > 0, places.End > places.ArrowDown, places.Home === 0, places.PageDown > places.ArrowDown], `the songs after each key: ${JSON.stringify(places)}`).toEqual([true, true, true, true]);
+    expect.soft(await galleryTop(), 'the gallery behind').toBe(top);
+  });
+
+  await stepLogger.step('A window over Album Details has the round for itself, and closing it gives the focus back to Album Details', async () => {
+    const expectBelow = name => expectFocus('area', 'track-modal', `${name} closed: Album Details has the focus`);
+    await trackModalActions.openCoverLightbox();
+    await expectRound('full-size cover', 'image-lightbox', { playerToo: false });
+    await trackModalActions.closeCoverLightbox();
+    await expectBelow('full-size cover');
+    await trackModalActions.openCoverLookup();
+    await expectRound('Cover Look Up', 'cover-lookup-modal');
+    await coverLookupActions.closeModal();
+    await expectBelow('Cover Look Up');
+    await trackModalActions.openTagEditor();
+    await tagEditorActions.waitForOpen();
+    await expectRound('Edit Tags', 'tag-editor-modal');
+    await tagEditor.albumNameInput.fill('A title that is not saved');
+    await tagEditor.applyButton.click();
+    await expect(tagEditor.confirmOverlay).toBeVisible();
+    await expectRound('confirmation', 'tag-edit-confirm-modal');
+    await tagEditor.confirmCancelButton.click();
+    await expect(tagEditor.confirmOverlay).toBeHidden();
+    await expectFocus('area', 'tag-editor-modal', 'confirmation closed: Edit Tags has the focus');
+    await tagEditorActions.close();
+    await expectBelow('Edit Tags');
+    await trackModalActions.closeIfOpen();
+  });
+
+  await stepLogger.step('Settings and Loose Tracks', async () => {
+    await page.setViewportSize({ width: 1400, height: 760 });
+    await openGallery('/?surface=albums&all_artists=1', 700);
+    await settingsModalAppBarActions.openSettings();
+    await expectOnWindow('Settings', 'utility-modal');
+    await expectRound('Settings', 'utility-modal');
+    await settingsModalAppBarActions.closeSettings();
+    await artistPageSettingsActions.revealLibraryWideNonAlbumTracksButton();
+    await artistPageSettingsActions.openLibraryWideNonAlbumTracks();
+    await expectOnWindow('Loose Tracks', 'non-album-modal');
+    await expectRound('Loose Tracks', 'non-album-modal');
+    await artistPageSettingsActions.closeNonAlbumTracks();
+  });
+
+  testArtifacts.queueJsonAttachment('where-tab-went', walked);
+  console.log(`[window-focus] ${JSON.stringify(walked)}`);
+
+  await stepLogger.step('Space with the focus on the window pauses and plays, and presses nothing', async () => {
+    await galleryActions.goto(`/albums?artist=${encodeURIComponent(ONE_ALBUM_ARTIST)}`);
+    await galleryActions.waitForGalleryReady();
+    await galleryActions.clickAlbumDetailsByAlbumName(PLAYABLE_ALBUM);
+    await trackModalActions.waitForInteractiveSummary();
+    await trackModalActions.playTrackAt(0);
+    await globalPlayerActions.waitForPlaybackState({ paused: false });
+    await trackModalActions.close();
+    await galleryActions.clickAlbumDetailsByAlbumName(PLAYABLE_ALBUM);
+    await trackModalActions.waitForInteractiveSummary();
+    for (const paused of [true, false, true]) {
+      await page.keyboard.press('Space');
+      await globalPlayerActions.waitForPlaybackState({ paused }, { timeout: 10_000 });
+      await expect(albumDetails).toBeVisible();
+    }
+  });
   expect(errors).toEqual([]);
 });

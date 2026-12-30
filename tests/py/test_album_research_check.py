@@ -464,7 +464,7 @@ def test_a_musicbrainz_release_is_proposed_only_when_its_own_tracks_are_the_file
     no_lengths = _check(_answer(pages=[], musicbrainz_release=url), read_release=_release(RELEASE, lengths=[None] * 5))
     lengths_elsewhere = _check(_answer(musicbrainz_release=url), read_release=_release(RELEASE, lengths=[None] * 5))
 
-    assert proven.release == {"mbid": RELEASE, "title": "Amber Cedar (1993)"}
+    assert proven.release == {"mbid": RELEASE, "group": None, "title": "Amber Cedar (1993)"}
     assert (other.verdict, other.release) == ("not_sure", None)
     assert (no_lengths.verdict, no_lengths.note, no_lengths.lacks_lengths) == ("same", "The page gives no lengths.", True)
     assert not proven.lacks_lengths and not lengths_elsewhere.lacks_lengths
@@ -1264,7 +1264,7 @@ def _of_a_group(answer, release):
 def test_an_edition_whose_track_list_is_the_files_is_proposed_for_an_album_of_a_known_group():
     url = f"https://musicbrainz.org/release/{RELEASE}"
     checked = _of_a_group(_answer(pages=[], musicbrainz_release=url), _release(RELEASE))
-    assert (checked.verdict, checked.release) == ("same", {"mbid": RELEASE, "title": "Amber Cedar (1993)"})
+    assert (checked.verdict, checked.release) == ("same", {"mbid": RELEASE, "group": None, "title": "Amber Cedar (1993)"})
 
 
 def test_an_edition_that_lacks_songs_of_the_files_is_no_match_of_an_album_of_a_known_group():

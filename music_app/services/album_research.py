@@ -644,7 +644,8 @@ class AlbumResearchProcessor:
         release = found.get("release") if found["status"] == "ok" else None
         if not release:
             return None
-        return {"mbid": found["decision"]["release_mbid"], "title": release["title"] or found["title"],
+        return {"mbid": found["decision"]["release_mbid"], "group": found["decision"]["release_group_mbid"],
+                "title": release["title"] or found["title"],
                 "artist": "".join(f"{credit.get('name') or ''}{credit.get('join_phrase') or ''}" for credit in found["credits"]),
                 "year": found["year"], "fits": found["tracklist"]["agrees"],
                 "tracks": [{**track, "disc": medium.get("position")} for medium in release["media"] for track in medium["tracks"]]}

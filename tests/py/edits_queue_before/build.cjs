@@ -7,7 +7,7 @@ const root = path.resolve(__dirname, '..', '..', '..');
 const run = (command, args) => execFileSync(command, args, { cwd: root, stdio: 'inherit' });
 const build = () => run(process.execPath, [path.join(root, 'scripts', 'build-runtime-bundle.cjs')]);
 const patch = path.join(__dirname, 'without-the-cure.patch');
-const files = ['musicbrainz-corrections.js', 'problematic-files-virtual-list.js'].map((name) => path.join(root, 'music_app/static/js/runtime', name));
+const files = ['musicbrainz-corrections.js', 'problematic-files-virtual-list.js', 'utility-loaders-and-cover-lookup.js'].map((name) => path.join(root, 'music_app/static/js/runtime', name));
 const kept = files.map((file) => fs.readFileSync(file));
 try {
   run('git', ['apply', '--ignore-whitespace', patch]);

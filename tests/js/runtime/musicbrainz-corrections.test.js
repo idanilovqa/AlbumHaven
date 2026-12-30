@@ -1866,20 +1866,54 @@ function writtenQueue(answer) {
   return queue;
 }
 
-test('Undo write and Undo of a written row send that row alone to its write\'s undo, and the queue is read again', async () => {
-  for (const [action, held] of [['undo-write', true], ['undo', undefined]]) {
+test('Undo write and Undo of a written row send that row alone to its write\'s undo, and the row changes in place', async () => {
+  for (const [action, held, state] of [['undo-write', true, 'pending'], ['undo', undefined, 'undone']]) {
     const { context, requests, sent, settle } = writtenQueue({ status: 200, body: { undone: true } });
     await context.loadUtilityEditsQueue(true);
     const row = context.editsQueueShownListedRows().find((entry) => entry.undo_ref === 'tags:12' && entry.track_number === 2);
-    const reads = () => requests.filter(([method]) => method === 'GET').length;
-    const before = reads();
+    requests.length = 0;
     context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': action,
       'data-edits-queue-row-id': row.id }), preventDefault() {} });
     await settle();
     const [body] = sent();
     assert.equal(sent().length, 1);
     assert.deepEqual([body.undo_ref, body.held, body.rows.map((entry) => entry.track_number)], ['tags:12', held, [2]]);
-    assert.ok(reads() > before, 'the list shows the row\'s new state');
+    assert.equal(requests.filter(([, url]) => url === QUEUE_URL).length, 0, 'the queue is not read again');
+    const now = context.editsQueueListedRows().filter((entry) => entry.album_key === 'night' && entry.track_number === 2);
+    assert.deepEqual(now.map((entry) => [entry.state, entry.section, entry.undo_ref, entry.id.startsWith('written:')]),
+      [[state, held ? 'review' : 'applied', undefined, false]]);
+    assert.equal(context.editsQueueWhereText(now[0]), held ? 'App: new \u00b7 File: old' : 'App: old \u00b7 File: old');
+  }
+});
+
+test('Undo write goes before the album the server lists next: one small read beside it, one of the counts, none of the queue', async () => {
+  const written = { ...waitingRow(1, 'written'), undo_ref: 'tags:12' };
+  const place = redonePlaceUrl('harbour', 'harbour');
+  for (const [undo, held, kept, applied] of [[true, true, ['amber', 'harbour', 'zulu'], []], [false, undefined, ['amber', 'zulu'], []]]) {
+    const { context, requests, page } = await redoneAmong({ redo: () => false,
+      waiting: [reviewAlbum('amber', 'Amber', [waitingRow(1, 'pending')]), reviewAlbum('zulu', 'Zulu', [waitingRow(1, 'pending')])],
+      undone: [reviewAlbum('harbour', 'Harbour', [written])],
+      routes: { [`GET ${place}`]: { status: 200, body: { albums: [reviewAlbum('zulu', 'Zulu', [waitingRow(1, 'pending')])], next_after: null } },
+        [HISTORY_UNDO]: { status: 200, body: { undone: true } } } });
+    context.historyUndoStates = () => ({});
+    requests.length = 0;
+    await context.undoEditsQueueWrites(context.editsQueueListedRows().filter((row) => row.undo_ref), held);
+    assert.deepEqual(page('review').map(([key]) => key), kept);
+    assert.deepEqual(page('applied').map(([key]) => key), applied, 'one undone that needed approval leaves the queue');
+    assert.deepEqual(requests.map(([method, url]) => `${method} ${url}`).sort(), [HISTORY_UNDO, ...(undo ? [`GET ${place}`] : []),
+      `GET ${countsOnlyUrl('all', ['track_title'])}`].sort());
+  }
+});
+
+test('an undone write that gives its album another name, or its song another number, reads the queue again', async () => {
+  for (const field of ['album', 'edition', 'album_artist', 'year', 'disc_number', 'track_number']) {
+    const { context, requests } = await redoneAmong({ redo: () => false,
+      undone: [reviewAlbum('harbour', 'Harbour', [{ ...waitingRow(1, 'written', field), undo_ref: 'tags:12' }])],
+      routes: { [HISTORY_UNDO]: { status: 200, body: { undone: true } } } });
+    context.historyUndoStates = () => ({});
+    requests.length = 0;
+    await context.undoEditsQueueWrites(context.editsQueueListedRows().filter((row) => row.undo_ref), false);
+    assert.equal(requests.filter(([, url]) => url === QUEUE_URL).length, 1, field);
   }
 });
 

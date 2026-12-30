@@ -2723,8 +2723,8 @@ const editsQueueRedoneState = (row) => (row.mode === 'auto' ? 'applied' : ['spli
 // Where a redone change goes in its kind's page of the waiting section, in the server's own order: the album listed
 // after its own one (`before`), read by the place of its album. False: the change moves nowhere, or stands beside
 // others of its album. Null: rows of several albums or kinds to place; the queue is read again for those.
-async function readEditsQueueRedonePlace(rows) {
-  const moving = rows.filter((row) => editsQueueRedoneState(row) !== 'applied' && editsQueueFilterKeeps(editsQueueRedoneState(row)));
+async function readEditsQueueRedonePlace(rows, stateOf = editsQueueRedoneState) {
+  const moving = rows.filter((row) => stateOf(row) !== 'applied' && editsQueueFilterKeeps(stateOf(row)));
   if (!moving.length) return false;
   if (moving.some((row) => row.album_key !== moving[0].album_key)) return null;
   const [kind, ...others] = [...new Set(moving.map((row) => row.kind))].filter((name) => {
@@ -2958,17 +2958,36 @@ async function undoEditsQueueWrittenCue(row) {
   refreshEditsQueueButtons();
 }
 
+// Tags that leave their album and their song's number as they are: such a row stands where it stood once its write is
+// undone. Any other gives its album another key, or its songs other places.
+const EDITS_QUEUE_PLACED_TAGS = new Set(['title', 'artist', 'disc_subtitle', 'disc_total']);
+
+// The written rows of `ids` once their write is undone: the change itself again, waiting (`held`: the app still shows
+// it) or undone. One undone that needed approval leaves the queue, unless the filter lists what was undone.
+function showEditsQueueWritesUndone(ids, held, release, place) {
+  return changeEditsQueueRows((row) => {
+    if (!ids.has(row.id)) return [row];
+    const { undo_ref: _write, ...change } = row;
+    const back = { ...change, state: held ? 'pending' : 'undone', ...(held ? { section: 'review', shown: true } : {}) };
+    const leaves = !held && row.mode !== 'auto' && !editsQueue.filter.states.includes('undone');
+    return leaves || !editsQueueFilterKeeps(back.state) ? [] : [{ ...back, id: editsQueueRowId(back) }];
+  }, release, place);
+}
+
 // Undo, or Undo write (`held`), of written tags: each album's write puts back the picked changes' old values in the
 // files, asking first where one was changed again since, as Log History's Undo of the whole write does.
-async function undoEditsQueueWrites(rows, held) {
+async function undoEditsQueueWrites(written, held) {
+  const rows = written.flatMap((row) => row.members || [row]);
   const writes = new Map();
-  rows.flatMap((row) => row.members || [row]).forEach((row) => writes.set(row.undo_ref, [...(writes.get(row.undo_ref) || []), row]));
-  const release = holdEditsQueueRows(rows.flatMap((row) => row.members || [row]));
-  let changed = false;
+  rows.forEach((row) => writes.set(row.undo_ref, [...(writes.get(row.undo_ref) || []), row]));
+  const release = holdEditsQueueRows(rows);
+  // Read beside the undo, so the row waits for no second answer. One that fails: the queue is read again.
+  const placed = held ? readEditsQueueRedonePlace(rows, () => 'pending').catch(() => null) : false;
+  const undone = [];
   for (const [ref, own] of writes) {
     for (let start = 0; start < own.length; start += EDITS_QUEUE_PICK_LIMIT) {
-      const picked = own.slice(start, start + EDITS_QUEUE_PICK_LIMIT)
-        .map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]])));
+      const page = own.slice(start, start + EDITS_QUEUE_PICK_LIMIT);
+      const picked = page.map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]])));
       let confirm = {};
       // An answer given to values that changed since is asked again, with what they are now.
       for (let asked = 0; asked < 3; asked += 1) {
@@ -2976,7 +2995,7 @@ async function undoEditsQueueWrites(rows, held) {
           body: JSON.stringify({ undo_ref: ref, rows: picked, ...(held ? { held } : {}), ...confirm }) },
           'The tags could not be put back.', '');
         if (!answer?.ask) {
-          changed = changed || answer?.undone === true;
+          if (answer?.undone === true) undone.push(...page);
           break;
         }
         if (!(await askHistoryUndo(ref, answer.ask.questions))) break;
@@ -2986,9 +3005,19 @@ async function undoEditsQueueWrites(rows, held) {
     // Its Log History entry is assessed again: it may be undone now.
     delete historyUndoStates()[ref];
   }
-  if (changed) {
-    rows.forEach((row) => editsQueue.selected.delete(row.id));
-    await readEditsQueueAgain();
+  const place = await placed;
+  if (undone.length) {
+    const ids = new Set(undone.map((row) => row.id));
+    ids.forEach((id) => editsQueue.selected.delete(id));
+    const listed = new Set(editsQueueListedRows().map((row) => row.id));
+    const stands = (row) => EDITS_QUEUE_PLACED_TAGS.has(row.field) && !row.artists_joined
+      // The same change suggested again beside it: both are one row now.
+      && !listed.has(editsQueueRowId({ ...row, undo_ref: undefined }));
+    if (place !== null && undone.every(stands) && !editsQueueRegroups(undone, ids)) {
+      await showEditsQueueWritesUndone(ids, held, release, place);
+    } else {
+      await readEditsQueueAgain();
+    }
   }
   release();
   refreshEditsQueueButtons();

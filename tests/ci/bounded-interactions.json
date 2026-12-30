@@ -7528,7 +7528,7 @@
     },
     {
       "id": "js:runtime/musicbrainz-corrections.js#readEditsQueueRedonePlace",
-      "action": "The one album listed after a redone change's own, read once a Redo",
+      "action": "The one album listed after a changed row's own, read once a Redo or an Undo write",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-corrections.js#readEditsQueueRedonePlace:request:readEditsQueueJson"
       ],

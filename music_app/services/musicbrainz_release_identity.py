@@ -3173,6 +3173,11 @@ def display_track_recordings(local_tracks: list[dict[str, object]], release: dic
 ASK_WAITING_AGAIN_IN = timedelta(minutes=5)
 
 
+def decided_joins(outcomes: list[dict[str, object]]) -> bool:
+    """Whether the job put an album's songs on another album (album_bonus_joins): the worker then applies it at once."""
+    return any(join.get("state") == "joined" for outcome in outcomes for join in outcome.get("bonus_joins") or [])
+
+
 class MusicBrainzAlbumReleaseProcessor:
     """Runs one album-release job: the leased artist's albums, per MusicBrainz artist."""
 
@@ -3284,7 +3289,8 @@ class MusicBrainzAlbumReleaseProcessor:
             compared, waiting = self._repository.artistless_progress()
             logging.getLogger(__name__).info("Albums without an artist: %d compared, %d waiting.", compared, waiting)
         return {"processed": True, "state": "succeeded", "job_id": job_id,
-                "local_artist_id": job.get("local_artist_id"), "local_album_id": job.get("local_album_id")}
+                "local_artist_id": job.get("local_artist_id"), "local_album_id": job.get("local_album_id"),
+                **({"joins": True} if decided_joins(outcomes) else {})}
 
     def _add_discogs_sections(self, context: dict[str, object], outcome: dict[str, object]) -> None:
         """A certainly matched album titled "A / B" whose MusicBrainz release names no media

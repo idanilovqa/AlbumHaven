@@ -2384,6 +2384,7 @@ function openUtilityModal({ resetSearch = false, resetSelection = true, forceLoa
     clearBrowserTimeout(state.utility.pendingOpenLoadTimer);
     state.utility.pendingOpenLoadTimer = 0;
   }
+  if (typeof placeUtilityListsOnOpening === 'function') placeUtilityListsOnOpening();
   utilityOpenGeneration += 1;
   scheduleUtilityModalOpenWorkAfterPaint(utilityOpenGeneration, forceLoad);
 }

@@ -51,3 +51,49 @@ test('native Tab and ShiftTab traverse past the initial window and leave at the 
   await page.keyboard.press('Shift+Tab');
   await expect(page.locator('#before')).toBeFocused();
 });
+
+test('the list closed while scrolled down opens at its place, with its rows in the first painted frame', async ({ page }) => {
+  const seen = await page.evaluate(async () => {
+    const list = document.getElementById('list');
+    const painted = () => new Promise(resolve => requestAnimationFrame(() => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = resolve;
+      port2.postMessage(null);
+    }));
+    const settle = async () => { for (let frame = 0; frame < 4; frame += 1) await painted(); };
+    const rowsOnScreen = () => {
+      const box = list.getBoundingClientRect();
+      return [...list.querySelectorAll('[data-problematic-album-key]')].filter(row => {
+        const { top, bottom } = row.getBoundingClientRect();
+        return bottom > box.top + 1 && top < box.bottom - 1;
+      }).map(row => row.getAttribute('data-problematic-album-key'));
+    };
+    const open = async () => {
+      list.style.display = '';
+      window.virtualList.moved();
+      const frames = [];
+      for (let frame = 0; frame < 4; frame += 1) {
+        await painted();
+        frames.push({ top: list.scrollTop, rows: rowsOnScreen() });
+      }
+      return frames;
+    };
+    list.scrollTop = 20 * 68;
+    await settle();
+    const stood = { top: list.scrollTop, rows: rowsOnScreen() };
+    list.style.display = 'none';
+    await settle();
+    const opened = await open();
+    // Most albums leave the list while it is closed.
+    list.style.display = 'none';
+    await settle();
+    window.virtualList.render(Array.from({ length: 12 }, (_, index) => ({ key: `album-${index}` })), '');
+    await settle();
+    return { stood, opened, shorter: await open(), height: list.scrollHeight };
+  });
+  expect(seen.stood).toEqual({ top: 1360, rows: ['album-20', 'album-21', 'album-22', 'album-23', 'album-24'] });
+  expect(seen.opened).toEqual(seen.opened.map(() => seen.stood));
+  expect(seen.height).toBe(12 * 68);
+  const end = { top: 12 * 68 - 340, rows: ['album-7', 'album-8', 'album-9', 'album-10', 'album-11'] };
+  expect(seen.shorter).toEqual(seen.shorter.map(() => end));
+});

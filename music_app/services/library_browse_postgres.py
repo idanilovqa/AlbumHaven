@@ -8489,7 +8489,11 @@ def _album_folder_sources(album: Mapping[str, object]) -> list[dict[str, object]
     if len(tracks) < 2 or any(isinstance(entry, Mapping) and entry.get("_mixed_album_folder") is True
                               for entry in album.get("_file_entries") or ()):
         return []
-    groups = album_folder_groups({**track, "folder": physical_album_folder(track["path"])} for track in tracks)
+    parents = [path[:max(path.rfind("/"), path.rfind("\\"))] for path in (str(track["path"]) for track in tracks)]
+    folders = {parent: physical_album_folder(track["path"]) for parent, track in dict(zip(parents, tracks)).items()}
+    if len(set(folders.values())) < 2:  # Nearly every album: its songs' titles and lengths are not compared.
+        return []
+    groups = album_folder_groups({**track, "folder": folders[parent]} for parent, track in zip(parents, tracks))
     return folder_sources(tracks, groups) if len(groups) >= 2 else []
 
 

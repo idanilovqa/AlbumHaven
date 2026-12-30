@@ -797,6 +797,13 @@ test('the unclear-recordings table says what is proposed per row: a title where 
   assert.match(cells(reordered)[0], /^3 Paper Boats Paper Boats 5:00 3:20 Position: 3 \u2192 5$/);
   assert.doesNotMatch(reordered, /Track title:/);
   assert.match(reordered, /data-open-song-info="31"/);
+  // Another length, and another artist: both sides are named, never only that they differ.
+  const [length, artist] = cells(detail(null, [
+    { track_id: 31, disc: 1, position: 1, title: 'Paper Boats', reason: 'length_conflict', seconds: 300, release_title: 'Paper Boats', release_seconds: 200 },
+    { track_id: 32, disc: 1, position: 2, title: 'Track 02', reason: 'credit_conflict', seconds: 250, release_title: 'Night Ferry', release_seconds: 250,
+      artist: 'Paper Kites <Club>', release_artist: 'Amberline' }]));
+  assert.match(length, /^1 Paper Boats Paper Boats 5:00 3:20 MusicBrainz has another length at this place$/);
+  assert.match(artist, /^2 Track 02 Night Ferry 4:10 Artist on MusicBrainz: Amberline; in your file: Paper Kites &lt;Club&gt;$/);
 });
 
 test('MusicBrainz labels are red for a problem and yellow for a suggestion or a MusicBrainz-side gap, wherever they show', () => {

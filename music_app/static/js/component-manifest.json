@@ -1733,7 +1733,6 @@
         "js/runtime/compact-data-table.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/markup-format-helpers.js",
-        "js/runtime/modal-and-overlay-helpers.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-and-waveform.js",
         "js/runtime/player-loop-playback.js",

@@ -10422,28 +10422,6 @@
       "rollback": "Test-only contract; an input already redraws one badge of the field it was typed into. Reverting returns this entry to static proof, which the guard rejects for its input listener."
     },
     {
-      "id": "js:runtime/song-info.js#proposeSongInfoTags",
-      "action": "Song info: ask for one album's MusicBrainz tag proposals",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/song-info.js#proposeSongInfoTags:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/song-info.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/songs/*/tag-proposals"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/song-info.js#readSongInfo",
       "action": "Song info: read one track's song on open or Refresh",
       "entrypoints": [
@@ -20008,37 +19986,6 @@
       "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_media_path_bounded_contracts.py::test_waveform_route_contract_probes_only_the_requested_file_at_production_library_size",
       "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
-    },
-    {
-      "id": "py:routes/song_pages_asgi.py#propose_song_tags",
-      "action": "Song page: ask for one album's tag proposals",
-      "entrypoints": [
-        "py:music_app/routes/song_pages_asgi.py#propose_song_tags:route:POST /{track_id}/tag-proposals"
-      ],
-      "owners": [
-        "music_app/routes/song_pages_asgi.py"
-      ],
-      "rules": [
-        "BI-04",
-        "BI-14",
-        "BI-20"
-      ],
-      "workClass": "affected-set",
-      "proof": "contract",
-      "cardinalities": {
-        "small": 20,
-        "production": 1000
-      },
-      "budgets": {
-        "scanned_rows": 6
-      },
-      "growth": {
-        "metric": "scanned_rows",
-        "largeMinusSmallMax": 0
-      },
-      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
-      "rollback": "Revert the contract test commit; the keyed reads it proves stay."
     },
     {
       "id": "py:routes/song_pages_asgi.py#read_song",

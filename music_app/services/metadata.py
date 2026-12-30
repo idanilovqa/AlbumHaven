@@ -103,6 +103,8 @@ if EasyID3 is not None:
     EasyID3.RegisterTXXXKey("albumedition", "Album Edition")
 # Tags a save can write that the inventory never reads: Edit Tags takes their old values from the file itself.
 FILE_ONLY_TAG_FIELDS = frozenset({"composer", "lyricist", "musicbrainz_recording_id", "musicbrainz_work_id"})
+# The formats these tags are proven to be written to and read back from: no other file is proposed them.
+FILE_ONLY_TAG_SUFFIXES = frozenset({".flac", ".m4a", ".mp3", ".ogg", ".opus", ".wv"})
 _FULL_TAG_TEXT_ALIASES = {
     "talb": "album",
     "tpe2": "albumartist",

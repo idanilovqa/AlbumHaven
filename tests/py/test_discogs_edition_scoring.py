@@ -6,6 +6,7 @@ from music_app.services.discogs_edition_scoring import (
     joined_tracks,
     may_be_one_file,
     promising_versions,
+    same_songs,
     score_release,
 )
 from music_app.services.discogs_metadata import DiscogsMetadataClient
@@ -288,3 +289,30 @@ def test_lengths_follow_the_one_rule_for_paired_songs_3_s_or_3_percent_nearly_al
     scored = score(album(long_songs), release(off))
     assert scored["fit"] == "exact" and reasons(scored)["lengths"] is True
     assert "Track lengths agree" in [reason["text"] for reason in scored["reasons"]]
+
+
+def test_karaoke_copies_of_the_albums_songs_are_not_counted_where_the_release_lists_none():
+    two, copies = SONGS[:2], [("Harbour Lights (Instrumental)", 200), ("Salt Road (Karaoke)", 250)]
+    untimed = release([(title, 0) for title, _seconds in two])
+    scored = score(album(two + copies), untimed)
+    assert (scored["fit"], scored["holds_all"], scored["unpaired"], scored["aside"]) == ("strong", True, [], 2)
+    assert "2 karaoke or instrumental copies are not counted" in [reason["text"] for reason in scored["reasons"]]
+    assert score(album(two + copies), release(two))["fit"] == "strong", "an edition with them is closer"
+    whole = score(album(two + copies), release(two + copies))
+    assert (whole["holds_all"], whole["aside"]) == (True, 0)
+    assert score(album(two + SONGS[2:]), untimed) is None, "other songs count"
+
+
+def test_the_albums_songs_under_another_title_are_told_by_titles_and_lengths_or_by_more_lengths_alone():
+    five = [*SONGS, ("Night Ferry", 215)]
+    abroad = [(f"\u0416\u0417\u0419 {letter}", seconds) for letter, (_title, seconds) in zip("\u0410\u0411\u0412\u0413\u0414", five)]
+    assert same_songs(album(), release(title="Other")) == "album"
+    assert same_songs(album(five), release(abroad, title="Other")) == "album", "titles in another language"
+    assert same_songs(album(), release(abroad[:4], title="Other")) is None, "four lengths alone are too few"
+    longer = release([(title, seconds - 11) for title, seconds in SONGS], title="Other")
+    assert same_songs(album(), longer) == "album", "every file longer by a few seconds"
+    assert same_songs(album(), release([(title, seconds - 11) for title, seconds in SONGS], title="Other (Live)")) is None
+    apart = release([(title, seconds + 40 * (-1) ** place) for place, (title, seconds) in enumerate(SONGS)], title="Other")
+    assert same_songs(album(), apart) == "songs", "another edition of it may agree"
+    assert same_songs(album(), release(SONGS[:3], title="Other")) is None
+    assert same_songs(album(), release([("Iron", 100), ("Copper", 90), ("Tin", 400), ("Zinc", 333)], title="Other")) is None

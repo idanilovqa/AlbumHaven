@@ -42,6 +42,7 @@ from music_app.services.album_research_providers import ResearchReply, ResearchR
 from music_app.services.album_research_questions import (
     ALBUM_MATCH, ALBUM_SEARCH, EXTRA_TRACKS, OWN_COVER, SHOWN_COVER, TAG_BATCH, album_request, decision_request, further_look, genre_request, once_more, public_text,
     tag_request, whole_web)
+from music_app.services.album_wikipedia import WikipediaLook
 from music_app.services.album_youtube import YouTubeLook, YouTubePause
 from music_app.services.music_sites import site_badge
 from music_app.services.musicbrainz_album_info import verify_reference
@@ -90,7 +91,7 @@ class AlbumResearchProcessor:
     def __init__(self, *, repository: AlbumResearchPostgresRepository, calls: ResearchCalls, musicbrainz,
                  should_stop: Callable[[], bool] = lambda: False, read_page: Callable[[str], tuple[str | None, bool]] | None = None,
                  read_bytes=pages.read_bytes, discogs=None, linked: LinkedPages | None = None, lists=None, copies: PageCopies | None = None,
-                 youtube: YouTubeLook | None = None, deezer: DeezerLook | None = None, steps: Sequence[str] = STEPS, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 youtube: YouTubeLook | None = None, deezer: DeezerLook | None = None, wikipedia: WikipediaLook | None = None, steps: Sequence[str] = STEPS, now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                  wait: Callable[[float], object] = time.sleep, asks: bool = True) -> None:
         self._repository = repository
         self._asks = asks  # Off, only the steps that ask no provider are made: the look for each album costs nothing.
@@ -106,6 +107,7 @@ class AlbumResearchProcessor:
         self._copies = copies  # Without them no page's text is sent anywhere.
         self._on_youtube = youtube  # Where the server has a key for it.
         self._on_deezer = deezer  # It needs no key.
+        self._on_wikipedia = wikipedia  # Nor does it. It goes with the outside links.
         self._looks = {DISCOGS: self._look_on_discogs, LINKED_PAGES: self._look_behind_links, PAGE_LISTS: self._look_in_lists,
                        DEEZER: self._look_on_deezer, YOUTUBE: self._look_on_youtube}
         self._before, self._after = steps[:steps.index(ASK)], steps[steps.index(ASK) + 1:]
@@ -471,8 +473,14 @@ class AlbumResearchProcessor:
         return Look(proven, () if proven else tuple(found)), "Discogs lists it under this artist."
 
     def _look_behind_links(self, album: Mapping[str, object], links: list[str]) -> tuple[Look, str]:
-        look = self._linked.look(album, links) if links else Look()
-        return look, f"The artist's page on {look.proven['site']} links to it." if look.proven else ""
+        about = self._on_wikipedia.look(album) if self._on_wikipedia else Look()
+        if about.proven:
+            return about, "Wikipedia has an article about it."
+        look = self._linked.look(album, links) if links and not self._should_stop() else Look()
+        if look.proven:
+            return look, f"The artist's page on {look.proven['site']} links to it."
+        # One of them that did not answer has the whole step made once more.
+        return Look(found=(*about.found, *look.found), again=min((at for at in (about.again, look.again) if at is not None), default=None)), ""
 
     def _look_in_lists(self, album: Mapping[str, object], _links: list[str]) -> tuple[Look, str]:
         look = self._on_lists.look(album) if self._on_lists else Look()

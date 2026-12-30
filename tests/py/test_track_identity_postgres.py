@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -179,9 +180,11 @@ def test_an_album_that_takes_over_an_emptied_one_is_worked_out_next_and_keeps_it
     first, _second = library.album("harbour", ["Glass Harbour", "Paper Boats"])
     [other] = library.album("harbour deluxe", ["Elsewhere"])
     own = NOW - timedelta(days=1)
-    assert library.repository.request_tag_proposals(track_id=first, actor_account_id=None, observed_at=NOW)
+    asked = ("insert into library.track_identity_tag_requests (album_id, library_id, requested_at)"
+             " select album_id, library_id, %s from library.local_tracks where id = %s")
+    library.query(asked, NOW, first)
     if asked_itself:
-        assert library.repository.request_tag_proposals(track_id=other, actor_account_id=None, observed_at=own)
+        library.query(asked, own, other)
     library.settle()
     queue = "select album_id, due_at from library.track_identity_albums order by album_id"
     old, new = library.query(queue)
@@ -467,7 +470,7 @@ def test_the_songs_of_an_album_in_one_file_get_their_recordings_once_its_cue_she
     assert (second["track"]["title"], second["track"]["start_seconds"], second["state"]) == ("Paper Boats", 200.0, "matched")
     assert second["recording"]["mbid"] == recording_id(2) and second["works"][0]["title"] == "Paper Boats"
     assert [(row["track_id"], row["song"], row["this_track"]) for row in second["versions"]] == [(image, 2, True)]
-    assert not second["tags_proposable"] and pages(library).read(image, 3) is None
+    assert pages(library).read(image, 3) is None
     assert pages(library).request_details(track_id=image, song=2, now=NOW)
     with library.connect() as connection:
         assert same_recording(connection, image, image, first_song=2, second_song=2) == "same"
@@ -698,11 +701,12 @@ def test_inferred_links_are_handed_over_in_pages(library):
         config, connect=isolatedPostgres._connect)["items"]] == [recording_id(4)]
 
 
-def test_identity_tags_are_proposed_only_for_an_album_asked_for_and_only_as_changes_to_approve(library, tmp_path):
-    first, _second = library.album("harbour", ["Glass Harbour", "Paper Boats"])
+def test_identity_tags_are_found_and_applied_by_themselves_and_an_undone_one_stays_undone(library, tmp_path):
+    first, second = library.album("harbour", ["Glass Harbour", "Paper Boats"])
     link_files(library, tmp_path)
     read = []
-    tags = {"harbour-1": {"composer": "First Writer"}, "harbour-2": {"musicbrainz_recording_id": recording_id(2)}}
+    library.query("update library.local_track_files set private_path = private_path || '.flac'")
+    tags = {"harbour-1.flac": {"composer": "First Writer"}, "harbour-2.flac": {"musicbrainz_recording_id": recording_id(2)}}
     library.processor = TrackIdentityProcessor(
         repository=library.repository, client=library.mirror.client, now=lambda: library.now,
         read_tags=lambda path, _fields: read.append(path.name) or tags[path.name])
@@ -711,14 +715,10 @@ def test_identity_tags_are_proposed_only_for_an_album_asked_for_and_only_as_chan
     library.mirror.add("release", release(1, [
         recording(1, "Glass Harbour", works=[work(1, "Glass Harbour", relations=[writer])]), song(2, "Paper Boats")]))
     library.query("update integration.musicbrainz_releases set title = 'Harbour', media = %s::jsonb", json.dumps([
-        {"position": 1, "tracks": [{"position": number, "title": title, "artist_credit": []}
+        {"position": 1, "tracks": [{"position": number, "title": title, "artist_credit": [], "length": 200000}
                                    for number, title in enumerate(("Glass Harbour", "Paper Boats"), start=1)]}]))
     library.settle()
-    assert read == [] and library.query("select 1 from library.local_album_musicbrainz_proposals") == []
-
-    assert library.repository.request_tag_proposals(track_id=first, actor_account_id=None, observed_at=NOW)
-    assert not library.repository.request_tag_proposals(track_id=999999, actor_account_id=None, observed_at=NOW)
-    library.settle()
+    assert set(read) == {"harbour-1.flac", "harbour-2.flac"}
     wanted = [(1, "recording_id", "", recording_id(1)), (1, "work_id", "", work_id(1)), (2, "work_id", "", work_id(2))]
 
     def proposed(table):
@@ -732,10 +732,23 @@ def test_identity_tags_are_proposed_only_for_an_album_asked_for_and_only_as_chan
     queue.refresh(observed_at=NOW)
     assert proposed("library.local_album_musicbrainz_correction_rows") == wanted
     assert {row["mode"] for row in library.query("select mode from library.local_album_musicbrainz_correction_rows"
-                                                 " where kind = 'track_identity'")} == {"review"}
+                                                 " where kind = 'track_identity'")} == {"auto"}
+
+    # Undone, the second song's work id stays undone through every later pass.
+    [work_row] = library.query("select library_id, album_key, field, disc_number, track_number, current_value, proposed_value"
+                               " from library.local_album_musicbrainz_correction_rows"
+                               " where kind = 'track_identity' and track_number = 2")
+    assert queue.decide(decision="undone", from_states=("applied",), actor_account_id=None, observed_at=NOW,
+                        rows=[work_row]) == 1
+    library.query("insert into library.track_identity_marks (album_id) select album_id from library.local_tracks"
+                  " where id = %s", second)
+    library.settle()
+    queue.refresh(observed_at=NOW)
+    assert [row["decision"] for row in library.query(
+        "select decision from library.local_album_musicbrainz_correction_decisions where field = 'work_id'")] == ["undone"]
 
     # What a save stores compares the files again; the written changes leave.
-    tags["harbour-1"].update(musicbrainz_recording_id=recording_id(1), musicbrainz_work_id=work_id(1))
+    tags["harbour-1.flac"].update(musicbrainz_recording_id=recording_id(1), musicbrainz_work_id=work_id(1))
     library.query("update library.local_tracks set metadata = metadata || %s::jsonb where id = %s",
                   json.dumps({"musicbrainz_recording_id": recording_id(1)}), first)
     library.settle()
@@ -748,7 +761,29 @@ def test_identity_tags_are_proposed_only_for_an_album_asked_for_and_only_as_chan
     library.settle()
     assert (1, "recording_id", recording_id(1), recording_id(9)) in proposed(
         "library.local_album_musicbrainz_proposals")
-    assert pages(library).read(first)["tags_proposable"]
+    assert {(row["track_number"], row["chosen"]) for row in library.query(
+        "select track_number, chosen from library.local_album_musicbrainz_proposals where kind = 'track_identity'")} == {
+        (1, True), (2, False)}
+
+
+def test_albums_worked_out_before_are_worked_out_once_more_when_the_tags_begin_to_apply(library):
+    library.album("harbour", ["Glass Harbour"])
+    library.album("boats", ["Paper Boats"])
+    library.decide("harbour", 1)
+    library.mirror.add("release", release(1, [song(1, "Glass Harbour")]))
+    library.settle()
+    root = next(path for path in Path(__file__).resolve().parents if (path / "migrations").is_dir())
+    [migration] = root.glob("migrations/postgres/0575_*.sql")
+    queue = ("select albums.album_key from library.track_identity_albums queue join library.local_albums albums"
+             " on albums.id = queue.album_id where queue.due_at is not null and queue.in_backfill")
+    assert library.query(queue) == []
+
+    with library.connect() as connection:
+        connection.execute(migration.read_text(encoding="utf8"))
+    assert [row["album_key"] for row in library.query(queue)] == ["harbour"], "only an album with a recording has tags"
+    assert library.repository.backfill_progress() == {
+        "track_identity_backfill_in_progress": True, "track_identity_backfill_checked": 0,
+        "track_identity_backfill_total": 1}
 
 
 def test_a_files_own_tags_name_its_recording_where_the_album_has_no_release(library, tmp_path):
@@ -885,5 +920,4 @@ def test_another_librarys_tracks_are_neither_shown_nor_changed(library):
     assert pages(library).read(own) is not None and pages(library).read(foreign) is None
     assert library.repository.has_track(own) and not library.repository.has_track(foreign)
     assert not library.repository.assign_recording(track_id=foreign, answer=answer, observed_at=NOW)
-    assert not library.repository.request_tag_proposals(track_id=foreign, actor_account_id=None, observed_at=NOW)
     assert library.query("select 1 as kept from library.local_track_identities where track_id = %s", foreign) == []

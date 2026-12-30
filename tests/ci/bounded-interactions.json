@@ -9750,7 +9750,7 @@
     },
     {
       "id": "js:runtime/problematic-files-virtual-list.js#schedule",
-      "action": "requestAnimationFrame timers installed by schedule",
+      "action": "The one frame a scroll, a resize or a push at the page's end asks for: it mounts the rows on screen",
       "entrypoints": [
         "js:music_app/static/js/runtime/problematic-files-virtual-list.js#schedule:timer:requestAnimationFrame"
       ],
@@ -9758,10 +9758,68 @@
         "music_app/static/js/runtime/problematic-files-virtual-list.js"
       ],
       "rules": [
+        "BI-01",
         "BI-03"
       ],
-      "workClass": "constant",
-      "proof": "static"
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 100,
+        "production": 706
+      },
+      "budgets": {
+        "itemsVisited": 23,
+        "animationFrames": 1
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/problematic-files-virtual-list.test.js",
+      "testIdentity": "bounded interaction: pushes at the end of a page work once, and only for the rows on screen of 706",
+      "performanceTargets": [
+        "utility-problematic-files",
+        "problematic-files-focused"
+      ],
+      "rollback": "Test-only registration; removing the contract returns the entry to static proof, which the validator rejects while the frame's mounting stays reachable."
+    },
+    {
+      "id": "js:runtime/problematic-files-virtual-list.js#watchPushDown",
+      "action": "While rows wait below a list's end: a wheel turn, finger move or key further down at the page's very end lists them, once, in the next frame",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#watchPushDown:event:keydown",
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#watchPushDown:event:touchmove",
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#watchPushDown:event:touchstart",
+        "js:music_app/static/js/runtime/problematic-files-virtual-list.js#watchPushDown:event:wheel"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/problematic-files-virtual-list.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 100,
+        "production": 706
+      },
+      "budgets": {
+        "itemsVisited": 23,
+        "animationFrames": 1
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/problematic-files-virtual-list.test.js",
+      "testIdentity": "bounded interaction: pushes at the end of a page work once, and only for the rows on screen of 706",
+      "performanceTargets": [
+        "utility-problematic-files",
+        "problematic-files-focused"
+      ],
+      "rollback": "Remove watchPushDown and its callers in create; rows that arrive below a list's end then wait until that end has left the screen, and this entry is removed with it."
     },
     {
       "id": "js:runtime/rating-choice-dialog.js#chooseRatingToKeep",

@@ -141,7 +141,7 @@ class ConnectedResources:
             tracks = [{"disc": track["disc_number"], "title": track["title"], "length": track["length_ms"] or None} for track in release_tracks(row["media"])]
         elif source == DISCOGS and str(row["discogs_release_id"]) == reference:
             title, artist = row["discogs_title"], None
-            tracks = [{"disc": 1, "title": str(track.get("title") or ""), "length": _milliseconds(track.get("length"))} for track in row["discogs_tracks"] or []]
+            tracks = [{"disc": 1, "title": str(track.get("title") or ""), "length": track_milliseconds(track.get("length"))} for track in row["discogs_tracks"] or []]
         elif source == WEB and row["url"] == reference:
             title, artist, tracks = row["title"], row["artist"], row["tracks"] if row["paired"] else []
         else:
@@ -162,9 +162,10 @@ class ConnectedResources:
             connection.execute(_AUDIT_SQL, params)
 
 
-def _milliseconds(length: object) -> int | None:
+def track_milliseconds(length: object) -> int | None:
+    """A stored track's length: Discogs writes "3:20", a web page's is in milliseconds already."""
     return duration_ms(length) if isinstance(length, str) else int(length) if length else None
 
 
 __all__ = ["BY_APP", "BY_CLAUDE", "BY_YOU", "ConnectedResources", "DISCOGS", "MUSICBRAINZ", "NOT_READ", "NO_TRACK_LIST", "PASTED", "WEB",
-           "resources_of"]
+           "resources_of", "track_milliseconds"]

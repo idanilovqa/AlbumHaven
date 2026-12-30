@@ -43,6 +43,8 @@ function loadContext({ item, responses = {} } = {}) {
     'music_app/static/js/runtime/album-page-link.js',
     'music_app/static/js/runtime/musicbrainz-album-info.js',
     'music_app/static/js/runtime/utility-list-builders.js',
+    'music_app/static/js/runtime/problematic-detail-builders.js',
+    'music_app/static/js/runtime/unmatched-album-detail.js',
     'music_app/static/js/runtime/player-and-waveform.js',
   ]) {
     vm.runInContext(read(file), context, { filename: file });
@@ -971,16 +973,18 @@ test('text of a page in the note is never markup, and a doubted match says so', 
   assert.equal(context.buildAlbumResearchNoteHtml(null), '');
 });
 
-test('an album MusicBrainz has no release of says so in one line, with Discogs when it has the album', () => {
+test('an album MusicBrainz has no release of says so by its label, and with Discogs when it has the album', () => {
   const { context } = loadContext();
   context.canRequestMusicBrainzLookups = () => true;
   const discogsUrl = 'https://www.discogs.com/release/14129724';
-  const lines = (html) => [...html.matchAll(/<p class="utility-detail-meta">([^<]*)<\/p>/g)].map((match) => match[1]);
+  const lookedAt = (html) => html.slice(html.indexOf('What was looked at')).split('</ul>')[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   const album = (missing) => context.buildMusicBrainzAlbumSectionsHtml({ musicbrainz_album_key: 'k',
     problem_reasons: ['MBID: Album not found'], ...(missing ? { musicbrainz_edition_missing: missing } : {}) });
-  assert.deepEqual(lines(album({ source: 'discogs_edition', discogs_url: discogsUrl })), ['Not on MusicBrainz. Discogs has it.']);
-  assert.deepEqual(lines(album({ source: 'files_edition', discogs_url: null })), ['Not on MusicBrainz.']);
-  assert.deepEqual(lines(album()), ['Not on MusicBrainz.']);
+  assert.equal(lookedAt(album({ source: 'discogs_edition', discogs_url: discogsUrl })),
+    'What was looked at (2) MusicBrainz No release fits this album Discogs It has this album');
+  assert.doesNotMatch(album({ source: 'discogs_edition', discogs_url: discogsUrl }), new RegExp(`href="${discogsUrl}"`), 'the header has its link');
+  assert.equal(lookedAt(album({ source: 'files_edition', discogs_url: null })), 'What was looked at (1) MusicBrainz No release fits this album');
+  assert.doesNotMatch(album(), /Not on MusicBrainz/, 'the label says it');
   assert.match(album(), /data-musicbrainz-lookup-album="k"/, 'the Search button stays');
 });
 

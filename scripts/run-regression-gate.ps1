@@ -37,6 +37,11 @@ param(
 $ErrorActionPreference = 'Stop'
 $env:PGCLIENTENCODING = 'UTF8'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
+# Run-only, never merged: the pages come from a bundle of this commit's own sources.
+if ($Gate -eq 'focused' -and -not $ListFixtureProfiles) {
+    node (Join-Path $repositoryRoot 'scripts\build-runtime-bundle.cjs')
+    if ($LASTEXITCODE -ne 0) { throw 'The bundle was not built.' }
+}
 if ([string]::IsNullOrWhiteSpace($Pgbin)) { $Pgbin = "C:\PostgreSQL\$PostgresMajor\bin" }
 
 $gates = @{

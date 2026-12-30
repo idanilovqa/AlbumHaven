@@ -134,7 +134,7 @@
   "root-album-browse.rootAlbumBrowseApiMs": { "local": { "targetMs": 6000, "graceMs": 400, "hardCeilingMs": 6400 }, "ci": { "targetMs": 1000, "graceMs": 494, "hardCeilingMs": 1494 } },
   "scan-interaction.responseMs": { "local": { "targetMs": 800, "graceMs": 200, "hardCeilingMs": 1000 }, "ci": { "targetMs": 800, "graceMs": 200, "hardCeilingMs": 1000 } },
   "edits-queue-long-albums.editsQueueUsableMs": { "local": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 }, "ci": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 } },
-  "edits-queue-long-albums.editsQueueRedoMs": { "local": { "targetMs": 300, "graceMs": 200, "hardCeilingMs": 500 }, "ci": { "targetMs": 300, "graceMs": 200, "hardCeilingMs": 500 } },
+  "edits-queue-long-albums.editsQueueRedoMs": { "local": { "targetMs": 280, "graceMs": 120, "hardCeilingMs": 400 }, "ci": { "targetMs": 280, "graceMs": 120, "hardCeilingMs": 400 } },
   "edits-queue-long-albums.editsQueueRedoLongTaskMs": { "local": { "targetMs": 0, "graceMs": 200, "hardCeilingMs": 200 }, "ci": { "targetMs": 0, "graceMs": 200, "hardCeilingMs": 200 } },
   "edits-queue-long-albums.settingsReopenMs": { "local": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 }, "ci": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 } },
   "edits-queue-long-albums.settingsReopenLongTaskMs": { "local": { "targetMs": 0, "graceMs": 200, "hardCeilingMs": 200 }, "ci": { "targetMs": 0, "graceMs": 200, "hardCeilingMs": 200 } },

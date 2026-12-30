@@ -8,6 +8,9 @@ import pytest
 
 from music_app.services.musicbrainz_lookup_queue_postgres import MANUAL_LOOKUP_PRIORITY
 from tests.e2e.support import isolatedPostgres
+from tests.py.test_edits_always_save_rows_postgres import (  # noqa: F401 (live fixture)
+    ALBUM, _post_edit, _rows, edit_route,
+)
 from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 
 NOW = datetime(2026, 11, 22, 8, 0, tzinfo=timezone.utc)
@@ -183,3 +186,41 @@ def test_a_pick_ends_suggestions_only(album_pair):
         end_suggestions_only(connection, library_id, "ul-chosen")
         connection.commit()
     assert _count(url, "library.local_album_release_unlinks", "ul-chosen") == 0
+
+
+def test_live_an_album_unlinked_in_edit_tags_can_be_renamed_there_afterwards(edit_route):  # noqa: F811
+    """The unlink looks the album up again, and that look-up is kept: the next rename, through the same route, has
+    to save in the files and in the library, with the look-up still the album's."""
+    from mutagen.id3 import ID3
+
+    route = edit_route
+    with isolatedPostgres._connect(route.setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, %s, %s)", (GROUP, ALBUM, NOW))
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
+                           " values (%s, %s, %s, %s)", (RELEASE, GROUP, ALBUM, NOW))
+        connection.execute("insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
+                           " release_group_mbid, release_mbid, matcher_version, observed_at)"
+                           " select library_id, album_key, 'release', %s, %s, 1, %s from library.local_albums"
+                           " where album_key = %s", (GROUP, RELEASE, NOW, route.album["album_key"]))
+        connection.commit()
+
+    def rename(title, page, choice=None):
+        status, payload, _elapsed = _post_edit(
+            route, {path: {"album": title} for path in route.entries}, album=page, choice=choice)
+        assert status == 200 and payload.get("ok") is True, (title, status, payload)
+        (album,) = _rows(route.setup_url, "select id, album_key, title from library.local_albums"
+                                          " where exists (select 1 from library.local_tracks"
+                                          " where album_id = local_albums.id)")
+        assert album["title"] == title
+        assert {str(ID3(path).get("TALB")) for path in route.entries} == {title}
+        return {"album_id": album["id"], "key": album["album_key"], "name": title}
+
+    looked_up = "select album_key from ops.musicbrainz_lookup_requests where target_kind = 'album'"
+    page = rename("Harbour Lights", None, choice="unlink")
+    assert _rows(route.setup_url, "select 1 from library.local_album_musicbrainz_releases") == [], "unlinked"
+    assert [row["album_key"] for row in _rows(route.setup_url, looked_up)] == [page["key"]]
+
+    page = rename("Copper Morning", page)
+
+    assert [row["album_key"] for row in _rows(route.setup_url, looked_up)] == [page["key"]]

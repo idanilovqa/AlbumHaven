@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from psycopg import sql
 
 from music_app.services import musicbrainz_contributions_postgres as contributions
 from music_app.services.musicbrainz_contributions import build_draft
@@ -993,3 +995,107 @@ def test_what_was_recorded_before_goes_to_the_account_it_was_recorded_for(librar
     assert _items(library, album=other)["add_release"]["view"] == "open"
     _unflag(library, album=album)
     assert _items(library, album=album)["add_release"]["view"] == "hidden", "the functions still work after a second run"
+
+
+# Their statements write one row or a few: a release or an artist looked up, the artists of one split name.
+_GIVEN_A_FEW_ROWS = {"refresh_contributions_by_release", "refresh_contributions_by_artist_names"}
+
+
+def _matching_statements(source):
+    """The statements of a trigger function that match the old rows with the new ones, without their INTO."""
+    chunks = re.sub(r"--.*", "", source).split(";")
+    both = [chunk for chunk in chunks if re.search(r"\bnew_rows\b", chunk) and re.search(r"\bold_rows\b", chunk)]
+    return [re.sub(r"\binto\s+\w+(\s*,\s*\w+)*", "", re.search(r"(?m)^\s*(?:select|with)\b.*", chunk, re.S)[0])
+            for chunk in both]
+
+
+def _nodes(node):
+    yield node
+    for child in node.get("Plans", ()):
+        yield from _nodes(child)
+
+
+def _matches_by_full_join(plan):
+    return any({"old_rows", "new_rows"} <= {child.get("Tuplestore Name") for child in _nodes(node)}
+               for node in _nodes(plan) if node.get("Join Type") == "Full")
+
+
+def test_the_plan_kept_from_an_update_of_one_row_suits_many(library):
+    """A session keeps the plan a trigger's statement got in its first call. Each is planned here inside a trigger of
+    its own table, for one updated row: anything but a full join may compare each old row with each new one."""
+    album = _album(library)
+    _discogs(library, album, "tracks")
+    _choose(library, album, "live")
+    _identify(library, album, _recording(library, str(uuid.uuid4())))
+    with isolatedPostgres._connect(library.url) as connection:
+        watched = connection.execute("""
+            select functions.proname as name, functions.prosrc as source, triggers.tgrelid::regclass::text as target,
+                   (select attname from pg_attribute where attrelid = triggers.tgrelid and attnum = 1) as first_column
+            from pg_trigger triggers join pg_proc functions on functions.oid = triggers.tgfoid
+            where functions.proname like 'refresh_contributions_by_%'
+              and triggers.tgoldtable is not null and triggers.tgnewtable is not null
+            order by 1, 3""").fetchall()
+        connection.execute("create temp table plans (name text, target text, plan json)")
+        connection.execute("""
+            create function pg_temp.keep_plans() returns trigger language plpgsql as $$
+            declare plan json;
+            begin
+              for place in 1 .. tg_nargs - 1 loop
+                begin
+                  execute 'explain (format json) ' || tg_argv[place] into plan;
+                  insert into pg_temp.plans values (tg_argv[0], tg_relid::regclass::text, plan);
+                exception when undefined_column then
+                  null;  -- The statement is for another table of the same function.
+                end;
+              end loop;
+              return null;
+            end $$""")
+        expected, updates = set(), []
+        for number, row in enumerate(watched):
+            statements = _matching_statements(row["source"])
+            if not statements or row["name"] in _GIVEN_A_FEW_ROWS:
+                continue
+            expected.add(row["name"])
+            target, column = sql.Identifier(*row["target"].split(".")), sql.Identifier(row["first_column"])
+            connection.execute(sql.SQL(
+                "create trigger {} after update on {} referencing old table as old_rows new table as new_rows"
+                " for each statement execute function pg_temp.keep_plans({})").format(
+                    sql.Identifier(f"keep_plans_{number}"), target,
+                    sql.SQL(", ").join(map(sql.Literal, (row["name"], *statements)))))
+            updates.append(sql.SQL("update {0} set {1} = {1} where ctid = (select ctid from {0} limit 1)").format(
+                target, column))
+        for update in updates:
+            connection.execute(update)
+        plans = connection.execute("select name, target, plan from pg_temp.plans").fetchall()
+        connection.rollback()
+    assert expected >= {"refresh_contributions_by_album_type", "refresh_contributions_by_release_group",
+                        "refresh_contributions_by_discogs_release", "refresh_contributions_by_recording",
+                        "refresh_contributions_by_recording_text"}
+    assert {row["name"] for row in plans} == expected
+    assert [(row["name"], row["target"]) for row in plans if not _matches_by_full_join(row["plan"][0]["Plan"])] == []
+
+
+def test_a_large_change_after_a_change_of_one_row_lists_every_album(library):
+    """In one session: the type of one release group goes, then those of all the others."""
+    many = 300
+    with isolatedPostgres._connect(library.url) as connection:
+        connection.execute("insert into library.local_albums (library_id, artist_id, album_key, title)"
+                           " select %s, %s, 'wide-' || n, 'Wide ' || n from generate_series(1, %s) n",
+                           (library.id, _artist(library).id, many))
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, primary_type, refreshed_at)"
+                           " select md5('wide-' || n)::uuid, 'Wide ' || n, 'Album', now() from generate_series(1, %s) n",
+                           (many,))
+        connection.execute("insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
+                           " release_group_mbid, signals, matcher_version, observed_at) select %s, 'wide-' || n,"
+                           " 'release_group', md5('wide-' || n)::uuid, '{}', 1, now() from generate_series(1, %s) n",
+                           (library.id, many))
+        listed = ("select count(*) as count from library.musicbrainz_contribution_items items join library.local_albums"
+                  " albums on albums.id = items.album_id where albums.album_key like 'wide-%' and items.is_open"
+                  " and items.kind = 'release_type'")
+        change = "update integration.musicbrainz_release_groups set primary_type = null where title like 'Wide %'"
+        assert connection.execute(listed).fetchone()["count"] == 0
+        connection.execute(f"{change} and mbid = md5('wide-1')::uuid")
+        assert connection.execute(listed).fetchone()["count"] == 1
+        connection.execute(change)
+        assert connection.execute(listed).fetchone()["count"] == many
+        connection.rollback()

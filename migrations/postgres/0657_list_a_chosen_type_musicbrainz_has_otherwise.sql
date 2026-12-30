@@ -215,8 +215,10 @@ begin
   elsif tg_op = 'DELETE' then
     select array_agg(album_id) into changed from old_rows where source = 'user';
   else
+    -- A full join: a session keeps the plan of its first call, and a plain join planned for one row compares each old
+    -- row with each new one from then on.
     select array_agg(album_id) into changed
-    from new_rows join old_rows using (album_id)
+    from new_rows full join old_rows using (album_id)
     where (new_rows.source = 'user' or old_rows.source = 'user')
       and (new_rows.source, new_rows.album_type) is distinct from (old_rows.source, old_rows.album_type);
   end if;
@@ -231,13 +233,17 @@ create or replace function library.refresh_contributions_by_release_group()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 declare changed bigint[];
 begin
+  -- The rows are matched first: a join on one side's key would make the full join a plain one (see above).
+  with changed_groups as materialized (
+    select mbid from new_rows full join old_rows using (mbid)
+    where (old_rows.primary_type, old_rows.secondary_types) is distinct from
+          (new_rows.primary_type, new_rows.secondary_types)
+  )
   select array_agg(distinct albums.id) into changed
-  from new_rows join old_rows using (mbid)
-  join library.local_album_musicbrainz_releases decisions on decisions.release_group_mbid = new_rows.mbid
+  from changed_groups
+  join library.local_album_musicbrainz_releases decisions on decisions.release_group_mbid = changed_groups.mbid
   join library.local_albums albums
-    on albums.library_id = decisions.library_id and albums.album_key = decisions.album_key
-  where (old_rows.primary_type, old_rows.secondary_types) is distinct from
-        (new_rows.primary_type, new_rows.secondary_types);
+    on albums.library_id = decisions.library_id and albums.album_key = decisions.album_key;
   if changed is not null then
     perform library.refresh_album_contributions(changed);
   end if;

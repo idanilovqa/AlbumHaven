@@ -6,11 +6,13 @@ CUE virtual tracks are a follow-on feature) is its own copy. Album Details shows
 "Copy N · FORMAT" tab with one row per track; numbering, play order, totals and counts are per copy."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from music_app.models.library import Album, Track
+from music_app.services import library as library_service
 from music_app.services.library import (
     COPY_DURATION_TOLERANCE_SECONDS,
     album_to_dict,
@@ -187,6 +189,25 @@ def test_a_second_copy_of_one_disc_stays_a_copy(folders, expected):
 ])
 def test_a_disc_folder_names_its_disc_number(folder, number):
     assert disc_folder_number(SET / folder / "01 Lantern Song 1.mp3") == number
+
+
+@pytest.mark.parametrize("path", [
+    None, "", "  ", ".", "..", "CD1", "CD1/", "CD1/song.flac", "CD1//song.flac", "./CD1/song.flac", "/CD1/song.flac",
+    "Album/CD2/song.flac", "Album/CD2/song.flac/", "Album/CD2/./song.flac", "Album/CD1/../CD2/song.flac",
+    "Album/CD1/..", "Album/CD1/../song.flac", "../CD3/song.flac", "../song.flac", " Album/CD4/song.flac ",
+    "Album\\CD2\\song.flac", "Album\\CD1/song.flac", "M:\\CD1\\song.flac", "M:\\song.flac", "M:CD1\\song.flac",
+    "\\\\server\\CD1\\song.flac", "\\\\server\\share\\CD2\\song.flac", "//server/share/CD2/song.flac", "//server/CD1/song.flac",
+    "\\\\?\\M:\\Album\\CD5\\song.flac", Path("Album") / "CD6" / "song.flac",
+])
+def test_a_disc_folder_is_read_from_any_path_as_the_path_type_reads_it_without_building_one(path, monkeypatch):
+    raw = str(path or "").strip()
+    named = library_service._DISC_FOLDER_RE.search(Path(os.path.normpath(raw)).parent.name) if raw else None
+
+    def built(*_args, **_kwargs):
+        raise AssertionError("a Path for every song of a save")
+
+    monkeypatch.setattr(library_service, "Path", built)
+    assert disc_folder_number(path) == (int(named.group(1)) if named else None)
 
 
 def test_folder_duplicates_keep_their_unlabelled_folder_tabs():

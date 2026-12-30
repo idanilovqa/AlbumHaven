@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from music_app.services.musicbrainz_corrections_postgres import (
-    _WRITE_GROUP_SQL, LOOSE_WRITTEN_NOW_SQL, WRITE_SECTION)
+    _WRITE_GROUP_SQL, LOOSE_WRITTEN_NOW_SQL, WRITE_ALBUMS, WRITE_SECTION)
 from music_app.services.musicbrainz_corrections_write import ROW_IDENTITY
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.postgres_connections import leased_connection
@@ -48,6 +48,7 @@ def told(reason: str, stored: Mapping[str, object]) -> str | None:
 
 # A write starts: each album and loose track it is to write, before the first. Started by a person it counts its tries
 # anew; by the hourly run (not %(anew)s) one already here goes on as it was, and is returned, as one tried before.
+# A write of everything reads its first page of albums in the same statement.
 _STARTED = """
     , started as (
       insert into library.musicbrainz_write_tries as tries (
@@ -58,10 +59,11 @@ _STARTED = """
         set account_id = excluded.account_id, started_at = excluded.started_at, next_at = excluded.next_at,
             rows = tries.rows || excluded.rows, attempts = 0, reason = null
         where %(anew)s::boolean
+    ), tried as (
+      select tries.item from library.musicbrainz_write_tries tries
+      join active_library on active_library.library_id = tries.library_id
+      where not %(anew)s::boolean and tries.attempts > 0
     )
-    select tries.item from library.musicbrainz_write_tries tries
-    join active_library on active_library.library_id = tries.library_id
-    where not %(anew)s::boolean and tries.attempts > 0
 """
 _START_ALL_SQL = _active_library_cte() + f"""
     , items as (
@@ -77,7 +79,10 @@ _START_ALL_SQL = _active_library_cte() + f"""
       join library.local_track_musicbrainz_corrections changes on changes.library_id = active_library.library_id
       where changes.pending_write is not null and {LOOSE_WRITTEN_NOW_SQL}
       group by changes.library_id, changes.track_id
-    )""" + _STARTED
+    )""" + _STARTED + f""", page as ({WRITE_ALBUMS})
+    select (select jsonb_agg(to_jsonb(page) order by page.sort_title, page.album_key) from page) as albums,
+           (select jsonb_agg(tried.item) from tried) as tried
+"""
 _START_PICKED_SQL = _active_library_cte() + """
     , picked as (
       select * from jsonb_to_recordset(%(picked)s::jsonb) as picked(album_key text, track_id bigint, rows jsonb)
@@ -89,14 +94,36 @@ _START_PICKED_SQL = _active_library_cte() + """
       select tracks.library_id, null, tracks.id, picked.rows
       from active_library cross join picked
       join library.local_tracks tracks on tracks.id = picked.track_id and tracks.library_id = active_library.library_id
-    )""" + _STARTED
-# Those due, the longest first, each with one of its files, whose drive is looked at once.
-_DUE_SQL = _active_library_cte(owner=True) + """
+    )""" + _STARTED + "select item from tried"
+# Written, or nothing left to write: an item whose changes were tried goes; one with others keeps those. ``rows`` left
+# out: all of them were.
+_DONE = """
+    done as materialized (
+      select * from jsonb_to_recordset(%(done)s::jsonb) as done(item text, rows jsonb)
+    ), others as materialized (
+      select tries.item, jsonb_agg(other.change) as rows
+      from done join library.musicbrainz_write_tries tries on tries.item = done.item
+      cross join lateral jsonb_array_elements(tries.rows) as other(change)
+      where not done.rows @> jsonb_build_array(other.change)
+      group by tries.item
+    ), kept as (
+      update library.musicbrainz_write_tries tries set rows = others.rows from others where tries.item = others.item
+    ), gone as (
+      delete from library.musicbrainz_write_tries tries using done
+      where tries.item = done.item and (done.rows is null or tries.rows is not null)
+        and not exists (select 1 from others where others.item = done.item)
+    )
+"""
+_DONE_SQL = "with " + _DONE + " select 1"
+# Those due, the longest first, each with one of its files, whose drive is looked at once. The items written since the
+# last look are taken off in the same statement, and are not among the due.
+_DUE_SQL = _active_library_cte(owner=True) + ", " + _DONE + """
     , due as materialized (
       select tries.*, tries.account_id is not distinct from active_library.owner_account_id as owned
       from active_library
       join library.musicbrainz_write_tries tries
         on tries.library_id = active_library.library_id and tries.next_at <= %(now)s
+       and tries.item <> all(%(done_items)s::text[])
       order by tries.next_at, tries.item limit %(limit)s
     )
     select due.item, due.album_id, due.track_id, due.account_id, due.started_at, due.rows, due.attempts, due.owned,
@@ -137,25 +164,11 @@ _FAILED_SQL = """
     select counted.attempts, old.attempts as attempts_before, old.reason as reason_before
     from counted left join old on true
 """
-# Written, or nothing left to write: an item whose changes were tried goes; one with others keeps those. ``rows`` left
-# out: all of them were.
-_DONE_SQL = """
-    with done as materialized (
-      select * from jsonb_to_recordset(%(done)s::jsonb) as done(item text, rows jsonb)
-    ), others as materialized (
-      select tries.item, jsonb_agg(other.change) as rows
-      from done join library.musicbrainz_write_tries tries on tries.item = done.item
-      cross join lateral jsonb_array_elements(tries.rows) as other(change)
-      where not done.rows @> jsonb_build_array(other.change)
-      group by tries.item
-    ), kept as (
-      update library.musicbrainz_write_tries tries set rows = others.rows from others where tries.item = others.item
-    )
-    delete from library.musicbrainz_write_tries tries using done
-    where tries.item = done.item and (done.rows is null or tries.rows is not null)
-      and not exists (select 1 from others where others.item = done.item)
-"""
 _WAIT_SQL = "update library.musicbrainz_write_tries set next_at = %(until)s::timestamptz where item = any(%(items)s::text[])"
+
+
+def _done(done: Mapping[str, list[dict[str, object]] | None]) -> str:
+    return json.dumps([{"item": item, **({} if rows is None else {"rows": rows})} for item, rows in done.items()])
 
 
 class WriteTries:
@@ -172,26 +185,30 @@ class WriteTries:
                 cursor.execute(sql, params)
                 return [dict(row) for row in cursor.fetchall()] if read else []
 
-    def start(self, *, account_id: int, albums: Iterable[Mapping[str, object]] | None,
-              loose: Iterable[Mapping[str, object]] | None, anew: bool, now: datetime) -> frozenset[str]:
-        """Everything Write to files writes now, or the picked rows of ``albums`` and ``loose`` tracks alone. Returns
-        the items the hourly run (not ``anew``) meets that were tried before."""
-        params: dict[str, object] = {"account_id": int(account_id), "now": now, "anew": bool(anew)}
-        if albums is None:
-            return self._items(_START_ALL_SQL, {**params, "may_write": self._may_write})
+    def start_all(self, *, account_id: int, anew: bool, now: datetime,
+                  limit: int) -> tuple[list[dict[str, object]], frozenset[str]]:
+        """Everything Write to files writes now: the first page of its albums, and the items the hourly run (not
+        ``anew``) meets that were tried before."""
+        [started] = self._run(_START_ALL_SQL, {
+            "account_id": int(account_id), "now": now, "anew": bool(anew), "may_write": self._may_write,
+            "after_title": "", "after_key": "", "limit": int(limit)})
+        return started["albums"] or [], frozenset(started["tried"] or ())
+
+    def start(self, *, account_id: int, albums: Iterable[Mapping[str, object]],
+              loose: Iterable[Mapping[str, object]], now: datetime) -> None:
+        """The picked rows of ``albums`` and ``loose`` tracks alone, counted anew."""
         picked: dict[tuple[str, object], list[dict[str, object]]] = {}
         for row in albums:
             picked.setdefault(("album_key", str(row["album_key"])), []).extend(named([row]))
-        for row in loose or ():
+        for row in loose:
             picked.setdefault(("track_id", int(row["track_id"])), []).extend(named([row], LOOSE_IDENTITY))
-        return self._items(_START_PICKED_SQL, {**params, "picked": json.dumps(
+        self._run(_START_PICKED_SQL, {"account_id": int(account_id), "now": now, "anew": True, "picked": json.dumps(
             [{name: value, "rows": rows} for (name, value), rows in picked.items()])})
 
-    def _items(self, sql: str, params: Mapping[str, object]) -> frozenset[str]:
-        return frozenset(str(row["item"]) for row in self._run(sql, params))
-
-    def due(self, *, now: datetime, limit: int) -> list[dict[str, object]]:
-        return self._run(_DUE_SQL, {"now": now, "limit": int(limit)})
+    def due(self, *, now: datetime, limit: int,
+            done: Mapping[str, list[dict[str, object]] | None]) -> list[dict[str, object]]:
+        """The items due; those ``done`` since the last look are taken off with it."""
+        return self._run(_DUE_SQL, {"now": now, "limit": int(limit), "done": _done(done), "done_items": list(done)})
 
     def failed(self, *, library_id: int, album_id: int | None = None, track_id: int | None = None, account_id: int,
                rows: list[dict[str, object]], tried: list[dict[str, object]], reason: str,
@@ -207,8 +224,7 @@ class WriteTries:
 
     def done(self, done: Mapping[str, list[dict[str, object]] | None]) -> None:
         """Each item written, with the changes that were tried (None: every one it has)."""
-        self._run(_DONE_SQL, {"done": json.dumps(
-            [{"item": item, **({} if rows is None else {"rows": rows})} for item, rows in done.items()])}, read=False)
+        self._run(_DONE_SQL, {"done": _done(done)}, read=False)
 
     def wait(self, items: Iterable[str], *, until: datetime | None) -> None:
         """Not tried before ``until`` (None: not again by itself); no try is counted."""

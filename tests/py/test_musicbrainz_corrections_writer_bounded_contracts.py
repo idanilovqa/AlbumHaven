@@ -80,23 +80,27 @@ class _NoLooseTracks:
 
 
 class _CountedTries(Tries):
-    """The tries of a started write (0972): each call is one statement."""
+    """The tries of a started write (0972): each call is one statement. Its start keeps one row an album and reads the
+    first page of them."""
 
-    def __init__(self, database):
+    def __init__(self, repository, database):
         super().__init__()
-        self.database = database
+        self.repository, self.database = repository, database
 
-    def start(self, **started):
-        self.database.statement(written=1)
-        return super().start(**started)
+    def start_all(self, *, limit, **started):
+        _page, before = super().start_all(limit=limit, **started)
+        page = Repository.write_albums(self.repository, after=None, limit=limit)
+        self.database.statement(read=len(page), written=len(self.repository.albums))
+        return page, before
 
     def done(self, done):
         self.database.statement(written=len(done))
         super().done(done)
 
-    def due(self, **page):
-        self.database.statement()
-        return super().due(**page)
+    def due(self, *, done, **page):
+        self.database.statement(written=len(done))
+        self.left.append(dict(done))
+        return super().due(done={}, **page)
 
 
 class _CountedSteps(Steps):
@@ -166,7 +170,8 @@ def _measure_writer(library_app, tmp_path, monkeypatch, track_count: int, albums
     monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
     monkeypatch.setattr(writer_module, "_loose_edits", lambda _config: _NoLooseTracks())
     monkeypatch.setattr(writer_module, "_file_steps", lambda _config: _CountedSteps(database))
-    monkeypatch.setattr(writer_module, "_write_tries", lambda _config: _CountedTries(database))
+    tries = _CountedTries(repository, database)
+    monkeypatch.setattr(writer_module, "_write_tries", lambda _config: tries)
     connect, recorded = _undo_store(database)
     for name in ("record_tag_write", "record_write_rows"):
         real = getattr(writer_module, name)
@@ -200,6 +205,8 @@ def _measure_writer(library_app, tmp_path, monkeypatch, track_count: int, albums
     assert [read_editable_tag_values(path, {"title"})["title"] for path in first_tracks] == (
         [WRITTEN_TITLE] * albums_to_write)
     assert len(recorded) == 2 * albums_to_write
+    # What was written goes off the tries with the read a minute later, so in no statement of this pass.
+    assert tries.left == [] and len(writer._done) == albums_to_write
     assert sorted(repository.refreshed) == [[album_id] for album_id in range(1, albums_to_write + 1)]
     return counts
 
@@ -235,8 +242,7 @@ def test_musicbrainz_corrections_writer_contract_grows_only_with_the_albums_to_w
     library_app, tmp_path, monkeypatch, albums_to_write,  # noqa: F811
 ):
     counts = _measure_writer(library_app, tmp_path, monkeypatch, 2000, albums_to_write)
-    # Two of the nine keep what the write started and take off what it wrote, a page of albums at a time (0972).
-    assert counts.sql_statements == 9 + 16 * albums_to_write
+    assert counts.sql_statements == 7 + 16 * albums_to_write
     assert counts.membership_rows == 0
 
 
@@ -250,7 +256,7 @@ def _measure_idle_passes(library_app, tmp_path, monkeypatch, track_count: int) -
     steps = _CountedSteps(database)
     monkeypatch.setattr(writer_module, "_repository", lambda _config: repository)
     monkeypatch.setattr(writer_module, "_file_steps", lambda _config: steps)
-    monkeypatch.setattr(writer_module, "_write_tries", lambda _config: _CountedTries(database))
+    monkeypatch.setattr(writer_module, "_write_tries", lambda _config: _CountedTries(repository, database))
     monkeypatch.setitem(library_app.state.config, "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED", True)
     clock = {"now": NOW}
     writer = writer_module.MusicBrainzCorrectionsWriter(library_app, now=lambda: clock["now"])

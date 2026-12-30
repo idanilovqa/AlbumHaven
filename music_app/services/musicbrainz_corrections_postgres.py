@@ -1463,15 +1463,16 @@ _ROWS_TO_WRITE_SQL = _active_library_cte() + f"""
     from active_library;
 """
 # Write to files: the next albums holding rows to write, from the page index of the 'write' group the setting names.
-_WRITE_ALBUMS_SQL = _active_library_cte() + f"""
+WRITE_ALBUMS = f"""
     select groups.album_key, groups.sort_title, groups.row_count
     from library.local_album_musicbrainz_correction_groups groups
     where groups.library_id = (select library_id from active_library)
       and groups.section = '{WRITE_SECTION}' and groups.grouping = {_WRITE_GROUP_SQL}
       and (groups.sort_title, groups.album_key) > (%(after_title)s, %(after_key)s)
     order by groups.sort_title, groups.album_key
-    limit %(limit)s;
+    limit %(limit)s
 """
+_WRITE_ALBUMS_SQL = _active_library_cte() + WRITE_ALBUMS
 # The given albums with a CUE sheet row, by their ids and then 0198's album index.
 _SHEET_ROW_ALBUMS_SQL = f"""
     select distinct albums.album_key

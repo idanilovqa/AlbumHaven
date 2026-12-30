@@ -3338,8 +3338,12 @@ def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
     ) in sql
 
 
-# The read that starts a retirement, answered with an emptied album that holds every kind of carried state.
-_EMPTIED_HOLDING_ALL = [{"holds_rating": True, "has_successor": True}]
+def _emptied(*, successor_key="owner::next", holds):
+    """The answer to a retirement's two reads: one emptied album that holds ratings and carried state, or neither."""
+    from music_app.services.emptied_album_choices import KINDS
+
+    return [{"id": 5, "successor_key": successor_key, "holds_rating": holds, "holds_carried": holds,
+             **{kind.holds: False for kind in KINDS}}]
 
 
 def _move(vacated, successor):
@@ -3365,8 +3369,8 @@ def test_track_upsert_retires_only_vacated_albums_in_same_connection(
     class VacatingConnection(FakeConnection):
         def execute(self, sql, params=None):
             result = super().execute(sql, params)
-            if "holds_rating" in sql:
-                return FakeCursor([{"holds_rating": True, "has_successor": any(params["successor_ids"])}])
+            if _normalized_sql(sql).startswith("select album.id"):
+                return FakeCursor(_emptied(successor_key="owner::next" if any(params["successor_ids"]) else None, holds=True))
             return FakeCursor(next(batches)) if "vacated_album_id" in sql else result
 
     connection = VacatingConnection()
@@ -3392,12 +3396,12 @@ def test_retirement_carries_ratings_then_deletes_every_vacated_album_left_empty(
 
     executed = []
     connection = SimpleNamespace(execute=lambda sql, params: executed.append((sql, params))
-                                 or SimpleNamespace(fetchall=lambda: _EMPTIED_HOLDING_ALL if len(executed) == 1 else []))
+                                 or SimpleNamespace(fetchall=lambda: _emptied(holds=True) if len(executed) <= 2 else []))
     retirement.retire_vacated_local_albums(connection, [(5, 8)])
 
-    # First what the emptied albums hold, then the ratings it would drop, for Log History (none here, so no entry).
-    (read_sql, _), (dropped_sql, _), (carry_sql, _), (delete_sql, params) = executed
-    for sql in (read_sql, dropped_sql):
+    # First the emptied albums and what they hold, then the ratings it would drop, for Log History (none here, so no entry).
+    (read_sql, _), (held_sql, _), (dropped_sql, _), (carry_sql, _), (delete_sql, params) = executed
+    for sql in (read_sql, held_sql, dropped_sql):
         assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in _normalized_sql(sql)
     assert params == {"album_ids": [5], "successor_ids": [8]}
     carry, delete = _normalized_sql(carry_sql), _normalized_sql(delete_sql)
@@ -3419,13 +3423,12 @@ def test_nothing_is_carried_where_no_single_album_took_the_tracks():
     from music_app.services import empty_local_album_retirement as retirement
 
     executed = []
-    emptied = [{"holds_rating": False, "has_successor": False}]
     connection = SimpleNamespace(execute=lambda sql, params: executed.append(sql)
-                                 or SimpleNamespace(fetchall=lambda: emptied if len(executed) == 1 else []))
+                                 or SimpleNamespace(fetchall=lambda: _emptied(successor_key=None, holds=False)))
     retirement.retire_vacated_local_albums(connection, [(5, 8), (5, 9), (6, None)])
     retirement.retire_vacated_local_albums(connection, [])
 
-    assert len(executed) == 2 and retirement._CARRY_SQL not in executed
+    assert len(executed) == 3 and retirement._CARRY_SQL not in executed
 
 
 def test_a_carried_table_may_name_its_album_by_id():

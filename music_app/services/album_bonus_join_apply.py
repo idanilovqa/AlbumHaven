@@ -430,7 +430,8 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
             # The row a renamed main album's songs left, empty now that its bonus songs follow: its ratings go along.
             (int(records[step.bonus_key]["joined_row_id"]), int(records[step.bonus_key]["renamed_to"]["album_id"]))
             for step in follows
-            if records[step.bonus_key]["joined_row_id"] not in (None, records[step.bonus_key]["renamed_to"]["album_id"])])
+            if records[step.bonus_key]["joined_row_id"] not in (None, records[step.bonus_key]["renamed_to"]["album_id"])],
+            known_empty=True)
         if follows:
             cursor.execute(_FOLLOWED_SQL, {**parameters, "keys": [step.bonus_key for step in follows],
                                            "targets": [step.target_key for step in follows]})

@@ -794,6 +794,21 @@ def test_another_artist_at_the_place_and_a_release_musicbrainz_does_not_know_yet
     assert str(found["recording_mbid"]) == recording_id(1) and found["evidence"] == ["position", "length", "artist"]
 
 
+def test_a_removed_album_takes_its_waiting_marks_with_it_and_no_other_album_s(library):
+    library.album("harbour", ["Glass Harbour"])
+    library.album("boats", ["Paper Boats"])
+    albums = {row["album_key"]: row["id"] for row in library.query("select id, album_key from library.local_albums")}
+    library.query("delete from library.track_identity_marks")
+    library.query("insert into library.track_identity_marks (album_id) values (%s), (%s), (%s)",
+                  albums["harbour"], albums["harbour"], albums["boats"])
+
+    library.query("delete from library.local_tracks where album_id = %s", albums["harbour"])
+    library.query("delete from library.local_albums where id = %s", albums["harbour"])
+
+    assert [row["album_id"] for row in library.query("select album_id from library.track_identity_marks")] == [
+        albums["boats"]]
+
+
 def test_sync_reads_a_doubted_release_again(library):
     library.album("harbour", ["Other Name"])
     library.decide("harbour", 1)

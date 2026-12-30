@@ -487,8 +487,9 @@ def _new_album(library) -> None:
 
 _PAGE, _TAG_SOURCE = f"{_INFO}/web-page", f"{_INFO}/web-page/tag-source"
 _PAGE_URL = "https://www.example.org/releases/info-album"
-# The second title in capitals alone: the page proves the album, and that one change of a tag waits for approval.
-_PAGE_TEXT = ("Info Artist - Info Album\n1. Harbour Lights 3:21\n2. TIDEWATER 3:22\n3. Cold Front 3:23\n"
+# The first title lacks a letter: the page proves the album, and that one change of a tag waits for approval. (A title in
+# capitals alone proposes nothing.)
+_PAGE_TEXT = ("Info Artist - Info Album\n1. Harbour Lghts 3:21\n2. Tidewater 3:22\n3. Cold Front 3:23\n"
               "Label: Lantern Records\n")
 
 

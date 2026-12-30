@@ -23,7 +23,7 @@ from typing import Any
 
 from music_app.services.album_part_carry_over import _DISC_RAW_SQL, DISC_KEY_SQL
 from music_app.services.edit_tag_timings import persistence_stage
-from music_app.services.emptied_album_choices import HOLDS_SQL, UNUSED_MARKS_SQL, carry_choices
+from music_app.services.emptied_album_choices import HOLDS_SQL, KINDS, UNUSED_MARKS_SQL, carry_choices
 
 # Every table whose foreign key to library.local_albums cascades with the row. Retiring an empty album deletes
 # them all, the choices a person made on it included; a move carries those to the
@@ -140,14 +140,23 @@ _VACATED_ALBUMS_SQL = f"""
 
 
 # The albums a move emptied, and which state each holds: one read, all that a move which left tracks behind costs.
-_EMPTIED_ALBUMS_SQL = "select " + ", ".join(
+_EMPTIED_ALBUMS_SQL = "select " + "".join(
     f"exists (select 1 from {table} as state where state.library_id = album.library_id"
-    f" and state.album_key = album.album_key) as {holds}"
+    f" and state.album_key = album.album_key) as {holds}, "
     for table, holds, *_carried in _CARRIED_TABLES
-) + _VACATED_ALBUMS_SQL
-# Then, only when there is one: which of the other choices each holds.
-_EMPTIED_CHOICES_SQL = f"""select album.id, successor.album_key as successor_key,
-    successor.artist_id as successor_artist_id, {HOLDS_SQL}{_VACATED_ALBUMS_SQL}"""
+) + "album.id" + _VACATED_ALBUMS_SQL
+# Then, only when there is one: which of the other choices each holds. An album that holds none, and nothing of the
+# read before (%(bare_ids)s), has nothing to carry and goes in the same statement.
+_CHOICES_HELD = tuple(kind.holds for kind in KINDS)
+_EMPTIED_CHOICES_SQL = f"""with emptied as materialized (
+      select album.id, successor.album_key as successor_key, successor.artist_id as successor_artist_id, {HOLDS_SQL}
+      {_VACATED_ALBUMS_SQL}
+    ), gone as (
+      delete from library.local_albums as retired using emptied
+      where retired.id = emptied.id and emptied.id = any(%(bare_ids)s::bigint[])
+        and not ({" or ".join(f"emptied.{holds}" for holds in _CHOICES_HELD)})
+    )
+    select * from emptied"""
 
 
 def _holds_disc_sql(album_id: str, disc_key: str) -> str:
@@ -238,9 +247,9 @@ def retire_vacated_local_albums(
     (None when it left the album without a new one). Call inside the
     publication transaction that made those moves.
 
-    One statement when no album was emptied; for an emptied one three, and one more for each kind of state it holds,
-    with one for its ratings to be logged and one that finds the other choices dropped (carry_choices), and one that
-    queues the albums a split left to be matched again.
+    One statement when no album was emptied; two for emptied ones that hold nothing. Else one more for the delete and
+    one for each kind of state held, with one for its ratings to be logged, one that finds the other choices dropped
+    (carry_choices) and one that queues the albums a split left to be matched again.
     """
     successors: dict[int, set[int | None]] = {}
     for album_id, successor_id in moves:
@@ -257,7 +266,10 @@ def retire_vacated_local_albums(
     emptied = connection.execute(_EMPTIED_ALBUMS_SQL, parameters).fetchall()
     if not emptied:
         return
-    choices = connection.execute(_EMPTIED_CHOICES_SQL, parameters).fetchall()
+    bare = {row["id"] for row in emptied if not any(row[holds] for _table, holds, *_carried in _CARRIED_TABLES)}
+    choices = connection.execute(_EMPTIED_CHOICES_SQL, {**parameters, "bare_ids": sorted(bare)}).fetchall()
+    if {row["id"] for row in emptied} <= bare and not any(row[holds] for row in choices for holds in _CHOICES_HELD):
+        return
     carry_choices(connection, choices)
     parameters["split_ids"] = [album_id for album_id, targets in sorted(successors.items())
                                if len(targets - {None}) > 1]

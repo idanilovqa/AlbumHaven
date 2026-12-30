@@ -9,7 +9,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
@@ -170,7 +169,8 @@ class Verdict:
     clear: bool = False
     # Whether a paper strip lies over the artwork. None: the answer is from before the question named one.
     paper_strip: bool | None = None
-    # Of a shown cover called wrong, but not clearly: what its two answers show together (migration 0719).
+    # Of a shown cover that one of its two answers called wrong: whether they agree (migration 0719). The verdict is the
+    # second one's.
     second_look: str | None = None
     # What the model reported of the picture (``_seen``), as it answered and before any rule read it (migration 0721).
     # None: nothing was asked, or the answer is from before it was kept.
@@ -509,35 +509,8 @@ def is_clearly_wrong(answer: Mapping[str, object], *, titles: Iterable[object], 
             and not any(words and words <= shown for words in map(_telling_words, tracks)))
 
 
-# What a second look at a cover called wrong is kept as: the first answer's part of the rule, then both answers'.
-COULD_AGREE, AGREES, DIFFERS = "could_agree", "agrees", "differs"
-# The beginnings of words that name another version of an album.
-_VERSION_WORDS = frozenset("live conc unpl acou demo inst kara orch sess remi mix mixe rere revi".split())
-
-
-def could_be_another_releases(answer: Mapping[str, object]) -> bool:
-    """The first model's part of ``is_another_releases``."""
-    return answer["artwork"] == "different" and answer["album_named"] == "different"
-
-
-def is_another_releases(answer: Mapping[str, object], *, titles: Iterable[object], tracks: Iterable[object]) -> bool:
-    """Whether the second answer to call a cover wrong shows the front of another release, and nothing by which the picture
-    may still belong to this album: the whole title, as on a set or another edition, a song's title, as on a single, a word
-    for a version its title lacks, or a title in another script, which may be a translation. Without an artist on it
-    nothing tells whose collection it is."""
-    if not (could_be_another_releases(answer) and answer["kind"] == "front_cover" and answer["release"] == ANOTHER_RELEASE
-            and answer["artist_named"] in ("same", "different")):
-        return False
-    titles, shown = list(titles), _telling_words(answer["album_words"])
-    known = [_telling_words(title) for title in titles]
-    return (not any(words and words <= shown for words in (*known, *map(_telling_words, tracks)))
-            and not (shown & _VERSION_WORDS).difference(*known)
-            and not _scripts(answer["album_words"]).isdisjoint(set().union(*map(_scripts, titles))))
-
-
-def _scripts(text: object) -> set[str]:
-    """Such as LATIN and CYRILLIC."""
-    return {unicodedata.name(letter, "").partition(" ")[0] for letter in str(text or "") if letter.isalpha()}
+# What the stronger model's look at a cover either answer called wrong is kept as: whether it says the same as the first.
+AGREES, DIFFERS = "agrees", "differs"
 
 
 def _telling_words(title: object) -> set[str]:

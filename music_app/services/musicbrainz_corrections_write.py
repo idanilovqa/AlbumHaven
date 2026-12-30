@@ -140,6 +140,16 @@ def album_updates(album: Mapping[str, object], picked: Iterable[Mapping[str, obj
     return updates, len(rows)
 
 
+def without_named_credits(updates: Mapping[str, Mapping[str, object]],
+                          held: Mapping[str, Mapping[str, str]]) -> dict[str, dict[str, object]]:
+    """``updates`` without a composer or lyricist where the file names one by now (``held``: its tags as they are before
+    the write): a credit only ever fills an empty tag, and the comparison may be older than the file."""
+    kept = {path: {field: value for field, value in fields.items()
+                   if field not in ("composer", "lyricist") or not held.get(path, {}).get(field)}
+            for path, fields in updates.items()}
+    return {path: fields for path, fields in kept.items() if fields}
+
+
 def _at(track: Mapping[str, object], row: Mapping[str, object], disc: int, number: int) -> bool:
     """Whether a track row writes ``track``: the track it names, else every track at its place."""
     if row.get("local_track_id"):

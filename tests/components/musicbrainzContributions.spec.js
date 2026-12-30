@@ -42,6 +42,8 @@ function installServer({ items }) {
 
 async function mount(page, items, viewport = SIZES[0]) {
   const errors = await mountProblematicFiles(page, installServer, { items });
+  // The page's own click handler (handleGalleryMainClick) hands the editor its clicks.
+  await page.evaluate(() => document.addEventListener('click', (event) => { handleContributionEvent(event); }));
   await page.setViewportSize(viewport);
   for (const file of STYLES) await page.addStyleTag({ path: path.join(staticRoot, file) });
   if (!await page.evaluate(() => Boolean(window.EditorPage))) await page.addScriptTag({ path: path.join(staticRoot, 'js/editor-page.js') });
@@ -62,7 +64,7 @@ for (const viewport of SIZES) {
     const { detail, footer, errors } = await mount(page, [{ ...ITEM, draft: DRAFT }, { ...ITEM, id: 5, kind: 'series_albums', title: 'The Harbour List', artist: '', draft: SERIES_DRAFT }], viewport);
     await expect(detail.getByText('Quiet Tide')).toBeVisible();
     await expect(detail.locator('.alert-label--error').filter({ hasText: 'Missing album' })).toBeVisible();
-    await expect(detail.getByRole('button', { name: 'Add to MusicBrainz' })).toHaveText('Add');
+    await expect(detail.getByRole('button', { name: 'Add to MusicBrainz' })).toHaveText(['Add', 'Add']);
     await expect(footer).toBeHidden();
     await fits(detail);
     await picture(page, testInfo, `list-${viewport.width}`);
@@ -138,9 +140,12 @@ for (const viewport of SIZES) {
 test('the search box\'s filter button narrows the list to the chosen kinds, none chosen at first', async ({ page }, testInfo) => {
   const { detail } = await mount(page, [{ ...ITEM, draft: DRAFT }, { ...ITEM, id: 5, kind: 'series_albums', title: 'The Harbour List', artist: '', draft: SERIES_DRAFT }]);
   await expect(detail.getByText('The Harbour List')).toBeVisible();
-  await page.locator('#utility-problem-filter-button').click();
+  const filter = page.locator('#utility-problem-filter-button');
+  await expect(filter).toHaveAttribute('title', 'Filter by kind of problem');
+  await filter.click();
   const choices = page.locator('#utility-problem-filter-menu');
-  await expect(choices).toContainText('Filter by kind of problem');
+  await expect(choices.getByText('Missing album')).toBeVisible();
+  await expect(choices.getByText('Series not full')).toBeVisible();
   await expect(choices.locator('[aria-selected="true"], [aria-checked="true"]')).toHaveCount(0);
   await picture(page, testInfo, 'list-filter-1280');
   await choices.getByText('Missing album').click();

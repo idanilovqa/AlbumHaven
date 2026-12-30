@@ -319,8 +319,6 @@ def _page(track, works, versions, related, covers, releases, recordings, candida
         "recording_relations": [{key: row[key] for key in ("mbid", "title", "artist_credit", "relation", "direction",
                                                            "year", "release_title", "video")}
                                 | {"url": f"https://musicbrainz.org/recording/{row['mbid']}"} for row in recordings],
-        # The Edits Queue compares only albums whose release is decided.
-        "tags_proposable": bool(recording) and bool(track["release_decided"]) and track["song"] is None,
         # MusicBrainz was not asked yet about something this page shows.
         "details_pending": bool(recording) and (track["releases_checked_at"] is None
                                                 or any(not work["details_read"] for work in works)),
@@ -377,10 +375,7 @@ _TRACK_SQL = _active_library_cte() + f"""
            identity.translated_title, machine.english as machine_title, identity.recording_mbid::text as recording_mbid,
            recordings.title as recording_title, recordings.artist_credit, recordings.length_ms,
            recordings.disambiguation, recordings.artist_mbid::text as artist_mbid, recordings.release_count,
-           recordings.releases_checked_at,
-           exists (select 1 from library.local_album_musicbrainz_releases decision
-                   where decision.library_id = albums.library_id and decision.album_key = albums.album_key
-                     and decision.state = 'release') as release_decided
+           recordings.releases_checked_at
     from library.local_tracks tracks
     join active_library on active_library.library_id = tracks.library_id
     left join library.local_albums albums on albums.id = tracks.album_id

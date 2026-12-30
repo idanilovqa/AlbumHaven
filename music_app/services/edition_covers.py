@@ -7,7 +7,8 @@ recording of the album's name, which is another release group and no edition. Th
 a model tells different artwork from another scan of the same. A cover the user chose in the app is never touched, and a cover that was there stays.
 
 The same free reading tells the album's main cover (``album_main_cover``, migration 0718), which goes before that of one
-edition: before one the app put in, and before one that only shows it in a frame or in part, whoever's that is.
+edition: before one the app put in, and before one that only shows it in a frame or in part, whoever's that is. Behind the main
+cover goes the front of the very release the album certainly is, where that is clearly another picture, and nobody is asked.
 """
 from __future__ import annotations
 
@@ -194,8 +195,9 @@ class _EditionLook:
         apps = not only_told and album["cover_state"] != NOT_SURE and self._is_the_apps()
         framed = not same_picture(self._signature, main["signature"]) and self._cover_is_framed(main)
         if not framed and is_main(main, self._signature):
-            own = self._own_front(main) if apps and album["release_certain"] and not album.get("replaced") else None
-            return self._put_in_order(own, first=False) if own is not None else None
+            may_add = not only_told and album["cover_state"] != NOT_SURE and album["release_certain"] and not album.get("replaced")
+            own = self._own_front(main) if may_add else None
+            return self._put_in_order(own, first=False, behind=not apps) if own is not None else None
         if not framed and not apps:
             return None
         if only_told:
@@ -224,14 +226,14 @@ class _EditionLook:
             same_picture(own["signature"], framed) for framed in main["framed"])
         return own if another else None
 
-    def _put_in_order(self, row: Mapping[str, object], *, first: bool, anyones: bool = False) -> Outcome | None:
+    def _put_in_order(self, row: Mapping[str, object], *, first: bool, behind: bool = False, anyones: bool = False) -> Outcome | None:
         if any(same_picture(row["signature"], other) for other in self._second_artbox()):
             return None
         cover = self._full(row)
         if cover is None:
             return None
         ordered = [cover, self._files.cover] if first else [self._files.cover, cover]
-        return self._write(ordered, [str(row["url"])], behind=False, anyones=anyones) or Outcome(
+        return self._write(ordered, [str(row["url"])], behind=behind, anyones=anyones) or Outcome(
             ADDED, "The album's main cover comes first, and that of one edition second.")
 
     def _suggest_main(self, main: Mapping[str, object]) -> None:

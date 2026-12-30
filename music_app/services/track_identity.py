@@ -415,7 +415,8 @@ def tag_proposals(tracks: Sequence[Mapping[str, object]],
                   tags: Mapping[int, Mapping[str, str]]) -> list[dict[str, object]]:
     """The tag changes that write each identified track's recording and work into its file. An id that differs is
     proposed; a composer or lyricist only where the file names none. A track whose place another track shares is
-    left out: a change is named by its place. Nothing else is ever proposed: a rating lives in the database only."""
+    left out: a change is named by its place. ``chosen`` says the library owner named the recording. Nothing else is
+    ever proposed: a rating lives in the database only."""
     untagged = untagged_disc(track["disc_number"] for track in tracks)
     places = [(local_disc_number(track["disc_number"], untagged), int(track["track_number"] or 0)) for track in tracks]
     rows = []
@@ -429,5 +430,5 @@ def tag_proposals(tracks: Sequence[Mapping[str, object]],
             if not wanted or current.casefold() == wanted.casefold() or (current and field in ("composer", "lyricist")):
                 continue
             rows.append({"field": field, "disc_number": place[0], "track_number": place[1],
-                         "current_value": current, "proposed_value": wanted})
+                         "current_value": current, "proposed_value": wanted, "chosen": bool(track.get("chosen"))})
     return rows

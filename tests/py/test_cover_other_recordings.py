@@ -37,8 +37,8 @@ def group(mbid=ORIGINAL, title="Amber Cedar", released="1975-03-01", artist=ARTI
 GROUPS = [group(GROUP, released="2013"), group()]
 
 
-def look(repository, writer, calls=None, *, groups=GROUPS, own=True, web=None, times=1, works=None, tracks=None, finds=()):
-    fronts = {"release": FRONTS["release"] if own else []}
+def look(repository, writer, calls=None, *, groups=GROUPS, own=True, web=None, times=1, works=None, tracks=None, finds=(), of_group=()):
+    fronts = {"release": FRONTS["release"] if own else [], "release-group": list(of_group)}
 
     asked = []
     ran = step(repository, writer, calls, web={FRONT: art("amber"), ORIGINAL_FRONT: art("blue"), **(web or {})}, fronts=fronts,
@@ -124,6 +124,16 @@ def test_an_album_without_a_match_is_searched_for_as_before():
     repository, writer = Repository(album(candidates=[candidate(FOUND)]), by_id_done=True), Writer()
     ran = look(repository, writer, Calls(said()), web={FOUND: art("blue")})
     assert ran.groups_asked == [] and writer.written == ["deezer"]
+
+
+def test_a_re_recording_without_a_cover_gets_the_front_of_its_own_release_group_and_never_the_originals():
+    """Its own release has none in the archive, and what was found by its name is the original's."""
+    repository, writer = Repository(album(**NEW_RECORDING, candidates=[candidate(FOUND)]), by_id_done=True), Writer()
+    put, write = [], writer.write_cover
+    writer.write_cover = lambda album, files, cover, *, over: put.append(cover.raw) or write(album, files, cover, over=over)
+    calls = Calls()
+    look(repository, writer, calls, own=False, of_group=FRONTS["release"], web={FOUND: art("blue")})
+    assert put == [art("amber")] and repository.outcome.state == CONFIRMED and calls.asked == []
 
 
 FACTS = {"year": 2013, "by_id_open": False, "own": [], "others": [{"year": 1975, "signature": read_picture(art("blue"))[0]}]}

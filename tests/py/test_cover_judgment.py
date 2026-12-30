@@ -19,7 +19,7 @@ from music_app.services.album_research_keys import ResearchKey
 from music_app.services.cover_judgment import (
     CHOSEN, CONFIRMED, FIRST_MODEL, NOT_CHECKED, NOT_FOUND, NOT_SURE, ONE_COVER, RELEASED_WITHOUT, RIGHT, SECOND_MODEL,
     KEPT_REASON, TWO_COVERS, WRONG, AlbumNames, KeptFromAI, NotForAI, Picture, Verdict, as_read, check_request,
-    check_verdict, choose, covers_are_judged, groups_of, is_another_releases, is_clearly_wrong, pair_verdict, problem_of, read_picture, sent_picture,
+    check_verdict, choose, covers_are_judged, groups_of, is_clearly_wrong, pair_verdict, problem_of, read_picture, sent_picture,
     without_kept_pictures)
 from music_app.services.cover_judgment_apply import AlbumFiles, AlbumFolderUnavailable, CoverWriter
 from music_app.services.cover_judgment_processor import CoverJudgmentProcessor
@@ -364,9 +364,9 @@ class Repository:
 
 
 class Writer:
-    def __init__(self, cover: Path | None = None, *, embedded_differs=False, unavailable=False, refuses=False, shared=False, inside=None):
-        self.cover, self.embedded_differs, self.unavailable = cover, embedded_differs, unavailable
-        self.refuses, self.shared, self.inside, self.kept_from = refuses, shared, inside, None
+    def __init__(self, cover: Path | None = None, *, unavailable=False, refuses=False, shared=False):
+        self.cover, self.unavailable = cover, unavailable
+        self.refuses, self.shared, self.kept_from = refuses, shared, None
         self.written, self.selected = [], []
 
     def files(self, album):
@@ -380,16 +380,10 @@ class Writer:
     def read(self, cover):
         return cover.read_bytes()
 
-    def contradicts_embedded(self, files, raw):
-        return self.embedded_differs
-
     def write_cover(self, album, files, cover, *, over):
         assert over == (self.cover.read_bytes() if self.cover else None)
         self.written.append(cover.source)
         return not self.refuses
-
-    def embedded(self, files):
-        return self.inside
 
     def replace_cover(self, album, files, cover, *, over, linked=None):
         assert not album["chosen"] and not self.shared and (over is None) == (linked is not None)
@@ -442,7 +436,7 @@ BY_ID = {"release_mbid": RELEASE, "release_group_mbid": GROUP, "release_certain"
 
 
 def step(repository, writer, calls=None, *, web=None, pages=None, fronts=None, times=1, clock=lambda: NOW,
-         tracks=None, works=None, groups=None, find_copy=lambda _album, _signature: None, finds=(), both_agree=False):
+         tracks=None, works=None, groups=None, find_copy=lambda _album, _signature: None, finds=()):
     web = web or {}
     if getattr(writer, "cover", None) and repository.row["cover_path"] is None:
         repository.row["cover_path"] = str(writer.cover)
@@ -471,7 +465,7 @@ def step(repository, writer, calls=None, *, web=None, pages=None, fronts=None, t
                                        read_page=read_page,
                                        read_tracks=(lambda source, number: (found, (works or {}).get(number)) if (found := tracks.get(
                                            (source, number))) is not None else None) if tracks is not None else None,
-                                       read_groups=groups, find_copy=find_copy, replace_when_both_agree=both_agree,
+                                       read_groups=groups, find_copy=find_copy,
                                        find_covers=find_covers,
                                        tell=lambda _album, cover, **said: notices.append((cover["url"], said["because"], said["generation"])))
     results = [processor.process_next(worker_id="w") for _ in range(times)]
@@ -551,10 +545,8 @@ def test_the_release_group_is_asked_when_the_release_has_no_cover_and_discogs_co
     assert writer.written == ["discogs"]
 
 
-@pytest.mark.parametrize("facts, writer", [
-    ({**BY_ID, "release_certain": False}, Writer()), (BY_ID, Writer(embedded_differs=True))])
-def test_an_uncertain_release_or_other_art_in_the_files_waits_for_the_check(facts, writer):
-    repository = Repository(album(**facts))
+def test_the_front_of_an_uncertain_release_waits_for_the_check():
+    repository, writer = Repository(album(**{**BY_ID, "release_certain": False})), Writer()
     step(repository, writer, web={FRONT: art("amber")}, fronts=FRONTS)
     assert writer.written == [] and repository.entry["by_id_done"]
 
@@ -607,13 +599,6 @@ def test_a_better_cover_for_one_in_doubt_that_is_not_the_apps_is_suggested_and_n
     assert writer.written == [] and repository.suggested == [FOUND] and repository.outcome.state == NOT_SURE
 
 
-def test_two_covers_do_not_go_into_an_album_whose_files_carry_another_one():
-    repository = Repository(album(candidates=TWO_DATED), by_id_done=True)
-    writer, calls = Writer(embedded_differs=True), Calls(said(), said())
-    step(repository, writer, calls, web={FOUND: art("amber"), REISSUE: art("blue")})
-    assert writer.written == [] and repository.outcome.state == NOT_SURE and len(calls.asked) == 2
-
-
 def _current(tmp_path, kind="blue", edge=700):
     cover = tmp_path / "cover.jpg"
     cover.write_bytes(art(kind, edge))
@@ -655,6 +640,25 @@ def test_covers_that_could_change_nothing_are_not_asked_about(tmp_path):
     assert ran.downloads == [FOUND] and repository.events == [CONFIRMED] and len(calls.asked) == 1
 
 
+
+
+@pytest.mark.parametrize("sizes, kind, written", [
+    ((400,), RIGHT, True), ((299,), RIGHT, False), ((400,), NOT_SURE, False), ((400, 1400), RIGHT, True)])
+def test_a_small_cover_found_by_name_is_put_in_only_where_nothing_larger_was_found(sizes, kind, written):
+    urls = [f"https://images.example/{size}.jpg" for size in sizes]
+    repository = Repository(album(candidates=[candidate(url, width=size, height=size) for url, size in zip(urls, sizes)]), by_id_done=True)
+    writer, answer = Writer(), said() if kind == RIGHT else said(NOT_SURE, **SILENT)
+    ran = step(repository, writer, Calls(answer, answer), web={url: art("amber", size) for url, size in zip(urls, sizes)})
+    assert writer.written == (["deezer"] if written else [])
+    # A larger one was found: the small one is not even read.
+    assert ran.downloads == ([] if sizes == (299,) else urls[-1:])
+
+
+def test_a_small_cover_found_by_name_never_takes_the_place_of_one_that_is_there(tmp_path):
+    repository = Repository(album(candidates=[candidate(FOUND, width=400, height=400)]), by_id_done=True)
+    writer = Writer(_current(tmp_path, "blue", 350))
+    ran = step(repository, writer, Calls(said()), web={FOUND: art("amber", 400)})
+    assert writer.written == ran.downloads == []
 
 
 def test_not_sure_goes_to_the_stronger_model_and_then_to_the_owner_with_its_reason(tmp_path):
@@ -1173,10 +1177,10 @@ def test_the_most_a_check_can_cost_holds_every_question_the_code_can_ask():
     second = check_request(names, b"", (b"", b""), again=True).highest_cost(SECOND_MODEL)
     hinted = check_request(names, b"", (b"", b""), found_on="F" * 300, hint={"belongs_to": "G" * 300}).highest_cost(FIRST_MODEL)
     unjudged, wrong = ExistingCovers(albums=1, unjudged=1), ExistingCovers(albums=1, wrong=1)
-    # The shown cover, five saved, five newly found and one inside the files with both models; two repeats.
-    assert highest_waiting_cost({}, 0, 0, unjudged) >= 12 * max(first, hinted) + 14 * second
+    # The shown cover, five saved and five newly found with both models; two repeats.
+    assert highest_waiting_cost({}, 0, 0, unjudged) >= 11 * max(first, hinted) + 13 * second
     assert second < highest_waiting_cost({}, 0, 0, unjudged) - highest_waiting_cost({}, 0, 0, wrong) < 2 * second
-    assert highest_waiting_cost({}, 0, 1) >= 12 * first + 14 * second and highest_waiting_cost({}, 1, 0) >= 6 * first + 8 * second
+    assert highest_waiting_cost({}, 0, 1) >= 11 * first + 13 * second and highest_waiting_cost({}, 1, 0) >= 6 * first + 8 * second
     assert highest_waiting_cost({}, 0, 0) == 0 and highest_waiting_cost({}, 0, 0, ExistingCovers(albums=9)) == 0
     dearer = {"ALBUM_HAVEN_RESEARCH_CLAUDE_MODEL_COVER_CHECK_AGAIN": "claude-opus-5-6"}
     assert highest_waiting_cost(dearer, 0, 0, wrong) > highest_waiting_cost({}, 0, 0, wrong)
@@ -1758,26 +1762,41 @@ def test_a_wrong_cover_gives_way_to_a_found_one_only_when_that_is_proven_right(t
     assert len(ran.searches) == (not (saved and written))
 
 
-@pytest.mark.parametrize("answer", [
+NOTHING_USABLE = NoAnswer("claude", SECOND_MODEL, refused=False, final=True)
+NOT_PLAINLY = [
     said(WRONG, release="another", artwork="different"),  # A film, a karaoke version: the album's own names are on it.
     said(WRONG, album="different", artwork="different", words="Amber Cedar II"),
-    {**BAD, "artwork": "same"}, {**BAD, "artwork": "no_reference"}])
-def test_a_wrong_cover_without_a_second_sign_stays_and_the_proven_one_is_suggested_without_an_entry_of_its_own(tmp_path, answer):
+    {**BAD, "artwork": "same"}, {**BAD, "artwork": "no_reference"}]
+
+
+@pytest.mark.parametrize("answer", NOT_PLAINLY)
+def test_one_look_of_the_first_model_that_is_not_plainly_right_replaces_nothing_and_the_proven_cover_is_suggested(tmp_path, answer):
     repository, writer = _wrong(tmp_path, **BY_ID)
-    ran = step(repository, writer, Calls(answer, answer), web={FRONT: art("amber")}, fronts=FRONTS, times=2, both_agree=True)
+    ran = step(repository, writer, Calls(answer, NOTHING_USABLE), web={FRONT: art("amber")}, fronts=FRONTS, times=2)
     assert writer.written == [] and repository.outcome.reason == IT_IS_WRONG
     assert repository.instead == [(FRONT, "It says so.")] and ran.notices == []
 
 
-@pytest.mark.parametrize("answer, hint, replaced", [
-    (BAD, None, True), (said(WRONG, release="another", artwork="different"), None, False),
-    (said(WRONG, release="another", artwork="different"), {"belongs_to": "Another album", "url": None, "cover_revision": "r"}, True)])
-def test_a_wrong_cover_the_app_itself_put_in_also_takes_a_second_sign_to_be_replaced(tmp_path, answer, hint, replaced):
+@pytest.mark.parametrize("answer", NOT_PLAINLY)
+def test_a_cover_the_stronger_model_calls_wrong_too_gives_way_to_the_proven_one_by_itself(tmp_path, answer):
+    repository, writer = _wrong(tmp_path, **BY_ID)
+    ran = step(repository, writer, Calls(answer, answer), web={FRONT: art("amber")}, fronts=FRONTS, times=2)
+    assert writer.written == ["cover_art_archive"] and repository.outcome.state == CONFIRMED
+    assert repository.instead == ran.notices == [] and [change["kind"] for change in repository.changes] == ["wrong_by_answer"]
+
+
+@pytest.mark.parametrize("script, hint, replaced", [
+    ((BAD, said()), None, True), ((NOT_PLAINLY[0], said(), NOTHING_USABLE), None, False),
+    ((NOT_PLAINLY[0], said(), NOT_PLAINLY[0]), None, True),
+    # The first model was not sure, and the stronger one calls it wrong.
+    ((said(NOT_SURE, **SILENT), said(NOT_SURE, **SILENT), NOT_PLAINLY[0], said()), None, True),
+    ((NOT_PLAINLY[0], said()), {"belongs_to": "Another album", "url": None, "cover_revision": "r"}, True)])
+def test_a_wrong_cover_the_app_itself_put_in_also_takes_a_second_sign_to_be_replaced(tmp_path, script, hint, replaced):
     repository = Repository(album(cover_origin="automatic", candidates=[candidate(FOUND)], cover_hint=hint), by_id_done=True)
     writer = Writer(_current(tmp_path))
-    calls = Calls(answer, said(), answer)
+    calls = Calls(*script)
     ran = step(repository, writer, calls, web={FOUND: art("amber")}, times=2)
-    assert writer.written == (["deezer"] if replaced else []) and ran.notices == [] and len(calls.asked) == (2 if replaced else 3)
+    assert writer.written == (["deezer"] if replaced else []) and ran.notices == calls.script == []
     assert repository.instead == ([] if replaced else [(FOUND, "It says so.")])
     assert repository.outcome.state == (CONFIRMED if replaced else NOT_SURE)
 
@@ -1800,52 +1819,28 @@ def test_what_shows_plainly_that_a_cover_is_wrong(answer, clear):
 ANOTHERS = said(WRONG, album="different", artwork="different", release="another", words="Amber Harbour")
 
 
-@pytest.mark.parametrize("answer, shown", [
-    ({}, True), ({"artist_named": "different"}, True), ({"album_words": "Amber"}, True),
-    ({"album_words": "Amber Cedar II"}, False), ({"album_words": "Amber Harbour / Der Hafen"}, False),  # Another volume, a set.
-    ({"album_words": "Low Tide"}, False),  # A single from the album.
-    ({"album_words": "Amber Live in Concert"}, False), ({"album_words": "The Amber Demos"}, False),
-    ({"album_words": "Янтарь"}, False),  # It may be a translation.
-    ({"album_words": None}, False), ({"artist_named": "not_shown"}, False), ({"album_named": "same"}, False),
-    ({"release": "maybe_another"}, False), ({"kind": "back_cover"}, False), ({"artwork": "same"}, False), ({"artwork": "no_reference"}, False)])
-def test_what_shows_the_front_of_another_release(answer, shown):
-    assert is_another_releases({**ANOTHERS, **answer}, titles=("Amber Cedar", "Der Hafen", None), tracks=("Low Tide", "", None)) is shown
-
-
-def test_a_word_for_a_version_counts_only_where_the_albums_title_lacks_it():
-    live = {**ANOTHERS, "album_words": "Amber Live"}
-    assert is_another_releases(live, titles=("Live in the Harbour",), tracks=())
-    assert not is_another_releases(live, titles=("In the Harbour",), tracks=())
-
-
-@pytest.mark.parametrize("both_agree, chosen", [(True, False), (False, False), (True, True)])
-def test_two_answers_that_show_another_releases_cover_replace_it_only_where_the_server_allows_it(tmp_path, both_agree, chosen):
+@pytest.mark.parametrize("chosen", [False, True])
+def test_a_cover_two_answers_call_wrong_is_replaced_unless_the_user_chose_it(tmp_path, chosen):
     repository, writer = _wrong(tmp_path, **BY_ID, chosen=chosen)
     calls = Calls(ANOTHERS, ANOTHERS)
-    step(repository, writer, calls, web={FRONT: art("amber")}, fronts=FRONTS, times=2, both_agree=both_agree)
-    replaced = both_agree and not chosen
+    step(repository, writer, calls, web={FRONT: art("amber")}, fronts=FRONTS, times=2)
     assert [request.models["claude"] for request in calls.asked] == [FIRST_MODEL, SECOND_MODEL]
-    assert writer.written == (["cover_art_archive"] if replaced else []) and len(repository.instead) == (not replaced)
-    # What they show is kept, also while the server does not act on it, and is not asked for again.
+    assert writer.written == ([] if chosen else ["cover_art_archive"]) and len(repository.instead) == chosen
+    # What they show is kept, and is not asked for again.
     assert [(row["second_look"], row["clearly_wrong"], row["second_opinion_due"]) for row in repository.said] == [("agrees", False, False)]
 
 
-@pytest.mark.parametrize("first, second, state", [
-    (ANOTHERS, {**ANOTHERS, "album_words": "Amber Cedar II"}, NOT_SURE),
-    (ANOTHERS, BAD, NOT_SURE),  # Clearly wrong by the first model's rule, but not by the second one's: a disc of a set, say.
-    ({**ANOTHERS, "artwork": "no_reference"}, ANOTHERS, NOT_SURE), ({**ANOTHERS, "album_named": "same"}, ANOTHERS, NOT_SURE),
-    (ANOTHERS, said(NOT_SURE, artist="different"), NOT_SURE), (ANOTHERS, said(), CONFIRMED)])
-def test_a_second_look_that_does_not_agree_never_replaces(tmp_path, first, second, state):
+@pytest.mark.parametrize("second, state", [(said(NOT_SURE, artist="different"), NOT_SURE), (said(), CONFIRMED)])
+def test_a_cover_the_stronger_model_does_not_call_wrong_stays_and_is_not_told_as_wrong(tmp_path, second, state):
     repository, writer = _wrong(tmp_path, **BY_ID)
-    step(repository, writer, Calls(first, second), web={FRONT: art("amber")}, fronts=FRONTS, times=2, both_agree=True)
-    assert writer.written == [] and repository.outcome.state == state and repository.said[0]["second_look"] == "differs"
-    # Only what the second look calls wrong, too, is told as wrong.
-    assert bool(repository.instead) is (second["verdict"] == WRONG)
+    step(repository, writer, Calls(ANOTHERS, second), web={FRONT: art("amber")}, fronts=FRONTS, times=2)
+    assert writer.written == repository.instead == [] and repository.outcome.state == state
+    assert repository.said[0]["second_look"] == "differs"
 
 
 # --- A cover the paid look calls wrong gives way by itself, where the library lets the app fix covers ---
 
-def test_two_agreeing_answers_replace_a_wrong_cover_where_the_library_fixes_covers_without_the_servers_setting(tmp_path):
+def test_a_cover_two_answers_call_wrong_is_replaced_and_recorded_with_the_reason(tmp_path):
     repository, writer = _wrong(tmp_path, **BY_ID, fixes_covers=True)
     calls = Calls(ANOTHERS, ANOTHERS)
     step(repository, writer, calls, web={FRONT: art("amber")}, fronts=FRONTS, times=2)
@@ -1856,10 +1851,10 @@ def test_two_agreeing_answers_replace_a_wrong_cover_where_the_library_fixes_cove
     assert repository.outcome.state == CONFIRMED and repository.instead == []
 
 
-@pytest.mark.parametrize("answers, both_agree", [((BAD,), False), ((ANOTHERS, ANOTHERS), True)])
-def test_with_the_librarys_automatic_cover_fixes_off_a_wrong_cover_stays_and_the_proven_one_is_only_suggested(tmp_path, answers, both_agree):
+@pytest.mark.parametrize("answers", [(BAD,), (ANOTHERS, ANOTHERS)])
+def test_with_the_librarys_automatic_cover_fixes_off_a_wrong_cover_stays_and_the_proven_one_is_only_suggested(tmp_path, answers):
     repository, writer = _wrong(tmp_path, **BY_ID, fixes_covers=False)
-    step(repository, writer, Calls(*answers), web={FRONT: art("amber")}, fronts=FRONTS, times=2, both_agree=both_agree)
+    step(repository, writer, Calls(*answers), web={FRONT: art("amber")}, fronts=FRONTS, times=2)
     assert writer.written == repository.replaced == repository.changes == [] and repository.outcome.reason == IT_IS_WRONG
     assert repository.instead == [(FRONT, "It says so.")]
 
@@ -1874,7 +1869,7 @@ def test_an_answer_the_rule_about_a_covers_own_words_excuses_replaces_nothing(tm
     """Called another release's by the model, with the artwork of the album's own release: no wrong cover at all."""
     repository, writer = _wrong(tmp_path, **BY_ID, fixes_covers=True)
     excused = said(WRONG, release="another", artwork="same", words="Amber Cedar: music inspired by the film")
-    step(repository, writer, Calls(excused, excused), web={FRONT: art("amber")}, fronts=FRONTS, times=2, both_agree=True)
+    step(repository, writer, Calls(excused, excused), web={FRONT: art("amber")}, fronts=FRONTS, times=2)
     assert writer.written == repository.replaced == repository.changes == repository.instead == []
     assert repository.said[0]["verdict"] == RIGHT and repository.outcome.state == CONFIRMED
 
@@ -1925,15 +1920,15 @@ def test_a_wrong_answer_whose_second_question_is_owed_replaces_nothing_before_it
     web = {FRONT: art("amber")}
     step(repository, writer, Calls(ANOTHERS, ResearchStopped()), web=web, fronts=FRONTS, times=2)
     assert writer.written == repository.changes == [] and repository.events[-1][0] == "back"
-    assert [(row["second_look"], row["second_opinion_due"]) for row in repository.said] == [("could_agree", True)]
+    assert [(row["second_look"], row["second_opinion_due"]) for row in repository.said] == [(None, True)]
     step(repository, writer, Calls(ANOTHERS), web=web, fronts=FRONTS)
     assert writer.written == ["cover_art_archive"] and len(repository.changes) == 1
 
 
-def test_two_answers_put_in_nothing_but_the_albums_own_cover(tmp_path):
+def test_a_cover_two_answers_call_wrong_gives_way_to_a_found_one_that_was_looked_at_and_is_right(tmp_path):
     repository, writer = _wrong(tmp_path, candidates=[candidate(FOUND)])
-    step(repository, writer, Calls(ANOTHERS, ANOTHERS, said()), web={FOUND: art("amber")}, times=2, both_agree=True)
-    assert writer.written == [] and [url for url, _because in repository.instead] == [FOUND]
+    step(repository, writer, Calls(ANOTHERS, ANOTHERS, said()), web={FOUND: art("amber")}, times=2)
+    assert writer.written == ["deezer"] and repository.instead == []
 
 
 def test_a_second_look_that_has_to_wait_is_taken_up_without_asking_the_first_model_again(tmp_path):
@@ -1941,11 +1936,11 @@ def test_a_second_look_that_has_to_wait_is_taken_up_without_asking_the_first_mod
 
     repository, writer = _wrong(tmp_path, **BY_ID)
     web = {FRONT: art("amber")}
-    step(repository, writer, Calls(ANOTHERS, ResearchStopped()), web=web, fronts=FRONTS, times=2, both_agree=True)
+    step(repository, writer, Calls(ANOTHERS, ResearchStopped()), web=web, fronts=FRONTS, times=2)
     assert writer.written == repository.instead == [] and repository.events[-1][0] == "back"
-    assert [(row["second_look"], row["second_opinion_due"]) for row in repository.said] == [("could_agree", True)]
+    assert [(row["second_look"], row["second_opinion_due"]) for row in repository.said] == [(None, True)]
     calls = Calls(ANOTHERS)
-    step(repository, writer, calls, web=web, fronts=FRONTS, both_agree=True)
+    step(repository, writer, calls, web=web, fronts=FRONTS)
     assert [request.models["claude"] for request in calls.asked] == [SECOND_MODEL] and writer.written == ["cover_art_archive"]
 
 
@@ -2282,7 +2277,7 @@ def test_a_cover_that_is_no_other_recordings_by_its_picture_never_gives_way_to_o
     ({}, {"release-group": [{"url": FRONT, "thumbnail_url": FRONT}]})])
 def test_without_the_front_of_the_release_the_album_certainly_is_nothing_in_the_folder_is_selected(tmp_path, facts, fronts):
     repository, writer = _anothers_shown(tmp_path, _in_folder(tmp_path, "amber"), **facts)
-    step(repository, writer, None, web={FRONT: art("amber")}, fronts=fronts, groups=lambda *_names: [], both_agree=True)
+    step(repository, writer, None, web={FRONT: art("amber")}, fronts=fronts, groups=lambda *_names: [])
     assert writer.selected == repository.replaced == [] and repository.folders_read == []
     assert repository.outcome.state == NOT_SURE and repository.outcome.other_recording
 
@@ -2398,10 +2393,9 @@ def test_a_second_look_at_an_album_that_shows_its_certain_releases_front_changes
         assert writer.written == ["cover_art_archive"] and len(repository.replaced) == len(repository.changes) == 1
 
 
-@pytest.mark.parametrize("both_agree", [False, True])
-def test_with_the_librarys_automatic_cover_fixes_off_nothing_in_the_folder_is_selected_and_the_cover_is_told_as_before(tmp_path, both_agree):
+def test_with_the_librarys_automatic_cover_fixes_off_nothing_in_the_folder_is_selected_and_the_cover_is_told_as_before(tmp_path):
     repository, writer = _anothers_shown(tmp_path, _in_folder(tmp_path, "amber"), fixes_covers=False)
-    _by_id(repository, writer, both_agree=both_agree)  # The server's setting for paid answers is another one.
+    _by_id(repository, writer)
     assert writer.selected == repository.replaced == [] and repository.folders_read == []
     assert repository.events == [NOT_SURE] and repository.outcome.other_recording and repository.suggested == [FRONT]
 
@@ -2434,18 +2428,6 @@ def test_the_picture_that_was_put_in_is_not_told_again_after_an_undo(tmp_path):
     repository.row["chosen"], repository.entry = True, waiting(priority=3)
     again = step(repository, writer, Calls(), web=web, fronts=FRONTS, times=2)
     assert again.notices == [] and writer.written == ["cover_art_archive"]
-
-
-@pytest.mark.parametrize("inside, asked, replaced", [
-    ("blue", (), True), ("amber", (), True), (None, (), True),  # The wrong picture itself, the new one, or none.
-    ("green", (BAD,), True), ("green", (said(),), False), ("green", (said(NOT_SURE, **SILENT),) * 2, False)])
-def test_the_picture_inside_the_files_holds_a_replacement_up_only_when_it_is_a_third_one_and_not_wrong(tmp_path, inside, asked, replaced):
-    repository, writer = _wrong(tmp_path, **BY_ID)
-    writer.inside, writer.embedded_differs = inside and art(inside, 600), True
-    calls = Calls(BAD, *asked)
-    ran = step(repository, writer, calls, web={FRONT: art("amber")}, fronts=FRONTS, times=2)
-    assert bool(writer.written) is replaced and calls.script == []
-    assert len(repository.instead) == (not replaced) and ran.notices == []
 
 
 def test_a_wrong_cover_in_an_artbox_the_app_filled_is_suggested_for(tmp_path):

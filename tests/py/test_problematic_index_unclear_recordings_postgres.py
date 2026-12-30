@@ -94,3 +94,14 @@ def test_live_unclear_tracks_are_compared_with_their_places_on_the_release(label
     assert [track.get("proposed") for track in shown["tracks"]] == proposed
     assert [(track["title"], track["seconds"], track["release_title"], track["release_seconds"]) for track in shown["tracks"]] == [
         ("First Light", 60, titles[0], lengths[0]), ("Second Light", 120, titles[1], lengths[1])]
+    assert {(track["artist"], track["release_artist"]) for track in shown["tracks"]} == {(None, None)}
+
+    # Where it is the artist that differs, both are named.
+    _sql(fixture, "update integration.musicbrainz_recordings set artist_credit = 'Amberline' where mbid::text like %(like)s",
+         {"like": "0000000a-%"})
+    _sql(fixture, "update library.local_tracks tracks set metadata = tracks.metadata || '{\"artist\": \"Paper Kites Club\"}'"
+                  " from library.local_albums albums where albums.id = tracks.album_id and albums.library_id = %(library_id)s"
+                  " and albums.album_key = %(album_key)s", album)
+    _sql(fixture, _STORE, {**album, "reason": "credit_conflict"})
+    shown = _by_name(_page(fixture))["Two Lights"]["musicbrainz_unclear_recordings"]
+    assert {(track["artist"], track["release_artist"]) for track in shown["tracks"]} == {("Paper Kites Club", "Amberline")}

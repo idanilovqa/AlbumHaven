@@ -727,7 +727,8 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              (select string_agg(concat_ws(E'\\x1e', proposal.field, proposal.disc_number, proposal.track_number,
                                           proposal.current_value, proposal.proposed_value, proposal.kind,
                                           -- Null unless set, so the signatures stored before 0414 hold.
-                                          case when proposal.extra then 'extra' end), E'\\x1d'
+                                          case when proposal.extra then 'extra' end,
+                                          case when proposal.chosen then 'chosen' end), E'\\x1d'
                                 order by proposal.field, proposal.disc_number, proposal.track_number)
               {_COMPARED_PROPOSALS}),
              -- Both null unless the album is a bonus disc or has one, so other signatures hold.
@@ -881,7 +882,8 @@ _COMPARE_SQL = f"""
            coalesce((select json_agg(json_build_object(
                        'field', proposal.field, 'disc_number', proposal.disc_number,
                        'track_number', proposal.track_number, 'current_value', proposal.current_value,
-                       'proposed_value', proposal.proposed_value, 'kind', proposal.kind, 'extra', proposal.extra))
+                       'proposed_value', proposal.proposed_value, 'kind', proposal.kind, 'extra', proposal.extra,
+                       'chosen', proposal.chosen))
               {_COMPARED_PROPOSALS}), '[]'::json) as proposals,
            {_BONUS_DISCS_SQL} as bonus_discs, coalesce({_BONUS_DISC_WAITING_SQL}, false) as bonus_disc_waiting,
            coalesce({_BESIDE_MAIN_ALBUM_SQL}, false) as beside_main_album,

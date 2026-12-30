@@ -159,7 +159,6 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("PUT", "/api/musicbrainz/albums/artist"): "library.metadata_matches.review",
     ("GET", "/api/songs/{track_id}"): "library.browse.read",
     ("POST", "/api/songs/{track_id}/lookup"): "catalogue.enrichment.request",
-    ("POST", "/api/songs/{track_id}/tag-proposals"): "library.metadata_matches.review",
     ("PUT", "/api/songs/{track_id}/recording"): "library.metadata_matches.review",
     ("GET", "/api/musicbrainz/albums/identity"): "library.album_identity.edit",
     ("POST", "/api/musicbrainz/albums/identity/verify"): "library.album_identity.edit",

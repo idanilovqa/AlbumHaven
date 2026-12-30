@@ -19,11 +19,11 @@ addresses, sizes and formats it was found in. A cover the library owner chose, o
 the first read, and again by the writers themselves. Only a user's own "Check cover" and the check of existing covers
 look at one of the two, or at the cover of an album whose folder holds other albums too, and then what was seen is told.
 
-A cover Claude finds clearly wrong gives way to a proven one, wherever it came from, and its picture is kept for Undo
+A cover Claude finds wrong gives way to a proven one, wherever it came from, and its picture is kept for Undo
 (``instead_of_the_wrong_one``). So does a right one under a paper strip, to the same artwork without it
-(``_without_its_strip``). One that is wrong without a second sign (``_is_clear``, ``_both_agree``), one the owner chose,
-and one that cannot be changed for this album alone stays: the other cover is suggested and told in the notification
-panel, once.
+(``_without_its_strip``). One look of the first model that is not plainly right is no such finding (``_acts_on``). Then,
+and where the owner chose the cover or it cannot be changed for this album alone, it stays: the other cover is suggested,
+and for a chosen one told in the notification panel, once.
 
 The cover of another recording gives way without a question where the album's own cover is a file of its folder already
 (``_own_from_the_folder``): that file is selected as it is, and nothing is written. Where the folder has none, the front
@@ -48,12 +48,11 @@ from music_app.services.artbox_same_picture import path_key
 from music_app.services.cover_changes import BETTER_COPY, OWN_FROM_FOLDER, OWN_FROM_RELEASE, PUT_IN, WRONG_BY_ANSWER
 from music_app.services.cover_choice import user_chose_the_cover
 from music_app.services.cover_judgment import (
-    AGREES, ASK_TIMES, CHOSEN, CONFIRMED, COULD_AGREE, DIFFERS, KEPT_REASON, NOT_CHECKED, NOT_FOUND, NOT_SURE, ONE_COVER, QUESTIONS,
+    AGREES, ASK_TIMES, CHOSEN, CONFIRMED, DIFFERS, KEPT_REASON, NOT_CHECKED, NOT_FOUND, NOT_SURE, ONE_COVER, QUESTIONS,
     RELEASED_WITHOUT, RIGHT, TWO_COVERS, WRONG,
     AlbumNames, Choice, KeptFromAI, Outcome, PairVerdict, Picture, Verdict, as_read, check_request, check_verdict, choose,
-    could_be_another_releases, groups_of, hint_key, is_another_releases, is_clearly_wrong, kept_pair, pair_request,
-    pair_verdict, problem_of, problem_of_an_own_cover_in_the_folder, read_picture, same_or_none, sent_picture,
-    without_kept_pictures)
+    groups_of, hint_key, is_clearly_wrong, kept_pair, pair_request, pair_verdict, problem_of, problem_of_an_own_cover_in_the_folder, read_as_this_release, read_picture, same_or_none,
+    sent_picture, without_kept_pictures)
 from music_app.services.cover_judgment_apply import AlbumFiles, AlbumFolderUnavailable, CoverWriter, NewCover
 from music_app.services.cover_judgment_postgres import CoverJudgmentPostgresRepository
 from music_app.services.cover_provider_candidates import DISPLAY_ONLY_REMOTE_SOURCES, SERVICE_SOURCE_LABELS, CoverCandidate
@@ -103,8 +102,6 @@ _WITHOUT_A_STRIP = "It is the album's cover without the paper strip."
 _EDITION = "edition"
 # An entry's priority: the user asked for this album, and an administrator had every existing cover looked at.
 _ASKED, _EXISTING = 0, 3
-# Stands for the address of the picture inside the music files.
-_INSIDE = "embedded"
 
 
 # The look's end for an album that is back where it was before it was asked for (``as_before_asked``): nothing more is written.
@@ -114,7 +111,7 @@ _AS_BEFORE = Outcome(NOT_CHECKED)
 class CoverJudgmentProcessor:
     """``calls`` is None without a Claude key: covers by id still come, and the judgments wait. ``find_copy``: the best
     copy of the picture with that signature the free search finds under the album's names. ``find_covers``: every cover it
-    finds. ``tell`` puts a suggestion in the notification panel. ``replace_when_both_agree``: see ``_AlbumStep._both_agree``."""
+    finds. ``tell`` puts a suggestion in the notification panel."""
 
     def __init__(self, *, repository: CoverJudgmentPostgresRepository, writer: CoverWriter, calls: ResearchCalls | None,
                  read_fronts: Callable[[str, str], list[dict[str, str]]], download: Callable[[str], bytes | None],
@@ -122,7 +119,7 @@ class CoverJudgmentProcessor:
                  find_covers: Callable[[Mapping[str, object]], Sequence[CoverCandidate]] = lambda _album: (),
                  tell: Callable[..., None] = lambda *_what, **_more: None,
                  read_page: ReadBytes | None = None, read_tracks: ReadTracks | None = None, read_groups: ReadGroups | None = None,
-                 should_stop: Callable[[], bool] = lambda: False, replace_when_both_agree: bool = False,
+                 should_stop: Callable[[], bool] = lambda: False,
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self._repository = repository
         self._writer = writer
@@ -138,7 +135,6 @@ class CoverJudgmentProcessor:
         self._read_tracks = read_tracks
         self._read_groups = read_groups
         self._should_stop = should_stop
-        self.replace_when_both_agree = replace_when_both_agree
         self._now = now
         self._rest_until: datetime | None = None
         self._archive_rests_until: datetime | None = None
@@ -335,6 +331,7 @@ class _AlbumStep:
         self._raw: dict[str, bytes] = {}
         self._found: dict[str, Mapping[str, object]] = {}
         self._unreached = False
+        self._small_for_want_of_better: set[str] = set()
         known = self._repository.pictures(album)
         self._seen_elsewhere = {url: seen for url, seen in known.items() if seen.get("only_compared")}
         self._known = {url: seen for url, seen in known.items() if url not in self._seen_elsewhere}
@@ -406,10 +403,7 @@ class _AlbumStep:
             return None if self._strip_is_open() else Outcome(CONFIRMED, _by_id_reason(self._found[str(same.url)]))
         if (outcome := self._by_its_release(pictures)) is not None:
             return outcome
-        if self.current is None:
-            if self._writer.contradicts_embedded(self._files, self._bytes(trusted)):
-                return None
-        elif self._asked or not same_picture(self.current.signature, trusted.signature):
+        if self.current is not None and (self._asked or not same_picture(self.current.signature, trusted.signature)):
             return None
         if (self.current is None or self.current.edge < trusted.edge) and not self._write(trusted):
             return Outcome(NOT_SURE, _REFUSED)
@@ -430,8 +424,6 @@ class _AlbumStep:
                    certain[0])
         front = self._front(own, by_id) if self.current is None or self._may_replace else own
         if self.current is not None and not any(same_picture(self.current.signature, one.signature) for one in (own, front)):
-            return None
-        if self.current is None and all(self._writer.contradicts_embedded(self._files, self._bytes(one)) for one in {own, front}):
             return None
         if self.current is not None and not same_picture(self.current.signature, front.signature):
             return self._put_in(front, Verdict(RIGHT, _WITHOUT_A_STRIP), wrong=True)
@@ -700,13 +692,20 @@ class _AlbumStep:
                  "album_url": f"https://musicbrainz.org/{entity}/{mbid}"} for front in self._owner.fronts(entity, str(mbid))[:1]]
 
     def _candidates(self) -> list[dict[str, object]]:
-        """The covers a search found and kept, as it ranked them. Nothing is searched for here."""
+        """The covers a search found and kept, as it ranked them. Nothing is searched for here. For an album without a cover
+        that has none of the usual size, those from 300 on their shorter side: a small cover is better than none."""
         found = [candidate for candidate in self._album["candidates"] or []
                  if candidate.get("url") and candidate.get("art_kind") in ("cover", "", None) and not candidate.get("display_only")
-                 and candidate.get("source") not in DISPLAY_ONLY_REMOTE_SOURCES and candidate.get("source") != "web"
-                 and not (candidate.get("width") and candidate.get("height")
-                          and problem_of(int(candidate["width"]), int(candidate["height"])))]
-        return found[:_CANDIDATES]
+                 and candidate.get("source") not in DISPLAY_ONLY_REMOTE_SOURCES and candidate.get("source") != "web"]
+
+        def fits(candidate: Mapping[str, object], problem: Callable[[int, int], str | None]) -> bool:
+            return not (candidate.get("width") and candidate.get("height") and problem(int(candidate["width"]), int(candidate["height"])))
+
+        usual = [candidate for candidate in found if fits(candidate, problem_of)]
+        if not usual and self.current is None:
+            usual = [candidate for candidate in found if fits(candidate, problem_of_an_own_cover_in_the_folder)]
+            self._small_for_want_of_better.update(str(candidate["url"]) for candidate in usual)
+        return usual[:_CANDIDATES]
 
     def _of_another_release(self, page: object, *, kept: bool = False) -> bool:
         """Whether a cover found by name comes from a release that is not this album: the audio play, the single or the
@@ -776,12 +775,12 @@ class _AlbumStep:
             and problem_of(int(seen["width"]), int(seen["height"]), only_compared=True) is None
 
     def _small_but_own(self, seen: Mapping[str, object], cover: Mapping[str, object]) -> bool:
-        """For an album without a cover, or with one the app put in: the front an id proves is the album's own, from 300
-        on its shorter side and square within 3 %. It is put in while no larger copy is at hand, and never offered or
-        compared as a cover found by name is (``_may_be_offered``); what is shorter than the app wants of a cover stays
+        """For an album without a cover, or with one the app put in: the front an id proves is the album's own, or a cover
+        found by name where none of the usual size was (``_candidates``), from 300 on its shorter side and square within
+        3 %. It is put in while no larger copy is at hand, and never offered or compared as a cover found by name is (``_may_be_offered``); what is shorter than the app wants of a cover stays
         known as poor art by its saved size."""
         return not self._existing and (self.current is None or bool(self._album["app_wrote"])) and seen["problem"] == "too_small" \
-            and bool(cover.get("trusted")) and seen["by_id"] is not None \
+            and (bool(cover.get("trusted")) and seen["by_id"] is not None or str(cover["url"]) in self._small_for_want_of_better) \
             and problem_of_an_own_cover_in_the_folder(int(seen["width"]), int(seen["height"])) is None
 
     def _may_be_offered(self, picture: Picture) -> bool:
@@ -914,9 +913,6 @@ class _AlbumStep:
 
     def _put_in(self, cover: Picture, verdict: Verdict, *, wrong: bool = False) -> Outcome:
         """``wrong``: it takes the place of a wrong cover, which Undo brings back."""
-        if self.current is None and self._writer.contradicts_embedded(self._files, self._bytes(cover)):
-            self._repository.suggest_cover(self._album, str(cover.url))
-            return Outcome(NOT_SURE, "A cover was found, but the album's files carry a different one inside.")
         if self._replace(cover) if wrong else self._write(cover, reason=_told(verdict).reason):
             return _told(verdict)
         if wrong:  # ``_write`` has suggested it.
@@ -1028,8 +1024,9 @@ class _AlbumStep:
 
     def instead_of_the_wrong_one(self, wrong: Verdict, by_id: Sequence[Picture],
                                  judged: Sequence[tuple[Sequence[Picture], Verdict]] = ()) -> Outcome:
-        """For a shown cover that is wrong: a proven one is put in and the old picture kept, or, for a cover that is not clearly
-        wrong, was chosen in the app or cannot be changed for this album alone, suggested. With none proven, the old one stays."""
+        """For a shown cover that is wrong: a proven one is put in and the old picture kept. It is only suggested where one
+        look of the first model alone says so (``_acts_on``), or the cover was chosen in the app or cannot be changed for
+        this album alone. With none proven, the old one stays."""
         found = self._proven_cover(by_id)
         if found is None:
             if not self._album["chosen"]:
@@ -1038,36 +1035,34 @@ class _AlbumStep:
         cover, verdict = found
         if same_picture(cover.signature, self.current.signature):
             return _told(verdict)  # Its release's id proves the very picture the answer spoke against.
-        if self._may_replace and self._acts_on(wrong, by_id) and not self._files_carry_a_third(cover, by_id) \
-                and self._replace(cover, kind=WRONG_BY_ANSWER, reason=f"Replaced a cover that looked wrong. {wrong.reason}"[:600]):
+        if self._may_replace and self._acts_on(wrong) and self._replace(
+                cover, kind=WRONG_BY_ANSWER, reason=f"Replaced a cover that looked wrong. {wrong.reason}"[:600]):
             return _told(verdict)
         self._suggest_instead(cover, wrong)
         return _told(wrong)
 
-    def _acts_on(self, wrong: Verdict, by_id: Sequence[Picture]) -> bool:
+    def _acts_on(self, wrong: Verdict) -> bool:
         """Whether a cover the paid look calls wrong gives way by itself. The library lets the app fix certain cover
         problems, which it does unless that is turned off. The answer was read under the rule about a cover's own words
-        (``Verdict.under_guard``): an old stored one only once the pass over stored doubts left it standing. And it has
-        its second sign: what the answer says it saw or a hint of album research (``_is_clear``), or a second answer
-        that shows another release's front as well (``_both_agree``). An answer whose second question is still owed
-        has neither, and is asked first."""
+        (``Verdict.under_guard``): an old stored one only once the pass over stored doubts left it standing. And one
+        look of the first model is not enough: the answer is plainly right (``_is_clear``), or the stronger model calls
+        the cover wrong too (``_is_wrong_at_the_second_look``). One whose second question is still owed is asked first."""
         return self._album.get("fixes_covers") is not False and wrong.under_guard \
-            and (self._is_clear(wrong) or self._both_agree(wrong, by_id))
+            and (self._is_clear(wrong) or self._is_wrong_at_the_second_look(wrong))
 
     def _is_clear(self, wrong: Verdict) -> bool:
-        """One answer can be mistaken or argued about, so replacing takes a second sign, also for a cover the app put there itself:
+        """One answer of the first model can be mistaken, so it takes a second sign, also for a cover the app put there itself:
         what the answer says it saw, or a hint of album research. What it saw is held against the titles the album is
         known by today: one read after the answer was given may be the very title on the cover."""
         return bool(self._album["cover_hint"]) or wrong.clear and (
             wrong.seen is None or is_clearly_wrong(wrong.seen, **self._its_titles()))
 
-    def _both_agree(self, wrong: Verdict, by_id: Sequence[Picture]) -> bool:
-        """Whether two answers are enough: both show another release's front, and the album's main cover or its certain
-        release's own takes its place. On with the library's "Fix certain cover problems automatically"; the server
-        setting that once turned it on alone still does, for a library that says nothing."""
-        return bool(self._owner.replace_when_both_agree or self._album.get("fixes_covers")) \
-            and wrong.second_look == AGREES and self._certain_own(by_id) is not None \
-            and (wrong.seen is None or is_another_releases(wrong.seen, **self._its_titles()))
+    def _is_wrong_at_the_second_look(self, wrong: Verdict) -> bool:
+        """What it saw is held against the titles known today, as in ``_is_clear``: words that are all the album's own
+        excuse a cover (``read_as_this_release``)."""
+        artists = (self._names.artist, self._album["release_artist"])
+        return wrong.second_look in (AGREES, DIFFERS) and (wrong.seen is None or read_as_this_release(
+            wrong.seen, own_reference=False, known=self._its_titles()["titles"], artists=artists)[1] is None)
 
     def _its_titles(self) -> dict[str, object]:
         """Every title the album is known by, also those the question has no room for, and its songs'."""
@@ -1117,16 +1112,6 @@ class _AlbumStep:
             return None
         verdict = next(verdict for group, verdict in judged if cover in group)
         return verdict.paper_strip and self._clean_copy(cover, by_id) or cover, verdict
-
-    def _files_carry_a_third(self, cover: Picture, by_id: Sequence[Picture]) -> bool:
-        """Whether the music files carry a picture that is neither the wrong cover nor the new one, and is not wrong itself."""
-        raw = self._writer.embedded(self._files)
-        read = read_picture(raw) if raw else None
-        if read is None or any(same_picture(read[0], known.signature) for known in (cover, self.current)):
-            return False
-        inside = Picture(*read, url=_INSIDE)
-        self._raw[_INSIDE], self._found[_INSIDE] = raw, {"url": _INSIDE, "source": _INSIDE}
-        return self._judged([[inside]], by_id)[0][1].verdict != WRONG
 
     def _pair_key(self, cover: Picture) -> str:
         """The wrong picture and the one for it: this pair is told, or put in, once."""
@@ -1319,20 +1304,9 @@ class _AlbumStep:
         trusted = site is not None or certain is not None
         unusable = Verdict(NOT_SURE, "Claude gave no usable answer about this picture.", paper_strip=False)
 
-        def ask(again: bool, wrong: Verdict | None = None) -> tuple[Verdict | None, str, str]:
+        def ask(again: bool) -> tuple[Verdict | None, str, str]:
             self._pictures_asked_about += not again
-            return self._ask(check_request(self._asked_names(), sent, references, found_on=site, again=again, cover_of=cover_of, hint=hint),
-                             lambda reply: read(reply) if wrong is None else read_again(reply, wrong))
-
-        def read_again(reply: ResearchReply, wrong: Verdict) -> Verdict | None:
-            """The second answer about a cover called wrong. Only the two together say that it may be replaced."""
-            said = read(reply)
-            if said is None:
-                return None
-            own = self._certain_own(by_id)
-            agree = (said.verdict == WRONG and wrong.second_look == COULD_AGREE and is_another_releases(reply.answer, **self._its_titles())
-                     and own is not None and any(other.url == own.url for other in others[:2]))
-            return replace(said, clear=False, second_look=AGREES if agree else DIFFERS)
+            return self._ask(check_request(self._asked_names(), sent, references, found_on=site, again=again, cover_of=cover_of, hint=hint), read)
 
         def read(reply: ResearchReply) -> Verdict | None:
             # Beside a known other recording or a hint, the names on the cover alone prove nothing.
@@ -1342,8 +1316,7 @@ class _AlbumStep:
             said = check_verdict(reply.answer or {}, references=len(references), trusted=trusted, **own,
                                  shown=self._existing and cover_of is None and hint is None and any(picture.path for picture in group))
             if said and said.verdict == WRONG:
-                return replace(said, clear=is_clearly_wrong(reply.answer, **self._its_titles()),
-                               second_look=COULD_AGREE if could_be_another_releases(reply.answer) else None)
+                return replace(said, clear=is_clearly_wrong(reply.answer, **self._its_titles()))
             # A hint is no reason to call the cover doubtful on the album's card.
             return replace(said, nothing_against=True) if said and hint and said.verdict == NOT_SURE else said
 
@@ -1357,7 +1330,9 @@ class _AlbumStep:
 
         def second(first: Verdict) -> Verdict:
             # Without a usable second answer, the first one stands and is final.
-            verdict, provider, model = ask(True, first if first.verdict == WRONG else None)
+            verdict, provider, model = ask(True)
+            if verdict is not None and shown.path and WRONG in (first.verdict, verdict.verdict):
+                verdict = replace(verdict, clear=False, second_look=AGREES if verdict.verdict == first.verdict else DIFFERS)
             return save(verdict or first, provider, model)
 
         if stored is not None:
@@ -1389,8 +1364,6 @@ class _AlbumStep:
     def _compared(self, choice: Choice) -> Choice | None:
         """Settles whether the album has both covers. None: both were put in its artbox."""
         first, second = choice.cover, choice.second
-        if self.current is None and self._writer.contradicts_embedded(self._files, self._bytes(first)):
-            return Choice(first)  # Neither goes in.
         answer = self._pair(first, second)
         main = next((place for place, picture in (("first", first), ("second", second)) if self._is_main(picture)), None)
         if answer.verdict == TWO_COVERS and (main or answer.original):  # Which goes first must be clear.

@@ -221,8 +221,8 @@ def test_another_editions_whole_artwork_stays_unless_the_app_put_it_in(shows, tm
     assert shows(front("star"), path=tmp_path / "cover.jpg", app_wrote=True, replaced=True).writer.written == []
 
 
-@pytest.mark.parametrize("values, written", [({}, True), ({"release_certain": False}, False), ({"app_wrote": False}, False)])
-def test_the_certain_releases_own_cover_goes_behind_the_main_one_the_app_put_in(shows, tmp_path, values, written):
+@pytest.mark.parametrize("values, written", [({}, True), ({"release_certain": False}, False), ({"app_wrote": False}, True), ({"chosen": True, "app_wrote": False}, False)])
+def test_the_certain_releases_own_cover_goes_behind_the_main_one_whoever_put_that_in_unless_it_was_chosen(shows, tmp_path, values, written):
     release = edition(3)["id"]
     done = shows(front("moon"), path=tmp_path / "cover.jpg", **{
         "app_wrote": True, "release_mbid": release, "release_certain": True, **values})

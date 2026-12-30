@@ -12,6 +12,7 @@ import pytest
 from music_app.services import edit_workflows
 from music_app.services.metadata import (
     FILE_ONLY_TAG_FIELDS,
+    FILE_ONLY_TAG_SUFFIXES,
     apply_text_repairs_to_file,
     read_editable_tag_values,
 )
@@ -46,6 +47,17 @@ def test_the_tags_are_written_read_back_and_removed(tmp_path, suffix):
     apply_text_repairs_to_file(path, dict.fromkeys(fields, ""))
     assert not any(read_editable_tag_values(path, fields).values())
     assert read_editable_tag_values(path, {"title"}) == {"title": "Glass Harbour"}
+
+
+def test_only_the_formats_written_and_read_back_here_are_proposed_these_tags():
+    assert FILE_ONLY_TAG_SUFFIXES == {f".{suffix}" for suffix in CODECS}
+
+
+def test_a_write_records_each_of_these_tags_for_its_undo():
+    from music_app.services.musicbrainz_history_undo import read_fields
+
+    held = {"/fixture/a/01.flac": dict.fromkeys(VALUES, "before")}
+    assert read_fields({"/fixture/a/01.flac": VALUES}, read=lambda _path, fields: dict.fromkeys(fields, "before")) == held
 
 
 def test_the_ids_are_where_taggers_look_for_them(tmp_path):

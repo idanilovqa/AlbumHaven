@@ -536,6 +536,43 @@ def test_artists_that_share_a_name_have_their_own_families(matched):
     assert card["artists"] == ["Unheard (Poland)"]
 
 
+def test_a_band_filed_under_a_name_nobody_matched_is_in_the_library_by_its_album(matched):
+    """Old Harbour's one album is filed under "Unheard", a name MusicBrainz does not match. The album's own certain
+    artist says whose it is."""
+    matched.read_all()
+    links = matched.keep_links()
+    card = _cards(matched.view())["Old Harbour"]
+    assert (card["in_library"], card["artists"]) == (False, [])
+    matched.sql("insert into integration.musicbrainz_artists (mbid, canonical_name, sort_name, refreshed_at)"
+                " values (%s, 'Old Harbour', 'Old Harbour', %s)", (HARBOUR, matched.start))
+    matched.sql("insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, matcher_version)"
+                " select library_id, album_key, %s, 5 from library.local_albums where artist_id = %s",
+                (HARBOUR, matched.ids["Unheard"]))
+
+    shown = matched.view()
+    card = _cards(shown)["Old Harbour"]
+    assert (card["in_library"], card["artists"]) == (True, ["Unheard"])
+    assert card["reasons"] == ["Bo Falk: former member, 1990–1995"]
+    assert {group["artist"]: [album["name"] for album in group["albums"]] for group in shown["family_artist_groups"]}[
+        "Unheard"] == ["Unheard Record"]
+    assert matched.keep_links() == links, "the duplicate check's links are the matched names' only"
+
+    def loaded():
+        with matched.connect(matched.url) as connection:
+            return next(card for card in load_artist_family(connection, "Velnar")["cards"] if card["name"] == "Old Harbour")
+
+    # Another act's album under the same name: the band is still in the library, but the name is not its own.
+    matched.sql("update library.local_albums set artist_id = %s where artist_id = %s",
+                (matched.ids["Unheard"], matched.ids["Hand Linked"]), url=matched.setup_url)
+    assert (loaded()["in_library"], loaded()["local_names"]) == (True, [])
+    # A name matched to somebody else is that artist's.
+    matched.sql("update library.local_albums set artist_id = %s where artist_id = %s and title = 'Own Record'",
+                (matched.ids["Hand Linked"], matched.ids["Unheard"]), url=matched.setup_url)
+    assert loaded()["local_names"] == ["Unheard"]
+    matched.match("Unheard", GUEST)
+    assert (loaded()["in_library"], loaded()["local_names"]) == (True, [])
+
+
 def _album_of_a_shared_name(matched):
     """The one album of an artist whose name several MusicBrainz artists share, and a function that gives it its artist."""
     artist = mbid(51)

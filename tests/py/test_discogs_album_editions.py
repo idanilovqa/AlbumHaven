@@ -142,7 +142,7 @@ def test_an_album_discogs_lacks_says_what_was_asked_and_the_closest_releases_see
     assert (answer["lacks"], answer["left"], searched["closest"]) == ("album", None, None)
     assert searched["asked"] == [
         "the Discogs link of its MusicBrainz release", "the barcode 012345678905", "the artist's page on Discogs",
-        "“Tidewater” by Vela Coast", "“Tidewater” by any artist"]
+        "“Tidewater” by Vela Coast", "“Tidewater” by any artist", "“Harbour Lights” and “Lantern Hill” as songs by Vela Coast"]
     # Only the artist's own release is a suggestion: another artist's of the same title, unread, has nothing for it.
     assert [(item["id"], item["artist"], item["title"], item["year"], item["fits"], item["why"])
             for item in searched["seen"]] == [(700, "Vela Coast", "Harbor Lights", "1997", ["Same artist"], "Another title")]
@@ -829,3 +829,80 @@ def test_a_master_that_does_not_answer_holds_no_comparison_back_and_is_asked_onc
     repository.record_master = lambda *_args, **_kwargs: pytest.fail("no year was read")
     assert process(repository, discogs)["state"] == "succeeded", "the year is asked for when the artist is queued again"
     assert asked == [9] and len(repository.recorded) == 2
+
+
+def titled(release_id, title, songs=SONGS, **extra):
+    return {**edition(release_id, songs, **extra), "title": title}
+
+
+class SongsOnly(Discogs):
+    """Finds releases by a song's title, never by the album's."""
+
+    def search_releases(self, *, limit, **fields):
+        answer = super().search_releases(limit=limit, **fields)
+        return answer if "track" in fields else {**answer, "releases": []}
+
+
+def test_an_album_discogs_titles_otherwise_is_found_by_one_of_its_songs():
+    found = [{"id": 700, "title": "Vela Coast - Song Book"}, {"id": 600, "title": "Vela Coast - Tide Watter Tales"}]
+    discogs = SongsOnly({600: titled(600, "Tide Watter Tales"), 700: titled(700, "Song Book", OTHER)}, found=found)
+    answer = find(album(), discogs, artist=None)
+    assert (answer["state"], answer["edition"]["release"]["id"], answer["edition"]["fit"]) == ("matched", 600, "exact")
+    assert discogs.calls.count(("search", ("artist", "track"))) == 1, "the first song names it"
+    # The same songs under another artist are no proof.
+    stranger = titled(600, "Tide Watter Tales", artists=[{"id": 5, "name": "Someone Else"}])
+    assert find(album(), SongsOnly({600: stranger}, found=found[1:]), artist=None)["lacks"] == "album"
+
+
+def test_an_album_titled_in_another_language_is_found_on_the_artists_page_nearest_its_year_first():
+    listing = [{"id": 700, "kind": "release", "main_release": None, "title": "Older", "year": "1971"},
+               {"id": 701, "kind": "release", "main_release": None, "title": "Undated", "year": None},
+               {"id": 9, "kind": "master", "main_release": 600, "title": "Дальний берег", "year": "1999"}]
+    five = [*SONGS, ("Night Ferry", 215)]
+    abroad = [(f"ЖЗЙ {letter}", seconds) for letter, (_title, seconds) in zip("АБВГД", five)]
+    # Credited in its own script: the matched Discogs artist by id.
+    own = titled(600, "Дальний берег", abroad, master=9, artists=[{"id": 42, "name": "Вела Берег"}])
+    discogs = Discogs({600: own, 700: titled(700, "Older", OTHER), 701: titled(701, "Undated", OTHER)}, listing=listing)
+    answer = find(album(five, discogs_artist_id=42), discogs)
+    assert (answer["state"], answer["edition"]["release"]["id"], answer["lacks"]) == ("matched", 600, None)
+    assert [call for call in discogs.calls if call[0] == "release"] == [("release", 600)]
+
+
+def test_an_album_is_missing_only_once_the_artists_other_releases_were_compared_over_several_steps():
+    listing = [{"id": 700 + place, "kind": "release", "main_release": None, "title": f"Other {place}",
+                "year": str(1998 + place)} for place in range(30)]
+    releases = {item["id"]: titled(item["id"], item["title"], OTHER) for item in listing}
+    answers = finish(album(), Discogs(releases, listing=listing))
+    assert [answer["lacks"] for answer in answers] == [None] * (len(answers) - 1) + ["album"] and len(answers) >= 3
+    releases[729] = titled(729, "Far Shore")
+    assert finish(album(), Discogs(releases, listing=listing))[-1]["edition"]["release"]["id"] == 729
+    # However large the discography is, the releases read of it are bounded.
+    many = Discogs({}, listing=[{**listing[0], "id": 1000 + place} for place in range(300)])
+    assert finish(album(), many)[-1]["lacks"] == "album"
+    assert sum(call[0] == "release" for call in many.calls) == 40
+
+
+def test_the_same_songs_at_other_lengths_under_another_title_lead_to_the_edition_that_fits():
+    listing = [{"id": 9, "kind": "master", "main_release": 600, "title": "Far Shore", "year": "1998"}]
+    other = titled(600, "Far Shore", [(title, seconds + 40 * (-1) ** place) for place, (title, seconds) in enumerate(SONGS)],
+                   master=9)
+    versions = {9: [{"id": 600, "format": "CD"}, {"id": 601, "format": "CD"}]}
+    discogs = Discogs({600: other, 601: titled(601, "Far Shore", master=9)}, listing=listing, versions=versions)
+    assert finish(album(), discogs)[-1]["edition"]["release"]["id"] == 601
+    alone = finish(album(), Discogs({600: other}, listing=listing, versions={9: versions[9][:1]}))[-1]
+    assert (alone["lacks"], alone["searched"]["closest"]["id"]) == ("edition", 600), "Discogs has the album"
+
+
+def test_a_certain_release_another_job_found_counts_however_discogs_titles_it():
+    answer = find(album(known_release_ids=[600]), Discogs({600: titled(600, "Дальний берег")}))
+    assert (answer["state"], answer["edition"]["release"]["id"]) == ("matched", 600)
+
+
+def test_an_edition_without_the_karaoke_copies_does_not_end_the_comparison():
+    copies = [(f"{title} (Instrumental)", seconds) for title, seconds in SONGS]
+    listing = [{"id": release_id, "kind": "release", "main_release": None, "title": "Tidewater"} for release_id in (600, 601)]
+    songs, both = edition(600), edition(601, SONGS + copies)
+    alone = find(album(SONGS + copies), Discogs({600: songs}, listing=listing[:1]))
+    assert (alone["state"], alone["lacks"], alone["edition"]["aside"]) == ("matched", None, 4)
+    answer = find(album(SONGS + copies), Discogs({600: songs, 601: both}, listing=listing))
+    assert (answer["edition"]["release"]["id"], answer["edition"]["aside"]) == (601, 0)

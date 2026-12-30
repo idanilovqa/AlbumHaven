@@ -26,8 +26,8 @@ _EDITION_FIRST, _EDITION_SECOND, _EDITION_LEFT_OPEN = Decimal("0.00031"), Decima
 # Fewer answers than this say nothing of how many existing covers are wrong.
 _ENOUGH_ANSWERS = 50
 # In place of a wrong cover: as many saved covers and as many newly found ones as an album may be asked about beside the
-# shown one, and a third picture inside the music files.
-_REPLACING = 2 * (QUESTIONS - 1) + 1
+# shown one.
+_REPLACING = 2 * (QUESTIONS - 1)
 
 
 @dataclass(frozen=True)

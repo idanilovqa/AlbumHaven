@@ -67,6 +67,8 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.suggestedEditChoices = page.locator('#utility-problematic-detail [data-problem-suggestion-id]');
     this.suggestedEditRows = this.suggestedEditChoices;
     this.suggestedEditsApplyButton = page.locator('#utility-problematic-detail [data-apply-problem-suggestions]');
+    // An unmatched album's own "Apply": it connects the picked release, where one is suggested.
+    this.releaseApplyButton = page.locator('#utility-problematic-detail [data-album-match-apply]');
     this.detailOpenInExplorerButton = page.locator('[data-open-problematic-album-folder="1"]').first();
     this.detailEditTagsButton = page.locator('[data-open-tag-editor="1"]').first();
     this.detailDiscogsButton = page.locator('[data-find-on-discogs="1"]').first();

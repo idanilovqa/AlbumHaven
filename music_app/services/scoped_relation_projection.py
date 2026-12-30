@@ -387,12 +387,14 @@ def published_aliases(connection, library_id, names):
     """The published alias-to-canonical entries of exactly `names`, read by key on `connection`."""
     if not names:
         return {}
-    # One key at a time: each name is a whole primary key, which no other index answers. Asked for together, the names
-    # were at times looked up through the folded or the trigram index of 0341, as the statistics fell: half a second
-    # for some hundred names, while the publication held the inventory lock and the next save waited for it.
+    # One name at a time by its whole primary key. The section comes as a joined value, not as a constant, so 0341's
+    # partial indexes, whose condition names it, cannot answer: a planner without statistics chose the folded one and
+    # read the whole alias section for each name. Matching the folded names as well made that index serve, but folded
+    # every name twice while the publication held the inventory lock and the next save waited for it.
     rows = connection.execute("""select entry.entry_key,entry.payload from unnest(%(names)s::text[]) wanted(name)
+        cross join unnest(array['alias_to_canonical']) part(section)
         cross join lateral (select entry_key,payload from library.local_relation_projection_entries
-          where library_id=%(library_id)s and section='alias_to_canonical' and entry_key=wanted.name limit 1) entry""",
+          where library_id=%(library_id)s and section=part.section and entry_key=wanted.name limit 1) entry""",
         {"library_id": library_id, "names": sorted(names)}).fetchall()
     return {row['entry_key']: row['payload'] for row in rows}
 

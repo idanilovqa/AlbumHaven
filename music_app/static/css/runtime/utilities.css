@@ -2071,6 +2071,8 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 }
 /* Content after the bar scrolls into view (keyboard focus, find) below it, never under it. */
 .edits-queue-tables * { scroll-margin-top: 72px; }
+/* The action cell as wide as its column: the states' words line up at its left edge, the buttons at its right. */
+.edits-queue-tables { --cdt-action-track: 100%; }
 .utility-problem-suggestion { user-select: none; touch-action: pan-y; }
 #utility-modal .utility-detail-header { grid-template-columns: var(--utility-detail-cover-size) minmax(0, 1fr) auto; }
 .utility-detail-summary { min-width: 0; overflow-wrap: anywhere; }

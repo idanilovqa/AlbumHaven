@@ -659,8 +659,7 @@ const EDITS_QUEUE_TABLE = {
     { key: 'summary', label: 'Change', visibility: 'mobile' },
     { key: 'actions', label: '', header: 'absent', action: true }],
   headers: 'visible', density: 'compact', overflow: 'local', mobile: 'grouped', mobileColumns: 'minmax(0,1fr) auto',
-  // The action cell as wide as its column: the states' words line up at its left edge, the buttons at its right.
-  mobileHeaders: 'hidden', frame: 'outline', actionTrackWidth: '100%',
+  mobileHeaders: 'hidden', frame: 'outline',
 };
 
 // A broken file that stayed after its approval says why beside its change, and keeps waiting.

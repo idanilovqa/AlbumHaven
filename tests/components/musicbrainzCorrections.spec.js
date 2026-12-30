@@ -1671,12 +1671,12 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
   expect(row.id, 'the row at the top is one of the long kind').toContain('case');
   expect(await strayed(row, nextPageArrives), 'a page arriving, the list at its end').toBeLessThanOrEqual(1);
 
-  await expect.poll(waiting, 'the long kind asks for the page after it').toBeGreaterThan(0);
   row = await place();
+  await expect.poll(waiting, 'its end on the screen, the long kind asks for the page after it').toBeGreaterThan(0);
   expect(await strayed(row, nextPageArrives), 'a page arriving, the kinds below on screen').toBeLessThanOrEqual(1);
 
-  await expect.poll(waiting, 'the long kind asks for the page after it').toBeGreaterThan(0);
   row = await place();
+  await expect.poll(waiting, 'its end on the screen, the long kind asks for the page after it').toBeGreaterThan(0);
   expect(await strayed(row, () => summary.click()), 'the kind below closed').toBeLessThanOrEqual(1);
   await expect(page.locator('[data-edits-queue-kind-group="punctuation"]')).not.toHaveAttribute('open', /.*/);
   expect(await strayed(row, () => summary.click()), 'the kind below opened').toBeLessThanOrEqual(1);

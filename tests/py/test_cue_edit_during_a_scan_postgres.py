@@ -66,7 +66,7 @@ def _library_with_a_sheet(fixture, *, image_length_stored=True):
 def _tracks(fixture):
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         return connection.execute("""
-            select track.track_key, track.title, segment.start_frame, program.revision_sha256
+            select track.id, track.track_key, track.title, segment.start_frame, program.revision_sha256
             from library.cue_track_segments segment
             join library.cue_programs program on program.id = segment.program_id and program.is_active
             join library.local_tracks track on track.id = segment.track_id
@@ -101,7 +101,7 @@ def _edit(fixture, ordinal, **edit):
         ),
         payload={"cue_segment_ref": track["track_key"], "base_revision_sha256": track["revision_sha256"], **edit},
     )
-    assert result["written_to_tags"] is True
+    assert result.get("written_to_tags", False) is edit.get("write_source", True)
 
 
 def _title_and_start_edited(fixture):
@@ -161,6 +161,40 @@ def test_live_a_cue_edit_is_written_into_its_sheet(watcher_repair_inventory):
     sheet = Path(image["path"]).with_name("image.cue").read_text(encoding="utf-8")
     assert 'TITLE "First, corrected"' in sheet and "INDEX 01 00:12:00" in sheet
     assert _shown(fixture) == _EDITED
+
+
+def test_live_an_edited_cue_track_keeps_its_record(watcher_repair_inventory):
+    """Loves, plays and saved loops belong to the track's record, and a title or a start changes its key."""
+    fixture = watcher_repair_inventory
+    _library_with_a_sheet(fixture)
+    before = [row["id"] for row in _tracks(fixture)]
+
+    _title_and_start_edited(fixture)
+
+    assert _shown(fixture) == _EDITED
+    assert [row["id"] for row in _tracks(fixture)] == before
+
+
+def test_live_an_edit_writes_no_other_tracks_kept_correction(watcher_repair_inventory):
+    """A correction an earlier refused edit left in the database waits there: another track's edit does not write
+    it into the file, and it is not lost either."""
+    fixture = watcher_repair_inventory
+    image = _library_with_a_sheet(fixture)
+    _edit(fixture, 1, write_source=False, kind="metadata", fields={"title": "Second, kept"})
+
+    _edit(fixture, 0, kind="metadata", fields={"title": "First, corrected"})
+
+    sheet = Path(image["path"]).with_name("image.cue").read_text(encoding="utf-8")
+    assert 'TITLE "First, corrected"' in sheet and "Second, kept" not in sheet
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        kept = connection.execute("""
+            select correction.payload #>> '{fields,title}' as title
+            from library.cue_corrections correction
+            join library.cue_programs program on program.id = correction.base_program_id and program.is_active
+            join library.cue_track_segments segment
+              on segment.program_id = program.id and segment.track_id = correction.track_id
+            where correction.status = 'active'""").fetchall()
+    assert [row["title"] for row in kept] == ["Second, kept"]
 
 
 @pytest.mark.parametrize("full", [True, False], ids=["full rescan", "ordinary scan"])

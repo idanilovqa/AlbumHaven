@@ -38,6 +38,12 @@ def _shown(tags, songs, **extra):
     return {(row["field"], row["track_number"]): bool(row.get("pair_proven")) for row in rows if row["mode"] == "review"}
 
 
+@pytest.mark.parametrize("tag,shows", [("Unknown Artist", True), ("[unknown]", True), ("", True), ("Sam Fixture", False)])
+def test_a_name_in_place_of_a_placeholder_shows_at_once_and_one_in_place_of_a_name_waits(tag, shows):
+    marks = _shown(["Sail Out"], ["Sail Out"], artist_name=tag, release_credit="Paper Lamps")
+    assert marks == {("album_artist", 0): shows}
+
+
 def test_no_song_title_shows_where_most_of_the_album_would_be_other_songs():
     songs = ["Low Water Song", "Ferry Bell", "Harbour Wall"]
     assert _shown(["Low Water Rising", "Window", "Harbour Wall"], songs) == {("title", 1): True, ("title", 2): False}

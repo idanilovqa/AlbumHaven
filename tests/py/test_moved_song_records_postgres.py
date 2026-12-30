@@ -413,7 +413,8 @@ def test_live_the_later_saves_of_a_stopped_save_are_read_by_path(
               f"run in {plan['Execution Time']:.2f} ms, {scanned_table_rows(plan['Plan'])} rows read")
     assert {row["path"]: row["written_whole"] for row in rows} == {f"other/{number}": True for number in range(1, 13)}
     assert "tag_edit_intents_changes_path_idx" in str(plan), plan
-    assert scanned_table_rows(plan["Plan"]) <= 20
+    # The record, and by each of its paths the later save and the record itself.
+    assert scanned_table_rows(plan["Plan"]) == 1 + 12 * 2
 
 
 def _album(fixture, count=3):

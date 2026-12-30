@@ -80,12 +80,13 @@ _PLAN_IN_A_TRIGGER = """
 
 
 def _rows_joined_by(node):
-    """How the plan joins the old rows with the new ones, and which changed rows are read below ``node``."""
-    read, joins = {node.get("Tuplestore Name")} - {None}, []
+    """How the plan joins the old rows with the new ones, and how often changed rows are read below ``node``. A plan
+    does not name the changed rows it reads: the statement reads the old ones once and the new ones once."""
+    read, joins = int(node["Node Type"] == "Named Tuplestore Scan"), []
     for child in node.get("Plans", []):
         below, found = _rows_joined_by(child)
-        read, joins = read | below, joins + found
-    if read == {"old_rows", "new_rows"} and not joins and "Join Type" in node:
+        read, joins = read + below, joins + found
+    if read == 2 and not joins and "Join Type" in node:
         joins = [(node["Node Type"], node["Join Type"])]
     return read, joins
 
@@ -108,15 +109,14 @@ def test_changed_rows_are_matched_once_whatever_the_session_updated_first(labell
     fixture = labelled_library
     album = _album(fixture, "Plain Album")
     _sql(fixture, _STORE, {**album, "reason": "length_conflict"})
-    both = {"old_rows", "new_rows"}
     [before] = (Path(__file__).resolve().parents[2] / "migrations" / "postgres").glob("0568_*.sql")
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         track_id = connection.execute("select min(track_id) as id from library.local_track_identities").fetchone()["id"]
         read, [(_node, join_type)] = _join_after_one_changed_row(connection, track_id)
-        assert (read, join_type) == (both, "Full")
+        assert (read, join_type) == (2, "Full")
         # The function before it compared each old row with each new one.
         connection.execute(before.read_text(encoding="utf-8"))
-        assert _join_after_one_changed_row(connection, track_id) == (both, [("Nested Loop", "Inner")])
+        assert _join_after_one_changed_row(connection, track_id) == (2, [("Nested Loop", "Inner")])
         connection.rollback()
 
         # The same session, one row and then all of them: the album is marked each time.

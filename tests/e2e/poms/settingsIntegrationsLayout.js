@@ -11,7 +11,7 @@ export class SettingsIntegrationsLayout extends BasePage {
   constructor(page, testInfo = null) {
     super(page, testInfo);
     this.detail = page.locator('#utility-problematic-detail');
-    this.firstHeading = this.detail.locator('h4').first();
+    this.headings = this.detail.locator('h4');
     this.problemDetailTitle = this.detail.locator('.utility-detail-section-title').first();
     this.galleryLabel = page.locator('#artist-groups .artist-subsection-label').first();
     this.galleryLine = this.galleryLabel.locator('.gallery-divider__line');

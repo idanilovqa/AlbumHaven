@@ -6467,6 +6467,8 @@ def _structural_tag_edit_groups(connection, paths, previous, updated, fields):
     paths = sorted(paths)
     if not paths or any(path not in previous or path not in updated for path in paths):
         return [paths], set(), set(), {}, {}
+    # Each file's path as the path type writes it, worked out once: the steps below ask for it many times.
+    written = {path: str(Path(path)) for path in paths}
     rows = connection.execute("""
         with edited_files as materialized (
           select files.private_path, files.track_id,
@@ -6489,16 +6491,16 @@ def _structural_tag_edit_groups(connection, paths, previous, updated, fields):
         left join lateral (select * from library.local_artists where id=albums.artist_id offset 0) owner on true
         where owners.owner_key='local-bootstrap-owner' and libraries.name='Local Library'
           and libraries.library_kind='local'
-    """, (sorted({value for path in paths for value in (path, str(Path(path)))}),)).fetchall()
-    by_path = {str(Path(row["private_path"])): row for row in rows}
+    """, (sorted({*written, *written.values()}),)).fetchall()
+    by_path = {written.get(row["private_path"], row["private_path"]): row for row in rows}
     for path in paths:
-        if (row := by_path.get(str(Path(path)))) is not None:
+        if (row := by_path.get(written[path])) is not None:
             _take_stored_kept_album(path, row.get("kept_loose_album"), previous, updated,
                                     folder_albums={by: row.get(by) for by in (BY_NAMES, BY_MATCH)})
     delta_fields = _structural_changed_fields(previous, updated)
     track_fields = {}
     for path in paths:
-        row = by_path.get(str(Path(path)))
+        row = by_path.get(written[path])
         if row is not None:
             track_fields.setdefault(row['track_id'], set()).update(delta_fields[path])
     inventory_only = fields <= _TARGETED_INVENTORY_EDIT_FIELDS or (
@@ -6509,22 +6511,23 @@ def _structural_tag_edit_groups(connection, paths, previous, updated, fields):
     )
     def destination_identity(path):
         new = updated[path]
-        persisted = by_path.get(str(Path(path)), {})
+        persisted = by_path.get(written[path], {})
         if inventory_only:
             return (persisted.get("album_id"),)
         owner = new.get("album_artist") or persisted.get("album_owner") or new.get("artist")
         return (persisted.get("album_id"), _key(joined_album_name(new)), _key(owner),
                 str(new.get("year") or "") if "year" in fields else None,
                 _key(new.get("edition")), normalize_exception_value(new.get("exception_type")))
+    destinations = {path: destination_identity(path) for path in paths}
     desired_by_track = {}
     identity_repairs = {}
     for path in paths:
-        row = by_path.get(str(Path(path)))
+        row = by_path.get(written[path])
         if row is None:
             continue
         track_id = row["track_id"]
         delta_fields[path] = track_fields[track_id]
-        desired = (destination_identity(path),
+        desired = (destinations[path],
                    tuple(str(updated[path].get(field) or "") for field in sorted(delta_fields[path])))
         identity_metadata = _structural_file_entry_delta(
             previous[path], updated[path], required_fields={'artist', 'artists', 'album_artist', 'album'})
@@ -6548,7 +6551,7 @@ def _structural_tag_edit_groups(connection, paths, previous, updated, fields):
         return [paths], source_ids, source_keys, delta_fields, identity_repairs
     groups = {}
     for path in paths:
-        groups.setdefault(destination_identity(path), []).append(path)
+        groups.setdefault(destinations[path], []).append(path)
     return list(groups.values()), source_ids, source_keys, delta_fields, identity_repairs
 
 

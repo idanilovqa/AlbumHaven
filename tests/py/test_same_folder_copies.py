@@ -210,6 +210,17 @@ def test_a_disc_folder_is_read_from_any_path_as_the_path_type_reads_it_without_b
     assert disc_folder_number(path) == (int(named.group(1)) if named else None)
 
 
+def test_the_songs_of_a_folder_share_one_reading_of_its_disc_number(monkeypatch):
+    read = []
+    monkeypatch.setattr(library_service, "disc_folder_number", lambda path: read.append(path) or disc_folder_number(path))
+
+    get_album_duplicate_sources(Album(
+        key="larkspur profundo::the lanterns followed us", name="The Lanterns Followed Us",
+        album_artist="Larkspur Profundo", tracks=[*_disc("CD1", disc=1), *_disc("CD2", disc=1)]))
+
+    assert [Path(path).parent.name for path in read] == ["CD1", "CD2"]
+
+
 def test_folder_duplicates_keep_their_unlabelled_folder_tabs():
     sources = _sources([
         *_copy("mp3"),

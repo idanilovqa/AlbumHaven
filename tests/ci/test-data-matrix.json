@@ -71998,6 +71998,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/problematicFilesVirtualFocus.spec.js",
+    "case": "a strip that scrolls sideways, closed while scrolled on, keeps its rows and opens at its place",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "problematic-files-strip-reopens-at-its-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicFilesVirtualFocus.spec.js",
     "case": "scroll and resize retain focused row identity within unchanged and overlapping windows",
     "profile": null,
     "setupScope": "suite",

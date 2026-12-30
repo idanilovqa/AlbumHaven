@@ -482,6 +482,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
 
 def pytest_terminal_summary(terminalreporter) -> None:
+    terminalreporter.write_line(f"ZZ statements that patched the gallery with both functions: {_NOTED['patches']}; differences: {_NOTED['differences']}")
     """How the shared migrated baseline served this run: resets that only emptied rows, and replays by reason."""
     isolated_postgres = sys.modules.get("tests.e2e.support.isolatedPostgres")
     resets = getattr(isolated_postgres, "BASELINE_RESETS", None)
@@ -1019,3 +1020,36 @@ def whole_alias_maps_bridge(monkeypatch):
         return whole_from_sql(connection)
 
     monkeypatch.setattr(browse.PostgresLibraryBrowseRepository, "_load_keyed_alias_maps", keyed)
+
+
+# ---- A check of a throwaway branch, never merged: the app puts a refused publication off, so a difference between the
+# two patches (migration 9985) is noted here as well, where no savepoint hides it.
+def _note_patches():
+    import psycopg
+
+    noted = {"patches": 0, "differences": []}
+    make_error, execute = psycopg.errors.error_from_result, psycopg.Cursor.execute
+
+    def error_from_result(*args, **kwargs):
+        error = make_error(*args, **kwargs)
+        if "ZZ the two patches differ" in str(error):
+            noted["differences"].append(str(error)[:1500])
+        return error
+
+    def counted(self, query, *args, **kwargs):
+        result = execute(self, query, *args, **kwargs)
+        noted["patches"] += "patch_gallery_membership(" in str(query)
+        return result
+
+    psycopg.errors.error_from_result = error_from_result
+    psycopg.Cursor.execute = counted
+    return noted
+
+
+_NOTED = _note_patches()
+
+
+@pytest.fixture(autouse=True)
+def _patches_are_alike():
+    yield
+    assert not _NOTED["differences"], _NOTED["differences"]

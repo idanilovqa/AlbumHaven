@@ -280,6 +280,18 @@ test('an album artist and all its tracks\' artists changing alike are one row, a
   assert.match(text(detail.innerHTML), /Album artist: a different name.*5/, 'the heading counts the changes the server joined');
 });
 
+test('a heading counts an album standing in both sections once', async () => {
+  const kinds = (albums, rows, extra = {}) => ({ kinds: [{ kind: 'case', albums, rows, ...extra }], pages: {} });
+  const heading = async (applied) => {
+    const { context } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=all': { status: 200, body: { section: 'all',
+      write_count: 0, settings: APPLIED.settings, sections: { applied, review: kinds(2, 5) } } } });
+    await context.loadUtilityEditsQueue(true);
+    return vm.runInContext('editsQueueKindCount(editsQueue.kinds[0])', context);
+  };
+  assert.equal(await heading(kinds(3, 4, { in_both: 1 })), '4 albums, 9 changes');
+  assert.equal(await heading(kinds(3, 4)), '5 albums, 9 changes', 'until every album is stored so, as before');
+});
+
 test('changes the server does not join stay rows of their own, and so do joined ones once the album artist is decided apart', async () => {
   const apart = openedWithPair(artistPair(false));
   await apart.context.loadUtilityEditsQueue(true);

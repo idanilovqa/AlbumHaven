@@ -158,6 +158,17 @@ def test_a_searched_queue_counts_and_lists_everything_it_found_in_one_read_and_w
     assert SEARCH_ROW_LIMIT <= 200, "a search stays within the queue read's row budget"
 
 
+def test_a_found_album_waiting_and_applied_under_one_kind_is_told_so_that_its_heading_counts_it_once():
+    repository = Repository([_album("review", "case", "a"), _album("applied", "case", "a", 2), _album("applied", "case", "b"),
+                             _album("review", "spacing", "b"), _album("applied", "spacing", "c")])
+
+    found = MusicBrainzCorrectionService(repository, now=lambda: NOW).edits_queue_sections(query="harbor")["sections"]
+
+    assert found["applied"]["kinds"] == [{"kind": "case", "albums": 2, "rows": 3, "in_both": 1},
+                                         {"kind": "spacing", "albums": 1, "rows": 1}]
+    assert all("in_both" not in group for group in found["review"]["kinds"])
+
+
 def test_a_search_that_finds_nothing_lists_no_kind_and_an_empty_box_searches_nothing():
     service = MusicBrainzCorrectionService(Repository([]), now=lambda: NOW)
 

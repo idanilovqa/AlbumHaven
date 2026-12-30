@@ -2031,7 +2031,8 @@ function applyEditsQueueCounts(payload) {
   applyEditsQueueWriteState(payload);
 }
 
-// Each kind once, waiting for approval first, its counts summed over the sections holding it.
+// Each kind once, waiting for approval first, its counts summed over the sections holding it; an album standing in both
+// (in_both) is counted once.
 function applyEditsQueueSections(payload) {
   EDITS_QUEUE_SECTIONS.forEach((section) => {
     editsQueue.sections[section] = Array.isArray(payload.sections?.[section]?.kinds) ? payload.sections[section].kinds : [];
@@ -2051,7 +2052,7 @@ function mergeEditsQueueKinds() {
   const kinds = new Map();
   [...EDITS_QUEUE_SECTIONS, EDITS_QUEUE_DEVICE].forEach((section) => (editsQueue.sections[section] || []).forEach((group) => {
     const merged = kinds.get(group.kind) || { kind: group.kind, albums: 0, rows: 0, sections: [] };
-    merged.albums = merged.albums === null || group.albums === null ? null : merged.albums + Number(group.albums || 0);
+    merged.albums = merged.albums === null || group.albums === null ? null : merged.albums + Number(group.albums || 0) - Number(group.in_both || 0);
     merged.rows += Number(group.rows || 0);
     merged.sections.push(section);
     kinds.set(group.kind, merged);

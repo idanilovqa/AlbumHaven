@@ -152,7 +152,7 @@ class _Library:
             # Every fill is complete and no group has left; the decisions since the last refresh moved totals.
             return _Result([{"left_groups": False, "left_written": False, "left_loose": False,
                              "loose_capitals": False, "search_texts": False,
-                             "flat_order": False, "states": False, "state_counts": True}])
+                             "flat_order": False, "states": False, "both_sections": False, "state_counts": True}])
         self.counts.candidate_rows += self._reached(sql, params)
         if "%(after_artist)s" in sql:
             return _Result([] if "track_id" in sql else [

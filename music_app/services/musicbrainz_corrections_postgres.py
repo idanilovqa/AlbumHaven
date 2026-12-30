@@ -24,7 +24,8 @@ from time import sleep
 from typing import Any
 
 from music_app.services import (
-    edits_queue_flat_order, edits_queue_states, foreground_requests, loose_track_capitals, musicbrainz_rules_refresh)
+    edits_queue_both_sections, edits_queue_flat_order, edits_queue_states, foreground_requests, loose_track_capitals,
+    musicbrainz_rules_refresh)
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
@@ -1268,6 +1269,16 @@ _STORE_GROUPS_SQL = _listed_sql(named=True, states=True) + f"""
         and listed.stored_state <> '{edits_queue_states.UNDONE_WAITED}'
       group by listed.library_id, listed.album_key, listed.section, listed.grouping, listed.leaves_at, listed.sort_title, listed.flat_artist, listed.flat_title
       union all
+      -- One that stands in both sections, so that a heading counts it once (0986).
+      select listed.library_id, listed.album_key, '{edits_queue_both_sections.BOTH}', listed.grouping,
+             listed.sort_title, listed.flat_artist, listed.flat_title, 1,
+             {edits_queue_both_sections.LEAVES_AT_SQL.format(row="listed")}, 1::smallint
+      from listed
+      where not listed.cleared and listed.leaves_at > %(now)s
+        and listed.stored_state <> '{edits_queue_states.UNDONE_WAITED}'
+      group by listed.library_id, listed.album_key, listed.grouping, listed.sort_title, listed.flat_artist, listed.flat_title
+      having {edits_queue_both_sections.IN_BOTH_SQL.format(row="listed")}
+      union all
       select listed.library_id, listed.album_key, '{WRITE_SECTION}', '{WRITE_GROUP}',
              listed.sort_title, listed.flat_artist, listed.flat_title, count(*)::integer, 'infinity', 1::smallint
       from listed
@@ -1453,6 +1464,7 @@ _UPKEEP_DUE_SQL = _active_library_cte() + f"""
            {_fill_due_sql(_ALL_LIBRARIES_SQL, SEARCH_FILL_REASON)} as search_texts,
            {_fill_due_sql(_ALL_LIBRARIES_SQL, edits_queue_flat_order.FILL_REASON)} as flat_order,
            {_fill_due_sql("active_library", edits_queue_states.FILL_REASON)} as states,
+           {_fill_due_sql("active_library", edits_queue_both_sections.FILL_REASON)} as both_sections,
            exists (select 1 from library.musicbrainz_correction_state_counts
                    group by library_id, section, grouping, leaves_at
                    having count(*) > 1 or sum(row_count) = 0) as state_counts;
@@ -1465,6 +1477,7 @@ _KIND_COUNTS_SQL = _active_library_cte() + f"""
     join active_library on active_library.library_id = counts.library_id
     where (counts.section = any(%(sections)s::text[]) or (counts.section = '{WRITE_SECTION}' and counts.grouping = {_WRITE_GROUP_SQL}))
       and counts.leaves_at > %(now)s
+      and (counts.section <> '{edits_queue_both_sections.BOTH}' or {edits_queue_both_sections.READY_SQL})
     group by counts.section, counts.grouping
     having sum(counts.album_count) > 0
     order by counts.section, counts.grouping;
@@ -2957,6 +2970,8 @@ class MusicBrainzCorrectionsPostgresRepository:
             self._fill_flat_order(connection)
         if due["states"]:
             self._fill_states(connection)
+        if due["both_sections"]:
+            self._fill_both_sections(connection)
         if any(due.values()):  # The work above moves totals, too.
             self._fold_state_counts(connection)
 
@@ -3034,6 +3049,21 @@ class MusicBrainzCorrectionsPostgresRepository:
                     edits_queue_states.join_titles(connection, album_keys)
                     recount_albums(connection, album_keys)
                 edits_queue_states.move_fill_on(connection, run_id, album_keys)
+
+    @staticmethod
+    def _fill_both_sections(connection: Any) -> None:
+        """The one-time fill of the albums in both sections (0986), a batch per transaction. No read waits for it."""
+        active_library = _active_library_cte()
+        added: list[dict] | None = []
+        while added is not None:
+            foreground_requests.step_aside()
+            with _transaction(connection):
+                # Counted before the lock: a user's change never waits for it.
+                unopened = edits_queue_both_sections.unopened_fill(connection, active_library=active_library)
+                connection.execute(_LOCK_SQL)
+                added = edits_queue_both_sections.fill_batch(
+                    connection, unopened=unopened, active_library=active_library, now=_utc_now())
+                _compact_counts(connection, added or [])
 
     @staticmethod
     def _fold_state_counts(connection: Any) -> None:
@@ -3132,11 +3162,16 @@ class MusicBrainzCorrectionsPostgresRepository:
 
     def kinds(self, *, sections: tuple[str, ...]) -> tuple[dict[str, list[dict[str, object]]], int]:
         """Each section's groups with their album and row counts, and how many rows Write to files writes: the
-        approved ones, and with "Write in tags" those applied automatically."""
+        approved ones, and with "Write in tags" those applied automatically. Of two sections the applied one's groups
+        say how many of their albums also wait for approval (``in_both``), once every album is stored so (0986)."""
+        both = edits_queue_both_sections.BOTH
+        asked = [*sections, both] if len(sections) > 1 else [*sections]
         with self._connect_for_page(self._database_url) as connection:
             counted = [_row_mapping(row) for row in connection.execute(
-                _KIND_COUNTS_SQL, {"sections": list(sections), "may_write": self._may_write, "now": _utc_now()}).fetchall()]
-        return ({section: [{field: row[field] for field in ("kind", "albums", "rows")} for row in counted
+                _KIND_COUNTS_SQL, {"sections": asked, "may_write": self._may_write, "now": _utc_now()}).fetchall()]
+        in_both = {row["kind"]: {"in_both": row["albums"]} for row in counted if row["section"] == both}
+        return ({section: [{**{field: row[field] for field in ("kind", "albums", "rows")},
+                            **(in_both.get(row["kind"], {}) if section == "applied" else {})} for row in counted
                            if row["section"] == section] for section in sections},
                 sum(int(row["rows"]) for row in counted if row["section"] == WRITE_SECTION))
 

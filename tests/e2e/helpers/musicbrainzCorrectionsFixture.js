@@ -80,8 +80,8 @@ with psycopg.connect(database_url, row_factory=dict_row) as connection:
              "tier": "cautious" if number(row["album_key"]) == 0 or applied_end < number(row["album_key"]) <= held_end
              else None} for row in albums]
     connection.execute(
-        "insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
-        " select rows.release_group, 'Fixture', now()"
+        "insert into integration.musicbrainz_release_groups (mbid, title, primary_type, refreshed_at)"
+        " select rows.release_group, 'Fixture', 'Album', now()"
         " from jsonb_to_recordset(%s::jsonb) as rows(release_group uuid) on conflict (mbid) do nothing",
         (json.dumps(rows),))
     connection.execute(

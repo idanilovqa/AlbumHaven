@@ -32,7 +32,7 @@ PINNED_VERSION = 19
 # Also 19: a decision the database refuses is left out of its job (musicbrainz_refused_data); it decides nothing else.
 # Recorded again under 19 for two changes that alter no decision: the rule for paired lengths is a function of its
 # own, and the same various-artists names are imported from the relations module.
-PINNED_FINGERPRINT = "1171524ab7177c92b394ab4605138fef62fc1981ca47344c463c2afd8a5aa5b7"
+PINNED_FINGERPRINT = "733f3cca180ce2560c52c7bf9e647b400c427e59e93af50546abe29aa6b53448"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

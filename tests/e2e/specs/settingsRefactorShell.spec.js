@@ -165,9 +165,9 @@ test('FTC-SETTINGS-S01 six tabs preserve keyboard wrapping and joined Close hit 
   page, freshBrowserSession, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions,
 }) => {
   const shell = await openProblems({ page, galleryActions, settingsModalAppBarActions, utilityTabBarActions, utilityProblematicFilesActions });
-  // Settings → Edits Queue stands after Problematic Files.
-  const keys = ['problematic-files', 'edits-queue', 'rules', 'loops', 'log-history', 'integrations', 'appearance'];
-  await expect(shell.tabs).toHaveCount(7);
+  // Settings → Edits Queue stands after Problematic Files, and MusicBrainz editor after it.
+  const keys = ['problematic-files', 'edits-queue', 'contributions', 'rules', 'loops', 'log-history', 'integrations', 'appearance'];
+  await expect(shell.tabs).toHaveCount(8);
   await expect(shell.androidTab).toBeHidden();
   for (const key of keys) {
     await shell.tab(key).click();

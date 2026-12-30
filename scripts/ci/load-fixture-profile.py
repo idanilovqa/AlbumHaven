@@ -2312,6 +2312,48 @@ def prepare_deploy_state(database_url: str) -> None:
         raise RuntimeError("Fixture deploy step did not become ready")
 
 
+# The released functional library states its families as links guessed from folders, which migration 0624 removes
+# from every library. The profile loads after the migrations, so the loader removes them and links the same
+# families as the library's owner does, by hand (isolatedLibraryApp.py LINKED_ARTIST_FAMILIES, by fixture key).
+_FOLDER_FAMILY_SOURCES = ("folder_derived_runtime", "folder_derived_current_v11")
+_FUNCTIONAL_LINKED_FAMILIES = (
+    ("neal-morse", "neal-band", "neal-resonance", "morse-portnoy-george", "transatlantic"),
+    ("flower-kings", "agents-of-mercy", "roine-stolt"),
+    ("double-space-family", "double-space-relative"),
+    ("control-lead", "control-partner"),
+)
+
+
+def link_functional_artist_families(connection: Any, profile: str) -> None:
+    """Replace the functional library's folder guesses with hand-made links: every artist of a family to each of
+    its others, both ways. Another profile keeps its links."""
+    if profile != "functional-core":
+        return
+    connection.execute(
+        """
+        delete from library.local_artist_family_links links using library.libraries l
+        where l.metadata->>'profile'=%s and links.library_id=l.id and links.source_family=any(%s::text[])
+        """,
+        (profile, list(_FOLDER_FAMILY_SOURCES)),
+    )
+    for family in _FUNCTIONAL_LINKED_FAMILIES:
+        linked = connection.execute(
+            """
+            insert into library.local_artist_family_links (library_id, artist_id, related_artist_id, source_family)
+            select l.id, artist.id, related.id, 'manual'
+            from library.libraries l
+            join library.local_artists artist on artist.library_id=l.id
+              and artist.metadata->>'fixture_artist_key'=any(%s::text[])
+            join library.local_artists related on related.library_id=l.id and related.id <> artist.id
+              and related.metadata->>'fixture_artist_key'=any(%s::text[])
+            where l.metadata->>'profile'=%s
+            """,
+            (list(family), list(family), profile),
+        ).rowcount
+        if linked != len(family) * (len(family) - 1):
+            raise ValueError(f"fixture artist family is not fully loaded: {', '.join(family)}")
+
+
 def load_fixture_profile(
     *,
     fixture_root: Path,
@@ -2418,6 +2460,8 @@ def load_fixture_profile(
                 definition["counts"],
                 definition["namedScenarioAssertions"],
             )
+            # After every check of what the released seed holds.
+            link_functional_artist_families(connection, profile)
     if relation_projection == "ready":
         prepare_relation_projection(database_url)
     elif relation_projection == "deploy":

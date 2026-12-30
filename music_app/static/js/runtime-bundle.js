@@ -19944,6 +19944,10 @@ function isLeftOutOfAndroidNativeQueue(track) {
   return androidNativePlayback.leftOut.has(androidNativeReferenceIdentity(track));
 }
 
+function androidNativeQueueLeavesSongsOut() {
+  return androidNativePlayback.leftOut.size > 0;
+}
+
 
 
 function androidNativeListenKey(item) {
@@ -70242,19 +70246,20 @@ function currentQueueIndex() {
 }
 
 
-function compactQueueTarget(offset) {
+function compactQueueTarget(index, offset) {
   const tracks = state.player.playbackQueue?.tracks || [];
-  const index = currentQueueIndex();
   if (index < 0) return -1;
   let target = index + offset;
-  while (typeof isLeftOutOfAndroidNativeQueue === 'function' && tracks[target]
-      && isLeftOutOfAndroidNativeQueue(tracks[target])) target += offset;
-  return tracks[target] ? target : -1;
+  if (typeof androidNativeQueueLeavesSongsOut === 'function' && androidNativeQueueLeavesSongsOut()) {
+    while (tracks[target] && isLeftOutOfAndroidNativeQueue(tracks[target])) target += offset;
+  }
+  return target >= 0 && target < tracks.length ? target : -1;
 }
 
 async function playCompactQueueOffset(offset) {
   const queue = state.player.playbackQueue;
-  const targetIndex = compactQueueTarget(offset);
+  const index = currentQueueIndex();
+  const targetIndex = compactQueueTarget(index, offset);
   if (targetIndex < 0) return;
   const track = queue.tracks[targetIndex];
   const selection = { queue, index: targetIndex, path: String(track?.path || '') };
@@ -70334,9 +70339,10 @@ function syncCompactPlayerUi(snapshot = {}) {
     els.play.disabled = !hasTrack || unplayable || (locked && !elsewhere);
   }
   const queue = state.player.playbackQueue;
-  const controls = resolveCompactQueueControls({ queueLength: queue?.tracks?.length || 0, currentIndex: currentQueueIndex() });
-  if (els.previous) els.previous.disabled = controls.previousDisabled || locked || compactQueueTarget(-1) < 0;
-  if (els.next) els.next.disabled = controls.nextDisabled || locked || compactQueueTarget(1) < 0;
+  const index = currentQueueIndex();
+  const controls = resolveCompactQueueControls({ queueLength: queue?.tracks?.length || 0, currentIndex: index });
+  if (els.previous) els.previous.disabled = controls.previousDisabled || locked || compactQueueTarget(index, -1) < 0;
+  if (els.next) els.next.disabled = controls.nextDisabled || locked || compactQueueTarget(index, 1) < 0;
 }
 
 function initCompactPlayer() {

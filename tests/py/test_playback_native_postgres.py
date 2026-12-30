@@ -163,6 +163,39 @@ def test_a_song_not_in_the_library_gets_no_reference_and_the_others_keep_theirs(
         assert secret_path not in text and fixture.paths[0] not in text
 
 
+def test_a_hundred_songs_of_which_fifty_are_gone_are_read_in_two_statements(playback_inventory):
+    from music_app.services.playback_references import PlaybackReferenceService
+
+    fixture = playback_inventory
+    entries = [fixture.entry(f"Owner/Hundred/{index:03}.flac", album="Hundred") for index in range(75)]
+    fixture.seed(*entries, startup_baseline=False)
+    paths = [entry["path"] for entry in entries]
+    # Of the fifty gone, half are in the library without their file and half are not in it at all.
+    for path in paths[50:]:
+        Path(path).unlink()
+    paths += [str(Path(paths[0]).with_name(f"{index:03}.flac")) for index in range(75, 100)]
+    statements = []
+
+    @contextmanager
+    def counted(url):
+        with isolatedPostgres._connect(url) as connection:
+            def execute(sql, params):
+                statements.append(sql)
+                return connection.execute(sql, params)
+
+            yield SimpleNamespace(execute=execute)
+
+    service = PlaybackReferenceService(fixture.config, connect=counted)
+    issued = service.issue_batch(
+        fixture.actor, [{"clientKey": str(index), "path": path} for index, path in enumerate(paths)])["tracks"]
+    assert len(statements) == 2, "the membership check and one read for every song"
+    assert [item["clientKey"] for item in issued] == [str(index) for index in range(100)]
+    assert [index for index, item in enumerate(issued) if item["playbackRef"]] == list(range(50))
+    assert [index for index, item in enumerate(issued) if "resumeToken" in item] == list(range(75))
+    for index in (0, 49):
+        assert str(service.resolve(fixture.actor, issued[index]["playbackRef"])) == paths[index]
+
+
 def test_a_song_of_another_library_is_answered_exactly_as_one_that_does_not_exist(playback_inventory):
     fixture = playback_inventory
     service = reference_service(fixture, lambda: datetime.now(timezone.utc))

@@ -93,7 +93,9 @@ test('FTC-MBID-080 a whole Write to files is one entry in Log History, and its o
     await utilityTabBarActions.openTab('log-history');
     await utilityLogHistoryActions.waitForReady();
     await utilityLogHistoryActions.selectEntryByAction('MusicBrainz changes written', { timeout: 30_000 });
-    expect(await utilityLogHistoryActions.readVisibleHistoryText()).toContain('4 changes written to 2 albums.');
+    const written = await utilityLogHistoryActions.readVisibleHistoryText();
+    expect(written).toContain('4 changes written to 2 albums.');
+    expect(written).not.toContain('Files: 0');
     await utilityLogHistoryActions.undoSelectedWrite({ timeout: 120_000 });
     expect(await readAllTitles()).toEqual([TAGGED, TAGGED]);
     expect(await utilityLogHistoryActions.readVisibleHistoryText()).toContain('4 changes put back.');

@@ -275,7 +275,7 @@ class MusicBrainzWriteRuns:
             if int(run["writes"]) < 2:
                 connection.execute(_END_SQL, params)
                 return
-            entry = history.entry("musicbrainz_write_run", album={}, message=written_text(run),
+            entry = history.entry("musicbrainz_write_run", album={}, files=None, message=written_text(run),
                                   count=int(run["written"]),
                                   undo_ref=f"run:{run_id}" if int(run["without_undo"]) < int(run["writes"]) else None)
             connection.execute(f"with {APPEND_CTE} {_END_SQL}", {**params, **append_params(entry, scope=history.scope(
@@ -334,7 +334,8 @@ class MusicBrainzWriteRuns:
             run = dict(found)
             notes = list(run["notes"] or [])
             text = undone_text(int(run["undo_back"]), notes, int(run["total"]))
-            entry = history.entry("musicbrainz_write_run_undo", album={}, message=text, count=int(run["undo_back"]))
+            entry = history.entry("musicbrainz_write_run_undo", album={}, files=None, message=text,
+                                  count=int(run["undo_back"]))
             connection.execute(f"with {APPEND_CTE} {_END_UNDO_SQL}", {
                 "run_id": run_id, "now": now, "note": text, **append_params(entry, scope=history.scope(
                     library_id=int(run["library_id"]), account_id=run["undo_account_id"]))})

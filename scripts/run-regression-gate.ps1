@@ -379,6 +379,18 @@ if ($Gate -eq 'focused') {
             Invoke-Checked { & $functionalRunner -Plan $Plan -Lane $replayedLane.name @functionalCommon } "Functional $PlanJob lane $($replayedLane.name)"
         }
     }
+    # Run-only, never merged: selected-artist alone compares this commit with main, in turns.
+    if ($focusedTargets.Count -eq 1 -and $focusedTargets[0] -ceq 'selected-artist') {
+        Invoke-Checked {
+            & (Join-Path $PSScriptRoot 'ci\compare-cold-home.ps1') `
+                -HeadRoot $repositoryRoot `
+                -FixtureRoot (Get-ProfileRoot 'synthetic-production-library') `
+                -PythonPath $PythonPath `
+                -Pgbin $Pgbin `
+                -PostgresMajor $PostgresMajor
+        } 'Cold Home in turns'
+        Complete-Gate
+    }
     # One performance shard per fixture profile and mode, each run the way PR Gates runs that kind of target.
     # Shard names are numbered: they also name the shard's databases, whose suffix is capped at 39 characters.
     $targetGroups = @($focusedTargets | Group-Object { "$($targetProfiles[$_])|$($targetModes[$_])|$($targetSeedProfiles[$_])" })

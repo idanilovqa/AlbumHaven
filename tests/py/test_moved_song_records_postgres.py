@@ -546,8 +546,8 @@ def test_live_a_new_record_with_a_kept_tag_or_an_answered_correction_is_not_empt
         assert moved_track_files._with_user_data(connection, [kept, matched]) == set()
         connection.execute(
             """insert into library.local_album_tag_exceptions (library_id, album_key, field, local_track_id, user_value,
-                 musicbrainz_value, release_mbid, created_at)
-               select t.library_id, a.album_key, 'title', t.id, 'Mine', 'Theirs', %(release)s, now()
+                 musicbrainz_value, release_mbid, origin, created_at)
+               select t.library_id, a.album_key, 'title', t.id, 'Mine', 'Theirs', %(release)s, 'confirmed_edit', now()
                from library.local_tracks t join library.local_albums a on a.id = t.album_id where t.id = %(kept)s""", ids)
         assert moved_track_files._with_user_data(connection, [kept, matched]) == {kept}
         connection.execute("""update library.local_track_musicbrainz_corrections set decision = 'approved'

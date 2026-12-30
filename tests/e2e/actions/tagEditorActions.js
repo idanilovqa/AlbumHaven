@@ -501,6 +501,12 @@ export class TagEditorActions {
     await expect(this.tagEditor.trackNameInput).toHaveValue(expectedTrackName);
   }
 
+  // The Genre field shows the tag's own spelling, and no style changes its capitals.
+  async expectGenreShownAs(genre) {
+    await expect(this.tagEditor.genreInput).toHaveValue(genre);
+    await expect(this.tagEditor.genreInput).toHaveCSS('text-transform', 'none');
+  }
+
   async setGenre(genre) {
     const expectedGenre = String(genre || '').trim();
     if (!expectedGenre) {

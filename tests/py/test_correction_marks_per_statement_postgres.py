@@ -44,6 +44,8 @@ def _former_triggers():
 def _marks(connection):
     """The album of each mark each statement leaves, from none."""
     seen = {}
+    # It marks an album whose songs move too, for its other local editions (0766).
+    connection.execute("alter table library.local_tracks disable trigger local_tracks_other_edition_moved")
     for name, statement in STATEMENTS.items():
         connection.execute("delete from library.musicbrainz_correction_refresh_marks")
         connection.execute(statement)

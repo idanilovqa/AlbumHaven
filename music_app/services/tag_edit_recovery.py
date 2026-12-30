@@ -249,6 +249,7 @@ def _app_owned_override(values: dict[str, object]) -> object:
 def reconcile_unfinished_tag_edit_intents_on_startup(runtime: object) -> dict[str, int]:
     """Recover only journals whose owning writer session has released its lease."""
     from music_app.services.library_roots import library_root_cache_identity
+    from music_app.services.tag_edit_catch_up import wait_for_the_library
     from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
 
     config = getattr(runtime, "config")
@@ -265,13 +266,15 @@ def reconcile_unfinished_tag_edit_intents_on_startup(runtime: object) -> dict[st
         ) as claimed:
             if claimed is None:
                 continue
-            result = _reconcile_claimed_tag_edit_intent(runtime, repository, claimed)
+            result = _reconcile_claimed_tag_edit_intent(runtime, repository, claimed, at_start=True)
+            if result.get("waiting"):
+                wait_for_the_library(config, str(candidate["id"]))
             for key, count in result.items():
                 summary[key] = summary.get(key, 0) + count
     return summary
 
 
-def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
+def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent, *, at_start=False):
     from music_app.services.cache import persist_structural_tag_edit_for_config
     from music_app.services.scan_cache_persistence import TARGETED_TAG_EDIT_FIELDS, select_scan_cache_adapter
     from music_app.services.library_roots import iter_library_root_paths, resolve_media_path_within_roots
@@ -321,6 +324,10 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
             resolved_recovery_paths[raw_path] = found
         else:
             unsaved_paths.append(raw_path)
+    if _songs_may_have_moved(changes, resolved_recovery_paths, set(unsaved_paths), repository, at_start=at_start):
+        # The record takes the songs' new paths when the library finds them (moved_track_files), and is settled then.
+        logger.info("Tag edit recovery waits for the library to find %s moved file(s)", len(changes))
+        return {"completed": 0, "rolled_back": 0, "reconciled_external": 0, "failed": 0, "waiting": 1}
     # A file renamed since the save lies elsewhere, and its path holds another song: that one is never written.
     replaced = _paths_holding_another_song(
         changes, resolved_recovery_paths, select_scan_cache_adapter(config), logger,
@@ -487,6 +494,31 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
         summary.get("left_alone", 0),
     )
     return summary
+
+
+def _songs_may_have_moved(
+    changes: list[dict[str, object]], files: Mapping[str, Path], missing: set[str], repository: object, *, at_start: bool,
+) -> bool:
+    """None of the record's files is at its place, and the library does not know yet what became of one of them: it
+    still holds that file there. Once it has missed one, the file may still be found elsewhere until the next start.
+    A record with a file at its place is settled now: a later save of that file must not be put back."""
+    from music_app.services.edited_songs import file_number
+    from music_app.services.storage_devices import file_identity
+
+    numbers: dict[str, str] = {}
+    for change in changes:
+        path = str(change["path"])
+        if not change["file_number"]:
+            return False
+        if path not in missing:
+            try:
+                number = file_number(file_identity(files[path], files[path].stat()))
+            except (KeyError, OSError):
+                return False  # Its folder is away, or it cannot be reached: the recovery reports it.
+            if not number or number == change["file_number"]:
+                return False
+        numbers[path] = str(change["file_number"])
+    return bool(numbers) and bool(repository.files_known_at(numbers, also_missed=not at_start))
 
 
 def _paths_holding_another_song(

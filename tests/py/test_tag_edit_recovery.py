@@ -829,7 +829,8 @@ def test_startup_recovery_claims_one_intent_at_a_time_before_reconciling(monkeyp
         def load_snapshot(self, *_args):
             events.append(("snapshot", None))
             return {}, None, {}, None, None
-    def reconcile(_runtime, _repository, claimed):
+    def reconcile(_runtime, _repository, claimed, *, at_start):
+        assert at_start
         events.append(("reconcile", claimed["id"]))
         return {"completed": 1, "rolled_back": 0, "reconciled_external": 0, "failed": 0}
     monkeypatch.setattr(tag_edit_intents_postgres, "PostgresTagEditIntentRepository", Repository)

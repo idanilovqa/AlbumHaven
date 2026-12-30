@@ -310,6 +310,14 @@ class PostgresTagEditIntentRepository:
             )
         return [_intent_from_row(row) for row in rows]
 
+    def files_known_at(self, numbers: Mapping[str, str], *, also_missed: bool) -> set[str]:
+        """The paths where the library still holds exactly this file (path to file number), and with [also_missed]
+        those it found deleted there since."""
+        with self._connect_to_database() as connection:
+            rows = connection.execute(_files_known_at_sql(), {
+                "paths": sorted(numbers), "numbers": _jsonb(dict(numbers)), "also_missed": also_missed}).fetchall()
+        return {str(_row_mapping(row)["private_path"]) for row in rows}
+
     def _connect_to_database(self) -> Any:
         return self._connect(self._required_database_url())
 
@@ -624,6 +632,15 @@ def _load_unfinished_sql() -> str:
         where status in ('prepared', 'files_verified', 'recovery_failed')
           and library_root_identity = %(library_root_identity)s
         order by created_at, id
+    """
+
+
+def _files_known_at_sql() -> str:
+    return """
+        select files.private_path from library.local_track_files files
+        where files.private_path = any(%(paths)s::text[])
+          and files.file_volume_id || ':' || files.file_object_id = %(numbers)s::jsonb ->> files.private_path
+          and (%(also_missed)s or files.scan_cache_stale is false)
     """
 
 

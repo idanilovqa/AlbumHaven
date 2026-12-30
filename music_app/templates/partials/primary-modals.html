@@ -1,7 +1,7 @@
 {% from "partials/button.html" import action_button %}
 {% from "partials/search-input.html" import search_input, search_filter_icon %}
   <div class="utility-modal" id="utility-modal" hidden>
-    <div class="utility-modal-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-label="Settings">
+    <div class="utility-modal-dialog" role="dialog" data-window-dialog tabindex="-1" aria-modal="true" aria-label="Settings">
       <div class="utility-modal-header">
       <div class="utility-modal-tabs" role="tablist" aria-label="Settings sections">
         <button class="utility-tab is-active" type="button" id="utility-problematic-tab" data-utility-tab="problematic-files" aria-selected="true">Problematic files</button>
@@ -51,7 +51,7 @@
   </div>
 
   <div class="tag-editor-modal" id="tag-editor-modal" hidden>
-    <div class="tag-editor-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="tag-editor-title">
+    <div class="tag-editor-dialog" role="dialog" data-window-dialog tabindex="-1" aria-modal="true" aria-labelledby="tag-editor-title">
       <div class="tag-editor-header">
         <div>
           <h3 class="tag-editor-title" id="tag-editor-title">Edit tags</h3>
@@ -109,7 +109,7 @@
   </div>
 
   <div class="track-modal" id="track-modal" hidden>
-    <div class="track-modal-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="track-modal-title">
+    <div class="track-modal-dialog" role="dialog" data-window-dialog tabindex="-1" aria-modal="true" aria-labelledby="track-modal-title">
       <div class="track-modal-header">
         <div class="track-modal-title-wrap">
           <h3 id="track-modal-title">Album</h3>
@@ -136,7 +136,7 @@
   </div>
 
   <div class="cover-lookup-modal" id="cover-lookup-modal" hidden>
-    <div class="cover-lookup-modal-dialog" role="dialog" tabindex="-1" aria-modal="true" aria-labelledby="cover-lookup-modal-title">
+    <div class="cover-lookup-modal-dialog" role="dialog" data-window-dialog tabindex="-1" aria-modal="true" aria-labelledby="cover-lookup-modal-title">
       <div class="cover-lookup-modal-header">
         <div>
           <h3 class="cover-lookup-modal-title" id="cover-lookup-modal-title">Cover Art Look Up Gallery</h3>

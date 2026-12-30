@@ -1176,13 +1176,14 @@ class _WriteRuns:
         self.asked.append((run_id, account_id))
 
 
-def _run_app(monkeypatch, *actions, moves=False, enabled=True):
+def _run_app(monkeypatch, *actions, moves=False, enabled=True, waits=None):
     built = _history_app(monkeypatch, *actions, enabled=enabled)
     monkeypatch.setattr("music_app.routes.musicbrainz_corrections_asgi.MusicBrainzWriteRuns", _WriteRuns)
     monkeypatch.setattr(_WriteRuns, "asked", [])
     monkeypatch.setattr(_WriteRuns, "shown_as", {"state": "ready", "questions": [], "moves": moves})
     woken = []
-    built.state.musicbrainz_corrections_writer = SimpleNamespace(request_run_undo=lambda: woken.append(True))
+    built.state.musicbrainz_corrections_writer = SimpleNamespace(request_run_undo=lambda: woken.append(True),
+                                                                 undo_waits=lambda: waits)
     return built, woken
 
 
@@ -1195,6 +1196,16 @@ def test_a_whole_write_is_asked_to_go_back_once_and_the_writer_does_it(monkeypat
     assert request(built, "POST", path, json_body={"undo_ref": "run:77"}) == (200, going), "a second press"
     assert _WriteRuns.asked == [(77, 7)] and woken == [True]
     assert _HistoryUndo.calls == [], "nothing is undone in the request"
+
+
+def test_a_whole_write_that_stands_still_on_its_way_back_says_why(monkeypatch):
+    built, _woken = _run_app(monkeypatch, "library.files.edit_tags", "capability.admin", waits="Files are being written.")
+    path = "/api/musicbrainz/corrections/history/undo"
+    assert "waits" not in request(built, "GET", f"{path}?undo_ref=run:77")[1]
+    going = {"state": "undoing", "done": 0, "total": 345, "waits": "Files are being written."}
+    assert request(built, "POST", path, json_body={"undo_ref": "run:77"}) == (200, going)
+    built.state.config["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED"] = False
+    assert request(built, "GET", f"{path}?undo_ref=run:77") == (200, going), "told, not refused, once asked for"
 
 
 def test_a_whole_write_is_not_undone_without_its_rights_or_its_record(monkeypatch):

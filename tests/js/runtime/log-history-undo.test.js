@@ -210,8 +210,8 @@ test('Cancel on a question asked again leaves Undo ready, as before the click', 
 });
 
 test('a whole write: Undo counts what went back, one read at a time, and ends as Undone with what stayed', async () => {
-  const note = "339 changes put back. Not put back: Harbor Lights: 01.flac: Title was changed to 'Lantern' after this.";
-  const h = setup({ assess: { 'run:77': [[200, { state: 'ready', questions: [] }], [200, { state: 'undoing', done: 120, total: 345 }],
+  const note = "339 changes put back. Not put back: Harbor Lights, 01.flac: the title was changed to 'Lantern' afterwards.";
+  const h = setup({ assess: { 'run:77': [[200, { state: 'ready', questions: [] }], [200, { state: 'undoing', done: 120, total: 345, waits: 'Files are being written.' }],
     [200, { state: 'undone', note }]] }, undo: [[200, { state: 'undoing', done: 0, total: 345 }]] });
   await h.select('e50');
   assert.doesNotMatch(undoButton(h.html()), /disabled/);
@@ -224,10 +224,12 @@ test('a whole write: Undo counts what went back, one read at a time, and ends as
   assert.deepEqual(h.timers.map(timer => timer.pause), [2000]);
   await h.timers[0].run();
   assert.match(h.html(), /Undoing… 120 of 345/);
+  assert.match(h.html(), /Files are being written\./, 'it says why it stands still');
   assert.equal(h.timers.length, 2, 'the next read waits for this one');
   assert.deepEqual(h.queueRefreshes, []);
   await h.timers[1].run();
   assert.match(h.html(), /ui-status-badge--small">Undone</);
+  assert.doesNotMatch(h.html(), /Files are being written/);
   assert.match(h.html(), /339 changes put back\. Not put back: Harbor Lights/);
   assert.equal(undoButton(h.html()), '');
   assert.equal(h.timers.length, 2, 'it is read no more');

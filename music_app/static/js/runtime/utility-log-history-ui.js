@@ -187,12 +187,13 @@ function buildHistoryUndo(item) {
   if (!shown || shown.state === 'none' || shown.state === 'assessing') return '';
   if (shown.state === 'undone') return `<div class="utility-log-toolbar">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}</div>${shown.note
     ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: shown.note })}</div>` : ''}`;
-  const refused = shown.state === 'refused';
+  // Why there is no Undo, or why the Undo of a whole write stands still for now.
+  const told = shown.state === 'refused' ? shown.reason : shown.waits;
   // A whole write counts what it has put back, in the words of the queue's own "Writing… n of N".
   const label = shown.state === 'undoing' && shown.total ? `Undoing… ${shown.done} of ${shown.total}` : 'Undo';
   return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({ label, ariaLabel: label === 'Undo' ? 'Undo this write' : label,
-    quiet: true, size: 'small', disabled: shown.state !== 'ready', attributes: { 'data-log-history-action': 'undo-write' } })}</div>${refused
-    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: shown.reason })}</div>` : ''}`;
+    quiet: true, size: 'small', disabled: shown.state !== 'ready', attributes: { 'data-log-history-action': 'undo-write' } })}</div>${told
+    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: told })}</div>` : ''}`;
 }
 
 // One question listing each change made since the write (a field changed again, a file moved again or gone, a sheet

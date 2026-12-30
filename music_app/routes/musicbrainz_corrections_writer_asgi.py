@@ -62,7 +62,9 @@ _SHEET_RETRY = timedelta(hours=1)
 # another request is making right now.
 _STEP_RETRY, _STEP_RETRY_MAX, _STEP_IDLE_SECONDS = timedelta(minutes=5), timedelta(hours=1), 120
 NOT_SAVED = "Its tags or file names were not saved."
-NOT_PUT_BACK = "It could not be put back."
+NOT_PUT_BACK = "An album could not be put back."
+# How often the write runs with no Log History entry left are looked for (0976).
+_RUNS_DROPPED_EVERY = timedelta(hours=1)
 WRITES_OFF = "Writing to files is turned off on this server."
 
 
@@ -171,6 +173,7 @@ class MusicBrainzCorrectionsWriter:
         self._write_run: WriteRun | None = None
         self._runs_resumed = False
         self._undoing_runs = False
+        self._runs_dropped_at: datetime | None = None
 
     @property
     def _config(self):
@@ -243,6 +246,16 @@ class MusicBrainzCorrectionsWriter:
         self._undoing_runs = True
         self._wake.set()
 
+    def undo_waits(self) -> str | None:
+        """Why the Undo of a write run stands still for now, as its entry says it; None while it goes on."""
+        if not file_writes_enabled(self._config):
+            return f"{WRITES_OFF} The Undo goes on by itself once it is on again."
+        if self._run is not None and self._run["running"]:
+            return "Files are being written. The Undo goes on by itself after that."
+        if self._scan_in_progress():
+            return "The library is being scanned. The Undo goes on by itself after that."
+        return None
+
     def request_sheets(self, album_keys: list[str]) -> None:
         """Hand one-file albums to the writer's task (from any thread): each is written once, in order."""
         with self._sheets_lock:
@@ -291,9 +304,22 @@ class MusicBrainzCorrectionsWriter:
         except Exception as error:  # Looked for again with the next pass.
             _LOGGER.warning("The runs a stop left open could not be read: %s.", type(error).__name__)
 
+    async def _drop_old_runs_if_due(self) -> None:
+        """Every hour, between two runs, one small step of the runs' clean-up; the next pass goes on while more are left."""
+        now = self._now()
+        if self._runs_dropped_at is not None and now < self._runs_dropped_at + _RUNS_DROPPED_EVERY:
+            return
+        self._runs_dropped_at = now
+        try:
+            if await run_in_threadpool(_write_runs(self._config).drop_old, now=now):
+                self._runs_dropped_at = None
+        except Exception as error:  # Tried again in an hour.
+            _LOGGER.warning("The old runs of MusicBrainz corrections could not be deleted: %s.", type(error).__name__)
+
     async def _undo_runs(self) -> None:
         """Take back the write runs whose Undo is asked for: each write by its own Undo, newest first, its outcome
-        stored before the next. What changed since stays, and the run's Undo ends with an entry that tells it."""
+        stored before the next. What changed since stays, and the run's Undo ends with an entry that tells it. Work
+        asked for meanwhile goes first: the Undo makes way after each write, and goes on after it."""
         runs, errors = _write_runs(self._config), 0
         while file_writes_enabled(self._config):
             while self._scan_in_progress():
@@ -314,6 +340,8 @@ class MusicBrainzCorrectionsWriter:
                 outcome, errors = {"state": "stayed", "note": NOT_PUT_BACK.rstrip(".")}, errors + 1
                 await self._not_written(errors, error)
             await run_in_threadpool(runs.settle, write, **outcome)
+            if self._wake.is_set():
+                return
 
     async def _undo_write(self, runs, write: Mapping[str, object]) -> dict[str, object]:
         """Take back one write of a run: what became of it, as the run keeps it."""
@@ -325,10 +353,11 @@ class MusicBrainzCorrectionsWriter:
             str(write["undo_ref"]), actor_account_id=write["account_id"], unasked=True)
         if result.get("passed"):
             return {"state": "passed"}
-        album = f"{result['album']}: " if result.get("album") else ""
+        album = str(result.get("album") or "")
         if "refused" in result:
-            return {"state": "stayed", "note": album + str(result["refused"]).rstrip(".")}
-        note = album + "; ".join(result["stays"]) if result["stays"] else None
+            return {"state": "stayed", "note": f"{album}: {result['refused']}".removeprefix(": ").rstrip(".")}
+        # "Harbor Lights, 01.flac: the title was changed to 'Lantern' afterwards"
+        note = f"{album}, {'; '.join(result['stays'])}".removeprefix(", ") if result["stays"] else None
         return {"state": "stayed" if note and not result["back"] else "back", "back": result["back"], "note": note}
 
     async def _undo_loose_write(self, runs, write: Mapping[str, object], track_id: int) -> dict[str, object]:
@@ -346,7 +375,7 @@ class MusicBrainzCorrectionsWriter:
         if held is None:
             return {"state": "stayed", "note": f"{name} could not be read"}
         ours = [row for row in changes if held.get(row["field"], "").strip() == str(row["proposed_value"]).strip()]
-        note = "; ".join(f"{name}: {row['field'].capitalize()} was changed after this" for row in changes
+        note = "; ".join(f"{name}: the {row['field']} was changed afterwards" for row in changes
                          if row not in ours) or None
         if not ours:
             return {"state": "stayed", "note": note}
@@ -1300,6 +1329,7 @@ class MusicBrainzCorrectionsWriter:
                 pass
             self._wake.clear()
             try:
+                await self._drop_old_runs_if_due()
                 await self._resume_runs()
                 if self._requested is None:
                     await self.auto_submit_if_due()

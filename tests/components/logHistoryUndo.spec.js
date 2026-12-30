@@ -96,9 +96,10 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
 
     test('a whole write counts what it puts back in its Undo, and says at the end what stayed', async ({ page }) => {
       const note = "340 changes put back. The Edits Queue lists them under the state Undone, where Redo brings them back."
-        + " Not put back: Harbor Lights: 01 - Lantern Song.flac: Title was changed to 'Lantern Song (Live)' after this.";
+        + " Not put back: Harbor Lights, 01 - Lantern Song.flac: the title was changed to 'Lantern Song (Live)' afterwards.";
+      const waits = 'Writing to files is turned off on this server. The Undo goes on by itself once it is on again.';
       await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'ready', questions: [] } },
-        undo: { status: 200, body: { state: 'undoing', done: 120, total: 345 } } });
+        undo: { status: 200, body: { state: 'undoing', done: 120, total: 345, waits } } });
       const undo = page.getByRole('button', { name: 'Undo this write', exact: true });
       const height = (await box(undo)).height;
       await undo.click();
@@ -107,6 +108,8 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
       const shown = await box(going);
       expect(shown.height, 'one line, as before').toBe(height);
       expect(shown.right).toBeLessThanOrEqual(shown.width);
+      const waiting = await box(page.locator('#detail .on-page-alert', { hasText: waits }));
+      expect(waiting.right, 'why it stands still, inside the page').toBeLessThanOrEqual(waiting.width);
       await expect(page.locator('#app-form-modal')).toBeHidden();
       expect(await page.evaluate(() => window.undoPosts)).toEqual([{ undo_ref: 'run:77' }]);
 

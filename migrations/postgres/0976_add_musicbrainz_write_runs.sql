@@ -8,6 +8,9 @@
 -- track: one each), named as their own Log History entries name them (undo_ref; null: a write without an Undo). The
 -- Undo of a run takes them back newest first, one at a time, and keeps here what became of each: that is its place.
 --
+-- A run leaves with its Log History entry, 90 days after it ended; one of a single write, which gets no entry, within
+-- the hour. The app deletes them in small steps.
+--
 -- New tables only: no row is read or changed here. A write made before this keeps its own Undo and belongs to no run.
 create table if not exists library.musicbrainz_write_runs (
   id bigint primary key,
@@ -30,6 +33,10 @@ create table if not exists library.musicbrainz_write_runs (
 create index if not exists musicbrainz_write_runs_open_idx
   on library.musicbrainz_write_runs (library_id, id)
   where finished_at is null or (undo_started_at is not null and undo_finished_at is null);
+
+-- The runs whose Log History entry is gone, oldest first.
+create index if not exists musicbrainz_write_runs_finished_idx
+  on library.musicbrainz_write_runs (library_id, finished_at) where finished_at is not null;
 
 create table if not exists library.musicbrainz_write_run_writes (
   run_id bigint not null references library.musicbrainz_write_runs(id) on delete cascade,
@@ -58,7 +65,7 @@ revoke all on table library.musicbrainz_write_runs, library.musicbrainz_write_ru
 do $privileges$
 begin
   if pg_catalog.to_regrole('album_haven_app') is not null then
-    grant select, insert, update on table library.musicbrainz_write_runs, library.musicbrainz_write_run_writes
+    grant select, insert, update, delete on table library.musicbrainz_write_runs, library.musicbrainz_write_run_writes
       to album_haven_app;
   end if;
   if pg_catalog.to_regrole('album_haven_readonly') is not null then

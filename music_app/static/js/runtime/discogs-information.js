@@ -129,7 +129,7 @@ function applyDiscogsSuggestion(album) {
 function handleDiscogsLacksEvent(event) {
   const target = event.target;
   const picking = event.type === 'change' && target?.name === 'discogs-suggestion';
-  const pressed = event.type === 'click' && target?.closest?.('[data-discogs-apply], [data-not-on-discogs]');
+  const pressed = event.type === 'click' ? target?.closest?.('[data-discogs-apply], [data-not-on-discogs]') : null;
   if (!picking && !pressed) return false;
   if (pressed) event.preventDefault();
   if (pressed?.dataset.notOnDiscogs) {

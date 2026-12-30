@@ -442,11 +442,12 @@ class OneFileSteps(FileConversion):
     # -- The CUE sheet ------------------------------------------------------------------------------------------
 
     def write_cue(self, plan: Mapping[str, object], *, replace: bool = False,
-                  recorded: list[int] | None = None) -> str | None:
+                  log: Callable[[int], Mapping[str, object]] | None = None) -> str | None:
         """Write the album's CUE sheet beside its file and index it; the readable reason it was not, or None. A
         replacement (``replace``) sets a sheet already there aside, as it is, as an inactive copy under the first free
-        name (``inactive_copy``), recorded with the step and the write, and keeps its bytes for Undo. The write's
-        record id is added to ``recorded``.
+        name (``inactive_copy``), recorded with the step and the write, and keeps its bytes for Undo. ``log`` gives
+        the write's Log History entry by its record's id: it commits with the sheet, so an app stopped right after
+        never leaves a written sheet without its entry.
 
         Written and indexed under the album's reservation, as a split is: a tag save of the album holds the same one,
         so the sheet waits for a save in flight and no save starts beside it."""
@@ -466,12 +467,12 @@ class OneFileSteps(FileConversion):
             # measured yet, and the sheet is asked for again then.
             if asked_for is not None and not unchanged_since(audio, asked_for):
                 return SheetWaits(not_measured_yet(str(audio)))
-            return self._write_cue_reserved(plan, replace=replace, recorded=recorded)
+            return self._write_cue_reserved(plan, replace=replace, log=log)
         finally:
             reservation.release()
 
     def _write_cue_reserved(self, plan: Mapping[str, object], *, replace: bool,
-                            recorded: list[int] | None) -> str | None:
+                            log: Callable[[int], Mapping[str, object]] | None) -> str | None:
         library_id, album_key, audio = int(plan["library_id"]), str(plan["album_key"]), str(plan["path"])
         tracks = list(plan["tracks"])
         cue_path = cue_path_for(audio)
@@ -524,7 +525,7 @@ class OneFileSteps(FileConversion):
                 read = self._reconcile_cue(root_path=Path(str(plan["root_path"])), root_id=str(plan["root_id"]),
                                            source_path=Path(cue_path),
                                            media_durations={audio: float(plan.get("duration_seconds") or 0)})
-                # Indexed, recorded, the step done and the album published: one transaction, or none of it.
+                # Indexed, recorded, the step done, the album published and its entry: one transaction, or none of it.
                 with self._connect(self._database_url) as connection:
                     self._begin_change(connection, library_id)
                     if read is not None:
@@ -534,6 +535,8 @@ class OneFileSteps(FileConversion):
                     self._publish_change(connection, library_id, album_key,
                                          "CUE sheet replaced" if previous is not None else "CUE sheet written",
                                          plan.get("album_id"))
+                    if log is not None:
+                        append_many(connection, library_id, [log(int(_mapping(written)["id"]))])
             except Exception:
                 # Not indexed as the album's tracks: the sheet goes again (the old one back), as if never written. A
                 # crash before this leaves the step open: recovery does the same.
@@ -543,8 +546,6 @@ class OneFileSteps(FileConversion):
                     return CUE_FAILED  # As above: left open for recovery.
                 return self._failed(step, CUE_FAILED)
         self._queue_drain()
-        if recorded is not None and written is not None:
-            recorded.append(int(_mapping(written)["id"]))
         return None
 
     def undo_cue(self, *, album_key: str, actor_account_id: int | None, part: int = 0,

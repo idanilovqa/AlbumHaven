@@ -216,6 +216,17 @@ def test_an_edition_of_the_albums_year_with_other_lengths_does_not_keep_it_from_
     assert _sibling(group, original, year=1975, contested=True)[0] is None
 
 
+def test_an_album_of_another_year_stays_when_no_group_began_in_it():
+    """A reissue, or a wrong year tag, in the right group: asked again, it keeps its release."""
+    for own in ((LONG, [(LONG, None)]), (LONG, [(LONG, "1975")]), (LONG, [(LONG, None), (LONG, "1998")])):
+        for shared in (False, True):  # Whether an album of another year and other lengths holds the group too.
+            assert _sibling(own, LONG, group_year="1984", contested=shared)[0] is None
+            best = _evidence(1, 700, own[0], {"track_list", "track_count", "durations"})
+            alone = Mirror({_id(700): [_edition(1, LONG, date=None)]})
+            assert enrichment._better_fitting_group(
+                _album(_files(LONG, "Harbour", 10)), best, [], alone, contested=shared) is None
+
+
 def test_two_recordings_in_one_group_are_each_compared_with_its_sibling():
     near = [(title, seconds + 2) for title, seconds in LONG]
     assert _sibling((near, [(near, "1975")]), LONG, year=2004) == (None, 0)

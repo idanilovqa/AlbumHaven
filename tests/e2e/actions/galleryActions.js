@@ -464,20 +464,23 @@ export class GalleryActions {
     await this.galleryPage.albumCard.detailsButtonAt(index).click();
   }
 
-  // Opens the details of the first album whose details button is wholly inside the gallery's
-  // visible area; returns that album card's index among the rendered cards.
-  async clickFirstAlbumDetailsInView() {
+  // The first album details button wholly inside the gallery's visible area: its index among the rendered cards' and its box.
+  async firstAlbumDetailsInView() {
     const view = await this.galleryPage.galleryScroll.boundingBox();
     const buttons = this.galleryPage.albumDetailsButtons;
     const count = await buttons.count();
     for (let index = 0; index < count; index += 1) {
       const box = await buttons.nth(index).boundingBox();
-      if (box && box.y >= view.y && box.y + box.height <= view.y + view.height) {
-        await buttons.nth(index).click();
-        return index;
-      }
+      if (box && box.y >= view.y && box.y + box.height <= view.y + view.height) return { index, box };
     }
     throw new Error('no album details button is wholly in view');
+  }
+
+  // Opens that album's details; returns its card's index among the rendered cards.
+  async clickFirstAlbumDetailsInView() {
+    const { index } = await this.firstAlbumDetailsInView();
+    await this.galleryPage.albumDetailsButtons.nth(index).click();
+    return index;
   }
 
   async clickAlbumDetailsByAlbumName(albumName) {
@@ -2303,6 +2306,18 @@ export class GalleryActions {
       direction: -Number(awayState.direction || 1),
       waitAtBoundary: true,
     });
+  }
+
+  // The album at the gallery's top once the gallery stands still.
+  async readSettledGalleryTopAlbum() {
+    let last = null;
+    await expect(async () => {
+      const now = await this.galleryPage.readGalleryTopAlbum();
+      const same = JSON.stringify(now) === JSON.stringify(last);
+      last = now;
+      expect(same, 'the gallery stands still').toBe(true);
+    }).toPass({ timeout: 10000, intervals: [200] });
+    return last;
   }
 
   async scrollGalleryBy(deltaY, options = {}) {

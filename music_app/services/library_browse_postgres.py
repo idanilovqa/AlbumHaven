@@ -30,6 +30,7 @@ from music_app.services.album_ratings_postgres import PostgresAlbumRatingsServic
 from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
 )
+from music_app.services.edited_songs import shown_file_mark
 from music_app.services.edition_title_normalization import reviewable_edition_title
 from music_app.services.file_lock_keys import local_path_key
 from music_app.services.search_alias_maps import include_alias_names
@@ -4225,9 +4226,11 @@ class PostgresLibraryBrowseRepository:
         *,
         missing: bool = False,
         album_tracks: bool = False,
+        as_scanned: bool = False,
     ) -> dict[str, dict[str, object]]:
         """``missing`` returns the last-known entries of files a scan or watcher marked missing. ``album_tracks``
-        also returns every other file of the albums holding them, from the same read."""
+        also returns every other file of the albums holding them, from the same read. ``as_scanned`` keeps the title
+        and album artist as the files' tags hold them, where the library's own are already made readable."""
         normalized_paths = _normalized_track_paths(track_paths)
         if not normalized_paths:
             return {}
@@ -4239,6 +4242,7 @@ class PostgresLibraryBrowseRepository:
             if not path or (path not in normalized_paths and not album_tracks):
                 continue
             file_entry = dict(_row_json_mapping(row_payload.get("file_entry")))
+            scanned = {field: file_entry[field] for field in ("title", "album_artist") if file_entry.get(field)}
             album_cover_path = str(row_payload.get("album_cover_path") or "").strip()
             if album_cover_path:
                 file_entry["cover_path"] = album_cover_path
@@ -4300,6 +4304,8 @@ class PostgresLibraryBrowseRepository:
                     ).strip(),
                 }
             )
+            if as_scanned:
+                file_entry.update(scanned)
             entries[path] = file_entry
         unresolved_paths = normalized_paths - set(entries)
         if unresolved_paths and not missing:
@@ -5542,6 +5548,7 @@ def _non_album_entry_from_inventory_candidate(row: object) -> dict[str, object]:
         "track_preference_overlay": payload.get("track_preference_overlay"),
         "track_scrobble_count": payload.get("track_scrobble_count"),
         "track_popularity": payload.get("track_popularity"),
+        **({"file_number": payload["file_number"]} if "file_number" in payload else {}),
         "path": str(
             _first_inventory_value(
                 payload.get("private_path"),
@@ -7472,6 +7479,7 @@ def _problematic_album_projection_payloads(
                 "key": str(row_payload.get("track_key") or "").strip(),
                 "track_ref": str(row_payload.get("track_key") or "").strip(),
                 "path": track_path,
+                **shown_file_mark(row_payload, track_path),
                 "title": str(row_payload.get("track_title") or "").strip(),
                 "disc_number": cue_metadata.get("disc_number", row_payload.get("disc_number")),
                 "track_number": cue_metadata.get("track_number", row_payload.get("track_number")),
@@ -11090,6 +11098,7 @@ def _selected_artist_album_payloads(
                 # The rate the scan read, so a press opens its stream at it the first time.
                 "sample_rate": _nullable_int(file_entry.get("sample_rate")),
                 "path": row_payload.get("file_private_path"),
+                **shown_file_mark(row_payload, row_payload.get("file_private_path")),
                 "track_scrobble_count": int(row_payload.get("track_scrobble_count") or 0),
                 "track_preference_overlay": {
                     "rating": row_payload.get("track_preference_rating"),
@@ -12503,6 +12512,7 @@ def _selected_artist_sql() -> str:
             ) as cue_effective_end_frame,
           case when library.cue_programs.id is null
             then library.local_track_files.private_path end as file_private_path,
+          library.local_track_files.file_volume_id || ':' || library.local_track_files.file_object_id as file_number,
           case when library.cue_programs.id is null
             then library.local_track_files.metadata #> '{{scan_cache,file_entry}}'
           end as file_entry,
@@ -12771,6 +12781,7 @@ def _album_detail_sql() -> str:
             ) as cue_effective_end_frame,
           case when library.cue_programs.id is null
             then library.local_track_files.private_path end as file_private_path,
+          library.local_track_files.file_volume_id || ':' || library.local_track_files.file_object_id as file_number,
           case when library.cue_programs.id is null
             then library.local_track_files.metadata #> '{scan_cache,file_entry}'
           end as file_entry,
@@ -14102,6 +14113,7 @@ def _album_rows_by_track_paths_sql(*, missing: bool = False) -> str:
           library.local_tracks.track_number,
           library.local_tracks.duration_seconds,
           library.local_track_files.private_path as file_private_path,
+          library.local_track_files.file_volume_id || ':' || library.local_track_files.file_object_id as file_number,
           library.local_track_files.library_root_id as file_library_root_id,
           library.local_track_files.metadata ->> 'library_root_category' as file_library_root_category,
           coalesce(
@@ -15532,6 +15544,7 @@ def _problematic_files_sql(
         active_track_file_projection = """
             library.local_track_files.track_id,
             library.local_track_files.private_path,
+            library.local_track_files.file_volume_id || ':' || library.local_track_files.file_object_id as file_number,
             physical_file_context.file_size,
             physical_file_context.file_mixed_album_folder,
             physical_file_context.file_identity_alias,
@@ -15553,6 +15566,7 @@ def _problematic_files_sql(
           active_track_files.file_mixed_album_folder,
           active_track_files.file_identity_alias,
           active_track_files.local_album_membership_problem,
+          active_track_files.file_number,
           active_track_files.metadata #> '{scan_cache,file_entry}' as file_entry,
           active_track_files.file_text_mojibake_candidate,
           active_track_files.exception_type,

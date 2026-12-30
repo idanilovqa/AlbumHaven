@@ -14,7 +14,13 @@ from music_app.services.metadata import TagVerificationError
 from music_app.services.scan_cache_persistence import (
     StructuralTagEditDestinationConflict,
 )
+from tests.py.made_up_song_files import use_made_up_song_files
 from tests.py.runtime_testing import configure_test_app_paths
+
+
+@pytest.fixture(autouse=True)
+def _made_up_song_files(monkeypatch):
+    use_made_up_song_files(monkeypatch)
 
 
 @pytest.fixture
@@ -305,6 +311,11 @@ def test_separate_release_only_repair_path_still_succeeds_and_invalidates_projec
         "separate_release_keys": ["artist::album::deluxe"],
     })
 
+    nothing_repaired, status = run({
+        "selected_rows": [f"{track_path}::title"], "ignored_rows": [], "separate_release_keys": [],
+    })
+
+    assert (status, nothing_repaired["ok"]) == (409, False) and nothing_repaired["error"]
     assert no_selected_result["ok"] is True
     assert no_selected_result["changed_count"] == 0
     assert zero_changed_result["ok"] is True
@@ -1165,6 +1176,78 @@ def test_a_missing_file_among_three_saves_the_other_two_and_names_the_one_not_sa
     assert touched["queued"][0]["tag_edit_unsaved_paths"] == [paths[1]]
 
 
+def test_the_record_names_the_files_own_tags_before_the_first_write_and_the_put_back_uses_the_same(
+    config, monkeypatch,
+):
+    from music_app.services.held_tags import HeldTags
+
+    own = {"album": ["Old", "Second name"]}
+    put_back = []
+
+    def read_held_tags(jobs, _workers):
+        return edit_workflows_module.HeldTagsByPath(
+            {path: HeldTags(own, dict(repairs)) for path, _entry, repairs in jobs})
+
+    def prepare(*, changes):
+        assert not writes, "the record is written first"
+        prepared.append(changes)
+        return "intent-1"
+
+    def write(path, repairs):
+        writes.append((path, dict(repairs)))
+        if path.endswith("02 cut.mp3"):
+            raise RuntimeError("not written")
+        return path, True, list(repairs)
+
+    prepared, writes = [], []
+    monkeypatch.setattr(edit_workflows_module, "read_held_tags", read_held_tags)
+    monkeypatch.setattr(
+        edit_workflows_module, "put_back_tags_worker", lambda path, held: put_back.append((path, held.tags)))
+    result, paths, _media, _touched = _three_track_edit(
+        config, edits={"album": "Other"}, failing_error=None, apply_repairs_worker=write,
+        prepare_tag_edit_intent=prepare,
+    )
+
+    assert isinstance(result, tuple) and result[1] == 500
+    assert [change["held_tags"] for change in prepared[0]] == [own] * 3
+    assert put_back == [(paths[0], own), (paths[2], own)]
+    assert writes == [(path, {"album": "Other"}) for path in paths], "nothing of the library's reading"
+
+
+def _replaced_file_error(_path):
+    from music_app.services.media_write_reservations import MediaFileChanged
+    from music_app.services.tag_edit_left_alone import ANOTHER_FILE_IN_ITS_PLACE
+
+    return MediaFileChanged(ANOTHER_FILE_IN_ITS_PLACE)
+
+
+@pytest.mark.parametrize("edits", [{"genre": "Jazz"}, {"album": "Other"}], ids=["genre", "album"])
+def test_a_file_exchanged_in_the_middle_of_a_save_is_left_out_and_named(config, edits):
+    """The save checked its files and wrote the first; then another file took the second's place. As with a missing
+    file, the others stay saved: the edited song is not at that path any more."""
+    result, paths, media, touched = _three_track_edit(config, edits=edits, failing_error=_replaced_file_error)
+
+    assert not isinstance(result, tuple), result
+    assert result["ok"] is True
+    assert result["unsaved_tracks"] == [{
+        "path": paths[1], "title": "Song 2", "file_name": "02 cut.mp3", "reason": "another file has taken its place"}]
+    assert [write for write in touched["writes"] if write[1] != edits] == [], "nothing is put back"
+    assert [write[0] for write in touched["writes"]] == paths, "the exchanged file is not tried again"
+    assert touched["history"][0]["failed_files"] == [
+        {"name": "02 cut.mp3", "reason": "another file has taken its place"}]
+    assert touched["queued"][0]["tag_edit_unsaved_paths"] == [paths[1]]
+
+
+def test_a_save_whose_every_file_was_exchanged_tells_the_page_that_nothing_was_saved(config):
+    result, _paths, _media, _touched = _three_track_edit(
+        config, edits={"genre": "Jazz"}, failing_error=_replaced_file_error, failing_index=(0, 1, 2))
+
+    payload, _status = result
+    assert payload["code"] == "file_replaced"
+    assert payload["error"] == "Another file has taken this song's place, so nothing was saved."
+    assert "failure_stage" not in payload
+
+
 def _fail(message):
     def raise_error(*_args, **_kwargs):
         raise RuntimeError(message)
@@ -1498,6 +1581,7 @@ def test_edit_tags_prepares_durable_intent_before_media_and_marks_verified(confi
                     "old_values": {"album": "Album", "exception_type": "Non-album rarity"},
                     "requested_values": {"album": "", "exception_type": ""},
                     "file_before": file_before,
+                    "file_number": "",  # this save holds no reservation, so nobody looked
                 }
             ],
         ),

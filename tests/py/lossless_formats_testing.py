@@ -48,10 +48,10 @@ def write_lossless_album(folder: Path, *, artist: str, album: str, year: int, se
 
 
 def decodes_cleanly(path: Path) -> float:
-    """The seconds of audio FFmpeg decodes from `path`; fails on any decode error."""
+    """The seconds of audio FFmpeg decodes from `path`, its cover left out; fails on any decode error."""
     ffmpeg = resolve_ffmpeg_executable()
     report = subprocess.run(
-        [ffmpeg, "-hide_banner", "-v", "error", "-stats", "-i", str(path), "-f", "null", "-"],
+        [ffmpeg, "-hide_banner", "-v", "error", "-stats", "-i", str(path), "-vn", "-f", "null", "-"],
         check=False, capture_output=True, timeout=60, creationflags=hidden_subprocess_creation_flags(),
     )
     errors = [line for line in report.stderr.decode(errors="replace").splitlines()

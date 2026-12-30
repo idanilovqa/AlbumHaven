@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.12.239 - 2026-12-30
+
+- Gallery: it no longer scrolls behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation, and it is at its place when the window closes.
+- Phone: after a confirmation such as "Keep editing" is closed, the app no longer takes a window for open.
+- A song or an album keeps its ratings, loves, plays and chosen cover when its files or folder are moved or renamed outside the app. A changed title or artist in the tags is not covered yet. A cover follows only when the picture in the new folder is the same one.
+- Edit Tags: when a save fails partway, each song that was already changed gets back the tags it had.
+- After a start or a reconnected drive, the app reads only the albums that changed, and a save waits only for the album it touches.
+- The first cover from the web after a start no longer waits for the security certificates to load.
+
+## 0.12.238 - 2026-12-29
+
+- Phone: after a return to the app on a slow phone, the player shows the time the song is at now, not the time it was at a second or two before. This needs the new version of the Android app.
+- Phone and tablet: a tap no longer flashes the browser's own highlight colour on any control, on the sign-in and password pages too.
+- Album details: the buttons at the top stay in place while the window refreshes after a save, so a click on Close no longer misses.
+- Edit Tags: an Album Rating can now be saved on an album that is one file with a CUE sheet.
+- Gallery: albums found by a quick scan no longer stay missing when something is saved at the same moment.
+
+## 0.12.237 - 2026-12-29
+
+- Tests only, no change to the app: a local test run on Windows no longer shows an empty white panel over the screen. Chrome's hidden test windows open off the screen; CI, headed and debug runs are unchanged. The check that cover lookup diagnostics run side by side no longer depends on how fast the machine is.
+
+## 0.12.236 - 2026-12-29
+
+- Edit Tags: when files were renamed or replaced after the editor was opened, a save no longer writes into another song. The app says that nothing was saved and reads the files again.
+- A tag saved while the app reads through the library is no longer shown with its old value afterwards.
+- Edit Tags opens a folder also when a file disappears from it while it is being read.
+- A tag save that was interrupted, and whose files were all deleted afterwards, no longer stops the app's recovery at every start.
+- Repair Album: a title or an album artist whose letters were read wrongly is now corrected in the files too, not only on the screen.
+- Repair Album: a title you have corrected with another program in the meantime stays as you wrote it, and the app reads the file again.
+- An album that was stored under a wrongly read name takes the right one the next time its files are read or saved. Its cover, rating and versions stay with it, and no second album appears.
+- Gallery: a change made by a scan or on another device shows right away while covers are being searched, not only when the search has ended.
+
 ## 0.12.235 - 2026-12-28
 
 - Gallery: when another gallery view is chosen while more albums are loading, the albums that were on their way are asked for again instead of staying away until the next scroll.

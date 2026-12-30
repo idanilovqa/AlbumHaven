@@ -2106,6 +2106,41 @@ def test_library_warmup_preloads_tag_formats_before_it_reports_complete(monkeypa
     assert runtime.library_state["startup_warmup_complete"] is True
 
 
+@pytest.mark.parametrize("fails", (False, True))
+def test_library_warmup_loads_the_cover_certificates_after_the_relations(monkeypatch, fails):
+    """The first remote cover after a start would otherwise wait for them, and the first page must not."""
+    import music_app
+    from music_app import _start_library_warmup
+
+    monkeypatch.setattr(music_app, "_POSTGRES_RELATION_WARMUP_DELAY_SECONDS", 0.0)
+    seen = []
+    runtime = types.SimpleNamespace(
+        config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused"},
+        logger=logging.getLogger("test-library-warmup-certificates"),
+        library_state={},
+    )
+
+    def load():
+        seen.append(("certificates", runtime.library_state.get("startup_warmup_complete")))
+        if fails:
+            raise OSError("the certificate file cannot be read now")
+
+    handle = _start_library_warmup(
+        runtime,
+        lambda _runtime: None,
+        lambda _runtime, **_options: seen.append(("relations", None)),
+        lambda *_args, **_options: None,
+        lambda _database_url: None,
+        freeze_startup_objects=lambda: seen.append(("frozen", None)) or 0,
+        preload_cover_certificates=load,
+    )
+    handle._worker.join(timeout=5)
+
+    assert not handle._worker.is_alive()
+    assert seen == [("relations", None), ("certificates", None), ("frozen", None)]
+    assert runtime.library_state["startup_warmup_complete"] is True
+
+
 def test_preload_tag_formats_imports_the_formats_mutagen_file_loads_lazily():
     script = (
         "import sys\n"

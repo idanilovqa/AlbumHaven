@@ -31,6 +31,7 @@ from music_app.services.musicbrainz_enrichment_triggers import schedule_after_sc
 from music_app.services.scan_cache_persistence import (
     ScanCacheInventorySuperseded,
     ScanCachePublicationSuperseded,
+    TARGETED_TAG_EDIT_FIELDS,
     select_scan_cache_adapter,
     ScanCacheReadStopped,
     stoppable_snapshot_read,
@@ -210,7 +211,7 @@ _SUPERSEDED_SCAN_REPUBLISH_ATTEMPTS = 5
 _SUPERSEDED_SCAN_CLOCK_MARGIN_SECONDS = 60.0
 
 
-def _published_entry_is_newer(published: object, scanned: object) -> bool:
+def _published_entry_is_newer(published: object, scanned: object, at_start: object = None) -> bool:
     if not isinstance(scanned, dict):
         return True
     if not isinstance(published, dict):
@@ -223,9 +224,24 @@ def _published_entry_is_newer(published: object, scanned: object) -> bool:
     if version(published) < version(scanned):
         return False
     try:
-        return float(published.get("mtime") or 0) > float(scanned.get("mtime") or 0)
+        published_time, scanned_time = float(published.get("mtime") or 0), float(scanned.get("mtime") or 0)
     except (TypeError, ValueError):
         return False
+    if published_time != scanned_time or not isinstance(at_start, dict):
+        return published_time > scanned_time
+    # Equal times say nothing: a drive can keep them to the second or two. A tag changed in the record since the
+    # scan began was saved meanwhile; a record nobody touched gives way, so a Full Rescan repairs it.
+    for field in TARGETED_TAG_EDIT_FIELDS:
+        # The plain comparison first: it settles nearly every song of a Full Rescan, which holds the save lock here.
+        if published.get(field) != scanned.get(field) and _tag_text(published, field) not in (
+            _tag_text(at_start, field), _tag_text(scanned, field)
+        ):
+            return True
+    return False
+
+
+def _tag_text(entry: dict, field: str) -> str:
+    return str(entry.get(field) or "").strip()
 
 
 def _entries_saved_since(
@@ -237,7 +253,8 @@ def _entries_saved_since(
     library it `loaded`: publishing that library would put the older tags back until the scan's end."""
     return {
         path: entry for path, entry in live.items()
-        if entry is not at_start.get(path) and _published_entry_is_newer(entry, loaded.get(path))
+        if entry is not at_start.get(path)
+        and _published_entry_is_newer(entry, loaded.get(path), at_start.get(path))
     }
 
 
@@ -246,6 +263,8 @@ def publish_scan_folders(
     root_id: str,
     entries: dict[str, dict[str, object]],
     expected_cover_mutation_revision: int | None,
+    *,
+    at_start: Mapping[str, dict[str, object]] | None = None,
 ) -> dict[str, object]:
     """One progressive scan batch, published under the inventory lock.
 
@@ -255,7 +274,7 @@ def publish_scan_folders(
     return publish_folders(
         root_id=root_id,
         active_file_entries=entries,
-        rebase_under_lock=lambda latest: _without_newer_publications(entries, latest),
+        rebase_under_lock=lambda latest: _without_newer_publications(entries, latest, at_start),
         expected_cover_mutation_revision=expected_cover_mutation_revision,
         caller="scan_batch",
     )
@@ -264,15 +283,17 @@ def publish_scan_folders(
 def _without_newer_publications(
     scanned: Mapping[str, dict[str, object]],
     latest: Mapping[str, object],
+    at_start: Mapping[str, dict[str, object]] | None = None,
 ) -> dict[str, dict[str, object]]:
     """The scanned entries no other publication rewrote after the scan read them.
 
     A progressive batch publishes a folder up to seconds after reading it: a tag edit saved in between wrote
-    newer tags (and a later mtime), which the batch's older read must not put back (FTC-TAGS-061).
+    newer tags (and a later mtime), which the batch's older read must not put back (FTC-TAGS-061). ``at_start`` is
+    the library as the scan began with it; it decides at equal times.
     """
     return {
         path: entry for path, entry in scanned.items()
-        if not _published_entry_is_newer(latest.get(path), entry)
+        if not _published_entry_is_newer(latest.get(path), entry, (at_start or {}).get(path))
     }
 
 
@@ -282,6 +303,7 @@ def _merge_newer_published_inventory(
     *,
     since: float,
     separate_release_keys,
+    at_start: Mapping[str, dict[str, object]] | None = None,
 ) -> int | None:
     """Adopt files other publications genuinely changed after the scan read them.
 
@@ -308,7 +330,7 @@ def _merge_newer_published_inventory(
     }
     file_cache.update({
         path: entry for path, entry in published.items()
-        if _published_entry_is_newer(entry, file_cache.get(path))
+        if _published_entry_is_newer(entry, file_cache.get(path), (at_start or {}).get(path))
     })
     publication_state["file_cache"] = file_cache
     publication_state["albums"] = build_albums_from_file_cache(
@@ -496,7 +518,9 @@ def refresh_library_state(
             scan_generation=scan_generation,
          history_scope=history_scope)
 
+    library_at_start = existing_cache
     if file_cache and (not existing_cache or published_since_load or disk_last_scan > last_scan):
+        library_at_start = dict(file_cache)  # its own copy: below it becomes the live library, which saves write into
         albums_started_at = time.perf_counter()
         with without_full_passes():
             rebuilt_albums = build_albums_from_file_cache(file_cache, set(scan_separate_release_keys or set()))
@@ -641,7 +665,8 @@ def refresh_library_state(
         if library_state.get(QUEUED_ROOT_CHANGE_KEY):
             # A batch carries no identity: once the roots changed, the queued scan publishes instead.
             return {}
-        result = publish_scan_folders(publish_folders, root_id, entries, expected_cover_mutation_revision)
+        result = publish_scan_folders(
+            publish_folders, root_id, entries, expected_cover_mutation_revision, at_start=library_at_start)
         revision = int((result or {}).get("inventory_mutation_revision") or 0)
         with cache_lock:
             # Status carries the live revision: open pages refresh the published albums while the scan still reads.
@@ -786,6 +811,7 @@ def refresh_library_state(
                         publication_state,
                         since=scan_started_at - _SUPERSEDED_SCAN_CLOCK_MARGIN_SECONDS,
                         separate_release_keys=new_separate_release_keys,
+                        at_start=library_at_start,
                     )
                     if revision is None:
                         raise

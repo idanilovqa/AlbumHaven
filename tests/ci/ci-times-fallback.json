@@ -1172,6 +1172,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/editTagsLayoutVisibility.spec.js|FTC-TAGS-049 a desktop owner sees and opens Edit Tags on Album Details, also after widening a page loaded at 800 px, and the phone width hides it": [
       4.8
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/galleryBehindOverlays.spec.js|FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation is not scrolled by wheel, touch, keys or a turn begun before, keeps its place and width, and scrolls again once the last one is closed": [
+      78.6
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/galleryCoverStability.spec.js|FTC-COVERS-014 keeps a decoded gallery cover stable across real gallery interactions": [
       9.4
     ],

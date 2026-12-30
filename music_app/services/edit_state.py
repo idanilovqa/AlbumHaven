@@ -10,6 +10,7 @@ from collections.abc import Mapping
 import logging
 from pathlib import Path
 
+from music_app.services.held_tags import HeldTags, put_back_held_tags
 from music_app.services.library import (
     album_separate_release_key,
     album_sort_key,
@@ -43,13 +44,7 @@ def find_album_dicts_by_track_paths(albums: list, track_paths: set[str]) -> list
     return matches
 
 
-def update_cache_entry_after_repairs(
-    path: Path,
-    entry: dict[str, object],
-    repairs: dict[str, str],
-    *,
-    logger: object | None = None,
-) -> dict[str, object]:
+def entry_with_repairs(entry: Mapping[str, object], repairs: Mapping[str, str]) -> dict[str, object]:
     updated_entry = dict(entry)
     for field, value in repairs.items():
         updated_entry[field] = normalize_exception_value(value) if field == "exception_type" else value
@@ -60,6 +55,17 @@ def update_cache_entry_after_repairs(
         # A written field now holds what the tags say; nothing is left to correct.
         remaining = {field: correction for field, correction in corrections.items() if field not in repairs}
         updated_entry["text_corrections"] = remaining or None
+    return updated_entry
+
+
+def update_cache_entry_after_repairs(
+    path: Path,
+    entry: dict[str, object],
+    repairs: dict[str, str],
+    *,
+    logger: object | None = None,
+) -> dict[str, object]:
+    updated_entry = entry_with_repairs(entry, repairs)
     try:
         stat = path.stat()
         updated_entry["mtime"] = stat.st_mtime
@@ -248,6 +254,11 @@ def apply_repairs_worker(raw_path: str, repairs: dict[str, str]) -> tuple[str, b
     with suppress_library_watch_events((raw_path,)):
         changed, changed_fields = apply_text_repairs_to_file(Path(raw_path), repairs)
     return raw_path, changed, changed_fields
+
+
+def put_back_tags_worker(raw_path: str, held: HeldTags) -> None:
+    with suppress_library_watch_events((raw_path,)):
+        put_back_held_tags(Path(raw_path), held)
 
 
 def rebuild_relation_views(albums: list[object], config: dict[str, object]) -> dict[str, object]:

@@ -573,7 +573,7 @@ test('FTC-COVERS-027 poor automatic in-folder cover upgrades to different adequa
 });
 
 test('FTC-COVERS-076 automatic covers of two albums show on their open artist page, which reads those covers and not its view again', { tag: '@area:cover-providers' }, async ({
-  galleryActions, coverLookupActions, appBarActions, page, stepLogger, thirdPartyRequestEvidence,
+  galleryActions, coverLookupActions, appBarActions, freshBrowserSession, page, stepLogger, thirdPartyRequestEvidence,
 }, testInfo) => {
   test.setTimeout(240000);
   const { artist } = ownedFixture;
@@ -584,7 +584,16 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
   const viewReads = [];
   const coverReads = [];
   const navigations = [];
+  // Every read that can bring a cover, in order: a failure below then names the one the page chose instead.
+  const reads = [];
+  const readsSeen = (expected) => `${expected} Reads seen: ${reads.join(', ') || 'none'}.`;
+  // An album of the same artist renamed in another browser while the search runs.
+  const renamed = 'Unrelated Album Renamed Elsewhere';
+  const other = await freshBrowserSession.create();
+  let renameShownAt = 0;
   let lastBusyStatusAt = 0;
+  // The page's last status check: only a cover search was running.
+  let onlySearching = false;
   let before;
   await stepLogger.step('Open the artist whose two albums have small covers', async () => {
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(artist)}`);
@@ -592,6 +601,9 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
     before = await shownCovers();
     page.on('request', (request) => {
       const url = new URL(request.url());
+      if (['/view-data', '/album-covers', '/album-details'].includes(url.pathname)) {
+        reads.push(`${new Date().toISOString().slice(11, 23)} ${url.pathname}`);
+      }
       if (url.pathname === '/view-data' && !isSourceTotalsUrl(request.url())) viewReads.push(Date.now());
       if (url.pathname === '/album-covers') coverReads.push(url.searchParams.get('ids').split(','));
     });
@@ -599,9 +611,20 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
       if (new URL(response.url()).pathname !== '/status' || !response.ok()) return;
       const answeredAt = Date.now();
       const status = await response.json().catch(() => ({}));
+      onlySearching = Boolean(status.covers_in_progress && !status.scan_in_progress);
       if (status.covers_in_progress) lastBusyStatusAt = Math.max(lastBusyStatusAt, answeredAt);
     });
     page.on('framenavigated', (frame) => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
+  });
+  await stepLogger.step('Another browser has the new name of a third album ready to save', async () => {
+    await other.galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(artist)}`);
+    await other.galleryActions.waitForGalleryReady();
+    await other.galleryActions.selectAlbumDetailsByIdentity({ artist, album: 'Unrelated Album', year: '2026' });
+    await other.trackModalActions.waitForInteractiveSummary();
+    await other.trackModalActions.openTagEditor();
+    await other.tagEditorActions.waitForOpen({ expectedTrackCount: 1 });
+    await other.tagEditorActions.selectAllTracks();
+    await other.tagEditorActions.setAlbumName(renamed);
   });
   try {
     await stepLogger.step('Find better covers for both through the normal scan control while the page stays open', async () => {
@@ -609,7 +632,22 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
       // The page's status checks see the search running, as they do in a library of real size.
       await setCoverLookupProviderLatency(testInfo, 3);
       await coverLookupActions.resetProviderFixtureEvidence();
-      await appBarActions.triggerIncrementalScanAndWait();
+      // The scan indicator spins until the covers are searched too, so only the scan itself is waited for. The search
+      // then goes on through this case's other albums, one request every 1.5 seconds: far longer than one save takes.
+      await appBarActions.triggerIncrementalScanAndWaitForBusy();
+      await appBarActions.waitForIncrementalScanComplete();
+      await expect.poll(() => onlySearching, {
+        timeout: 15000, intervals: [100], message: 'The page sees the cover search running after the scan.',
+      }).toBe(true);
+      const [saved] = await Promise.all([
+        other.tagEditorActions.applyAndWaitForSavedFiles(),
+        expect(galleryActions.galleryPage.albumCard.cardByAlbumName(renamed), 'The rename made elsewhere shows.')
+          .toHaveCount(1, { timeout: 30000 }).then(() => { renameShownAt = Date.now(); }),
+      ]);
+      expect(saved.save_task_status).toBe('completed');
+      await expect.poll(() => lastBusyStatusAt, {
+        timeout: 10000, message: 'The cover search still ran when the rename made elsewhere showed.',
+      }).toBeGreaterThan(renameShownAt);
       for (const album of albums) await coverLookupActions.waitForAutomaticProviderSearch({ album });
       await appBarActions.waitForScanAndCoverRefreshIdle();
     });
@@ -619,14 +657,17 @@ test('FTC-COVERS-076 automatic covers of two albums show on their open artist pa
         return shown.map((source, index) => source !== before[index]);
       }, { timeout: 30000, message: 'Expected both open cards to show their new cover' }).toEqual([true, true]);
       expect(navigations).toEqual([]);
-      expect(coverReads).toHaveLength(1);
+      // A view read repeated meanwhile for the rename can bring both covers before the search ends. The page asks for
+      // the named covers once its own status check sees that end, which can be after this case's check saw it.
+      await expect(async () => {
+        expect(coverReads, readsSeen('One read of both covers.')).toHaveLength(1);
+      }).toPass({ timeout: 30000 });
       expect(new Set(coverReads[0]).size).toBe(2);
-      expect(lastBusyStatusAt, 'The page saw the cover search running.').toBeGreaterThan(0);
       // Two more status checks: a view load that had to wait would start with one of them.
       for (let checks = 0; checks < 2; checks += 1) {
         await page.waitForResponse(response => new URL(response.url()).pathname === '/status' && response.ok(), { timeout: 30000 });
       }
-      expect(viewReads.filter(readAt => readAt > lastBusyStatusAt), 'View loads after the cover search ended.').toEqual([]);
+      expect(viewReads.filter(readAt => readAt > lastBusyStatusAt), readsSeen('No view load after the cover search ended.')).toEqual([]);
       expect(coverReads).toHaveLength(1);
     });
     expect(thirdPartyRequestEvidence.snapshot()).toEqual([]);

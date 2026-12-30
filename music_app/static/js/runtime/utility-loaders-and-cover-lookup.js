@@ -2791,7 +2791,10 @@ function getTrackTagInitialValues(track, album) {
     custom_collection_name: String(track?.custom_collection_name || ''),
     edition: String(track?.edition || album?.edition || ''),
     album_type: String(track?.album_type || ''),
-    album_rating: String(track?.album_rating ?? album?.album_rating ?? ''),
+    // A track a CUE sheet plays has no file tag of its own: its album's rating is the account's.
+    album_rating: String((track?.cue_segment_ref || track?.cueSegmentRef
+      ? album?.album_preference?.rating
+      : track?.album_rating ?? album?.album_rating) ?? ''),
   };
 }
 

@@ -2,7 +2,7 @@ jinja2==3.1.6
 markupsafe==3.0.4
 fastapi==0.168.5
 starlette==1.11.2
-# 4.17 leaves a stopped server's request threads running (owner, 2026-12-30: stay on 4.16).
+# 4.17 waits for a cancelled call's thread to finish, which the cover save's time limit relies on not happening.
 anyio==4.16.0
 uvicorn==0.58.0
 websockets==17.4

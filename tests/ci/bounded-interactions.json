@@ -8944,10 +8944,10 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/shell-navigation-drawer.js#installDesktopLibraryModeRailOverlayWatch",
-      "action": "MutationObserver observers installed by installDesktopLibraryModeRailOverlayWatch",
+      "id": "js:runtime/shell-navigation-drawer.js#installBackgroundOverlayWatch",
+      "action": "MutationObserver observers installed by installBackgroundOverlayWatch",
       "entrypoints": [
-        "js:music_app/static/js/runtime/shell-navigation-drawer.js#installDesktopLibraryModeRailOverlayWatch:observer:MutationObserver"
+        "js:music_app/static/js/runtime/shell-navigation-drawer.js#installBackgroundOverlayWatch:observer:MutationObserver"
       ],
       "owners": [
         "music_app/static/js/runtime/shell-navigation-drawer.js"

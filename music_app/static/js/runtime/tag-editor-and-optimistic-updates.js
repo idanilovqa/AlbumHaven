@@ -168,7 +168,8 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
     CUE_SHEET_FIELDS.filter(field => Object.prototype.hasOwnProperty.call(fields, field))
       .map(field => [field, fields[field]]),
   )));
-  if (!album || !Object.keys(sheet).length) return false;
+  const rating = typedCueAlbumRating(updates);
+  if (!album || !(Object.keys(sheet).length || rating)) return false;
   // The save helpers know a track by its path; a CUE track is known by its CUE reference instead.
   const referenced = new Set();
   const source = { ...album, tracks: (album.tracks || []).map((track) => {
@@ -180,6 +181,10 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
   const tagEditMutationClaim = claimTagEditViewMutation(album, Object.keys(albumUpdates), albumUpdates);
   const optimistic = buildOptimisticUpdatedAlbumsFromEdits(source, albumUpdates).map(updated => ({
     ...updated,
+    ...(rating ? {
+      album_rating: Number(rating.album_rating),
+      album_preference: { ...updated.album_preference, rating: Number(rating.album_rating) || null },
+    } : {}),
     tracks: (updated.tracks || []).map((track) => {
       if (!referenced.has(track?.path)) return track;
       const { path: _reference, ...cueTrack } = track;
@@ -201,6 +206,12 @@ function applyCueSheetEditsToGallery(tagEditor, updates) {
   return true;
 }
 
+// The Album Rating typed for a CUE album, as { album_rating }: the album's and the listener's own, on no track.
+function typedCueAlbumRating(updates) {
+  const typed = Object.values(updates).filter(fields => Object.hasOwn(fields, 'album_rating')).at(-1);
+  return typed ? { album_rating: typed.album_rating } : null;
+}
+
 async function applyCueMetadataDrafts() {
   const tagEditor = state.tagEditor;
   if (!tagEditor) return false;
@@ -209,13 +220,18 @@ async function applyCueMetadataDrafts() {
     tagEditor.tracks || [],
     tagEditor.values || {},
   );
-  const corrections = Object.entries(updates).map(([identity, fields]) => {
+  const sheetUpdates = Object.entries(updates)
+    .map(([identity, { album_rating: _rating, ...fields }]) => [identity, fields]);
+  const changed = sheetUpdates.filter(([, fields]) => Object.keys(fields).length);
+  // The rating is sent once, beside the first track's fields.
+  const corrections = (changed.length ? changed : sheetUpdates.slice(0, 1)).map(([identity, fields], index) => {
     const track = tagEditor.tracks.find(item => cueEditorTrackIdentity(item) === identity);
     return {
       cue_segment_ref: identity,
       base_revision_sha256: track?.cue_structure?.base_revision_sha256
         || tagEditor.cueBaseRevision,
       fields,
+      ...(index === 0 ? typedCueAlbumRating(updates) : {}),
     };
   });
   if (!corrections.length) return false;
@@ -1242,7 +1258,8 @@ async function confirmManualTagEdit() {
       failedUnfinishedTracks = Array.isArray(data.unfinished_tracks) ? data.unfinished_tracks : [];
       // Owner (2026-11-23), "Name the songs": a refusal for tracks the library no longer holds shows the
       // server's text, which names them by title, never by path.
-      if (data.code === 'tracks_not_in_library') failedRefusalText = String(data.error || '').trim();
+      // So does a refusal because another file lies where the edited song was.
+      if (['tracks_not_in_library', 'file_replaced'].includes(data.code)) failedRefusalText = String(data.error || '').trim();
       throw new Error(data.error || 'Failed to apply tag edits');
     }
     const updatedAlbums = Array.isArray(data.updated_albums)
@@ -2667,8 +2684,6 @@ function buildAlbumDetailsLocalCoverSourceBadge(slot, context = {}) {
   return buildTrackModalCoverSourceBadge(slot.source, { ...context, albumUrl: slot.albumUrl });
 }
 
-const renderedTrackModalHeaderHtml = new WeakMap();
-
 // The Album Details header in the chosen layout. The loading state renders it too, so the dialog takes
 // that layout at once instead of after the details arrive (INT-040).
 function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false } = {}) {
@@ -2823,18 +2838,8 @@ function renderTrackModalRelease(album) {
   const coverSourceBeneathHtml = coverSourceBadgeBeneath
     ? `<div class="track-modal-cover-source-beneath">${coverSourceBadge}</div>` : '';
   if (!coverOnly && els.header) {
-    const headerHtml = buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing });
-    // The summary render and the hydrated details usually build the same header;
-    // rewriting it replaced Close and the header actions under the pointer
-    // (a close click then waited ~500 ms for the new button). Other owners edit
-    // the header in place (closing clears the title), so the live DOM must
-    // still be exactly what this render wrote.
-    const rendered = renderedTrackModalHeaderHtml.get(els.header);
-    if (!rendered || rendered.built !== headerHtml || rendered.dom !== els.header.innerHTML) {
-      els.header.innerHTML = headerHtml;
-      renderedTrackModalHeaderHtml.set(els.header, { built: headerHtml, dom: els.header.innerHTML });
-      els = getTrackModalElements();
-    }
+    writeAlbumDetailsHeader(els.header, buildTrackModalHeaderHtml(album, { versionTabs: hasVersionTabs, missing: albumMissing }));
+    els = getTrackModalElements();
   }
   if (!coverOnly && els.folder) {
     els.folder.dataset.album = '';

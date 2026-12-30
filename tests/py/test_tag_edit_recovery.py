@@ -402,7 +402,7 @@ def _missing_file_startup_recovery(monkeypatch, tmp_path, *, requested, present)
 
     class Adapter:
         def load_file_entries(self, wanted):
-            return {path: {"path": path, "title": "Old", "album": "Album"} for path in wanted}
+            return {path: {"path": path, "title": "Old", "album": "Album", "duration_seconds": 200} for path in wanted}
 
     persisted = []
     monkeypatch.setattr(tag_edit_intents_postgres, "PostgresTagEditIntentRepository", IntentRepository)
@@ -411,7 +411,8 @@ def _missing_file_startup_recovery(monkeypatch, tmp_path, *, requested, present)
     monkeypatch.setattr(scan_cache_persistence, "select_scan_cache_adapter", lambda _config: Adapter())
     _forbid_whole_projection_preparation(monkeypatch)
     monkeypatch.setattr(metadata, "read_editable_tag_values", lambda path, fields: dict(requested))
-    monkeypatch.setattr(metadata, "read_metadata_for_file", lambda path: {"path": str(path), **requested})
+    monkeypatch.setattr(metadata, "read_metadata_for_file", lambda path: {
+        "path": str(path), "duration_seconds": 200, **requested})
 
     def persist(*_args, before_commit, **kwargs):
         persisted.append(kwargs)
@@ -447,8 +448,9 @@ def test_startup_recovery_settles_a_record_whose_every_file_is_missing(monkeypat
     )
 
     assert summary == {"completed": 0, "rolled_back": 1, "reconciled_external": 0, "failed": 0}
-    assert [(call[0], call[2]["status"], call[2]["unsaved_paths"]) for call in calls] == [
-        ("terminal", "rolled_back", raw),
+    # The record keeps its files: the database refuses one without any.
+    assert [(call[0], call[2]["status"], call[2].get("unsaved_paths")) for call in calls] == [
+        ("terminal", "rolled_back", None),
     ]
     assert persisted == []
 

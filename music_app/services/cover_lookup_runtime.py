@@ -64,6 +64,7 @@ from music_app.services.cover_workflow import (
     rollback_local_image_promotion,
     run_serialized_cover_selection,
 )
+from music_app.services.foreground_requests import mark_request_step
 from music_app.services.postgres_connections import leased_connection
 from music_app.services.user_cover_save import plan_user_cover_file, save_user_cover_file
 
@@ -641,6 +642,7 @@ def kept_remote_cover_card_preview(
         return cached
     database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
     stored = _stored_remote_cover_preview(database_url, image_url, connect or leased_connection) if database_url else None
+    mark_request_step("remote_cover_row_read")
     if stored is not None:
         remember_remote_cover_image(image_url, *stored, preview=True)
     return stored
@@ -665,6 +667,7 @@ def remote_cover_card_preview(
         )
         if original[0] is None:
             return None, None
+        mark_request_step("remote_cover_downloaded")
         # The lightbox opens this original after its card, so it stays remembered too.
         remember_remote_cover_image(image_url, *original)
     return remember_remote_cover_card_preview(image_url, original, config=config, connect=connect)
@@ -679,10 +682,12 @@ def remember_remote_cover_card_preview(
 ) -> tuple[bytes, str | None]:
     """Shrink an already downloaded original into its card preview and keep it in this process and its row."""
     preview = remote_cover_preview(*original)
+    mark_request_step("remote_cover_shrunk")
     remember_remote_cover_image(image_url, *preview, preview=True)
     database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
     if database_url and cover_cache_writable(config) and len(preview[0]) <= _STORED_REMOTE_PREVIEW_MAX_BYTES:
         _store_remote_cover_preview(database_url, image_url, preview, connect or leased_connection)
+        mark_request_step("remote_cover_row_written")
     return preview
 
 

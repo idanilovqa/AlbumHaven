@@ -1699,6 +1699,136 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
   await expect.poll(roomBelow, 'which goes as the user scrolls up').toBeLessThanOrEqual(room + 1);
 });
 
+// While Settings is closed the queue goes on: changes are decided elsewhere, a scan brings a new kind, the window gets
+// another size. Opened again by the app's own opening, its first painted frame has the rows of where it stands now.
+for (const [name, viewport] of VIEWPORTS) {
+  test(`a queue that got shorter, and a window that got taller, while Settings was closed open with their rows, on ${name}`, async ({ page }) => {
+    await mount(page, viewport);
+    const source = (file) => read(`music_app/static/js/runtime/${file}`).replace(/\r\n/g, '\n');
+    const between = (text, from, to) => {
+      const start = text.indexOf(from);
+      const end = text.indexOf(to, start);
+      expect(start >= 0 && end > start, `${from} is in the app's script`).toBe(true);
+      return text.slice(start, end);
+    };
+    await page.addScriptTag({ content: `
+      var problematicFilesVirtualList = null;
+      window.setUtilityActiveTab = () => {};
+      window.deferActiveStartupViewForUtilityModal = () => {};
+      window.renderUtilityModalContent = () => renderUtilityEditsQueue();
+      window.AlbumHavenCapabilities.resolveUtilityTab = (tab) => tab;
+      ${between(source('utility-renderers-and-actions.js'), 'function placeUtilityListsOnOpening()', 'function renderProblematicFiles(')}
+      ${between(source('utility-loaders-and-cover-lookup.js'), 'let utilityCoverLoadSuspensionToken', 'function openUtilityLogHistoryTab(')}` });
+    const result = await page.evaluate(async (phone) => {
+      const dialog = document.querySelector('.utility-modal-dialog');
+      if (!phone) {
+        dialog.style.height = '800px';
+        document.querySelector('.utility-modal-body').style.height = '100%';
+      }
+      const kinds = Object.keys(MUSICBRAINZ_CORRECTION_KINDS).slice(0, 5);
+      const answer = (counts) => {
+        const albums = (kind, count) => Array.from({ length: count }, (_, index) => ({ album_key: `${kind} ${index}`, album_title: `album ${10 + index}`,
+          artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1, track_title: `song ${10 + index}`,
+            current_value: `song ${10 + index}`, proposed_value: `Song ${10 + index}`, kind, state: 'applied' }] }));
+        window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ write_count: 0, settings: {},
+          sections: { review: { kinds: [], pages: {} }, applied: { kinds: counts.map(([kind, count]) => ({ kind, albums: count, rows: count })),
+            pages: Object.fromEntries(counts.map(([kind, count]) => [kind, { albums: albums(kind, count), next_after: null }])) } } }) });
+      };
+      const painted = () => new Promise((resolve) => requestAnimationFrame(() => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = resolve;
+        port2.postMessage(null);
+      }));
+      const settle = async () => { for (let frame = 0; frame < 6; frame += 1) await painted(); };
+      Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+      answer(kinds.slice(0, 4).map((kind) => [kind, 50]));
+      await loadUtilityEditsQueue(true);
+      let scroller = document.querySelector('.edits-queue-controls').parentElement;
+      while (!/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+      const overlay = document.getElementById('utility-modal');
+      // Each painted frame of the opening: the tallest empty stretch on screen, and the rows on screen.
+      const open = async () => {
+        const frames = [];
+        openUtilityModal({ forceLoad: false });
+        for (let frame = 0; frame < 6; frame += 1) {
+          await painted();
+          const screen = scroller.getBoundingClientRect();
+          const shown = ({ top, bottom }) => Math.min(bottom, screen.bottom, innerHeight) - Math.max(top, screen.top, 0);
+          frames.push({ empty: Math.max(0, ...[...document.querySelectorAll('[data-problematic-virtual-spacer]')].map((node) => shown(node.getBoundingClientRect()))),
+            rows: [...document.querySelectorAll('[data-edits-queue-row]')].filter((node) => shown(node.getBoundingClientRect()) > 1).length,
+            top: Math.round(scroller.scrollTop) });
+        }
+        return frames;
+      };
+      const heights = () => Object.fromEntries([...document.querySelectorAll('[data-edits-queue-kind-group]')].map((group) => [
+        kinds.indexOf(group.getAttribute('data-edits-queue-kind-group')), group.querySelector('.compact-data-table-body').getBoundingClientRect().height]));
+
+      // Far down the last kind; closed and opened with nothing changed.
+      scroller.scrollTop = scroller.scrollHeight;
+      await settle();
+      const stood = Math.round(scroller.scrollTop);
+      overlay.hidden = true;
+      await settle();
+      const unchanged = await open();
+
+      // Closed; three kinds lose most of their rows and a new one joins.
+      overlay.hidden = true;
+      await settle();
+      answer([[kinds[0], 50], [kinds[1], 10], [kinds[2], 10], [kinds[3], 25], [kinds[4], 50]]);
+      await loadUtilityEditsQueue(true);
+      await settle();
+      const shorter = await open();
+      await settle();
+      const tall = heights();
+      const last = document.querySelector(`[data-edits-queue-kind-group="${kinds[4]}"]`);
+      scroller.scrollTop = scroller.scrollHeight;
+      await settle();
+      const atEnd = { rows: [...last.querySelectorAll('[data-edits-queue-row]')].at(-1)?.textContent || '', heights: heights() };
+      scroller.scrollTop = 0;
+      await settle();
+      overlay.hidden = true;
+      await settle();
+      return { stood, unchanged, shorter, tall, atEnd };
+    }, Boolean(viewport.phone));
+    const most = (frames, value) => Math.max(...frames.map((frame) => frame[value]));
+    const least = (frames, value) => Math.min(...frames.map((frame) => frame[value]));
+    expect(result.stood, 'the queue was scrolled down').toBeGreaterThan(1000);
+    // On a phone the page that scrolls stays drawn, and is short while Settings is closed: the queue opens at its top.
+    const place = viewport.phone ? 0 : result.stood;
+    expect(result.unchanged.map((frame) => frame.top), 'it opens at its place').toEqual(result.unchanged.map(() => place));
+    expect(most(result.unchanged, 'empty'), 'and is never seen empty').toBeLessThanOrEqual(1);
+    expect(most(result.shorter, 'empty'), 'nor when it got shorter while it was closed').toBeLessThanOrEqual(1);
+    expect(least(result.shorter, 'rows')).toBeGreaterThan(5);
+    // As many rows, as much room: also of the kind that came while nothing could be measured.
+    expect(Math.abs(result.tall[4] - result.tall[0]), `heights ${JSON.stringify(result.tall)}`).toBeLessThanOrEqual(2);
+    expect(Math.abs(result.tall[3] - result.tall[0] / 2)).toBeLessThanOrEqual(2);
+    expect(Math.abs(result.tall[1] - result.tall[0] / 5)).toBeLessThanOrEqual(2);
+    expect(result.atEnd.rows, 'the last change ends the new kind').toContain('album 59');
+    expect(Math.abs(result.atEnd.heights[4] - result.tall[4])).toBeLessThanOrEqual(2);
+
+    // The window grows while Settings is closed: its first frame fills it.
+    await page.setViewportSize({ width: viewport.width, height: viewport.height + 900 });
+    const grown = await page.evaluate(async (phone) => {
+      if (!phone) document.querySelector('.utility-modal-dialog').style.height = '1700px';
+      openUtilityModal({ forceLoad: false });
+      const empty = [];
+      for (let frame = 0; frame < 6; frame += 1) {
+        await new Promise((resolve) => requestAnimationFrame(() => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = resolve;
+          port2.postMessage(null);
+        }));
+        empty.push(Math.max(0, ...[...document.querySelectorAll('[data-problematic-virtual-spacer]')].map((node) => {
+          const { top, bottom } = node.getBoundingClientRect();
+          return Math.min(bottom, innerHeight) - Math.max(top, 0);
+        })));
+      }
+      return empty;
+    }, Boolean(viewport.phone));
+    expect(Math.max(...grown), `empty stretch in each frame: ${grown}`).toBeLessThanOrEqual(1);
+  });
+}
+
 // Every open kind mounted a screen of rows, however far below the screen it stood: twelve kinds held 364 rows. A kind
 // far below now holds a few, and its rows are there in every painted frame once it comes into view: by a scroll, by a
 // jump, and when the long kind above it is closed.
@@ -1763,6 +1893,7 @@ for (const [name, viewport] of VIEWPORTS) {
       const drawn = document.querySelector('.edits-queue-tables').getClientRects().length;
       await settle('closed');
       overlay.hidden = false;
+      moveEditsQueueLists();
       renderUtilityEditsQueue();
       await settle('opened');
       watch.disconnect();

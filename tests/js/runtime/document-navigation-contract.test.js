@@ -11,7 +11,14 @@ function source(relativePath) {
 
 test('full-document JavaScript navigation is limited to authentication and fatal startup recovery', () => {
   const allowed = new Map([
-    ['music_app/static/js/login.js', ['window.location.assign(reply.body.redirect)']],
+    // One address is the next sign-in page (the two-step code), the other the library.
+    ['music_app/static/js/login.js', [
+      'window.location.assign(reply.body.redirect)',
+      'window.location.assign(reply.body.redirect)',
+    ]],
+    ['music_app/static/js/login-passkey.js', ['window.location.assign(address)']],
+    // The account page shows the sign-in steps and passkeys the server now holds.
+    ['music_app/static/js/account.js', ['window.location.reload()']],
     ['music_app/static/js/startup-progress.js', ["window.location.reload()"]],
     ['music_app/static/js/settings-navigation.js', ["window.location.assign('/login')"]],
     ['music_app/static/js/admin-members.js', ["window.location.assign('/login')"]],

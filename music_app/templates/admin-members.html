@@ -23,7 +23,7 @@
   <link rel="stylesheet" href="/static/css/gallery-main.css?v={{ runtime_asset_version | default(app_version) }}">
   <link rel="stylesheet" href="/static/css/mobile-layout.css?v={{ runtime_asset_version | default(app_version) }}">
 </head>
-<body>
+<body class="settings-page">
   {{ on_page_alert('This page could not be loaded. Please try again.', severity='error', hidden=true, class_name='settings-navigation-error', attributes={'data-settings-navigation-error': ''}) }}
   <main class="settings-host settings-shell" data-settings-host>
     {% from "partials/app-bar.html" import app_bar with context %}
@@ -51,9 +51,10 @@
           <span role="columnheader">Actions</span>
         </div>
         {% for member in roster.members %}
-        {% set can_copy_invitation = member.membership_role and member.account_status == 'Pending invitation' and allowed_actions.allows('accounts.invitation.copy') %}
-        {% set can_send_invitation = member.membership_role and member.account_status == 'Pending invitation' and invitation_email_enabled and allowed_actions.allows('accounts.invitation.send') %}
-        {% set can_edit_member = allowed_actions.allows('accounts.manage') and (not member.is_bootstrap_owner or request.state.current_actor.is_bootstrap_owner) %}
+        {% set can_change = may_change(member) %}
+        {% set can_copy_invitation = can_change and member.membership_role and member.account_status == 'Pending invitation' and allowed_actions.allows('accounts.invitation.copy') %}
+        {% set can_send_invitation = can_change and member.membership_role and member.account_status == 'Pending invitation' and invitation_email_enabled and allowed_actions.allows('accounts.invitation.send') %}
+        {% set can_edit_member = can_change and allowed_actions.allows('accounts.manage') %}
         <article class="members-row" role="row">
           <div class="member-identity" role="cell">
             <span class="member-avatar" aria-hidden="true">{{ member.username[:2] | upper }}</span>
@@ -94,6 +95,6 @@
     </section>
     </div>
   </main>
-  {% include "partials/app-form-modal.html" %}
+  <div class="settings-dialogs">{% include "partials/app-form-modal.html" %}</div>
 </body>
 </html>

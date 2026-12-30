@@ -36,7 +36,7 @@ test(CASE, { tag: '@area:gallery-search' }, async ({ page, galleryActions, testA
   await page.getByLabel('Password', { exact: true }).fill(PERFORMANCE_AUTH_PASSWORD);
   const documentResponse = page.waitForResponse(response => response.request().isNavigationRequest()
     && new URL(response.url()).pathname === '/' && response.ok());
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   const html = await (await documentResponse).text();
   const bootstrap = parseProductionBootstrapPayloadScriptSources(
     [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(match => match[1]),
@@ -224,7 +224,7 @@ test('FTC-GALLERY-STARTUP-006M mobile native scrolling prefetches before and adv
   await page.getByLabel('Password', { exact: true }).fill(PERFORMANCE_AUTH_PASSWORD);
   const documentResponse = page.waitForResponse(response => response.request().isNavigationRequest()
     && new URL(response.url()).pathname === '/' && response.ok());
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await documentResponse;
   await mobile.libraryButton.click();
   await expect(mobile.artistRail).toHaveAttribute('aria-hidden', 'false');

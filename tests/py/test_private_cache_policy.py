@@ -23,6 +23,7 @@ MADE_UP_PATH = "Q:\\Made Up\\Album\\01.flac"
 PUBLIC_GET_ROUTES = {
     "/health", "/favicon.ico", "/app-copy-worker.js", "/login", "/forgot-password", "/reset-password",
     "/accept-invitation", "/accept-invitation/continue", "/artifacts/android/download/{token}", "/downloads/{token}",
+    "/.well-known/assetlinks.json",
 }
 
 
@@ -101,7 +102,7 @@ def _boundary_app(monkeypatch, policy: str | None = None) -> FastAPI:
     monkeypatch.setattr(private_route_boundary, "current_actor_from_request", signed_in)
     monkeypatch.setattr(private_route_boundary, "require_action", allowed)
     monkeypatch.setattr(private_route_boundary, "_private_resource", lambda *_args: None)
-    monkeypatch.setattr(private_route_boundary, "_refresh_session_csrf_cookie", lambda *_args: None)
+    monkeypatch.setattr(private_route_boundary, "refresh_session_csrf_cookie", lambda *_args: None)
     headers = {"Cache-Control": policy} if policy else {}
 
     @app.get("/json")
@@ -228,6 +229,7 @@ def test_every_storable_policy_in_the_source_is_a_listed_decision():
         found |= {(source.name, policy) for policy in _storable_policies(source.read_text(encoding="utf-8-sig"))}
 
     assert found == {
+        ("auth_asgi.py", "public, max-age=3600"),  # which Android apps may use the site's passkeys, public
         ("compressed_static_files.py", "public, max-age=31536000, immutable"),  # versioned static assets
         ("api_wave_b_asgi_routes.py", "public, max-age=300"),  # the app's own foobar help assets
         ("api_wave_d_asgi_routes.py", "private, max-age=3600"),  # a candidate image, named by its web URL

@@ -81,11 +81,11 @@ class Audit:
 
 
 def _service(connection, audit, *, valid=True):
-    from music_app.services.admin_reauthentication_postgres import (
-        PostgresAdminReauthenticationService,
+    from music_app.services.identity_confirmation_postgres import (
+        PostgresIdentityConfirmationService,
     )
 
-    return PostgresAdminReauthenticationService(
+    return PostgresIdentityConfirmationService(
         {
             "ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app",
             "argon2": {"memory_cost": 65536, "time_cost": 3, "parallelism": 1},
@@ -95,16 +95,16 @@ def _service(connection, audit, *, valid=True):
         clock=lambda: NOW,
         verifier=lambda *_args, **_kwargs: PasswordVerification(valid, False),
         audit_repository=audit,
-        attempt_guard=SimpleNamespace(reserve=lambda _username: object(),
+        attempt_guard=SimpleNamespace(reserve=lambda _username, **_known: object(),
             finalize=lambda _reservation, **_kwargs: None),
     )
 
 
-def test_admin_reauthentication_verifies_own_password_and_refreshes_current_session():
+def test_identity_confirmation_verifies_own_password_and_refreshes_current_session():
     connection = Connection()
     audit = Audit()
 
-    result = _service(connection, audit).reauthenticate(
+    result = _service(connection, audit).confirm(
         account_id=7,
         session_id=11,
         password="administrator private password",
@@ -116,15 +116,15 @@ def test_admin_reauthentication_verifies_own_password_and_refreshes_current_sess
         "update app.account_sessions" in sql and "authenticated_at" in sql
         for sql, _params in connection.operations
     )
-    assert audit.calls[-1]["reason"].value == "administrator_reauthenticated"
+    assert audit.calls[-1]["reason"].value == "identity_confirmed"
     assert "administrator private password" not in repr(connection.operations)
 
 
-def test_admin_reauthentication_invalid_password_updates_no_session():
+def test_identity_confirmation_invalid_password_updates_no_session():
     connection = Connection()
     audit = Audit()
 
-    result = _service(connection, audit, valid=False).reauthenticate(
+    result = _service(connection, audit, valid=False).confirm(
         account_id=7,
         session_id=11,
         password="wrong private password",
@@ -133,14 +133,14 @@ def test_admin_reauthentication_invalid_password_updates_no_session():
 
     assert result.value == "invalid"
     assert not any("update app.account_sessions" in sql for sql, _ in connection.operations)
-    assert audit.calls[-1]["reason"].value == "administrator_reauthentication_invalid"
+    assert audit.calls[-1]["reason"].value == "identity_confirmation_invalid"
 
 
-def test_admin_reauthentication_fails_stale_if_session_or_credential_changed():
+def test_identity_confirmation_fails_stale_if_session_or_credential_changed():
     connection = Connection(current=False)
     audit = Audit()
 
-    result = _service(connection, audit).reauthenticate(
+    result = _service(connection, audit).confirm(
         account_id=7,
         session_id=11,
         password="administrator private password",
@@ -152,7 +152,7 @@ def test_admin_reauthentication_fails_stale_if_session_or_credential_changed():
 
 
 @pytest.mark.parametrize("expiry", ["idle_expires_at", "absolute_expires_at"])
-def test_admin_reauthentication_rejects_expiry_during_final_lock(expiry):
+def test_identity_confirmation_rejects_expiry_during_final_lock(expiry):
     clock = [NOW]
 
     class ExpiringSession(Connection):
@@ -167,7 +167,7 @@ def test_admin_reauthentication_rejects_expiry_during_final_lock(expiry):
     connection, audit = ExpiringSession(), Audit()
     service = _service(connection, audit)
     service._clock = lambda: clock[0]
-    outcome = service.reauthenticate(account_id=7, session_id=11,
+    outcome = service.confirm(account_id=7, session_id=11,
         password="administrator private password", request_ref="reauth-lock-expiry")
     assert outcome.value == "stale"
     assert not any(sql.startswith("update ") for sql, _ in connection.operations)

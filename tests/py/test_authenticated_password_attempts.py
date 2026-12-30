@@ -5,7 +5,7 @@ from threading import BoundedSemaphore, Event, Thread
 
 import pytest
 
-from music_app.services.admin_reauthentication_postgres import PostgresAdminReauthenticationService
+from music_app.services.identity_confirmation_postgres import PostgresIdentityConfirmationService
 from music_app.services.auth_profile_password_postgres import PostgresProfilePasswordService
 from music_app.services.auth_passwords import PasswordCredential, PasswordVerification
 from tests.py.test_auth_profile_password_postgres import Connection, Cursor, Audit, NOW
@@ -54,7 +54,7 @@ def _services(verifier, *, password_hasher=None):
     profile = PostgresProfilePasswordService(config, connect=lambda _url: profile_connection,
         password_hasher=password_hasher or (lambda *_a, **_kw: PasswordCredential("$argon2id$new", 3)),
         breached_checker=lambda _password: False, **common)
-    admin = PostgresAdminReauthenticationService(config, connect=lambda _url: admin_connection, **common)
+    admin = PostgresIdentityConfirmationService(config, connect=lambda _url: admin_connection, **common)
     return profile, admin, budget
 
 
@@ -62,7 +62,7 @@ def _attempt(service, *, password="wrong private password"):
     if isinstance(service, PostgresProfilePasswordService):
         return service.change_password(account_id=41, current_session_id=11, current_password=password,
             new_password="new sufficiently private password", request_ref="shared-attempt")
-    return service.reauthenticate(account_id=41, session_id=11, password=password, request_ref="shared-attempt")
+    return service.confirm(account_id=41, session_id=11, password=password, request_ref="shared-attempt")
 
 
 def test_authenticated_password_routes_share_existing_five_attempt_account_budget():
@@ -104,7 +104,7 @@ def test_live_route_service_factories_share_one_process_password_capacity(monkey
     request = Request({"type": "http", "app": app, "headers": []})
     _preauth, login = auth_asgi._services(request)
     profile = account_asgi._service(request)
-    admin = admin_asgi._reauthentication_service(request)
+    admin = account_asgi._confirmation_service(request)
     reset = auth_asgi._reset_lifecycle_service(request)
     invitation = auth_asgi._invitation_lifecycle(request)
     assert all(service._semaphore is login._semaphore for service in (profile, admin, reset, invitation))

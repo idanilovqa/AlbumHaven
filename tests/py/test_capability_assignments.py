@@ -198,17 +198,20 @@ class Connection:
         if "select id from locked_accounts" in statement:
             self.locked = True
             return Result()
+        if "as holds_everything" in statement:
+            return Result([dict(holds_everything=True, capability_keys=[])])
         if "as current_capability_keys" in statement:
             assert self.locked, "Grant check must start after the ordered account lock statement"
             assert "admin_grant.revoked_at is null" in statement
             assert "admin_membership.library_id = locked_library.id" in statement
-            assert "protected_target.account_id = target.id" in statement
+            assert "target.id = actor.id or not ( exists" in statement
+            assert "held.account_id = target.id and held.capability_key = 'capability.admin'" in statement
             if not self.authorized: return Result()
             return Result([dict(target_is_active=True, target_has_library_access=True,
                 target_is_bootstrap_owner=False, current_capability_keys=self.keys,
                 access_assignment=self.assignment)])
         if "from app.account_sessions" in statement:
-            return Result([dict(id=11, account_id=7, authenticated_at=NOW-timedelta(days=5),
+            return Result([dict(id=11, account_id=7, authenticated_at=NOW-timedelta(minutes=9),
                 idle_expires_at=NOW if self.session_failure == "expired-session" else NOW+timedelta(hours=1),
                 absolute_expires_at=NOW+timedelta(days=1), revoked_at=NOW if self.session_failure == "revoked-session" else None)])
         return Result()
@@ -356,3 +359,17 @@ def test_new_user_editor_defaults_to_listener_without_hidden_explicit_grants():
     assert editor["capability_keys"] == []
     assert editor["unlisted_keys"] == []
     assert set(editor["inherited_keys"]) == {"capability.view", "capability.play"}
+
+
+@pytest.mark.parametrize(("before", "roles", "told"), [
+    (("capability.view",), ("admin",), 1),
+    (("capability.view", "capability.admin"), ("listener",), 1),
+    (("capability.view",), ("listener",), 0),
+])
+def test_only_a_change_of_administrator_permissions_sends_an_email(before, roles, told):
+    connection = Connection(keys=before)
+
+    update(connection, roles=roles)
+
+    notices = [params for sql, params in connection.operations if sql.startswith("insert into app.mail_outbox")]
+    assert notices == [("administrator_changed", NOW, 41)] * told

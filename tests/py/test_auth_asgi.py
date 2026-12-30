@@ -6,6 +6,7 @@ import json
 import re
 from http.cookies import SimpleCookie
 from importlib import import_module, util
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 import pytest
@@ -36,6 +37,7 @@ MODULE = "music_app.routes.auth_asgi"
 CSRF_COOKIE = "__Host-album_haven_login_csrf"
 FORGOT_CSRF_COOKIE = "__Host-album_haven_forgot_csrf"
 SESSION_COOKIE = "__Host-album_haven_session"
+SESSION_CSRF_COOKIE = "__Host-album_haven_csrf"
 CSRF = "c" * 43
 NEXT_CSRF = "n" * 43
 SESSION = "s" * 43
@@ -143,7 +145,7 @@ class FakeResetLifecycle:
     def validate_transaction(self, raw):
         return self.valid and raw == RESET_TRANSACTION
 
-    def complete_reset(self, raw, *, new_password, request_ref):
+    def complete_reset(self, raw, *, new_password, request_ref, user_agent):
         self.completions.append((raw, new_password, request_ref))
         if getattr(self, "screening_unavailable", False):
             raise PasswordScreeningUnavailable("private screening detail", reason="screening-timeout")
@@ -369,6 +371,57 @@ def test_get_login_sends_someone_signed_in_to_the_app_and_shows_the_form_otherwi
                     {"cookie": f"{SESSION_COOKIE}=live", "accept": "application/json"}):
         status, _headers, _body = _request(app, "GET", headers=headers)
         assert status == 200
+
+
+def _administrator_signs_in(auth_asgi, *, days_left, accept="text/html"):
+    """The sign-in's answer, and the app, for an administrator without a second step."""
+    from datetime import datetime, timedelta, timezone
+    from music_app.services.current_actor import ActorState, CurrentActor
+
+    app, _preauth, _login = _app(auth_asgi, outcome=LoginOutcome.SUCCESS)
+    app.state.auth_policy_config["ALBUM_HAVEN_SECRETS_KEY"] = "k" * 40
+    app.state.auth_policy_config["public_base_url"] = "https://music.test"
+    due = None if days_left is None else datetime.now(timezone.utc) + timedelta(days=days_left)
+    app.state.current_actor_resolver = SimpleNamespace(resolve=lambda token: CurrentActor(
+        state=ActorState.ACTIVE if token == SESSION else ActorState.ANONYMOUS, account_id=41, session_id=8,
+        second_step_due_at=due))
+    answer = _request(app, "POST", form=_valid_form(), headers=_valid_headers(accept=accept))
+    page = _request(app, "GET", headers={"cookie": f"{SESSION_COOKIE}={SESSION}"},
+                    query="step=add&return_to=%2Falbums%3Fview%3Dgrid")
+    return answer, page, due
+
+
+@pytest.mark.parametrize(("days_left", "opens"), [
+    (None, "/albums?view=grid"),
+    (3, "/login?step=add&return_to=%2Falbums%3Fview%3Dgrid"),
+    (-1, "/login?step=add&return_to=%2Falbums%3Fview%3Dgrid"),
+])
+def test_a_password_alone_leads_an_administrator_to_the_second_step(auth_asgi, days_left, opens):
+    (status, headers, _body), _page, _due = _administrator_signs_in(auth_asgi, days_left=days_left)
+    assert status == 303 and dict(headers)["location"] == opens
+    assert any(cookie.startswith(f"{SESSION_COOKIE}={SESSION}") for cookie in _set_cookies(headers))
+    (status, _headers, body), _page, _due = _administrator_signs_in(
+        auth_asgi, days_left=days_left, accept="application/json")
+    assert status == 200 and json.loads(body) == {"redirect": opens}
+
+
+def test_the_second_step_page_is_a_reminder_until_the_date_and_the_only_page_after_it(auth_asgi):
+    _answer, (status, headers, body), due = _administrator_signs_in(auth_asgi, days_left=3)
+    page = body.decode()
+    assert status == 200 and "no-store" in dict(headers)["cache-control"]
+    assert f"Administrator accounts need two-step sign-in from {due:%B} {due.day}, {due.year}." in page
+    assert '<a href="/albums?view=grid">Later</a>' in page and "Log out" not in page
+    assert 'data-two-step-action="set-up"' in page and 'data-passkey-host="music.test" hidden' in page
+    assert SESSION not in page
+
+    _answer, (status, headers, body), _due = _administrator_signs_in(auth_asgi, days_left=-1)
+    page = body.decode()
+    assert "Add a second step to continue" in page and ">Later<" not in page
+    csrf = re.search(r'action="/logout">\s*<input type="hidden" name="csrf_token" value="([^"]+)"', page).group(1)
+    assert any(cookie.startswith(f"{SESSION_CSRF_COOKIE}={csrf}") for cookie in _set_cookies(headers))
+
+    _answer, (status, headers, _body), _due = _administrator_signs_in(auth_asgi, days_left=None)
+    assert status == 303 and dict(headers)["location"] == "/albums?view=grid", "once it is added, the library opens"
 
 
 def test_get_login_names_the_copy_worker_only_while_the_copy_is_on(auth_asgi, monkeypatch):
@@ -807,11 +860,12 @@ def test_clean_reset_page_uses_transaction_bound_csrf(auth_asgi):
     assert RESET_TRANSACTION not in rendered
     assert dict(headers)["referrer-policy"] == "same-origin"
     assert '<meta name="referrer" content="same-origin">' in rendered
-    assert rendered.count('minlength="8"') == 2
+    assert rendered.count('minlength="15"') == 2 and "At least 15 characters. Choose" in rendered
 
 
 def test_reset_form_minimum_length_comes_from_password_policy(auth_asgi):
     app, _, _ = _app(auth_asgi, password_min=13)
+    app.state.auth_policy_config["ALBUM_HAVEN_SECRETS_KEY"] = "k" * 40
     app.state.password_reset_lifecycle_service = FakeResetLifecycle()
 
     status, _headers, body = _request(
@@ -824,7 +878,7 @@ def test_reset_form_minimum_length_comes_from_password_policy(auth_asgi):
     rendered = body.decode()
     assert status == 200
     assert rendered.count('minlength="13"') == 2
-    assert 'minlength="8"' not in rendered
+    assert "At least 15 characters, or 13 with two-step sign-in on." in rendered
 
 
 def test_reset_completion_requires_origin_csrf_and_matching_passwords_then_clears_state(auth_asgi):
@@ -1202,11 +1256,12 @@ def test_clean_invitation_page_uses_transaction_bound_csrf_and_same_origin_refer
     assert INVITATION_TRANSACTION not in rendered
     assert dict(headers)["referrer-policy"] == "same-origin"
     assert '<meta name="referrer" content="same-origin">' in rendered
-    assert rendered.count('minlength="8"') == 2
+    assert rendered.count('minlength="15"') == 2 and "At least 15 characters. Choose" in rendered
+    assert 'class="recovery-form"' in rendered and 'class="recovery-submit"' in rendered
 
 
 def test_invitation_form_minimum_length_comes_from_password_policy(auth_asgi):
-    app, _, _ = _app(auth_asgi, password_min=13)
+    app, _, _ = _app(auth_asgi, password_min=18)
     app.state.invitation_lifecycle_service = FakeInvitationLifecycle()
 
     status, _headers, body = _request(
@@ -1218,8 +1273,7 @@ def test_invitation_form_minimum_length_comes_from_password_policy(auth_asgi):
 
     rendered = body.decode()
     assert status == 200
-    assert rendered.count('minlength="13"') == 2
-    assert 'minlength="8"' not in rendered
+    assert rendered.count('minlength="18"') == 2
 
 
 def test_invitation_completion_requires_origin_csrf_and_matching_passwords_then_clears_state(auth_asgi):
@@ -2020,7 +2074,6 @@ def test_invitation_handoff_without_cookie_terminates_at_normal_invalid_form(aut
 # service keeps those), and the sign-out itself never fails for it.
 def test_sign_out_forgets_the_last_played_record_and_never_fails_for_it(auth_asgi, monkeypatch):
     import asyncio
-    from types import SimpleNamespace
 
     forgotten = []
 
@@ -2126,3 +2179,129 @@ def test_reset_screening_unavailable_says_so_and_keeps_the_form(auth_asgi):
     assert SCREENING_UNAVAILABLE in rendered and "Choose a different password" not in rendered
     assert 'data-on-page-alert="warning"' in rendered
     assert 'action="/reset-password"' in rendered
+
+
+def test_a_sign_in_shows_the_browsers_device_mark_and_leaves_a_new_one(auth_asgi):
+    from music_app.services.sign_in_devices import KNOWN_DEVICE_COOKIE, known_device_mark
+
+    app, _, login = _app(auth_asgi, outcome=LoginOutcome.SUCCESS)
+
+    _status, headers, _body = _request(app, "POST", form=_valid_form(), headers=_valid_headers(
+        cookie=f"{CSRF_COOKIE}={CSRF}; {KNOWN_DEVICE_COOKIE}=earlier"))
+
+    assert login.calls[0]["known_device"] == "earlier"
+    cookie = next(value for value in _set_cookies(headers) if value.startswith(KNOWN_DEVICE_COOKIE + "="))
+    assert known_device_mark("rendref", app.state.auth_policy_config) in cookie
+    assert all(flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age=31536000"))
+
+
+class FakeTwoStep:
+    def __init__(self, result=None, waiting_for="app"):
+        self.result = result
+        self._waiting_for = waiting_for
+        self.calls = []
+
+    def waiting_for(self, pending_token):
+        return self._waiting_for if pending_token == "waiting" else None
+
+    def finish_sign_in(self, pending_token, code, **kwargs):
+        self.calls.append((pending_token, code, kwargs))
+        return self.result
+
+
+PENDING_COOKIE = "__Host-album_haven_sign_in"
+TRUSTED_COOKIE = "__Host-album_haven_trusted_device"
+
+
+def _post_code(app, *, cookie=f"{CSRF_COOKIE}={CSRF}; {PENDING_COOKIE}=waiting", origin="https://music.test", **fields):
+    return _request(app, "POST", path="/login/code",
+                    form={"code": "481 920", "csrf_token": CSRF, "return_to": "/albums?view=all", **fields},
+                    headers={"origin": origin, "cookie": cookie})
+
+
+@pytest.mark.parametrize("json_reply", [True, False])
+def test_a_correct_password_with_two_step_sign_in_opens_the_code_page_and_no_session(auth_asgi, json_reply):
+    app, _, login = _app(auth_asgi)
+    login.authenticate = lambda **kwargs: login.calls.append(kwargs) or LoginResult(
+        LoginOutcome.CODE_NEEDED, pending_token="waiting-token")
+    headers = _valid_headers(cookie=f"{CSRF_COOKIE}={CSRF}; {TRUSTED_COOKIE}=trusted")
+    if json_reply:
+        headers["accept"] = "application/json"
+
+    status, reply, body = _request(app, "POST", form={**_valid_form(), "return_to": "/albums?view=all"}, headers=headers)
+
+    address = json.loads(body)["redirect"] if json_reply else dict(reply)["location"]
+    assert status == (200 if json_reply else 303)
+    assert address == "/login?step=code&return_to=%2Falbums%3Fview%3Dall"
+    assert login.calls[0]["trusted_device"] == "trusted"
+    (cookie,) = _set_cookies(reply)
+    assert cookie.startswith(f"{PENDING_COOKIE}=waiting-token;")
+    assert all(flag in cookie for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age=300"))
+
+
+def test_the_code_page_is_shown_only_to_a_browser_that_gave_a_correct_password(auth_asgi):
+    app, _, _ = _app(auth_asgi)
+    app.state.two_step_service = FakeTwoStep()
+    shown = {}
+    for name, cookie, query in (("waiting", f"{PENDING_COOKIE}=waiting", "step=code&wrong=1"),
+                                ("recovery", f"{PENDING_COOKIE}=waiting", "step=code&recovery=1"),
+                                ("ended", f"{PENDING_COOKIE}=long-over", "step=code"),
+                                ("stranger", "", "step=code")):
+        app.state.auth_preauth_service = FakePreAuth()
+        _status, _headers, body = _request(app, "GET", query=query, headers={"cookie": cookie})
+        shown[name] = body.decode()
+
+    assert "Enter your code" in shown["waiting"] and 'action="/login/code"' in shown["waiting"]
+    assert "Enter a recovery code" in shown["recovery"] and 'name="recovery" value="1"' in shown["recovery"]
+    assert all('action="/login"' in shown[name] and "Enter your code" not in shown[name] for name in ("ended", "stranger"))
+    assert not any("passkey" in page for page in shown.values()), "this server has no key to keep a second step with"
+
+
+def test_an_accepted_code_starts_the_session_and_can_remember_the_browser(auth_asgi):
+    from datetime import datetime, timedelta, timezone
+    from music_app.services.two_step_sign_in_postgres import SecondStepOutcome, SecondStepResult
+
+    app, _, _ = _app(auth_asgi)
+    now = datetime.now(timezone.utc)
+    two_step = app.state.two_step_service = FakeTwoStep(SecondStepResult(
+        SecondStepOutcome.SUCCESS, "rendref",
+        IssuedBrowserSession(SESSION, 8, 41, now, now + timedelta(days=1), now + timedelta(days=7)), "remembered"))
+
+    status, headers, _body = _post_code(app, remember="1")
+
+    assert status == 303 and dict(headers)["location"] == "/albums?view=all"
+    pending, code, options = two_step.calls[0]
+    assert (pending, code, options["remember"]) == ("waiting", "481 920", True)
+    cookies = {value.split("=", 1)[0]: value for value in _set_cookies(headers)}
+    assert f"{SESSION_COOKIE}={SESSION};" in cookies[SESSION_COOKIE] and "Max-Age=604800" in cookies[SESSION_COOKIE]
+    assert "=remembered;" in cookies[TRUSTED_COOKIE] and "Max-Age=2592000" in cookies[TRUSTED_COOKIE]
+    assert "HttpOnly" in cookies[TRUSTED_COOKIE] and "Secure" in cookies[TRUSTED_COOKIE]
+    assert "Max-Age=0" in cookies[PENDING_COOKIE]
+
+
+@pytest.mark.parametrize(("outcome", "address"), [
+    ("WRONG_CODE", "/login?step=code&return_to=%2Falbums%3Fview%3Dall&wrong=1"),
+    ("ENDED", "/login?expired=1&return_to=%2Falbums%3Fview%3Dall"),
+])
+def test_a_refused_code_starts_no_session(auth_asgi, outcome, address):
+    from music_app.services.two_step_sign_in_postgres import SecondStepOutcome, SecondStepResult
+
+    app, _, _ = _app(auth_asgi)
+    app.state.two_step_service = FakeTwoStep(SecondStepResult(SecondStepOutcome[outcome]))
+
+    status, headers, _body = _post_code(app)
+
+    assert status == 303 and dict(headers)["location"] == address
+    assert not any(value.startswith((SESSION_COOKIE, TRUSTED_COOKIE)) for value in _set_cookies(headers))
+
+
+def test_a_code_from_another_site_or_with_a_used_page_token_is_never_checked(auth_asgi):
+    app, preauth, _ = _app(auth_asgi)
+    two_step = app.state.two_step_service = FakeTwoStep()
+
+    assert _post_code(app, origin="https://elsewhere.test")[0] == 400
+    preauth.consume_result = False
+    status, headers, _body = _post_code(app)
+
+    assert status == 303 and "expired=1" in dict(headers)["location"]
+    assert two_step.calls == []

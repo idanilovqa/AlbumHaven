@@ -1,15 +1,18 @@
-"""Every admin mutation checks its final locked session, without a freshness prompt."""
+"""Every admin mutation checks its final locked session. Those that give access away also ask the
+administrator to confirm it is them, when the last confirmation is over ten minutes old."""
 from datetime import timedelta
 import importlib
 
 import pytest
 
-from music_app.services.admin_member_mutation_postgres import RecentAuthenticationRequired
+from music_app.services.admin_member_mutation_postgres import IdentityConfirmationRequired, RecentAuthenticationRequired
+
+CONFIRMED = {"update_account", "issue_copy", "queue_email", "queue_password_reset"}
 
 
 @pytest.mark.parametrize("action", ["update_account", "revoke_sessions", "issue_copy", "queue_email", "queue_welcome", "queue_password_reset"])
 @pytest.mark.parametrize("failure", ["missing", "revoked", "idle", "absolute", "stale"])
-def test_admin_actions_validate_locked_session_without_freshness_requirement(action, failure):
+def test_admin_actions_validate_the_locked_session_and_its_last_confirmation(action, failure):
     module_name = ("test_admin_member_mutation_postgres" if action in {"update_account", "revoke_sessions"}
         else "test_admin_account_invitations_postgres" if action in {"issue_copy", "queue_email"}
         else "test_admin_mail_actions_postgres")
@@ -47,16 +50,17 @@ def test_admin_actions_validate_locked_session_without_freshness_requirement(act
             capability_keys=("library.browse.read",), confirm_disable=True, confirm_remove_access=False)
     elif action == "revoke_sessions":
         arguments["confirmed"] = True
-    if failure == "stale":
+    done = failure == "stale" and action not in CONFIRMED
+    if done:
         getattr(service, action)(**arguments)
     else:
-        with pytest.raises(RecentAuthenticationRequired):
+        with pytest.raises(IdentityConfirmationRequired if failure == "stale" else RecentAuthenticationRequired):
             getattr(service, action)(**arguments)
     statements = [sql for sql, _ in connection.operations]
     account_lock = next(i for i, sql in enumerate(statements) if "with locked_accounts" in sql)
     session_lock = next(i for i, sql in enumerate(statements) if "from app.account_sessions" in sql)
     assert account_lock < session_lock
-    if failure == "stale":
+    if done:
         assert any(sql.startswith(("insert ", "update ", "delete ")) for sql in statements)
         assert connection.events == ["begin", "commit"]
     else:

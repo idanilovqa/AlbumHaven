@@ -209,6 +209,7 @@ def test_live_concurrent_reset_completion_commits_exactly_one_winner(auth_lock_i
         assert connection.execute("select consumed_at from app.password_reset_transactions where id = %s", (transaction.transaction_id,)).fetchone()["consumed_at"] is not None
         assert connection.execute("select count(*) as n from app.account_sessions where account_id = %s and revoked_at is null", (fixture.target_id,)).fetchone()["n"] == 0
         assert connection.execute("select count(*) as n from app.security_audit_events where target_account_id = %s and reason_code = 'reset_completed'", (fixture.target_id,)).fetchone()["n"] == 1
+        assert connection.execute("select notice_kind from app.mail_outbox where account_id = %s", (fixture.target_id,)).fetchall() == [{"notice_kind": "password_changed"}]
     assert all(sessions.resolve_session(session.raw_token) is None for session in old_sessions)
 
 
@@ -296,3 +297,45 @@ def test_live_welcome_workers_share_one_claim_and_reconcile_stale_send_without_r
         rows = connection.execute("select id, delivery_status, attempt_count from app.mail_outbox where id = any(%s) order by id", ([pending, stale],)).fetchall()
     assert rows == [{"id": pending, "delivery_status": "sent", "attempt_count": 1},
                     {"id": stale, "delivery_status": "unknown", "attempt_count": 1}]
+
+
+@pytest.mark.parametrize("target_can_sign_in", [True, False])
+def test_live_administrator_notice_reaches_the_owner_and_a_person_who_can_sign_in(auth_lock_inventory, target_can_sign_in):
+    import asyncio
+    from music_app.services.auth_mail import DeliveryResult
+    from music_app.services.auth_mail_outbox_postgres import PostgresWelcomeOutboxService
+    from music_app.services.auth_welcome_worker import WelcomeMailWorker
+    from music_app.services.security_notices import queue_administrator_notice
+    fixture = auth_lock_inventory
+    if target_can_sign_in:
+        _seed_credential(fixture)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""insert into app.account_credentials
+            (account_id, encoded_hash, hash_policy_version, credential_version)
+            values (%s, '$argon2id$owner', 1, 1) on conflict (account_id) do nothing""", (fixture.owner_id,))
+        connection.execute("""update app.accounts set username_display = 'owner.live', username_normalized = 'owner.live',
+            contact_email = 'owner.live@example.test', contact_email_normalized = 'owner.live@example.test'
+            where id = %s""", (fixture.owner_id,))
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        queue_administrator_notice(connection, account_id=fixture.target_id, now=fixture.now)
+        queue_administrator_notice(connection, account_id=fixture.target_id, now=fixture.now - timedelta(days=2))
+    sent = []
+
+    async def sender(message, *, config):
+        sent.append((message["To"], message.get_body(preferencelist=("plain",)).get_content()))
+        return DeliveryResult(delivered=True, reason="delivered")
+
+    async def scenario():
+        worker = WelcomeMailWorker(
+            repository=PostgresWelcomeOutboxService(fixture.config, connect=isolatedPostgres._connect,
+                now=lambda: fixture.now),
+            config={"welcome_enabled": True, "connect_timeout_seconds": 1, "command_timeout_seconds": 1,
+                "sender_address": "album-haven@example.test", "sender_name": "Album Haven"},
+            sender=sender)
+        await worker.run_once()
+        await worker.stop()
+
+    asyncio.run(scenario())
+    expected = ["owner.live@example.test"] + (["auth.race@example.test"] if target_can_sign_in else [])
+    assert sorted(to for to, _text in sent) == sorted(expected), "Once each, and nothing for the two-day-old change"
+    assert all("The administrator permissions of auth.race were changed." in text for _to, text in sent)

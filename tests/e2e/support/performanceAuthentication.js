@@ -11,7 +11,7 @@ export async function authenticateProductionContext(page) {
   try {
     await Promise.all([
       page.waitForURL((url) => new URL(url).pathname !== '/login'),
-      page.getByRole('button', { name: 'Sign in' }).click(),
+      page.getByRole('button', { name: 'Sign in', exact: true }).click(),
     ]);
   } catch (_error) {
     throw new Error('Production E2E authentication did not leave the login route.');

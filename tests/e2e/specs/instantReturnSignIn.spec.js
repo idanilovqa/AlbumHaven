@@ -18,7 +18,7 @@ test(`FTC-IAR-W12 signed in and offline at once, a new tab shows the saved libra
   await page.getByLabel('Password', { exact: true }).fill(PERFORMANCE_AUTH_PASSWORD);
   await Promise.all([
     page.waitForURL(url => new URL(url).pathname === '/', { waitUntil: 'domcontentloaded' }),
-    page.getByRole('button', { name: 'Sign in' }).click(),
+    page.getByRole('button', { name: 'Sign in', exact: true }).click(),
   ]);
   // No wait for the copy: the connection is lost as soon as the library page is there, for the
   // pages and the worker alike.

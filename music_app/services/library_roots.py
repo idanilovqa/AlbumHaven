@@ -271,6 +271,19 @@ def _with_resolved_paths(payload: dict[str, object]) -> dict[str, object]:
     return resolved
 
 
+def changes_root_folders(current: dict[str, object], submitted: dict[str, object]) -> bool:
+    """Whether the submitted settings add, remove or move a library folder, comparing the paths as written."""
+    def folders(settings: dict[str, object], category: str) -> set[str]:
+        entries = settings.get(category)
+        paths = (entry.get("path") if isinstance(entry, dict) else entry
+                 for entry in (entries if isinstance(entries, list) else ()))
+        return {_path_key(Path(os.path.abspath(os.path.expanduser(text))))
+                for text in (str(path or "").strip() for path in paths) if text}
+
+    return any(category in submitted and folders(submitted, category) != folders(current, category)
+               for category in _ROOT_KEYS)
+
+
 def refuse_new_roots_outside(bases: list[str], current: dict[str, object], submitted: dict[str, object]) -> None:
     """A folder added as a library root must be inside a folder the operator opened for the library. Roots already
     saved stay valid. A path is compared as written before anything looks it up: on Windows a lookup of a network

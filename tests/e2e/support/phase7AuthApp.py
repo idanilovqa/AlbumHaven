@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 from email import policy
 from email.parser import BytesParser
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -46,6 +47,10 @@ from phase7PlaybackFixture import (
 
 OWNER_PASSWORD = "Phase Seven Owner Passphrase 2026!"
 CAPTURE_HANDLER_DRAIN_TIMEOUT_SECONDS = 10
+# With --two-step the server also has a listener, and the breach list the app asks holds one password.
+LISTENER_USERNAME = "flow.listener"
+LISTENER_PASSWORD = "Quiet Harbour Listener Passphrase 2026!"
+LEAKED_PASSWORD = "Everyone Knows This Passphrase 2026!"
 
 
 class CaptureState:
@@ -186,6 +191,9 @@ class _ControlHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path.startswith("/range/"):
             body = hibp_range_fixture_body()
+            leaked = hashlib.sha1(LEAKED_PASSWORD.encode("utf-8")).hexdigest().upper()
+            if self.path == f"/range/{leaked[:5]}":
+                body += f"\r\n{leaked[5:]}:7".encode("ascii")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
             self.send_header("Content-Length", str(len(body)))
@@ -222,6 +230,8 @@ class _ControlHandler(BaseHTTPRequestHandler):
                 if state.database_action is None:
                     raise RuntimeError("Database controls are unavailable.")
                 state.database_action(self.path.removeprefix("/database/"))
+            elif self.path.startswith("/server-command/"):
+                _run_server_command(self.path.removeprefix("/server-command/"))
             else:
                 self.send_error(404)
                 return
@@ -267,6 +277,7 @@ def _configure_environment(
     smtp_port: int,
     control_port: int,
     provider_port: int | None = None,
+    two_step: bool = False,
 ) -> None:
     configure_isolated_environment(temp_root, runtime_database_url, provider_port or app_port + 4)
     # Importing config may load repository-local .env credentials. Do it before
@@ -300,6 +311,76 @@ def _configure_environment(
             ),
         }
     )
+    if two_step:
+        os.environ["ALBUM_HAVEN_SECRETS_KEY"] = "phase7-e2e-secrets-key-0123456789abcdef0123456789abcdef"
+    else:
+        os.environ.pop("ALBUM_HAVEN_SECRETS_KEY", None)
+
+
+def _run_server_command(name: str) -> None:
+    """Runs a command an owner types at the server's own keyboard, with these answers in place of the keyboard."""
+    answers = {
+        "reset-two-step": ("reset_two_step_sign_in", "ask=lambda _question: 'Rendref'"),
+        "emergency-password": (
+            "break_glass_auth_owner", "argv=[], getpass_fn=lambda _question, **_: 'Emergency Lighthouse Passphrase 2026!'"),
+    }
+    if name not in answers:
+        raise ValueError("Unknown server command.")
+    script, arguments = answers[name]
+    code = (
+        "import sys, types; sys.argv = ['command']; sys.stdin = types.SimpleNamespace(isatty=lambda: True); "
+        f"from scripts import {script} as command; raise SystemExit(command.main({arguments}))"
+    )
+    finished = subprocess.run(
+        [sys.executable, "-c", code], cwd=Path(__file__).resolve().parents[3], env=os.environ.copy(),
+        capture_output=True, text=True, timeout=60,
+    )
+    if finished.returncode:
+        raise RuntimeError(f"The server command {name} failed: {finished.stderr.strip()}")
+
+
+def _seed_listener(setup_database_url: str) -> None:
+    """A person without administrator rights, in the owner's library."""
+    from config import build_auth_config
+    from music_app.services.auth_passwords import hash_password
+    from music_app.services.capability_assignments import build_assignment, store_assignment
+
+    config = build_auth_config()
+    email = f"{LISTENER_USERNAME}@example.test"
+    encoded_hash = hash_password(
+        LISTENER_PASSWORD, username=LISTENER_USERNAME, email=email, breached_checker=lambda _password: False,
+        argon2=config["argon2"], policy_version=config["argon2_policy_version"],
+    ).encoded_hash
+    assignment = build_assignment(["listener"], [])
+    with psycopg.connect(setup_database_url) as connection:
+        library_id = connection.execute(
+            """
+            select library.id from library.libraries library
+            join app.bootstrap_owners owner on owner.account_id = library.owner_account_id
+            """
+        ).fetchone()[0]
+        account_id = connection.execute(
+            """
+            insert into app.accounts (display_name, account_kind, username_display, username_normalized,
+                                      contact_email, contact_email_normalized, is_active)
+            values (%s, 'managed_user', %s, %s, %s, %s, true) returning id
+            """,
+            (LISTENER_USERNAME, LISTENER_USERNAME, LISTENER_USERNAME, email, email),
+        ).fetchone()[0]
+        connection.execute(
+            "insert into library.library_memberships (library_id, account_id, membership_role) values (%s, %s, 'member')",
+            (library_id, account_id))
+        for key in assignment.effective_keys:
+            connection.execute(
+                "insert into app.capabilities (account_id, capability_key, scope_kind, scope_id)"
+                " values (%s, %s, 'library', %s)", (account_id, key, library_id))
+        store_assignment(connection, account_id=account_id, library_id=library_id, assignment=assignment)
+        connection.execute(
+            """
+            insert into app.account_credentials (account_id, encoded_hash, hash_algorithm, hash_policy_version,
+                                                 credential_version, administrator_set)
+            values (%s, %s, 'argon2id', %s, 1, false)
+            """, (account_id, encoded_hash, config["argon2_policy_version"]))
 
 
 def _bootstrap_owner(runtime_database_url: str) -> None:
@@ -349,6 +430,39 @@ def _database_action(setup_database_url: str, action: str) -> None:
             update app.account_sessions set idle_expires_at = now() - interval '1 second'
             where account_id = (select id from app.accounts where username_normalized = 'rendref')
               and revoked_at is null
+        """,
+        "age-authentication": """
+            update app.account_sessions set authenticated_at = now() - interval '11 minutes' where revoked_at is null
+        """,
+        "end-sessions-by-age": """
+            update app.account_sessions set idle_expires_at = now() - interval '1 second',
+              absolute_expires_at = now() - interval '1 second' where revoked_at is null
+        """,
+        # An app code works once, and a new one takes 30 seconds: this lets the current one be typed again.
+        "allow-used-app-codes": "update app.auth_totp_factors set last_accepted_step = 0",
+        "expire-code-pages": """
+            update app.auth_pending_sign_ins set created_at = now() - interval '6 minutes',
+              expires_at = now() - interval '1 minute'
+        """,
+        "expire-remembered-browsers": """
+            update app.auth_trusted_devices set expires_at = now() - interval '1 second'
+        """,
+        "expire-app-set-up": """
+            update app.auth_totp_factors set created_at = now() - interval '16 minutes' where state = 'pending'
+        """,
+        "expire-passkey-questions": """
+            update app.auth_passkey_challenges set expires_at = now() - interval '1 second'
+        """,
+        "pass-the-second-step-date": """
+            update app.sign_in_policy set administrators_need_second_step_from = now() - interval '1 day'
+        """,
+        "expire-reset-links": """
+            update app.password_reset_tokens set created_at = now() - interval '31 minutes',
+              expires_at = now() - interval '1 minute' where consumed_at is null
+        """,
+        "expire-invitations": """
+            update app.account_invitation_tokens set created_at = now() - interval '4 days',
+              expires_at = now() - interval '1 day' where consumed_at is null
         """,
     }
     statement = statements.get(action)
@@ -449,7 +563,7 @@ def _database_state(setup_database_url: str) -> dict[str, object]:
         outbox = connection.execute(
             """
             select account_id, reset_token_id, invitation_token_id,
-                   message_category, delivery_status, attempt_count
+                   message_category, notice_kind, delivery_status, attempt_count
             from app.mail_outbox order by id
             """
         ).fetchall()
@@ -636,6 +750,8 @@ def main() -> None:
     parser.add_argument("--tls-cert")
     parser.add_argument("--tls-key")
     parser.add_argument("--provider-port", type=int)
+    # Two-step sign-in is on offer, as on a server that has its secrets key, and a listener has an account.
+    parser.add_argument("--two-step", action="store_true")
     args = parser.parse_args()
 
     setup_database_url, runtime_database_url = resolve_isolated_database_urls()
@@ -662,6 +778,7 @@ def main() -> None:
             smtp_port=args.smtp_port,
             control_port=args.control_port,
             provider_port=args.provider_port,
+            two_step=args.two_step,
         )
         (temp_root / "media").mkdir(parents=True, exist_ok=True)
         if args.mobile_layout_media or args.playback_media or args.android_handover_media:
@@ -688,6 +805,8 @@ def main() -> None:
         def seed_fixture() -> None:
             """Seeds the emptied, migrated database and captures the rows every reset restores."""
             _bootstrap_owner(runtime_database_url)
+            if args.two_step:
+                _seed_listener(setup_database_url)
             persist_settings_playback_inventory(
                 setup_database_url, temp_root / "media", playback_inventory,
                 rebuild_relations=args.extended_mobile_media,
@@ -730,8 +849,6 @@ def main() -> None:
         state.database_state = lambda: _database_state(setup_database_url)
         _start_thread(smtp_server, "album-haven-phase7-smtp")
         started_servers.append(smtp_server)
-        _start_thread(control_server, "album-haven-phase7-control")
-        started_servers.append(control_server)
 
         if args.provider_port is not None:
             provider_service = ProviderFixtureService(
@@ -751,6 +868,9 @@ def main() -> None:
             ))
         for served in served_apps:
             served.start()
+        # Only now: Playwright begins once the first app answers, and a reset would stop the second while it starts.
+        _start_thread(control_server, "album-haven-phase7-control")
+        started_servers.append(control_server)
         print(
             f"Phase 7 production E2E app listening on http://127.0.0.1:{args.port}; "
             f"SMTP capture control on http://127.0.0.1:{args.control_port}"

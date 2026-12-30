@@ -95,6 +95,11 @@ async def current_actor_for_account(request: Request, account_id: int) -> Curren
     return actor
 
 
+async def actor_of_new_session(request: Request, raw_session_token: str) -> CurrentActor:
+    """Who the session just started belongs to; the request itself still carries the cookies from before it."""
+    return await run_in_threadpool(_resolver(request).resolve, raw_session_token)
+
+
 def _resolver(request: Request):
     existing = getattr(request.app.state, "current_actor_resolver", None)
     if existing is not None:

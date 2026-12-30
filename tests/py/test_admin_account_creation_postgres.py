@@ -50,6 +50,8 @@ class Connection:
     def execute(self, sql, params=()):
         normalized = " ".join(sql.casefold().split())
         self.operations.append((normalized, params))
+        if "as holds_everything" in normalized:
+            return Cursor(({"holds_everything": False, "capability_keys": ["capability.view", "capability.admin"]},))
         if "from app.bootstrap_owners" in normalized:
             return Cursor(({"actor_account_id": 7, "library_id": 23},))
         if "from app.account_sessions" in normalized:
@@ -72,7 +74,8 @@ class Connection:
         return Cursor()
 
 
-def _create(repository, *, invitation=None, invitation_expires_at=None, created_at=CREATED_AT):
+def _create(repository, *, invitation=None, invitation_expires_at=None, created_at=CREATED_AT,
+            capability_keys=("library.browse.read", "library.media.read")):
     return repository.create_account(
         actor_account_id=7,
         actor_session_id=11,
@@ -81,7 +84,7 @@ def _create(repository, *, invitation=None, invitation_expires_at=None, created_
         username_normalized="member.one",
         contact_email="Member+one@EXAMPLE.test",
         contact_email_normalized="Member+one@example.test",
-        capability_keys=("library.browse.read", "library.media.read"),
+        capability_keys=capability_keys,
         invitation=invitation,
         invitation_expires_at=invitation_expires_at,
         created_at=created_at,
@@ -205,3 +208,19 @@ def test_repository_rolls_back_when_audit_insert_fails_after_invitation_outbox()
     assert any("insert into app.account_invitation_tokens" in sql for sql in statements)
     assert any("insert into app.mail_outbox" in sql for sql in statements)
     assert connection.events == ["begin", "rollback"]
+
+
+@pytest.mark.parametrize(("keys", "told"), [
+    (("capability.view",), []),
+    (("capability.view", "capability.admin"), [("administrator_changed", CREATED_AT, 41)]),
+])
+def test_only_a_new_administrator_sends_an_email(keys, told):
+    from music_app.services.admin_account_creation_postgres import PostgresAdminAccountRepository
+
+    connection = Connection()
+    repository = PostgresAdminAccountRepository(
+        {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app"}, connect=lambda _url: connection)
+
+    _create(repository, capability_keys=keys)
+
+    assert [params for sql, params in connection.operations if "'security_notice'" in sql] == told

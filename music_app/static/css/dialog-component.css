@@ -46,3 +46,20 @@
 #app-form-modal .app-form-header { display: flex; align-items: flex-start; gap: 10px; flex: 0 0 auto; }
 #app-form-modal .app-form-header > .confirm-modal-title { flex: 1 1 auto; min-width: 0; }
 #app-form-modal .app-form-close { flex: 0 0 auto; margin: -6px -6px 0 0; }
+
+.identity-confirmation-passkey {
+  display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 44px; margin-top: 12px;
+  border: 1px solid var(--line, var(--border)); border-radius: 10px; color: inherit;
+  background: var(--surface-2, var(--panel-2)); font: inherit; font-weight: 700; cursor: pointer;
+}
+.identity-confirmation-passkey:disabled { opacity: 0.55; cursor: default; }
+.identity-confirmation-passkey svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.identity-confirmation-or { display: flex; align-items: center; gap: 12px; margin: 16px 0; color: var(--muted, var(--appearance-muted)); font-size: 12px; }
+.identity-confirmation-or::before, .identity-confirmation-or::after { content: ""; flex: 1; height: 1px; background: var(--line, var(--border)); }
+.identity-confirmation-field { display: block; margin-top: 12px; }
+.identity-confirmation-field span { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 700; }
+.identity-confirmation-field input {
+  box-sizing: border-box; width: 100%; height: 42px; padding: 0 12px;
+  border: 1px solid var(--line, var(--border)); border-radius: 9px;
+  color: inherit; background: var(--surface-2, var(--panel-2)); font: inherit;
+}

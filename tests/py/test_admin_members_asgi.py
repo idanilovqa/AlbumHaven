@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
+from html import unescape
 from html.parser import HTMLParser
 import json
 
@@ -10,9 +11,6 @@ import pytest
 from music_app.services.admin_members_postgres import (
     AdminMemberSummary,
     AdminMembersRoster,
-)
-from music_app.services.admin_reauthentication_postgres import (
-    AdminReauthenticationOutcome,
 )
 from music_app.services.admin_mail_actions_postgres import AdminMailActionResult
 from music_app.services.auth_password_reset_request_postgres import PasswordResetDelivery
@@ -47,7 +45,6 @@ class Service:
         self.calls = []
         self.update_calls = []
         self.revoke_calls = []
-        self.reauthentication_calls = []
         self.welcome_calls = []
         self.reset_calls = []
 
@@ -114,10 +111,6 @@ class Service:
     def revoke_sessions(self, **kwargs):
         self.revoke_calls.append(kwargs)
 
-    def reauthenticate(self, **kwargs):
-        self.reauthentication_calls.append(kwargs)
-        return AdminReauthenticationOutcome.SUCCESS
-
     def queue_welcome(self, **kwargs):
         self.welcome_calls.append(kwargs)
         return AdminMailActionResult(welcome_outbox_id=71)
@@ -142,7 +135,6 @@ def _app(actor_override=None, *, invitation_enabled=True, member_library_role="m
     app.state.admin_members_service = service
     app.state.runtime_asset_version = "admin-runtime-digest"
     app.state.admin_member_mutation_service = service
-    app.state.admin_reauthentication_service = service
     app.state.admin_mail_action_service = service
     app.state.welcome_delivery = lambda _outbox_id: None
     app.state.password_reset_delivery = lambda _delivery: None
@@ -564,6 +556,42 @@ def test_members_controls_follow_server_derived_allowed_actions():
     assert _service.update_calls == []
 
 
+def _administrator(account_id):
+    return CurrentActor(
+        state=ActorState.ACTIVE, account_id=account_id, session_id=12, username_display="delegated.admin",
+        authenticated_at=NOW, is_bootstrap_owner=False, current_library_id=9,
+        library_relationships=(LibraryRelationship(9, "member", False),),
+        capability_grants=(CapabilityGrant("capability.admin", "library", 9),),
+    )
+
+
+@pytest.mark.parametrize(("actor", "offered"), [
+    (_administrator(8), False),
+    (_administrator(41), True),  # Their own account.
+    (None, True),  # The owner.
+])
+def test_only_the_owner_is_offered_changes_to_another_administrator(actor, offered):
+    app, service = _app(actor)
+    load = service.load_roster
+
+    def with_an_administrator(**kwargs):
+        roster = load(**kwargs)
+        return replace(roster, members=tuple(
+            replace(member, is_administrator=member.account_id == 41, two_step_on=True) for member in roster.members))
+
+    service.load_roster = with_an_administrator
+    status, _headers, body = _get(app, "/admin/accounts/41")
+    roster_status, _headers, roster = _get(app, "/admin/members")
+
+    assert (status, roster_status) == (200, 200)
+    for control in ("Save changes", 'data-admin-action="revoke"', 'data-admin-action="reset-two-step"', "Account settings"):
+        assert (control in body) is offered, control
+    assert ("Only the owner can change an administrator's account." in unescape(body)) is not offered
+    for control in ('data-copy-invitation="41"', 'data-send-invitation="41"', 'href="/admin/accounts/41"'):
+        assert (control in roster) is offered, control
+    assert 'href="/admin/accounts/42"' in roster, "Other people's accounts stay as they were."
+
+
 def test_member_update_and_session_revoke_use_bounded_confirmed_contracts():
     app, service = _app()
     update_payload = {
@@ -592,22 +620,37 @@ def test_member_update_and_session_revoke_use_bounded_confirmed_contracts():
     assert service.revoke_calls[0]["confirmed"] is True
 
 
-def test_admin_recent_auth_refresh_verifies_only_the_acting_account_password():
+@pytest.mark.parametrize(("method", "path", "payload"), [
+    ("PATCH", "/admin/accounts/41", {"is_active": True, "current_library_access": True, "capability_keys": ["capability.view"],
+                                     "confirm_disable": False, "confirm_remove_access": False}),
+    ("POST", "/admin/accounts/41/password-reset", {}),
+])
+def test_a_change_that_gives_access_says_the_page_must_ask_for_a_confirmation(method, path, payload):
+    from music_app.services.identity_confirmation import IdentityConfirmationRequired
+
     app, service = _app()
 
-    status, body = _json_request(
-        app,
-        "POST",
-        "/admin/reauthenticate",
-        {"password": "administrator private password"},
-    )
+    def refuse(**_kwargs):
+        raise IdentityConfirmationRequired()
 
-    assert status == 200
-    assert body == b'{"refreshed":true}'
-    assert service.reauthentication_calls[0]["account_id"] == 7
-    assert service.reauthentication_calls[0]["session_id"] == 11
-    assert service.reauthentication_calls[0]["password"] == "administrator private password"
-    assert b"administrator private password" not in body
+    service.update_account = service.queue_password_reset = refuse
+    status, body = _json_request(app, method, path, payload)
+    assert (status, json.loads(body)["confirm_identity"]) == (403, True)
+
+
+def test_an_administrator_reads_why_a_permission_was_refused():
+    from music_app.services.admin_authority import GrantBeyondOwnAccess
+
+    app, service = _app()
+
+    def refuse(**_kwargs):
+        raise GrantBeyondOwnAccess("An administrator can only give permissions they have.")
+
+    service.update_account = refuse
+    status, body = _json_request(app, "PATCH", "/admin/accounts/41", {
+        "is_active": True, "current_library_access": True, "capability_keys": ["capability.delete"],
+        "confirm_disable": False, "confirm_remove_access": False})
+    assert (status, json.loads(body)) == (403, {"detail": "An administrator can only give permissions they have."})
 
 
 def test_admin_mail_routes_return_ambiguous_secret_free_responses():

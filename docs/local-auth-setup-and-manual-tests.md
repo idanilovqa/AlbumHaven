@@ -64,7 +64,7 @@ python scripts/bootstrap_auth_owner.py
 Your owner username is `Rendref`, the required value of
 `ALBUM_HAVEN_BOOTSTRAP_USERNAME`. Album Haven does not define, store, or print a
 default password. The password is the value you enter twice at this prompt. It
-must contain 8 to 256 Unicode code points, must not contain the username or
+must contain 15 to 256 Unicode code points, must not contain the username or
 email context, and must pass Pwned Passwords screening. Store it in your
 password manager.
 
@@ -79,6 +79,13 @@ python scripts/break_glass_auth_owner.py
 Break-glass recovery replaces the bootstrap owner's credential and revokes every active
 bootstrap-owner session and password-reset token. Run it only from the machine or
 operator environment that has the application database credential.
+
+If the account uses two-step sign-in and both the phone and the recovery codes are
+lost, take the second step off as well:
+
+```powershell
+python scripts/reset_two_step_sign_in.py
+```
 
 ## Start the site
 

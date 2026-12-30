@@ -1,5 +1,8 @@
 
-.settings-host {
+/* An account that never chose colours. Chosen ones are set on the page itself and win. */
+:where(html:has(> .settings-page)) { --appearance-primary-button: #32c873; --appearance-primary-button-ink: #06150e; }
+/* A settings page's own dialogs stand beside the settings, not inside them. */
+.settings-host, .settings-dialogs {
   color-scheme: inherit;
   --night: var(--app-chrome, #06111f);
   --nav: var(--app-chrome, #081829);
@@ -11,6 +14,11 @@
   --blue: color-mix(in srgb, var(--ink) 80%, var(--appearance-selected-accent, #56adff));
   --green: var(--appearance-play, #34ca78);
   --red: var(--appearance-danger-ink, #c73440);
+}
+.settings-dialogs {
+  --panel: var(--appearance-panel-background, #132033);
+  color: var(--ink);
+  font-family: "Segoe UI", Inter, Arial, sans-serif; font-size: 14px;
 }
 .settings-host * { box-sizing: border-box; }
 .settings-host {

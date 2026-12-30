@@ -416,7 +416,7 @@ html .cover-lookup-drawer {
   border-color: var(--appearance-line);
   background: linear-gradient(145deg, color-mix(in srgb, var(--appearance-card) 82%, var(--appearance-main-surface)), var(--appearance-control));
 }
-:root[data-appearance-palette] .settings-host :is(.settings-nav-item, .settings-nav-item span, .members-row, .member-identity small, .member-access small, .detail-person small, .detail-field small, .field small, .session-status, .account-header p strong) { color: var(--appearance-muted); border-color: var(--appearance-line); }
+:root[data-appearance-palette] .settings-host :is(.settings-nav-item, .settings-nav-item span, .members-row, .member-identity small, .member-access small, .detail-person small, .detail-field small, .field small, .account-header p strong) { color: var(--appearance-muted); border-color: var(--appearance-line); }
 :root[data-appearance-palette] .settings-host :is(.settings-nav-item.is-active, .settings-nav-item:hover, .member-actions-menu button:hover, .member-actions-menu a:hover) { background: var(--appearance-hover); color: var(--appearance-ink); }
 :root[data-appearance-palette] .settings-host :is(.field > span, .invitation-copy-fallback p) { color: var(--appearance-ink); }
 :root[data-appearance-palette] .settings-host :is(.password-control, .password-control input, .detail-field > input, .detail-field > select, .invitation-copy-fallback, .invitation-copy-fallback input, .account-button:not(.is-primary), .member-avatar) { color: var(--appearance-ink); background: var(--appearance-control); border-color: var(--appearance-line); }

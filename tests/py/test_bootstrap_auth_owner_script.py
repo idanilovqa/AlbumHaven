@@ -187,7 +187,7 @@ def test_bootstrap_hashes_with_the_configured_password_policy(bootstrap_script):
     dependencies.password_hasher = password_hasher
 
     assert _main(bootstrap_script, dependencies) == 0
-    assert observed[0]["password_policy"] == dependencies.config["password"]
+    assert observed[0]["password_policy"] == {**dependencies.config["password"], "min_codepoints": 15}
 
 
 def test_bootstrap_rejects_all_argv_before_config_or_password_access(bootstrap_script):

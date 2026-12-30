@@ -12,6 +12,7 @@ from music_app.services import playback_timing
 from music_app.services.auth_sessions_postgres import (
     PostgresAuthSessionService,
     ResolvedBrowserSession,
+    second_step_sql,
 )
 from music_app.services.current_actor import (
     ActorState,
@@ -47,6 +48,7 @@ class PostgresCurrentActorResolver:
             else PostgresAuthSessionService(payload)
         )
         self._connect = connect or _connect
+        self._offers_second_step = bool(payload.get("ALBUM_HAVEN_SECRETS_KEY"))
 
     def resolve(self, raw_session_token: object) -> CurrentActor:
         started_at = perf_counter()
@@ -67,7 +69,9 @@ class PostgresCurrentActorResolver:
                 return CurrentActor.anonymous()
             if not isinstance(session, ResolvedBrowserSession):
                 raise RuntimeError("Current actor session context is invalid.")
-            actor = self._actor(connection, session.account_id, session.session_id, session.authenticated_at)
+            actor = self._actor(
+                connection, session.account_id, session.session_id, session.authenticated_at, session.idle_expires_at,
+            )
             playback_timing.mark_step("refresh_actor_ms", started_at)
         if actor is None:
             raise RuntimeError("Current actor context is invalid.")
@@ -76,13 +80,14 @@ class PostgresCurrentActorResolver:
     def resolve_account(self, account_id: int) -> CurrentActor:
         """The actor a cookie-less link names: that account's current standing, without a session."""
         with self._connect(self._database_url) as connection:
-            actor = self._actor(connection, account_id, None, None)
+            actor = self._actor(connection, account_id)
         return actor or CurrentActor.anonymous()
 
-    @staticmethod
-    def _actor(connection, expected_account_id, session_id, authenticated_at) -> CurrentActor | None:
+    def _actor(
+        self, connection, expected_account_id, session_id=None, authenticated_at=None, session_expires_at=None,
+    ) -> CurrentActor | None:
         rows = connection.execute(
-            """
+            f"""
             select app.accounts.id as account_id,
                    app.accounts.username_display,
                    app.accounts.display_name,
@@ -132,7 +137,11 @@ class PostgresCurrentActorResolver:
                      from app.capabilities
                      where app.capabilities.account_id = app.accounts.id
                        and app.capabilities.revoked_at is null
-                   ), '[]'::jsonb) as capability_grants
+                   ), '[]'::jsonb) as capability_grants,
+                   (
+                     select administrators_need_second_step_from from app.sign_in_policy
+                     where not {second_step_sql("app.accounts.id")}
+                   ) as second_step_due_at
             from app.accounts
             where app.accounts.id = %s
             """,
@@ -167,6 +176,9 @@ class PostgresCurrentActorResolver:
             if payload.get("is_bootstrap_owner") is True:
                 raise RuntimeError("Current actor current library context is invalid.")
             current_library_id = None
+        is_bootstrap_owner = payload.get("is_bootstrap_owner") is True
+        grants = _capability_grants(payload.get("capability_grants"))
+        is_administrator = is_bootstrap_owner or any(grant.capability_key == "capability.admin" for grant in grants)
         return CurrentActor(
             state=ActorState.ACTIVE,
             account_id=account_id,
@@ -174,10 +186,13 @@ class PostgresCurrentActorResolver:
             username_display=_required_text(payload.get("username_display"), "username"),
             display_name=_required_text(payload.get("display_name"), "display name"),
             authenticated_at=authenticated_at,
-            is_bootstrap_owner=payload.get("is_bootstrap_owner") is True,
+            session_expires_at=session_expires_at,
+            is_bootstrap_owner=is_bootstrap_owner,
             current_library_id=current_library_id,
             library_relationships=relationships,
-            capability_grants=_capability_grants(payload.get("capability_grants")),
+            capability_grants=grants,
+            second_step_due_at=(
+                payload.get("second_step_due_at") if is_administrator and self._offers_second_step else None),
         )
 
 

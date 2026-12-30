@@ -6,11 +6,26 @@ export const OWNER = Object.freeze({
   password: 'Phase Seven Owner Passphrase 2026!',
 });
 
+// In the auth suite, whose server offers two-step sign-in.
+export const LISTENER = Object.freeze({
+  username: 'flow.listener',
+  email: 'flow.listener@example.test',
+  password: 'Quiet Harbour Listener Passphrase 2026!',
+});
+
 export async function signIn(page, credentials = OWNER, returnTo = '/') {
   const login = new LoginPage(page);
   await login.open(returnTo);
   await login.signIn(credentials.username, credentials.password);
+  await putOffSecondStep(page);
   await expect(page).not.toHaveURL(/\/login/);
+}
+
+// Where two-step sign-in is on offer, an administrator without it is reminded after each password sign-in.
+export async function putOffSecondStep(page) {
+  if (new URL(page.url()).searchParams.get('step') !== 'add') return;
+  await page.getByRole('link', { name: 'Later', exact: true }).click();
+  await page.waitForURL((url) => url.pathname !== '/login');
 }
 
 export function resetLinkFrom(message) {

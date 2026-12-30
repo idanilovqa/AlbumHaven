@@ -7,6 +7,7 @@ import threading
 from typing import Any
 
 from music_app.services.auth_tokens import keyed_bucket_digest, normalize_login_identifier
+from music_app.services.sign_in_devices import attempts_name
 
 
 _PROCESS_CAPACITY = threading.BoundedSemaphore(2)
@@ -75,9 +76,10 @@ class PostgresCredentialAttempts:
             raise ValueError("Credential attempt configuration is invalid.")
         self._connect, self._clock = connect, clock
 
-    def reserve(self, username: str):
+    def reserve(self, username: str, *, known_device: bool = False):
         digest = keyed_bucket_digest(secret=self._secret, key_version=self._version,
-            domain="album-haven:login-account", normalized_value=normalize_login_identifier(username)).digest
+            domain="album-haven:login-account", 
+            normalized_value=attempts_name(normalize_login_identifier(username), known_device)).digest
         now = _utc(self._clock())
         with self._connect(self._database_url) as connection, connection.transaction():
             # Retain the conflicting row lock without replacing its window.

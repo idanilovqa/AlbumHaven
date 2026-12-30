@@ -104,6 +104,7 @@ function showAppFormDialog(options = {}) {
   if (closeButton) listen(closeButton, 'click', () => finish(null));
   listen(modal, 'keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(null); return; }
+    if (event.key === 'Enter' && options.submitOnEnter && event.target?.matches?.('input')) { apply(event); return; }
     if (event.key !== 'Tab') return;
     const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];

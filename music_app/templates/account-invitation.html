@@ -7,28 +7,37 @@
   <meta name="referrer" content="same-origin">
   <title>Accept Album Haven invitation</title>
   <link rel="stylesheet" href="/static/css/password-recovery.css">
+  <script src="/static/js/password-recovery.js" defer></script>
   <link rel="stylesheet" href="/static/css/runtime/alert-components.css">
 </head>
-<body><main class="recovery-glow"><section class="recovery-panel">
-  {% if completed %}
-    <h1>Your password has been created.</h1>
-    <a href="/login">Sign in</a>
-  {% elif valid %}
-    <h1>Accept invitation</h1>
-    {% if password_invalid %}
-      {{ on_page_alert('Choose a different password and try again.', severity='error') }}
-    {% elif screening_unavailable %}
-      {{ on_page_alert('Password screening is temporarily unavailable, so the password was not saved. Try the same password again in a moment.', severity='warning') }}
-    {% endif %}
-    <form method="post" action="/accept-invitation">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <label>New password <input type="password" name="new_password" minlength="{{ password_minlength }}" maxlength="{{ password_maxlength }}" required autocomplete="new-password"></label>
-      <label>Confirm new password <input type="password" name="confirm_password" minlength="{{ password_minlength }}" maxlength="{{ password_maxlength }}" required autocomplete="new-password"></label>
-      <button type="submit">Set password</button>
-    </form>
-  {% else %}
-    <h1>Invitation link is invalid or expired.</h1>
-    <p>Ask your administrator for a new invitation.</p>
-  {% endif %}
-</section></main></body>
+<body>
+  <main class="recovery-glow">
+    <section class="recovery-panel" aria-labelledby="invitation-title">
+      <img class="recovery-mark" src="/static/images/album-haven-cloud-vinyl.png" alt="Album Haven">
+      {% if completed %}
+      <h1 id="invitation-title">Your password has been created.</h1>
+      <a class="recovery-back" href="/login">Sign in</a>
+      {% elif valid %}
+      <h1 id="invitation-title">Accept invitation</h1>
+      <p>{{ password_rule }} Choose a password you do not use elsewhere.</p>
+      {% if password_invalid %}
+      {{ on_page_alert('Choose a different password and try again.', severity='error', class_name='recovery-error') }}
+      {% elif screening_unavailable %}
+      {{ on_page_alert('Password screening is temporarily unavailable, so the password was not saved. Try the same password again in a moment.', severity='warning', class_name='recovery-error') }}
+      {% endif %}
+      <form class="recovery-form" method="post" action="/accept-invitation">
+        <label for="invitation-password-new">New password</label>
+        <input id="invitation-password-new" name="new_password" type="password" autocomplete="new-password" minlength="{{ password_minlength }}" maxlength="{{ password_maxlength }}" required autofocus>
+        <label class="recovery-confirm-label" for="invitation-password-confirm">Confirm new password</label>
+        <input id="invitation-password-confirm" name="confirm_password" type="password" autocomplete="new-password" minlength="{{ password_minlength }}" maxlength="{{ password_maxlength }}" required>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="recovery-submit" type="submit" data-loading-label="Saving…">Set password</button>
+      </form>
+      {% else %}
+      <h1 id="invitation-title">Invitation link is invalid or expired.</h1>
+      <p>Ask your administrator for a new invitation.</p>
+      {% endif %}
+    </section>
+  </main>
+</body>
 </html>

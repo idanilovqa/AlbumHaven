@@ -23,7 +23,7 @@
   <link rel="stylesheet" href="/static/css/gallery-main.css?v={{ runtime_asset_version | default(app_version) }}">
   <link rel="stylesheet" href="/static/css/mobile-layout.css?v={{ runtime_asset_version | default(app_version) }}">
 </head>
-<body>
+<body class="settings-page">
   {{ on_page_alert('This page could not be loaded. Please try again.', severity='error', hidden=true, class_name='settings-navigation-error', attributes={'data-settings-navigation-error': ''}) }}
   <main class="settings-host settings-shell" data-settings-host>
     {% from "partials/app-bar.html" import app_bar with context %}
@@ -79,7 +79,7 @@
                 <input id="new-password" name="new_password" type="password" autocomplete="new-password" minlength="{{ password_minlength }}" maxlength="{{ password_maxlength }}" required>
                 <button type="button" data-password-toggle="new-password" aria-pressed="false">Show</button>
               </span>
-              <small>Use a long, unique password.</small>
+              <small>{{ password_rule }}</small>
             </label>
             <label class="field" for="confirm-password">
               <span>Confirm new password</span>
@@ -94,6 +94,68 @@
         </form>
       </section>
 
+      {% if two_step.available or two_step.added_at or two_step.passkeys %}
+      <section class="account-section" aria-labelledby="two-step-title" data-two-step>
+        <h2 id="two-step-title">Two-step sign-in</h2>
+        <p>{% if two_step.added_at and two_step.passkeys %}Signing in needs your password and a code, or a passkey.{% elif two_step.added_at %}Signing in needs your password and a code.{% elif two_step.passkeys %}Signing in needs a passkey, or your password and a recovery code. Set up the authenticator app for devices without passkeys.{% else %}Add a second step, so a stolen password is not enough to sign in.{% endif %}</p>
+        <div class="sessions">
+          <article class="session">
+            <div>
+              <strong>Authenticator app</strong>
+              <span>{% if two_step.added_at %}Added {{ two_step.added_at.strftime("%b %d, %Y") }}{% else %}Microsoft Authenticator, Google Authenticator or any other app that makes 6-digit codes{% endif %}</span>
+            </div>
+            <div class="two-step-actions">
+              {% if two_step.added_at %}
+              <span class="session-pill">On</span>
+              {{ ui_button('Replace', size='small', aria_label='Replace the authenticator app', attributes={'data-two-step-action': 'set-up'}) }}
+              {{ ui_button('Turn off', size='small', aria_label='Turn off the authenticator app', attributes={'data-two-step-action': 'turn-off'}) }}
+              {% else %}
+              {{ ui_button('Set up', variant='primary', size='small', aria_label='Set up an authenticator app', attributes={'data-two-step-action': 'set-up'}) }}
+              {% endif %}
+            </div>
+          </article>
+          {% if passkey_host or two_step.passkeys %}
+          <article class="session">
+            <div>
+              <strong>Passkeys</strong>
+              <span>{% if two_step.passkeys %}{{ two_step.passkeys | length }} passkey{{ "" if two_step.passkeys | length == 1 else "s" }}{% else %}Sign in with a fingerprint, face or PIN instead of your password{% endif %}</span>
+              {% if passkey_host %}<span data-without-passkeys>To add one, open {{ passkey_host }} in a browser with passkeys</span>{% endif %}
+            </div>
+            {% if passkey_host %}
+            <div class="two-step-actions" data-passkey-host="{{ passkey_host }}" hidden>
+              {{ ui_button('Add passkey', size='small', attributes={'data-two-step-action': 'add-passkey'}) }}
+            </div>
+            {% endif %}
+          </article>
+          {% for passkey in two_step.passkeys %}
+          <article class="session two-step-passkey">
+            <div>
+              <strong>{{ passkey.name }}</strong>
+              <span>Added {{ passkey.created_at.strftime("%b %d, %Y") }}{% if passkey.last_used_at %} · Last used {{ passkey.last_used_at.strftime("%b %d, %Y") }}{% endif %}</span>
+            </div>
+            <div class="two-step-actions">
+              {{ ui_button('Rename', size='small', aria_label='Rename ' ~ passkey.name, attributes={'data-two-step-action': 'rename-passkey', 'data-passkey-id': passkey.id, 'data-passkey-name': passkey.name, 'data-passkey-name-length': passkey_name_length}) }}
+              {{ ui_button('Remove', size='small', aria_label='Remove ' ~ passkey.name, attributes={'data-two-step-action': 'remove-passkey', 'data-passkey-id': passkey.id, 'data-passkey-name': passkey.name}) }}
+            </div>
+          </article>
+          {% endfor %}
+          {% endif %}
+          {% if two_step.added_at or two_step.passkeys %}
+          <article class="session">
+            <div>
+              <strong>Recovery codes</strong>
+              <span>{{ two_step.recovery_codes_left }} of 10 left. Each works once.</span>
+            </div>
+            <div class="two-step-actions">
+              {{ ui_button('Get new codes', size='small', attributes={'data-two-step-action': 'new-codes'}) }}
+            </div>
+          </article>
+          {% endif %}
+        </div>
+        {{ on_page_alert('', severity='error', hidden=true, class_name='account-notice', attributes={'data-two-step-error': ''}) }}
+      </section>
+      {% endif %}
+
       <section class="account-section" id="active-sessions" aria-labelledby="sessions-title">
         <h2 id="sessions-title">Active sessions</h2>
         <p>Devices currently signed in to your account.</p>
@@ -104,7 +166,13 @@
               <strong>{{ session.device_label }}{% if session.current %} · This device{% endif %}</strong>
               <span>{% if session.current %}Active now{% else %}Last active {{ session.last_seen_at.strftime("%b %d, %Y at %I:%M %p") }}{% endif %}</span>
             </div>
-            {% if session.current %}<span class="session-pill">Current</span>{% else %}<span class="session-status">Active</span>{% endif %}
+            {% if session.current %}<span class="session-pill">Current</span>{% else %}
+            <form method="post" action="/account/sessions/end">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="session_id" value="{{ session.session_id }}">
+              {{ ui_button('Sign out', size='small', type='submit', aria_label='Sign out ' ~ session.device_label) }}
+            </form>
+            {% endif %}
           </article>
           {% endfor %}
         </div>
@@ -112,6 +180,6 @@
     </section>
     </div>
   </main>
-  {% include "partials/app-form-modal.html" %}
+  <div class="settings-dialogs">{% include "partials/app-form-modal.html" %}</div>
 </body>
 </html>

@@ -52,6 +52,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.lifecycle.Lifecycle
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.albumhaven.shell.playback.ConnectivityNetworkSource
@@ -969,6 +970,10 @@ class ShellActivity : ComponentActivity(), BridgeHost {
             // Chrome scales page text by the system font size; a WebView does not unless told to.
             textZoom = webTextZoom(resources.configuration.fontScale)
             mediaPlaybackRequiresUserGesture = true
+            // Passkeys, which Android allows for a site that names this app in its assetlinks.json.
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
+                WebSettingsCompat.setWebAuthenticationSupport(this, WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP)
+            }
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
         webView.webViewClient = ShellWebViewClient()

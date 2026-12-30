@@ -195,3 +195,23 @@ body {
     transition: none;
   }
 }
+
+.login-step-title { margin: 0 0 8px; font-size: 24px; text-align: center; }
+.login-step-text { margin: 0 0 26px; color: var(--login-muted); font-size: 15px; line-height: 1.5; text-align: center; }
+.login-field input.login-code { text-align: center; font-size: 26px; letter-spacing: 0.22em; font-variant-numeric: tabular-nums; }
+.login-remember { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0 0 14px; color: #d5deea; font-size: 14px; }
+.login-remember input { width: 18px; height: 18px; accent-color: var(--login-green); }
+.login-other { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 22px; margin-top: 20px; }
+.login-other :is(a, button) { padding: 0; border: 0; color: #89bdf2; background: none; font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; }
+.login-or { display: flex; align-items: center; gap: 12px; margin: 18px 0; color: #9aa7b8; font-size: 12px; }
+.login-or::before, .login-or::after { content: ""; flex: 1; height: 1px; background: #33435a; }
+.login-alternative { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; height: 56px; border: 1px solid var(--login-line); border-radius: 9px; color: var(--login-ink); background: var(--login-surface); font: inherit; font-size: 16px; font-weight: 600; cursor: pointer; }
+.login-alternative svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.login-alternative:disabled, .login-other button:disabled { opacity: 0.55; cursor: default; }
+:is(.login-alternative, .login-other a, .login-other button):focus-visible { outline: 3px solid rgba(108, 174, 255, 0.55); outline-offset: 3px; }
+/* The set-up dialogs of the "Add a second step" page take their colours from here. */
+.login-dialogs {
+  --panel: #132033; --surface-2: #13263a; --line: var(--login-line); --ink: var(--login-ink); --muted: var(--login-muted);
+  --appearance-primary-button: var(--login-green); --appearance-primary-button-ink: #06150e;
+  color: var(--ink); font-size: 14px;
+}

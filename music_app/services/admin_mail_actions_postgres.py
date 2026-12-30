@@ -172,7 +172,7 @@ class PostgresAdminMailActionService:
                     connection, actor_id, current_library_id, target_id
                 )
                 now = lock_current_actor_session(connection, actor_account_id=actor_id,
-                    actor_session_id=actor_session_id, clock=self._clock)
+                    actor_session_id=actor_session_id, clock=self._clock, require_recent_auth=True)
                 if not _eligible(target):
                     self._audit(connection, actor_id, target_id, "password_reset_ineligible", "invalid", reference, now)
                     return AdminMailActionResult()

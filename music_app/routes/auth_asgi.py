@@ -6,11 +6,14 @@ from asyncio import sleep as _sleep
 import hmac
 import logging
 import ipaddress
+import json
+import re
 import threading
 from collections.abc import Mapping
+from datetime import timedelta
 from inspect import isawaitable
 from time import monotonic as _monotonic
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Request
@@ -20,9 +23,13 @@ from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.page_rendering import render_page
 from music_app.services.app_copy import app_copy_enabled
-from music_app.services.current_actor_asgi import current_actor_from_request
+from music_app.services.current_actor import CurrentActor
+from music_app.services.current_actor_asgi import actor_of_new_session, current_actor_from_request
 from music_app.services.auth_audit_postgres import PostgresSecurityAuditRepository
 from music_app.services.auth_login_postgres import LoginOutcome, PostgresLoginAuthService
+from music_app.services.sign_in_devices import (
+    KNOWN_DEVICE_COOKIE, KNOWN_DEVICE_SECONDS, is_known_device, known_device_mark,
+)
 from music_app.services.auth_password_reset_request_postgres import (
     PostgresPasswordResetRequestService,
 )
@@ -42,7 +49,7 @@ from music_app.services.auth_invitation_models import (
     INVITATION_URL_PURPOSE,
     InvitationCompletionOutcome,
 )
-from music_app.services.auth_passwords import PasswordPolicyError, PasswordScreeningUnavailable
+from music_app.services.auth_passwords import PasswordPolicyError, PasswordScreeningUnavailable, password_policy_for
 from music_app.services.auth_preauth_postgres import PostgresPreAuthCsrfService
 from music_app.services.auth_sessions_postgres import PostgresAuthSessionService
 from music_app.services.auth_sessions_postgres import SessionRevocationReason
@@ -51,8 +58,14 @@ from music_app.services.auth_session_csrf import (
     matches_session_csrf,
 )
 from music_app.services.auth_reset_csrf import issue_reset_csrf, matches_reset_csrf
-from music_app.services.auth_tokens import hash_opaque_token
+from music_app.services.android_artifact_access import PACKAGES, app_origins, signing_certificates
+from music_app.services.auth_tokens import hash_opaque_token, normalize_login_identifier
+from music_app.services.passkeys_postgres import PasskeySite, PostgresPasskeyService, passkey_site
 from music_app.services.playback_claims_postgres import PostgresPlaybackClaims
+from music_app.services.private_route_boundary import refresh_session_csrf_cookie
+from music_app.services.two_step_sign_in_postgres import (
+    PENDING_SIGN_IN, TRUSTED_DEVICE, PostgresTwoStepSignInService, SecondStepOutcome,
+)
 from music_app.template_environment import create_template_environment
 
 
@@ -68,6 +81,8 @@ INVITATION_HEADERS = {
 }
 _SESSION_COOKIE = "__Host-album_haven_session"
 _SESSION_CSRF_COOKIE = "__Host-album_haven_csrf"
+_PENDING_SIGN_IN_COOKIE = "__Host-album_haven_sign_in"
+_TRUSTED_DEVICE_COOKIE = "__Host-album_haven_trusted_device"
 _FORM_CONTENT_TYPE = "application/x-www-form-urlencoded"
 _MAXIMUM_BODY_BYTES = 8_192
 _PUBLIC_RECOVERY_MINIMUM_SECONDS = 0.5
@@ -94,6 +109,9 @@ async def _render_login(
     failed: bool,
     expired: bool,
     return_to: str,
+    template: str,
+    passkey_host: str | None,
+    waiting_for: str | None,
 ) -> Response:
     from music_app.routes.web_asgi import _runtime_asset_version
 
@@ -103,7 +121,7 @@ async def _render_login(
     return await render_page(
         templates,
         request,
-        "login.html",
+        template,
         {
             "request": request,
             "runtime_asset_version": runtime_asset_version,
@@ -111,6 +129,8 @@ async def _render_login(
             "failed": failed,
             "expired": expired,
             "return_to": return_to,
+            "passkey_host": passkey_host,
+            "waiting_for": waiting_for,
             "app_copy_enabled": app_copy_enabled(),
         },
     )
@@ -146,7 +166,6 @@ async def _render_reset(
     screening_unavailable: bool = False,
 ) -> Response:
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
-    password_minlength, password_maxlength = _password_form_constraints(request)
     response = await render_page(
         templates,
         request,
@@ -157,8 +176,8 @@ async def _render_reset(
             "completed": completed,
             "password_invalid": password_invalid,
             "screening_unavailable": screening_unavailable,
-            "password_minlength": password_minlength,
-            "password_maxlength": password_maxlength,
+            # The page does not say whether this account has a second step; the change itself knows.
+            **password_form_rules(request, second_step=True),
         },
     )
     response.headers["Referrer-Policy"] = "same-origin"
@@ -176,7 +195,6 @@ async def _render_invitation(
     status_code: int = 200,
 ) -> Response:
     templates = getattr(request.app.state, "templates", _FALLBACK_TEMPLATES)
-    password_minlength, password_maxlength = _password_form_constraints(request)
     response = await render_page(
         templates,
         request,
@@ -188,8 +206,7 @@ async def _render_invitation(
             "completed": completed,
             "password_invalid": password_invalid,
             "screening_unavailable": screening_unavailable,
-            "password_minlength": password_minlength,
-            "password_maxlength": password_maxlength,
+            **password_form_rules(request, second_step=False),
         },
         status_code=status_code,
     )
@@ -246,6 +263,19 @@ def _password_form_constraints(request: Request) -> tuple[int, int]:
     return minimum, maximum
 
 
+def password_form_rules(request: Request, *, second_step: bool) -> dict[str, object]:
+    """The length a password form asks for, and the line that says so."""
+    shortest, longest = _password_form_constraints(request)
+    alone = password_policy_for({"min_codepoints": shortest, "max_codepoints": longest}, second_step=False)["min_codepoints"]
+    offers_second_step = bool(_policy_config(request).get("ALBUM_HAVEN_SECRETS_KEY"))
+    shorter = f", or {shortest} with two-step sign-in on" if offers_second_step and shortest < alone else ""
+    return {
+        "password_minlength": shortest if second_step and offers_second_step else alone,
+        "password_maxlength": longest,
+        "password_rule": f"At least {alone} characters{shorter}.",
+    }
+
+
 def _services(request: Request):
     preauth = getattr(request.app.state, "auth_preauth_service", None)
     login = getattr(request.app.state, "auth_login_service", None)
@@ -281,6 +311,36 @@ async def _services_off_loop(request: Request):
     async caller comes here, so none builds them or waits on their build lock from the loop.
     """
     return await run_in_threadpool(_services, request)
+
+
+def two_step_service(request: Request) -> PostgresTwoStepSignInService:
+    existing = getattr(request.app.state, "two_step_service", None)
+    if existing is None:
+        config = _policy_config(request)
+        existing = PostgresTwoStepSignInService(
+            config, session_service=PostgresAuthSessionService(config), audit_repository=PostgresSecurityAuditRepository())
+        request.app.state.two_step_service = existing
+    return existing
+
+
+def passkey_service(request: Request) -> PostgresPasskeyService:
+    existing = getattr(request.app.state, "passkey_service", None)
+    if existing is None:
+        config = _policy_config(request)
+        existing = PostgresPasskeyService(
+            config, session_service=PostgresAuthSessionService(config), audit_repository=PostgresSecurityAuditRepository())
+        request.app.state.passkey_service = existing
+    return existing
+
+
+def passkey_site_for(request: Request, config: Mapping[str, object]) -> PasskeySite | None:
+    """Where this server's passkeys work: its public address, or localhost for someone at the server itself. None when
+    it can offer none."""
+    if not config.get("ALBUM_HAVEN_SECRETS_KEY"):
+        return None
+    if _is_direct_loopback_http(request) and request.url.hostname == "localhost":
+        return passkey_site(f"http://{request.url.netloc}")
+    return passkey_site(str(config["public_base_url"]), app_origins())
 
 
 def _reset_request_service(request: Request):
@@ -370,9 +430,12 @@ async def _login_page(
     failed: bool,
     expired: bool = False,
     return_to: object | None = None,
+    template: str = "login.html",
+    waiting_for: str | None = None,
 ) -> Response:
     try:
         config = _policy_config(request)
+        site = passkey_site_for(request, config)
         secure = _cookie_secure(request, config)
         if secure is None:
             return _generic_bad_request()
@@ -390,6 +453,9 @@ async def _login_page(
                 failed=failed,
                 expired=expired,
                 return_to=resolved_return_to,
+                template=template,
+                passkey_host=site and site.host,
+                waiting_for=waiting_for,
             )
         )
     except Exception:
@@ -419,20 +485,75 @@ def _generic_unavailable() -> HTMLResponse:
 async def get_login(request: Request) -> HTMLResponse:
     # Someone already signed in opens the app (or the page they were sent from) instead of the form.
     # The form's own token refresh asks for JSON and always gets a token.
-    if not _wants_json(request) and await _signed_in(request):
-        return _no_store(RedirectResponse(_safe_return_path(request.query_params.get("return_to")), status_code=303))
-    return await _login_page(request, status_code=200, failed=False)
+    if not _wants_json(request) and (actor := await _signed_in(request)) is not None:
+        return_to = _safe_return_path(request.query_params.get("return_to"))
+        if actor.must_add_second_step or (
+            actor.second_step_due_at is not None and request.query_params.get("step") == "add"
+        ):
+            return await _add_second_step_page(request, actor, return_to)
+        return _no_store(RedirectResponse(return_to, status_code=303))
+    expired = request.query_params.get("expired") == "1"
+    pending = request.cookies.get(_PENDING_SIGN_IN_COOKIE)
+    if request.query_params.get("step") == "code" and pending:
+        try:
+            service = await run_in_threadpool(two_step_service, request)
+            waiting_for = await run_in_threadpool(service.waiting_for, pending)
+        except Exception:
+            return _generic_unavailable()
+        if waiting_for is not None:
+            return await _login_page(
+                request, status_code=200, failed=request.query_params.get("wrong") == "1", expired=expired,
+                template="login-code.html", waiting_for=waiting_for)
+        expired = True
+    return await _login_page(request, status_code=200, failed=False, expired=expired)
 
 
-async def _signed_in(request: Request) -> bool:
-    """Whether the request carries a live session; any failure to tell shows the form."""
+async def _signed_in(request: Request) -> CurrentActor | None:
+    """Who the request's live session belongs to; any failure to tell shows the form."""
     if not request.cookies.get(_SESSION_COOKIE):
-        return False
+        return None
     try:
         actor = await current_actor_from_request(request)
     except Exception:
-        return False
-    return bool(actor.is_authenticated)
+        return None
+    return actor if actor.is_authenticated else None
+
+
+async def _add_second_step_page(request: Request, actor: CurrentActor, return_to: str) -> Response:
+    """An administrator without a second step: a reminder until the date, and the only page that opens after it."""
+    from music_app.routes.web_asgi import _runtime_asset_version
+
+    due = actor.second_step_due_at
+    try:
+        config = _policy_config(request)
+        site = passkey_site_for(request, config)
+        response = await render_page(
+            getattr(request.app.state, "templates", _FALLBACK_TEMPLATES),
+            request,
+            "login-add-step.html",
+            {
+                "request": request,
+                "runtime_asset_version": _runtime_asset_version(),
+                "csrf_token": issue_session_csrf(request.cookies.get(_SESSION_COOKIE), config),
+                "due": None if actor.must_add_second_step else f"{due:%B} {due.day}, {due.year}",
+                "passkey_host": site and site.host,
+                "return_to": return_to,
+            },
+        )
+    except Exception:
+        return _generic_unavailable()
+    refresh_session_csrf_cookie(request, response)
+    return _no_store(response)
+
+
+async def _address_after_password(request: Request, raw_session_token: str, return_to: str) -> str:
+    """Where a password alone leads: administrators are first asked to add a second step."""
+    try:
+        reminded = (await actor_of_new_session(request, raw_session_token)).second_step_due_at is not None
+    except Exception:
+        # Signing in does not depend on the reminder, and after the date every other page leads to it anyway.
+        reminded = False
+    return "/login?" + urlencode({"step": "add", "return_to": return_to}) if reminded else return_to
 
 
 async def _expired_login_page(request: Request, payload: Mapping[str, str]) -> Response:
@@ -481,6 +602,8 @@ async def post_login(request: Request) -> Response:
             password=payload["password"],
             source_key=source_key,
             user_agent=request.headers.get("user-agent"),
+            known_device=request.cookies.get(KNOWN_DEVICE_COOKIE),
+            trusted_device=request.cookies.get(_TRUSTED_DEVICE_COOKIE),
             request_ref=uuid4().hex,
             source_class=source_class,
         )
@@ -492,6 +615,16 @@ async def post_login(request: Request) -> Response:
             return_to=payload.get("return_to"),
         )
 
+    if result.outcome is LoginOutcome.CODE_NEEDED:
+        address = _code_page(payload.get("return_to"))
+        response = (
+            JSONResponse({"redirect": address})
+            if _wants_json(request)
+            else RedirectResponse(address, status_code=303)
+        )
+        _set_cookie(response, _PENDING_SIGN_IN_COOKIE, result.pending_token, PENDING_SIGN_IN, secure)
+        return _no_store(response)
+
     if result.outcome is not LoginOutcome.SUCCESS or result.session is None:
         return await _login_page(
             request,
@@ -500,41 +633,163 @@ async def post_login(request: Request) -> Response:
             return_to=payload.get("return_to"),
         )
 
-    session_lifetime_seconds = int(
-        (result.session.absolute_expires_at - result.session.authenticated_at).total_seconds()
-    )
-    return_path = _safe_return_path(payload.get("return_to"))
+    address = await _address_after_password(
+        request, result.session.raw_token, _safe_return_path(payload.get("return_to")))
     response = (
-        JSONResponse({"redirect": return_path})
+        JSONResponse({"redirect": address})
         if _wants_json(request)
-        else RedirectResponse(return_path, status_code=303)
+        else RedirectResponse(address, status_code=303)
     )
+    return _start_session(
+        response, result.session, normalize_login_identifier(payload["username"]), config, secure)
+
+
+def _set_cookie(response: Response, name: str, value: str, lasts: timedelta, secure: bool, *, httponly=True) -> None:
     response.set_cookie(
-        _SESSION_COOKIE,
-        result.session.raw_token,
-        max_age=session_lifetime_seconds,
-        httponly=True,
-        secure=secure,
-        samesite="lax",
-        path="/",
-    )
-    response.set_cookie(
-        _SESSION_CSRF_COOKIE,
-        issue_session_csrf(result.session.raw_token, config),
-        max_age=session_lifetime_seconds,
-        httponly=False,
-        secure=secure,
-        samesite="lax",
-        path="/",
-    )
-    response.delete_cookie(
-        _PREAUTH_COOKIE,
-        path="/",
-        secure=secure,
-        httponly=True,
-        samesite="lax",
-    )
+        name, value, max_age=int(lasts.total_seconds()), httponly=httponly, secure=secure, samesite="lax", path="/")
+
+
+def set_session_cookies(response: Response, raw_token: str, lasts: timedelta, config, secure: bool) -> None:
+    _set_cookie(response, _SESSION_COOKIE, raw_token, lasts, secure)
+    _set_cookie(response, _SESSION_CSRF_COOKIE, issue_session_csrf(raw_token, config), lasts, secure, httponly=False)
+
+
+def _start_session(response: Response, session, username: str, config, secure: bool) -> Response:
+    set_session_cookies(
+        response, session.raw_token, session.absolute_expires_at - session.authenticated_at, config, secure)
+    _set_cookie(
+        response, KNOWN_DEVICE_COOKIE, known_device_mark(username, config), timedelta(seconds=KNOWN_DEVICE_SECONDS), secure)
+    for finished in (_PREAUTH_COOKIE, _PENDING_SIGN_IN_COOKIE):
+        response.delete_cookie(finished, path="/", secure=secure, httponly=True, samesite="lax")
     return _no_store(response)
+
+
+def _code_page(return_to: object, **notice: str) -> str:
+    """The code step keeps the sign-in address, so what treats /login as "signed out" (the Android app, the kept copy of
+    the page) treats it the same way."""
+    return "/login?" + urlencode({"step": "code", "return_to": _safe_return_path(return_to), **notice})
+
+
+@router.post("/login/code")
+async def post_login_code(request: Request) -> Response:
+    """The second step after a correct password: a code from the authenticator app, or a recovery code."""
+    try:
+        config = _policy_config(request)
+    except Exception:
+        return _generic_unavailable()
+    secure = _cookie_secure(request, config)
+    if secure is None or not _same_origin(request, config):
+        return _generic_bad_request()
+    payload = await _form_payload(
+        request,
+        allowed=frozenset({"code", "remember", "recovery", "csrf_token", "return_to"}),
+        required=frozenset({"code", "csrf_token"}),
+    )
+    if payload is None:
+        return _generic_bad_request()
+    return_to = payload.get("return_to")
+    again = {"recovery": "1"} if payload.get("recovery") == "1" else {}
+    try:
+        preauth, _ = await _services_off_loop(request)
+        if not _tokens_match(request.cookies.get(_PREAUTH_COOKIE), payload["csrf_token"]) or (
+            await run_in_threadpool(preauth.consume_login_token, payload["csrf_token"]) is not True
+        ):
+            return _no_store(RedirectResponse(_code_page(return_to, expired="1", **again), status_code=303))
+        known_device = request.cookies.get(KNOWN_DEVICE_COOKIE)
+        _, source_class = _request_source(request, config)
+        result = await run_in_threadpool(
+            (await run_in_threadpool(two_step_service, request)).finish_sign_in,
+            request.cookies.get(_PENDING_SIGN_IN_COOKIE),
+            payload["code"],
+            remember=payload.get("remember") == "1",
+            known_device=lambda username: is_known_device(known_device, username, config),
+            user_agent=request.headers.get("user-agent"),
+            request_ref=uuid4().hex,
+            source_class=source_class,
+        )
+    except Exception:
+        return _generic_unavailable()
+    if result.outcome is SecondStepOutcome.WRONG_CODE:
+        return _no_store(RedirectResponse(_code_page(return_to, wrong="1", **again), status_code=303))
+    if result.outcome is not SecondStepOutcome.SUCCESS:
+        address = "/login?" + urlencode({"expired": "1", "return_to": _safe_return_path(return_to)})
+        response = RedirectResponse(address, status_code=303)
+        response.delete_cookie(_PENDING_SIGN_IN_COOKIE, path="/", secure=secure, httponly=True, samesite="lax")
+        return _no_store(response)
+    response = RedirectResponse(_safe_return_path(return_to), status_code=303)
+    if result.trusted_device is not None:
+        _set_cookie(response, _TRUSTED_DEVICE_COOKIE, result.trusted_device, TRUSTED_DEVICE, secure)
+    return _start_session(response, result.session, result.username, config, secure)
+
+
+@router.get("/.well-known/assetlinks.json")
+async def get_android_app_links(request: Request) -> Response:
+    """Names the Android apps that may use this site's passkeys, by the certificates that sign them. Android itself reads
+    this, without a session."""
+    config = _policy_config(request)
+    apps = [
+        {
+            "relation": ["delegate_permission/common.handle_all_urls", "delegate_permission/common.get_login_creds"],
+            "target": {
+                "namespace": "android_app", "package_name": package,
+                "sha256_cert_fingerprints": [_fingerprint(digest) for digest in digests],
+            },
+        }
+        for channel, package in PACKAGES.items() if (digests := sorted(signing_certificates(channel)))
+    ]
+    if not apps or passkey_site_for(request, config) is None:
+        return JSONResponse({"detail": "Not Found"}, status_code=404)
+    return JSONResponse(apps, headers={"Cache-Control": "public, max-age=3600"})
+
+
+def _fingerprint(digest: str) -> str:
+    return ":".join(re.findall("..", digest.upper()))
+
+
+@router.post("/login/passkey")
+async def post_login_passkey(request: Request) -> Response:
+    """Signs in with a passkey alone. The page's one-time token is the question the passkey answers."""
+    try:
+        config = _policy_config(request)
+    except Exception:
+        return _generic_unavailable()
+    secure, site = _cookie_secure(request, config), passkey_site_for(request, config)
+    if secure is None or site is None or not _wants_json(request) or not _same_origin(request, config):
+        return _generic_bad_request()
+    fields = frozenset({"credential", "csrf_token"})
+    payload = await _form_payload(request, allowed=fields | {"return_to"}, required=fields)
+    if payload is None:
+        return _generic_bad_request()
+    return_to, token = payload.get("return_to"), payload["csrf_token"]
+    try:
+        credential = json.loads(payload["credential"])
+    except (ValueError, RecursionError):
+        return _generic_bad_request()
+    try:
+        preauth, _ = await _services_off_loop(request)
+        if not _tokens_match(request.cookies.get(_PREAUTH_COOKIE), token) or (
+            await run_in_threadpool(preauth.consume_login_token, token) is not True
+        ):
+            return await _expired_login_page(request, payload)
+        known_device = request.cookies.get(KNOWN_DEVICE_COOKIE)
+        _, source_class = _request_source(request, config)
+        result = await run_in_threadpool(
+            (await run_in_threadpool(passkey_service, request)).sign_in,
+            credential,
+            challenge=token.encode("utf-8"),
+            site=site,
+            known_device=lambda username: is_known_device(known_device, username, config),
+            trusted_device=request.cookies.get(_TRUSTED_DEVICE_COOKIE),
+            user_agent=request.headers.get("user-agent"),
+            request_ref=uuid4().hex,
+            source_class=source_class,
+        )
+    except Exception:
+        return _generic_unavailable()
+    if result is None:
+        return await _login_page(request, status_code=401, failed=True, return_to=return_to)
+    return _start_session(
+        JSONResponse({"redirect": _safe_return_path(return_to)}), result.session, result.username, config, secure)
 
 
 @router.get("/forgot-password", response_class=HTMLResponse)
@@ -800,6 +1055,7 @@ async def post_reset_password(request: Request) -> Response:
             raw_transaction,
             new_password=payload["new_password"],
             request_ref=uuid4().hex,
+            user_agent=request.headers.get("user-agent"),
         )
     except PasswordPolicyError as exc:
         # Screening that could not finish judged nothing: the same password may be submitted again.

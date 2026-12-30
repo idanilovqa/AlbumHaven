@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from music_app.services.admin_authority import ADMIN_LIBRARY_AUTHORITY_SQL
+from music_app.services.auth_sessions_postgres import administrator_sql
 
 
 
@@ -30,6 +31,8 @@ class AdminMemberSummary:
     account_status: str
     invitation_delivery_status: str | None
     access_assignment: Mapping[str, object] | None = None
+    two_step_on: bool = False
+    is_administrator: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +90,7 @@ class PostgresAdminMembersService:
                            account.username_display, account.contact_email,
                            account.is_active, account.disabled_at,
                            (owner.account_id is not null) as is_bootstrap_owner,
+                           {administrator_sql("account.id")} as is_administrator,
                            membership.membership_role,
                            account.metadata -> 'library_access_assignments_v1'
                              -> authority.library_id::text as access_assignment,
@@ -94,6 +98,10 @@ class PostgresAdminMembersService:
                              as capability_keys,
                            welcome.delivery_status as welcome_status,
                            (credential.account_id is not null) as has_credential,
+                           (exists (select 1 from app.auth_totp_factors factor
+                                    where factor.account_id = account.id and factor.state = 'active')
+                            or exists (select 1 from app.auth_passkeys passkey
+                                       where passkey.account_id = account.id)) as two_step_on,
                            invitation_delivery.delivery_status
                              as invitation_delivery_status,
                            coalesce(session.active_session_count, 0)
@@ -212,6 +220,8 @@ def _member(value: object) -> AdminMemberSummary:
         active_session_count=active_count,
         last_active_at=_optional_datetime(row.get("last_active_at")),
         has_credential=has_credential,
+        two_step_on=row.get("two_step_on") is True,
+        is_administrator=row.get("is_administrator") is True,
         account_status=_account_status(
             is_active=is_active, has_credential=has_credential
         ),

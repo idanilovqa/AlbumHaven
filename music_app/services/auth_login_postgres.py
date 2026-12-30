@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 import hashlib
@@ -39,6 +39,9 @@ from music_app.services.auth_tokens import (
     normalize_login_identifier,
 )
 from music_app.services.postgres_connections import pooled_connection as _connect
+from music_app.services.security_notices import SecurityNoticeKind, queue_security_notice
+from music_app.services.sign_in_devices import attempts_name, device_label, is_known_device
+from music_app.services.two_step_sign_in_postgres import move_trusted_device, open_pending_sign_in
 
 
 _DATABASE_URL_KEY = "ALBUM_HAVEN_APP_DATABASE_URL"
@@ -68,6 +71,7 @@ class LoginOutcome(str, Enum):
     SUCCESS = "success"
     INVALID = "invalid"
     THROTTLED = "throttled"
+    CODE_NEEDED = "code_needed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +80,7 @@ class LoginResult:
     account_id: int | None = None
     administrator_set: bool | None = None
     session: IssuedBrowserSession | None = None
+    pending_token: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, repr=False, slots=True)
@@ -128,6 +133,7 @@ class PostgresLoginAuthService:
                 "ALBUM_HAVEN_APP_DATABASE_URL is required for login authentication."
             )
         hmac_config = _mapping(payload.get("hmac"), "HMAC configuration")
+        self._device_policy = {"hmac": hmac_config}
         secret = hmac_config.get("secret")
         if not isinstance(secret, str):
             raise ValueError("Login authentication configuration is invalid.")
@@ -200,6 +206,8 @@ class PostgresLoginAuthService:
         password: object,
         source_key: object,
         user_agent: str | None = None,
+        known_device: object = None,
+        trusted_device: object = None,
         request_ref: str | None = None,
         source_class: str | None = None,
     ) -> LoginResult:
@@ -210,7 +218,8 @@ class PostgresLoginAuthService:
         source, source_allowed = _source_key(source_key)
         verification_password, password_allowed = self._verification_password(password)
         lookup_allowed = lookup_allowed and source_allowed and password_allowed
-        buckets = self._buckets(normalized, source)
+        known = is_known_device(known_device, normalized, self._device_policy)
+        buckets = self._buckets(attempts_name(normalized, known), source)
 
         reservation = self._reserve_capacity(
             buckets,
@@ -349,16 +358,21 @@ class PostgresLoginAuthService:
                     target_account_id=_account_id_or_none(account),
                 )
                 raise RuntimeError("Login persistence operation failed.") from None
-            session, succeeded = self._finalize_success(
+            session, pending_token = self._finalize_success(
                 account,
                 credential,
                 reservation,
                 now,
                 replacement=replacement,
                 prepared=prepared,
+                known_device=known,
+                trusted_device=trusted_device,
                 request_ref=request_ref,
                 source_class=source_class,
             )
+            if pending_token is not None:
+                return LoginResult(LoginOutcome.CODE_NEEDED, pending_token=pending_token)
+            succeeded = session is not None
         else:
             if verification_failure or post_verification_failure:
                 reason = LoginAuditReason.CREDENTIAL_RACE
@@ -617,9 +631,12 @@ class PostgresLoginAuthService:
         *,
         replacement: PasswordCredential | None,
         prepared: PreparedBrowserSession,
+        known_device: bool,
+        trusted_device: object = None,
         request_ref: str | None,
         source_class: str | None,
-    ) -> tuple[IssuedBrowserSession | None, bool]:
+    ) -> tuple[IssuedBrowserSession | None, str | None]:
+        """The new session, or the token of the step that waits for a code; neither when the account just changed."""
         account_id = _positive_integer(account.get("id"), "account id")
         with self._operation() as connection:
             accounts = _fetchall(
@@ -688,7 +705,24 @@ class PostgresLoginAuthService:
                     source_class=source_class,
                     target_account_id=account_id,
                 )
-                return None, False
+                return None, None
+
+            pending_token = open_pending_sign_in(
+                connection, account_id=account_id, credential_version=original.credential_version,
+                trusted_device=trusted_device, now=now)
+            if pending_token is not None:
+                self._finalize_success_throttles(connection, reservation, now)
+                self._append_audit(
+                    connection,
+                    outcome=SecurityAuditOutcome.SUCCESS,
+                    reason=LoginAuditReason.PASSWORD_VERIFIED,
+                    now=now,
+                    request_ref=request_ref,
+                    source_class=source_class,
+                    target_account_id=account_id,
+                    credential_rehashed=replacement is not None,
+                )
+                return None, pending_token
 
             issued = self._session_service.persist_prepared_for_locked_account(
                 prepared, connection
@@ -697,6 +731,8 @@ class PostgresLoginAuthService:
                 issued, prepared, account_id, now
             ):
                 raise RuntimeError("Login persistence operation failed.")
+            move_trusted_device(
+                connection, account_id=account_id, trusted_device=trusted_device, session_id=issued.session_id)
             self._finalize_success_throttles(connection, reservation, now)
             self._append_audit(
                 connection,
@@ -710,7 +746,12 @@ class PostgresLoginAuthService:
                 session=issued,
                 credential_rehashed=replacement is not None,
             )
-        return issued, True
+            if not known_device:
+                queue_security_notice(
+                    connection, SecurityNoticeKind.NEW_DEVICE, account_ids=[account_id],
+                    detail=device_label(prepared.user_agent), now=now,
+                )
+        return issued, None
 
     def _finalize_failure_in_transaction(
         self,

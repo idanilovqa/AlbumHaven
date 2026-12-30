@@ -24,19 +24,21 @@ def test_creation_forwards_the_admitted_session():
     assert repository.calls[0].get("actor_session_id") == 11
 
 
-@pytest.mark.parametrize("state", ["missing", "revoked", "wrong_account", "idle_expired", "absolute_expired", "live_old_auth"])
-def test_creation_revalidates_live_session_without_an_extra_reauth_prompt(state):
+@pytest.mark.parametrize("state", ["missing", "revoked", "wrong_account", "idle_expired", "absolute_expired", "old_confirmation", "live"])
+def test_creation_needs_a_live_session_with_a_recent_confirmation(state):
     now = datetime.now(timezone.utc)
 
     class SessionConnection(Connection):
         def execute(self, sql, params=()):
             if "from app.account_sessions" in " ".join(sql.lower().split()):
                 self.operations.append((" ".join(sql.lower().split()), params))
-                row = {"id": 11, "account_id": 7, "authenticated_at": now - timedelta(hours=1),
+                row = {"id": 11, "account_id": 7, "authenticated_at": now - timedelta(minutes=9),
                     "idle_expires_at": now + timedelta(hours=2),
                     "absolute_expires_at": now + timedelta(hours=3), "revoked_at": None}
                 if state == "missing":
                     return Cursor()
+                if state == "old_confirmation":
+                    row["authenticated_at"] = now - timedelta(minutes=11)
                 if state == "revoked":
                     row["revoked_at"] = now
                 if state == "wrong_account":
@@ -52,7 +54,7 @@ def test_creation_revalidates_live_session_without_an_extra_reauth_prompt(state)
     service = AdminAccountCreationService(repository=PostgresAdminAccountRepository(
         {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://app"}, connect=lambda _url: connection),
         invitation_token_seconds=600)
-    if state == "live_old_auth":
+    if state == "live":
         assert _create(service).account_id == 41
     else:
         with pytest.raises(PermissionError):

@@ -28,14 +28,18 @@ class SecretBox:
 
     def __init__(self, config: Mapping[str, object], purpose: str) -> None:
         secret = str(config.get(CONFIG_KEY) or "")
-        self._cipher = (
-            AESGCM(hmac.new(secret.encode("utf-8"), purpose.encode("utf-8"), hashlib.sha256).digest())
-            if secret else None
-        )
+        self._key = hmac.new(secret.encode("utf-8"), purpose.encode("utf-8"), hashlib.sha256).digest() if secret else None
+        self._cipher = AESGCM(self._key) if self._key else None
 
     @property
     def available(self) -> bool:
         return self._cipher is not None
+
+    def digest(self, value: str, *, owner: str) -> bytes:
+        """For a short secret that is only ever compared: a copy of the database alone cannot be searched for it."""
+        if self._key is None:
+            raise StoredSecretUnavailable(f"{CONFIG_KEY} is needed to check a stored code.")
+        return hmac.new(self._key, f"digest:{owner}:{value}".encode("utf-8"), hashlib.sha256).digest()
 
     def seal(self, value: str, *, owner: str) -> str:
         """The value encrypted, or unchanged while the server has no key."""

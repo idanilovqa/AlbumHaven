@@ -52,7 +52,7 @@ const EDITABLE_CAPABILITIES = Object.freeze([
   'Move music',
 ]);
 
- test('FTC-ADMIN-WEB-001 active administrator saves repeatedly in place without periodic password reconfirmation', async ({ page }) => {
+ test('FTC-ADMIN-WEB-001 an administrator confirms once after ten minutes, then saves repeatedly in place', async ({ page }) => {
   await signIn(page, OWNER, '/admin/members');
   const members = new MembersPage(page);
   await members.openAddUser();
@@ -65,16 +65,19 @@ const EDITABLE_CAPABILITIES = Object.freeze([
   const mutations = [];
   page.on('request', (request) => {
     const pathname = new URL(request.url()).pathname;
-    if (pathname === '/admin/reauthenticate' || request.method() === 'PATCH' && /^\/admin\/accounts\/\d+$/.test(pathname)) {
+    if (pathname === '/account/confirm-identity' || request.method() === 'PATCH' && /^\/admin\/accounts\/\d+$/.test(pathname)) {
       mutations.push({ pathname, method: request.method() });
     }
   });
-  await members.saveWithoutLeaving();
+  await members.saveChanges.click();
+  await members.confirmIdentityWith('not the password');
+  await expect(members.confirmIdentity).toContainText('The password was not accepted.');
+  await members.confirmIdentityWith(OWNER.password);
+  await expect(members.confirmIdentity).not.toBeVisible();
+  await expect(members.savedStatus).toHaveText('Changes saved.');
   await members.capabilitySwitch('Repair files, rules and logs').check();
   await members.saveWithoutLeaving();
-  expect(mutations.map(({ method }) => method)).toEqual(['PATCH', 'PATCH']);
-  expect(mutations.every(({ pathname }) => pathname !== '/admin/reauthenticate')).toBe(true);
-  await expect(members.reauthPanel).toHaveCount(0);
+  expect(mutations.map(({ method }) => method)).toEqual(['PATCH', 'POST', 'POST', 'PATCH', 'PATCH']);
   await page.reload();
   await expect(members.capabilitySwitch('Repair files, rules and logs')).toBeChecked();
 });

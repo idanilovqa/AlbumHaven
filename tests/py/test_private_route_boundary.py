@@ -46,11 +46,14 @@ def test_private_routes_have_explicit_action_classification():
             if path in {
                 "/health",
                 "/login",
+                "/login/code",
+                "/login/passkey",
                 "/forgot-password",
                 "/reset-password",
                 "/accept-invitation",
                 "/accept-invitation/continue",
                 "/favicon.ico",
+                "/.well-known/assetlinks.json",
                 "/app-copy-worker.js",
                 "/static",
                 "/artifacts/android/download/{token}",
@@ -67,6 +70,7 @@ def test_private_routes_have_explicit_action_classification():
                     ("POST", "/logout"),
                     ("POST", "/account/password"),
                     ("POST", "/account/password-suggestion/dismiss"),
+                    ("POST", "/account/sessions/end"),
                     ("POST", "/playback/state/handoff"),
                 }
                 else "session_header"
@@ -107,6 +111,12 @@ def test_private_routes_have_explicit_action_classification():
         ("POST", "/logout", "auth.session.logout"),
         ("GET", "/account", "account.self.read"),
         ("POST", "/account/password", "account.self.password.change"),
+        ("POST", "/account/confirm-identity", "account.self.identity.confirm"),
+        ("POST", "/account/authenticator/finish", "account.self.authenticator.replace"),
+        ("POST", "/account/recovery-codes", "account.self.recovery_codes.rotate"),
+        ("POST", "/account/passkeys/{passkey_id}/remove", "account.self.passkeys.manage"),
+        ("POST", "/admin/accounts/{account_id}/two-step/reset", "accounts.authenticator.reset"),
+        ("POST", "/account/sessions/end", "account.self.sessions.revoke"),
         ("POST", "/admin/accounts/{account_id}/welcome", "accounts.welcome.send"),
         ("POST", "/admin/accounts/{account_id}/password-reset", "accounts.password_reset.send"),
         (
@@ -974,3 +984,17 @@ def test_the_gate_finds_the_action_of_every_production_route():
             if private_action_for_route(method, named) != action:
                 unnamed.append((method, route.path, named))
     assert (unnamed, checked > 100) == ([], True)
+
+
+def test_after_the_date_an_administrator_without_a_second_step_is_led_to_add_one():
+    from datetime import datetime, timezone
+    from music_app.services.current_actor import ActorState
+
+    app, _ = _app(CurrentActor(
+        state=ActorState.ACTIVE, account_id=7, session_id=11, is_bootstrap_owner=True,
+        second_step_due_at=datetime(2026, 8, 31, tzinfo=timezone.utc)))
+    for path, headers in (("/", {}), ("/albums", {}), ("/status", {"sec-fetch-dest": "document"})):
+        status, _body, sent = _request(app, path, headers=headers, include_headers=True)
+        assert (status, dict(sent)[b"location"]) == (303, b"/login?step=add")
+    assert _request(app, "/status") == (403, b'{"detail":"Add a second step to your sign-in to continue."}')
+    assert _request(app, "/track")[0] == 403

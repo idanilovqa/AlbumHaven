@@ -8,6 +8,7 @@ import android.webkit.WebView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import org.junit.After
@@ -129,6 +130,22 @@ class ShellSmokeTest {
             assertTrue(recoveryVisible(scenario))
             assertEquals(null, actionLabel(scenario))
             assertEquals(null, onActivity(scenario) { it.findViewById<WebView>(R.id.shell_web_view).url })
+        }
+    }
+
+    @Test
+    @ShellJob
+    fun thePageMayAskForPasskeysAsThisApp() {
+        requireBridgeSupport()
+        assumeTrue(WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION))
+        serve()
+        ActivityScenario.launch(ShellActivity::class.java).use { scenario ->
+            assertEquals(
+                WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP,
+                onActivity(scenario) {
+                    WebSettingsCompat.getWebAuthenticationSupport(it.findViewById<WebView>(R.id.shell_web_view).settings)
+                },
+            )
         }
     }
 

@@ -39,6 +39,21 @@ test('late form submission cannot enable a replacement dialog', async () => {
   assert.equal(h.nodes.get('app-form-submit').disabled, true);
   h.fire('app-form-cancel', 'click'); await replacement;
 });
+test('Enter in a field submits a form that asks for it, and no other', async () => {
+  const h = setup();
+  const enter = () => h.nodes.get('app-form-modal').listeners.get('keydown')({
+    key: 'Enter', preventDefault() {}, target: { matches: (selector) => selector === 'input' } });
+  const pending = h.context.showAppFormDialog({ submitOnEnter: true, onSubmit: () => 'saved' });
+  enter();
+  assert.equal(await pending, 'saved');
+
+  let submitted = 0;
+  const other = h.context.showAppFormDialog({ onSubmit() { submitted += 1; } });
+  enter();
+  h.fire('app-form-cancel', 'click');
+  assert.equal(await other, null);
+  assert.equal(submitted, 0);
+});
 test('shared form cancel restores focus without applying the draft', async () => {
   const h = setup(); let submitted = 0;
   assert.equal(typeof h.context.showAppFormDialog, 'function');

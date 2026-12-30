@@ -1,0 +1,63 @@
+{% from "components/on-page-alert.html" import on_page_alert %}
+{% set recovery = request.query_params.get("recovery") == "1" %}
+{% set passkey_only = waiting_for == "passkey" and not recovery %}
+{% set again = "/login?step=code&return_to=" ~ (return_to | urlencode) %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>Album Haven sign in</title>
+  <link rel="stylesheet" href="/static/css/login.css?v={{ runtime_asset_version }}">
+  <link rel="stylesheet" href="/static/css/scrollbar.css?v={{ runtime_asset_version }}">
+  <link rel="stylesheet" href="/static/css/runtime/alert-components.css?v={{ runtime_asset_version }}">
+  {% if passkey_host %}<script src="/static/js/runtime/passkeys.js?v={{ runtime_asset_version }}" defer></script>
+  <script src="/static/js/login-passkey.js?v={{ runtime_asset_version }}" defer></script>{% endif %}
+</head>
+<body>
+  <main class="login-glow">
+    <form class="login-form" method="post" action="/login/code" aria-labelledby="login-step-title">
+      <img class="login-mark" src="/static/images/album-haven-cloud-vinyl.png?v={{ runtime_asset_version }}" alt="Album Haven">
+
+      {{ on_page_alert('That code was not accepted. Check it and try again. After several wrong codes, wait a few minutes.', severity='error', class_name='login-alert', hidden=not failed) }}
+      {{ on_page_alert('This page expired. Enter your code again.', severity='warning', class_name='login-expired', hidden=not expired) }}
+
+      {% if recovery %}
+      <h1 class="login-step-title" id="login-step-title">Enter a recovery code</h1>
+      <p class="login-step-text">Type one of the codes you saved when you turned on two-step sign-in. Each works once.</p>
+      <div class="login-field">
+        <label for="login-code">Recovery code</label>
+        <input id="login-code" class="login-code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" required autofocus>
+      </div>
+      <input type="hidden" name="recovery" value="1">
+      {% elif passkey_only %}
+      <h1 class="login-step-title" id="login-step-title">Use your passkey</h1>
+      <p class="login-step-text">Your device asks for your fingerprint, face or PIN.</p>
+      {% if passkey_host %}
+      <div data-passkey-host="{{ passkey_host }}" hidden>
+        <button class="login-alternative" type="button" data-passkey-sign-in>{% include "components/passkey-icon.html" %}Use a passkey</button>
+      </div>
+      {% endif %}
+      <p class="login-step-text" data-without-passkeys>This browser cannot use your passkey here. Use a recovery code.</p>
+      {% else %}
+      <h1 class="login-step-title" id="login-step-title">Enter your code</h1>
+      <p class="login-step-text">Open your authenticator app and type the 6-digit code for Album Haven.</p>
+      <div class="login-field">
+        <label for="login-code">Code</label>
+        <input id="login-code" class="login-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required autofocus>
+      </div>
+      {% endif %}
+
+      {% if not passkey_only %}<label class="login-remember"><input type="checkbox" name="remember" value="1"> Don’t ask for a code on this device for 30 days</label>{% endif %}
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="return_to" value="{{ return_to }}">
+      {% if not passkey_only %}<button class="login-submit" type="submit">Continue</button>{% endif %}
+      <div class="login-other">
+        {% if passkey_host and waiting_for == "app" and not recovery %}<span data-passkey-host="{{ passkey_host }}" hidden><button type="button" data-passkey-sign-in>Use a passkey</button></span>{% endif %}
+        {% if recovery %}<a href="{{ again }}">{{ "Use a code from the app" if waiting_for == "app" else "Use a passkey" }}</a>{% else %}<a href="{{ again }}&amp;recovery=1">Use a recovery code</a>{% endif %}
+        <a href="/login?return_to={{ return_to | urlencode }}">Back to sign in</a>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

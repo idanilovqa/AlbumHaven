@@ -1,6 +1,10 @@
 """Shared administrator authority for the existing managed-account services."""
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
+
+from music_app.services.auth_sessions_postgres import administrator_sql
+from music_app.services.capabilities import CAPABILITY_ACTIONS, ROLE_PRESETS, effective_capability_keys
 from music_app.services.current_actor import CapabilityGrant, CurrentActor
 
 # Fixed SQL aliases, never request input. Callers check active actor state and
@@ -32,16 +36,48 @@ ADMIN_LIBRARY_AUTHORITY_SQL = """
 )
 """
 
-# Delegated administrators cannot modify/recover/revoke the protected account.
-ADMIN_TARGET_PROTECTION_SQL = """
+# Only the owner changes the owner's or an administrator's account; an administrator can still change their own.
+ADMIN_TARGET_PROTECTION_SQL = f"""
 (
-  not exists (select 1 from app.bootstrap_owners protected_target
-              where protected_target.account_id = target.id)
+  target.id = actor.id
+  or not {administrator_sql("target.id")}
   or exists (select 1 from app.bootstrap_owners protected_actor
              where protected_actor.account_id = actor.id
                and protected_actor.owner_key = 'local-bootstrap-owner')
 )
 """
+
+
+class GrantBeyondOwnAccess(PermissionError):
+    """An administrator tried to hand out a permission they do not hold."""
+
+
+def refuse_grants_beyond_own_access(connection, *, actor_account_id: int, library_id: int,
+                                    added_keys: Iterable[str]) -> None:
+    """An administrator can hand out plain listening and what they hold in this library, so a delegated one can
+    neither raise their own access nor get it through another account. The bootstrap owner holds everything."""
+    added = set(added_keys)
+    if not added:
+        return
+    rows = connection.execute(
+        """
+        select exists (select 1 from app.bootstrap_owners
+                       where account_id = %s and owner_key = 'local-bootstrap-owner') as holds_everything,
+               coalesce((select array_agg(capability_key) from app.capabilities
+                         where account_id = %s and revoked_at is null
+                           and ((scope_kind = 'library' and scope_id = %s)
+                             or (scope_kind = 'global' and scope_id is null))), array[]::text[]) as capability_keys
+        """, (actor_account_id, actor_account_id, library_id),
+    ).fetchall()
+    if len(rows) != 1 or not isinstance(rows[0], Mapping):
+        raise RuntimeError("Administrator access could not be read.")
+    if rows[0]["holds_everything"] is True:
+        return
+    held = set(effective_capability_keys(ROLE_PRESETS["listener"] | set(rows[0]["capability_keys"])))
+    # A stored key may also be one single action that a held capability includes.
+    held.update(*(actions for name, actions in CAPABILITY_ACTIONS.items() if f"capability.{name}" in held))
+    if added - held:
+        raise GrantBeyondOwnAccess("An administrator can only give permissions they have.")
 
 
 def is_library_administrator(actor: CurrentActor, library_id: int) -> bool:

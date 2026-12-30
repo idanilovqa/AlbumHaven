@@ -24,7 +24,7 @@
   <link rel="stylesheet" href="/static/css/gallery-main.css?v={{ runtime_asset_version | default(app_version) }}">
   <link rel="stylesheet" href="/static/css/mobile-layout.css?v={{ runtime_asset_version | default(app_version) }}">
 </head>
-<body>
+<body class="settings-page">
   {{ on_page_alert('This page could not be loaded. Please try again.', severity='error', hidden=true, class_name='settings-navigation-error', attributes={'data-settings-navigation-error': ''}) }}
   <main class="settings-host settings-shell" data-settings-host>
     {% from "partials/app-bar.html" import app_bar with context %}
@@ -48,7 +48,7 @@
         {% elif allowed_actions.allows('accounts.manage') %}
         {{ ui_switch('Account enabled', 'is_active', checked=member.is_active, description='When disabled, the user cannot sign in.', class_name='detail-setting') }}
         {% else %}
-        <div class="detail-setting"><span><strong>Account status</strong><small>Only an authorized administrator can change this setting.</small></span><span>{{ "Enabled" if member.is_active else "Disabled" }}</span></div>
+        <div class="detail-setting"><span><strong>Account status</strong><small>{{ "Only the owner can change an administrator's account." if member.is_bootstrap_owner or member.is_administrator else "Only an authorized administrator can change this setting." }}</small></span><span>{{ "Enabled" if member.is_active else "Disabled" }}</span></div>
         {% endif %}
 
         {% if not member or allowed_actions.allows('accounts.capabilities.manage') %}
@@ -69,14 +69,20 @@
         {% endif %}
 
         {% if member %}
-        <section class="account-settings" aria-labelledby="account-settings-title">
-          <h2 id="account-settings-title">Account settings</h2>
+        {% set account_settings %}
           {% if allowed_actions.allows('accounts.membership.manage') %}{{ ui_switch('Current library access', 'current_library_access', checked=member.is_bootstrap_owner or member.membership_role, disabled=member.is_bootstrap_owner, description='Allow this user to access ' ~ roster.library_name ~ '.', class_name='detail-setting') }}{% if member.is_bootstrap_owner %}<input type="hidden" name="current_library_access" value="on">{% endif %}{% endif %}
           {% if member.membership_role and member.has_credential and allowed_actions.allows('accounts.password_reset.send') %}<div class="detail-setting"><span><strong>Send password reset email</strong><small>Email a link to reset the user's password.</small></span>{{ ui_button('Send email', attributes={'data-admin-action': 'reset'}) }}</div>{% endif %}
           {% if member.is_bootstrap_owner and allowed_actions.allows('accounts.welcome.send') %}<div class="detail-setting"><span><strong>Resend welcome email</strong><small>Email the username and sign-in URL, never a password.</small></span>{{ ui_button('Resend email', attributes={'data-admin-action': 'welcome'}) }}</div>{% endif %}
           {% if allowed_actions.allows('accounts.sessions.revoke') %}<div class="detail-setting"><span><strong>Revoke all sessions</strong><small>Sign the user out from all active sessions.</small></span>{{ ui_button('Revoke sessions', attributes={'data-admin-action': 'revoke'}) }}</div>{% endif %}
+          {% if member.two_step_on and allowed_actions.allows('accounts.authenticator.reset') %}<div class="detail-setting"><span><strong>Reset two-step sign-in</strong><small>For a lost phone. Signs the user out; their password alone signs them in until they set it up again.</small></span>{{ ui_button('Reset', aria_label='Reset two-step sign-in', attributes={'data-admin-action': 'reset-two-step'}) }}</div>{% endif %}
           {% if allowed_actions.allows('accounts.manage') and not member.is_bootstrap_owner %}<div class="detail-setting is-danger"><span><strong>{{ "Disable" if member.is_active else "Enable" }} account</strong><small>{{ "Prevent the user from signing in." if member.is_active else "Allow the user to sign in with their existing password." }}</small></span>{{ ui_button(('Disable' if member.is_active else 'Enable') ~ ' account', class_name='action-button--destructive', attributes={'data-admin-action': 'toggle-active'}) }}</div>{% endif %}
+        {% endset %}
+        {% if account_settings | trim %}
+        <section class="account-settings" aria-labelledby="account-settings-title">
+          <h2 id="account-settings-title">Account settings</h2>
+          {{ account_settings }}
         </section>
+        {% endif %}
         {% else %}
         {{ ui_switch('Send invitation email', 'send_invitation', checked=invitation_email_enabled, description='The user can also receive or copy a one-time invitation link later.', class_name='detail-setting') }}
         {% endif %}
@@ -90,6 +96,6 @@
     </section>
     </div>
   </main>
-  {% include "partials/app-form-modal.html" %}
+  <div class="settings-dialogs">{% include "partials/app-form-modal.html" %}</div>
 </body>
 </html>

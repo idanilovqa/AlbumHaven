@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from threading import Event, Timer
 from types import SimpleNamespace
@@ -570,6 +571,7 @@ def test_asgi_library_settings_post_persists_settings_and_starts_refresh(app, as
         account_id=owner["account_id"],
         session_id=1,
         username_display="fixture-library-owner",
+        authenticated_at=datetime.now(timezone.utc),
         is_bootstrap_owner=True,
         current_library_id=owner["library_id"],
         library_relationships=(LibraryRelationship(owner["library_id"], "owner", True),),
@@ -698,6 +700,7 @@ def test_asgi_library_settings_save_keeps_the_corrections_mode_and_scans_only_fo
     actor = CurrentActor(
         state=ActorState.ACTIVE, account_id=owner["account_id"], session_id=1,
         username_display="fixture-library-owner", is_bootstrap_owner=True,
+        authenticated_at=datetime.now(timezone.utc),
         current_library_id=owner["library_id"],
         library_relationships=(LibraryRelationship(owner["library_id"], "owner", True),),
     )

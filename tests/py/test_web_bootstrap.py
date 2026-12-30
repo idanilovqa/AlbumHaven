@@ -2036,6 +2036,7 @@ def test_app_js_loads_generated_runtime_bundle_after_bootstrap_payload_setup():
     assert {path.name for path in legacy_js_dir.glob("*.js")} == {
         "runtime-bundle.js",
         "login.js",
+        "login-passkey.js",
         "password-recovery.js",
         "path-input.js",
         "account.js",

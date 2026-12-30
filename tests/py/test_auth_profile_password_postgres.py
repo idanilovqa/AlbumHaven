@@ -33,6 +33,10 @@ class Transaction:
 
 
 class Connection:
+    session = {"created_at": NOW - timedelta(days=1), "idle_expires_at": NOW + timedelta(days=20),
+               "absolute_expires_at": NOW + timedelta(days=80), "is_administrator": True,
+               "administrator_limits_from": NOW - timedelta(days=100)}
+
     def __init__(self, *, current=True):
         self.current = current
         self.events = []
@@ -82,9 +86,12 @@ class Connection:
                 "absolute_expires_at": NOW + timedelta(days=1)} for identity in (11, 12, 13)) if self.current else ())
         if "from app.account_sessions" in statement and "last_seen_at" in statement:
             return Cursor((
-                {"id": 11, "user_agent": "Current browser", "last_seen_at": NOW},
-                {"id": 12, "user_agent": "Android", "last_seen_at": NOW},
+                {**self.session, "id": 11, "user_agent": "Current browser", "last_seen_at": NOW},
+                {**self.session, "id": 12, "user_agent": "Android", "last_seen_at": NOW},
+                {**self.session, "id": 13, "user_agent": "Android", "last_seen_at": NOW - timedelta(hours=13)},
             ) if self.current else ())
+        if statement.startswith("update app.account_sessions") and "returning id" in statement:
+            return Cursor(({"id": 12},) if self.current else ())
         return Cursor()
 
 
@@ -120,7 +127,7 @@ def _service(connection, audit, *, current_valid=True, password_hasher=None):
         or (lambda *_args, **_kwargs: PasswordCredential("$argon2id$new", 4)),
         breached_checker=lambda _password: False,
         audit_repository=audit,
-        attempt_guard=SimpleNamespace(reserve=lambda _username: object(),
+        attempt_guard=SimpleNamespace(reserve=lambda _username, **_known: object(),
             finalize=lambda _reservation, **_kwargs: None),
     )
 
@@ -170,7 +177,8 @@ def test_profile_change_hashes_with_the_configured_password_policy():
     )
 
     assert result.value == "success"
-    assert observed[0]["password_policy"] == _config()["password"]
+    # Without a second step the configured minimum of 13 is raised.
+    assert observed[0]["password_policy"] == {**_config()["password"], "min_codepoints": 15}
 
 
 def test_profile_view_exposes_only_display_identity_suggestion_and_active_sessions():
@@ -212,11 +220,9 @@ def test_profile_view_exposes_only_display_identity_suggestion_and_active_sessio
 def test_profile_session_labels_are_bounded_and_do_not_echo_raw_user_agents(
     user_agent, expected
 ):
-    from music_app.services.auth_profile_password_postgres import (
-        _session_device_label,
-    )
+    from music_app.services.sign_in_devices import device_label
 
-    assert _session_device_label(user_agent) == expected
+    assert device_label(user_agent) == expected
 
 
 def test_wrong_current_password_changes_nothing_and_records_protected_invalid_reason():
@@ -322,3 +328,28 @@ def test_password_change_never_reports_success_after_stale_or_failed_transaction
         with pytest.raises(RuntimeError):
             _change(_service(connection, audit))
         assert connection.events[-1] == "rollback"
+
+
+@pytest.mark.parametrize("still_signed_in", [True, False])
+def test_signing_out_one_device_ends_only_that_session_of_this_account(still_signed_in):
+    connection, audit = Connection(current=still_signed_in), Audit()
+
+    _service(connection, audit).end_session(
+        account_id=41, current_session_id=11, session_id=12, request_ref="end-one")
+
+    writes = [(sql, params) for sql, params in connection.operations if sql.startswith("update ")]
+    assert len(writes) == 1
+    assert "where id = %s and account_id = %s and id <> %s and revoked_at is null" in writes[0][0]
+    assert writes[0][1] == (NOW, "signed_out_remotely", 12, 41, 11)
+    assert [call["reason"].value for call in audit.calls] == (["session_ended"] if still_signed_in else [])
+
+
+def test_a_changed_password_tells_the_person_on_which_device():
+    connection = Connection()
+
+    _service(connection, Audit()).change_password(
+        account_id=41, current_session_id=11, current_password="current secret",
+        new_password="new private passphrase", request_ref="told", user_agent="Mozilla/5.0 (Linux; Android 15)")
+
+    told = [params for sql, params in connection.operations if sql.startswith("insert into app.mail_outbox")]
+    assert told == [("password_changed", "Android", NOW, [41])]

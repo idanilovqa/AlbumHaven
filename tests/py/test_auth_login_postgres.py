@@ -54,7 +54,7 @@ def login():
     module = import_module(MODULE)
     assert callable(module.PostgresLoginAuthService)
     assert callable(module.LoginResult)
-    assert set(module.LoginOutcome.__members__) == {"SUCCESS", "INVALID", "THROTTLED"}
+    assert set(module.LoginOutcome.__members__) == {"SUCCESS", "INVALID", "THROTTLED", "CODE_NEEDED"}
     return module
 
 
@@ -141,6 +141,8 @@ class RecordingConnection:
         self.operations.append((statement, params))
         if self.fail_with is not None:
             raise self.fail_with
+        if "app.auth_totp_factors" in statement:
+            return Cursor()  # These accounts have no second step.
         if "from app.accounts" in statement:
             return Cursor(self.account_rows)
         if "from app.account_credentials" in statement:
@@ -1539,3 +1541,35 @@ def test_identity_load_failure_finalizes_and_audits_genericly(login):
     assert "secret" not in str(caught.value)
     assert audit_repository.calls[-1]["reason"] is LoginAuditReason.CREDENTIAL_RACE
     assert "tx:commit" in connection.events
+
+
+def test_only_a_sign_in_without_this_accounts_device_mark_sends_an_email(login):
+    from music_app.services.sign_in_devices import known_device_mark
+
+    marks = {"own": known_device_mark("rendref", _config()), "another account's": known_device_mark("someone", _config()),
+             "missing": None, "not ascii": "\u00e9"}
+    told = {}
+    for name, mark in marks.items():
+        connection = RecordingConnection()
+        service, _observed = _service(login, connection)
+        service.authenticate(entered_username="Rendref", password="secret", source_key="198.51.100.8", known_device=mark)
+        told[name] = [params for sql, params in connection.operations if sql.startswith("insert into app.mail_outbox")]
+
+    assert told["own"] == []
+    notice = [("new_device", "Unknown browser", NOW, [41])]
+    assert told["another account's"] == told["missing"] == told["not ascii"] == notice
+
+
+def test_wrong_passwords_from_elsewhere_do_not_count_against_a_known_browser(login):
+    from music_app.services.sign_in_devices import known_device_mark
+
+    def account_bucket(mark):
+        connection = RecordingConnection()
+        service, _observed = _service(login, connection)
+        service.authenticate(entered_username="Rendref", password="secret", source_key="198.51.100.8", known_device=mark)
+        return next(params[1] for sql, params in connection.operations
+                    if sql.startswith("insert into app.auth_throttles") and params[0] == "login_account")
+
+    known = account_bucket(known_device_mark("rendref", _config()))
+    assert known != account_bucket(None)
+    assert account_bucket(None) == account_bucket(known_device_mark("someone", _config())) == account_bucket("forged")

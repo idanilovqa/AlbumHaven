@@ -484,13 +484,8 @@
   });
 
   form.querySelectorAll?.('[data-admin-action]')?.forEach((button) => {
-    let completedActionDestination = null;
     button.addEventListener('click', async () => {
       if (!active || busy || button.disabled) return;
-      if (completedActionDestination) {
-        await navigateAfterMutation(completedActionDestination, button);
-        return;
-      }
       const action = button.dataset.adminAction;
       if (action === 'toggle-active') {
         const checkbox = form.querySelector('[name="is_active"]');
@@ -523,19 +518,26 @@
         }
         return;
       }
-      if (action !== 'revoke' || !window.confirm('Revoke every active session for this user?')) return;
+      const [question, endpoint, done] = {
+        revoke: ['Revoke every active session for this user?', 'sessions/revoke', 'This user is signed out everywhere.'],
+        'reset-two-step': ['Reset two-step sign-in for this user? They are signed out everywhere, and their password alone signs them in until they set it up again.', 'two-step/reset', 'Two-step sign-in was reset. This user is signed out everywhere.'],
+      }[action] || [];
+      if (!endpoint || !window.confirm(question)) return;
       const data = new FormData(form);
       const accountId = String(data.get('account_id') || '');
       setBusy(true);
+      if (error) error.hidden = true;
+      if (status) status.hidden = true;
       try {
         await requestJson(
-          `/admin/accounts/${encodeURIComponent(accountId)}/sessions/revoke`,
+          `/admin/accounts/${encodeURIComponent(accountId)}/${endpoint}`,
           'POST',
           { confirmed: true },
           String(data.get('csrf_token') || ''),
         );
-        completedActionDestination = `/admin/accounts/${encodeURIComponent(accountId)}`;
-        await navigateAfterMutation(completedActionDestination, button);
+        if (!active) return;
+        if (action === 'reset-two-step') button.closest('.detail-setting').remove();
+        showStatus(done);
       } catch (requestError) {
         if (active) showError(requestError.message);
       } finally {

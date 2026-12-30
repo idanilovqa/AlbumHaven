@@ -290,7 +290,7 @@ def test_completion_inserts_first_recipient_credential_and_consumes_exact_state(
 
     assert result is InvitationCompletionOutcome.SUCCESS
     assert [depth for depth, _kwargs in hasher_calls] == [0]
-    assert hasher_calls[0][1]["password_policy"] == _config()["password"]
+    assert hasher_calls[0][1]["password_policy"] == {**_config()["password"], "min_codepoints": 15}
     statements = _statements(connection)
     credential_insert = next(
         sql for sql in statements if "insert into app.account_credentials" in sql

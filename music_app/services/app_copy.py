@@ -18,14 +18,13 @@ URL serves a worker that deletes every copy and unregisters itself.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable
 from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 import re
 from typing import Any
 
-from music_app.services.auth_config import SESSION_ABSOLUTE_SECONDS, SESSION_IDLE_SECONDS
 from music_app.services.cover_reference_boundary import OUTBOUND_FIELDS
 
 APP_COPY_HEADER = "X-Album-Haven-App-Copy"
@@ -121,14 +120,10 @@ def app_copy_account(actor: Any) -> str:
     return hashlib.sha256(f"album-haven-app-copy:{actor.account_id}".encode("ascii")).hexdigest()[:32]
 
 
-def app_copy_expires(actor: Any, session_policy: Mapping[str, Any], now: datetime) -> datetime:
-    """Seven days from now, but never past the session's idle or absolute end."""
-    idle = timedelta(seconds=int(session_policy.get("idle_seconds", SESSION_IDLE_SECONDS)))
-    ends = [now + min(MAX_COPY_AGE, idle)]
-    if actor.authenticated_at is not None:
-        absolute = timedelta(seconds=int(session_policy.get("absolute_seconds", SESSION_ABSOLUTE_SECONDS)))
-        ends.append(actor.authenticated_at + absolute)
-    return min(ends)
+def app_copy_expires(actor: Any, now: datetime) -> datetime:
+    """Seven days from now, but never past the end of the session."""
+    end = now + MAX_COPY_AGE
+    return end if actor.session_expires_at is None else min(end, actor.session_expires_at)
 
 
 def mark_app_copy(response: Any, account: str, asset_version: str, expires: datetime) -> None:
@@ -155,10 +150,6 @@ def mark_app_copy_data(request: Any, response: Any) -> None:
         response,
         app_copy_account(actor),
         request.app.state.runtime_asset_version,
-        app_copy_expires(
-            actor,
-            (getattr(request.app.state, "auth_policy_config", None) or {}).get("session") or {},
-            datetime.now(timezone.utc),
-        ),
+        app_copy_expires(actor, datetime.now(timezone.utc)),
     )
     response.headers[REDACT_HEADER] = ",".join(APP_COPY_REDACTED_KEYS)

@@ -8,6 +8,7 @@ import pytest
 
 from music_app.services.allowed_actions import AllowedActions
 from music_app.services.capability_assignments import assignment_editor
+from music_app.services.two_step_sign_in_postgres import TwoStepOverview
 from music_app.template_environment import create_template_environment
 
 
@@ -93,6 +94,7 @@ def render():
             allowed_actions=actions,
             **({"csrf_token": "settings-csrf"} if name != "index.html" else {}),
             profile={"username": "Listener", "sessions": []},
+            two_step=TwoStepOverview(available=True, added_at=None, recovery_codes_left=0, passkeys=()),
             roster={"library_name": "Test library", "members": []},
             member=None,
             listener_defaults=[],

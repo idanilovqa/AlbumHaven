@@ -27,10 +27,15 @@ class Transaction:
 
 
 class Connection:
-    def __init__(self, *, target_owner=False, target_active=True, target_access=True):
+    def __init__(self, *, target_owner=False, target_active=True, target_access=True, target_keys=(),
+                 actor_owner=False, actor_keys=("capability.view", "capability.admin"), confirmed_at=NOW):
         self.target_owner = target_owner
         self.target_active = target_active
         self.target_access = target_access
+        self.target_keys = target_keys
+        self.actor_owner = actor_owner
+        self.actor_keys = actor_keys
+        self.confirmed_at = confirmed_at
         self.events = []
         self.operations = []
 
@@ -47,7 +52,7 @@ class Connection:
         statement = " ".join(sql.casefold().split())
         self.operations.append((statement, params))
         if "from app.account_sessions" in statement and "for update" in statement:
-            return Cursor(({"id": 11, "account_id": 7, "authenticated_at": NOW,
+            return Cursor(({"id": 11, "account_id": 7, "authenticated_at": self.confirmed_at,
                 "revoked_at": None, "idle_expires_at": NOW + timedelta(hours=1),
                 "absolute_expires_at": NOW + timedelta(days=1)},))
         if "with locked_accounts" in statement:
@@ -58,7 +63,10 @@ class Connection:
                 "target_is_active": self.target_active,
                 "target_is_bootstrap_owner": self.target_owner,
                 "target_has_library_access": self.target_access,
+                "current_capability_keys": list(self.target_keys),
             },))
+        if "as holds_everything" in statement:
+            return Cursor(({"holds_everything": self.actor_owner, "capability_keys": list(self.actor_keys)},))
         return Cursor()
 
 
@@ -315,3 +323,36 @@ def test_admin_session_revoke_requires_confirmation_and_records_audit():
     statements = [sql for sql, _params in connection.operations]
     assert any("update app.account_sessions" in sql and "administrator_revoked" in sql for sql in statements)
     assert any("sessions_revoked" in sql for sql in statements)
+
+
+def _grant(connection, keys, target=41):
+    return _service(connection).update_account(
+        actor_account_id=7, actor_session_id=11, actor_authenticated_at=NOW, library_id=9,
+        target_account_id=target, is_active=True, current_library_access=True, capability_keys=keys,
+        confirm_disable=False, confirm_remove_access=False, request_ref="admin-grant",
+    )
+
+
+@pytest.mark.parametrize(("actor", "keys"), [
+    ({}, ("capability.view", "capability.play")),
+    ({}, ("capability.view", "capability.admin")),
+    ({"actor_keys": ("capability.view", "capability.admin", "capability.edit")}, ("capability.view", "capability.play", "capability.edit")),
+    ({"actor_owner": True, "actor_keys": ()}, ("capability.view", "capability.play", "capability.delete")),
+    # What the account already has may stay, whoever saves the page.
+    ({"target_keys": ("capability.play", "capability.repair", "capability.view")}, ("capability.view", "capability.play", "capability.repair")),
+])
+def test_an_administrator_hands_out_listening_and_what_they_hold(actor, keys):
+    connection = Connection(**actor)
+    _grant(connection, keys)
+    assert connection.events == ["begin", "commit"]
+
+
+@pytest.mark.parametrize("target", [41, 7])
+def test_an_administrator_cannot_hand_out_what_they_lack(target):
+    from music_app.services.admin_authority import GrantBeyondOwnAccess
+
+    connection = Connection()
+    with pytest.raises(GrantBeyondOwnAccess):
+        _grant(connection, ("capability.view", "capability.admin", "capability.delete"), target)
+    assert connection.events == ["begin", "rollback"]
+    assert not any(sql.startswith(("insert ", "update ", "delete ")) for sql, _params in connection.operations)

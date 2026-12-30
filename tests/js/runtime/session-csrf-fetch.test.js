@@ -27,7 +27,7 @@ function load(cookie = '__Host-album_haven_csrf=csrf-value', fetchImpl = null) {
   const context = { window, document: { cookie }, URL, Headers };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
-  return { window, calls, document: context.document };
+  return { window, calls, context, document: context.document };
 }
 
 // A fetch body the browser would leave waiting until the page reads it.
@@ -232,4 +232,108 @@ test('a write refused for a stale token is retried once with the token the refus
   const still = load(undefined, async () => refused('CSRF validation failed.'));
   assert.equal((await still.window.fetch('/x', { method: 'POST' })).status, 403);
   assert.equal(still.calls.length, 2, 'retried once, never more');
+});
+
+function refused(body) {
+  return new Response(JSON.stringify(body), { status: 403 });
+}
+
+// The dialog is the shared one; here it only runs what the wrapper gave it with a typed password and code.
+function loadWithDialog(fetchImpl, typed, { code } = {}) {
+  const shown = [];
+  const loaded = load(undefined, async (url, init) => (
+    url === '/account/confirm-identity' && !init?.method
+      ? new Response(JSON.stringify({ code_needed: code === undefined ? null : 'app' })) : fetchImpl(url, init)));
+  loaded.context.showAppFormDialog = async (options) => {
+    shown.push({ title: options.title, writes: loaded.window.albumHavenWritesInFlight });
+    if (typed === null) return null;
+    assert.equal(options.contentHtml.includes('name="code"'), code !== undefined);
+    return options.onSubmit({
+      querySelector: (selector) => (
+        selector === '[name="password"]' ? { value: typed } : code === undefined ? null : { value: code }),
+    });
+  };
+  return { ...loaded, shown };
+}
+
+test('a change that asks for a confirmation is sent again after the password was accepted', async () => {
+  let confirmed = false;
+  const { window, calls, shown } = loadWithDialog(async (url) => {
+    if (url === '/account/confirm-identity') { confirmed = true; return new Response('{"confirmed":true}'); }
+    return confirmed ? new Response('{"updated":true}') : refused({ confirm_identity: true });
+  }, 'typed password');
+
+  const response = await window.fetch('/admin/accounts/41', { method: 'PATCH', body: '{"is_active":true}' });
+
+  assert.deepEqual(await response.json(), { updated: true });
+  assert.deepEqual(shown, [{ title: 'Confirm it\u2019s you', writes: 0 }], 'live changes do not wait for the person');
+  assert.deepEqual(calls.map(([url]) => url), ['/admin/accounts/41', '/account/confirm-identity', '/account/confirm-identity', '/admin/accounts/41']);
+  assert.equal(calls[2][1].body, '{"password":"typed password"}');
+  assert.equal(calls[3][1].body, '{"is_active":true}');
+});
+
+test('with two-step sign-in on, the confirmation also asks for a code', async () => {
+  const answer = async (url, init) => (url === '/account/confirm-identity'
+    ? new Response('{"confirmed":true}') : refused({ confirm_identity: true }));
+  const { window, calls } = loadWithDialog(answer, 'typed password', { code: ' 481 920 ' });
+  await window.fetch('/account/recovery-codes', { method: 'POST' });
+  assert.equal(calls[2][1].body, '{"password":"typed password","code":"481 920"}');
+
+  const without = loadWithDialog(answer, 'typed password', { code: '' });
+  await assert.rejects(without.window.fetch('/account/recovery-codes', { method: 'POST' }), /Type the 6-digit code/);
+});
+
+test('a passkey confirms in place of the password', async () => {
+  const listeners = {};
+  const passkey = { addEventListener: (_name, callback) => { listeners.press = callback; } };
+  const content = {
+    addEventListener() {}, removeEventListener() {},
+    querySelector: (selector) => (selector === '.identity-confirmation-passkey' ? passkey : { value: '' }),
+  };
+  let done = false;
+  const answer = async (url, init) => {
+    if (url === '/account/confirm-identity/passkey') return new Response('{"challenge":"AQ"}');
+    if (url !== '/account/confirm-identity') return done ? new Response('{"updated":true}') : refused({ confirm_identity: true });
+    if (!init?.method) return new Response('{"code_needed":"app","passkey_host":"music.test"}');
+    done = init.body === '{"passkey":{"signed":"AQ"}}';
+    return done ? new Response('{"confirmed":true}') : refused({ detail: 'no' });
+  };
+  const { window, context } = load(undefined, answer);
+  window.AlbumHavenPasskeys = { available: (host) => host === 'music.test', use: async ({ challenge }) => ({ signed: challenge }) };
+  context.showAppFormDialog = async (options) => {
+    let submitted;
+    context.document.getElementById = (id) => (id === 'app-form-submit'
+      ? { click() { submitted = options.onSubmit(content); } } : { textContent: '' });
+    assert.match(options.contentHtml, /Use a passkey/);
+    options.onMount(content);
+    await listeners.press();
+    return submitted;
+  };
+  assert.equal((await window.fetch('/library-settings', { method: 'POST' })).status, 200);
+});
+
+test('a cancelled confirmation leaves the refused answer and sends nothing more', async () => {
+  const { window, calls } = loadWithDialog(async () => refused({ detail: 'Confirm it\'s you to continue.', confirm_identity: true }), null);
+
+  const response = await window.fetch('/library-settings', { method: 'POST', body: '{}' });
+
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).detail, "Confirm it's you to continue.");
+  assert.deepEqual(calls.map(([url]) => url), ['/library-settings', '/account/confirm-identity']);
+});
+
+test('a wrong password is said in the dialog and the change is not sent again', async () => {
+  const { window, calls } = loadWithDialog(async (url) => refused(
+    url === '/account/confirm-identity' ? { detail: 'The password was not accepted.' } : { confirm_identity: true },
+  ), 'wrong');
+
+  await assert.rejects(window.fetch('/library-settings', { method: 'POST', body: '{}' }), /The password was not accepted/);
+  assert.equal(calls.filter(([url]) => url === '/library-settings').length, 1);
+});
+
+test('any other refusal opens no dialog', async () => {
+  const { window, shown } = loadWithDialog(async () => refused({ detail: 'Action not permitted.' }), 'typed');
+
+  assert.equal((await window.fetch('/admin/accounts/41', { method: 'PATCH' })).status, 403);
+  assert.deepEqual(shown, []);
 });

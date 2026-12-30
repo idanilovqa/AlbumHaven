@@ -1167,11 +1167,7 @@ async def index(request: Request) -> Response:
             response,
             copy_account,
             request.app.state.runtime_asset_version,
-            app_copy_expires(
-                request.state.current_actor,
-                request.app.state.auth_policy_config.get("session") or {},
-                datetime.now(timezone.utc),
-            ),
+            app_copy_expires(request.state.current_actor, datetime.now(timezone.utc)),
         )
     else:
         response.headers["Cache-Control"] = "no-store, max-age=0"

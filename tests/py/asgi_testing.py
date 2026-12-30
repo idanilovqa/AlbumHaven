@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import traceback
+from datetime import datetime, timezone
 from pathlib import Path
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
@@ -362,6 +363,7 @@ class _BootstrapOwnerResolver:
             account_id=1,
             session_id=1,
             username_display="Rendref",
+            authenticated_at=datetime.now(timezone.utc),
             is_bootstrap_owner=True,
             current_library_id=1,
             library_relationships=(LibraryRelationship(1, "owner", True),),

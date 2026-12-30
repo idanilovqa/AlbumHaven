@@ -21,8 +21,14 @@ from music_app.services.auth_passwords import (
     PasswordCredential,
     PasswordVerification,
     hash_password,
+    password_policy_for,
     verify_password,
 )
+from music_app.services.auth_sessions_postgres import (
+    ADMINISTRATOR_SESSION_SQL, SessionRevocationReason, second_step_sql, session_ends,
+)
+from music_app.services.security_notices import SecurityNoticeKind, queue_security_notice
+from music_app.services.sign_in_devices import device_label
 from music_app.services.auth_credential_attempts_postgres import PostgresCredentialAttempts, shared_verification_capacity
 
 
@@ -39,6 +45,7 @@ _SNAPSHOT_COLUMNS = (
     "hash_policy_version",
     "credential_version",
     "administrator_set",
+    "second_step",
 )
 
 
@@ -72,6 +79,7 @@ class _CredentialSnapshot:
     hash_policy_version: int
     credential_version: int
     administrator_set: bool
+    second_step: bool
 
     def __repr__(self) -> str:
         return (
@@ -151,16 +159,19 @@ class PostgresProfilePasswordService:
                     (account_id,),
                 ).fetchall()
                 sessions = connection.execute(
-                    """
-                    select id, user_agent, last_seen_at
-                    from app.account_sessions
-                    where account_id = %s and revoked_at is null
-                      and idle_expires_at > %s and absolute_expires_at > %s
-                    order by case when id = %s then 0 else 1 end,
-                             last_seen_at desc, id
+                    f"""
+                    select s.id, s.user_agent, s.last_seen_at, s.created_at,
+                           s.idle_expires_at, s.absolute_expires_at, {ADMINISTRATOR_SESSION_SQL}
+                    from app.account_sessions s
+                    join app.accounts a on a.id = s.account_id
+                    where s.account_id = %s and s.revoked_at is null
+                      and s.idle_expires_at > %s and s.absolute_expires_at > %s
+                    order by case when s.id = %s then 0 else 1 end,
+                             s.last_seen_at desc, s.id
                     """,
                     (account_id, now, now, current_session_id),
                 ).fetchall()
+                sessions = [item for item in sessions if min(session_ends(item)) > now]
             if len(accounts) != 1:
                 return None
             account = _row(accounts[0], ("username_display", "administrator_set"))
@@ -170,7 +181,7 @@ class PostgresProfilePasswordService:
                         _row(item, ("id", "user_agent", "last_seen_at")).get("id"),
                         "session id",
                     ),
-                    device_label=_session_device_label(
+                    device_label=device_label(
                         _row(item, ("id", "user_agent", "last_seen_at")).get(
                             "user_agent"
                         )
@@ -203,6 +214,7 @@ class PostgresProfilePasswordService:
         current_password: object,
         new_password: object,
         request_ref: object,
+        user_agent: object = None,
     ) -> ProfilePasswordOutcome:
         account_id = _positive_integer(account_id, "account id")
         current_session_id = _positive_integer(current_session_id, "session id")
@@ -213,7 +225,7 @@ class PostgresProfilePasswordService:
         snapshot = self._load_snapshot(account_id)
         if snapshot is None:
             return ProfilePasswordOutcome.STALE
-        reservation = self._attempts.reserve(snapshot.username)
+        reservation = self._attempts.reserve(snapshot.username, known_device=True)
         if reservation is None:
             return ProfilePasswordOutcome.CURRENT_PASSWORD_INVALID
         if not self._semaphore.acquire(blocking=False):
@@ -236,7 +248,8 @@ class PostgresProfilePasswordService:
                 credential = self._password_hasher(
                     new_password, username=snapshot.username, email=snapshot.email,
                     breached_checker=self._breached_checker, argon2=self._argon2,
-                    policy_version=self._policy_version, password_policy=self._password_policy,
+                    policy_version=self._policy_version,
+                    password_policy=password_policy_for(self._password_policy, second_step=snapshot.second_step),
                 )
                 if not isinstance(credential, PasswordCredential):
                     raise RuntimeError("Profile password hashing failed.")
@@ -327,11 +340,42 @@ class PostgresProfilePasswordService:
                     request_ref=request_ref,
                     now=now,
                 )
+                queue_security_notice(
+                    connection, SecurityNoticeKind.PASSWORD_CHANGED, account_ids=[account_id],
+                    detail=device_label(user_agent), now=now,
+                )
             return ProfilePasswordOutcome.SUCCESS
         except (TypeError, ValueError):
             raise
         except Exception:
             raise RuntimeError("Profile password persistence failed.") from None
+
+    def end_session(
+        self, *, account_id: object, current_session_id: object, session_id: object, request_ref: object,
+    ) -> None:
+        """Signs out one other device of this account; one that already ended stays as it is."""
+        account_id = _positive_integer(account_id, "account id")
+        current_session_id = _positive_integer(current_session_id, "session id")
+        session_id = _positive_integer(session_id, "session id")
+        request_ref = _request_ref(request_ref)
+        now = _aware_utc(self._clock())
+        try:
+            with self._operation() as connection:
+                ended = connection.execute(
+                    """
+                    update app.account_sessions set revoked_at = %s, revocation_reason = %s
+                    where id = %s and account_id = %s and id <> %s and revoked_at is null
+                    returning id
+                    """,
+                    (now, SessionRevocationReason.SIGNED_OUT_REMOTELY.value, session_id, account_id, current_session_id),
+                ).fetchall()
+                if ended:
+                    self._append_audit(
+                        connection, outcome=SecurityAuditOutcome.SUCCESS, reason=CredentialAuditReason.SESSION_ENDED,
+                        account_id=account_id, request_ref=request_ref, now=now,
+                    )
+        except Exception:
+            raise RuntimeError("Profile session persistence failed.") from None
 
     def dismiss_suggestion(
         self,
@@ -386,7 +430,7 @@ class PostgresProfilePasswordService:
     def _load_snapshot(self, account_id: int) -> _CredentialSnapshot | None:
         with self._operation() as connection:
             rows = connection.execute(
-                """
+                f"""
                 select app.accounts.id as account_id,
                        app.accounts.username_display,
                        app.accounts.contact_email,
@@ -394,7 +438,8 @@ class PostgresProfilePasswordService:
                        app.account_credentials.encoded_hash,
                        app.account_credentials.hash_policy_version,
                        app.account_credentials.credential_version,
-                       app.account_credentials.administrator_set
+                       app.account_credentials.administrator_set,
+                       {second_step_sql("app.accounts.id")} as second_step
                 from app.accounts
                 join app.account_credentials
                   on app.account_credentials.account_id = app.accounts.id
@@ -419,6 +464,7 @@ class PostgresProfilePasswordService:
                 row.get("credential_version"), "credential version"
             ),
             administrator_set=row.get("administrator_set") is True,
+            second_step=row.get("second_step") is True,
         )
 
     def _lock_current(
@@ -526,32 +572,6 @@ def _required_text(value: object, field: str) -> str:
     if not isinstance(value, str) or not value or "\r" in value or "\n" in value:
         raise RuntimeError(f"Profile password {field} is invalid.")
     return value
-
-
-def _optional_text(value: object) -> str | None:
-    if value is None:
-        return None
-    if not isinstance(value, str) or "\r" in value or "\n" in value:
-        raise RuntimeError("Profile session user agent is invalid.")
-    return value[:1024]
-
-
-def _session_device_label(value: object) -> str:
-    user_agent = _optional_text(value)
-    if user_agent is None:
-        return "Unknown browser"
-    normalized = user_agent.casefold()
-    for marker, label in (
-        ("ipad", "iPad"),
-        ("iphone", "iPhone"),
-        ("android", "Android"),
-        ("windows", "Windows"),
-        ("macintosh", "Mac"),
-        ("linux", "Linux"),
-    ):
-        if marker in normalized:
-            return label
-    return "Unknown browser"
 
 
 def _request_ref(value: object) -> str:

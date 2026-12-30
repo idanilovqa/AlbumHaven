@@ -15,6 +15,7 @@ from argon2.low_level import ARGON2_VERSION, Type
 _MIN_CODEPOINTS = 8
 _MAX_CODEPOINTS = 256
 _MAX_UTF8_BYTES = 1_024
+_MIN_CODEPOINTS_ALONE = 15
 
 # Deliberately small: comprehensive breach screening belongs to the injected
 # checker, while this list rejects ubiquitous choices even if it is unavailable.
@@ -98,6 +99,15 @@ def _compact(value: str) -> str:
 
 
 _COMPACT_COMMON_PASSWORDS = frozenset(map(_compact, _COMMON_PASSWORDS))
+
+
+def password_policy_for(policy: Mapping[str, int] | None, *, second_step: bool) -> dict[str, int]:
+    """The configured policy, with a longer minimum for a password that signs in alone."""
+    configured = dict(policy) if isinstance(policy, Mapping) else {}
+    if not second_step:
+        minimum, maximum, maximum_bytes = _password_bounds(configured)
+        configured["min_codepoints"] = min(max(minimum, _MIN_CODEPOINTS_ALONE), maximum, maximum_bytes)
+    return configured
 
 
 def validate_password(

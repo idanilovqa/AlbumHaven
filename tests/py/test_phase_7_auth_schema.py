@@ -662,3 +662,13 @@ def test_schema_does_not_claim_cross_table_owner_invariants_with_row_checks(
         "bootstrap_owners" in clause or "library_memberships" in clause or "libraries" in clause
         for clause in check_clauses
     )
+
+
+def test_security_notices_join_the_outbox_with_their_own_text_fields() -> None:
+    path = REPO_ROOT / "migrations" / "postgres" / "0820_queue_security_notices.sql"
+    sql = _normalized_sql(path.read_text(encoding="utf-8"))
+
+    assert "message_category in ('welcome', 'password_reset', 'account_invitation', 'security_notice')" in sql
+    assert ("check ((message_category = 'security_notice') = "
+            "(notice_kind is not null and notice_detail is not null))") in sql
+    assert not re.search(r"\b(update|delete|insert)\b", sql)

@@ -52,11 +52,29 @@
     "app.android_device_keys": {
       "account": "account_id"
     },
+    "app.auth_passkey_challenges": {
+      "kind": "ephemeral"
+    },
+    "app.auth_passkeys": {
+      "account": "account_id"
+    },
+    "app.auth_pending_sign_ins": {
+      "account": "account_id"
+    },
     "app.auth_preflight_tokens": {
       "kind": "ephemeral"
     },
+    "app.auth_recovery_codes": {
+      "account": "account_id"
+    },
     "app.auth_throttles": {
       "kind": "ephemeral"
+    },
+    "app.auth_totp_factors": {
+      "account": "account_id"
+    },
+    "app.auth_trusted_devices": {
+      "account": "account_id"
     },
     "app.bootstrap_owners": {
       "kind": "global"
@@ -129,6 +147,9 @@
     },
     "app.security_audit_events": {
       "account": "actor_account_id"
+    },
+    "app.sign_in_policy": {
+      "kind": "global"
     },
     "app.track_preferences": {
       "owner": [

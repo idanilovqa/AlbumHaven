@@ -591,3 +591,23 @@ def test_explicit_smtp_data_rejection_remains_known_failure(auth_mail):
 
     assert result == auth_mail.DeliveryResult(False, "failed")
     assert "smtp-secret" not in repr(result)
+
+
+@pytest.mark.parametrize(("kind", "detail", "says"), [
+    ("new_device", "Android", "Your account was used to sign in on a new device: Android."),
+    ("password_changed", "Windows", "The password of your account was changed on this device: Windows."),
+    ("administrator_changed", "member.one", "The administrator permissions of member.one were changed."),
+])
+def test_a_security_notice_says_what_when_and_what_to_do_without_a_link(auth_mail, kind, detail, says):
+    from music_app.services.security_notices import SecurityNotice, SecurityNoticeKind
+
+    message = auth_mail.compose_security_notice(
+        username="member.one", recipient="member@example.test", config=_config(),
+        notice=SecurityNotice(SecurityNoticeKind(kind), detail, datetime(2026, 12, 6, 7, 5, tzinfo=timezone.utc)),
+    )
+
+    for body in _body_parts(message):
+        assert says in body
+        assert "Time: December 6, 2026 at 07:05 UTC." in body
+        assert "If you did not, " in body
+        assert "http" not in body and "token" not in body

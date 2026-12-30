@@ -1,7 +1,7 @@
 import { GalleryPage } from '../../poms/galleryPage.js';
 import { createMobileBrowserSessions } from '../../support/mobileFixtures.js';
 import { AccountPage, LoginPage, RecoveryPage } from '../poms/authPages.js';
-import { OWNER, resetLinkFrom, signIn } from '../actions/authActions.js';
+import { LISTENER, OWNER, putOffSecondStep, resetLinkFrom, signIn } from '../actions/authActions.js';
 import {
   databaseAction,
   databaseState,
@@ -132,8 +132,8 @@ test('FTC-SIGN-IN-002 a sign-in page left open past its token life still signs i
   const login = new LoginPage(page);
   await login.open('/');
   const statuses = loginPostStatuses(page);
-  await login.username.fill(OWNER.username);
-  await login.password.fill(OWNER.password);
+  await login.username.fill(LISTENER.username);
+  await login.password.fill(LISTENER.password);
   await databaseAction('expire-login-tokens');
 
   await login.submit.click();
@@ -149,8 +149,8 @@ test('FTC-SIGN-IN-003 signing in from an older sign-in tab after a newer one ope
   await page.bringToFront();
   const statuses = loginPostStatuses(page);
 
-  await first.username.fill(OWNER.username);
-  await first.password.fill(OWNER.password);
+  await first.username.fill(LISTENER.username);
+  await first.password.fill(LISTENER.password);
   await first.submit.click();
 
   await expectSignedInGallery(page, statuses);
@@ -176,12 +176,13 @@ test('FTC-PERMISSIONS-006 completes a token-free, single-use reset and revokes p
   await recovery.request('rendref@example.test');
   const recoveryState = await databaseState();
   expect(recoveryState.reset_tokens).toHaveLength(1);
-  expect(recoveryState.outbox).toHaveLength(1);
-  await expect.poll(async () => (await databaseState()).outbox[0]).toMatchObject({
+  const resetEmails = (state) => state.outbox.filter((row) => row.message_category === 'password_reset');
+  expect(resetEmails(recoveryState)).toHaveLength(1);
+  await expect.poll(async () => resetEmails(await databaseState())[0]).toMatchObject({
     delivery_status: 'sent',
     attempt_count: 1,
   });
-  const message = await waitForMessage('rendref@example.test');
+  const message = await waitForMessage('rendref@example.test', ({ subject }) => /reset/i.test(subject));
   const resetPath = resetLinkFrom(message);
   await page.goto(resetPath);
   await expect(page).toHaveURL(/\/reset-password$/);
@@ -202,7 +203,11 @@ test('FTC-PERMISSIONS-006 completes a token-free, single-use reset and revokes p
   }
   expect((await loginResponse(page, OWNER.username, OWNER.password)).status()).toBe(401);
   expect((await loginResponse(page, OWNER.username, newPassword)).status()).toBe(200);
+  await putOffSecondStep(page);
   await expect(page).toHaveURL(/\/account$/);
+  // One email for each of the two browsers and one for the password; this browser is known by now.
+  expect((await databaseState()).outbox.map((row) => row.notice_kind).filter(Boolean))
+    .toEqual(['new_device', 'new_device', 'password_changed']);
 
   const replay = await page.goto(resetPath);
   expect(replay.status()).toBe(400);
@@ -241,7 +246,7 @@ test('FTC-PERMISSIONS-008 enforces session CSRF and makes logout revoke reuse', 
   expect(csrf).toBeTruthy();
 
   const cookieHeader = `${session.name}=${session.value}; ${csrf.name}=${csrf.value}`;
-  const submitMutation = (token) => context.request.post('/admin/reauthenticate', {
+  const submitMutation = (token) => context.request.post('/account/confirm-identity', {
     data: { password: OWNER.password },
     headers: {
       Cookie: cookieHeader,

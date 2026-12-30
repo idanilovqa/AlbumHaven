@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from datetime import timezone
 from email.message import EmailMessage
 from email.utils import formataddr
 from html import escape
@@ -20,6 +21,7 @@ from music_app.services.auth_invitation_models import (
     InvitationDelivery,
 )
 from music_app.services.mail_config import build_public_url
+from music_app.services.security_notices import SecurityNotice, SecurityNoticeKind
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,6 +154,65 @@ def compose_invitation_email(
             "Accept invitation</a></p>"
             f"<p>This link expires at {escape(expires_at)}.</p>"
         ),
+        config=config,
+    )
+
+
+_SECURITY_NOTICES = {
+    SecurityNoticeKind.NEW_DEVICE: (
+        "New sign-in to Album Haven", "Your account was used to sign in on a new device: {detail}.",
+        "change your password and sign out that device in My account.",
+    ),
+    SecurityNoticeKind.PASSWORD_CHANGED: (
+        "Your Album Haven password was changed", "The password of your account was changed on this device: {detail}.",
+        "reset your password from the sign-in page now.",
+    ),
+    SecurityNoticeKind.ADMINISTRATOR_CHANGED: (
+        "Administrator permissions changed in Album Haven", "The administrator permissions of {detail} were changed.",
+        "change your password and check Users & access.",
+    ),
+    SecurityNoticeKind.TWO_STEP_ON: (
+        "Two-step sign-in is on in Album Haven", "Two-step sign-in was turned on for your account on this device: {detail}.",
+        "reset your password from the sign-in page and ask an administrator to reset two-step sign-in.",
+    ),
+    SecurityNoticeKind.TWO_STEP_CHANGED: (
+        "Two-step sign-in was changed in Album Haven",
+        "The authenticator app, the passkeys or the recovery codes of your account were changed on this device: {detail}.",
+        "reset your password from the sign-in page and ask an administrator to reset two-step sign-in.",
+    ),
+    SecurityNoticeKind.TWO_STEP_OFF: (
+        "Two-step sign-in is off in Album Haven", "Two-step sign-in was turned off for your account on this device: {detail}.",
+        "reset your password from the sign-in page now, then turn two-step sign-in on again in My account.",
+    ),
+    SecurityNoticeKind.TWO_STEP_RESET: (
+        "Two-step sign-in was reset in Album Haven",
+        "Two-step sign-in was removed from your account by {detail}. Your password alone signs you in until you set it up again.",
+        "reset your password from the sign-in page now.",
+    ),
+    SecurityNoticeKind.RECOVERY_CODE_USED: (
+        "A recovery code was used in Album Haven", "One of your recovery codes was used on this device: {detail}.",
+        "change your password, then replace the authenticator app and the recovery codes in My account.",
+    ),
+}
+
+
+def compose_security_notice(
+    *, username: str, recipient: str, notice: SecurityNotice, config: Mapping[str, Any]
+) -> EmailMessage:
+    """Says what happened, when and what to do. It never holds a code, a sign-in link or an address."""
+
+    subject, sentence, advice = _SECURITY_NOTICES[notice.kind]
+    happened = sentence.format(detail=notice.detail)
+    moment = notice.happened_at.astimezone(timezone.utc)
+    when = f"{moment:%B} {moment.day}, {moment:%Y at %H:%M} UTC"
+    lines = [f"Hello {username},", happened, f"Time: {when}.",
+             "If you expected this, there is nothing to do.", f"If you did not, {advice}"]
+    return _multipart_message(
+        subject=subject,
+        username=username,
+        recipient=recipient,
+        text="\n\n".join(lines) + "\n",
+        html="".join(f"<p>{escape(line)}</p>" for line in lines),
         config=config,
     )
 

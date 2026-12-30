@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import timedelta
 import ipaddress
 import re
 from typing import Any
@@ -11,6 +12,9 @@ from urllib.parse import urlsplit
 
 SESSION_IDLE_SECONDS = 30 * 24 * 60 * 60
 SESSION_ABSOLUTE_SECONDS = 90 * 24 * 60 * 60
+# An administrator's session ends sooner: 12 hours without activity, 7 days at most.
+ADMINISTRATOR_SESSION_IDLE = timedelta(hours=12)
+ADMINISTRATOR_SESSION_ABSOLUTE = timedelta(days=7)
 
 
 _ARGON2_DEFAULTS = {
@@ -38,6 +42,9 @@ class _HmacConfig(dict[str, Any]):
 
 class AuthConfig(dict[str, Any]):
     """Dictionary-compatible authentication configuration with safe repr output."""
+
+    def __repr__(self) -> str:
+        return repr({**self, "ALBUM_HAVEN_SECRETS_KEY": "<redacted>"})
 
 
 def _reject_unsafe_text(value: str, key: str) -> None:
@@ -351,6 +358,7 @@ def build_auth_config(env: Mapping[str, str]) -> dict[str, Any]:
     )
 
     return AuthConfig({
+        "ALBUM_HAVEN_SECRETS_KEY": str(env.get("ALBUM_HAVEN_SECRETS_KEY") or "").strip(),
         "bootstrap_username_display": username,
         "bootstrap_username_normalized": "rendref",
         "bootstrap_email_normalized": email,

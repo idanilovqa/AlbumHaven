@@ -85,7 +85,7 @@ class Connection:
         self.authorized = authorized
         self.operations = []
         self.events = []
-        self.session = dict(id=11, account_id=7, authenticated_at=NOW-timedelta(days=5),
+        self.session = dict(id=11, account_id=7, authenticated_at=NOW-timedelta(minutes=9),
             idle_expires_at=NOW+timedelta(days=30), absolute_expires_at=NOW+timedelta(days=85), revoked_at=None)
         self.session.update(session_changes or {})
     def __enter__(self): return self
@@ -99,6 +99,8 @@ class Connection:
     def execute(self, sql, params=()):
         sql = ' '.join(sql.lower().split())
         self.operations.append((sql, params))
+        if 'as holds_everything' in sql:
+            return Result([dict(holds_everything=True, capability_keys=[])])
         if 'as current_capability_keys' in sql:
             return Result([dict(target_is_active=True, target_has_library_access=True,
                 target_is_bootstrap_owner=False, current_capability_keys=list(self.keys), access_assignment=self.assignment)] if self.authorized else [])
@@ -112,14 +114,14 @@ class Connection:
         return Result()
 
 
-def test_active_admin_can_save_repeatedly_after_days_without_password_prompt():
+def test_an_administrator_saves_repeatedly_on_one_confirmation():
     connection = Connection()
     service = PostgresAdminMemberMutationService({'ALBUM_HAVEN_APP_DATABASE_URL': 'postgresql://test'},
         connect=lambda _: connection, clock=lambda: NOW)
     revision = access_revision(read_assignment(None, connection.keys), connection.keys, active=True, access=True)
     for capabilities in [('capability.view', 'capability.repair'), ('capability.view', 'capability.change_covers')]:
         saved = service.update_account(actor_account_id=7, actor_session_id=11,
-            actor_authenticated_at=NOW-timedelta(days=5), library_id=9, target_account_id=41,
+            actor_authenticated_at=NOW-timedelta(minutes=9), library_id=9, target_account_id=41,
             is_active=True, current_library_access=True, capability_keys=capabilities,
             confirm_disable=False, confirm_remove_access=False, request_ref='in-place-test',
             role_keys=[], access_revision=revision)
@@ -136,7 +138,7 @@ def test_active_admin_can_save_repeatedly_after_days_without_password_prompt():
     {'revoked_at': NOW}, {'idle_expires_at': NOW}, {'absolute_expires_at': NOW},
     {'account_id': 99}, {'authenticated_at': NOW+timedelta(hours=1)},
 ])
-def test_removed_step_up_does_not_allow_expired_revoked_or_wrong_account_sessions(changes):
+def test_an_expired_revoked_or_wrong_account_session_is_refused(changes):
     connection = Connection(session_changes=changes)
     with pytest.raises(RecentAuthenticationRequired):
         lock_current_actor_session(connection, actor_account_id=7, actor_session_id=11, clock=lambda: NOW)

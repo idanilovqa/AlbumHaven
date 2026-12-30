@@ -131,6 +131,8 @@ def _resolved_row(**overrides):
         "revoked_at": None,
         "revocation_reason": None,
         "user_agent": "Album Haven Browser",
+        "is_administrator": False,
+        "administrator_limits_from": NOW - timedelta(days=100),
     }
     row.update(overrides)
     return row
@@ -406,6 +408,49 @@ def test_resolve_writes_activity_at_threshold_and_clamps_idle_to_absolute(sessio
     update = next(item for item in connection.operations if item[0].startswith("update app.account_sessions"))
     assert NOW in update[1]
     assert NOW + timedelta(minutes=30) in update[1]
+
+
+@pytest.mark.parametrize(("unused", "signed_in", "member", "administrator"), [
+    (timedelta(hours=11), timedelta(days=6), True, True),
+    (timedelta(hours=12), timedelta(days=6), True, False),
+    (timedelta(minutes=1), timedelta(days=7), True, False),
+])
+def test_an_administrator_is_signed_out_after_12_unused_hours_or_7_days(
+    sessions, unused, signed_in, member, administrator
+):
+    for is_administrator, stays in ((False, member), (True, administrator)):
+        # A recent confirmation moves authenticated_at, never the seven days since signing in.
+        connection = RecordingConnection(session_rows=(_resolved_row(
+            created_at=NOW - signed_in, authenticated_at=NOW - timedelta(minutes=1), last_seen_at=NOW - unused,
+            idle_expires_at=NOW + timedelta(days=20), absolute_expires_at=NOW + timedelta(days=80),
+            is_administrator=is_administrator,
+        ),))
+        service = _service(sessions, connection, idle_seconds=30 * 86400, absolute_seconds=90 * 86400)
+        assert (service.resolve_session(RAW_TOKEN) is not None) is stays
+
+
+def test_an_administrators_activity_renews_12_hours_within_the_7_days(sessions):
+    for signed_in, ends in ((timedelta(days=1), timedelta(hours=12)), (timedelta(days=6, hours=20), timedelta(hours=4))):
+        connection = RecordingConnection(session_rows=(_resolved_row(
+            created_at=NOW - signed_in, idle_expires_at=NOW + timedelta(days=20),
+            absolute_expires_at=NOW + timedelta(days=80), is_administrator=True,
+        ),))
+        service = _service(sessions, connection, idle_seconds=30 * 86400, absolute_seconds=90 * 86400)
+        assert service.resolve_session(RAW_TOKEN).idle_expires_at == NOW + ends
+        update = next(params for sql, params in connection.operations if sql.startswith("update app.account_sessions"))
+        assert update[1] == NOW + ends
+
+
+def test_the_update_that_brings_the_administrator_limits_signs_nobody_out(sessions):
+    """Someone signed in for weeks and away for days stays signed in; the limits count from the update."""
+    for since_update, stays in ((timedelta(hours=11), True), (timedelta(hours=12), False)):
+        connection = RecordingConnection(session_rows=(_resolved_row(
+            created_at=NOW - timedelta(days=40), last_seen_at=NOW - timedelta(days=5),
+            idle_expires_at=NOW + timedelta(days=20), absolute_expires_at=NOW + timedelta(days=50),
+            is_administrator=True, administrator_limits_from=NOW - since_update,
+        ),))
+        service = _service(sessions, connection, idle_seconds=30 * 86400, absolute_seconds=90 * 86400)
+        assert (service.resolve_session(RAW_TOKEN) is not None) is stays
 
 
 def test_resolve_below_activity_threshold_does_not_write(sessions):

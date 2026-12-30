@@ -12,6 +12,7 @@ import os
 import time
 from collections import ChainMap
 from collections.abc import Callable, Iterable, Mapping
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from threading import Event
@@ -64,7 +65,9 @@ from music_app.services.missing_album_rescan import MissingAlbumRescan
 from music_app.services.cover_references import cover_library_id
 from music_app.services.policy_asgi import allowed_actions_for_request, require_action
 from music_app.services.playback_references import PlaybackContractError, PlaybackReferenceService
+from music_app.services.identity_confirmation import confirmation_is_recent, confirmation_required
 from music_app.services.library_roots import (
+    changes_root_folders,
     configured_library_root_paths_snapshot,
     get_library_roots,
     library_root_cache_identity,
@@ -782,9 +785,14 @@ async def library_settings_write(request: Request) -> JSONResponse:
             return _json_response(({"ok": False, "error": "Writing corrections in tags needs permission to edit tags."}, 403))
 
     try:
-        if bases := _app_config(request).get("ALBUM_HAVEN_LIBRARY_BROWSE_BASES"):
+        bases = _app_config(request).get("ALBUM_HAVEN_LIBRARY_BROWSE_BASES")
+        confirmed = confirmation_is_recent(request.state.current_actor.authenticated_at, datetime.now(timezone.utc))
+        if bases or not confirmed:
             saved = await run_in_threadpool(load_library_root_settings, _app_config(request), **scope)
-            await run_in_threadpool(refuse_new_roots_outside, bases, saved, settings_payload)
+            if bases:
+                await run_in_threadpool(refuse_new_roots_outside, bases, saved, settings_payload)
+            if not confirmed and changes_root_folders(saved, settings_payload):
+                return confirmation_required()
         replace_live_watch_roots = getattr(
             request.app.state,
             "replace_library_watch_roots",

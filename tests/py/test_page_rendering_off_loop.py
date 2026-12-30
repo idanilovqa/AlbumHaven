@@ -75,7 +75,9 @@ def _admin(request):
 def _login(request):
     from music_app.routes.auth_asgi import _render_login
 
-    return _render_login(request, "token", failed=False, expired=False, return_to="/")
+    return _render_login(
+        request, "token", failed=False, expired=False, return_to="/", template="login.html", passkey_host=None,
+        waiting_for=None)
 
 
 def _recovery(request):

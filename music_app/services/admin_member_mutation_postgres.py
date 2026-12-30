@@ -12,15 +12,18 @@ from typing import Any, Iterator
 
 from music_app.services.admin_authority import (
     ADMIN_LIBRARY_AUTHORITY_SQL, ADMIN_TARGET_PROTECTION_SQL, lock_admin_accounts,
+    refuse_grants_beyond_own_access,
 )
 from music_app.services.capability_assignments import (
     ASSIGNABLE_CAPABILITY_KEYS, AssignmentConflict, build_assignment, read_assignment, access_revision as assignment_revision,
     store_assignment,
 )
+from music_app.services.identity_confirmation import IdentityConfirmationRequired, confirmation_is_recent
+from music_app.services.second_step_reset import reset_second_step
+from music_app.services.security_notices import queue_administrator_notice
 
 
 
-_RECENT_AUTH_WINDOW = timedelta(minutes=10)
 _FUTURE_SKEW = timedelta(minutes=5)
 _REQUEST_REFERENCE = re.compile(r"[A-Za-z0-9._:-]{1,128}")
 
@@ -37,10 +40,9 @@ def lock_current_actor_session(connection: Any, *, actor_account_id: int,
                                actor_session_id: object,
                                clock: Callable[[], datetime],
                                require_recent_auth: bool = False) -> datetime:
-    """Revalidate the live session, not time elapsed since the last password entry.
+    """Revalidate the live session; with `require_recent_auth` also that the person confirmed it is them lately.
 
-    Normal Admin actions use sliding idle/absolute expiry. Explicit step-up is
-    retained only for callers that deliberately request it; the Admin UI does not.
+    Actions that give someone access ask for it. The others use sliding idle/absolute expiry alone.
     """
     try:
         session_id = _positive_id(actor_session_id)
@@ -65,9 +67,10 @@ def lock_current_actor_session(connection: Any, *, actor_account_id: int,
             or _aware_utc(row.get("absolute_expires_at")) <= now):
         raise RecentAuthenticationRequired("Recent authentication is required.")
     authenticated = _aware_utc(row.get("authenticated_at"))
-    if (authenticated > now + _FUTURE_SKEW
-            or (require_recent_auth and now - authenticated > _RECENT_AUTH_WINDOW)):
+    if authenticated > now + _FUTURE_SKEW:
         raise RecentAuthenticationRequired("Recent authentication is required.")
+    if require_recent_auth and not confirmation_is_recent(authenticated, now):
+        raise IdentityConfirmationRequired("Confirm it's you to continue.")
     return now
 
 
@@ -127,7 +130,7 @@ class PostgresAdminMemberMutationService:
                     target_account_id=target_id,
                 )
                 now = lock_current_actor_session(connection, actor_account_id=actor_id,
-                    actor_session_id=actor_session_id, clock=self._clock)
+                    actor_session_id=actor_session_id, clock=self._clock, require_recent_auth=True)
                 if locked.get("target_is_bootstrap_owner") is True:
                     if not active or not access:
                         raise PermissionError("The bootstrap owner is protected.")
@@ -156,6 +159,9 @@ class PostgresAdminMemberMutationService:
                     and not removal_confirmed
                 ):
                     raise DestructiveConfirmationRequired("Library removal confirmation is required.")
+                if access:
+                    refuse_grants_beyond_own_access(connection, actor_account_id=actor_id,
+                        library_id=current_library_id, added_keys=set(capabilities) - set(current_keys))
                 connection.execute(
                     """
                     update app.accounts
@@ -266,6 +272,9 @@ class PostgresAdminMemberMutationService:
                         len(capabilities) if access else 0,
                     ),
                 )
+                administers = access and "capability.admin" in capabilities
+                if administers != ("capability.admin" in current_keys):
+                    queue_administrator_notice(connection, account_id=target_id, now=now)
                 persisted_keys = tuple(sorted(set(capabilities) | (set(current_keys) - ASSIGNABLE_CAPABILITY_KEYS))) if access else ()
                 persisted_assignment = assignment if assignment is not None and access else read_assignment(None, persisted_keys)
                 return {"access_revision": assignment_revision(persisted_assignment, persisted_keys, active=active, access=access)}
@@ -325,6 +334,21 @@ class PostgresAdminMemberMutationService:
             raise
         except Exception:
             raise RuntimeError("Session revocation persistence failed.") from None
+
+    def reset_two_step(
+        self, *, actor_account_id: int, actor_session_id: object, library_id: int, target_account_id: int, request_ref: str,
+    ) -> None:
+        """For someone who lost the phone and the recovery codes. Their password alone signs them in until they set
+        two-step sign-in up again."""
+        with self._operation() as connection:
+            self._lock_authority_and_target(
+                connection, actor_account_id=actor_account_id, library_id=library_id, target_account_id=target_account_id)
+            now = lock_current_actor_session(
+                connection, actor_account_id=actor_account_id, actor_session_id=actor_session_id, clock=self._clock,
+                require_recent_auth=True)
+            reset_second_step(
+                connection, target_account_id, by="an administrator", actor_account_id=actor_account_id,
+                request_ref=request_ref, now=now)
 
     def _recent_now(self, authenticated_at: object) -> datetime:
         now = _aware_utc(self._clock())

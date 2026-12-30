@@ -175,6 +175,7 @@ def test_completion_replaces_credential_increments_version_and_revokes_all_state
         LIFECYCLE_RAW,
         new_password="a sufficiently private replacement",
         request_ref="complete-1",
+        user_agent="Mozilla/5.0 (iPhone)",
     )
 
     assert result.value == "success"
@@ -185,6 +186,8 @@ def test_completion_replaces_credential_increments_version_and_revokes_all_state
     assert any("update app.account_sessions" in sql and "password_reset" in sql for sql in statements)
     assert any("update app.password_reset_transactions" in sql and "consumed_at" in sql for sql in statements)
     assert audit.calls[-1]["reason"].value == "reset_completed"
+    told = [params for sql, params in connection.operations if sql.startswith("insert into app.mail_outbox")]
+    assert told == [("password_changed", "iPhone", NOW, [41])]
 
 
 def test_reset_completion_hashes_with_the_configured_password_policy():
@@ -206,7 +209,8 @@ def test_reset_completion_hashes_with_the_configured_password_policy():
     )
 
     assert result.value == "success"
-    assert observed[0]["password_policy"] == _config()["password"]
+    # Without a second step the configured minimum of 13 is raised.
+    assert observed[0]["password_policy"] == {**_config()["password"], "min_codepoints": 15}
 
 
 def test_invalid_or_replayed_lifecycle_state_is_one_safe_result():

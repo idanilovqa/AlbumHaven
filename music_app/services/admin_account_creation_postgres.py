@@ -9,12 +9,15 @@ from datetime import datetime, timezone
 from typing import Any
 
 from music_app.services.admin_account_creation import CreatedAccount, _capabilities
-from music_app.services.admin_authority import ADMIN_LIBRARY_AUTHORITY_SQL, lock_admin_accounts
+from music_app.services.admin_authority import (
+    ADMIN_LIBRARY_AUTHORITY_SQL, lock_admin_accounts, refuse_grants_beyond_own_access,
+)
 from music_app.services.capability_assignments import CapabilityAssignment, store_assignment
 from music_app.services.capabilities import CAPABILITY_KEYS
 from music_app.services.admin_member_mutation_postgres import lock_current_actor_session
 from music_app.services.auth_invitation_models import InvitationDelivery
 from music_app.services.auth_tokens import IssuedOpaqueToken
+from music_app.services.security_notices import queue_administrator_notice
 
 
 
@@ -98,8 +101,10 @@ class PostgresAdminAccountRepository:
                     lock_current_actor_session(
                         connection, actor_account_id=actor_account_id,
                         actor_session_id=actor_session_id, clock=self._clock,
-                        require_recent_auth=False,
+                        require_recent_auth=True,
                     )
+                    refuse_grants_beyond_own_access(connection, actor_account_id=actor_account_id,
+                        library_id=library_id, added_keys=capability_keys)
                     account_id = _returned_id(
                         connection.execute(
                             """
@@ -193,6 +198,8 @@ class PostgresAdminAccountRepository:
                         """,
                         (actor_account_id, account_id, request_ref, created_at),
                     )
+                    if "capability.admin" in capability_keys:
+                        queue_administrator_notice(connection, account_id=account_id, now=created_at)
         except Exception as exc:
             constraint = getattr(getattr(exc, "diag", None), "constraint_name", None)
             if constraint in _IDENTITY_CONSTRAINTS:

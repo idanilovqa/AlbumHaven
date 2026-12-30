@@ -2,6 +2,7 @@
   "$comment": "What production loads for each UI component, and the global dependencies between runtime modules. Hand-maintained: bundle.modules (load order), host, and each component's templates, modules and selectors. Derived (node scripts/component-manifest.cjs --write): modules and each component's css and reads. Checked by tests/js/runtime/component-manifest.test.js.",
   "bundle": {
     "modules": [
+      "js/runtime/passkeys.js",
       "js/runtime/session-csrf-fetch.js",
       "js/runtime/bootstrap-state.js",
       "js/runtime/startup-metrics-helpers.js",
@@ -624,8 +625,15 @@
     }
   },
   "modules": {
-    "js/runtime/session-csrf-fetch.js": {
+    "js/runtime/passkeys.js": {
       "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/session-csrf-fetch.js": {
+      "requires": [
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/passkeys.js"
+      ],
       "hostReads": []
     },
     "js/runtime/bootstrap-state.js": {

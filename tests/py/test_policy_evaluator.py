@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -227,3 +228,20 @@ def test_constraints_never_create_authority_and_audit_redacts_origin_key():
 def test_constraint_contract_rejects_non_boolean_values(kwargs):
     with pytest.raises(ValueError, match="constraints"):
         PolicyEvaluationConstraints(**kwargs)
+
+
+@pytest.mark.parametrize("bootstrap", [True, False])
+def test_an_administrator_who_must_add_a_second_step_can_only_add_it_or_log_out(bootstrap):
+    grants = [] if bootstrap else [CapabilityGrant("capability.admin", "library", 23), CapabilityGrant("library.read", "library", 23)]
+    now = datetime.now(timezone.utc)
+
+    def decision(action, due_at):
+        actor = replace(_actor(bootstrap=bootstrap, grants=grants), second_step_due_at=due_at)
+        return PolicyEvaluator().evaluate(replace(_context(actor, action), target_account_id=7)).decision
+
+    for action in ("library.read", "account.self.read", "account.self.password.change", "account.self.downloads", "app.access"):
+        assert decision(action, now).reason_code == "second_step_required"
+        assert decision(action, now + timedelta(days=1)) == decision(action, None), "until the date nothing is refused"
+    for action in ("account.self.authenticator.replace", "account.self.passkeys.manage", "account.self.identity.confirm",
+                   "account.self.recovery_codes.rotate", "auth.session.logout"):
+        assert decision(action, now).allowed

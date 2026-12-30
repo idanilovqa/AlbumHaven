@@ -43,7 +43,7 @@ def member(bootstrap=False, assignment=None):
         access_assignment=assignment.as_payload() if assignment else None)
 
 
-def render(target, *, administrator_is_bootstrap=True, allowed=None, template='admin-account-detail.html'):
+def render(target, *, may_change=True, allowed=None, template='admin-account-detail.html'):
     # This is a template unit test, not an HTTP/browser test. Shared chrome is
     # replaced by empty macros so assertions cover the production form itself.
     stubs = {name: '' for name in ['partials/navigation-tree-assets.html',
@@ -58,8 +58,7 @@ def render(target, *, administrator_is_bootstrap=True, allowed=None, template='a
         access_editor=assignment_editor(target, defaults), member_role_label=member_role_label,
         allowed_actions=AllowedActions(tuple(constant('_ADMIN_ACTIONS')) if allowed is None else tuple(allowed)),
         csrf_token='test-token', invitation_email_enabled=True, created=False,
-        request=SimpleNamespace(state=SimpleNamespace(current_actor=SimpleNamespace(
-            is_bootstrap_owner=administrator_is_bootstrap))))
+        may_change=lambda _member: may_change)
 
 
 @pytest.mark.parametrize('target', [None, member()])
@@ -97,11 +96,11 @@ def test_bootstrap_owner_preserves_all_grants_without_editable_capabilities():
 
 
 def test_delegated_admin_sees_protected_owner_read_only():
-    html = render(member(bootstrap=True), administrator_is_bootstrap=False, allowed=['accounts.read'])
+    html = render(member(bootstrap=True), allowed=['accounts.read'])
     assert not Inputs(html).named('role_keys')
     assert 'Save changes' not in html
     assert 'data-admin-action=' not in html
-    roster = render(member(bootstrap=True), administrator_is_bootstrap=False, template='admin-members.html')
+    roster = render(member(bootstrap=True), may_change=False, template='admin-members.html')
     assert 'Actions for Member' not in roster
 
 

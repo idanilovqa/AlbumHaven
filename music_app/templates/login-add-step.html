@@ -1,0 +1,46 @@
+{% from "components/on-page-alert.html" import on_page_alert %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <title>Add a second step — Album Haven</title>
+  <link rel="stylesheet" href="/static/css/button-component.css?v={{ runtime_asset_version }}">
+  <link rel="stylesheet" href="/static/css/dialog-component.css?v={{ runtime_asset_version }}">
+  <link rel="stylesheet" href="/static/css/account.css?v={{ runtime_asset_version }}">
+  <link rel="stylesheet" href="/static/css/login.css?v={{ runtime_asset_version }}">
+  <link rel="stylesheet" href="/static/css/scrollbar.css?v={{ runtime_asset_version }}">
+  <link rel="stylesheet" href="/static/css/runtime/alert-components.css?v={{ runtime_asset_version }}">
+  <script src="/static/js/runtime/browser-dialog-helpers.js?v={{ runtime_asset_version }}" defer></script>
+  <script src="/static/js/runtime/passkeys.js?v={{ runtime_asset_version }}" defer></script>
+  <script src="/static/js/runtime/session-csrf-fetch.js?v={{ runtime_asset_version }}" defer></script>
+  <script src="/static/js/account.js?v={{ runtime_asset_version }}" defer></script>
+</head>
+<body>
+  <main class="login-glow">
+    <section class="login-form" aria-labelledby="login-step-title" data-two-step>
+      <img class="login-mark" src="/static/images/album-haven-cloud-vinyl.png?v={{ runtime_asset_version }}" alt="Album Haven">
+
+      {{ on_page_alert('', severity='error', class_name='login-alert', hidden=true, attributes={'data-two-step-error': ''}) }}
+
+      <h1 class="login-step-title" id="login-step-title">{% if due %}Add a second step{% else %}Add a second step to continue{% endif %}</h1>
+      <p class="login-step-text">Administrator accounts need two-step sign-in{% if due %} from {{ due }}{% endif %}. It takes about two minutes.</p>
+      <button class="login-submit" type="button" data-two-step-action="set-up">Set up an authenticator app</button>
+      {% if passkey_host %}
+      <div data-passkey-host="{{ passkey_host }}" hidden>
+        <div class="login-or"><span>or</span></div>
+        <button class="login-alternative" type="button" data-two-step-action="add-passkey">{% include "components/passkey-icon.html" %}Add a passkey</button>
+      </div>
+      {% endif %}
+      <div class="login-other">
+        {% if due %}<a href="{{ return_to }}">Later</a>{% else %}
+        <form method="post" action="/logout">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit">Log out</button>
+        </form>{% endif %}
+      </div>
+    </section>
+  </main>
+  <div class="login-dialogs">{% include "partials/app-form-modal.html" %}</div>
+</body>
+</html>

@@ -36,6 +36,7 @@ function loadStartupAlbumCardRenderer() {
 }
 
 const expectedRuntimeOrder = [
+  'passkeys.js',
   'session-csrf-fetch.js',
   'bootstrap-state.js',
   'startup-metrics-helpers.js',

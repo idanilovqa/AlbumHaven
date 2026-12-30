@@ -23,7 +23,7 @@ from music_app.services.auth_session_csrf import issue_session_csrf, matches_ses
 
 
 _PUBLIC_AUTH_PATHS = frozenset(
-    {"/login", "/forgot-password", "/reset-password", "/accept-invitation"}
+    {"/login", "/login/code", "/login/passkey", "/forgot-password", "/reset-password", "/accept-invitation"}
 )
 _LOGGER = logging.getLogger(__name__)
 _READ_METHODS = frozenset({"GET", "HEAD"})
@@ -39,11 +39,11 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/admin/accounts/{account_id}"): "accounts.read",
     ("PATCH", "/admin/accounts/{account_id}"): "accounts.manage",
     ("POST", "/admin/accounts/{account_id}/sessions/revoke"): "accounts.sessions.revoke",
+    ("POST", "/admin/accounts/{account_id}/two-step/reset"): "accounts.authenticator.reset",
     ("POST", "/admin/accounts/{account_id}/welcome"): "accounts.welcome.send",
     ("POST", "/admin/accounts/{account_id}/password-reset"): "accounts.password_reset.send",
     ("POST", "/admin/accounts/{account_id}/invitation/copy"): "accounts.invitation.copy",
     ("POST", "/admin/accounts/{account_id}/invitation/send"): "accounts.invitation.send",
-    ("POST", "/admin/reauthenticate"): "accounts.reauthenticate",
     ("GET", "/admin/server"): "system.preview_storage.read",
     ("GET", "/admin/server/preview-storage"): "system.preview_storage.read",
     ("PUT", "/admin/server/preview-storage"): "system.preview_storage.manage",
@@ -58,8 +58,20 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("PUT", "/account/appearance"): "account.self.appearance.write",
     ("GET", "/api/account/appearance/selection-accent"): "account.self.appearance.selection_accent.read",
     ("PUT", "/api/account/appearance/selection-accent"): "account.self.appearance.selection_accent.update",
+    ("GET", "/account/confirm-identity"): "account.self.identity.confirm",
+    ("POST", "/account/confirm-identity"): "account.self.identity.confirm",
+    ("POST", "/account/confirm-identity/passkey"): "account.self.identity.confirm",
+    ("POST", "/account/passkeys/begin"): "account.self.passkeys.manage",
+    ("POST", "/account/passkeys/finish"): "account.self.passkeys.manage",
+    ("POST", "/account/passkeys/{passkey_id}/rename"): "account.self.passkeys.manage",
+    ("POST", "/account/passkeys/{passkey_id}/remove"): "account.self.passkeys.manage",
+    ("POST", "/account/authenticator/begin"): "account.self.authenticator.replace",
+    ("POST", "/account/authenticator/finish"): "account.self.authenticator.replace",
+    ("POST", "/account/authenticator/turn-off"): "account.self.authenticator.replace",
+    ("POST", "/account/recovery-codes"): "account.self.recovery_codes.rotate",
     ("POST", "/account/password"): "account.self.password.change",
     ("POST", "/account/password-suggestion/dismiss"): "account.self.password_suggestion.dismiss",
+    ("POST", "/account/sessions/end"): "account.self.sessions.revoke",
     ("GET", "/"): "app.shell.read",
     # Same app shell as "/"; reloading a gallery or Loose Tracks address must not need more.
     ("GET", "/albums"): "app.shell.read",
@@ -351,7 +363,7 @@ def install_private_route_boundary(app: FastAPI) -> None:
         ):
             # Opaque saved-cover URLs remain stable across authorization changes.
             preference_headers = {"Cache-Control": "private, no-store"}
-        await current_actor_from_request(request)
+        actor = await current_actor_from_request(request)
         resource = _private_resource(request, route_path)
         try:
             await require_action(action, resource=resource)(request)
@@ -364,7 +376,7 @@ def install_private_route_boundary(app: FastAPI) -> None:
 
                 artwork = await browse_artwork_response(request)
                 if artwork is not None:
-                    _refresh_session_csrf_cookie(request, artwork)
+                    refresh_session_csrf_cookie(request, artwork)
                     return artwork
         except HTTPException as exc:
             if exc.status_code == 403 and request.method.upper() not in _READ_METHODS:
@@ -375,6 +387,13 @@ def install_private_route_boundary(app: FastAPI) -> None:
                 and request.scope["path"] in _APP_SHELL_PATHS
             ):
                 return RedirectResponse("/login", status_code=303)
+            if (
+                exc.status_code == 403
+                and actor.must_add_second_step
+                and request.method.upper() in _READ_METHODS
+                and (request.scope["path"] in _APP_SHELL_PATHS or request.headers.get("sec-fetch-dest") == "document")
+            ):
+                return RedirectResponse("/login?step=add", status_code=303)
             if (
                 exc.status_code == 403
                 and request.method == "GET"
@@ -412,12 +431,12 @@ def install_private_route_boundary(app: FastAPI) -> None:
                 headers=preference_headers,
             )
             if _same_origin(request):
-                _refresh_session_csrf_cookie(request, rejected)
+                refresh_session_csrf_cookie(request, rejected)
             return rejected
         mark_request_step("authenticated")
         response = await call_next(request)
         if request.method.upper() in _READ_METHODS:
-            _refresh_session_csrf_cookie(request, response)
+            refresh_session_csrf_cookie(request, response)
         return response
 
     app.add_middleware(_PrivateCachePolicy)
@@ -430,7 +449,7 @@ def install_private_route_boundary(app: FastAPI) -> None:
         )
 
 
-def _refresh_session_csrf_cookie(request: Request, response: Response) -> None:
+def refresh_session_csrf_cookie(request: Request, response: Response) -> None:
     raw_session = request.cookies.get(_SESSION_COOKIE)
     try:
         current = issue_session_csrf(
@@ -490,7 +509,7 @@ def _is_public(method: str, path: str) -> bool:
         return normalized_method in {"GET", "HEAD"}
     if path in _PUBLIC_AUTH_PATHS:
         return normalized_method in {"GET", "HEAD", "POST"}
-    if path in {"/health", "/favicon.ico"}:
+    if path in {"/health", "/favicon.ico", "/.well-known/assetlinks.json"}:
         return normalized_method in _READ_METHODS
     # The copy's worker script, served from the root only so its scope covers the app page; the
     # same file is public under /static/. The sign-in page installs it before anyone signs in.
@@ -523,6 +542,7 @@ def csrf_mode_for_route(method: str, route_path: str) -> str:
         "/logout",
         "/account/password",
         "/account/password-suggestion/dismiss",
+        "/account/sessions/end",
         "/playback/state/handoff",
     }:
         return "route_form"

@@ -8,10 +8,13 @@ import {
   waitForMusicBrainzHydrationRequest,
 } from '../helpers/musicbrainzProviderHelpers.js';
 import { createMusicBrainzIdentityFixture } from '../helpers/musicbrainzIdentityFixture.js';
+import { GenrePills } from '../poms/genrePills.js';
 
 const GUEST = 'Compilation Signal Guest';
 const CREDITED = 'Functional Balance Artist 03';
 const LEAD = 'Compilation Signal Lead';
+// Its album with no genre of its own: the card and Album Details show the artist's.
+const LEAD_ALBUM = 'Compilation Lead Solo';
 const PERSON_BAND = 'Control Signal Lead';
 const NATIVE_ARTISTS = ['ДДТ', 'Ария'];
 const HYDRATING = 'Compilation Signal Guest';
@@ -82,6 +85,7 @@ async function openMusicBrainzProblem({
 test('FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres and links', { tag: '@area:gallery-search' }, async ({
   galleryActions,
   navigationPanelActions,
+  page,
   searchToolbarActions,
   stepLogger,
   trackModalActions,
@@ -162,6 +166,19 @@ test('FTC-MBID-001 a matched artist shows its MusicBrainz name, country, genres 
         metadataBelowTitle: true,
         unclipped: true,
       });
+    });
+
+    await stepLogger.step('An album with no genre of its own shows its artist\'s, in lower case, on its card and in Album Details', async () => {
+      const pills = new GenrePills(page);
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
+      await searchToolbarActions.search(LEAD_ALBUM, { submitWithEnter: true });
+      await searchToolbarActions.waitForQuery(LEAD_ALBUM);
+      await galleryActions.waitForAlbumVisible(LEAD_ALBUM);
+      await expect.poll(async () => (await pills.readList(pills.card(LEAD_ALBUM))).pills).toEqual(['progressive rock']);
+      await galleryActions.clickAlbumDetailsByArtistAndAlbum(LEAD, LEAD_ALBUM);
+      await trackModalActions.waitForInteractiveSummary();
+      await expect.poll(async () => (await trackModalActions.readReleaseTypeAndGenres()).genres).toEqual(['progressive rock']);
     });
 
     await stepLogger.step('MBD1-06: zero-vote MusicBrainz genres remain visible', async () => {

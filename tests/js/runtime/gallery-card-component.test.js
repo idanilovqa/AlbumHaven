@@ -219,6 +219,17 @@ test('GalleryCardInfo shows the album\'s first genre and the number of the other
   assert.match(context.buildGalleryCardInfoHtml({ title: 'X', artist: 'Y', genres: ['<b>', 'idm'] }), /pill__name">&lt;b&gt;</);
 });
 
+test('a pill list writes its genres in lower case, however they are spelled, in its labels and its stored names', () => {
+  const context = loadGalleryCard();
+  const names = JSON.stringify(['progressive rock', 'idm']).replaceAll('"', '&quot;');
+  for (const options of [{ countRest: true, reveal: true }, { countRest: true }, { size: 'label' }, {}]) {
+    const html = context.buildMetadataPillListHtml([' Progressive Rock', 'IDM'], options);
+    assert.doesNotMatch(html, /Progressive|Rock|IDM/, JSON.stringify(options));
+    assert.ok(html.includes(`data-metadata-pill-values="${names}"`), JSON.stringify(options));
+    assert.match(html, />progressive rock</);
+  }
+});
+
 // Album Details asks for its header labels' size: every pill of the list and its "…" carry it, and nothing compact.
 test('a pill list of the label size draws its pills and its "…" in that size, a card\'s stay compact', () => {
   const context = loadGalleryCard();
@@ -410,10 +421,10 @@ test('album cards pass the stored Latin title and re-render when it changes (025
   assert.match(source, /String\(album\?\.title_latin \|\| ''\),/);
 });
 
-test('album cards pass the romanized artist name and re-render when it arrives (J3)', () => {
+test('album cards pass the romanized form of the artist name they show and re-render when it arrives (J3)', () => {
   const source = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'virtual-artist-grid.js'), 'utf8');
-  assert.match(source, /artistRomanized: galleryRomanizedArtistName\(album\.album_artist\)/);
-  assert.match(source, /galleryRomanizedArtistName\(album\?\.album_artist\),/);
+  assert.match(source, /artistRomanized: galleryRomanizedArtistName\(album\.display_artist \|\| album\.album_artist\)/);
+  assert.match(source, /galleryRomanizedArtistName\(album\?\.display_artist \|\| album\?\.album_artist\),/);
 });
 
 test('a card without a genre shows no genre pill and no placeholder text', () => {

@@ -1024,20 +1024,52 @@ test('track modal hands a track row Latin form to the track table only beside th
     buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
     document: { documentElement: null },
   });
-  const tracks = [['夜明け', null], ['焦燥', 'A corrected title'], ['Kiss', null]].map(([title, display], index) => ({
-    path: `C:/Music/${index}.flac`, title, display_title: display, track_number: index + 1, disc_number: 1,
-    duration_seconds: 180,
-  }));
+  const tracks = [['夜明け', null], ['焦燥', 'A corrected title'], ['Kiss', null], ['Yuki', '雪', 'Yuki']].map(
+    ([title, display, latin], index) => ({
+      path: `music/${index}.flac`, title, display_title: display, track_number: index + 1, disc_number: 1,
+      duration_seconds: 180, display_title_transliteration: latin, display_title_transliteration_language: latin && 'jpn',
+    }));
   context.buildTrackListHtml(tracks, {
     track_rows: [
       { path: tracks[0].path, track_number: 1, title: '夜明け', title_transliteration: 'Yoake' },
       { path: tracks[1].path, track_number: 2, title: '焦燥', title_transliteration: 'Shousou' },
       { path: tracks[2].path, track_number: 3, title: 'Kiss' },
+      { path: tracks[3].path, track_number: 4, title: 'Yuki' },
     ],
   });
 
   assert.deepEqual([...tableConfig.groups[0].tracks].map((track) => [track.title, track.titleTransliteration]),
-    [['夜明け', 'Yoake'], ['A corrected title', ''], ['Kiss', '']]);
+    [['夜明け', 'Yoake'], ['A corrected title', ''], ['Kiss', ''], ['雪', 'Yuki']]);
+  assert.equal(tableConfig.groups[0].tracks[3].titleTransliterationLanguage, 'jpn');
+});
+
+test('track modal leaves out the Latin form of an excluded language, of a tag title and of a corrected one', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+    latinFormShown: (language) => language !== 'jpn',
+  });
+  const track = (index, title, corrected = {}) => ({
+    path: `music/${index}.flac`, title, track_number: index, disc_number: 1, duration_seconds: 180, ...corrected });
+  const row = (index, title, latin, language) => ({
+    path: `music/${index}.flac`, track_number: index, title, title_transliteration: latin, title_transliteration_language: language });
+  const corrected = (title, latin, language) => ({
+    display_title: title, display_title_transliteration: latin, display_title_transliteration_language: language });
+  context.buildTrackListHtml([
+    track(1, '夜明け'), track(2, '새벽'),
+    track(3, 'Yuki', corrected('雪', 'Yuki', 'jpn')), track(4, 'Nun', corrected('눈', 'Nun', 'kor')),
+  ], { track_rows: [
+    row(1, '夜明け', 'Yoake', 'jpn'), row(2, '새벽', 'Saebyeok', 'kor'), row(3, 'Yuki'), row(4, 'Nun'),
+  ] });
+
+  assert.deepEqual([...tableConfig.groups[0].tracks].map((item) => [item.title, item.titleTransliteration]),
+    [['夜明け', ''], ['새벽', 'Saebyeok'], ['雪', ''], ['눈', 'Nun']]);
 });
 
 test('track modal playback refresh preserves generic Play track and Pause track accessible names', () => {

@@ -17,6 +17,7 @@ import pytest
 from music_app.routes import musicbrainz_corrections_writer_asgi as writer_module
 from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF, MusicBrainzCorrectionsWriter
 from music_app.services import musicbrainz_corrections_write
+from music_app.services import musicbrainz_write_tries as write_tries
 from music_app.services.musicbrainz_corrections_write import (
     AlbumNotWritable, album_folder_moves, album_updates, broken_files, folder_moves)
 from tests.py.test_musicbrainz_corrections_asgi import Corrections, app
@@ -24,6 +25,7 @@ from tests.py.test_musicbrainz_enrichment_asgi import actor_with
 from tests.py.test_musicbrainz_lookup_asgi import request
 
 NOW = datetime(2026, 12, 16, 12, 0, tzinfo=timezone.utc)
+NEVER = datetime.max.replace(tzinfo=timezone.utc)
 
 
 def writer_owner():
@@ -342,7 +344,7 @@ class LooseEdits:
     """The stored loose-track titles the writer is owed, and those it reported written."""
 
     def __init__(self, *due):
-        self.owed, self.marked, self.reads, self.steps = list(due), [], [], []
+        self.owed, self.marked, self.reads, self.steps, self.reasons = list(due), [], [], [], []
 
     def due(self, *, after, limit, picked, put_backs_only):
         self.reads.append((after, picked, put_backs_only))
@@ -353,12 +355,64 @@ class LooseEdits:
     def keep_loose(self, due):
         self.steps.append(("keep loose", due["track_id"]))
 
-    def failed(self, due, *, now):
+    def failed(self, due, *, now, reason):
         self.steps.append(("failed", due["track_id"]))
+        self.reasons.append(reason)
 
     def written(self, due, *, now):
         self.steps.append(("written", due["track_id"]))
         self.marked.append((due["track_id"], due["changes"][0]["put_back"]))
+
+
+class Tries:
+    """The stored tries of started writes, as musicbrainz_write_tries keeps them (its own statements run in
+    test_musicbrainz_write_tries_live)."""
+
+    def __init__(self, *due):
+        self.items = {item["item"]: item for item in due}
+        self.started, self.left, self.waits, self.asked = [], [], [], 0
+
+    def start_all(self, *, account_id, anew, now, limit):
+        self.started.append((account_id, None, None, anew))
+        # None: the writer reads the first page from the test's repository.
+        return None, frozenset() if anew else frozenset(key for key, item in self.items.items() if item["attempts"])
+
+    def start(self, *, account_id, albums, loose, now):
+        self.started.append((account_id, albums, loose, True))
+
+    def due(self, *, now, limit, done):
+        self.asked += 1
+        if done:
+            self.done(done)
+        return [dict(item) for item in self.items.values() if item["next_at"] <= now][:limit]
+
+    def failed(self, *, library_id, account_id, rows, tried, reason, now, album_id=None, track_id=None):
+        item = f"album:{album_id}" if album_id is not None else f"track:{track_id}"
+        old = self.items.get(item) or {"attempts": 0, "reason": None}
+        attempts = min(old["attempts"] + 1, write_tries.TRIES)
+        self.items[item] = {**old, "item": item, "album_id": album_id, "track_id": track_id, "account_id": account_id,
+                            "rows": rows, "attempts": attempts, "reason": reason, "next_at": now + write_tries.PAUSES[
+                                attempts - 1] if attempts < write_tries.TRIES else NEVER}
+        return write_tries.told(reason, {"attempts": attempts, "attempts_before": old["attempts"],
+                                         "reason_before": old["reason"]})
+
+    def done(self, done):
+        self.left.append(dict(done))
+        for item in done:
+            self.items.pop(item, None)
+
+    def wait(self, items, *, until):
+        self.waits.append((list(items), until))
+        for item in items:
+            self.items[item]["next_at"] = until or NEVER
+
+
+@pytest.fixture(autouse=True)
+def tries(monkeypatch):
+    """No test reaches a database for the tries of a started write."""
+    stored = Tries()
+    monkeypatch.setattr(writer_module, "_write_tries", lambda _config: stored)
+    return stored
 
 
 @pytest.fixture(autouse=True)
@@ -1606,6 +1660,177 @@ def test_an_album_whose_song_another_file_replaced_says_so_is_not_written_and_ca
     assert repository.outcomes[1:] == [("lumor", 3, None)], "and its rows no longer say that they could not be written"
 
 
+def test_a_save_is_told_what_each_file_held_when_its_changes_were_approved(
+        monkeypatch, loose_edits, loose_history):
+    """An album's files by the library's reading of them; a loose track by its own change, and an Undo of one by the
+    value the app wrote."""
+    from music_app.routes import api_wave_a_asgi_routes
+
+    over = {}
+
+    async def save(request, payload, *, history_scope, **options):
+        over.update(options["approved_over"])
+        return {"ok": True}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    read = {"title": "Lantern Sng", "year": 1998}
+    first, *rest = ALBUM["rows"]
+    known = [{"path": "/fixture/a/02.flac", "tags": read}, {"path": "/fixture/a/01.flac"}]
+    loose_edits.owed += [_loose_due(), _loose_due(9, put_back=True, path="/fixture/loose/Undone.mp3")]
+    repository = Repository({"lumor": {**ALBUM, "rows": [{**first, "known_files": known}, *rest]}})
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=5)
+
+    assert over == {"/fixture/a/02.flac": read, "/fixture/loose/Harbuor Glass.mp3": {"title": "Harbuor Glass"},
+                    "/fixture/loose/Undone.mp3": {"title": "Harbour Glass"}}
+
+
+def test_an_album_whose_tag_was_changed_elsewhere_says_so_and_its_file_is_read_again(monkeypatch, logged):
+    from music_app.routes import api_wave_a_asgi_routes
+
+    reason = "02.flac is no longer the file the library read, so nothing of this album was written."
+
+    async def save(request, payload, *, history_scope, **options):
+        return {"ok": False, "code": "tags_changed", "changed_files": ["/fixture/a/02.flac"], "error": reason}, 409
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    writer = _writer(monkeypatch, repository := Repository())
+    _run(writer, actor_account_id=7, total_rows=3)
+
+    assert repository.outcomes == [("lumor", 3, reason)] and writer.progress()["failed"] == 1
+    assert [(event, entry["reason"]) for event, _album, entry in logged] == [("musicbrainz_write_failed", reason)]
+
+
+def _failing_saves(monkeypatch, *failing):
+    """Saves of which those numbered ``failing`` (from 1) meet an error; the payloads of all."""
+    from music_app.routes import api_wave_a_asgi_routes
+
+    asked = []
+
+    async def save(request, payload, *, history_scope, **_options):
+        asked.append(payload)
+        if len(asked) in failing:
+            raise ConnectionError("the database is away")
+        return {"ok": True}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    return asked
+
+
+FOUR_ALBUMS = {key: ALBUM for key in ("harbor", "lumor", "nadir", "tide")}
+
+
+def test_an_album_that_meets_an_error_counts_as_not_written_and_the_run_goes_on(monkeypatch, loose_edits, loose_history):
+    asked = _failing_saves(monkeypatch, 2, 5)
+    loose_edits.owed += [_loose_due(7), _loose_due(8)]
+    writer = _writer(monkeypatch, Repository(FOUR_ALBUMS))
+    _run(writer, actor_account_id=7, total_rows=14)
+
+    assert len(asked) == 6 and loose_edits.marked == [(8, False)]
+    assert {key: writer.progress()[key] for key in ("written", "failed", "broke_off", "running")} == {
+        "written": 10, "failed": 2, "broke_off": False, "running": False}
+
+
+def test_a_run_that_breaks_off_says_so(monkeypatch):
+    """Three errors in a row: the database is away, and the albums left are not each tried in vain."""
+    asked = _failing_saves(monkeypatch, 2, 3, 4)
+    writer = _writer(monkeypatch, Repository({**FOUR_ALBUMS, "umber": ALBUM}))
+    _run(writer, actor_account_id=7, total_rows=15)
+
+    assert len(asked) == 4
+    assert (writer.progress()["written"], writer.progress()["broke_off"], writer.progress()["running"]) == (3, True, False)
+
+
+def test_a_run_whose_list_cannot_be_read_says_that_it_broke_off(monkeypatch, saves):
+    repository = Repository()
+    repository.write_albums = lambda **_page: (_ for _ in ()).throw(ConnectionError("the database is away"))
+    writer = _writer(monkeypatch, repository)
+    _run(writer, actor_account_id=7, total_rows=3)
+    assert (writer.progress()["written"], writer.progress()["failed"], writer.progress()["broke_off"]) == (0, 0, True)
+
+
+def _saved_in_part(monkeypatch, *names, moved=()):
+    """Every save leaves the files ``names`` as they were, as Edit Tags answers it, and skips the ``moved`` ones."""
+    from music_app.routes import api_wave_a_asgi_routes
+
+    async def save(request, payload, *, history_scope, **_options):
+        return {"ok": True, **({"moved_files": list(moved)} if moved else {}), "unsaved_tracks": [
+            {"path": path, "title": "", "file_name": path.rpartition("/")[2], "reason": "the file could not be written"}
+            for path in payload["updates"] if path.rpartition("/")[2] in names]}
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+
+
+TWO_TITLES = {**ALBUM, "rows": [_row("title", "Copper Bay", 1, 1, "Coper Bay"),
+                                _row("title", "Lantern Song", 1, 2, "Lantern Sng")]}
+
+
+@pytest.mark.parametrize("left_out,why", [
+    ({"names": ["02.flac"]}, "02.flac: the file could not be written."),
+    ({"names": [], "moved": ["02.flac"]}, "02.flac is no longer in this album.")], ids=["read-only", "moved away"])
+def test_a_song_a_save_left_out_stays_to_be_written_and_nothing_says_it_was(monkeypatch, logged, left_out, why):
+    _saved_in_part(monkeypatch, *left_out["names"], moved=left_out.get("moved", ()))
+    marked = []
+    monkeypatch.setattr(writer_module, "read_fields", lambda updates: {path: {"title": "x"} for path in updates})
+    monkeypatch.setattr(writer_module, "record_tag_write", lambda _config, **_kwargs: "tags:5")
+    monkeypatch.setattr(writer_module, "record_write_rows", lambda _config, **kwargs: marked.extend(kwargs["rows"]))
+    writer = _writer(monkeypatch, repository := Repository({"lumor": TWO_TITLES}))
+
+    _run(writer, actor_account_id=7, total_rows=2)
+
+    written, failed = logged
+    assert (written[0], list(written[2]["files"]), written[2]["count"], written[2]["message"]) == (
+        "musicbrainz_correction", ["/fixture/a/01.flac"], 1, "Disc 1 track 1 title: Coper Bay → Copper Bay")
+    assert [row["proposed_value"] for row in marked] == ["Copper Bay"], "an Undo takes back what was written alone"
+    assert (failed[0], failed[2]["reason"]) == ("musicbrainz_write_failed", why)
+    assert repository.outcomes == [("lumor", 1, why)]
+    assert {name: writer.progress()[name] for name in ("written", "failed")} == {"written": 1, "failed": 1}
+
+
+def test_an_albums_change_that_missed_one_file_is_recorded_for_the_others_and_stays(monkeypatch, logged):
+    _saved_in_part(monkeypatch, "02.flac")
+    album = {**ALBUM, "rows": [_row("disc_subtitle", "Night", 1, 0, "Nite")]}
+    writer = _writer(monkeypatch, repository := Repository({"lumor": album}))
+    _run(writer, actor_account_id=7, total_rows=1)
+
+    assert [(event, list(entry.get("files", ()))) for event, _album, entry in logged] == [
+        ("musicbrainz_correction", ["/fixture/a/01.flac"]), ("musicbrainz_write_failed", [])]
+    assert repository.outcomes == [("lumor", 1, "02.flac: the file could not be written.")]
+    assert (writer.progress()["written"], writer.progress()["failed"]) == (0, 1)
+
+
+def test_a_song_that_was_not_saved_keeps_its_file_name_too(monkeypatch, logged):
+    _saved_in_part(monkeypatch, "02 - Lantern Sng.flac")
+    album = {**TWO_TITLES, "tracks": [_track("/fixture/a/01 - Coper Bay.flac", 1, 1),
+                                      _track("/fixture/a/02 - Lantern Sng.flac", 1, 2)]}
+    renamed, steps = [], []
+
+    class Steps(_NoOpenSteps):
+        def record(self, *, moves, **_kwargs):
+            steps.append([move["source"] for move in moves])
+            return len(steps)
+
+        def finish(self, step, state, reason=None):
+            steps.append((step, state))
+
+        def rename(self, step, moves):
+            renamed.extend(move["target"] for move in moves)
+
+    monkeypatch.setattr(writer_module, "_file_steps", lambda _config: Steps())
+    _run(_writer(monkeypatch, Repository({"lumor": album})), actor_account_id=7, total_rows=2)
+
+    assert renamed == ["/fixture/a/01 - Copper Bay.flac"]
+    assert steps[1:] == [(1, "cancelled"), ["/fixture/a/01 - Coper Bay.flac"]], "a crash renames no other either"
+    [names] = [list(entry["files"]) for event, _album, entry in logged if event == "file_rename"]
+    assert names == ["/fixture/a/01 - Copper Bay.flac"]
+
+
+def test_an_undo_that_missed_a_file_is_not_done(monkeypatch):
+    _saved_in_part(monkeypatch, "02.flac")
+    writer = _writer(monkeypatch, Repository())
+    assert asyncio.run(writer.put_back_tags(ALBUM, "lumor", {
+        path: {"title": "Copper Bay"} for path in ("/fixture/a/01.flac", "/fixture/a/02.flac")}, 7)) is False
+
+
 @pytest.mark.parametrize("whole", [True, False])
 def test_an_undo_asked_for_whole_is_saved_whole(monkeypatch, whole):
     from music_app.routes import api_wave_a_asgi_routes
@@ -1773,8 +1998,11 @@ def test_a_loose_track_whose_file_is_gone_or_is_not_saved_stays_owed(monkeypatch
 
     _run(writer, actor_account_id=7, total_rows=2)
 
-    assert loose_edits.marked == [] and loose_history == []
-    assert writer.progress()["failed"] == 2
+    assert loose_edits.marked == [] and writer.progress()["failed"] == 2
+    # A refused save has its own entry; for a file that is gone nothing was saved, so the writer tells of it.
+    [(entry, account)] = loose_history
+    assert (entry["event_type"], entry["message"], entry["file_names"], account) == (
+        "musicbrainz_write_failed", "Title: Harbuor Glass → Harbour Glass", [], 7)
 
 
 def test_an_undo_puts_the_old_title_back_and_writes_nothing_else(monkeypatch, saves, loose_edits, loose_history):
@@ -1805,3 +2033,284 @@ def test_with_writing_off_no_loose_track_is_written_or_put_back(monkeypatch, sav
     asyncio.run(scenario())
 
     assert saves == [] and loose_edits.reads == []
+
+
+# A failed write is tried again by itself (0972).
+
+
+def _again(item="album:5", *, album_key="lumor", rows=ALBUM["rows"], attempts=1, next_at=NOW, **values):
+    return {"item": item, "album_id": 5, "track_id": None, "account_id": 7, "started_at": NOW, "owned": True,
+            "rows": rows and write_tries.named(rows), "attempts": attempts, "next_at": next_at, "reason": "Its file is in use.",
+            "album_key": album_key, "path": "/fixture/a/01.flac", **values}
+
+
+def _retry(writer):
+    asyncio.run(writer._retry_writes_if_due())
+
+
+@pytest.fixture
+def drives(monkeypatch):
+    """The library's folders, and whether each can be read."""
+    from music_app.services import library_reachability, library_roots
+
+    state = {"/fixture": True}
+    looked = []
+    monkeypatch.setattr(library_roots, "get_library_roots", lambda _config: [{"path": path} for path in state])
+    monkeypatch.setattr(library_roots, "root_definition_for_path", lambda roots, path: next(
+        (root for root in roots if path.startswith(root["path"])), None))
+    monkeypatch.setattr(library_reachability, "folder_is_readable", lambda path: looked.append(path) or state[path])
+    state_and_looks = SimpleNamespace(state=state, looked=looked)
+    return state_and_looks
+
+
+def _refusing(monkeypatch, *reasons):
+    """Each save is refused with the next of ``reasons`` (None: saved); the scopes they were asked with."""
+    from music_app.routes import api_wave_a_asgi_routes
+
+    left, scopes = list(reasons), []
+
+    async def save(request, payload, *, history_scope, **_options):
+        scopes.append(history_scope)
+        reason = left.pop(0)
+        return {"ok": True} if reason is None else (
+            {"ok": False, "code": "file_replaced", "error": reason}, 409)
+
+    monkeypatch.setattr(api_wave_a_asgi_routes, "run_edit_tags_payload", save)
+    return scopes
+
+
+def test_a_failed_album_is_tried_again_after_growing_pauses_and_history_hears_of_the_first_the_last_and_a_new_reason(
+        monkeypatch, logged, tries, drives):
+    busy, locked = "Its file is in use.", "Its file is read-only."
+    scopes = _refusing(monkeypatch, busy, busy, locked, locked, locked, locked)
+    clock = {"now": NOW}
+    writer = _writer(monkeypatch, repository := Repository())
+    writer._now = lambda: clock["now"]
+    _run(writer, actor_account_id=7, total_rows=3)
+    tries.items["album:5"].update(album_key="lumor", path="/fixture/a/01.flac", owned=True, started_at=NOW)
+
+    for pause in write_tries.PAUSES:
+        clock["now"] += pause - timedelta(seconds=1)
+        asked = len(scopes)
+        _retry(writer)
+        assert len(scopes) == asked, "not before its pause is over"
+        clock["now"] += timedelta(seconds=1)
+        _retry(writer)
+        assert len(scopes) == asked + 1
+    clock["now"] += timedelta(days=30)
+    _retry(writer)
+
+    assert len(scopes) == write_tries.TRIES, "after the last try it waits for the next Write to files"
+    assert [entry["reason"] for event, _album, entry in logged if event == "musicbrainz_write_failed"] == [
+        busy, locked, f"{locked} Tried 6 times. It goes with the next Write to files."]
+    assert [scope.quiet_failures for scope in scopes] == [False] + [True] * 5
+    assert {scope.account_id for scope in scopes} == {7}
+    assert repository.outcomes[-1] == ("lumor", 3, locked), "its rows keep saying why"
+    assert writer.progress()["failed"] == 1, "a try by itself is no run of its own"
+
+
+def test_a_try_that_succeeds_writes_the_changes_and_ends_the_tries(monkeypatch, logged, tries, drives, saves):
+    tries.items["album:5"] = _again(rows=ALBUM["rows"][1:2])
+    writer = _writer(monkeypatch, Repository())
+    _retry(writer)
+    assert [payload["updates"] for payload, _scope in saves] == [{"/fixture/a/02.flac": {"title": "Lantern Song"}}]
+    assert tries.items == {} and [event for event, _album, _entry in logged] == ["musicbrainz_correction"]
+
+
+@pytest.mark.parametrize("standing", [[], [_row("title", "Lantern Songs", 1, 2, "Lantern Sng")]],
+                         ids=["undone or no longer approved", "another value"])
+def test_only_a_change_that_still_stands_is_tried_again(monkeypatch, tries, drives, saves, standing):
+    tries.items["album:5"] = _again(rows=ALBUM["rows"][1:2])
+    _retry(_writer(monkeypatch, Repository({"lumor": {**ALBUM, "rows": standing}})))
+    assert saves == [] and tries.items == {}
+
+
+def test_moves_splits_conversions_and_removals_are_never_made_by_a_try(monkeypatch, tries, drives, saves):
+    others = [_row("folder", "x"), {**_row("title", "", 1, 1), "kind": "broken_file"}, _row("bonus_disc", "x"),
+              {**_row("one_file", "3"), "kind": writer_module.SPLIT_KIND},
+              {**_row("format", "flac"), "kind": writer_module.CONVERT_KIND}]
+    tries.items["album:5"] = _again(rows=None, attempts=0)
+    _retry(_writer(monkeypatch, Repository({"lumor": {**ALBUM, "rows": others}})))
+    assert saves == [] and tries.items == {}
+
+
+def test_what_a_stopped_write_never_came_to_goes_on_with_what_was_approved_when_it_started(
+        monkeypatch, tries, drives, saves):
+    before, after, automatic = ALBUM["rows"]
+    rows = [{**before, "decided_at": NOW - timedelta(minutes=1)}, {**after, "decided_at": NOW + timedelta(minutes=1)},
+            automatic]
+    tries.items["album:5"] = _again(rows=None, attempts=0)
+    _retry(_writer(monkeypatch, Repository({"lumor": {**ALBUM, "rows": rows}})))
+    [(payload, scope)] = saves
+    assert payload["updates"]["/fixture/a/02.flac"] == {"album_artist": "Fixture Band", "total_discs": "1"}
+    assert (scope.account_id, scope.quiet_failures) == (7, False), "its first try, told as any other"
+
+
+def test_a_started_write_is_kept_before_its_first_file_and_a_run_that_breaks_off_leaves_the_rest_to_it(
+        monkeypatch, tries):
+    order = []
+    tries.start_all = lambda **started: order.append(started) or (None, frozenset())
+    asked = _failing_saves(monkeypatch, 1, 2, 3)
+    monkeypatch.setattr(tries, "done", lambda done: order.append(done))
+    _run(_writer(monkeypatch, Repository(FOUR_ALBUMS)), actor_account_id=7, total_rows=12)
+    assert order == [{"account_id": 7, "anew": True, "now": NOW, "limit": writer_module._PAGE}]
+    assert len(asked) == 3
+
+
+@pytest.mark.parametrize("state", ["scan", "off", "asked for"])
+def test_no_try_is_made_or_counted_while_a_scan_runs_writing_is_off_or_a_write_is_asked_for(
+        monkeypatch, tries, drives, saves, state):
+    tries.items["album:5"] = _again()
+    writer = _writer(monkeypatch, Repository(), enabled=state != "off")
+    if state == "scan":
+        writer._app.state.library_state["scan_in_progress"] = True
+    if state == "asked for":
+        writer._requested = (None, 7, None)
+    _retry(writer)
+    assert (saves, tries.asked, tries.items["album:5"]["attempts"]) == ([], 0, 1)
+
+
+def test_a_drive_that_is_away_is_looked_at_once_and_counts_no_try(monkeypatch, tries, drives, saves):
+    drives.state["/fixture"] = False
+    albums = {key: {**ALBUM, "album_id": number} for number, key in enumerate(FOUR_ALBUMS, start=5)}
+    for key, album in albums.items():
+        item = f"album:{album['album_id']}"
+        tries.items[item] = _again(item, album_key=key, album_id=album["album_id"])
+    clock = {"now": NOW}
+    writer = _writer(monkeypatch, Repository(albums))
+    writer._now = lambda: clock["now"]
+    _retry(writer)
+    assert (saves, drives.looked) == ([], ["/fixture"])
+    assert {(item["attempts"], item["next_at"]) for item in tries.items.values()} == {(1, NOW + timedelta(minutes=5))}
+
+    drives.state["/fixture"] = True
+    clock["now"] += timedelta(minutes=5)
+    _retry(writer)
+    assert len(saves) == 4 and tries.items == {}
+
+
+def test_a_write_is_not_tried_again_for_an_account_that_no_longer_owns_the_library(monkeypatch, tries, drives, saves):
+    tries.items["album:5"] = _again(owned=False)
+    _retry(_writer(monkeypatch, Repository()))
+    assert (saves, tries.waits) == ([], [(["album:5"], None)])
+
+
+def test_the_hourly_run_counts_on_and_a_write_started_by_hand_counts_anew(monkeypatch, tries, logged):
+    tries.items["album:5"] = _again(attempts=3)
+    scopes = _refusing(monkeypatch, "Its file is in use.", "Its file is in use.")
+    writer = _writer(monkeypatch, Repository())
+    _run(writer, actor_account_id=7, total_rows=3, origin="auto_submit")
+    assert (tries.items["album:5"]["attempts"], logged) == (4, [])
+    _run(writer, actor_account_id=7, total_rows=3)
+    assert [started[-1] for started in tries.started] == [False, True]
+    assert [scope.quiet_failures for scope in scopes] == [True, False]
+
+
+def test_a_song_left_out_of_a_save_is_the_only_one_tried_again(monkeypatch, tries, logged):
+    _saved_in_part(monkeypatch, "02.flac")
+    monkeypatch.setattr(writer_module, "read_fields", lambda updates: {path: {"title": "x"} for path in updates})
+    _run(_writer(monkeypatch, Repository({"lumor": TWO_TITLES})), actor_account_id=7, total_rows=2)
+    assert [row["proposed_value"] for row in tries.items["album:5"]["rows"]] == ["Lantern Song"]
+
+
+def test_a_loose_track_is_tried_again_and_says_why_it_was_not_written(
+        monkeypatch, tries, drives, loose_edits, logged, loose_history):
+    busy = "Its file is in use."
+    scopes = _refusing(monkeypatch, busy, busy, "Its file is read-only.", None)
+    loose_edits.owed.append(_loose_due())
+    clock = {"now": NOW}
+    writer = _writer(monkeypatch, Repository({}))
+    writer._now = lambda: clock["now"]
+    _run(writer, actor_account_id=7, total_rows=1)
+    tries.items["track:7"].update(path="/fixture/loose/x.mp3", owned=True, started_at=NOW)
+    assert logged == [], "the save itself told of it"
+    for pause in write_tries.PAUSES[:3]:
+        clock["now"] += pause
+        _retry(writer)
+    assert loose_edits.reasons == [busy, busy, "Its file is read-only."]
+    assert [(event, entry["reason"]) for event, _album, entry in logged] == [
+        ("musicbrainz_write_failed", "Its file is read-only.")]
+    assert loose_edits.marked == [(7, False)] and tries.items == {}
+    assert [scope.quiet_failures for scope in scopes] == [False, True, True, True]
+
+
+def test_an_undone_loose_change_is_not_tried_again(monkeypatch, tries, drives, loose_edits, saves):
+    tries.items["track:7"] = _again("track:7", album_id=None, track_id=7, rows=None) | {
+        "rows": [{"field": "title", "current_value": "Harbuor Glass", "proposed_value": "Harbour Glass"}]}
+    loose_edits.owed.append(_loose_due(put_back=True))
+    _retry(_writer(monkeypatch, Repository({})))
+    assert saves == [] and tries.items == {}
+
+
+def test_what_a_write_wrote_is_taken_off_with_the_next_look_or_before_the_next_write_starts(
+        monkeypatch, tries, drives, saves):
+    writer = _writer(monkeypatch, Repository())
+    _run(writer, actor_account_id=7, total_rows=3)
+    assert tries.left == [], "no statement of its own"
+    _retry(writer)
+    _retry(writer)
+    assert tries.left == [{"album:5": None}]
+
+    _run(writer, actor_account_id=7, total_rows=3)
+    order = []
+    tries.done, tries.start_all = order.append, lambda **_started: order.append("start") or (None, frozenset())
+    _run(writer, actor_account_id=7, total_rows=3)
+    assert order == [{"album:5": None}, "start"]
+
+
+@pytest.mark.parametrize("compared", [True, False], ids=["compared again", "stopped before it was compared again"])
+def test_an_app_that_stops_before_the_next_look_writes_nothing_twice_and_takes_the_written_album_off(
+        monkeypatch, tries, drives, saves, logged, compared):
+    repository = Repository()
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=3)
+    assert len(saves) == 1 and tries.left == []
+    told = list(logged)
+
+    # The start kept the album and nothing took it off. Its rows left the queue with the write's own comparison, or do
+    # with the one its changed files ask for.
+    tries.items["album:5"] = _again(rows=None, attempts=0)
+    written = {**ALBUM, "rows": []}
+    repository.albums["lumor"] = written if compared else {
+        **ALBUM, "rows": [{**row, "marked": True} for row in ALBUM["rows"]]}
+    refresh = repository.refresh
+
+    def compare(*, album_ids):
+        refresh(album_ids=album_ids)
+        repository.albums["lumor"] = written
+
+    monkeypatch.setattr(repository, "refresh", compare)
+    restarted = _writer(monkeypatch, repository)
+    _retry(restarted)
+    assert (len(saves), logged, tries.items) == (1, told, {})
+    assert tries.left == [{"album:5": None}]
+
+
+def test_an_app_that_stops_before_the_next_look_writes_no_loose_track_twice(
+        monkeypatch, tries, drives, loose_edits, saves):
+    loose_edits.owed.append(_loose_due())
+    _run(_writer(monkeypatch, Repository({})), actor_account_id=7, total_rows=1)
+    assert len(saves) == 1 and tries.left == []
+    tries.items["track:7"] = _again("track:7", album_id=None, track_id=7, attempts=0, rows=None) | {
+        "rows": [{"field": "title", "current_value": "Harbuor Glass", "proposed_value": "Harbour Glass"}]}
+    loose_edits.owed.clear()  # Written: nothing is owed.
+    _retry(_writer(monkeypatch, Repository({})))
+    assert len(saves) == 1 and tries.items == {}
+
+
+def test_the_writers_minute_asks_for_due_tries_once_and_reads_nothing_of_the_queue(monkeypatch, tries, drives):
+    repository = Repository()
+    _retry(_writer(monkeypatch, repository))
+    assert tries.asked == 1 and repository.picked == [] and drives.looked == []
+
+
+def test_history_takes_no_failure_of_a_quiet_save(monkeypatch):
+    from music_app.services import log_history
+
+    kept = []
+    monkeypatch.setattr(log_history, "LogHistoryPostgresAdapter", lambda _config: SimpleNamespace(
+        append=lambda entry, *, scope: kept.append(entry["action"])))
+    for quiet in (False, True):
+        for action in ("Tag edit failed", "Tag edit"):
+            log_history.append_log_history({}, {"action": action}, scope=log_history.HistoryScope(
+                library_id=1, quiet_failures=quiet))
+    assert kept == ["Tag edit failed", "Tag edit", "Tag edit"]

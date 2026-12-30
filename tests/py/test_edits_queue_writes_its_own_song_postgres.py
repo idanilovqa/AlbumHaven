@@ -4,6 +4,7 @@ database."""
 from __future__ import annotations
 
 import asyncio
+import os
 import threading
 from pathlib import Path
 
@@ -66,6 +67,32 @@ def test_an_unchanged_album_is_written(waiting):
     _route, first, second, write = waiting
     assert write() == 1
     assert (_file_title(first), _file_title(second)) == (WRITTEN, TITLES[1])
+
+
+@pytest.mark.real_media_write_reservations
+def test_a_tag_another_program_changed_is_kept_though_the_files_size_and_time_are_as_before(waiting):
+    """Its spare room takes the longer title: only the tag tells. The library then opens the file again, whatever its
+    time says."""
+    from mutagen.id3 import ID3
+
+    route, first, _second, write = waiting
+    found = Path(first).stat()
+    tags = ID3(first)
+    tags["TIT2"].text = [f"{TITLES[0]} (Live)"]
+    tags.save(first, padding=lambda info: info.padding)
+    os.utime(first, ns=(found.st_atime_ns, found.st_mtime_ns))
+    assert (Path(first).stat().st_size, Path(first).stat().st_mtime_ns) == (found.st_size, found.st_mtime_ns)
+    before = {path: Path(path).read_bytes() for path in route.entries}
+
+    assert write() is None
+
+    assert {path: Path(path).read_bytes() for path in route.entries} == before, "no file was written"
+    assert [row["reason"] for row in _rows(
+        route.setup_url, "select reason from library.local_album_musicbrainz_correction_failures")] == [
+            f"{Path(first).name} is no longer the file the library read, so nothing of this album was written."]
+    assert [float(row["mtime"]) for row in _rows(route.setup_url, f"""
+        select metadata #>> '{{scan_cache,file_entry,mtime}}' as mtime from library.local_track_files
+        where private_path = '{first.replace("'", "''")}'""")] == [0.0]
 
 
 def test_files_that_changed_places_unseen_leave_the_album_unwritten_and_say_why(waiting):

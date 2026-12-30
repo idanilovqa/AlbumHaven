@@ -434,6 +434,25 @@ def test_album_details_rows_carry_the_latin_form_only_where_one_is_shown(no_fall
     assert [row["title"] for row in album["track_rows"]] == JAPANESE_TITLES[:5]
 
 
+def test_a_corrected_song_title_has_its_own_latin_form_and_the_tags_stays_beside_the_tag(monkeypatch):
+    from music_app.services import track_transliteration as module
+
+    readings = {"夜明け": "Yoake", "雪": "Yuki", "夢": "Yume"}
+    monkeypatch.setattr(module, "_romaji", readings.get)
+    connection = _Connection({"release_mbid": "r", "match_quality": "order_exact", "track_pairing": [],
+                              "track_order_differs": False, "disc_position": None, "media": [], "evidence": "jpn"})
+    # The tag is the title in Latin letters; another title; in its own script already; not corrected.
+    tags, shown = ["Yo-ake", "Snow", "焦燥", "夢", "Kiss"], ["夜明け", "雪", "夢", None, "Kiss!"]
+    rows = [{**row, "path": f"music/{number}.flac"} for number, row in enumerate(_tracks(tags))]
+    tracks = [{"path": row["path"], "title": row["title"], **({"display_title": title} if title else {})}
+              for row, title in zip(rows, shown)]
+    apply_track_transliterations(connection, {"track_rows": rows, "tracks": tracks}, album_id=7)
+    assert [track.get("display_title_transliteration") for track in tracks] == ["Yo-ake", "Yuki", "Yume", None, None]
+    assert tracks[0]["display_title_transliteration_language"] == "jpn"
+    assert [row.get("title_transliteration") for row in rows] == [None, None, None, "Yume", None]
+    assert connection.queries == 1 and [row["title"] for row in rows] == tags
+
+
 def test_an_album_of_latin_and_cyrillic_titles_asks_the_database_nothing(no_fallbacks):
     connection = _Connection(None)
     album = {"track_rows": _tracks(["Kiss", "Вокзал"])}

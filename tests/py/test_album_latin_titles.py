@@ -115,6 +115,18 @@ def test_the_albums_evidence_decides_the_reading(fallbacks):
     assert (connection.writes[0][1]["latin"], connection.writes[0][1]["key"]) == ("Tenmon", "tenmon")
 
 
+@pytest.mark.parametrize("tag, latin", [
+    ("Tenmon", "Tenmon"), ("TENMON", "TENMON"), ("Tenmonn", "Tenmonn"),
+    # Another title, a Cyrillic one and one that is no Latin form of it give way to the reading.
+    ("Heaven Gate", "Tenmon"), ("Тенмон", "Tenmon"), ("天门", "Tenmon"),
+])
+def test_a_corrected_title_shows_the_tag_it_replaces_where_that_is_its_latin_form(fallbacks, tag, latin):
+    connection = _Connection([{**_due("天門"), "tag_title": tag}], evidence="jpn")
+    refresh_album_latin_titles(connection, library_ids=[9], limit=25)
+    [(_sql, params)] = connection.writes
+    assert (params["title"], params["latin"]) == ("天門", latin)
+
+
 def test_an_album_title_with_no_known_form_keeps_a_null_row(fallbacks):
     connection = _Connection([_due("사랑")])
     refresh_album_latin_titles(connection, library_ids=[9], limit=25)
@@ -135,7 +147,7 @@ def test_nothing_due_writes_nothing(fallbacks):
 
 def test_a_row_is_due_when_its_title_or_source_changed_compared_as_stored_values_never_clocks():
     sql = " ".join(module._DUE_LATIN_ALBUM_TITLES_SQL.split())
-    assert "latin.source_title is distinct from albums.title" in sql
+    assert "latin.source_title is distinct from coalesce(albums.corrected_title, albums.title)" in sql
     assert ("latin.source_updated_at is distinct from greatest(decision.updated_at, transliteration.updated_at)"
             in sql)
     assert "latin.reading_evidence is distinct from" in sql
@@ -330,13 +342,14 @@ def test_cards_get_the_stored_latin_title_never_beside_a_corrected_title():
                                connect=lambda _url: connection)
     a, b, c, d = payload["groups"][0]["albums"]
     assert a["title_latin"] == "Tenmon" and "display_title" not in a
-    assert b["display_title"] == "Corrected" and "title_latin" not in b
+    assert b["display_title"] == "Corrected" and b["title_latin"] == "Tiān mén", "the form stored for the shown title"
     assert set(c) == {"key", "name", "album_artist"}, "an album with no Latin title carries no extra bytes"
     assert d["title_latin"] == "Tiān mén", "a corrected title equal to the tag still shows the tag's Latin form"
     [(sql, _params)] = connection.queries
     sql = " ".join(sql.split())
     assert ("left join library.local_album_latin_titles latin on latin.album_id = albums.id"
-            " and latin.source_title = albums.title and latin.latin is not null") in sql, "only a current form"
+            " and latin.source_title = coalesce(albums.corrected_title, albums.title) and latin.latin is not null"
+            ) in sql, "only a current form"
 
 
 # The migration -------------------------------------------------------------------------------

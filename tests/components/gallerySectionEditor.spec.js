@@ -16,8 +16,7 @@ async function mount(page, { width = 1280, height = 800, albums, sections = {}, 
   await page.setContent(`<!doctype html><html><body>
     <button id="types" style="position:fixed;right:20px;top:10px">Types</button>
     <div id="albums-scroll" style="position:absolute;inset:50px 0 0;overflow:auto"><div id="albums-spacer-top"></div><div id="artist-groups"></div><div id="albums-spacer-bottom"></div></div>
-    ${typesMenu.slice(0, typesMenu.indexOf('<div class="gallery-menu-divider"')).replace(/{%[^]*?%}|{{[^]*?}}/g, '')}
-      <button class="gallery-menu-action" type="button" data-gallery-customize="1" hidden>Customize</button></div>
+    ${typesMenu.slice(0, typesMenu.indexOf('{% set ')).replace(/{%[^]*?%}|{{[^]*?}}/g, '')}
     ${read('templates/partials/app-form-modal.html')
     .replace(/{% call action_button[^]*?%}([^]*?){% endcall %}/, '<button class="button ui-button ui-button--icon ui-button--medium action-button action-button--bare app-form-close" type="button" id="app-form-close" aria-label="Close">$1</button>')
     .replace(/{%[^]*?%}|{{[^]*?}}/g, '')}</body></html>`);
@@ -302,6 +301,31 @@ test('another artist opened from the same page never takes this artist\'s subsec
   await expect(page.locator('[data-gallery-customize]')).toBeHidden();
 });
 
+test('an artist found by a search has its sections, Customize and its types, other found artists stay out of the editor', async ({ page }) => {
+  await mount(page, { albums: DISCOGRAPHY, sections: EARLY });
+  const before = await headings(page);
+  await page.evaluate(() => {
+    state.view.query = 'lantern';
+    state.view.primary_artist_groups[0].albums.push({ ...state.view.primary_artist_groups[0].albums[0], key: 'boxed-1', name: 'Boxed Light', type_key: 'boxset', release_key: 'album:9000' });
+    state.view.artist_groups = [...state.view.primary_artist_groups,
+      { artist: 'Paper Lanterns', albums: [{ key: 'other-1', name: 'Other Light', year: '2001', type_key: 'live', release_key: 'album:9001' }] }];
+    renderArtistGroups();
+  });
+  expect(await headings(page)).toContain('Boxsets');
+  // The chosen artist keeps every heading it has without the search; no heading ever counts 0 albums.
+  for (const heading of before) expect(await headings(page)).toContain(heading);
+  expect((await page.locator('#artist-groups .artist-subsection-count').allTextContents()).filter((count) => /^0\b/.test(count.trim()))).toEqual([]);
+  await page.getByRole('button', { name: 'Types', exact: true }).click();
+  await expect(page.locator('[data-gallery-customize]')).toBeVisible();
+  await expect(page.locator('#gallery-album-types-menu [data-gallery-album-type="boxset"]')).toBeVisible();
+  // A search's plain list of several artists gives the editor the chosen artist's albums only.
+  expect(await page.evaluate(() => {
+    state.view.primary_artist_groups = [];
+    return gallerySectionEditorAlbums('sections').artist.map((album) => album.key);
+  })).toEqual(expect.arrayContaining(['boxed-1']));
+  expect(await page.evaluate(() => gallerySectionEditorAlbums('sections').artist.map((album) => album.key))).not.toContain('other-1');
+});
+
 test('a zoom keeps every section heading above its own albums', async ({ page }) => {
   await mount(page, { width: 390, height: 1400, albums: DISCOGRAPHY, sections: EARLY });
   const order = () => page.evaluate(() => [...document.querySelectorAll('#artist-groups .artist-subsection-title, #artist-groups .album-card')]
@@ -318,18 +342,18 @@ test('a zoom keeps every section heading above its own albums', async ({ page })
   expect(await order()).toEqual(settled);
 });
 
-test('Artist Family albums can be left out, and an album whose type changed asks for a review', async ({ page }) => {
+test('Artist Family albums can be left out, and an album whose type changed is in its new section with nothing asked', async ({ page }) => {
   await mount(page, { albums: DISCOGRAPHY, family: [{ key: 'Paper Songs', type_key: 'studio' }],
     sections: { ...EARLY, albums: { 'mb:Harbour Night': 1 } } });
   await open(page, 'Customize');
   await expect(card(page, 'Paper Songs')).toHaveCount(1);
   await page.getByRole('switch', { name: 'Include Artist Family albums' }).click();
   await expect(card(page, 'Paper Songs')).toHaveCount(0);
-  await expect(page.getByText('1 album changed type and left its subsection.', { exact: false })).toBeVisible();
-  await card(page, 'Harbour Night').click();
-  await page.getByRole('menuitem', { name: 'Not in a subsection' }).click();
-  await expect(page.getByText('changed type', { exact: false })).toHaveCount(0);
-  await expect(save(page)).toBeEnabled();
+  expect(await cards(lane(page, 'live/'))).toContain('Harbour Night');
+  expect(await cards(lane(page, 'studio_ep/1'))).not.toContain('Harbour Night');
+  await expect(page.getByRole('dialog').getByText(/changed type|review/i)).toHaveCount(0);
+  await expect(card(page, 'Harbour Night').locator('.status-badge')).toHaveCount(0);
+  await expect(save(page)).toBeDisabled();
 });
 
 test('Fix gives an unknown album its type, which moves it to that section of the gallery, and takes it back', async ({ page }) => {
@@ -346,6 +370,12 @@ test('Fix gives an unknown album its type, which moves it to that section of the
   await expect(page.getByRole('dialog')).toBeHidden();
   expect(await page.evaluate(() => window.requests)).toEqual([{ url: '/api/library/album-types', body: { albums: { 'Odd Tape': 'demo' } } }]);
   expect(await headings(page)).toEqual(['Studio & EP', 'Live Albums', 'Demos', 'Compilations']);
+  // Album Details opened from the gallery now reads the saved type in its header, not "ALBUM".
+  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/album-details-components.js') });
+  expect(await page.evaluate(() => {
+    const album = state.view.primary_artist_groups[0].albums.find(({ key }) => key === 'Odd Tape');
+    return albumDetailsReleaseType({ release_type: 'ALBUM', ...album });
+  })).toBe('Demo');
   // It was the last unknown album: the type cannot be filtered by, but Fix stays to change or take back the choice.
   await open(page, 'Fix unknown types');
   await expect(page.locator('[data-gallery-album-type="unknown"]')).toBeDisabled();
@@ -360,12 +390,82 @@ test('Fix gives an unknown album its type, which moves it to that section of the
   expect(await headings(page)).toEqual(['Studio & EP', 'Live Albums', 'Compilations', 'Unknown Type']);
 });
 
+test('one album listed outside the gallery gets its type in the same editor, which holds that album alone', async ({ page }) => {
+  await mount(page, { albums: DISCOGRAPHY });
+  await page.evaluate(() => {
+    window.loose = { key: 'Loose Tape', name: 'Loose Tape', album_artist: 'Paper Lanterns', year: '1988', type_key: 'unknown' };
+    window.chosen = openGalleryAlbumTypeEditor(window.loose);
+  });
+  await expect(page.getByRole('dialog')).toBeVisible();
+  expect(await cards(page.getByRole('dialog'))).toEqual(['Loose Tape']);
+  await card(page, 'Loose Tape').click();
+  await page.getByRole('menuitem', { name: 'Live', exact: true }).click();
+  expect(await cards(lane(page, 'live'))).toEqual(['Loose Tape']);
+  const saved = { type_key: 'live', release_key: 'album:9', type_chosen: true };
+  await page.evaluate((fields) => { window.respond = () => ({ status: 200, body: { albums: { 'Loose Tape': fields } } }); }, saved);
+  await save(page).click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  expect(await page.evaluate(() => window.requests)).toEqual([{ url: '/api/library/album-types', body: { albums: { 'Loose Tape': 'live' } } }]);
+  expect(await page.evaluate(() => window.chosen)).toEqual(saved);
+  expect(await page.evaluate(() => window.loose.type_key)).toBe('live');
+  // Cancel saves nothing and says so.
+  await page.evaluate(() => { window.chosen = openGalleryAlbumTypeEditor(window.loose); });
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect(await page.evaluate(() => window.chosen)).toBeNull();
+  expect(await page.evaluate(() => window.requests.length)).toBe(1);
+});
+
 test('the menu has no Unknown type and no Fix on a page without an unknown album or a chosen type', async ({ page }) => {
   await mount(page, { albums: DISCOGRAPHY.filter(({ type_key: type }) => type !== 'unknown') });
   await page.getByRole('button', { name: 'Types', exact: true }).click();
   await expect(page.locator('[data-gallery-album-type="live"]')).toBeEnabled();
   await expect(page.locator('[data-gallery-album-type="unknown"], [data-gallery-fix-types]')).toHaveCount(0);
 });
+
+// Every control in the editor is a shared component as its owner draws it: the editor's own sheet places them only.
+test('the editor restyles no shared control', async ({ page }) => {
+  expect(read('static/css/gallery-section-editor.css')).not.toMatch(/gallery-pick-card|utility-search-input|ui-button|action-button|gallery-switch|status-badge|on-page-alert|context-menu/);
+  await mount(page, { albums: DISCOGRAPHY, sections: EARLY });
+  await open(page, 'Customize');
+  const name = page.getByRole('textbox', { name: 'Subsection name' });
+  await expect(name).toHaveAttribute('class', 'utility-search-input');
+  const plain = await name.evaluate((input) => {
+    const other = input.parentElement.parentElement.appendChild(Object.assign(document.createElement('input'), { className: 'utility-search-input', type: 'text' }));
+    const weight = getComputedStyle(other).fontWeight;
+    other.remove();
+    return weight;
+  });
+  await expect(name).toHaveCSS('font-weight', plain);
+});
+
+// "Featured On" was the menu's last visible row and still had a line under it.
+for (const [name, width, palette] of [['PC, dark', 1280, 'midnight'], ['PC, light', 1280, 'paper'], ['phone, dark', 390, 'midnight'], ['phone, light', 390, 'paper']]) {
+  test(`the Album types menu draws a line only between two groups that show something (${name})`, async ({ page }, testInfo) => {
+    // Nothing here has a subsection or a loose track: the group after "Featured On" shows nothing.
+    await mount(page, { width, albums: DISCOGRAPHY });
+    await applyFixtureAppearance(page, { palette_id: palette, panel_index: 0 });
+    await page.getByRole('button', { name: 'Types', exact: true }).click();
+    const menu = page.locator('#gallery-album-types-menu');
+    const lines = () => menu.evaluate((node) => [...node.querySelectorAll('.gallery-menu-group')]
+      .filter((group) => getComputedStyle(group).display !== 'none' && getComputedStyle(group, '::before').content !== 'none')
+      .map((group) => [...group.children].find((child) => !child.hidden).textContent.trim().replace(/^✓/, '')));
+    await menu.evaluate((node) => { node.querySelectorAll('[data-open-non-album-tracks], [data-gallery-customize]').forEach((item) => { item.hidden = true; }); });
+    expect(await lines()).toEqual(['Featured On']);
+    const box = async (locator) => locator.boundingBox();
+    const featured = await box(menu.getByRole('button', { name: 'Featured On' }));
+    const whole = await box(menu);
+    // Under "Featured On" there is the menu's own padding and edge, nothing else.
+    expect(whole.y + whole.height - (featured.y + featured.height)).toBeLessThanOrEqual(10);
+    const picture = testInfo.outputPath('album-types-menu.png');
+    await menu.screenshot({ path: picture });
+    await testInfo.attach(`album-types-menu-${name}`, { path: picture, contentType: 'image/png' });
+    await menu.evaluate((node) => { node.querySelector('[data-gallery-customize]').hidden = false; });
+    expect(await lines()).toEqual(['Featured On', 'Customize']);
+    // A group that shows nothing between two that do leaves one line, not two.
+    await menu.evaluate((node) => { node.querySelector('[data-gallery-featured-on]').hidden = true; });
+    expect(await lines()).toEqual(['Customize']);
+  });
+}
 
 test.describe('touch', () => {
   test.use({ hasTouch: true });
@@ -393,12 +493,22 @@ test.describe('touch', () => {
     // Held at the bottom edge, the list scrolls down to the lane below the forty albums.
     const edge = await page.locator('#app-form-content').evaluate((node) => node.getBoundingClientRect().bottom - 30);
     await touch(page, 'touchMove', [[start[0], edge]]);
-    await expect.poll(() => page.locator('#app-form-content').evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(2);
+    // The list scrolls a few pixels a frame: on a busy computer the frames, and so the way down, take longer.
+    await expect.poll(() => page.locator('#app-form-content').evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop), { timeout: 20000 }).toBeLessThan(2);
     await touch(page, 'touchMove', [await middle(lane(page, 'studio_ep/1'))]);
     await expect(lane(page, 'studio_ep/1')).toHaveAttribute('data-gallery-lane-over', '');
     await touch(page, 'touchEnd', []);
     expect(await cards(lane(page, 'studio_ep/1'))).toEqual(['Record 0']);
     await expect(page.locator('[data-gallery-lane-menu]')).toBeHidden();
+  });
+
+  test('in Fix on a phone the albums without a type have one heading', async ({ page }) => {
+    await mount(page, { width: 390, height: 844, albums: DISCOGRAPHY });
+    await page.getByRole('button', { name: 'Types', exact: true }).tap();
+    await page.getByRole('button', { name: 'Fix unknown types' }).tap();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(lane(page, 'unknown')).toBeVisible();
+    await expect(page.getByRole('dialog').getByText('Unknown type', { exact: true })).toHaveCount(1);
   });
 
   test('on a phone a subsection is added, a swipe only scrolls, and albums go in by a held drag and by the menu', async ({ page }) => {
@@ -483,7 +593,63 @@ test('an album moved into a long lane is shown and focused there, past the first
   await card(page, 'Record 59').click();
   await page.getByRole('menuitem', { name: 'Early years' }).click();
   await expect(card(page, 'Record 59')).toBeFocused();
-  await expect(lane(page, 'studio_ep/1').locator('[data-gallery-lane-card]')).toHaveCount(56);
+  await expect(lane(page, 'studio_ep/1').locator('[data-gallery-lane-card]')).toHaveCount(49);
+  await expect(lane(page, 'studio_ep/1').getByRole('button', { name: 'Show 7 more' })).toBeVisible();
+});
+
+test('in Fix every type is a full section, an empty one its heading alone, and a drop moves one card and nothing else', async ({ page }) => {
+  const types = ['studio', 'ep', 'live', 'demo', 'compilation'];
+  await mount(page, { albums: Array.from({ length: 300 }, (_, at) => (at % 2
+    ? { key: `Chosen ${at}`, type_key: types[at % types.length], type_chosen: true, year: String(1900 + (at % 90)) }
+    : { key: `Unknown ${at}`, type_key: 'unknown', year: String(1900 + (at % 90)) })) });
+  await open(page, 'Fix unknown types');
+  const box = (key) => lane(page, key).boundingBox();
+  const [unknown, studio, single, boxset] = [await box('unknown'), await box('studio'), await box('single'), await box('boxset')];
+  expect(unknown.y).toBeLessThan(studio.y);
+  expect(studio.width).toBe(unknown.width);
+  expect([boxset.y, single.width < unknown.width / 2]).toEqual([single.y, true]);
+  await expect(lane(page, 'single')).toHaveText('Single');
+  await expect(lane(page, 'unknown')).toContainText('150 albums');
+
+  const name = (await cards(lane(page, 'unknown')))[0];
+  await card(page, name).evaluate((node) => { window.dragged = node; });
+  const drag = async (key) => {
+    const from = await middle(card(page, name));
+    await page.mouse.move(...from);
+    await page.mouse.down();
+    await page.mouse.move(from[0] + 10, from[1] + 10);
+    await expect(page.locator('.gallery-lane-ghost')).toHaveCount(1);
+    await lane(page, key).evaluate((node) => node.scrollIntoView({ block: 'center' }));
+    await page.mouse.move(...await middle(lane(page, key)));
+    await expect(lane(page, key)).toHaveAttribute('data-gallery-lane-over', '');
+    await page.evaluate(() => {
+      window.changes = { added: [], removed: [] };
+      window.watch = new MutationObserver((records) => records.forEach((record) => {
+        const list = (nodes) => [...nodes].filter((node) => node.nodeType === 1 && !node.matches('.gallery-lane-ghost'))
+          .map((node) => node.dataset.galleryLaneCard || node.className);
+        window.changes.added.push(...list(record.addedNodes));
+        window.changes.removed.push(...list(record.removedNodes));
+      }));
+      window.watch.observe(document.querySelector('[data-gallery-lanes]'), { childList: true, subtree: true });
+    });
+    await page.mouse.up();
+    return page.evaluate(() => { window.watch.disconnect(); return window.changes; });
+  };
+  await page.evaluate(() => { window.requests.length = 0; });
+  const next = await drag('single');
+  // The card itself, and the one album that takes its place on the first page of the long list it left.
+  expect(next.removed).toEqual([name]);
+  expect(next.added).toHaveLength(2);
+  expect(next.added).toContain(name);
+  expect(await cards(lane(page, 'single'))).toEqual([name]);
+  expect(await card(page, name).evaluate((node) => node === window.dragged && node === document.activeElement)).toBe(true);
+  await expect(lane(page, 'single')).toContainText('1 album');
+  await expect(lane(page, 'unknown')).toContainText('149 albums');
+  expect((await box('single')).width).toBe(unknown.width);
+  const back = await drag('boxset');
+  expect([back.removed, back.added]).toEqual([[name], [name]]);
+  await expect(lane(page, 'single')).toHaveText('Single');
+  expect(await page.evaluate(() => window.requests)).toEqual([]);
 });
 
 test('a Move menu longer than the screen scrolls inside itself and stays open', async ({ page }) => {

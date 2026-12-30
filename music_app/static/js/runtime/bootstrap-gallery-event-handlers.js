@@ -2626,6 +2626,11 @@ function isCompleteReusableSelectedArtistBrowseView(view, selectedArtist) {
     && albums.every((album) => !Boolean(album?.preview_only));
 }
 
+// An artist drawn from what is already loaded still needs its own sections: without them the server is asked once.
+function selectedArtistSectionsKnown(view) {
+  return typeof galleryArtistSections !== 'function' || Boolean(galleryArtistSections(view));
+}
+
 function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
   const query = String(state.view?.query || '').trim();
   const selectedArtist = String(nextView.selected_artist || '').trim();
@@ -2646,6 +2651,7 @@ function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
       state.view.search_context = { ...state.view.search_context, selected_artist_source: 'requested_artist' };
       if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     }
+    if (!selectedArtistSectionsKnown(state.view)) scheduleCachedSelectedArtistReconcile(nextView);
     return true;
   }
   const reusableSelectedArtistBrowseView = query
@@ -2672,7 +2678,7 @@ function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
       resetScrollForUserArtistSelection: true,
     });
     pushBrowserViewState(nextView);
-    if (options.forceFetch || !isCompleteReusableSelectedArtistBrowseView(
+    if (options.forceFetch || !selectedArtistSectionsKnown(state.view) || !isCompleteReusableSelectedArtistBrowseView(
       reusableSelectedArtistBrowseView,
       nextView.selected_artist,
     )) {
@@ -2688,7 +2694,8 @@ function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
   const optimisticRelatedArtists = Array.isArray(optimisticGroups.relatedArtists)
     ? optimisticGroups.relatedArtists
     : [];
-  const shouldSkipFetch = Boolean(optimisticGroups.skipFetch) && options.forceFetch !== true;
+  const shouldSkipFetch = Boolean(optimisticGroups.skipFetch) && options.forceFetch !== true
+    && selectedArtistSectionsKnown({ ...state.view, ...nextView });
   const optimisticArtistGroups = typeof buildSelectedArtistRuntimeArtistGroups === 'function'
     ? buildSelectedArtistRuntimeArtistGroups(nextView, optimisticPrimaryGroups, optimisticFamilyGroups)
     : [...optimisticPrimaryGroups, ...optimisticFamilyGroups];

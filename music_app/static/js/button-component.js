@@ -138,11 +138,36 @@
     const subject = String(options.subject || '').trim();
     const ariaLabel = subject ? `Open ${subject} on ${service.label}` : `Open on ${service.label}`;
     const iconOnly = options.variant === 'icon';
+    // variant 'text': the name alone, where the service's icon stands beside it in a place of its own.
+    const textOnly = options.variant === 'text';
     // text: the linked thing's own name in place of the service's (a band or release inside a sentence).
     const text = String(options.text || '').trim();
     return `<a class="ui-external-link ui-external-link--${escape(options.service)}${iconOnly ? ' ui-external-link--icon-only' : ''}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(ariaLabel)}"${iconOnly ? ` title="${escape(String(options.title || '').trim() || service.label)}"` : ''}>`
-      + '<span class="ui-external-link__icon" aria-hidden="true"></span>'
+      + (textOnly ? '' : '<span class="ui-external-link__icon" aria-hidden="true"></span>')
       + (iconOnly ? '' : `<span class="ui-external-link__text">${escape(text || service.label)}</span>`) + '</a>';
+  }
+
+  // A service's own search for a query, opened in a new tab. The address is built here from the query, never
+  // taken from a caller. `type` says what MusicBrainz and Discogs search for. Each shows its own icon and name.
+  const externalSearches = Object.freeze({
+    musicbrainz: { label: 'MusicBrainz',
+      url: (query, type) => `https://musicbrainz.org/search?query=${query}&type=${{ album: 'release_group', recording: 'recording', artist: 'artist' }[type] || 'release_group'}&method=indexed` },
+    discogs: { label: 'Discogs',
+      url: (query, type) => `https://www.discogs.com/search/?q=${query}&type=${{ album: 'release', recording: 'release', artist: 'artist' }[type] || 'release'}` },
+    google: { label: 'Google', url: (query) => `https://www.google.com/search?q=${query}` },
+    yandex: { label: 'Yandex', url: (query) => `https://yandex.com/search/?text=${query}` },
+  });
+
+  // size 'large': the bigger line a detail's "Search for it" uses.
+  function renderExternalSearchLink(options = {}) {
+    const service = externalSearches[options.service];
+    if (!service) throw new TypeError('Unknown search service.');
+    const query = String(options.query || '').trim();
+    if (!query) return '';
+    const large = options.size === 'large' ? ' ui-external-link--large' : '';
+    return `<a class="ui-external-link ui-external-link--${escape(options.service)} ui-external-link--search${large}" href="${escape(service.url(encodeURIComponent(query), options.type))}" target="_blank" rel="noopener noreferrer" aria-label="${escape(`Search ${service.label} for ${query}`)}">`
+      + '<span class="ui-external-link__icon" aria-hidden="true"></span>'
+      + `<span class="ui-external-link__text">${escape(service.label)}</span></a>`;
   }
 
   // Text Switch (owner 2026-11-18): one On/Off setting shown as text, On solid green.
@@ -238,7 +263,7 @@
     event.stopImmediatePropagation();
   }, true);
 
-  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, renderSwitch, renderRemovablePill, setDisabled, setBusy };
+  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderExternalSearchLink, renderTextSwitch, syncTextSwitch, renderSwitch, renderRemovablePill, setDisabled, setBusy };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (scope) scope.ButtonComponent = api;
 })(typeof window !== 'undefined' ? window : null);

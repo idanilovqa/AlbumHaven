@@ -67,6 +67,9 @@ ALBUM_CHILD_TABLES = frozenset(
         "ops.metadata_enrichment_jobs",
         # The Discogs edition that fits the album best (Delivery 4, 0530), compared again as the album is.
         "library.local_album_discogs_editions",
+        # The album's one type, made from its answers and the user's choice, and that choice, which is carried.
+        "library.local_album_types",
+        "library.local_album_type_choices",
         # The owner's choices on the album and the matcher's MusicBrainz release decisions.
         "app.album_ratings",
         "library.local_album_additional_artworks",
@@ -106,6 +109,10 @@ ALBUM_CHILD_TABLES = frozenset(
         # to while that one has no certain match. Each song's own sound (library.track_sounds) hangs on its track
         # and moves with it, so no song is asked again.
         "library.sound_lookups",
+        # When an album's recordings are next worked out (Delivery 5, 0560): moved tracks make their new album due.
+        "library.track_identity_albums",
+        # The library owner's wish for an album's identity tags as proposals (Delivery 5, 0561), carried by a move.
+        "library.track_identity_tag_requests",
     }
 )
 
@@ -284,14 +291,39 @@ CARRIED_TABLES = (
                  when=f"(held.state <> 'waiting' or held.free_signature is not null) and (not vacated.joined or {_most_files_asked('album_asked_at')})"),
     CarriedTable("library.genre_gaps", copied=("lacks", "found_at", "asked_at"), gives_way="own.asked_at is null",
                  when=f"held.asked_at is not null and (not vacated.joined or {_most_files_asked('genre_asked_at')})"),
+    # Without it the album's identity tags would leave the Edits Queue unsaid. The album alone is this table's key.
+    CarriedTable("library.track_identity_tag_requests", album="album_id",
+                 copied=("library_id", "requested_by_account_id", "requested_at")),
+    # The type the user chose for an album no source gives one. It never replaces what a source says of the successor.
+    CarriedTable("library.local_album_type_choices", album="album_id", copied=("album_type", "chosen_by", "chosen_at"),
+                 when="""not exists (select 1 from library.local_album_types types
+                      where types.album_id = vacated.successor_id and types.source in ('musicbrainz', 'discogs'))"""),
 )
+
+
+# An album without a release has its place in an artist's subsection by its own row's id (0601). The place names the
+# successor from now on, unless that one has a release or a place of its own.
+_CARRIED_SUBSECTION_PLACES_SQL = """update library.artist_subsection_albums carried set release_key = held.new_release_key
+    from (select distinct on (places.local_artist_id, vacated.successor_id)
+                 places.*, 'album:' || vacated.successor_id as new_release_key
+          from vacated join library.artist_subsection_albums places
+            on places.library_id = vacated.library_id and places.release_key = 'album:' || vacated.album_id
+          where coalesce((select types.release_key = 'album:' || types.album_id from library.local_album_types types
+                          where types.album_id = vacated.successor_id), true)
+          order by places.local_artist_id, vacated.successor_id, vacated.album_id) held
+    where carried.library_id = held.library_id and carried.local_artist_id = held.local_artist_id
+      and carried.release_key = held.release_key
+      and coalesce((select false from library.artist_subsection_albums own
+                    where own.library_id = held.library_id and own.local_artist_id = held.local_artist_id
+                      and own.release_key = held.new_release_key), true)"""
 
 
 def carry_statement(tables: Iterable[CarriedTable] = CARRIED_TABLES) -> str:
     """All of it as one statement, so the moved albums are looked up once. The successors' tags are compared again, with
     the pages and answers they have now."""
     carried = "".join(f",\n carried_{place} as ({table.statement()})" for place, table in enumerate(tables))
-    return f"""with vacated as materialized ({_MOVED_ALBUMS_SQL}){carried}
+    return f"""with vacated as materialized ({_MOVED_ALBUMS_SQL}){carried},
+        carried_places as ({_CARRIED_SUBSECTION_PLACES_SQL})
         insert into library.musicbrainz_correction_refresh_marks (album_id) select distinct successor_id from vacated"""
 
 

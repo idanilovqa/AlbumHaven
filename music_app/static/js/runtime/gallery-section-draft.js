@@ -1,7 +1,7 @@
 // The unsaved changes of the section editor (gallery-section-editor.js), with no page state. A draft holds what the
 // server sent (`base`) and the changes made since, so a save sends only those and a conflict can put them on a newer
 // version. Two drafts share one shape for the editor:
-//   lanes()            the groups shown: [{ title, parent, canAdd, lanes: [{ key, name, id, parent, editable, albums }] }]
+//   lanes()            the groups shown (the types are one, without a title): [{ title, parent, canAdd, lanes: [{ key, name, id, parent, editable, albums }] }]
 //   canMove(album, l)  the one rule for a drag, a touch and the Move menu; the server checks it again
 //   move(album, lane)  put the album there (in a subsection, with every copy of its release)
 //   changed(), problem(), request()  what Save needs
@@ -31,16 +31,12 @@ class GallerySubsectionDraft {
     return this.sections.find((section) => section.id === id) || null;
   }
 
-  // The subsection a release is assigned to, whether or not its album still belongs there.
-  assigned(album) {
+  // The subsection an album is shown in. One whose type changed after it was placed stands in its new section outside
+  // every subsection, as on the page; its place stays stored, so it is back there when the type is changed back.
+  placed(album) {
     const key = album.release_key;
-    return this.section(this.moves.has(key) ? this.moves.get(key) : this.base.albums[key]);
-  }
-
-  // An album whose type changed after it was assigned: its subsection is in another fixed section.
-  needsReview(album) {
-    const section = this.assigned(album);
-    return Boolean(section) && section.parent !== galleryAlbumSection(album);
+    const section = this.section(this.moves.has(key) ? this.moves.get(key) : this.base.albums[key]);
+    return section?.parent === galleryAlbumSection(album) ? section : null;
   }
 
   lanes(albums) {
@@ -50,16 +46,24 @@ class GallerySubsectionDraft {
       const parent = galleryAlbumSection(album);
       if (!parent || parent === 'unknown') return;
       parents.add(parent);
-      const section = this.needsReview(album) ? null : this.assigned(album);
+      const section = this.placed(album);
       const key = `${parent}/${section?.id ?? ''}`;
       if (!byLane.has(key)) byLane.set(key, []);
       byLane.get(key).push(album);
+    });
+    // Albums placed in a subsection that are not among the given ones (a search narrowed the page, the family is
+    // left out): a save names only the moves made, so they keep their place, and their lane says they are there.
+    const given = new Set(albums.map((album) => album.release_key));
+    const away = new Map();
+    Object.entries(this.base.albums).forEach(([key, id]) => {
+      if (!given.has(key) && !this.moves.has(key)) away.set(id, (away.get(id) || 0) + 1);
     });
     return GALLERY_ALBUM_SECTIONS.filter(({ key }) => parents.has(key)).map(({ key: parent, title }) => ({
       title, parent, canAdd: this.canAdd(),
       lanes: [{ id: null, name: 'Not in a subsection' }, ...this.sections.filter((section) => section.parent === parent)]
         .map(({ id, name }) => ({
           key: `${parent}/${id ?? ''}`, id, name, parent, editable: id !== null, albums: byLane.get(`${parent}/${id ?? ''}`) || [],
+          away: away.get(id) || 0,
         })),
     }));
   }
@@ -71,7 +75,7 @@ class GallerySubsectionDraft {
 
   canMove(album, lane) {
     if (!album.release_key || lane.parent !== galleryAlbumSection(album)) return false;
-    return this.needsReview(album) || (this.assigned(album)?.id ?? null) !== lane.id;
+    return (this.placed(album)?.id ?? null) !== lane.id;
   }
 
   move(album, lane) {
@@ -169,10 +173,6 @@ class GalleryAlbumTypeDraft {
     return this.moves.get(getAlbumRequestKey(album)) ?? album.type_key;
   }
 
-  needsReview() {
-    return false;
-  }
-
   canAdd() {
     return false;
   }
@@ -183,10 +183,7 @@ class GalleryAlbumTypeDraft {
       key, id: key, name: label, parent: '', editable: false, albums: own.filter((album) => this.type(album) === key),
     });
     const types = GALLERY_ALBUM_TYPES.filter(({ key }) => key !== 'unknown');
-    return [
-      { title: 'Unknown type', lanes: [lane(GALLERY_ALBUM_TYPES_BY_KEY.get('unknown'))] },
-      { title: 'Album types', lanes: types.map(lane) },
-    ];
+    return [{ lanes: [GALLERY_ALBUM_TYPES_BY_KEY.get('unknown'), ...types].map(lane) }];
   }
 
   canMove(album, lane) {

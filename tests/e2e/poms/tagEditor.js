@@ -235,7 +235,7 @@ export class TagEditor extends BasePage {
     this.newAlbumDialog = this.newAlbumOverlay.getByRole('dialog', { name: 'Saving makes a new album', exact: true });
     this.newAlbumSuggestions = this.newAlbumOverlay.locator('[data-new-album-suggestion]');
     this.newAlbumDiffers = this.newAlbumOverlay.locator('.musicbrainz-differs-list > li');
-    this.newAlbumActions = this.newAlbumOverlay.locator('#app-form-cancel, #app-form-submit, #app-form-alternate');
+    this.newAlbumActions = this.newAlbumOverlay.locator('#app-form-cancel, #app-form-alternate, #app-form-submit');
   }
 
   // The hint line under one field (``album``, ``album_artist`` or ``title``).

@@ -37363,6 +37363,19 @@ function buildAlbumTrackSectionsHtml(sections = []) {
       bodyHtml: section.bodyHtml, attributes: attributes(section.attributes), open: section.open !== false }))).join('')}</div></div>`;
 }
 
+
+
+function buildAlbumTrackTableHeaderHtml(config = {}) {
+  const reasons = (Array.isArray(config.albumProblem?.reasons) ? config.albumProblem.reasons : [])
+    .map((reason) => String(reason || '').trim()).filter(Boolean);
+  const trackPath = String(config.albumProblem?.trackPath || '').trim();
+  if (!reasons.length || !trackPath) return '';
+  return `<div class="album-track-table__header"><span class="album-track-table__header-actions">${buildTrackProblemLinkHtml({
+    trackPath, title: `${reasons.join(', ')}. Open this album in Problematic Files`,
+    ariaLabel: `Open this album in Problematic Files: ${reasons.join(', ')}`,
+  })}</span></div>`;
+}
+
 function buildAlbumTrackTableHtml(config = {}) {
   const groups = Array.isArray(config.groups) ? config.groups : [];
   const forceGroupLabels = Boolean(config.forceGroupLabels);
@@ -37438,7 +37451,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
-  return `<div class="album-track-table"${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+  return `<div class="album-track-table"${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${buildAlbumTrackTableHeaderHtml(config)}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
 }
 
 
@@ -70887,10 +70900,15 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     .reduce((total, group) => total + group.tracks.reduce((seconds, track) => (
       seconds + (Number.isFinite(track.durationSeconds) ? Math.max(0, track.durationSeconds) : 0)
     ), 0), 0);
+  const problemLabels = Array.isArray(album?.problem_labels) ? album.problem_labels : [];
   return buildAlbumTrackTableHtml({
     groups: componentGroups,
     albumRating: albumPreference.rating ?? null,
     optionalColumns: typeof SONG_INFO_COLUMN === 'undefined' ? [] : [SONG_INFO_COLUMN],
+
+    albumProblem: problemLabels.length
+      ? { reasons: problemLabels, trackPath: componentGroups.flatMap((group) => group.tracks || []).map((track) => track.path).find(Boolean) || '' }
+      : null,
 
     multiDisc: discGroups.length > 1,
     perDiscLengths: hasNamedLaterDisc,

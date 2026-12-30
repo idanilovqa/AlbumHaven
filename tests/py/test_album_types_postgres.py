@@ -9,7 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from music_app.services.album_types_postgres import ALBUM_TYPES, choose_album_types, project_album_types
+from music_app.services.album_types_postgres import (
+    ALBUM_TYPES, choose_album_types, project_album_type, project_album_types,
+)
 from music_app.services.artist_subsections_postgres import PARENT_SECTIONS, LayoutRejected, save_layout
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_artist_migration_postgres import leave_setup_database_migrated  # noqa: F401
@@ -199,11 +201,25 @@ def test_becoming_and_leaving_unknown_marks_the_album_for_problematic_files_with
     album = _album(library)
     marked = "select 1 from library.problematic_index_dirty_albums where album_id = %s"
     clear = "delete from library.problematic_index_dirty_albums where album_id = %s"
+
+    def labels():
+        with isolatedPostgres._connect(library.url) as connection:
+            return (_album_labels(connection, library.id, album.id) or {}).get("labels") or []
+
+    # Not matched: it has no type for that reason alone, so its missing match is the only thing said.
     _sql(library, clear, (album.id,))
     _decide(library, album)
-    assert _sql(library, marked, (album.id,))
-    with isolatedPostgres._connect(library.url) as connection:
-        assert _album_labels(connection, library.id, album.id)["labels"] == ["MBID: Unknown album type"]
+    assert _stored(library, album)[0] == "unknown" and _sql(library, marked, (album.id,))
+    assert "MBID: Unknown album type" not in labels()
+    # Matched with a release group that has no type: the type stays unknown, the album is marked, the label is there.
+    _sql(library, clear, (album.id,))
+    _decide(library, album, _group(library, None))
+    assert _stored(library, album)[0] == "unknown" and _sql(library, marked, (album.id,))
+    assert labels() == ["MBID: Unknown album type"]
+    # The match is taken away again, and the label with it.
+    _sql(library, clear, (album.id,))
+    _decide(library, album)
+    assert _sql(library, marked, (album.id,)) and "MBID: Unknown album type" not in labels()
     _sql(library, clear, (album.id,))
     assert choose_album_types(library.config, {album.key: "live"}, account_id=library.account, connect=library.connect) == {
         album.key: {"type_key": "live", "release_key": f"album:{album.id}", "type_chosen": True}}
@@ -225,6 +241,51 @@ def test_the_users_choice_outranks_a_later_answer_and_can_be_taken_back(library)
     _decide(library, album, _group(library, "Single"))
     assert _stored(library, album)[:3] == ("audiobook", "audiobook", "user")
     assert choose({album.key: None})[album.key]["type_key"] == "single"
+
+
+def _beside(library, blocked, *, then):
+    """Run `blocked` on a thread, wait until it waits for a lock, run `then`, and return what `blocked` answered."""
+    import threading
+    import time
+
+    answer = []
+    thread = threading.Thread(target=lambda: answer.append(blocked()))
+    thread.start()
+    deadline = time.monotonic() + 20
+    # Any role sees the locks of another; what another role's session waits for, it does not.
+    while not _sql(library, "select 1 from pg_locks join pg_stat_activity using (pid)"
+                   " where not granted and datname = current_database()"):
+        assert thread.is_alive() and time.monotonic() < deadline, "the second writer never waited for the first"
+        time.sleep(0.05)
+    then()
+    thread.join(30)
+    assert answer, "the second writer never finished"
+    return answer[0]
+
+
+def test_a_choice_and_a_source_s_answer_for_one_album_take_turns(library):
+    choose = lambda choices: choose_album_types(library.config, choices, account_id=library.account, connect=library.connect)
+    stays = lambda album: _sql(library, "select album_type from library.local_album_type_choices where album_id = %s", (album.id,))
+
+    # The source is first: its type is stored and the choice, which never saw it, is refused and stores nothing.
+    album, single = _album(library), _group(library, "Single")
+    _decide(library, album)
+    with isolatedPostgres._connect(library.url) as source:
+        source.execute("update library.local_album_musicbrainz_releases set state = 'release_group', diagnostic = null,"
+                       " release_group_mbid = %s where library_id = %s and album_key = %s", (single, library.id, album.key))
+        assert _beside(library, lambda: choose({album.key: "demo"}), then=source.commit) is None
+    assert (_stored(library, album)[0], _stored(library, album)[2], stays(album)) == ("single", "musicbrainz", [])
+
+    # The choice is first: it is stored and shown, and the source's answer is kept under it, not lost.
+    album, live = _album(library), _group(library, "Album", ["Live"])
+    _decide(library, album)
+    with isolatedPostgres._connect(library.url) as chooser:
+        chooser.execute("select library.lock_choosable_album_types(%s)", ([album.id],))
+        chooser.execute("insert into library.local_album_type_choices (album_id, album_type, chosen_by) values (%s, 'demo', %s)",
+                        (album.id, library.account))
+        _beside(library, lambda: _decide(library, album, live), then=chooser.commit)
+    assert (_stored(library, album)[0], _stored(library, album)[2]) == ("demo", "user")
+    assert choose({album.key: None})[album.key]["type_key"] == "live"
 
 
 def _save(library, artist, revision, sections, albums=None):
@@ -253,6 +314,18 @@ def test_a_layout_is_created_renamed_reassigned_and_deleted_as_one_save_each(lib
 
     saved, layout = _save(library, artist, 2, [{**early, "name": "Late"}])
     assert saved and layout["albums"] == {} and layout["revision"] == 3
+
+
+def test_a_save_that_names_one_album_leaves_every_other_placement_as_it_was(library):
+    artist = _artist(library)
+    first, second, third = (_typed(library, "Album", artist=artist) for _ in range(3))
+    _saved, layout = _save(library, artist, 0, [_section("a", "studio_ep", "Early"), _section("b", "studio_ep", "Late")],
+                           {first.release_key: "a", second.release_key: "b"})
+    early, late = layout["sections"]
+    # The page showed only the third album (a search narrowed it): the save names that one alone.
+    saved, layout = _save(library, artist, 1, [early, late], {third.release_key: early["id"]})
+    assert saved and layout["albums"] == {
+        first.release_key: early["id"], second.release_key: late["id"], third.release_key: early["id"]}
 
 
 def test_a_stale_save_writes_nothing_and_returns_the_stored_layout(library):
@@ -353,3 +426,32 @@ def test_the_runtime_role_reads_types_and_saves_choices_and_layouts(library):
         rights = connection.execute("select array(select kind from unnest(array['select', 'insert', 'update', 'delete',"
                                     " 'truncate']) kind where has_table_privilege('library.local_album_types', kind)) as kinds")
         assert rights.fetchone()["kinds"] == ["select"], "only the refresh writes types"
+
+
+def test_one_albums_own_payload_gets_the_type_the_user_chose_with_one_read(library):
+    album = _album(library)
+    _decide(library, album)
+    choose_album_types(library.config, {album.key: "single"}, account_id=library.account, connect=library.connect)
+    statements = []
+
+    class Counting:
+        def __init__(self, connection):
+            self.connection = connection
+
+        def __enter__(self):
+            self.opened = self.connection.__enter__()
+            return self
+
+        def __exit__(self, *raised):
+            return self.connection.__exit__(*raised)
+
+        def execute(self, statement, params):
+            statements.append(statement)
+            return self.opened.execute(statement, params)
+
+    detail = project_album_type(library.config, {"key": album.key}, connect=lambda url: Counting(library.connect(url)))
+    assert detail == {"key": album.key, "type_key": "single", "release_key": f"album:{album.id}", "type_chosen": True}
+    assert len(statements) == 1
+    # An entry that is no album of the library (a CUE sheet, a loose group) is left as it is.
+    assert project_album_type(library.config, {"key": "cue-sheet::none"}, connect=library.connect) == {"key": "cue-sheet::none"}
+    assert project_album_type(library.config, None, connect=library.connect) is None

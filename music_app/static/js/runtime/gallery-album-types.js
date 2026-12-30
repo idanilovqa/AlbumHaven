@@ -34,6 +34,12 @@ function galleryAlbumType(album = {}) {
   return GALLERY_ALBUM_TYPES_BY_KEY.has(album.type_key) ? album.type_key : '';
 }
 
+// The name of an album's stored type ("Single"): nothing while it has none, or its lookup found none.
+function galleryAlbumTypeLabel(album) {
+  const type = GALLERY_ALBUM_TYPES_BY_KEY.get(album?.type_key);
+  return type && type.key !== 'unknown' ? type.label : '';
+}
+
 function galleryAlbumSection(album = {}) {
   const type = GALLERY_ALBUM_TYPES_BY_KEY.get(album.type_key);
   return type ? type.section || type.key : '';
@@ -153,8 +159,9 @@ function groupGalleryAlbumsBySection(albums, layout = null) {
     });
 }
 
-// An artist's page is sectioned; the library, a search and the chronological view stay one run of albums.
+// Wherever one artist is shown it is sectioned, whatever led there (a search that found the artist included); the
+// library, a search without a chosen artist and the chronological view stay one run of albums.
 function showsGalleryAlbumSections(view = {}) {
-  return Boolean(String(view.selected_artist || '').trim()) && !String(view.query || '').trim()
+  return Boolean(String(view.selected_artist || '').trim())
     && String(view.selected_artist_family_display_mode ?? view.artist_page?.family_display_mode ?? 'grouped') !== 'chronological';
 }

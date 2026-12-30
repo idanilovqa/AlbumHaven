@@ -959,7 +959,14 @@ _ALBUM_KEYS_SQL = _active_library_cte() + """
 # The "Remote info update needed" reasons the comparison finds in a release, each its own
 # flag row (0415); other owners' reasons are rows of their own, never touched here.
 _COMPARED_FLAG_REASONS = "('credit_repeats_artist', 'part_number_style')"
-# Stored results whose album is no longer compared (within the refreshed albums), and its flag.
+# Tells open pages (0189) the albums whose release found by sound left the Edits Queue: of the rows ``gone``, those
+# ``left``. It names no album, and costs no event, where none did.
+_TELL_SOUND_RELEASES_SQL = f"""
+    select library.note_change(gone.library_id, null, 'sound_releases', 'sound_release_album_keys', array_agg(gone.album_key))
+    from {{gone}} gone where gone.kind = '{SOUND_KIND}' {{left}} group by gone.library_id;
+"""
+# Stored results whose album is no longer compared (within the refreshed albums), its flag, and the rows without stored
+# results: those of an album ``pruned`` here, whose results this statement still sees, too.
 _PRUNE_SQL = _active_library_cte() + f"""
     , pruned as (
       delete from library.local_album_musicbrainz_corrections stored
@@ -975,28 +982,22 @@ _PRUNE_SQL = _active_library_cte() + f"""
                         where albums.library_id = stored.library_id and albums.album_key = stored.album_key
                           and {_COMPARED})
       returning stored.library_id, stored.album_key
-    )
-    delete from library.musicbrainz_contribution_flags flags
-    using pruned
-    where flags.library_id = pruned.library_id and flags.album_key = pruned.album_key
-      and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason in {_COMPARED_FLAG_REASONS};
-"""
-# Tells open pages (0189) the albums whose release found by sound left the Edits Queue: of the rows ``gone``, those
-# ``left``. It names no album, and costs no event, where none did.
-_TELL_SOUND_RELEASES_SQL = f"""
-    select library.note_change(gone.library_id, null, 'sound_releases', 'sound_release_album_keys', array_agg(gone.album_key))
-    from {{gone}} gone where gone.kind = '{SOUND_KIND}' {{left}} group by gone.library_id;
-"""
-_PRUNE_ROWS_SQL = _active_library_cte() + """
-    , pruned as (
+    ), unflagged as (
+      delete from library.musicbrainz_contribution_flags flags
+      using pruned
+      where flags.library_id = pruned.library_id and flags.album_key = pruned.album_key
+        and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason in {_COMPARED_FLAG_REASONS}
+    ), rows_gone as (
       delete from library.local_album_musicbrainz_correction_rows correction
       using active_library
       where correction.library_id = active_library.library_id
         and correction.album_key = any(%(album_keys)s::text[])
-        and not exists (select 1 from library.local_album_musicbrainz_corrections stored
-                        where stored.library_id = correction.library_id and stored.album_key = correction.album_key)
+        and (not exists (select 1 from library.local_album_musicbrainz_corrections stored
+                         where stored.library_id = correction.library_id and stored.album_key = correction.album_key)
+             or exists (select 1 from pruned
+                        where pruned.library_id = correction.library_id and pruned.album_key = correction.album_key))
       returning correction.library_id, correction.album_key, correction.kind
-    )""" + _TELL_SOUND_RELEASES_SQL.format(gone="pruned", left="")
+    )""" + _TELL_SOUND_RELEASES_SQL.format(gone="rows_gone", left="")
 
 _STORE_SQL = f"""
     with incoming as (
@@ -3742,7 +3743,6 @@ class MusicBrainzCorrectionsPostgresRepository:
             # connection keeps the plan it makes of each. A batch's are planned for its own albums.
             connection.execute("set local plan_cache_mode = force_generic_plan")
         connection.execute(_PRUNE_SQL, {"album_keys": keys})
-        connection.execute(_PRUNE_ROWS_SQL, {"album_keys": keys})
         changed = {row["album_id"]: row for row in map(_row_mapping, connection.execute(
             _SIGNATURES_SQL, scope).fetchall()) if row["signature"] != row.get("stored_signature")}
         compared_albums = connection.execute(

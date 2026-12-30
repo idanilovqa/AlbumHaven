@@ -1723,7 +1723,7 @@ test('the live Album types menu starts with unavailable loose tracks disabled', 
   );
   assert.match(
     indexTemplateSource,
-    /\{% endfor %\}[\s\S]*?<div class="gallery-menu-divider"><\/div>[\s\S]*?data-gallery-featured-on="1"[^>]*aria-pressed="true"[\s\S]*?<div class="gallery-menu-divider"><\/div>[\s\S]*?data-open-non-album-tracks="1"/,
+    /\{% endfor %\}[\s\S]*?<div class="gallery-menu-group">[\s\S]*?data-gallery-featured-on="1"[^>]*aria-pressed="true"[\s\S]*?<div class="gallery-menu-group">[\s\S]*?data-open-non-album-tracks="1"/,
   );
   assert.match(
     indexTemplateSource,

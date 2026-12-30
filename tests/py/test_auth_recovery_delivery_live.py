@@ -333,9 +333,10 @@ def test_live_welcome_pass_reads_only_open_mail_from_its_index(auth_lock_invento
         nodes = [plans[0]]
         for node in nodes:
             nodes.extend(node.get("Plans", []))
-        scans = [node for node in nodes if "Relation Name" in node]
-        assert [node.get("Index Name") for node in scans] == ["mail_outbox_open_idx"], plans[0]
-        return found, scans[0]["Actual Rows"] + scans[0].get("Rows Removed by Filter", 0)
+        # The planner may walk the index or collect its rows in a bitmap: either way nothing else is read.
+        assert {node.get("Index Name") for node in nodes if not node.get("Plans")} == {"mail_outbox_open_idx"}, plans[0]
+        table_read, = [node for node in nodes if "Relation Name" in node]
+        return found, table_read["Actual Rows"] + table_read.get("Rows Removed by Filter", 0)
 
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute("""insert into app.mail_outbox

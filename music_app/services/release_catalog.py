@@ -625,6 +625,27 @@ class PostgresReleaseCatalog:
                      score_by = case when %(score)s::smallint is null then score_by else 'site' end
                    where id = %(id)s""", {"id": review_id, "verdict": verdict, "score": score})
 
+    def reviews_to_estimate(self, rated_on_page: Iterable[str], limit: int) -> list[dict[str, object]]:
+        """Reviews that print no rating, not yet asked about, the newest first. One whose own page may still print a
+        rating waits until that page was read."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """select id, url, site_id, artist, title from integration.release_reviews
+                   where estimate_checked_at is null and verdict = '' and score is null
+                     and (page_checked_at is not null or not (source = any(%s) or site_id is not null))
+                   order by posted desc, id desc limit %s""", (list(rated_on_page), limit)).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_estimate(self, review_id: int, estimate: tuple[str, int] | None) -> None:
+        """Keeps the estimate unless the site's own rating came in meanwhile."""
+        verdict, score = estimate or ("", None)
+        with self._connection() as connection:
+            connection.execute(
+                """update integration.release_reviews set estimate_checked_at = now(), verdict = %(verdict)s,
+                     score = %(score)s, score_by = case when %(score)s::smallint is null then '' else 'claude' end
+                   where id = %(id)s and verdict = '' and score is null""",
+                {"id": review_id, "verdict": verdict, "score": score})
+
     # --- older reviews, read once ------------------------------------------------------------------------------
 
     def archive_states(self) -> dict[str, dict[str, object]]:

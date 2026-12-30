@@ -31,7 +31,8 @@ from music_app.services.release_identity import artist_identity, core_title, dat
 from music_app.services.release_mentions import Post, candidate_titles, mentioned_albums, names_artist
 from music_app.services.release_newsletters import Mail, newsletter_mailbox, read_new_mail
 from music_app.services.release_review_archives import read_archives
-from music_app.services.release_review_pages import page_verdict, verdict_score
+from music_app.services.release_review_estimates import estimated_rating, estimates_client
+from music_app.services.release_review_pages import article_text, page_verdict, verdict_score
 from music_app.services.release_shops import (
     JUST_FOR_KICKS, SHOPIFY_SHOPS, WOOCOMMERCE_SHOPS, just_for_kicks_links, shopify_links, woocommerce_links,
 )
@@ -51,6 +52,8 @@ NEW_ALBUM_DAYS = 365
 # Sites that print a rating on the review's page and not in the feed.
 RATED_ON_PAGE = ("feed:NME Album Reviews", "feed:Rolling Stone Album Reviews", "feed:Clash Album Reviews")
 REVIEW_PAGES_PER_RUN = 300
+# Each costs a paid question to Claude; older reviews follow over the next days.
+REVIEW_ESTIMATES_PER_RUN = 100
 ALBUM_FACTS_PER_RUN = 200
 # This many refusals one after another end the step.
 ALBUM_FACTS_REFUSALS = 5
@@ -513,6 +516,26 @@ def refresh_releases(
         return rated
 
     source("review-pages", review_pages)
+
+    def review_estimates() -> int:
+        """A verdict in the review's own words, and a score, for reviews that print none."""
+        client, estimated = estimates_client(estimates_key), 0
+        for review in catalog.reviews_to_estimate(RATED_ON_PAGE, REVIEW_ESTIMATES_PER_RUN):
+            checkpoint()
+            pause(1.0)
+            try:
+                read = fetch_site_text if review["site_id"] else fetch_text
+                text = article_text(read(review["url"]))
+            except Exception:  # a page that is gone, or a site that refuses, says nothing about the next one
+                text = ""
+            estimate = estimated_rating(client, review["artist"], review["title"], text)
+            catalog.save_estimate(review["id"], estimate)
+            estimated += estimate is not None
+        return estimated
+
+    estimates_key = str(config.get("ALBUM_HAVEN_ANTHROPIC_API_KEY") or "").strip()
+    if estimates_key:
+        source("review-estimates", review_estimates)
 
     def fetch_picture(url: str) -> bytes | None:
         return fetch_remote_cover_bytes(url, user_agent=user_agent)[0]

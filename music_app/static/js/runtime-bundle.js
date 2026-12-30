@@ -78240,7 +78240,7 @@ function buildHomeShopAlbumHtml(album, scope = '') {
     ? ButtonComponent.renderButton({ size: 'small', label: `${more} more`, attributes: { 'data-home-shop-more': key } }) : '';
   const opens = Boolean(album.album_key || album.release_id);
   const openAttributes = `${album.release_id ? ` data-home-release-id="${Number(album.release_id)}"` : ''}${album.album_key ? ` data-home-local-album="${escapeHtml(album.album_key)}"` : ''}`;
-  const openButton = opens ? ButtonComponent.renderButton({ size: 'small', icon: 'album', label: 'Album page', className: 'home-shop-album__open', attributes: { 'data-home-album-open': '1' } }) : '';
+  const openButton = opens ? ButtonComponent.renderButton({ size: 'small', label: 'Album page', className: 'ui-button--sleeve home-shop-album__open', attributes: { 'data-home-album-open': '1' } }) : '';
   return `<article class="home-shop-album"${opens ? ` data-home-album-card${openAttributes}` : ''}><div class="home-shop-album__identity"><div class="home-shop-album__cover"${opens ? ' data-home-album-open' : ''}>${cover}</div><div class="home-shop-album__text"><strong class="home-shop-album__title">${escapeHtml(album.title || '')}</strong><span class="home-shop-album__artist">${escapeHtml(album.artist || '')}</span><span class="home-shop-album__date">${escapeHtml(homeShopDateLabel(album.date))}</span>${openButton}</div></div><div class="home-shop-album__editions"><ul>${editions}</ul>${moreButton}</div></article>`;
 }
 
@@ -78640,7 +78640,7 @@ function homeReviewDay(date, options) {
 function buildReviewVerdictHtml(review) {
   const verdict = String(review.verdict || '').trim();
   const score = Number.isInteger(review.score) ? review.score : null;
-  const common = score === null ? '' : `<span class="home-review-score" title="${review.score_by === 'claude' ? 'Estimated by Claude from the text of the review' : 'On the common scale of 0 to 100'}">${score}</span>`;
+  const common = score === null ? '' : `<span class="home-review-score" title="${review.score_by === 'claude' ? 'Estimated by Claude from the text of the review' : 'On the common scale of 0 to 100'}">${review.score_by === 'claude' ? '≈ ' : ''}${score}</span>`;
   return verdict || common ? `<p class="home-review-verdict"><span>${escapeHtml(verdict)}</span>${common}</p>` : '';
 }
 function buildReviewLinkHtml(review) {
@@ -78659,7 +78659,7 @@ function buildHomeReviewCardHtml(review) {
     sourceCategories: [], displayMode: 'cards',
   }).replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(homeReviewDay(review.date, thisYear ? { day: 'numeric', month: 'long' } : { day: 'numeric', month: 'short', year: 'numeric' }))}</span>`)
     .replace('<section class="album-card"', `<section class="album-card home-review-card" data-home-album-card${review.release_id ? ` data-home-release-id="${Number(review.release_id)}"` : ''}${review.album_key ? ` data-home-local-album="${escapeHtml(review.album_key)}"` : ''}`)
-    .replace(/<\/div>\s*<\/section>\s*$/, `<div class="home-review-foot"><span class="home-card-separator" aria-hidden="true"></span>${buildReviewVerdictHtml(review)}${buildReviewLinkHtml(review)}</div></div></section>`);
+    .replace(/<\/div>\s*<\/section>\s*$/, `${buildReviewVerdictHtml(review)}<div class="home-review-foot">${buildReviewLinkHtml(review)}</div></div></section>`);
 
   return withReleaseCountdown(card, addedReleaseCountdownTarget({ release_date: review.release_date }));
 }

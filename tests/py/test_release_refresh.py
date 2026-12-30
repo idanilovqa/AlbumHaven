@@ -22,6 +22,7 @@ class _SettledCatalog:
     """The later steps have nothing to do: archives read, ratings, album pages and covers known."""
     def archive_states(self): return {name: {"finished_at": TODAY} for name in release_review_archives.ARCHIVES}
     def reviews_to_check(self, _sources, _limit): return []
+    def reviews_to_estimate(self, _sources, _limit): return []
     def add_page_rows(self): return 0
     def pages_needing_facts(self, _limit): return []
     def releases_needing_covers(self, _limit): return []

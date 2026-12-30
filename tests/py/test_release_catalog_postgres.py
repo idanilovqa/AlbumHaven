@@ -334,6 +334,26 @@ def test_reviews_are_found_by_name_site_and_year_and_sorted_on_one_scale(catalog
     assert {"key": "feed:NME", "name": "NME"} in facets["sites"] and {2025, 2026} <= set(facets["years"])
 
 
+def test_a_review_without_a_rating_is_asked_about_once_and_the_sites_own_rating_wins(catalog, owned):
+    artist, account = owned["artist"], owned["adder"]
+    source = _review(artist, "Unrated", "", TODAY).source
+    catalog.upsert_reviews([_review(artist, "Unrated", "", TODAY), _review(artist, "Rated", "8 / 10", TODAY)])
+    waiting = lambda *on_page: [row for row in catalog.reviews_to_estimate(on_page, 1000) if row["artist"] == artist]  # noqa: E731
+    assert waiting(source) == [], "its own page may still print a rating"
+    [row] = waiting()
+    assert row["title"] == "Unrated"
+
+    catalog.save_estimate(row["id"], ("Truly majestic", 92))
+    assert waiting() == []
+    shown = lambda: next(review for review in catalog.list_reviews(account_id=account, query=artist)["reviews"]  # noqa: E731
+                         if review["title"] == "Unrated")
+    assert (shown()["verdict"], shown()["score"], shown()["score_by"]) == ("Truly majestic", 92, "claude")
+    catalog.upsert_reviews([_review(artist, "Unrated", "", TODAY)])
+    assert shown()["score_by"] == "claude", "reading the feed again keeps the estimate"
+    catalog.upsert_reviews([_review(artist, "Unrated", "7 / 10", TODAY)])
+    assert (shown()["verdict"], shown()["score"], shown()["score_by"]) == ("7 / 10", 70, "site")
+
+
 def test_a_reviewed_album_gets_a_page_of_its_own_which_no_release_list_shows(catalog, owned):
     artist, account, library = owned["artist"], owned["adder"], owned["library"]
     catalog.upsert_reviews([_review(artist, "Only Reviewed", "8 / 10", TODAY)])

@@ -281,6 +281,8 @@ class Config:
     ALBUM_HAVEN_RELEASE_MAIL_HOST = os.environ.get("ALBUM_HAVEN_RELEASE_MAIL_HOST", "imap.gmail.com").strip()
     ALBUM_HAVEN_RELEASE_MAIL_USER = os.environ.get("ALBUM_HAVEN_RELEASE_MAIL_USER", "").strip()
     ALBUM_HAVEN_RELEASE_MAIL_PASSWORD = os.environ.get("ALBUM_HAVEN_RELEASE_MAIL_PASSWORD", "").strip()
+    # Lets Claude give reviews that print no rating a word or two of their own text. Without a key none is asked.
+    ALBUM_HAVEN_ANTHROPIC_API_KEY = os.environ.get("ALBUM_HAVEN_ANTHROPIC_API_KEY", "").strip()
     MUSICBRAINZ_ENRICHMENT_ENABLED = (
         os.environ.get("MUSICBRAINZ_ENRICHMENT_ENABLED", "0").strip().lower()
         not in {"0", "false", "no"}

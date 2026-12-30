@@ -31,7 +31,7 @@ function homeReviewDay(date, options) {
 function buildReviewVerdictHtml(review) {
   const verdict = String(review.verdict || '').trim();
   const score = Number.isInteger(review.score) ? review.score : null;
-  const common = score === null ? '' : `<span class="home-review-score" title="${review.score_by === 'claude' ? 'Estimated by Claude from the text of the review' : 'On the common scale of 0 to 100'}">${score}</span>`;
+  const common = score === null ? '' : `<span class="home-review-score" title="${review.score_by === 'claude' ? 'Estimated by Claude from the text of the review' : 'On the common scale of 0 to 100'}">${review.score_by === 'claude' ? '≈ ' : ''}${score}</span>`;
   return verdict || common ? `<p class="home-review-verdict"><span>${escapeHtml(verdict)}</span>${common}</p>` : '';
 }
 function buildReviewLinkHtml(review) {

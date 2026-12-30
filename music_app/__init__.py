@@ -1076,11 +1076,19 @@ def create_asgi_app():
                 await run_in_threadpool(runner.start)
                 _app.state.background_runner = runner
                 try:  # the daily release refresh: one waiting job from the first start on
+                    from music_app.services.release_covers import ensure_release_covers_queued
                     from music_app.services.release_refresh import ensure_release_refresh_queued
 
                     await run_in_threadpool(ensure_release_refresh_queued, runtime.config)
+                    await run_in_threadpool(ensure_release_covers_queued, runtime.config)
                 except Exception as error:
                     runtime.logger.warning("Release refresh was not queued: %s", type(error).__name__)
+                try:  # Home's Recent follows Last.fm in the background too
+                    from music_app.services.recent_lastfm import ensure_recent_lastfm_queued
+
+                    await run_in_threadpool(ensure_recent_lastfm_queued, runtime.config)
+                except Exception as error:
+                    runtime.logger.warning("The Last.fm read for Recent was not queued: %s", type(error).__name__)
             except Exception:
                 runtime.logger.exception("The background runner could not start; background jobs wait for it.")
         _startup_timing(runtime.logger, "ready")

@@ -17,6 +17,7 @@ from PIL import Image
 
 from music_app.services import musicbrainz_http
 from music_app.services.cover_provider_discogs import discogs_api_get_json
+from music_app.services.release_genres import genre_for_tags
 from music_app.services.release_identity import artist_identity, core_title, date_precision, release_identity_key
 
 COVER_ART_ARCHIVE = "https://coverartarchive.org"
@@ -68,6 +69,8 @@ def musicbrainz_facts(artist: str, title: str, read: Callable[[str], Mapping[str
             "release_mbid": editions[0]["id"], "release_type": "EP" if group.get("primary-type") == "EP" else "Album",
             "release_date": dated[0] if dated else None, "date_precision": dated[1] if dated else None,
             "label": label, "tracks": tracks, "archive_cover": front,
+            "tags": [str(tag.get("name") or "") for tag in
+                     sorted(group.get("tags") or [], key=lambda tag: int(tag.get("count") or 0), reverse=True)],
         }
     return None
 
@@ -98,6 +101,7 @@ def discogs_facts(artist: str, title: str, read: Callable[..., Mapping[str, obje
             "release_type": "EP" if "EP" in (result.get("format") or ()) else "Album",
             "release_date": dated[0] if dated else None, "date_precision": dated[1] if dated else None,
             "label": _ARTIST_NUMBER.sub("", labels[0]) if labels else "",
+            "tags": [str(tag) for tag in [*(result.get("style") or []), *(result.get("genre") or [])]],
             "tracks": [{"disc": 1, "position": number, "title": str(track.get("title") or ""),
                         "length_seconds": _seconds(str(track.get("duration") or ""))}
                        for number, track in enumerate(tracks, start=1)],
@@ -136,9 +140,12 @@ def album_facts(
         if facts is None:
             facts = listed
         elif listed and listed["tracks"]:
-            facts = {**facts, "tracks": listed["tracks"], "label": facts["label"] or listed["label"]}
+            facts = {**facts, "tracks": listed["tracks"], "label": facts["label"] or listed["label"],
+                     "tags": facts["tags"] or listed["tags"]}
     if facts is None and busy is not None:
         raise busy
+    if facts is not None:
+        facts["genre"] = genre_for_tags(facts.pop("tags"))
     front = (facts or {}).get("archive_cover")
     if front and is_good_cover(fetch(f"{front}-500")):
         facts.update(cover_url=front, cover_thumbnail_url=f"{front}-500")

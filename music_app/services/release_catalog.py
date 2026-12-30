@@ -29,7 +29,7 @@ NEWSLETTER_READ_AGAIN_DAYS = 10
 
 _LIST_SQL = """
 select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.label,
-       c.track_count, c.length_seconds, c.cover_url <> '' as has_cover,
+       c.track_count, c.length_seconds, c.cover_url <> '' as has_cover, c.source, c.release_group_mbid,
        mine.release_id is not null as added, listed.release_id is not null as listed
 from integration.release_catalog c
 left join library.release_wants mine on mine.release_id = c.id and mine.library_id = %(library_id)s
@@ -43,7 +43,7 @@ limit %(limit)s
 
 _DETAIL_SQL = """
 select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.label,
-       c.track_count, c.length_seconds, c.cover_url <> '' as has_cover, c.tracks,
+       c.track_count, c.length_seconds, c.cover_url <> '' as has_cover, c.source, c.release_group_mbid, c.tracks,
        mine.release_id is not null as added, listed.release_id is not null as listed,
        c.hidden_reason <> 'page' or c.details_checked_at is not null as facts_known
 from integration.release_catalog c
@@ -56,9 +56,9 @@ where c.id = %(id)s
 _UPSERT_SQL = """
 insert into integration.release_catalog
   (identity_key, release_group_mbid, release_mbid, artist, title, release_date, date_precision, release_type,
-   genre, cover_url, cover_thumbnail_url)
+   genre, cover_url, cover_thumbnail_url, source)
 values (%(identity_key)s, %(release_group_mbid)s, %(release_mbid)s, %(artist)s, %(title)s, %(release_date)s,
-        %(date_precision)s, %(release_type)s, %(genre)s, %(cover_url)s, %(cover_thumbnail_url)s)
+        %(date_precision)s, %(release_type)s, %(genre)s, %(cover_url)s, %(cover_thumbnail_url)s, %(source)s)
 on conflict (identity_key) do update set
   release_group_mbid = coalesce(integration.release_catalog.release_group_mbid, excluded.release_group_mbid),
   release_mbid = coalesce(excluded.release_mbid, integration.release_catalog.release_mbid),
@@ -69,40 +69,68 @@ on conflict (identity_key) do update set
   genre = case when integration.release_catalog.hidden_reason = 'page' then excluded.genre else integration.release_catalog.genre end,
   release_type = case when integration.release_catalog.hidden_reason = 'page' then excluded.release_type
                       else integration.release_catalog.release_type end,
-  cover_url = case when excluded.cover_url <> '' then excluded.cover_url else integration.release_catalog.cover_url end,
-  cover_thumbnail_url = case when excluded.cover_thumbnail_url <> '' then excluded.cover_thumbnail_url
-                             else integration.release_catalog.cover_thumbnail_url end,
+  source = case when excluded.source <> '' then excluded.source else integration.release_catalog.source end,
+  -- A cover whose picture is stored stays.
+  cover_url = case when excluded.cover_url <> '' and integration.release_catalog.cover_ready_at is null
+                   then excluded.cover_url else integration.release_catalog.cover_url end,
+  cover_thumbnail_url = case when excluded.cover_thumbnail_url <> '' and integration.release_catalog.cover_ready_at is null
+                             then excluded.cover_thumbnail_url else integration.release_catalog.cover_thumbnail_url end,
   -- A changed edition has other tracks: look its details up again.
   details_checked_at = case when excluded.release_mbid is distinct from integration.release_catalog.release_mbid
                             then null else integration.release_catalog.details_checked_at end,
   updated_at = now()
 where (integration.release_catalog.hidden_reason = 'page'
+       or (integration.release_catalog.source = '' and excluded.source <> '')
        or (integration.release_catalog.release_date, integration.release_catalog.date_precision,
            integration.release_catalog.cover_url, integration.release_catalog.release_mbid)
           is distinct from
           (excluded.release_date, excluded.date_precision,
-           case when excluded.cover_url <> '' then excluded.cover_url else integration.release_catalog.cover_url end,
+           case when excluded.cover_url <> '' and integration.release_catalog.cover_ready_at is null
+                then excluded.cover_url else integration.release_catalog.cover_url end,
            coalesce(excluded.release_mbid, integration.release_catalog.release_mbid)))
   -- What a news post says never replaces what MusicBrainz lists.
   and (excluded.release_group_mbid is not null or integration.release_catalog.release_group_mbid is null)
 """
 
+_HIDE_DOUBLES_SQL = """
+with shown as materialized (
+    select c.id, split_part(c.identity_key, '|', 1) as artist_key, split_part(c.identity_key, '|', 2) as title_key,
+           c.release_date, c.track_count, c.length_seconds, length(c.title) as size,
+           not exists (select 1 from library.added_releases listed where listed.release_id = c.id) as unwanted
+    from integration.release_catalog c
+    where c.hidden_reason = '' and c.date_precision = 'day' and c.release_date >= %(since)s
+)
+update integration.release_catalog c set hidden_reason = 'double', updated_at = now()
+from shown extra
+where c.id = extra.id and extra.unwanted and exists (
+    select 1 from shown kept
+    where kept.artist_key = extra.artist_key and kept.release_date = extra.release_date
+      and (kept.unwanted, kept.size, kept.id) < (extra.unwanted, extra.size, extra.id)
+      and ((kept.track_count > 1 and kept.track_count = extra.track_count
+            and kept.length_seconds > 0 and kept.length_seconds = extra.length_seconds)
+           or extra.title_key = kept.artist_key || ' ' || kept.title_key
+           or kept.title_key = extra.artist_key || ' ' || extra.title_key))
+"""
+
 _SHOP_UPSERT_SQL = """
 insert into integration.release_shop_links
   (edition_key, shop, url, identity_key, artist, title, format, edition_name, release_date, listed_date,
-   image_url, preorder, site_id)
+   image_url, preorder, site_id, price, currency)
 values (%(edition_key)s, %(shop)s, %(url)s, %(identity_key)s, %(artist)s, %(title)s, %(format)s,
-        %(edition_name)s, %(release_date)s, %(listed_date)s, %(image_url)s, %(preorder)s, %(site_id)s)
+        %(edition_name)s, %(release_date)s, %(listed_date)s, %(image_url)s, %(preorder)s, %(site_id)s, %(price)s, %(currency)s)
 on conflict (edition_key, shop) do update set
   url = excluded.url, release_date = coalesce(excluded.release_date, integration.release_shop_links.release_date),
   listed_date = coalesce(integration.release_shop_links.listed_date, excluded.listed_date),
   image_url = case when excluded.image_url <> '' then excluded.image_url else integration.release_shop_links.image_url end,
-  preorder = excluded.preorder, seen_at = now()
+  -- Another picture is stored anew.
+  picture_ready_at = case when excluded.image_url in ('', integration.release_shop_links.image_url)
+                          then integration.release_shop_links.picture_ready_at end,
+  preorder = excluded.preorder, price = excluded.price, currency = excluded.currency, seen_at = now()
 """
 
 _SHOP_LIST_SQL = """
 select link.id, link.edition_key, link.shop, link.url, link.identity_key, link.artist, link.title, link.format,
-       link.edition_name, link.release_date, link.listed_date, link.image_url <> '' as has_image, link.preorder,
+       link.edition_name, link.release_date, link.listed_date, link.image_url <> '' as has_image, link.preorder, link.price, link.currency,
        album.id as release_id, coalesce(album.cover_url, '') <> '' as has_cover
 from integration.release_shop_links link
 left join integration.release_catalog album on album.identity_key = link.identity_key
@@ -140,6 +168,7 @@ _REVIEW_LIST_SQL = f"""
 select review.id, review.site_name, review.url, review.artist, review.title, review.verdict, review.score,
        review.score_by, review.posted, review.identity_key,
        album.id as release_id, coalesce(album.cover_url, '') <> '' as has_cover, album.release_date, album.date_precision,
+       coalesce(album.genre, '') as genre,
        mine.release_id is not null as added, listed.release_id is not null as listed
 from integration.release_reviews review
 left join integration.release_catalog album on album.identity_key = review.identity_key
@@ -238,13 +267,15 @@ def _may_take_out(row: Mapping[str, Any], may_remove: bool) -> bool:
 
 def _release_payload(row: Mapping[str, Any], *, may_remove: bool) -> dict[str, object]:
     release_id = int(row["id"])
-    cover = f"/home/releases/{release_id}/cover" if row["has_cover"] else ""
+    cover, group = f"/home/releases/{release_id}/cover" if row["has_cover"] else "", row["release_group_mbid"]
     return {
         "id": release_id, "artist": row["artist"], "title": row["title"],
         "date": row["release_date"].isoformat(), "date_precision": row["date_precision"],
         "type": row["release_type"], "genre": row["genre"], "label": row["label"],
         "track_count": row["track_count"], "length_seconds": row["length_seconds"],
         "cover_thumbnail_url": f"{cover}?size=thumb" if cover else "", "cover_url": cover,
+        "source": row["source"] or ("MusicBrainz" if group else ""),
+        "source_url": f"https://musicbrainz.org/release-group/{group}" if group and not row["source"] else "",
         "added": bool(row["added"]), "can_remove": _may_take_out(row, may_remove),
     }
 
@@ -333,7 +364,8 @@ class PostgresReleaseCatalog:
             if edition is None:
                 edition = editions[key] = {"format": row["format"], "name": row["edition_name"], "shops": []}
                 album["editions"].append(edition)
-            edition["shops"].append({"shop": row["shop"], "url": row["url"]})
+            edition["shops"].append({"shop": row["shop"], "url": row["url"],
+                                     "price": str(row["price"]) if row["price"] else "", "currency": row["currency"]})
         return list(albums.values())
 
     # --- reviews and a member's own sites ----------------------------------------------------------------------
@@ -363,7 +395,7 @@ class PostgresReleaseCatalog:
             local = _local_album_keys(connection, rows, library_id)
         return {"more": more, "reviews": [{
             **_review_payload(row), "release_id": row["release_id"], "album_key": local.get(row["identity_key"], ""),
-            "added": row["added"], "can_remove": _may_take_out(row, may_remove),
+            "added": row["added"], "can_remove": _may_take_out(row, may_remove), "genre": row["genre"],
             "release_date": row["release_date"].isoformat() if row["date_precision"] == "day" else "",
             "image_url": f"/home/releases/{row['release_id']}/cover?size=thumb" if row["has_cover"] else "",
         } for row in rows]}
@@ -576,7 +608,7 @@ class PostgresReleaseCatalog:
         changed = 0
         with self._connection() as connection:
             for release in releases:
-                changed += connection.execute(_UPSERT_SQL, dict(release)).rowcount
+                changed += connection.execute(_UPSERT_SQL, {"source": "", **release}).rowcount
         return changed
 
     def listed_by_musicbrainz(self, identity_keys: Iterable[str]) -> set[str]:
@@ -710,7 +742,9 @@ class PostgresReleaseCatalog:
         with self._connection() as connection:
             rows = connection.execute(
                 """select id, artist, title, release_date from integration.release_catalog
-                   where hidden_reason = 'page' and details_checked_at is null order by release_date desc, id desc limit %s""",
+                   where hidden_reason = 'page' and (details_checked_at is null
+                     or (genre = '' and details_checked_at < now() - interval '30 days'))
+                   order by details_checked_at nulls first, release_date desc, id desc limit %s""",
                 (limit,)).fetchall()
         return [dict(row) for row in rows]
 
@@ -726,12 +760,13 @@ class PostgresReleaseCatalog:
                      release_mbid = coalesce(%(release_mbid)s::uuid, release_mbid), release_type = %(release_type)s,
                      release_date = coalesce(%(release_date)s, release_date),
                      date_precision = coalesce(%(date_precision)s, date_precision), label = %(label)s,
+                     genre = coalesce(nullif(%(genre)s, ''), genre),
                      cover_url = case when cover_url = '' then %(cover_url)s else cover_url end,
                      cover_thumbnail_url = case when cover_url = '' then %(cover_thumbnail_url)s else cover_thumbnail_url end,
                      tracks = %(tracks)s::jsonb, track_count = %(track_count)s, length_seconds = %(length_seconds)s
                    where id = %(id)s""",
                 {**{key: facts.get(key) for key in ("release_mbid", "release_date", "date_precision")},
-                 **{key: facts.get(key) or "" for key in ("label", "cover_url", "cover_thumbnail_url")},
+                 **{key: facts.get(key) or "" for key in ("label", "genre", "cover_url", "cover_thumbnail_url")},
                  "release_type": facts.get("release_type") or "Album", "id": release_id,
                  "tracks": json.dumps(tracks) if tracks else None, "track_count": len(tracks) or None,
                  "length_seconds": sum(int(track.get("length_seconds") or 0) for track in tracks) or None})
@@ -747,8 +782,11 @@ class PostgresReleaseCatalog:
                        select image_url from integration.release_reviews review
                        where review.identity_key = c.identity_key and image_url <> '') as pictures
                    from integration.release_catalog c
-                   where c.cover_url = '' and (c.cover_checked_at is null or c.cover_checked_at < now() - interval '30 days')
-                   order by c.cover_checked_at nulls first, c.release_date desc, c.id desc limit %s""", (limit,)).fetchall()
+                   where c.cover_url = '' and c.hidden_reason in ('', 'page')
+                     and (c.cover_checked_at is null or c.cover_checked_at < now()
+                          - case when c.release_date > current_date - 14 then interval '2 days' else interval '30 days' end)
+                   order by c.hidden_reason, c.cover_checked_at nulls first, abs(c.release_date - current_date), c.id
+                   limit %s""", (limit,)).fetchall()
         return [dict(row) for row in rows]
 
     def save_cover(self, release_id: int, url: str) -> None:
@@ -757,6 +795,54 @@ class PostgresReleaseCatalog:
                 """update integration.release_catalog set cover_checked_at = now(),
                      cover_url = case when %(url)s <> '' then %(url)s else cover_url end where id = %(id)s""",
                 {"id": release_id, "url": url})
+
+    def pictures_to_store(self, limit: int) -> list[dict[str, object]]:
+        """Covers whose card picture is not stored, or soon leaves its store (30 days); the listed albums first."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """select id, artist, title, coalesce(nullif(cover_thumbnail_url, ''), cover_url) as url
+                   from integration.release_catalog
+                   where cover_url <> '' and hidden_reason in ('', 'page')
+                     and (cover_ready_at is null or cover_ready_at < now() - interval '25 days')
+                     and (cover_tried_at is null or cover_tried_at < now() - interval '1 hour')
+                   order by hidden_reason, abs(release_date - current_date), id limit %s""", (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def shop_pictures_to_store(self, limit: int) -> list[dict[str, object]]:
+        """The same for the shops' own pictures, which stand where an album has no cover."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """select link.id, link.image_url as url from integration.release_shop_links link
+                   where link.image_url <> ''
+                     and (link.picture_ready_at is null or link.picture_ready_at < now() - interval '25 days')
+                     and (link.picture_tried_at is null or link.picture_tried_at < now() - interval '1 hour')
+                     and not exists (select 1 from integration.release_catalog c
+                                     where c.identity_key = link.identity_key and c.cover_url <> '')
+                   order by link.id desc limit %s""", (limit,)).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_shop_picture_stored(self, link_id: int, *, stored: bool) -> None:
+        with self._connection() as connection:
+            connection.execute(
+                """update integration.release_shop_links set picture_tried_at = now(),
+                     picture_ready_at = case when %s then now() else picture_ready_at end where id = %s""", (stored, link_id))
+
+    def save_picture_stored(self, release_id: int, *, stored: bool, other_url: str = "") -> None:
+        """The card's picture is stored, or could not be read; `other_url` is where another copy of it was found."""
+        with self._connection() as connection:
+            connection.execute(
+                """update integration.release_catalog set cover_tried_at = now(),
+                     cover_ready_at = case when %(stored)s then now() else cover_ready_at end,
+                     cover_url = case when %(url)s <> '' then %(url)s else cover_url end,
+                     cover_thumbnail_url = case when %(url)s <> '' then '' else cover_thumbnail_url end
+                   where id = %(id)s""", {"id": release_id, "stored": stored, "url": other_url})
+
+    def hide_doubles(self) -> int:
+        """One card for an album listed twice under slightly different names (owner, 2026-12-30): the same artist and
+        day, and the same tracks and length, or a title that only adds the artist's name. The wanted one stays, else
+        the one with the shorter title."""
+        with self._connection() as connection:
+            return connection.execute(_HIDE_DOUBLES_SQL, {"since": date.today() - timedelta(days=NEW_RELEASE_DAYS)}).rowcount
 
     def member_sites_to_read(self) -> list[dict[str, object]]:
         with self._connection() as connection:

@@ -173,30 +173,3 @@ test('Album Details keeps the Gallery header offset and tightens its identity li
   expect(Number.parseFloat(styles.headerIdentityGap)).toBeLessThanOrEqual(3);
   expect(Number.parseFloat(styles.identityGap)).toBeLessThanOrEqual(3);
 });
-
-// A phone hides the Album Details header, so a remote album's one library action stands under its cover there.
-for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
-  test(`mobile ${layout} keeps a remote album's library button on screen, above its tracks`, async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 720 });
-    await page.setContent(`<style>body{margin:0}</style><main class="shell-main-surface"><header id="mobile-page-header" class="mobile-page-header"><div class="gallery-bar__context"><h1 class="gallery-bar__title">Salt</h1></div></header>
-      <section id="track-modal" class="is-mobile-page"><div class="track-modal-header"></div><div class="track-modal-body"><div id="track-modal-cover" class="track-modal-cover"><div class="track-modal-cover-shell" style="width:220px;height:220px;background:#345"></div></div><div id="tracks">Tracks</div></div></section></main>`);
-    for (const file of ['button-component.css', 'runtime/album-details-components.css', 'runtime/track-modal-and-lightbox.css', 'mobile-layout.css']) await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
-    await page.addScriptTag({ content: 'function escapeHtml(v){return String(v || "");} function usesMobilePageLayout(){return true;}' });
-    for (const file of ['alert-components.js', 'gallery-main-components.js', 'album-details-components.js', 'mobile-navigation.js']) await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
-    const draw = (id, action = '') => page.evaluate(([layoutName, key, actionsHtml]) => {
-      document.documentElement.setAttribute('data-album-details-layout', layoutName);
-      document.querySelector('.track-modal-header').innerHTML = buildAlbumDetailsHeaderHtml({ layout: layoutName, album: 'Salt', releaseType: 'ALBUM', sourceMarkersHtml: '', actionsHtml });
-      syncMobileAlbumComposition({ key, name: 'Salt', album_artist: 'Gypsum Quay' });
-    }, [layout, id, action]);
-    await draw('home-release:7', '<button type="button" class="ui-button ui-button--small album-details-release-library" data-release-library="7">Add to Library</button>');
-    const button = page.getByRole('button', { name: 'Add to Library' });
-    await expect(button).toHaveCount(1);
-    await expect(button).toBeVisible();
-    const [box, cover, tracks] = await Promise.all([button, page.locator('#track-modal-cover'), page.locator('#tracks')].map(node => node.boundingBox()));
-    expect(box.y, 'under the cover').toBeGreaterThanOrEqual(cover.y + cover.height);
-    expect(box.y + box.height, 'above the tracks').toBeLessThanOrEqual(tracks.y);
-    // The next album is a local one: the button goes with the album it belonged to.
-    await draw('local-album');
-    await expect(page.locator('.album-details-release-library')).toHaveCount(0);
-  });
-}

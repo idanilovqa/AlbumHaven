@@ -21776,6 +21776,22 @@
       "proof": "static"
     },
     {
+      "id": "py:services/recent_lastfm.py#run_recent_lastfm_job",
+      "action": "The worker reads what one connected account played in another player since its last read; each account every five minutes",
+      "entrypoints": [
+        "py:music_app/services/recent_lastfm.py#run_recent_lastfm_job:worker:job:job recent-lastfm-plays"
+      ],
+      "owners": [
+        "music_app/services/recent_lastfm.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/relation_projection_postgres.py#_cancel_active_connection_on_request.<locals>.cancel_active_connection",
       "action": "Cancel the active relation projection query when cancellation is requested",
       "entrypoints": [
@@ -21939,6 +21955,22 @@
         "BI-08"
       ],
       "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/release_covers.py#run_release_covers_job",
+      "action": "One bounded round that finds missing covers of Home albums and stores their card pictures: 24 searches, 48 pictures, 48 shop pictures",
+      "entrypoints": [
+        "py:music_app/services/release_covers.py#run_release_covers_job:worker:job:job releases.covers"
+      ],
+      "owners": [
+        "music_app/services/release_covers.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
       "proof": "static"
     },
     {

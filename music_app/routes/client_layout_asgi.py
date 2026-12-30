@@ -106,7 +106,9 @@ def refresh_recent_from_lastfm(request: Request) -> JSONResponse:
     library_id = _library_scope(actor, "library.browse.read", None)
     if library_id is None or actor.account_id is None:
         return JSONResponse({"new_plays": 0}, headers=_NO_STORE)
-    reader = getattr(request.app.state, "recent_lastfm_plays", None) or RecentLastfmPlays(_policy_config(request))
+    # The sign-in settings alone know nothing of Last.fm: its keys are in the app's own.
+    reader = getattr(request.app.state, "recent_lastfm_plays", None) or RecentLastfmPlays(
+        {**request.app.state.config, **_policy_config(request)})
     try:
         new_plays = reader.refresh(account_id=actor.account_id, library_id=library_id)
     except Exception as error:

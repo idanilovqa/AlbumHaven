@@ -17,7 +17,7 @@ const album = (number, seconds) => ({ key: `local::${number}`, name: `Album ${nu
 async function openHome(page, { width, name = 'Listener' }) {
   await page.setViewportSize({ width, height: 844 });
   await page.route('http://home.test/home/shop-editions', route => route.fulfill({ json: { ok: true, albums: [
-    { artist: 'Gypsum Quay', title: 'Salt', release_id: 7, date: '2027-01-20', image_url: '/gone.jpg', preorder: true, editions: [{ format: 'LP', name: 'LP', shops: [{ shop: 'Burning Shed', url: 'https://example.test/a' }] }] },
+    { artist: 'Gypsum Quay', title: 'Salt', release_id: 7, date: '2027-01-20', image_url: '/gone.jpg', preorder: true, editions: [{ format: 'LP', name: 'LP', shops: [{ shop: 'Burning Shed', url: 'https://example.test/a', price: '22.99', currency: 'EUR' }] }] },
     { artist: 'Gypsum Quay', title: 'Lime', date: '2027-01-21', image_url: '', preorder: true, editions: [{ format: 'CD', name: 'CD', shops: [{ shop: 'Just For Kicks', url: 'https://example.test/b' }] }] },
   ] } }));
   await page.route('http://home.test/gone.jpg', route => route.fulfill({ status: 502, body: '' }));
@@ -118,7 +118,7 @@ for (const width of [1660, 1100, 390]) {
     await vinyl.click();
     await expect(vinyl).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.home-shop-album')).toHaveCount(1);
-    await expect(page.locator('.home-shop-tag')).toHaveText(['Burning Shed']);
+    await expect(page.locator('.home-shop-tag')).toHaveText(['€22.99Burning Shed']);
     const album = await page.locator('.home-shop-album').boundingBox();
     const host = await page.locator('#mobile-home').boundingBox();
     expect(album.width).toBeLessThanOrEqual(880);
@@ -146,7 +146,7 @@ test('a Recent card shows its length in hours from one hour on, and its plays un
 });
 
 for (const width of [1660, 1100, 390]) {
-  test(`Reviews keeps its search, site, year and order in the header at ${width} px, and shows a rating on one scale`, async ({ page }) => {
+  test(`Reviews keeps its search, site, year and order in the header at ${width} px, and shows only the site's own rating`, async ({ page }) => {
     await openHome(page, { width });
     await page.getByRole('tab', { name: 'Reviews' }).click();
     const controls = page.locator('[data-home-controls="reviews"]');
@@ -157,12 +157,13 @@ for (const width of [1660, 1100, 390]) {
     const tabs = await page.getByRole('tablist', { name: 'Home sections' }).boundingBox();
     const searchBox = await controls.locator('.home-section-search').boundingBox();
     const yearBox = await controls.locator('.home-section-dropdown').nth(1).boundingBox();
-    expect(searchBox.width, 'a small search field').toBeCloseTo(190, 0);
+    expect(searchBox.width, 'a small search field').toBeCloseTo(210, 0);
     expect(yearBox.width).toBeCloseTo(132, 0);
     expect(Math.abs((searchBox.y + searchBox.height / 2) - (yearBox.y + yearBox.height / 2)), 'one line').toBeLessThanOrEqual(2);
     expect(yearBox.y + yearBox.height, 'inside the header').toBeLessThanOrEqual(bar.y + bar.height + 0.5);
     if (width === 1660) expect(searchBox.x, 'to the right of the tabs').toBeGreaterThanOrEqual(tabs.x + tabs.width);
-    await expect(page.locator('.home-review-card').first().locator('.home-review-verdict')).toHaveText('Strongly recommended95');
+    await expect(page.locator('.home-review-card').first().locator('.home-review-verdict')).toHaveText('Strongly recommended');
+    await expect(page.locator('#mobile-home'), 'the common scale is never shown').not.toContainText(/\/ ?100|\b95\b/);
     await expect(page.locator('.home-review-card .release-countdown')).toHaveCount(1);
     await expect(page.locator('.home-review-link').first()).toHaveAttribute('href', 'https://example.test/1');
     // The rating belongs to the album's own lines; only the source stands under the separator.
@@ -170,14 +171,55 @@ for (const width of [1660, 1100, 390]) {
     await expect(foot).toHaveText('Louder');
     const rating = await page.locator('.home-review-verdict').first().boundingBox();
     expect(rating.y + rating.height, 'the rating above the separator').toBeLessThanOrEqual((await foot.boundingBox()).y);
-    const score = await page.locator('.home-review-score').first().boundingBox();
-    expect(score.height, 'the scale stays on one line').toBeLessThanOrEqual(20);
 
     await year.click();
     await page.locator('#home-review-year-menu').getByRole('button', { name: '2025' }).click();
     await expect(year).toHaveValue('2025');
     await expect(page.locator('.home-review-card h3')).toHaveText(['Review 3']);
     await expect(search).toBeVisible();
+  });
+}
+
+// Every list of Home's header opens under its own field and as wide, on every tab (owner, 2026-12-30).
+for (const width of [1660, 390]) {
+  test(`every dropdown opens under its own field at ${width} px, and closes with its tab`, async ({ page }) => {
+    await openHome(page, { width });
+    for (const [tab, labels] of [['Recent', ['Recent period']], ['Shop editions', ['Sort shop editions']], ['Reviews', ['Review site', 'Review year', 'Sort reviews']]]) {
+      await page.getByRole('tab', { name: tab }).click();
+      for (const label of labels) {
+        const field = page.getByRole('combobox', { name: label });
+        await field.click();
+        const menu = page.locator('.gallery-anchored-menu:not([hidden])');
+        await expect(menu).toHaveCount(1);
+        const [fieldBox, menuBox] = [await field.boundingBox(), await menu.boundingBox()];
+        expect(Math.abs(menuBox.x - fieldBox.x), `${label} starts with its field`).toBeLessThanOrEqual(2);
+        expect(Math.abs(menuBox.width - fieldBox.width), `${label} is as wide as its field`).toBeLessThanOrEqual(2);
+        expect(Math.abs(menuBox.y - fieldBox.y - fieldBox.height), `${label} hangs from its field`).toBeLessThanOrEqual(2);
+        await page.evaluate(() => closeGalleryMainSurface(false, { immediate: true }));
+      }
+    }
+    await page.getByRole('combobox', { name: 'Sort reviews' }).click();
+    await page.evaluate(() => showHomeSection('new'));
+    await expect(page.locator('.gallery-anchored-menu:not([hidden])')).toHaveCount(0);
+  });
+
+  test(`Shop editions has a search that stays in view at ${width} px`, async ({ page }) => {
+    await openHome(page, { width });
+    await page.getByRole('tab', { name: 'Shop editions' }).click();
+    const search = page.getByRole('searchbox', { name: 'Search shop editions' });
+    await search.fill('lime');
+    await expect(page.locator('.home-shop-album__title')).toHaveText(['Lime']);
+    await search.fill('');
+    await expect(page.locator('.home-shop-album')).toHaveCount(2);
+    await page.evaluate(() => {
+      const host = document.getElementById('mobile-home');
+      host.style.cssText = 'flex: none; height: 300px';
+      document.querySelector('.home-shop-list').style.paddingBottom = '900px';
+      host.scrollTop = 500;
+    });
+    const [host, field] = [await page.locator('#mobile-home').boundingBox(), await search.boundingBox()];
+    expect(field.y).toBeGreaterThanOrEqual(host.y - 1);
+    expect(field.y - host.y, 'at the top, whatever is scrolled').toBeLessThanOrEqual(20);
   });
 }
 

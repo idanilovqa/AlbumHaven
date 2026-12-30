@@ -133,6 +133,7 @@
         "css/runtime/alert-components.css",
         "css/runtime/base-layout.css",
         "css/runtime/cover-lookup-drawer-and-related.css",
+        "css/runtime/home-releases.css",
         "css/runtime/utilities.css"
       ],
       "reads": []
@@ -290,6 +291,7 @@
         "css/app-chrome.css",
         "css/gallery-main.css",
         "css/mobile-layout.css",
+        "css/runtime/home-releases.css",
         "css/runtime/trigger-anchor.css"
       ],
       "reads": []
@@ -1578,7 +1580,6 @@
         "js/runtime/gallery-cover-preview-cache.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/gallery-refresh-and-status.js",
-        "js/runtime/home-releases.js",
         "js/runtime/home-reviews.js",
         "js/runtime/in-page-tabs.js",
         "js/runtime/markup-format-helpers.js",

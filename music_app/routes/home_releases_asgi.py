@@ -3,6 +3,7 @@ album that is not in the library."""
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from datetime import date
 from functools import partial
@@ -14,7 +15,9 @@ from starlette.concurrency import run_in_threadpool
 
 from music_app.routes.auth_asgi import _policy_config
 from music_app.routes.bounded_json import read_bounded_json_object
-from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes, remote_cover_card_preview
+from music_app.services.cover_lookup_runtime import (
+    fetch_remote_cover_bytes, kept_remote_cover_card_preview, remote_cover_card_preview,
+)
 from music_app.services.policy_asgi import _library_scope, allowed_actions_for_request
 from music_app.services.release_album_facts import SourceBusy, album_facts
 from music_app.services.release_catalog import GENRES, PostgresReleaseCatalog
@@ -33,6 +36,7 @@ _SITE_BODY_BYTES = 4096
 # A page of cards asks for its pictures at once and a site may take seconds for each: they share a few threads of
 # their own, so the app's other requests never wait for them.
 _IMAGE_THREADS = CapacityLimiter(8)
+_ARCHIVE_ORIGINAL = re.compile(r"^(https://coverartarchive\.org/(?:release|release-group)/[0-9a-f-]{36}/(?:\d+|front))(\.jpg|)$")
 
 
 def _catalog(request: Request) -> PostgresReleaseCatalog:
@@ -314,6 +318,11 @@ async def _image(request: Request, source: str, *, preview: bool) -> Response:
         return Response(status_code=404, headers=_NO_STORE)
     # The app's own settings: the sign-in ones (_policy_config) do not name the app to the picture's site.
     config = request.app.state.config
+    if preview:
+        # A picture kept here never waits in line behind those a slow site still has to send.
+        kept = await run_in_threadpool(kept_remote_cover_card_preview, source, config=config)
+        if kept is not None:
+            return Response(kept[0], media_type=kept[1], headers=_IMAGE_CACHE)
     read = (partial(remote_cover_card_preview, source, config=config, fetch=fetch_remote_cover_bytes) if preview
             else partial(fetch_remote_cover_bytes, source, config=config))
     payload, mime_type = await to_thread.run_sync(read, limiter=_IMAGE_THREADS)
@@ -329,7 +338,16 @@ async def home_release_cover(request: Request, release_id: int) -> Response:
         source = await run_in_threadpool(_catalog(request).cover_source, release_id, thumbnail=thumbnail)
     except Exception:
         return Response(status_code=503, headers=_NO_STORE)
-    return await _image(request, source, preview=thumbnail)
+    if thumbnail:
+        return await _image(request, source, preview=True)
+    # The Cover Art Archive keeps originals of many megabytes; its 1200-pixel copy fills any screen.
+    response = await _image(request, _ARCHIVE_ORIGINAL.sub(r"\1-1200\2", source), preview=False)
+    if response.status_code != 502:
+        return response
+    small = await run_in_threadpool(_catalog(request).cover_source, release_id, thumbnail=True)
+    response = await _image(request, small, preview=True)
+    response.headers.update(_NO_STORE)
+    return response
 
 
 @router.get("/home/shop-editions/{link_id:int}/image")

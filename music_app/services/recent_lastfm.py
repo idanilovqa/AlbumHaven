@@ -1,4 +1,5 @@
-"""The plays Home's Recent takes from Last.fm: read when Recent is opened, only what is new since the last read.
+"""The plays Home's Recent takes from Last.fm: read every few minutes in the background and when Home is opened,
+only what is new since the last read.
 
 Album Haven records its own plays (`integration.listen_history`); songs played in another player reach it through
 the account's Last.fm. Each scrobble is matched to the library's own song by artist and title and kept by key.
@@ -22,6 +23,10 @@ KEEP_DAYS = 366
 LATE_SCROBBLE_SECONDS = 2 * _DAY
 MAX_PAGES = 5
 MIN_SECONDS_BETWEEN_READS = 15
+RECENT_LASTFM_JOB_KIND = "recent-lastfm-plays"
+READ_INTERVAL_SECONDS = 5 * 60
+NEXT_ACCOUNT_SECONDS = 1
+IDLE_SECONDS = 60
 
 # Takes the turn to read, or returns nothing when another page load just did.
 _CLAIM_SQL = """
@@ -29,6 +34,20 @@ insert into integration.recent_lastfm_reads (account_id, library_id) values (%(a
 on conflict (account_id, library_id) do update set checked_at = now()
   where integration.recent_lastfm_reads.checked_at < now() - make_interval(secs => %(wait)s)
 returning read_to
+"""
+
+# Of whoever has opened Home and is connected to Last.fm, the account unread the longest, when it is due. It counts as
+# tried at once, so one that fails never keeps the others waiting, and stays free for the read itself to claim.
+_NEXT_ACCOUNT_SQL = """
+update integration.recent_lastfm_reads due set checked_at = now() - make_interval(secs => %(wait)s)
+from (
+    select reads.account_id, reads.library_id from integration.recent_lastfm_reads reads
+    where reads.checked_at < now() - make_interval(secs => %(interval)s)
+      and exists (select 1 from integration.lastfm_sessions s where s.account_id = reads.account_id and s.is_active)
+    order by reads.checked_at limit 1
+) longest
+where due.account_id = longest.account_id and due.library_id = longest.library_id
+returning due.account_id, due.library_id
 """
 
 # Songs are compared by the library's own key for names (no case, accents or punctuation). Of several albums with
@@ -109,3 +128,34 @@ class RecentLastfmPlays:
                 "delete from integration.recent_lastfm_plays where account_id = %(account_id)s"
                 " and library_id = %(library_id)s and played_at < %(before)s", {**scope, "before": now - KEEP_DAYS * _DAY})
         return max(0, added)
+
+    def next_account(self) -> tuple[int, int] | None:
+        with self._connect(self._database_url) as connection:
+            row = connection.execute(
+                _NEXT_ACCOUNT_SQL, {"wait": MIN_SECONDS_BETWEEN_READS + 1, "interval": READ_INTERVAL_SECONDS}).fetchone()
+        return (row["account_id"], row["library_id"]) if row else None
+
+
+def run_recent_lastfm_job(context) -> None:
+    """Reads one connected account's new plays, then queues the next run (the dedupe key keeps one waiting job)."""
+    from music_app.worker import connection_factory, enqueue
+
+    connect, account = connection_factory(context.config), None
+    try:
+        plays = RecentLastfmPlays(context.config, connect=lambda _url: connect())
+        account = plays.next_account()
+        if account is not None:
+            plays.refresh(account_id=account[0], library_id=account[1])
+    except Exception as error:  # one account's Last.fm must not hold up the others
+        context.logger.warning("[Home] Last.fm plays of an account could not be read (%s).", type(error).__name__)
+    finally:
+        enqueue(context.config, RECENT_LASTFM_JOB_KIND, dedupe_key="next",
+                delay_seconds=NEXT_ACCOUNT_SECONDS if account else IDLE_SECONDS)
+
+
+def ensure_recent_lastfm_queued(config: Mapping[str, object]) -> None:
+    """Called once at startup: one waiting job exists from then on, where Last.fm is set up."""
+    from music_app.worker import enqueue
+
+    if lastfm_api_enabled(config):
+        enqueue(config, RECENT_LASTFM_JOB_KIND, dedupe_key="next", delay_seconds=30.0)

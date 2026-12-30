@@ -8293,12 +8293,6 @@ function syncMobileAlbumComposition(album) {
     if (identity) overview.before(identity);
     overview.remove();
   }
-
-  const freshLibraryAction = overlay.querySelector('.album-details-header .album-details-release-library');
-  const placedLibraryAction = body.querySelector(':scope > .album-details-release-library');
-  if (freshLibraryAction || String(album.key || '').split(':').pop() !== placedLibraryAction?.dataset.releaseLibrary) placedLibraryAction?.remove();
-  if (mobile && freshLibraryAction) (inline ? overview : cover).after(freshLibraryAction);
-  else if (!mobile && placedLibraryAction?.isConnected) overlay.querySelector('.album-details-header__actions')?.prepend(placedLibraryAction);
   if (mobile) {
     const descriptor = mobilePageState.pages.find(page => page.kind === 'album');
     if (descriptor) Object.assign(descriptor, mobilePageDescriptor('album', album));
@@ -59533,8 +59527,7 @@ function buildTrackModalHeaderHtml(album, { versionTabs = false, missing = false
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
     tags: [versionTabs ? '' : album.edition || '', albumTaggedArtistNote(album), missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
-    actionsHtml: (album.remote_release === true && typeof buildReleaseLibraryActionHtml === 'function' ? buildReleaseLibraryActionHtml(album) : '')
-      + buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),
+    actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing, remoteRelease: album.remote_release === true }),
   });
 }
 
@@ -77763,7 +77756,7 @@ const homeReleasesState = {
   recent: { period: 'week', albums: null, status: 'idle', request: 0 },
   new: { releases: null, genres: [], selected: [], status: 'idle', request: 0, query: '' },
   upcoming: { releases: null, genres: [], selected: [], status: 'idle', request: 0, query: '' },
-  shops: { albums: null, status: 'idle', request: 0, sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
+  shops: { albums: null, status: 'idle', request: 0, query: '', sort: 'date', format: 'all', availability: 'all', expanded: new Set() },
   reviews: { reviews: null, status: 'idle', request: 0, more: false, query: '', site: '', year: '', sort: 'newest', sites: [], years: [] },
   recentMenuRequest: 0,
   longPress: null,
@@ -77787,8 +77780,15 @@ function homeSectionTabs() {
 }
 
 
-function buildHomeDropdownHtml({ id, menuId, label, value }) {
-  return `<div class="ui-dropdown-control ui-dropdown-control--small home-section-dropdown"><input id="${escapeHtml(id)}" type="text" value="${escapeHtml(value)}" readonly role="combobox" aria-label="${escapeHtml(label)}" aria-haspopup="menu" aria-controls="${escapeHtml(menuId)}" aria-expanded="false" autocomplete="off" data-home-dropdown="${escapeHtml(menuId)}"></div>`;
+
+const HOME_DROPDOWN_ICONS = Object.freeze({
+  period: '<circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.3 1.6"/>',
+  sort: '<path d="M2.5 4h7M2.5 8h5M2.5 12h3M12 4v8.5m-2.2-2.2L12 12.5l2.2-2.2"/>',
+  site: '<path d="M2.5 3h9v10h-9zM11.5 6h2v5.5a1.5 1.5 0 0 1-3 0M4.7 5.7h4.6M4.7 8h4.6M4.7 10.3h2.6"/>',
+  year: '<path d="M2.5 4h11v9h-11zM2.5 7h11M5.5 2.3V5M10.5 2.3V5"/>',
+});
+function buildHomeDropdownHtml({ id, menuId, label, value, icon }) {
+  return `<div class="ui-dropdown-control ui-dropdown-control--small ui-dropdown-control--pictured home-section-dropdown"><svg class="ui-dropdown-control__picture" viewBox="0 0 16 16" aria-hidden="true" focusable="false">${HOME_DROPDOWN_ICONS[icon]}</svg><input id="${escapeHtml(id)}" type="text" value="${escapeHtml(value)}" readonly role="combobox" aria-label="${escapeHtml(label)}" aria-haspopup="menu" aria-controls="${escapeHtml(menuId)}" aria-expanded="false" autocomplete="off" data-home-dropdown="${escapeHtml(menuId)}"></div>`;
 }
 
 function homeChoiceLabel(choices, key) {
@@ -77797,7 +77797,7 @@ function homeChoiceLabel(choices, key) {
 
 
 function buildHomeRecentPeriodHtml() {
-  return buildHomeDropdownHtml({ id: 'home-recent-period', menuId: 'home-recent-period-menu', label: 'Recent period', value: homeChoiceLabel(HOME_RECENT_PERIODS, homeReleasesState.recent.period) });
+  return buildHomeDropdownHtml({ id: 'home-recent-period', menuId: 'home-recent-period-menu', label: 'Recent period', icon: 'period', value: homeChoiceLabel(HOME_RECENT_PERIODS, homeReleasesState.recent.period) });
 }
 function buildHomeRecentListHtml() {
   return '<div class="home-section-body" data-home-recent-list></div>';
@@ -77905,8 +77905,23 @@ function showHomeNoPicture(image) {
   artbox.dataset.albumArtboxState = 'empty';
   image.outerHTML = buildMissingAlbumMarkHtml();
 }
+
 function buildHomeFilterPillHtml(label, selected, dataAttributes) {
-  return buildFilterPillHtml({ label, selected, className: 'home-filter-pill', dataAttributes });
+  return buildFilterPillHtml({ label, selected, className: 'home-crate-card', dataAttributes });
+}
+
+function buildHomeShopPriceHtml({ price, currency }) {
+  if (!(Number(price) > 0) || !/^[A-Z]{3}$/.test(String(currency || ''))) return '';
+  return `<b class="home-shop-tag__price">${escapeHtml(new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(Number(price)))}</b>`;
+}
+
+function buildHomeGenreHtml(genre) {
+  return genre ? `<div class="home-card-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">${escapeHtml(genre)}</span></div>` : '';
+}
+function buildHomeSourceFootHtml(release) {
+  if (!release.source) return '';
+  const link = buildReviewLinkHtml({ url: release.source_url, site: release.source }, `Open the album at ${release.source}`);
+  return `<div class="home-review-foot">${link || `<span class="home-review-link">${escapeHtml(release.source)}</span>`}</div>`;
 }
 
 
@@ -77932,12 +77947,13 @@ function buildHomeReleaseCardHtml(release) {
   });
 
   if (!trackCount) card = card.replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(release.type || 'Album')}</span>`);
-  return card.replace('<section class="album-card"', `<section class="album-card home-release-card" data-home-release-id="${id}"${release.added === true ? ' data-home-release-added' : ''}`);
+  return card.replace(/<\/div>\s*<\/section>\s*$/, `${buildHomeGenreHtml(release.genre)}${buildHomeSourceFootHtml(release)}</div></section>`)
+    .replace('<section class="album-card"', `<section class="album-card home-release-card" data-home-release-id="${id}"${release.added === true ? ' data-home-release-added' : ''}`);
 }
 function buildHomeGenrePillsHtml(sectionState) {
   if (!sectionState.genres.length) return '';
   const pill = (label, selected, genre) => buildHomeFilterPillHtml(label, selected, { 'home-release-genre': genre });
-  return `<div class="home-section-bar home-release-genres" role="group" aria-label="Genres">${pill('All', !sectionState.selected.length, '')}${sectionState.genres.map(genre => pill(genre, sectionState.selected.includes(genre), genre)).join('')}</div>`;
+  return `<div class="home-section-bar home-crate home-release-genres" role="group" aria-label="Genres">${pill('All', !sectionState.selected.length, '')}${sectionState.genres.map(genre => pill(genre, sectionState.selected.includes(genre), genre)).join('')}</div>`;
 }
 function renderHomeReleases(section) {
   const panel = homeReleasesState.host?.querySelector(`[data-home-section="${section}"]`);
@@ -78024,7 +78040,7 @@ function homeReleaseDetailsAlbum(release) {
     total_duration_seconds: total, total_duration_display: total ? formatAlbumDuration(total) : '',
     cover_preview_url: String(release.cover_thumbnail_url || release.cover_url || ''),
     remote_release_cover_url: String(release.cover_url || release.cover_thumbnail_url || ''),
-    remote_release: true, allowed_actions: {}, release_added: release.added === true, release_can_remove: release.can_remove === true,
+    remote_release: true, allowed_actions: {},
   };
 }
 
@@ -78134,26 +78150,11 @@ async function setHomeReleaseInLibrary(id, add) {
     for (const listed of [...(homeReleasesState.reviews.reviews || []), ...(homeReleasesState.shops.albums || [])]) {
       if (Number(listed.release_id) === Number(id)) Object.assign(listed, known);
     }
-    syncReleaseLibraryAction(id, known);
     refreshGalleryAfterReleaseChange();
     showToast(add ? 'Added to your library.' : `Removed from your ${releaseListName().toLowerCase()}.`, 'success', 2600);
   } catch (_error) {
     showToast(add ? 'Unable to add this release.' : 'Unable to remove this release.', 'error', 3200);
   }
-}
-
-function buildReleaseLibraryActionHtml(album) {
-  const id = HOME_RELEASE_KEY.exec(String(album?.key || ''))?.[1];
-  const added = album?.release_added === true;
-  if (!id || typeof album.release_added !== 'boolean' || !(added ? album.release_can_remove : homeReleasesAllowed('add'))) return '';
-  const label = added ? `Remove from ${releaseListName()}` : 'Add to Library';
-  return ButtonComponent.renderButton({ size: 'small', icon: added ? 'delete' : 'add', label, className: 'album-details-release-library', attributes: { 'data-release-library': id, 'data-release-library-add': added ? '0' : '1' } });
-}
-function syncReleaseLibraryAction(id, { added, can_remove: canRemove }) {
-  const button = document.querySelector(`[data-release-library="${Number(id)}"]`);
-  const album = getCachedHydratedTrackModalAlbum(`home-release:${Number(id)}`);
-  if (album) Object.assign(album, { release_added: added, release_can_remove: canRemove });
-  if (button) button.outerHTML = buildReleaseLibraryActionHtml({ key: `home-release:${Number(id)}`, release_added: added, release_can_remove: canRemove });
 }
 function homeReleaseCardId(target) {
   const card = target?.closest?.('.home-release-card[data-home-release-id], [data-home-album-card][data-home-release-id]:not([data-home-local-album])');
@@ -78239,7 +78240,7 @@ function buildHomeShopAlbumHtml(album, scope = '') {
   const editions = album.editions.map((edition, index) => {
     const name = plain(edition.name) === plain(edition.format) ? '' : edition.name;
     const links = (Array.isArray(edition.shops) ? edition.shops : []).filter(shop => /^https?:\/\//i.test(String(shop.url || '')))
-      .map(shop => `<a class="home-shop-tag" href="${escapeHtml(shop.url)}" target="_blank" rel="noopener noreferrer" title="Open at ${escapeHtml(shop.shop || 'the shop')}">${escapeHtml(shop.shop || 'Shop')}</a>`).join('');
+      .map(shop => `<a class="home-shop-tag" href="${escapeHtml(shop.url)}" target="_blank" rel="noopener noreferrer" title="Open at ${escapeHtml(shop.shop || 'the shop')}">${buildHomeShopPriceHtml(shop)}${escapeHtml(shop.shop || 'Shop')}</a>`).join('');
     return `<li class="home-shop-edition"${!expanded && index >= HOME_SHOP_VISIBLE_EDITIONS ? ' hidden' : ''}><span class="home-shop-edition__format">${escapeHtml(edition.format || '')}</span><span class="home-shop-edition__name">${escapeHtml(name || '')}</span><span class="home-shop-edition__shops">${links}</span></li>`;
   }).join('');
   const more = album.editions.length - HOME_SHOP_VISIBLE_EDITIONS;
@@ -78258,7 +78259,7 @@ function buildHomeSectionControlsHtml() {
 function buildHomeShopControlsHtml() {
   const { shops } = homeReleasesState;
   const pill = (label, selected, name, value) => buildHomeFilterPillHtml(label, selected, { [name]: value });
-  return `${buildHomeDropdownHtml({ id: 'home-shop-sort', menuId: 'home-shop-sort-menu', label: 'Sort shop editions', value: homeChoiceLabel(HOME_SHOP_SORTS, shops.sort) })}<div class="home-shop-controls__filters" role="group" aria-label="Format">${HOME_SHOP_FORMATS.map(([key, label]) => pill(label, shops.format === key, 'home-shop-format', key)).join('')}</div><div class="home-shop-controls__filters" role="group" aria-label="Availability">${pill('Pre-order', shops.availability === 'preorder', 'home-shop-availability', 'preorder')}${pill('Out now', shops.availability === 'out', 'home-shop-availability', 'out')}</div>`;
+  return `${buildHomeSearchHtml('shops', 'Search shop editions')}${buildHomeDropdownHtml({ id: 'home-shop-sort', menuId: 'home-shop-sort-menu', label: 'Sort shop editions', icon: 'sort', value: homeChoiceLabel(HOME_SHOP_SORTS, shops.sort) })}<div class="home-shop-controls__filters home-crate" role="group" aria-label="Format">${HOME_SHOP_FORMATS.map(([key, label]) => pill(label, shops.format === key, 'home-shop-format', key)).join('')}</div><div class="home-shop-controls__filters home-crate" role="group" aria-label="Availability">${pill('Pre-order', shops.availability === 'preorder', 'home-shop-availability', 'preorder')}${pill('Out now', shops.availability === 'out', 'home-shop-availability', 'out')}</div>`;
 }
 
 function refreshHomeShops() {
@@ -78278,9 +78279,9 @@ function renderHomeShops() {
     panel.innerHTML = buildHomeStatusHtml(shops.status, '');
     return;
   }
-  const albums = selectHomeShopAlbums(shops.albums, shops);
+  const albums = selectHomeShopAlbums(shops.albums.filter(album => homeNameMatches(album, shops.query)), shops);
   let body;
-  if (!albums.length) body = buildHomeStatusHtml('empty', shops.albums.length ? 'No editions match these filters.' : 'No shop editions yet.');
+  if (!albums.length) body = buildHomeStatusHtml('empty', shops.albums.length ? 'No editions match.' : 'No shop editions yet.');
   else if (shops.sort === 'shop') {
     body = groupHomeShopAlbums(albums).map(group => `<section class="home-shop-group"><div class="gallery-divider"><span>${escapeHtml(group.shop)}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(group.albums.length, 'album'))}</span></div>${group.albums.map(album => buildHomeShopAlbumHtml(album, group.shop)).join('')}</section>`).join('');
   } else body = albums.map(album => buildHomeShopAlbumHtml(album)).join('');
@@ -78311,13 +78312,23 @@ function homeSectionLoaded(section) {
 }
 function showHomeSection(section) {
   if (!homeSectionTabs().some(tab => tab.key === section)) return;
+  if (HOME_DROPDOWNS[galleryMainSurfaceController?.current?.()?.key]) closeGalleryMainSurface(false);
   homeReleasesState.section = section;
   homeReleasesState.host?.querySelectorAll('[data-home-controls]').forEach((controls) => { controls.hidden = controls.dataset.homeControls !== section; });
+  keepHomeSearchInView();
   if (!homeReleasesState.shown || homeSectionLoaded(section)) return;
   if (section === 'recent') void loadHomeRecent();
   else if (section === 'shops') void loadHomeShops();
   else if (section === 'reviews') void loadHomeReviews();
   else void loadHomeReleases(section);
+}
+
+
+function keepHomeSearchInView() {
+  const bar = homeReleasesState.host?.querySelector('[data-gallery-bar-instance="gallery"]');
+  const controls = bar?.querySelector('.home-section-controls:not([hidden])');
+  bar?.classList.toggle('home-bar-stays', Boolean(controls));
+  if (controls) bar.style.setProperty('--home-bar-gone', `${Math.round(bar.getBoundingClientRect().top - controls.getBoundingClientRect().top) + 6}px`);
 }
 
 const HOME_DROPDOWNS = Object.freeze({
@@ -78331,11 +78342,15 @@ function openHomeDropdown(input) {
   const menu = document.getElementById(input.dataset.homeDropdown);
   const dropdown = HOME_DROPDOWNS[menu?.id];
   if (!dropdown) return;
-  const recent = dropdown.section === 'recent';
   const choices = dropdown.choices();
   const selected = homeReleasesState[dropdown.section][dropdown.field];
-  menu.innerHTML = choices.map(([key, label]) => `<button class="gallery-menu-action" type="button" data-home-dropdown-choice="${escapeHtml(key)}" aria-pressed="${key === selected}">${escapeHtml(label)}</button>`).join('');
-  openGalleryMainSurface(menu.id, input, menu, recent ? 'right' : 'left');
+  menu.classList.add('home-dropdown-menu');
+  menu.innerHTML = choices.map(([key, label]) => ButtonComponent.renderButton({
+    label, className: 'gallery-menu-action', attributes: { 'data-home-dropdown-choice': key, 'aria-pressed': String(key === selected) },
+  })).join('');
+
+  menu.style.width = `${Math.round(input.getBoundingClientRect().width)}px`;
+  openGalleryMainSurface(menu.id, input, menu, 'right');
 }
 function chooseHomeDropdown(choice) {
   const menu = choice.closest('.gallery-anchored-menu');
@@ -78560,8 +78575,6 @@ function bindAddedReleaseCards() {
   const idOf = card => ADDED_RELEASE_KEY.exec(card.dataset.galleryCardKey)?.[1] || '';
   const claim = (event) => { event.preventDefault(); event.stopImmediatePropagation(); };
   window.addEventListener('click', (event) => {
-    const action = event.target?.closest?.('[data-release-library]');
-    if (action) { claim(event); void setHomeReleaseInLibrary(action.dataset.releaseLibrary, action.dataset.releaseLibraryAdd === '1'); return; }
     const card = cardOf(event);
     if (!card) return;
     claim(event);
@@ -78634,9 +78647,9 @@ function buildHomeSearchHtml(section, label) {
 function buildHomeReviewControlsHtml() {
   const { site, year, sort } = homeReleasesState.reviews;
   return buildHomeSearchHtml('reviews', 'Search reviews')
-    + buildHomeDropdownHtml({ id: 'home-review-site', menuId: 'home-review-site-menu', label: 'Review site', value: homeChoiceLabel(homeReviewSiteChoices(), site) })
-    + buildHomeDropdownHtml({ id: 'home-review-year', menuId: 'home-review-year-menu', label: 'Review year', value: homeChoiceLabel(homeReviewYearChoices(), year) })
-    + buildHomeDropdownHtml({ id: 'home-review-sort', menuId: 'home-review-sort-menu', label: 'Sort reviews', value: homeChoiceLabel(HOME_REVIEW_SORTS, sort) });
+    + buildHomeDropdownHtml({ id: 'home-review-site', menuId: 'home-review-site-menu', label: 'Review site', icon: 'site', value: homeChoiceLabel(homeReviewSiteChoices(), site) })
+    + buildHomeDropdownHtml({ id: 'home-review-year', menuId: 'home-review-year-menu', label: 'Review year', icon: 'year', value: homeChoiceLabel(homeReviewYearChoices(), year) })
+    + buildHomeDropdownHtml({ id: 'home-review-sort', menuId: 'home-review-sort-menu', label: 'Sort reviews', icon: 'sort', value: homeChoiceLabel(HOME_REVIEW_SORTS, sort) });
 }
 
 function homeReviewDay(date, options) {
@@ -78646,13 +78659,11 @@ function homeReviewDay(date, options) {
 
 function buildReviewVerdictHtml(review) {
   const verdict = String(review.verdict || '').trim();
-  const score = Number.isInteger(review.score) ? review.score : null;
-  const common = score === null ? '' : `<span class="home-review-score" title="${review.score_by === 'claude' ? 'Estimated by Claude from the text of the review' : 'On the common scale of 0 to 100'}">${review.score_by === 'claude' ? '≈ ' : ''}${score}</span>`;
-  return verdict || common ? `<p class="home-review-verdict"><span>${escapeHtml(verdict)}</span>${common}</p>` : '';
+  return verdict ? `<p class="home-review-verdict"><span>${escapeHtml(verdict)}</span></p>` : '';
 }
-function buildReviewLinkHtml(review) {
+function buildReviewLinkHtml(review, title = `Read the review at ${review.site}`) {
   if (!/^https?:\/\//i.test(String(review.url || ''))) return '';
-  return `<a class="home-review-link" href="${escapeHtml(review.url)}" target="_blank" rel="noopener noreferrer" title="Read the review at ${escapeHtml(review.site)}">${escapeHtml(review.site)}${ButtonComponent.renderIconSvg('external', { className: 'home-review-link__icon' })}</a>`;
+  return `<a class="home-review-link" href="${escapeHtml(review.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(title)}">${escapeHtml(review.site)}${ButtonComponent.renderIconSvg('external', { className: 'home-review-link__icon' })}</a>`;
 }
 function buildHomeReviewCardHtml(review) {
   const title = String(review.title || '');
@@ -78666,7 +78677,7 @@ function buildHomeReviewCardHtml(review) {
     sourceCategories: [], displayMode: 'cards',
   }).replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(homeReviewDay(review.date, thisYear ? { day: 'numeric', month: 'long' } : { day: 'numeric', month: 'short', year: 'numeric' }))}</span>`)
     .replace('<section class="album-card"', `<section class="album-card home-review-card" data-home-album-card${review.release_id ? ` data-home-release-id="${Number(review.release_id)}"` : ''}${review.album_key ? ` data-home-local-album="${escapeHtml(review.album_key)}"` : ''}`)
-    .replace(/<\/div>\s*<\/section>\s*$/, `${buildReviewVerdictHtml(review)}<div class="home-review-foot">${buildReviewLinkHtml(review)}</div></div></section>`);
+    .replace(/<\/div>\s*<\/section>\s*$/, `${buildHomeGenreHtml(review.genre)}${buildReviewVerdictHtml(review)}<div class="home-review-foot">${buildReviewLinkHtml(review)}</div></div></section>`);
 
   return withReleaseCountdown(card, addedReleaseCountdownTarget({ release_date: review.release_date }));
 }
@@ -78724,6 +78735,7 @@ function handleHomeSearchInput(event) {
     if (query === sectionState.query) return;
     sectionState.query = query;
     if (section === 'reviews') void loadHomeReviews();
+    else if (section === 'shops') renderHomeShops();
     else renderHomeReleases(section);
   }, HOME_SEARCH_DELAY_MS);
 }

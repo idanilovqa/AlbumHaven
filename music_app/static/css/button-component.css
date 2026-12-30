@@ -511,6 +511,10 @@ color: var(--appearance-ink, var(--text));
   transform: translateY(-70%) rotate(45deg);
   pointer-events: none;
 }
+/* A header's dropdown: a drawing of what it changes, on a filled field without an outline, as the app bar's search. */
+.ui-dropdown-control--pictured > input { height: 34px; padding: 0 26px 0 33px; border-color: transparent; background: var(--app-control, rgba(255,255,255,0.06)); font-size: 12px; font-weight: 600; }
+:root .ui-dropdown-control--pictured > .ui-dropdown-control__picture { position: absolute; z-index: 3; top: 50%; left: 11px; width: 15px; height: 15px; fill: none; stroke: #d8ae5e; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; transform: translateY(-50%); pointer-events: none; }
+.ui-dropdown-control--pictured::after { right: 11px; }
 /* Text link: a button that reads as inline text and is underlined only on hover/focus. */
 .ui-text-link,
 .ui-text-link:is(:hover, :active, :focus-visible):not(:disabled) {

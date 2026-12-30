@@ -25,6 +25,8 @@ from music_app.services.musicbrainz_artist_sync import hosted_artist_sync
 from music_app.services.musicbrainz_artist_sync import run_wake_job as run_artist_sync_wake_job
 from music_app.services.ordered_cover_sources import hosted_identity_owner
 from music_app.services.problematic_index import MAINTENANCE_JOB_KIND, run_maintenance_job
+from music_app.services.recent_lastfm import RECENT_LASTFM_JOB_KIND, run_recent_lastfm_job
+from music_app.services.release_covers import RELEASE_COVERS_JOB_KIND, run_release_covers_job
 from music_app.services.release_refresh import RELEASE_REFRESH_JOB_KIND, run_release_refresh_job
 from music_app.services.worker_library import CANCEL_JOB_KIND as COVER_CANCEL_JOB_KIND
 from music_app.services.worker_library import REFRESH_JOB_KIND as COVER_REFRESH_JOB_KIND
@@ -82,9 +84,13 @@ def register(registry: Registry) -> None:
     registry.add_service(HostedService("lastfm-retry", "integrations", _lastfm_retry_worker))
     registry.add_kind(JobKind(LASTFM_SUBMIT_JOB_KIND, "integrations", run_lastfm_submission_job))
     registry.add_kind(JobKind(LASTFM_CHECK_JOB_KIND, "integrations", run_lastfm_check_job))
+    # Home's Recent: each connected account's new Last.fm plays, every few minutes; each run queues the next.
+    registry.add_kind(JobKind(RECENT_LASTFM_JOB_KIND, "integrations", run_recent_lastfm_job, max_attempts=1))
     # New and upcoming releases: one daily read of the feeds; each run queues the next (a failed run is not
     # retried, tomorrow's reads the same feeds).
     registry.add_kind(JobKind(RELEASE_REFRESH_JOB_KIND, "integrations", run_release_refresh_job, max_attempts=1))
+    # Their covers, round by round, so a card never waits for the site its cover lives on.
+    registry.add_kind(JobKind(RELEASE_COVERS_JOB_KIND, "integrations", run_release_covers_job, max_attempts=1))
     # The gallery membership catch-up after a restore (0344), batch by batch from its cursor row.
     registry.add_kind(JobKind(CATCH_UP_JOB_KIND, "projections", run_catch_up_job))
     # The Problematic Files pass: the backfill when no ready index exists, then every marked album.

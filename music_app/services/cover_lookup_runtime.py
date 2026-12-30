@@ -611,6 +611,20 @@ def _store_remote_cover_preview(database_url: str, image_url: str, preview: tupl
         _LOGGER.warning("Remote cover preview write failed", exc_info=True)
 
 
+def kept_remote_cover_card_preview(
+    image_url: str, *, config: Mapping[str, object], connect=None,
+) -> tuple[bytes, str | None] | None:
+    """A card preview this app already has, in this process or its stored row; never asks the provider."""
+    cached = cached_remote_cover_image(image_url, preview=True)
+    if cached is not None:
+        return cached
+    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+    stored = _stored_remote_cover_preview(database_url, image_url, connect or leased_connection) if database_url else None
+    if stored is not None:
+        remember_remote_cover_image(image_url, *stored, preview=True)
+    return stored
+
+
 def remote_cover_card_preview(
     image_url: str,
     *,
@@ -619,15 +633,10 @@ def remote_cover_card_preview(
     fetch=None,
 ) -> tuple[bytes | None, str | None]:
     """A remote candidate's card preview: from this process, else its stored row, else its provider."""
-    cached = cached_remote_cover_image(image_url, preview=True)
-    if cached is not None:
-        return cached
-    database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
     connect = connect or leased_connection
-    stored = _stored_remote_cover_preview(database_url, image_url, connect) if database_url else None
-    if stored is not None:
-        remember_remote_cover_image(image_url, *stored, preview=True)
-        return stored
+    kept = kept_remote_cover_card_preview(image_url, config=config, connect=connect)
+    if kept is not None:
+        return kept
     original = cached_remote_cover_image(image_url)
     if original is None:
         original = (fetch or fetch_remote_cover_bytes)(

@@ -970,12 +970,6 @@ function syncMobileAlbumComposition(album) {
     if (identity) overview.before(identity);
     overview.remove();
   }
-  // A phone hides the header, so a remote album's Add to Library stands between its cover and its tracks there.
-  const freshLibraryAction = overlay.querySelector('.album-details-header .album-details-release-library');
-  const placedLibraryAction = body.querySelector(':scope > .album-details-release-library');
-  if (freshLibraryAction || String(album.key || '').split(':').pop() !== placedLibraryAction?.dataset.releaseLibrary) placedLibraryAction?.remove();
-  if (mobile && freshLibraryAction) (inline ? overview : cover).after(freshLibraryAction);
-  else if (!mobile && placedLibraryAction?.isConnected) overlay.querySelector('.album-details-header__actions')?.prepend(placedLibraryAction);
   if (mobile) {
     const descriptor = mobilePageState.pages.find(page => page.kind === 'album');
     if (descriptor) Object.assign(descriptor, mobilePageDescriptor('album', album));

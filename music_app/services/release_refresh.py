@@ -12,21 +12,20 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from types import SimpleNamespace
 
 from music_app.services import musicbrainz_http
 from music_app.services.cover_provider_discogs import discogs_api_get_json
 from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes
-from music_app.services.cover_refresh_provider import AutomaticCoverSearchRun, search_primary_remote_cover
 from music_app.services.release_album_facts import (
-    COVER_ART_ARCHIVE, SEARCHED_COVER_EDGE, SourceBusy, album_facts, find_cover, release_tracks,
+    COVER_ART_ARCHIVE, SourceBusy, album_facts, release_tracks,
 )
 from music_app.services.release_announcements import Announcement
 from music_app.services.release_catalog import PostgresReleaseCatalog
 from music_app.services.release_feeds import FEEDS, read_posts
 from music_app.services.release_member_sites import fetch_public_text, check_member_site
+from music_app.services.release_genres import genre_for_tags, is_excluded as _is_excluded
 from music_app.services.release_identity import artist_identity, core_title, date_precision, release_identity_key
 from music_app.services.release_mentions import Post, candidate_titles, mentioned_albums, names_artist
 from music_app.services.release_newsletters import Mail, newsletter_mailbox, read_new_mail
@@ -57,25 +56,11 @@ REVIEW_ESTIMATES_PER_RUN = 100
 ALBUM_FACTS_PER_RUN = 200
 # This many refusals one after another end the step.
 ALBUM_FACTS_REFUSALS = 5
-COVERS_PER_RUN = 200
-COVER_SEARCHES_AT_ONCE = 4
 _RESPONSE_BYTES = 30_000_000
 _READ_ATTEMPTS = 3
 _SOURCE_PAUSE_SECONDS = 2.0
 _DISCOGS_PAUSE_SECONDS = 1.1  # its limit is 60 a minute
 
-# First match wins, in this order.
-_GENRE_RULES = tuple((name, re.compile(pattern, re.I)) for name, pattern in (
-    ("Prog", r"prog|krautrock|canterbury"),
-    ("Metal", r"metal|doom|djent|sludge"),
-    ("World", r"^world|afrobeat|afro-?|latin|cumbia|mbalax|desert blues|flamenco|fado|african|balkan|turkish|raga|persian"),
-    ("Folk", r"folk|singer.songwriter|celtic|americana"),
-    ("Jazz", r"jazz|fusion|bossa"),
-    ("Electronic", r"electro|techno|house|ambient|synth|idm|trance|drum and bass|downtempo|trip hop|experimental|drone"),
-    ("Rock", r"rock|punk|grunge|shoegaze|blues|hardcore|emo|indie"),
-    ("Pop", r"pop|soul|r&b|funk|disco"),
-))
-_EXCLUDED_TAGS = re.compile(r"hip.?hop|rap|trap|k-?pop|j-?pop|idol|vocaloid|classical|country|children|anime|visual kei|comedy", re.I)
 _LIVE_TITLE = re.compile(r"\blive\b|\bin concert\b|\bunplugged\b|\bbootleg\b", re.I)
 
 class SourceRefused(Exception):
@@ -110,21 +95,6 @@ def http_json(url: str, *, user_agent: str, body: object | None = None, timeout:
 
 
 # --- ListenBrainz -----------------------------------------------------------------------------------------------
-
-def genre_for_tags(tags: Iterable[str]) -> str:
-    names = [str(tag) for tag in tags][:4]
-    if not names or _EXCLUDED_TAGS.search(" ".join(names[:3])):
-        return ""
-    for name in names:
-        for genre, rule in _GENRE_RULES:
-            if rule.search(name):
-                return genre
-    return ""
-
-
-def _is_excluded(tags: Iterable[str]) -> bool:
-    return bool(_EXCLUDED_TAGS.search(" ".join([str(tag) for tag in tags][:3])))
-
 
 def listenbrainz_releases(
     fetch: Callable[..., object], today: date, posts: Iterable[Post] = (),
@@ -261,7 +231,7 @@ def announced_release(
     release = {
         "identity_key": album.identity_key, "release_group_mbid": None, "release_mbid": None, "artist": album.artist,
         "title": album.title, "release_date": album.release_date, "date_precision": "day",
-        "release_type": album.release_type, "genre": "", "cover_url": "", "cover_thumbnail_url": "",
+        "release_type": album.release_type, "genre": "", "cover_url": "", "cover_thumbnail_url": "", "source": album.source.removeprefix("feed:"),
     }
     tags: list[str] = []
     asked = musicbrainz("release-group", f'releasegroup:"{_lucene(album.title)}" AND artist:"{_lucene(album.artist)}"') or {}
@@ -561,32 +531,7 @@ def refresh_releases(
 
     source("album-facts", page_facts)
 
-    def covers() -> int:
-        run = AutomaticCoverSearchRun()
-        run.disable_spotify(quota_response=False)  # its quota belongs to the library's own covers
-
-        def search(artist: str, title: str):
-            return search_primary_remote_cover(
-                artist, title, None, None, user_agent, allow_apple_web_fallback=False, has_local_cover=False,
-                search_run=run, minimum_cover_edge=SEARCHED_COVER_EDGE)[0]
-
-        def cover_of(album: Mapping[str, object]) -> str:
-            return find_cover(album["artist"], album["title"], album["pictures"], fetch=fetch_picture, search=search)
-
-        found = done = 0
-        waiting = catalog.releases_needing_covers(COVERS_PER_RUN)
-        with ThreadPoolExecutor(COVER_SEARCHES_AT_ONCE, thread_name_prefix="release-cover") as pool:
-            for start in range(0, len(waiting), COVER_SEARCHES_AT_ONCE):
-                checkpoint()
-                batch = waiting[start:start + COVER_SEARCHES_AT_ONCE]
-                for album, url in zip(batch, pool.map(cover_of, batch)):
-                    catalog.save_cover(album["id"], url)
-                    found += bool(url)
-                    done += 1
-                progress(phase="covers", processed=done)
-        return found
-
-    source("covers", covers)
+    source("doubles", catalog.hide_doubles)
     source("finished-wants", catalog.remove_finished_wants)
     return summary
 

@@ -325,6 +325,9 @@
 /* Too narrow for one row: Shop's controls take the next one, and scroll sideways on a phone. */
 .mobile-home .gallery-bar__home-tabs:not([hidden]) { flex-wrap: wrap; row-gap: 10px; container: home-tabs / inline-size; }
 .mobile-home .gallery-bar__home-tabs > .in-page-tabs { flex: 1 1 0; min-width: 0; }
+@container home-tabs (max-width: 1400px) {
+  .gallery-bar__home-tabs > .home-section-controls[data-home-controls="shops"] { order: 1; flex: 0 0 100%; padding-bottom: 6px; overflow-x: auto; scrollbar-width: none; }
+}
 @container home-tabs (max-width: 1160px) {
   .gallery-bar__home-tabs > .home-section-controls { order: 1; flex: 0 0 100% !important; padding-bottom: 6px; overflow-x: auto; scrollbar-width: none; }
 }

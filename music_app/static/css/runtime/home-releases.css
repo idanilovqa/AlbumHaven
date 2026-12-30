@@ -6,14 +6,32 @@
 .home-section-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 14px; }
 /* The shared dropdown fills its row (button-component.css, loaded later); Home's have a size of their own. */
 .mobile-home .home-section-dropdown { flex: 0 0 auto; width: 168px; }
+/* The list under a header's dropdown: the chosen row carries the same golden diamond as the cards' separator. */
+.home-dropdown-menu { padding: 6px; }
+:root .home-dropdown-menu .gallery-menu-action.ui-button { justify-content: flex-start; min-height: 32px; padding: 0 8px 0 27px; font-size: 12px; font-weight: 550; text-align: left; position: relative; }
+:root .home-dropdown-menu .gallery-menu-action.ui-button[aria-pressed="true"] { font-weight: 750; }
+.home-dropdown-menu .gallery-menu-action[aria-pressed="true"]::before { content: ''; position: absolute; top: 50%; left: 10px; width: 6px; height: 6px; background: #d8ae5e; transform: translateY(-50%) rotate(45deg); }
 .home-recent-plays { display: grid; gap: 8px; margin: auto 0 0; padding-top: 4px; color: var(--muted, currentColor); font-size: 12px; font-variant-numeric: tabular-nums; }
 /* A dot between two lines that dissolve to the card's sides, in a slightly golden tone (owner, 2026-12-29). */
 .home-card-separator { --separator-tone: color-mix(in srgb, #d8ae5e 60%, var(--muted, currentColor)); position: relative; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--separator-tone) 65%, transparent) 50%, transparent); }
 .home-card-separator::after { content: ''; position: absolute; top: 50%; left: 50%; width: 5px; height: 5px; background: var(--separator-tone); transform: translate(-50%, -50%) rotate(45deg); }
 
-/* The shared pill leaves its size and colours to the page it stands on. */
-.mobile-home .home-filter-pill { width: auto; min-height: 32px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--muted, currentColor); font-size: 13px; }
-.mobile-home .home-filter-pill.is-active { border-color: var(--appearance-selected-accent, currentColor); background: color-mix(in srgb, var(--text, currentColor) 10%, transparent); color: var(--text); }
+/* Filters are the divider cards of a record crate (owner, 2026-12-30: no template pills): cut top corners, a stripe of
+   print, standing on the crate's edge. The chosen card is pulled up and shows its paper. */
+.home-crate { --crate-edge: color-mix(in srgb, #d8ae5e 45%, var(--border)); display: flex; align-items: flex-end; gap: 3px; background: linear-gradient(90deg, var(--crate-edge), transparent) bottom / 100% 1px no-repeat; }
+.home-section-bar.home-crate { gap: 3px; flex-wrap: nowrap; min-height: 34px; overflow-x: auto; scrollbar-width: none; }
+.mobile-home .home-crate-card {
+  flex: 0 0 auto; width: auto; min-height: 0; height: 26px; padding: 0 14px; border: 0; border-radius: 0;
+  background: linear-gradient(180deg, var(--crate-edge) 0 2px, color-mix(in srgb, var(--text) 9%, var(--bg, #0d0d0d)) 2px); clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 100%, 0 100%);
+  color: var(--muted, currentColor); font-size: 12px; font-weight: 600; letter-spacing: .02em; transition: height .14s ease, color .14s ease;
+}
+.mobile-home .home-crate-card:is(:hover, :focus-visible) { height: 29px; color: var(--text); }
+.mobile-home .home-crate-card.is-active { height: 32px; background: linear-gradient(180deg, #a8483c 0 3px, #cdb98f 3px); color: #2b2214; font-weight: 750; }
+@media (prefers-reduced-motion: reduce) { .mobile-home .home-crate-card { transition: none; } }
+/* While a section with a search is shown, the row that holds it stays at the top. */
+.mobile-home > .gallery-bar.home-bar-stays { position: sticky; top: var(--home-bar-gone, 0); background: var(--app-surface); }
+.home-card-genre { margin: 5px 0 8px; }
+@media (max-width: 900px) { .home-card-genre { grid-column: 1 / -1; grid-row: 4; margin: 2px 0; } .mobile-home .home-crate-card { height: 34px; } .mobile-home .home-crate-card.is-active { height: 40px; } .home-section-bar.home-crate { min-height: 42px; } }
 
 .home-release-group { margin: 0 0 22px; }
 .home-release-date { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; font-size: 13px; font-weight: 650; }
@@ -45,6 +63,7 @@
   color: var(--shop-tag-ink); font-size: 11.5px; font-weight: 700; line-height: 16px; letter-spacing: .02em; white-space: nowrap; text-decoration: none;
   transform-origin: 12px 50%; transition: transform .16s ease;
 }
+.home-shop-tag__price { margin-right: 7px; padding-right: 7px; border-right: 1px dashed color-mix(in srgb, var(--shop-tag-ink) 45%, transparent); font-size: 13px; font-weight: 800; font-variant-numeric: tabular-nums; }
 .home-shop-tag:is(:hover, :focus-visible) { --shop-tag-paper: #e2d0a6; transform: rotate(-3deg); }
 .home-shop-tag:focus-visible { outline: none; text-decoration: underline; text-underline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { .home-shop-tag { transition: none; } .home-shop-tag:is(:hover, :focus-visible) { transform: none; } }
@@ -64,7 +83,8 @@
 
 
 /* The header's quick search of New, Upcoming and Reviews. */
-.mobile-home .home-section-search { --search-field-height: 32px; flex: 0 0 190px; width: 190px; font-size: 13px; }
+/* As the app bar's own search: a filled field without an outline. */
+.mobile-home .home-section-search { --search-field-height: 34px; --search-field-border: transparent; --search-field-background: var(--app-control); --search-field-color: var(--app-ink); --search-field-muted: var(--app-muted); flex: 0 0 210px; width: 210px; font-size: 12px; }
 .home-section-search__icon { display: grid; place-items: center; width: 28px; color: var(--muted, currentColor); }
 .mobile-home .home-section-controls[data-home-controls="reviews"] > .home-section-dropdown { flex: 0 0 132px; width: 132px; }
 .home-section-more { display: flex; justify-content: center; padding: 18px 0 28px; }
@@ -84,9 +104,6 @@
 .home-review-card .home-review-verdict { margin: 4px 0; }
 .home-review-verdict { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 0; color: var(--star-on); font-size: 14px; font-weight: 700; overflow-wrap: break-word; }
 .home-review-verdict > span { min-width: 0; }
-/* The same rating on the one scale reviews are sorted by. */
-.home-review-score { flex: 0 0 auto; white-space: nowrap; color: var(--muted, currentColor); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.home-review-score::after { content: "/100"; opacity: .7; }
 .home-review-link { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--muted, currentColor); font-size: 12px; text-decoration: none; }
 .home-review-link:is(:hover, :focus-visible) { color: var(--text, currentColor); text-decoration: underline; text-underline-offset: 3px; }
 .home-review-link__icon { flex: 0 0 auto; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -108,11 +125,12 @@
   :root .release-site__switch { grid-column: 4; }
   .home-section-bar { margin: 10px 0 12px; }
   .home-recent-plays { grid-column: 1 / -1; grid-row: 5; align-self: end; gap: 6px; font-size: 10px; }
-  .home-review-foot { grid-column: 1 / -1; grid-row: 5; align-self: end; }
+  .home-review-foot { grid-column: 1 / -1; grid-row: 6; align-self: end; }
   .home-review-verdict { font-size: 12px; }
-  .home-review-card .home-review-verdict { grid-column: 1 / -1; grid-row: 4; margin: 2px 0; }
+  .home-review-card .home-review-verdict { grid-column: 1 / -1; grid-row: 5; margin: 2px 0; }
   .home-review-link { font-size: 10.5px; white-space: nowrap; }
-  .album-body:has(> .home-recent-plays, > .home-review-foot) { grid-template-rows: auto auto auto auto 1fr; }
+  .album-body:has(> .home-recent-plays) { grid-template-rows: auto auto auto auto 1fr; }
+  .album-body:has(> .home-review-foot) { grid-template-rows: auto auto auto auto auto 1fr; }
   .home-shop-album { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 10px; }
   .home-shop-album__cover { flex-basis: 56px; width: 56px; height: 56px; }
   .home-shop-edition { grid-template-columns: 64px minmax(0, 1fr); }

@@ -240,9 +240,14 @@ test('bounded interaction: every gesture on an added card does the same work how
 });
 
 test('while the want list is open the remove action names it, so an owned album does not seem to lose its files', () => {
-  const { context } = load({ ButtonComponent: { renderButton: ({ label }) => label } });
-  const label = () => context.buildReleaseLibraryActionHtml({ key: 'home-release:7', release_added: true, release_can_remove: true });
-  assert.equal(label(), 'Remove from Library');
+  const menu = { dataset: {}, hidden: true };
+  const { context } = load({ document: { getElementById: id => id === 'home-release-context-menu' ? menu : getElementById(id), querySelector: () => null, querySelectorAll: () => [], addEventListener() {} } });
+  Object.assign(context, { hideAlbumCardContextMenu() {}, recordPointerMenuScrollOrigin() {}, placePointerMenu() {} });
+  const labels = () => {
+    context.showHomeReleaseMenu(1, 1, 7, { id: 7, added: true, can_remove: true });
+    return [...menu.innerHTML.matchAll(/>([^<]+)<\/button>/g)].map(match => match[1]);
+  };
+  assert.deepEqual(labels(), ['Remove from Library']);
   context.state.view.query = ' :Want ';
-  assert.equal(label(), 'Remove from want list');
+  assert.deepEqual(labels(), ['Remove from want list']);
 });

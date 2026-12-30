@@ -86,8 +86,6 @@
 .appearance-album-preview__art > .album-details-art-quality-alert,
 #track-modal.is-mobile-page .track-modal-body > .album-details-art-quality-alert { position: absolute; top: 8px; right: 8px; z-index: 2; }
 #track-modal.is-mobile-page .track-modal-body:has(> .album-details-art-quality-alert) { position: relative; }
-#track-modal.is-mobile-page .track-modal-body > .album-details-release-library { align-self: flex-start; height: 36px; padding: 0 12px; }
-#track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .track-modal-body > .album-details-release-library { align-self: center; }
 /* The Appearance Album Details preview follows its draft switch, not the saved account choice. */
 :is(:root[data-album-art-quality-alert="disabled"] .album-details-art-quality-alert:not([data-album-page-live-preview] *), [data-album-page-live-preview][data-album-art-quality-alert="disabled"] .album-details-art-quality-alert) { display: none; }
 

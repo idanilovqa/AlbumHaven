@@ -304,6 +304,12 @@ def _track_row_display_values(track: object, *, album: object = None) -> tuple[o
     )
 
 
+def track_display_values(tracks: Iterable[object], *, album: object = None) -> list[tuple[object, list[dict[str, str]]]]:
+    """Each track's shown title and credit line, for a caller that reads the credited names before it builds the rows
+    (``build_track_rows``' ``display_values``): working them out is most of a row's cost."""
+    return [_track_row_display_values(track, album=album) for track in tracks]
+
+
 def build_track_title_display_payload() -> dict[str, object]:
     return {
         "active_mode": "local_tags",
@@ -334,10 +340,11 @@ def build_track_row_payload(
     track_preference_resolver=None,
     client_surface_class: object = None,
     viewer_opinion_preferences: object = None,
+    display_values: tuple[object, list[dict[str, str]]] | None = None,
 ) -> dict[str, object]:
     track_path = str(_field(track, "path", "") or "")
     duration_seconds = safe_int(_field(track, "duration_seconds", None)) or 0
-    display_title, secondary_credit = _track_row_display_values(track, album=album)
+    display_title, secondary_credit = display_values or _track_row_display_values(track, album=album)
     if callable(track_preference_resolver):
         resolved_track_preference = track_preference_resolver(track)
     else:
@@ -394,7 +401,9 @@ def build_track_rows(
     track_preference_resolver=None,
     client_surface_class: object = None,
     viewer_opinion_preferences: object = None,
+    display_values: Iterable[tuple[object, list[dict[str, str]]]] | None = None,
 ) -> list[dict[str, object]]:
+    tracks = list(tracks)
     return [
         build_track_row_payload(
             track,
@@ -403,8 +412,9 @@ def build_track_rows(
             track_preference_resolver=track_preference_resolver,
             client_surface_class=client_surface_class,
             viewer_opinion_preferences=viewer_opinion_preferences,
+            display_values=values,
         )
-        for track in tracks
+        for track, values in zip(tracks, display_values or [None] * len(tracks), strict=True)
     ]
 
 

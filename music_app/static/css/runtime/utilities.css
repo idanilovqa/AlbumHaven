@@ -2252,10 +2252,12 @@ details[open] > .utility-section-toggle--inline {
 .musicbrainz-manual-helper.is-error {
   color: var(--danger, #f87171);
 }
+:root[data-appearance-mode='light'] .musicbrainz-manual-helper.is-error { color: var(--danger, #b42318); }
 
 /* MusicBrainz Info: the manual field's grid and gap, and sentences whose band and release links sit on
    the sentence's centre line. */
 .musicbrainz-info,
+.musicbrainz-info__part,
 .musicbrainz-info__result {
   display: grid;
   gap: 8px;
@@ -2263,12 +2265,22 @@ details[open] > .utility-section-toggle--inline {
 }
 
 .musicbrainz-info > *,
+.musicbrainz-info__part > *,
 .musicbrainz-info__result > * {
   margin: 0;
   min-width: 0;
   /* A long name or ID breaks inside its line; the window never scrolls sideways. */
   overflow-wrap: anywhere;
 }
+
+/* The parts every Problematic Files detail shares (runtime/problematic-detail-builders.js). */
+.utility-detail-evidence { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.utility-detail-evidence__label, .utility-detail-search__label, .utility-detail-looked-at__detail { color: var(--appearance-muted, var(--muted)); }
+.utility-detail-evidence__label { font-size: .72rem; }
+.utility-detail-link-field { display: grid; gap: 6px; min-width: 0; }
+.utility-detail-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; }
+.utility-detail-looked-at ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.utility-detail-looked-at li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
 
 .musicbrainz-info > .utility-section-heading:not(:first-child) {
   margin-top: 10px;
@@ -2286,6 +2298,20 @@ details[open] > .utility-section-toggle--inline {
   column-gap: 0.35em;
   row-gap: 4px;
   line-height: 1.45;
+}
+
+/* A connected resource: its site's badge, its name over the site's, one line of controls beside them. */
+.album-resource { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.album-resource__icon { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: 6px; background: #fff; color: #1f2937; }
+.album-resource__icon :is(img, svg) { width: 20px; height: 20px; }
+.album-resource__icon svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.album-resource__text { display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
+.album-resource__text small { color: var(--muted); font-size: 0.76rem; }
+.album-resource__how { display: flex; align-items: center; min-height: 34px; }
+.album-resource__actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+@media (max-width: 720px) {
+  .album-resource__icon { width: 24px; height: 24px; }
+  .album-resource__icon :is(img, svg) { width: 16px; height: 16px; }
 }
 
 .musicbrainz-retry-status {

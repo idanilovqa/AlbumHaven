@@ -689,7 +689,7 @@ def test_an_ai_run_starts_only_as_the_owner_approved_it(tmp_path, monkeypatch):
     monkeypatch.setattr(AiRuns, "start", start)
     monkeypatch.setattr(AiRuns, "stop", lambda self, kind: stopped.append(kind))
     monkeypatch.setattr(AlbumResearchPostgresRepository, "__init__", lambda self, config: None)
-    monkeypatch.setattr(AlbumResearchPostgresRepository, "add_waiting", lambda self: ("sql", {}))
+    monkeypatch.setattr(AlbumResearchPostgresRepository, "add_waiting", lambda self, group=None: ("sql", {"group": group}))
     app, *_rest = _app(tmp_path)
 
     @app.middleware("http")
@@ -701,7 +701,8 @@ def test_an_ai_run_starts_only_as_the_owner_approved_it(tmp_path, monkeypatch):
         return asyncio.run(_request_async(app, "POST", f"/admin/server/ai-runs{path}", payload))
     run = {"kind": "albums", "item_limit": 12, "cost_limit_usd": 40}
     for wrong in ({}, {"kind": "albums"}, {**run, "kind": "covers"}, {**run, "kind": ["albums"]}, {**run, "item_limit": 0}, {**run, "item_limit": True},
-                  {**run, "cost_limit_usd": 1.5}, {**run, "cost_limit_usd": -1}, {**run, "more": 1}):
+                  {**run, "cost_limit_usd": 1.5}, {**run, "cost_limit_usd": -1}, {**run, "more": 1},
+                  {**run, "group": "genres"}, {**run, "group": None}, {**run, "group": ["unmatched"]}, {**run, "kind": "tags", "group": "unmatched"}):
         assert post(wrong)[0] == 400
     assert post(run)[0] == 409  # No key.
     app.state.config = {**app.state.config, "ALBUM_HAVEN_CLAUDE_API_KEY_1": "fixture-secret"}
@@ -709,6 +710,8 @@ def test_an_ai_run_starts_only_as_the_owner_approved_it(tmp_path, monkeypatch):
     assert status == 400 and "at least $" in body["detail"] and not started
 
     assert post(run) == (200, run)
-    assert started == [("albums", {"item_limit": 12, "cost_limit_usd": Decimal(40), "account_id": 7, "items": (("sql", {}),)})]
+    assert started == [("albums", {"item_limit": 12, "cost_limit_usd": Decimal(40), "account_id": 7, "items": (("sql", {"group": None}),)})]
+    one_group = {**run, "group": "extra_tracks"}
+    assert post(one_group) == (200, one_group) and started[-1][1]["items"] == (("sql", {"group": "extra_tracks"}),)
     assert post({**run, "item_limit": 99})[0] == 409
     assert post({"kind": "x"}, "/stop")[0] == 400 and post({"kind": "albums"}, "/stop")[0] == 200 and stopped == ["albums"]

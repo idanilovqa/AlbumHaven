@@ -19,6 +19,7 @@ export class MusicBrainzInfoActions {
   async read() {
     return {
       headings: (await this.dialog.headings.allTextContents()).map(text), // the names, not their CSS letter case
+      facts: await this.readFacts(),
       lines: await this.readLines(),
       alerts: (await this.dialog.alerts.allInnerTexts()).map(text),
       candidates: (await this.dialog.candidateRows.allInnerTexts()).map(text),
@@ -28,11 +29,22 @@ export class MusicBrainzInfoActions {
     };
   }
 
+  // Each row of the release sheets as "Name: value", the name as written, not in its CSS letter case.
+  async readFacts() {
+    const facts = [];
+    for (const row of await this.dialog.factRows.all()) {
+      const { name, value } = this.dialog.factParts(row);
+      facts.push(`${text(await name.textContent())}: ${text(await value.innerText())}`);
+    }
+    return facts;
+  }
+
   // Each line's words and links, one space apart however the line lays them out.
   async readLines() {
     const lines = [];
     for (const line of await this.dialog.lines.all()) {
-      lines.push(text((await this.dialog.lineParts(line).allInnerTexts()).join(' ')));
+      const parts = await this.dialog.lineParts(line).allInnerTexts();
+      lines.push(text(parts.length ? parts.join(' ') : await line.innerText()));
     }
     return lines;
   }

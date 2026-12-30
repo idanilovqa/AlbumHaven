@@ -425,6 +425,21 @@ def test_account_detail_keeps_its_desktop_back_to_users(render):
     assert "page-gallery-bar__back--narrow-only" not in back.attrs["class"].split()
 
 
+def test_the_enhancement_tab_has_a_tile_per_key_and_no_place_for_other_paid_work_while_there_is_none(render):
+    keys = [{"provider": "claude", "label": "Claude key 1"}, {"provider": "openai", "label": "OpenAI key 1"}]
+    document = render("admin-server.html", ai_keys=keys)
+    tab = document.one("section", **{"data-album-research": None})
+    assert [tab.one("div", **{"data-ai-key": key["label"]}).attrs["data-usage-state"] for key in keys] == ["absent", "absent"]
+    # The alert keeps the hook its script finds it by: without it no failure of this tab was ever shown.
+    assert tab.one("section", **{"data-album-research-error": None}).attrs["role"] == "alert"
+    folds = tab.find_all("details")
+    assert len(folds) == 6 and all(fold.one("summary").attrs["class"] == "utility-section-heading" for fold in folds)
+    for group in ("unmatched", "extra_tracks", "doubtful_matches", "genres"):
+        for control in (tab.one("button", **{"data-ai-rest": group}), tab.one("button", **{"data-ai-run": f"again_{group}"}), tab.one("input", name=group)):
+            assert "disabled" in control.attrs and "checked" not in control.attrs, group
+    assert not document.find_all("section", **{"data-other-paid-work": None})
+
+
 def test_server_settings_compose_shared_radio_path_and_button_components(render):
     document = render("admin-server.html", extra_actions=("system.preview_storage.read",), can_browse_server_folders=True)
     form = document.one("form", **{"data-admin-server": None})

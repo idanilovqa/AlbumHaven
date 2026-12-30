@@ -2,3 +2,7 @@
 {% macro ui_section_heading(title, id='', level=2) -%}
 <h{{ level }} class="utility-section-heading"{% if id %} id="{{ id }}"{% endif %}><span class="utility-detail-section-title">{{ title }}</span><span class="gallery-divider__line" aria-hidden="true"></span></h{{ level }}>
 {%- endmacro %}
+{# The same heading over a section that folds, its chevron left of the name (buildUtilitySectionFold). #}
+{% macro ui_section_fold(title, id='', level=3, open=true) -%}
+<details class="utility-section-fold"{% if open %} open{% endif %}><summary class="utility-section-heading"><svg class="utility-section-fold__chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m5 4 6 4-6 4z"/></svg><h{{ level }} class="utility-detail-section-title"{% if id %} id="{{ id }}"{% endif %}>{{ title }}</h{{ level }}><span class="gallery-divider__line" aria-hidden="true"></span></summary><div class="utility-section-fold__body">{{ caller() }}</div></details>
+{%- endmacro %}

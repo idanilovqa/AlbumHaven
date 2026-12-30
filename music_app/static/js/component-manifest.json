@@ -67,6 +67,7 @@
       "js/runtime/album-track-table.js",
       "js/runtime/album-track-table-scale.js",
       "js/runtime/utility-list-builders.js",
+      "js/runtime/problematic-detail-builders.js",
       "js/runtime/problem-exclusion-mutations.js",
       "js/runtime/library-settings.js",
       "js/runtime/cover-lookup-notification-helpers.js",
@@ -1379,6 +1380,16 @@
         "js/runtime/utility-renderers-and-actions.js",
         "js/runtime/view-state-helpers.js",
         "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/problematic-detail-builders.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/compact-data-table.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/utility-list-builders.js"
       ],
       "hostReads": []
     },

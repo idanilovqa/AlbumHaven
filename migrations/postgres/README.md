@@ -1240,3 +1240,12 @@ and changes no stored row. An album that gets its artist asks for that artist's 
 be read, now or later, the trigger ends after one read by key and writes nothing. It holds that row with a share lock, so
 the family worker cannot put the artist aside before the album is stored. Rollback: create the function again as 0620
 has it.
+
+## 0795: right covers of albums that come to another release
+
+Migration `0795_look_again_at_right_covers_of_rematched_albums.sql` lets a cover that came with its album, and was found
+right, wait for one more free look when the album's MusicBrainz release or release group changes. It changes no stored
+row. A cover chosen in the app is left alone, no question is asked, and a look that finds nothing to say leaves the album
+as it was. For albums that were matched anew before this migration, call
+`library.look_again_at_right_covers(library_id, album_keys)` with their keys. Rollback: create
+`library.wait_for_cover_of_release` again as 0700 has it, and drop `library.look_again_at_right_covers`.

@@ -4,6 +4,7 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '../..');
 const source = fs.readFileSync(path.join(root, 'music_app/static/js/runtime/virtual-artist-grid.js'), 'utf8');
+const galleryAlbumTypes = path.join(root, 'music_app/static/js/runtime/gallery-album-types.js');
 const galleryMainState = path.join(root, 'music_app/static/js/runtime/gallery-main-state.js');
 
 // FTC-GALLERY-NAV-031 tracks the card the grid holds through a previous-page prepend. The grid holds the first
@@ -12,6 +13,7 @@ const galleryMainState = path.join(root, 'music_app/static/js/runtime/gallery-ma
 test('a prepend holds the first card at least 1 px into view, not a top row showing less', async ({ page }) => {
   await page.setContent('<div id="albums-scroll" style="height:300px;width:340px;overflow:auto;overflow-anchor:none"><div id="albums-spacer-top"></div><div id="artist-groups"></div><div id="albums-spacer-bottom"></div></div>');
   await page.addStyleTag({ path: path.join(root, 'music_app/static/css/runtime/non-album-and-player.css') });
+  await page.addScriptTag({ path: galleryAlbumTypes });
   await page.addScriptTag({ path: galleryMainState });
   await page.addScriptTag({ content: `${source.slice(0, source.indexOf('const virtualGrid ='))}; window.Grid = VirtualArtistGrid;` });
   const result = await page.evaluate(async () => {

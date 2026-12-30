@@ -53,7 +53,7 @@ _CLAIM_SQL = """
         attempt_count = states.attempt_count + 1
     from due where states.album_id = due.album_id
     returning states.album_id, states.priority, states.attempt_count, states.by_id_done, states.web_search, states.waiting_since,
-              states.free_look,
+              states.free_look, states.asked_from_state,
               (select cover_path from library.local_albums where id = states.album_id) as cover_path
 """
 # An album that changed meanwhile stays waiting, and its release's covers are fetched again.
@@ -65,6 +65,8 @@ _FINISH_SQL = """
         looked_at_cover = (select library.shown_cover_key(cover_path, metadata) from library.local_albums where id = %(album_id)s),
         settled_by = case when requeued then settled_by else library.album_settled_by(%(album_id)s) end,
         looks_next = looks_next and requeued, free_look = free_look and requeued,
+        asked_from_state = case when requeued or shown then asked_from_state end,
+        asked_from_priority = case when requeued or shown then asked_from_priority end,
         -- Found right after all: nothing is suggested over it any more.
         suggested_over = case when %(state)s = 'confirmed' then null else suggested_over end,
         next_attempt_at = case when requeued then %(now)s when shown then %(now)s + interval '1 day' else next_attempt_at end,
@@ -326,9 +328,9 @@ class CoverJudgmentPostgresRepository:
                                    "counted": counted, "by_id_done": by_id_done})
 
     def as_before_asked(self, entry: Mapping[str, object]) -> bool:
-        """Takes an album that was asked for off the line and puts it where it was before, in one statement: its state
-        and its place, with the reason, the places and all else that was said of its cover, which waiting never took
-        away. False for one whose cover changed meanwhile, or that was asked for before its place was kept."""
+        """Takes an album that was asked for, or whose right cover another release brought back, off the line and puts it
+        where it was before, in one statement: its state and its place, with the reason, the places and all else that
+        was said of its cover, which waiting never took away. False for one whose cover changed meanwhile, or that was asked for before its place was kept."""
         with self._connect(self._database_url) as connection, connection.transaction():
             return connection.execute("""
                 update library.album_cover_states
@@ -724,9 +726,12 @@ def ask_for_cover_check(config: Mapping[str, object], album_id: int) -> bool:
             update library.album_cover_states states
             set state = 'waiting', priority = 0, by_id_done = false, attempt_count = 0, next_attempt_at = now(),
                 waiting_since = now(), requeued = states.lease_owner is not null,
-                -- Where it was, for a free look that finds nothing to say (``as_before_asked``). Asked for twice, the first.
-                asked_from_state = case when states.state = 'waiting' and states.priority = 0 then states.asked_from_state else states.state end,
-                asked_from_priority = case when states.state = 'waiting' and states.priority = 0 then states.asked_from_priority else states.priority end
+                -- Where it was, for a free look that finds nothing to say (``as_before_asked``). Asked for twice, or while
+                -- it waits for the free look of another release (0795), the first.
+                asked_from_state = case when states.state = 'waiting' and (states.priority = 0 or states.free_look and states.asked_from_state is not null)
+                                        then states.asked_from_state else states.state end,
+                asked_from_priority = case when states.state = 'waiting' and (states.priority = 0 or states.free_look and states.asked_from_state is not null)
+                                           then states.asked_from_priority else states.priority end
             from library.local_albums albums
             where states.album_id = %(album_id)s and albums.id = states.album_id and {_CHECKABLE}
             returning states.album_id
@@ -958,7 +963,7 @@ _PASS_BATCH_SQL = f"""
     ), taken as (
       update library.album_cover_states states
       set state = 'waiting', priority = 3, by_id_done = false, attempt_count = 0, next_attempt_at = now(), waiting_since = now(),
-          free_look = true, looked_under = %(rule)s
+          free_look = true, looked_under = %(rule)s, asked_from_state = null, asked_from_priority = null
       from batch, library.local_albums albums
       where states.album_id = batch.album_id and albums.id = batch.album_id and states.lease_owner is null
         and states.looked_under is distinct from %(rule)s

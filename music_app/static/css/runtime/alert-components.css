@@ -374,8 +374,9 @@ button.small-alert[data-open-musicbrainz-artist-problem]:is(:hover, :focus-visib
 .on-page-alert__progress { display: grid; gap: 8px; margin-top: 16px; color: var(--muted, var(--appearance-muted, #b8c7d6)); }
 .on-page-alert__progress progress { width: 100%; height: 8px; accent-color: var(--text, #f9fafb); }
 /* Wrapped: a compact alert that shows all of its message. Its actions stand in a column of their own at the right edge,
-   level with the text whatever its length, on a phone too. */
-.on-page-alert--compact.on-page-alert--wrapped { align-items: start; box-sizing: border-box; }
+   level with the text whatever its length, on a phone too. Its width fits its container: sized by its text alone, a
+   long message would widen the grid track it sits in, and every alert in that track would run off the screen. */
+.on-page-alert--compact.on-page-alert--wrapped { align-items: start; box-sizing: border-box; width: fit-content; }
 .on-page-alert--wrapped .on-page-alert__content { overflow: visible; font-size: 0.82rem; line-height: 1.35; }
 .on-page-alert--wrapped .on-page-alert__message { overflow: visible; overflow-wrap: anywhere; line-height: 1.35; text-overflow: clip; white-space: normal; }
 .on-page-alert--wrapped.on-page-alert--inline-actions .on-page-alert__content { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }

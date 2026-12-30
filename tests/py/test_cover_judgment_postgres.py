@@ -1369,6 +1369,79 @@ def test_a_release_change_brings_no_free_look_to_an_album_that_was_not_told_of_a
     assert _waits(library) == before and before["free_look"] is False
 
 
+def _found_right_for_another_release(library, **metadata):
+    """The blue cover came with the album and was found right while the album was matched to the recording of 1975."""
+    earlier_group, earlier_release = "00000000-0000-4000-8000-0000000000b2", "00000000-0000-4000-8000-0000000000c2"
+    library.cover("blue", 700, **metadata)
+    library.run("insert into integration.musicbrainz_release_groups (mbid, title, first_release_date, refreshed_at)"
+                " values (%s, %s, '1975', now()) on conflict do nothing", earlier_group, TITLE)
+    library.run("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, release_date, refreshed_at)"
+                " values (%s, %s, %s, '1975', now()) on conflict do nothing", earlier_release, earlier_group, TITLE)
+    library.run("update library.local_album_musicbrainz_releases set state = 'release', diagnostic = null, release_mbid = %s,"
+                " release_group_mbid = %s where album_key = %s", earlier_release, earlier_group, library.key)
+    library.run("""update library.album_cover_states set state = 'confirmed', priority = 2, by_id_done = true, free_look = false,
+                   reason = 'The title and the artist on it are right.', places = '["Discogs"]'::jsonb,
+                   checked_at = now() - interval '3 days', lease_owner = null, lease_expires_at = null where album_id = %s""", library.id)
+    return library.run(_SAID, library.id)[0]
+
+
+def test_a_cover_found_right_for_another_recording_gives_way_free_of_charge_when_the_match_is_corrected(library):
+    _found_right_for_another_release(library)
+    others = [{"id": "00000000-0000-4000-8000-0000000000b2", "title": TITLE, "year": 1975, "signature": read_picture(art("blue"))[0]}]
+    library.repository.save_other_recordings(GROUP, others, now=datetime.now(timezone.utc))
+    old = library.files()["cover.jpg"]
+
+    library.matched()
+
+    assert _waits(library) == {"state": "waiting", "priority": 3, "by_id_done": False, "free_look": True}
+    calls = Calls()  # Covers are checked: a question could be asked, and none is.
+    library.check(calls, web={FRONT: art("amber")}, times=2)
+    assert calls.asked == [] and library.files()["cover-existing-1.jpg"] == old
+    assert (library.state_of()["state"], library.state_of()["reason"]) == (CONFIRMED, OWN_FROM_RELEASE)
+
+
+def test_a_right_cover_nothing_free_speaks_against_is_right_as_before_after_another_match_and_nobody_is_asked(library):
+    said_before, files = _found_right_for_another_release(library), library.files()
+    library.matched()
+    assert _waits(library)["state"] == "waiting"
+    # Matched anew once more before its look: where it was is kept.
+    library.matched("cautious")
+    library.matched()
+
+    calls = Calls()
+    library.check(calls, web={FRONT: art("amber")}, times=3)
+
+    assert calls.asked == [] and library.files() == files and library.run(_SAID, library.id)[0] == said_before
+    assert library.run("select free_look, asked_from_state, asked_from_priority from library.album_cover_states where album_id = %s",
+                       library.id) == [{"free_look": False, "asked_from_state": None, "asked_from_priority": None}]
+
+
+def test_a_right_cover_is_left_alone_while_its_albums_match_stays_or_goes_and_can_be_brought_back_by_key(library):
+    _found_right_for_another_release(library)
+    before = _waits(library)
+    # Every run writes its decision again; another certainty is no other release, and a match taken away tells nothing.
+    library.run("update library.local_album_musicbrainz_releases set observed_at = now(), updated_at = now() where album_key = %s", library.key)
+    library.run("update library.local_album_musicbrainz_releases set certainty_tier = 'cautious', uncertain_evidence = array['lengths']"
+                " where album_key = %s", library.key)
+    assert _waits(library) == before
+    library.undecided()
+    assert _waits(library) == before
+
+    library.run("select library.look_again_at_right_covers(%s, array[%s]::text[])", library.library_id, library.key)
+    assert _waits(library) == {"state": "waiting", "priority": 3, "by_id_done": False, "free_look": True}
+
+
+def test_a_cover_the_user_chose_is_not_looked_at_again_when_its_album_comes_to_another_release(library):
+    chosen = {"cover_selection_origin": "user", "cover_selection_provenance": "explicit"}
+    _found_right_for_another_release(library, **chosen)
+    before = _waits(library), library.row(), library.files()
+
+    library.matched()
+    library.run("select library.look_again_at_right_covers(%s, array[%s]::text[])", library.library_id, library.key)
+
+    assert (_waits(library), library.row(), library.files()) == before
+
+
 def test_the_own_file_is_found_in_the_listing_kept_by_the_folder_resolved_for_the_albums_tracks(library):
     _anothers_cover_shown(library)
     own = _in_folder(library, "amber")

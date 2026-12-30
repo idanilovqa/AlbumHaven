@@ -198,11 +198,15 @@ class CoverJudgmentProcessor:
         album = self._repository.album(entry["album_id"])
         if album is None or album["chosen"] and entry["priority"] not in (_ASKED, _EXISTING):
             return Outcome(CHOSEN)
+        # A right cover whose album came to another release (migration 0795): nobody is asked about it for that.
+        only_free = entry["priority"] == _EXISTING and bool(entry.get("free_look") and entry.get("asked_from_state"))
+        if only_free:
+            album = {**album, "checks_on": False}
         outcome = self._look_at(entry, album)
         if outcome is None and (entry["priority"] == _ASKED or entry.get("free_look")) and (
                 self._calls is None or not album["checks_on"]):
-            # Asked for, and nothing new to say: the album knows what it knew, where it was.
-            if entry["priority"] == _ASKED and self._repository.as_before_asked(entry):
+            # Nothing new to say: the album knows what it knew, where it was.
+            if (entry["priority"] == _ASKED or only_free) and self._repository.as_before_asked(entry):
                 return _AS_BEFORE
             outcome = self._without_a_question(entry, album)
         # What is suggested for a chosen cover is kept beside its state.

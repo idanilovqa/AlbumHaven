@@ -112,11 +112,12 @@ for (const width of [390, 960]) {
     await page.addStyleTag({ path: compactDataTableCssPath });
     await page.addStyleTag({ path: albumTrackTableCssPath });
     await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/runtime/running-line.css') });
+    await page.addStyleTag({ path: path.join(repositoryRoot, 'music_app/static/css/runtime/hover-label.css') });
     await page.evaluate(() => {
       window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
       window.ButtonComponent = { renderIconSvg: () => '' };
     });
-    for (const file of ['running-line.js', 'compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
+    for (const file of ['running-line.js', 'hover-label.js', 'compact-data-table.js', 'player-track-source.js', 'album-track-table.js']) {
       await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', file) });
     }
     await page.evaluate(() => {
@@ -149,7 +150,15 @@ for (const width of [390, 960]) {
     await expect(short.locator('span')).toHaveCSS('animation-name', 'none');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await expect(credit.locator('span')).toHaveCSS('animation-name', 'none');
-    await expect(credit).toHaveAttribute('title', /Featured guest artist/);
+    // A credit that stands still and is cut off shows whole in the app's own label, never in the browser's tooltip.
+    await credit.hover();
+    const label = page.getByRole('tooltip');
+    await expect(label).toBeVisible();
+    await expect(label).toHaveText('Featured guest artist and orchestra with a very long complete credit '.repeat(5).trim());
+    await expect(credit).not.toHaveAttribute('title');
+    expect(await rows.first().boundingBox(), 'the label moves no row').toEqual(before);
+    await page.mouse.move(0, 0);
+    await expect(label).toBeHidden();
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await expect(credit.locator('span')).toHaveCSS('animation-name', 'running-line-pan');
     await page.evaluate(() => disposeAlbumTrackCreditMotion(document.getElementById('table')));
@@ -638,7 +647,9 @@ for (const [device, width] of [['web', 960], ['phone', 390]]) {
   test(`the album's own "!" stands above the first row at the table's right end and never flashes on a tap, ${device}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 720 });
     await page.setContent('<style>body { margin: 0; }</style><main id="mobile-page-outlet"><div id="table"></div></main>');
-    for (const file of [compactDataTableCssPath, albumTrackTableCssPath, trackModalCssPath,
+    // alert-components.css, which every page loads, switches the tap colour off for the whole document.
+    for (const file of [path.join(repositoryRoot, 'music_app/static/css/runtime/alert-components.css'),
+      compactDataTableCssPath, albumTrackTableCssPath, trackModalCssPath,
       path.join(repositoryRoot, 'music_app/static/css/mobile-layout.css')]) await page.addStyleTag({ path: file });
     await page.evaluate(() => {
       window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');

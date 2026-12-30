@@ -34,7 +34,7 @@ async function openDetail(page, host) {
   ` });
   for (const file of ['button-component.js', 'navigation-tree.js', 'runtime/markup-format-helpers.js', 'runtime/alert-components.js',
     'appearance-palettes.js', 'appearance-backgrounds.js', 'runtime/album-artbox.js', 'runtime/compact-data-table.js',
-    'runtime/utility-list-builders.js']) {
+    'runtime/utility-list-builders.js', 'runtime/album-page-link.js', 'runtime/musicbrainz-album-info.js']) {
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js', file) });
   }
   await page.evaluate((found) => {

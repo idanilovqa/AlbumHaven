@@ -37,6 +37,14 @@ def _suggest(fixture, album):
          {**album, "group": GROUP})
 
 
+def _leave_undecided(fixture, album):
+    _sql(fixture, "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic,"
+                  " decision_source, matcher_version, observed_at) values (%(library_id)s, %(album_key)s, 'unresolved',"
+                  " 'title_only', 'automatic', 19, now()) on conflict (library_id, album_key) do update"
+                  " set state = 'unresolved', diagnostic = 'title_only', release_group_mbid = null, release_mbid = null",
+         dict(album))
+
+
 def test_live_an_unlinked_album_is_listed_for_a_correction_with_its_suggestions_until_a_match_is_picked(
         labelled_library):
     fixture = labelled_library
@@ -107,11 +115,7 @@ def test_live_an_album_left_undecided_with_candidates_is_listed_until_it_is_deci
 
     fixture = labelled_library
     quiet = _album(fixture, "Quiet Album")
-    _sql(fixture, "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic,"
-                  " decision_source, matcher_version, observed_at) values (%(library_id)s, %(album_key)s, 'unresolved',"
-                  " 'title_only', 'automatic', 19, now()) on conflict (library_id, album_key) do update"
-                  " set state = 'unresolved', diagnostic = 'title_only', release_group_mbid = null, release_mbid = null",
-         dict(quiet))
+    _leave_undecided(fixture, quiet)
     assert "musicbrainz_release_candidates" not in _by_name(_page(fixture))["Quiet Album"]
     _clear_marks(fixture)
 
@@ -160,6 +164,7 @@ def test_live_an_album_listed_for_another_problem_shows_suggestions_too_weak_to_
     assert reasons and not [reason for reason in reasons if reason == CORRECTION or reason.startswith("MBID")], \
         "a problem of its files lists it"
 
+    _leave_undecided(fixture, quiet)
     _suggest(fixture, quiet)
     _sql(fixture, "update library.local_album_musicbrainz_release_suggestions set tracks_agree = 2, track_count = 9"
                   " where album_key = %(album_key)s", dict(quiet))

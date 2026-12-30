@@ -36,7 +36,7 @@ from music_app.services.publication_cancellation import NO_CANCELLATION
 from music_app.services.library_reachability import MISSING_DELETED, missing_reasons
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted, untouched_deleted
 from music_app.services.moved_track_files import (
-    PictureRead, adopt_moved_files, files_now_elsewhere, move_chosen_covers, pictures_of,
+    PictureRead, PicturesSoFar, adopt_moved_files, files_now_elsewhere, move_chosen_covers, pictures_of,
     pictures_of_moves, reads_moved_pictures, reported_sources,
 )
 from music_app.services.musicbrainz_album_filing import FILED, not_filed_sql
@@ -1433,8 +1433,10 @@ class PostgresScanCacheAdapter:
 
     def _prove_covers_of_changed_files(
         self, file_entries: Mapping[str, dict[str, object]], stale_by_root: Mapping[str, Mapping[str, set[str]]],
+        pictures: dict[str, PictureRead] | None = None,
     ) -> dict[int, CoverProof]:
-        """The proofs a reconciliation's publication needs. No connection is held while the disk answers."""
+        """The proofs a reconciliation's publication needs; ``pictures`` as in ChosenCoverDisk. No connection is held
+        while the disk answers."""
         stale_paths = {path for stale in stale_by_root.values() for path in stale["paths"]}
         ranges = _folder_ranges(
             (root_id, folder) for root_id, stale in stale_by_root.items() for folder in stale["subtrees"])
@@ -1463,7 +1465,7 @@ class PostgresScanCacheAdapter:
             with self._connect_to_database() as connection:
                 return _load_library_root_paths(connection)
 
-        return _prove_user_covers(read_batch, track_paths, library_roots)
+        return _prove_user_covers(read_batch, track_paths, library_roots, pictures=pictures)
 
     @reads_moved_pictures
     def persist_targeted_inventory_mutation(
@@ -1550,8 +1552,10 @@ class PostgresScanCacheAdapter:
 
         lap = persistence_lap()
         cover_proofs: dict[int, CoverProof] | None = None
+        pictures = PicturesSoFar() if moved_pictures is None else dict(moved_pictures)
         if caller == "reconciliation":  # it reports what changed on the disk; the other callers write what they know
-            cover_proofs = self._prove_covers_of_changed_files(file_cache, stale_by_root) if touches_user_covers else {}
+            cover_proofs = (self._prove_covers_of_changed_files(file_cache, stale_by_root, pictures)
+                            if touches_user_covers else {})
             lap("targeted.user_covers")
         with self._connect_to_database() as connection, ExitStack() as publication_stack:
             lap("targeted.connect")
@@ -1717,7 +1721,7 @@ class PostgresScanCacheAdapter:
             ]
             if moved_entries and retirement is None:
                 adopted = adopt_moved_files(
-                    connection, moved_entries, reported=reported, moved_pictures=moved_pictures)
+                    connection, moved_entries, reported=reported, moved_pictures=pictures)
                 existing_track_paths |= adopted.paths
                 for path, exception in adopted.exceptions.items():
                     file_cache[path] = {**file_cache[path], "exception_type": exception or None}
@@ -4054,9 +4058,11 @@ class PostgresScanCacheAdapter:
             # Compare before the lock; under it, write only what changed.
             unchanged_track_file_rows = unchanged_file_rows(track_file_rows)
             written_rows = identified_rows_to_write()
-            moved_pictures = pictures_of_moves(connection, written_rows)
+            pictures: dict[str, PictureRead] = {}
+            cover_proofs = _prove_covers_of_snapshot(
+                connection, _track_paths_by_album(track_rows), cancellation, pictures)
+            moved_pictures = pictures_of_moves(connection, written_rows, pictures)
             cancellation.check()
-            cover_proofs = _prove_covers_of_snapshot(connection, _track_paths_by_album(track_rows), cancellation)
             with persistence_stage("publication.lock_wait"):
                 connection.execute(_inventory_publication_advisory_lock_sql(caller="snapshot_save"))
                 locked_at = perf_counter()
@@ -12126,6 +12132,7 @@ def _prove_user_covers(
     track_paths_of: Callable[[Mapping[str, object]], Iterable[str]],
     load_library_roots: Callable[[], Iterable[str]],
     stop: Callable[[], bool] = runtime_shutdown_requested,
+    pictures: dict[str, PictureRead] | None = None,
 ) -> dict[int, CoverProof]:
     """Before the publication's lock: where each of the user's choices is now, one album and one picture at a time.
     ``read_batch`` gives the next choices after an album id, and leaves no transaction open.
@@ -12140,7 +12147,7 @@ def _prove_user_covers(
 
     At the end each file a change rests on is compared once more, date and size: one changed meanwhile changes
     nothing. The lock is taken next, and under it the disk is not asked again."""
-    disk, proofs, rests_on, after = ChosenCoverDisk(load_library_roots), {}, {}, 0
+    disk, proofs, rests_on, after = ChosenCoverDisk(load_library_roots, pictures), {}, {}, 0
     while rows := read_batch(after):
         for row in rows:
             if stop():
@@ -12168,6 +12175,7 @@ def _prove_user_covers(
 
 def _prove_covers_of_snapshot(
     connection, track_paths_by_album: Mapping[str, Iterable[str]], cancellation: Any,
+    pictures: dict[str, PictureRead] | None = None,
 ) -> dict[int, CoverProof]:
     """The proofs a snapshot's publication needs, on its own connection before its lock. Each transaction ends before
     the disk is asked, so none stays open while a drive answers."""
@@ -12189,7 +12197,7 @@ def _prove_covers_of_snapshot(
         return runtime_shutdown_requested()
 
     return _prove_user_covers(
-        read_batch, lambda row: track_paths_by_album[str(row["album_key"])], library_roots, stop)
+        read_batch, lambda row: track_paths_by_album[str(row["album_key"])], library_roots, stop, pictures)
 
 
 def _provable_change(proof: CoverProof, track_paths: Iterable[str]) -> dict[str, object] | None:

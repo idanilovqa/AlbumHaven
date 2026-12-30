@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import stat
+from typing import NamedTuple
 
 from music_app.services.album_local_membership import physical_album_folder, physical_album_root
 
@@ -55,6 +56,28 @@ def own_cover_places(name: str, track_paths: Iterable[str]) -> list[Path]:
 Stamp = tuple[int, int]  # a file's date (ns) and size
 
 
+class PictureRead(NamedTuple):
+    """A picture's content, and the file it was read from as it was then."""
+
+    sha256: str
+    file: tuple[int, int, int, int]
+
+
+def picture_file(found: os.stat_result) -> tuple[int, int, int, int]:
+    return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns
+
+
+def read_picture(path: str | Path, found: os.stat_result) -> PictureRead:
+    """``found``: the file as it was before. An OSError when it cannot be read, or changed meanwhile."""
+    from music_app.services import cover_workflow  # its image libraries load with the first read
+
+    file = picture_file(found)
+    revision, stamp = cover_workflow.cover_revision_and_stamp(Path(path))
+    if stamp != file[:1:-1]:
+        raise OSError("The picture changed while it was read.")
+    return PictureRead(revision, file)
+
+
 @dataclass(frozen=True)
 class CoverProof:
     """What the disk said about one album's choice, for the state it was read in."""
@@ -87,10 +110,14 @@ def is_plainly_missing(path: str, *, folder_answered: bool = False) -> bool:
 class ChosenCoverDisk:
     """One publication's questions to the disk, asked before its lock. Each folder is listed at most once, and a
     library root that does not answer is asked once: nothing else in it is touched after that, and every choice
-    there stays as it is."""
+    there stays as it is. ``pictures`` holds what the publication has read already, and gets what is read here: no
+    picture is read twice for one publication."""
 
-    def __init__(self, load_library_roots: Callable[[], Iterable[str]]) -> None:
+    def __init__(
+        self, load_library_roots: Callable[[], Iterable[str]], pictures: dict[str, PictureRead] | None = None,
+    ) -> None:
         self._load_library_roots = load_library_roots
+        self._pictures = {} if pictures is None else pictures
         self._library_roots: dict[str, Path] | None = None  # read at the first answer that needs them
         self._folders: dict[Path, bool | None] = {}  # listed, missing, or None: did not answer
         self._silent_roots: set[Path] = set()
@@ -105,7 +132,7 @@ class ChosenCoverDisk:
             self.stamps[str(path)] = (stored.st_mtime_ns, stored.st_size)
             if not stat.S_ISREG(stored.st_mode):
                 return True
-            return bool(revision) and self._revision(path) != revision
+            return bool(revision) and self._revision(path, stored) != revision
         except OSError as error:
             self.stamps[str(path)] = None
             return self._proves_missing(path, error)
@@ -117,7 +144,8 @@ class ChosenCoverDisk:
             if self._is_silent(path):
                 continue
             try:
-                if stat.S_ISREG(os.stat(path).st_mode) and self._revision(path) == revision:
+                stored = os.stat(path)
+                if stat.S_ISREG(stored.st_mode) and self._revision(path, stored) == revision:
                     return place
             except OSError as error:
                 self._proves_missing(path, error)  # a root that does not answer is not asked again
@@ -137,11 +165,12 @@ class ChosenCoverDisk:
         except OSError as error:
             return self._proves_missing(place, error) and stamp is None
 
-    def _revision(self, path: Path) -> str:
-        from music_app.services import cover_workflow  # its image libraries load with the first read
-
-        revision, self.stamps[str(path)] = cover_workflow.cover_revision_and_stamp(path)
-        return revision
+    def _revision(self, path: Path, stored: os.stat_result) -> str:
+        read = self._pictures.get(str(path))
+        if read is None or read.file != picture_file(stored):
+            read = self._pictures[str(path)] = read_picture(path, stored)
+        self.stamps[str(path)] = read.file[:1:-1]  # its date and size
+        return read.sha256
 
     def _proves_missing(self, path: Path, error: OSError) -> bool:
         """Whether the failure is true of the file, and not of its folder, drive or share."""

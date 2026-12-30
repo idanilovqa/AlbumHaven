@@ -104,15 +104,20 @@ def test_discogs_s_words_for_no_label_are_never_a_label_s_name(name):
     assert [field["label"] for field in copied["fields"]] == ["Date"]
 
 
-def test_a_draft_s_labels_are_the_album_s_own_that_its_kind_answers_in_problematic_files_wording():
-    from music_app.services import musicbrainz_contributions, musicbrainz_problem_labels
-    stored = ["Missing cover art", "MBID: Album not found", "MBID: Unknown album type"]
-    assert build_draft("add_release", {**_album(), "labels": stored})["labels"] == ["MBID: Album not found"]
-    assert build_draft("release_type", {**_known(), "labels": stored})["labels"] == ["MBID: Unknown album type"]
-    assert build_draft("add_release", _album())["labels"] == []
-    # Every label named here is one Problematic Files has.
-    named = {label for labels in musicbrainz_contributions._KIND_LABELS.values() for label in labels}
-    assert named <= musicbrainz_problem_labels.LABELS
+def test_a_title_is_changed_only_to_the_files_own_and_only_where_discogs_states_it_too():
+    def titles(files, stated):
+        tracks = [_track(1, number, title) for number, title in enumerate(files, 1)]
+        discogs = stated and _discogs(tracks=[{"position": str(number), "disc": 1, "title": title, "length": 200000, "artists": []}
+                                              for number, title in enumerate(stated, 1)])
+        draft = build_draft("tracklist", _known(discogs=discogs, album={**_album()["album"], "tracks": tracks}))
+        return {field["current"]: field["value"] for field in draft["fields"]}, draft["notes"][-1]
+    # MusicBrainz has "Ebb", "Neep", "Slack".
+    assert titles(["Ebb", "Neap", "Slack"], ["Ebb", "Neap", "Slack"])[0] == {"Neep": "Neap"}
+    for files, stated in ((["Ebb", "Neap", "Slack"], None), (["Ebb", "Neap", "Slack"], ["Ebb", "Neep", "Slack"]),
+                          (["Ebb", "Nape", "Slack"], ["Ebb", "Neap", "Slack"]), (["Ebb", None, "Slack"], ["Ebb", "Neap", "Slack"]),
+                          (["Neap", "Ebb", "Slack"], ["Ebb", "Neap", "Slack"])):
+        fields, note = titles(files, stated)
+        assert fields == {} and "outside the files" in note
 
 
 def test_tags_alone_are_shown_as_such_and_off():

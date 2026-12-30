@@ -171,7 +171,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 760 
     await expect(detail.getByRole('heading', { name: 'Add to MusicBrainz' })).toBeVisible();
     await expect(detail.locator('.gallery-bar__title')).toHaveText('Tide 004');
     await expect(detail.locator('.gallery-bar__summary')).toHaveText('Lantern Choir');
-    await expect(detail.locator('.alert-label').first()).toHaveText('Missing album');
+    await expect(detail.locator('.alert-label').first()).toHaveText('Album missing');
     const title = detail.getByRole('switch', { name: 'Title', exact: true });
     await expect(title).toBeChecked();
     await expect(detail.locator('#contributions')).toHaveCount(0);

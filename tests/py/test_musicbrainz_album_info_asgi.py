@@ -67,7 +67,7 @@ def test_opening_reads_the_stored_album_and_asks_no_provider():
 
     assert status == 200 and payload["revision"] == "r1"
     # With every source the album is connected to, for the same list the Problematic Files panel shows.
-    assert [(row["site"], row["how"], row["tag_source"]) for row in payload["resources"]] == [("shop.example", "chosen by you", True)]
+    assert [(row["site"], row["how"], row["tag_source"]) for row in payload["resources"]] == [("shop.example", "added by you", True)]
     assert [call[0] for call in repository.calls] == ["read", "context"]
     assert client.calls == []
 
@@ -218,7 +218,7 @@ class Resources:
         self.chosen = []
 
     def list(self, *, library_id, album_key):
-        return [{"source": "web", "reference": URL, "url": URL, "site": "shop.example", "title": "Harbour Lights", "how": "chosen by you",
+        return [{"source": "web", "reference": URL, "url": URL, "site": "shop.example", "title": "Harbour Lights", "how": "added by you",
                  "removable": True, "tag_source": True, "tag_source_by": "app", "has_tracks": True}]
 
     def source(self, *, library_id, album_key, source, reference, album):
@@ -377,7 +377,7 @@ def test_a_pasted_track_list_that_fits_is_connected_at_once_as_pasted_and_downlo
     assert (page["added_by"], page["outcome"], len(page["file_pairs"]), page["label"]) == ("pasted", "fits", 4, "Lantern Records")
     assert [person["name"] for person in page["lineup"]] == ["Jon Alder"] and "text" not in page
     assert not requests.asked and not requests.kept and not app.state.album_research_worker.woken
-    assert request(app, "GET", f"{PATH}/web-page?album_key=ark")[1]["resources"][0]["how"] == "chosen by you"
+    assert request(app, "GET", f"{PATH}/web-page?album_key=ark")[1]["resources"][0]["how"] == "added by you"
 
 
 def test_a_paste_with_a_lineup_and_a_label_and_no_track_list_is_kept_and_is_no_error():

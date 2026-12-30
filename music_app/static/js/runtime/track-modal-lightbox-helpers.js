@@ -45,12 +45,14 @@ function albumHasLoadedDetails(album) {
 }
 
 // MusicBrainz or Discogs data on album details (a provider type, series, a.k.a. titles, a correction, a
-// track's sub-section or Latin title) or a place apart in the track list (a joined bonus song, a song set on
-// another edition's disc) that the gallery copy never carries, so the page shows it only when drawn again.
+// track's sub-section or Latin title), its release pages, the facts below its tracks (a web page may be the only one
+// with any) or a place apart in the track list (a joined bonus song, a song set on another edition's disc) that the
+// gallery copy never carries, so the page shows it only when drawn again.
 function albumDetailsCarryProviderData(album) {
   const present = (value) => Boolean(value) && !(Array.isArray(value) && !value.length);
   return Object.entries(album || {}).some(([field, value]) => /^(musicbrainz|discogs)_/.test(field) && present(value))
     || Boolean(album?.display_title || album?.display_artist || album?.display_edition)
+    || present(album?.external_links) || Object.values(album?.facts || {}).some(present)
     || (Array.isArray(album?.track_rows) ? album.track_rows : []).some((row) => (
       row?.section || row?.title_transliteration || row?.edition_disc || row?.joined_bonus))
     || (Array.isArray(album?.tracks) ? album.tracks : []).some((track) => track?.display_title || track?.display_artist);

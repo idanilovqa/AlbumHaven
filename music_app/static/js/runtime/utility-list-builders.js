@@ -181,6 +181,11 @@ function buildUtilitySectionHeading(title, id = '') {
   return `<h4 class="utility-section-heading"${id ? ` id="${escapeHtml(id)}"` : ''}><span class="utility-detail-section-title">${escapeHtml(title)}</span><span class="gallery-divider__line" aria-hidden="true"></span></h4>`;
 }
 
+// The same heading over a section that folds, its chevron left of the name (partials/section-heading.html, ui_section_fold).
+function buildUtilitySectionFold(title, contentHtml, { open = true } = {}) {
+  return `<details class="utility-section-fold"${open ? ' open' : ''}><summary class="utility-section-heading"><svg class="utility-section-fold__chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m5 4 6 4-6 4z"/></svg><h4 class="utility-detail-section-title">${escapeHtml(title)}</h4><span class="gallery-divider__line" aria-hidden="true"></span></summary><div class="utility-section-fold__body">${contentHtml}</div></details>`;
+}
+
 // A subsection label under a section heading, in the gallery's release-type group style.
 function buildUtilitySubsectionLabel(title, id = '') {
   return `<h5 class="subsection-label"${id ? ` id="${escapeHtml(id)}"` : ''}><span>${escapeHtml(title)}</span></h5>`;
@@ -4378,6 +4383,45 @@ function buildCueSheetProblemDetail(item) {
     <p class="utility-detail-meta" data-cue-sheet-problem-message>${escapeHtml(item.problem_message || '')}</p>`;
 }
 
+// "MBID: Missing relationship": Discogs lists an artist as a member of a band and MusicBrainz relates the two in no
+// way. The entry is the pair: both artists with their pages on either side, and where the link can be added.
+function isMissingRelationshipProblem(item) {
+  return item?.entity_kind === 'musicbrainz_relationship';
+}
+
+function buildMissingRelationshipProblemDetail(item) {
+  const { band = {}, member = {}, former = false } = item.relationship || {};
+  const bandName = String(band.name || '').trim() || 'Unknown band';
+  const memberName = String(member.name || '').trim() || 'Unknown artist';
+  const pages = [['band', 'Band', bandName, band], ['member', former ? 'Former member' : 'Member', memberName, member]];
+  const link = (service, subject, href) => ButtonComponent.renderExternalServiceLink({ service, subject, href });
+  const table = buildUtilityCompactTable({
+    id: 'problematic-missing-relationship', ariaLabel: 'The band and its member',
+    columns: 'minmax(96px,.6fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr)',
+    columnsConfig: [{ key: 'role', label: 'Role' }, { key: 'name', label: 'Artist' },
+      { key: 'musicbrainz', label: 'MusicBrainz' }, { key: 'discogs', label: 'Discogs' }],
+    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
+    rows: pages.map(([key, role, name, artist]) => ({ key, cells: {
+      role: escapeHtml(role), name: escapeHtml(name),
+      musicbrainz: link('musicbrainz', name, artist.musicbrainz_url),
+      discogs: link('discogs', name, artist.discogs_url),
+    } })),
+  });
+  const edit = band.musicbrainz_url
+    ? ButtonComponent.renderTextLink({ href: `${band.musicbrainz_url}/edit`, label: `Edit ${bandName} on MusicBrainz` }) : '';
+  return `<div class="utility-detail-header" data-missing-relationship-problem="${escapeHtml(item.key)}">
+      <div class="utility-detail-cover">${buildAlbumArtboxHtml({ state: 'missing', label: `Artist ${bandName}` })}</div>
+      <div class="utility-detail-summary">
+        <h3 class="utility-detail-title">${escapeHtml(bandName)}</h3>
+        <div class="utility-detail-meta">${escapeHtml(`${former ? 'Former member' : 'Member'}: ${memberName}`)}</div>
+      </div>
+    </div>
+    <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: String(item.problem_reasons?.[0] || '') })}</div>
+    <p class="utility-detail-meta">${escapeHtml(`Discogs lists ${memberName} as a ${former ? 'former member' : 'member'} of ${bandName}. MusicBrainz has no relationship between the two.`)}</p>
+    <div class="utility-detected-table">${table}</div>
+    ${edit ? `<p class="utility-detail-meta">To add it: ${edit}, then add ${escapeHtml(memberName)} under Relationships as a member, with the Discogs page as the source.</p>` : ''}`;
+}
+
 function readMusicBrainzArtistMbid(value) {
   const trimmed = String(value || '').trim();
   const urlMatch = trimmed.match(/^https:\/\/musicbrainz\.org\/artist\/([0-9a-f-]{36})\/?$/i);
@@ -4819,21 +4863,21 @@ function musicBrainzEditionLength(seconds) {
 }
 
 // A table of an edition's tracks under its line, with the release page.
-function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, columns, columnsConfig, cells, note = '', phone = { mobile: 'stack' }, rowKey = null }) {
+function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, columns, columnsConfig, cells, note = '', phone = { mobile: 'stack' } }) {
   const tracks = Array.isArray(edition.tracks) ? edition.tracks : [];
   const table = buildUtilityCompactTable({
     id, ariaLabel, columns, columnsConfig, headers: 'visible', density: 'compact', overflow: 'local',
     ...phone, frame: 'outline',
-    rows: tracks.map((track) => ({ key: rowKey ? rowKey(track) : `${track.disc}.${track.position}`, cells: cells(track) })),
+    rows: tracks.map((track) => ({ key: `${track.disc}.${track.position}`, cells: cells(track) })),
   });
   return `<p class="utility-detail-meta">${escapeHtml(line)}</p>
     <div class="utility-detected-table">${table}</div>${note ? `<p class="utility-detail-meta">${escapeHtml(note)}</p>` : ''}`;
 }
 
 // "MBID: Recordings unclear": the album's tracks whose recording on its edition is in doubt, compared with what the
-// edition has at their place. Each row says what is proposed, as the Edits Queue words a change; two findings are
-// never mixed (the server decides): "rename" (lengths agree in place, titles differ) and "reorder" (the lengths show
-// the files stand in another order). A track opens its Song info, where a reviewer names its recording.
+// edition has at their place, in the compare table every detail shares. What they show together is the server's to
+// decide ("rename" or "reorder"), and rests on every one of their lengths. A track opens its Song info, where a reviewer
+// names its recording.
 const MUSICBRAINZ_UNCLEAR_RECORDING_REASONS = {
   title_conflict: 'MusicBrainz has another title at this place',
   length_conflict: 'MusicBrainz has another length at this place',
@@ -4842,47 +4886,18 @@ const MUSICBRAINZ_UNCLEAR_RECORDING_REASONS = {
   recording_missing: 'The edition has no recording at this place',
   provider_exhausted: 'MusicBrainz did not answer in several attempts',
 };
-const MUSICBRAINZ_UNCLEAR_RECORDING_FINDINGS = {
-  rename: 'Same lengths in place; MusicBrainz has other titles for these tracks.',
-  reorder: 'The lengths show these files stand in another order than the release.',
-};
-// A value that differs from the other side's, marked as differing values are everywhere in these tables.
-function musicBrainzDifferingHtml(text) {
-  return buildAlertLabelHtml({ severity: 'warning', message: text, wrap: true });
-}
 function buildMusicBrainzUnclearRecordingsHtml(unclear) {
-  const same = (left, right) => String(left || '').trim().toLowerCase() === String(right || '').trim().toLowerCase();
-  const length = (seconds) => (Number(seconds) > 0 ? musicBrainzEditionLength(seconds) : '');
-  return buildMusicBrainzEditionTracksHtml(unclear, {
-    id: 'problematic-musicbrainz-unclear-recordings', ariaLabel: 'Your tracks and MusicBrainz',
-    line: MUSICBRAINZ_UNCLEAR_RECORDING_FINDINGS[unclear.finding] || 'The recording of these tracks is not known.',
-    columns: '40px minmax(0,1fr) minmax(0,1fr) 96px minmax(0,1.2fr)', rowKey: (track) => String(track.track_id),
-    // A phone keeps the table and its header: the MusicBrainz side, the length and the proposal share one cell.
-    phone: { mobile: 'grouped', mobileColumns: '28px minmax(0,1fr) minmax(0,1.3fr)' },
-    columnsConfig: [{ key: 'track', label: '#' }, { key: 'title', label: 'Your track' },
-      { key: 'remote', label: 'On MusicBrainz', visibility: 'desktop' }, { key: 'length', label: 'Length', visibility: 'desktop' },
-      { key: 'proposed', label: 'Proposed', visibility: 'desktop' }, { key: 'compared', label: 'On MusicBrainz', visibility: 'mobile' }],
-    cells: (track) => {
-      const [own, remote] = [length(track.seconds), length(track.release_seconds)];
-      const change = track.proposed;
-      const theirs = !track.release_title ? '' : same(track.title, track.release_title) ? escapeHtml(track.release_title)
-        : musicBrainzDifferingHtml(track.release_title);
-      // One length where both agree (within two seconds, as the server judges); both, marked, where they differ.
-      const lengths = remote && own && Math.abs(Number(track.seconds) - Number(track.release_seconds)) > 2
-        ? `${escapeHtml(own)} ${musicBrainzDifferingHtml(remote)}` : escapeHtml(own || remote);
-      const proposal = change ? escapeHtml(`${change.field === 'position' ? 'Position' : 'Track title'}: ${change.old ?? ''} \u2192 ${change.new ?? ''}`)
-        : escapeHtml(track.artist && track.release_artist
-          ? `Artist on MusicBrainz: ${track.release_artist}; in your file: ${track.artist}`
-          : MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] || '');
-      return {
-        track: escapeHtml(track.position || ''),
-        title: ButtonComponent.renderButton({ label: track.title || '—', className: 'ui-text-link', title: 'Song info',
-          attributes: { 'data-open-song-info': track.track_id } }),
-        remote: theirs, length: lengths, proposed: proposal,
-        compared: `<span class="utility-detail-stack">${[theirs, lengths, proposal].filter(Boolean).map((part) => `<span>${part}</span>`).join('')}</span>`,
-      };
-    },
-  });
+  const tracks = Array.isArray(unclear.tracks) ? unclear.tracks : [];
+  const rows = tracks.map((track) => ({ key: track.track_id, position: track.position, title: track.title,
+    titleAttributes: { 'data-open-song-info': track.track_id }, titleHint: 'Song info',
+    remoteTitle: track.release_title, seconds: track.seconds, remoteSeconds: track.release_seconds, change: track.proposed,
+    note: track.artist && track.release_artist ? `Artist on MusicBrainz: ${track.release_artist}; in your file: ${track.artist}`
+      : MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] }));
+  return `${buildDetailCompareTableHtml({ id: 'problematic-musicbrainz-unclear-recordings', ariaLabel: 'Your tracks and MusicBrainz',
+    finding: unclear.finding, line: 'The recording of these tracks is not known.', rows })}${
+    unclear.finding ? buildDetailEvidenceHtml([tracks.length === 1 ? 'Length' : `All ${tracks.length} lengths`]) : ''}${
+    unclear.musicbrainz_url ? buildDetailLookedAtHtml([{ label: 'The album\u2019s MusicBrainz release', url: unclear.musicbrainz_url,
+      detail: `${tracks.length} track${tracks.length === 1 ? '' : 's'} compared` }]) : ''}`;
 }
 
 // An album no edition matches: the closest edition's tracks that several of its tracks add up to.

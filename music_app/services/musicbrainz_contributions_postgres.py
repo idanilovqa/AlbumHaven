@@ -27,7 +27,6 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
-from music_app.services.musicbrainz_problem_labels import ALBUM_ITEM_KEY_PREFIX, RETIRED_LABELS
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL
 from music_app.services.musicbrainz_seeding import MOST_SERIES_ALBUMS
 from music_app.services.postgres_connections import pooled_connection
@@ -159,7 +158,8 @@ _ABOUT_SQL = {name: _active_library_cte() + f"""
 """ for name, ids in _ABOUT.items()}
 
 _ALBUM_SQL = f"""
-    select albums.album_key, albums.title, albums.corrected_title, albums.corrected_album_artist, types.album_type as type,
+    select albums.album_key, albums.title, albums.release_year, albums.corrected_title, albums.corrected_album_artist,
+           types.album_type as type,
            types.source as type_source, coalesce(chose.chosen_by = %(account_id)s, false) as type_mine,
            artists.id as artist_id, artists.name as artist_name,
            known.mbid::text as artist_mbid, known.canonical_name, decision.disc_position,
@@ -255,20 +255,6 @@ _RECORDINGS_SQL = """
       on inferred.recording_mbid = recordings.mbid and inferred.library_id = %(library_id)s
     left join integration.musicbrainz_works works on works.mbid = inferred.work_mbid
     where recordings.mbid in (%(recording_mbid)s::uuid, %(other_mbid)s::uuid);
-"""
-
-# The labels Problematic Files stores for the album: its own item's by the album's index, and the item of an album
-# listed by its labels alone by its key. Both are the persisted index's rows; nothing is evaluated here.
-_ALBUM_LABELS_SQL = """
-    select distinct reason
-    from (select item from library.problematic_index_items
-          where library_id = %(library_id)s and album_id = %(album_id)s
-          union all
-          select item from library.problematic_index_items
-          where library_id = %(library_id)s and item_key = %(item_key)s) found,
-         jsonb_array_elements_text(case when jsonb_typeof(found.item -> 'problem_reasons') = 'array'
-                                        then found.item -> 'problem_reasons' else '[]'::jsonb end) reason
-    order by reason limit 50;
 """
 
 # The albums a series' own list has and MusicBrainz's series lacks, in the list's order.
@@ -548,6 +534,8 @@ def load_context(connection: Any, item: Mapping[str, object], account_id: int | 
               "mbid": row["artist_mbid"], "canonical_name": row["canonical_name"]} if row["artist_id"] else None
     return {
         "album": {"title": row["corrected_title"] or row["title"], "corrected": bool(row["corrected_title"]),
+                  # Shown under the title; never sent as a release's date.
+                  "year": row["release_year"],
                   "type": row["type"], "type_source": row["type_source"], "type_mine": row["type_mine"],
                   "tracks": album_songs(connection, item, artist_id=row["artist_id"], artist_name=row["artist_name"])},
         "artist": artist, "group": row["release_group"], "release": row["release"], "discogs": row["discogs"],
@@ -557,10 +545,7 @@ def load_context(connection: Any, item: Mapping[str, object], account_id: int | 
         "discogs_artist": None,
         "facts": [fact for fact in web_facts(connection, item["library_id"], row["album_key"])
                   if fact["subject_kind"] != "artist"],
-        "pages": release_pages(connection, item["library_id"], row["album_key"]),
-        # An item stored under a retired label has it under its present name, as Problematic Files shows it.
-        "labels": list(dict.fromkeys(RETIRED_LABELS.get(found["reason"], found["reason"]) for found in _rows(
-            connection, _ALBUM_LABELS_SQL, {**item, "item_key": f"{ALBUM_ITEM_KEY_PREFIX}{row['album_key']}"})))}
+        "pages": release_pages(connection, item["library_id"], row["album_key"])}
 
 
 def album_songs(connection: Any, item: Mapping[str, object], *, artist_id: int | None,

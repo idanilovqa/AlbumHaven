@@ -47,7 +47,13 @@ def stored(read, *, date="2004-03-12", country="DE", formats=("CD",), pairing=No
 
 
 def texts(facts, key):
-    return [item["text"] for item in facts.get(key, [])]
+    """A section's lines: a person as "Ada Birk – vocals (track 2)", names beside a name of their own as
+    "Produced by: Lena Frost; Jonas Reed"."""
+    def line(item):
+        if "roles" in item:
+            return f"{item['name']}{' – ' + item['roles'] if item['roles'] else ''}{' (' + item['on'] + ')' if item['on'] else ''}"
+        return item["text"] if "text" in item else f"{item['label']}: {'; '.join(item['names'])}"
+    return [line(item) for item in facts.get(key, [])]
 
 
 SINGER = artist("vocal", 1, "Tomas Vale", "lead vocals")
@@ -67,12 +73,13 @@ FULL = payload(*[[SINGER, DRUMS, *([CELLO] if n in (3, 8) else []), written(
 def test_a_release_with_everything_says_everything_once():
     facts = album_facts({"musicbrainz": stored(release_facts(FULL))})
     assert texts(facts, "lineup") == ["Tomas Vale – vocals", "Petr Sand – drums"]
-    assert texts(facts, "guests") == ["Yusuf Arden – cello (3, 8)"]
+    assert texts(facts, "guests") == ["Yusuf Arden – cello (tracks 3, 8)"]
     assert texts(facts, "credits") == [
-        "Music: Tomas Vale", "Lyrics: Ines Korda", "Produced by Lena Frost", "Recorded at Millpond Studio, Bergen",
-        "Mixed by Lena Frost", "Mastered by Jonas Reed", "Cover art by Mira Holt"]
-    assert texts(facts, "release") == ["Tidewater Records · TWR 021", "12 March 2004 · Germany · CD",
-                                       "℗ 2004 Tidewater Records", "© 2004 Northern Lantern"]
+        "Music by: Tomas Vale", "Lyrics by: Ines Korda", "Produced by: Lena Frost", "Recorded at: Millpond Studio, Bergen",
+        "Mixed by: Lena Frost", "Mastered by: Jonas Reed", "Cover art by: Mira Holt"]
+    assert texts(facts, "release") == ["Released: 12 March 2004", "℗ 2004 Tidewater Records", "© 2004 Northern Lantern"]
+    # What belongs to one edition is not the album's: its country, its format, its catalogue number.
+    assert not any(word in str(facts["release"]) for word in ("Germany", "CD", "TWR 021"))
     assert list(facts) == ["lineup", "guests", "credits", "release"]
 
 
@@ -85,20 +92,22 @@ def test_nothing_known_gives_no_section_and_never_the_word():
         assert album_facts(given) == {}
 
 
-def test_a_release_not_read_yet_still_says_when_and_where_it_came_out():
-    assert album_facts({"musicbrainz": stored(None)}) == {"release": [{"text": "12 March 2004 · Germany · CD"}]}
+def test_a_release_not_read_yet_still_says_when_it_came_out():
+    assert album_facts({"musicbrainz": stored(None)}) == {
+        "release": [{"label": "Released", "names": ["12 March 2004"]}]}
 
 
-@pytest.mark.parametrize("date, shown", [("2004-03", "March 2004 · CD"), ("2004", "2004 · CD"), (None, "CD")])
+@pytest.mark.parametrize("date, shown", [
+    ("2004-03", ["Released: March 2004"]), ("2004", []), (None, [])])
 def test_a_date_is_given_as_far_as_it_is_known(date, shown):
     facts = album_facts({"musicbrainz": stored(None, date=date, country=None)})
-    assert texts(facts, "release") == [shown]
+    assert texts(facts, "release") == shown
 
 
-def test_formats_are_counted_and_a_labels_numbers_stand_together():
+def test_a_label_stands_once_and_neither_its_numbers_nor_the_format_are_the_albums():
     read = release_facts(payload([], labels=[("Tidewater", "T 1"), ("Tidewater", "T 2"), ("Other", None)]))
     facts = album_facts({"musicbrainz": stored(read, date=None, country=None, formats=["CD", "CD", "DVD", None])})
-    assert texts(facts, "release") == ["Tidewater · T 1, T 2", "Other", "2 × CD, DVD"]
+    assert texts(facts, "release") == ["Label: Tidewater; Other"]
 
 
 def test_an_album_that_is_one_disc_of_a_box_gets_that_discs_people_only():
@@ -121,7 +130,7 @@ def test_numbers_are_the_files_own_and_name_the_disc_where_there_are_several():
 
 def test_neighbouring_tracks_are_a_range_and_a_whole_disc_is_named_alone():
     read = release_facts(payload(*[[SINGER, *([CELLO] if n in (1, 2, 4, 5, 6) else [])] for n in range(1, 9)]))
-    assert texts(album_facts({"musicbrainz": stored(read)}), "guests") == ["Yusuf Arden – cello (1, 2, 4–6)"]
+    assert texts(album_facts({"musicbrainz": stored(read)}), "guests") == ["Yusuf Arden – cello (tracks 1, 2, 4–6)"]
     discs = [{"disc_number": 1 + (n > 3), "track_number": n - 3 * (n > 3), "release_disc": 1, "release_position": n}
              for n in range(1, 9)]
     read = release_facts(payload(*[[SINGER, *([CELLO] if n in (1, 2, 3, 5) else [])] for n in range(1, 9)]))
@@ -130,7 +139,7 @@ def test_neighbouring_tracks_are_a_range_and_a_whole_disc_is_named_alone():
 
 def test_studios_keep_their_towns_apart():
     read = release_facts(payload([], relations=[place("recorded at", "Millpond Studio", "Bergen"), place("recorded at", "Attic")]))
-    assert texts(album_facts({"musicbrainz": stored(read)}), "credits") == ["Recorded at Millpond Studio, Bergen; Attic"]
+    assert texts(album_facts({"musicbrainz": stored(read)}), "credits") == ["Recorded at: Millpond Studio, Bergen; Attic"]
 
 
 def test_a_band_with_known_members_has_unmarked_outsiders_of_a_few_tracks_as_guests():
@@ -138,27 +147,64 @@ def test_a_band_with_known_members_has_unmarked_outsiders_of_a_few_tracks_as_gue
     read = release_facts(payload([SINGER, DRUMS, violin], *[[SINGER, DRUMS]] * 3))
     members = [{"mbid": mbid(1), "name": "Tomas Vale"}, {"mbid": mbid(2), "name": "Petr Sand"}]
     facts = album_facts({"musicbrainz": stored(read), "members": members})
-    assert texts(facts, "guests") == ["Clara Voss – violin (1)"]
+    assert texts(facts, "guests") == ["Clara Voss – violin (track 1)"]
     # One known member says too little of who belongs to the band; nobody is called a guest for it.
     facts = album_facts({"musicbrainz": stored(read), "members": members[:1]})
-    assert "guests" not in facts and "Clara Voss – violin (1)" in texts(facts, "lineup")
+    assert "guests" not in facts and "Clara Voss – violin (track 1)" in texts(facts, "lineup")
 
 
 def test_a_credit_of_a_few_tracks_names_them_and_one_of_most_does_not():
     read = release_facts(payload(*[[artist("producer", 5, "Lena Frost")]] * 3, [artist("producer", 6, "Jonas Reed")]))
-    assert texts(album_facts({"musicbrainz": stored(read)}), "credits") == ["Produced by Lena Frost, Jonas Reed (4)"]
+    assert texts(album_facts({"musicbrainz": stored(read)}), "credits") == ["Produced by: Lena Frost; Jonas Reed (track 4)"]
 
 
-def test_a_long_line_names_the_first_and_counts_the_rest():
+def test_a_long_line_keeps_every_name_for_the_page_to_fold():
     read = release_facts(payload([written(*[artist("composer", n, f"Writer {n}") for n in range(1, 13)])]))
     assert texts(album_facts({"musicbrainz": stored(read)}), "credits") == [
-        "Music: " + ", ".join(f"Writer {n}" for n in range(1, 9)) + " and 4 more"]
+        "Music by: " + "; ".join(f"Writer {n}" for n in range(1, 13))]
 
 
 def test_additional_and_executive_producers_are_not_the_producer():
     read = release_facts(payload([], relations=[artist("producer", 5, "Lena Frost", "executive"),
                                                 artist("mix", 6, "Jonas Reed", "assistant")]))
     assert "credits" not in album_facts({"musicbrainz": stored(read)})
+
+
+def test_whose_the_release_is_stands_as_its_source_says_and_else_a_label_owns_it_in_its_year():
+    said = payload([], relations=[label_right("phonographic copyright", "Tidewater Records", "2004"),
+                                  label_right("copyright", "Northern Lantern", None)], labels=[("Tidewater Records", None)])
+    assert texts(album_facts({"musicbrainz": stored(release_facts(said), date="2005-01-01")}), "release") == [
+        "Released: 1 January 2005", "℗ 2004 Tidewater Records", "© Northern Lantern"], "as given, both, no year made up"
+    only_label = release_facts(payload([], labels=[("Harbour Music AB", None)]))
+    assert texts(album_facts({"musicbrainz": stored(only_label, date="2014-01-01", country=None, formats=())}), "release") == [
+        "Released: 1 January 2014", "© 2014 Harbour Music AB"]
+    # No year is known: the label stands under its own name, without a sign.
+    assert texts(album_facts({"musicbrainz": stored(only_label, date=None, country=None, formats=())}), "release") == [
+        "Label: Harbour Music AB"]
+    # No label: nobody is named an owner.
+    nobody = release_facts(payload([], labels=()))
+    assert texts(album_facts({"musicbrainz": stored(nobody, date="2014-01-01", country=None)}), "release") == [
+        "Released: 1 January 2014"]
+
+
+def test_an_album_is_called_self_released_only_where_a_source_says_so():
+    bare = {"musicbrainz": stored(release_facts(payload([], labels=())), date="2014-01-01", country=None)}
+    assert texts(album_facts(bare), "release") == ["Released: 1 January 2014"], "a missing label says nothing"
+    for names, said in ((["Not On Label"], []), (["Not On Label (Northern Lantern Self-released)"], ["Label: Self-released"])):
+        discogs = {"labels": [{"name": name, "catno": "none"} for name in names]}
+        assert texts(album_facts({**bare, "discogs": discogs}), "release") == ["Released: 1 January 2014", *said]
+    page = {"web": [web("label", "Self-Released")]}
+    assert texts(album_facts(page), "release") == ["Label: Self-released"]
+    # Another source names the label: that is the fuller word.
+    labelled = stored(release_facts(payload([], labels=[("Harbour Music AB", None)])), date="2014-01-01", country=None, formats=())
+    assert texts(album_facts({**page, "musicbrainz": labelled}), "release") == ["Released: 1 January 2014", "© 2014 Harbour Music AB"]
+
+
+def test_did_you_know_tells_of_the_album_as_a_work_only():
+    told = [web("note", text, confidence="low") for text in (
+        "The bell was recorded in the harbour.", "The limited edition came on blue vinyl.", "It is the band's third album.")]
+    assert [fact["text"] for fact in album_facts({"web": told})["did_you_know"]] == ["The bell was recorded in the harbour."]
+    assert album_facts({"web": told[1:]}) == {}
 
 
 def test_rights_of_single_recordings_count_only_when_most_tracks_share_them():
@@ -193,8 +239,8 @@ def test_files_without_track_numbers_are_counted_and_never_named():
 
 def test_a_source_that_shows_nothing_never_hides_one_that_does():
     facts = album_facts({"musicbrainz": stored(None, date="2004", country=None, formats=()),
-                         "web": [web("country", "UK")]})
-    assert texts(facts, "release") == ["United Kingdom"]
+                         "web": [web("label", "Small Hours")]})
+    assert texts(facts, "release") == ["Label: Small Hours"]
 
 
 def test_a_box_of_many_tracks_is_kept_small():
@@ -223,9 +269,29 @@ def test_discogs_credits_fill_the_same_sections():
         ("Ada Birk (2)", "Written-By", ""), ("Jonas Reed", "Mastered By", ""), ("Mira Holt", "Artwork [Cover]", ""),
         ("Otto Lens", "Photography By", ""), ("Ira Low", "Executive-Producer", ""))})
     assert texts(facts, "lineup") == ["Ada Birk – vocals, guitar"]
-    assert texts(facts, "guests") == ["Nils Orr – cello (2, 3)"]
-    assert texts(facts, "credits") == ["Written by Ada Birk", "Produced by Lena Frost", "Mastered by Jonas Reed", "Cover art by Mira Holt"]
-    assert texts(facts, "release") == ["Quiet Label · QL-1", "12 March 2004 · Germany · CD"]
+    assert texts(facts, "guests") == ["Nils Orr – cello (tracks 2, 3)"]
+    assert texts(facts, "credits") == ["Written by: Ada Birk", "Produced by: Lena Frost", "Mastered by: Jonas Reed", "Cover art by: Mira Holt"]
+    assert texts(facts, "release") == ["Released: 12 March 2004", "© 2004 Quiet Label"]
+
+
+def test_the_number_discogs_gives_artists_and_labels_of_one_name_is_never_shown():
+    """One numbered name in every section, from a release and from one of Discogs' own pages."""
+    release = discogs(("Ada Birk (2)", "Vocals", ""), ("Nils Orr (5)", "Cello [Guest]", "2, 3"), ("Lena Frost (12)", "Producer", ""),
+                      ("Ada Birk (2)", "Written-By", ""), labels=[{"id": 1, "name": "Quiet Label (3)", "catno": "QL-1"}])
+    page = [web("person", "Ada Birk (2)", role="vocals", site="discogs.com"), web("person", "Lena Frost (12)", role="producer", site="www.discogs.com"),
+            web("person", "Nils Orr (5)", role="cello", written="Guest cello", site="discogs.com"), web("label", "Quiet Label (3)", site="discogs.com")]
+    for facts in (album_facts({"tracks": NUMBERS, "discogs": release}), album_facts({"tracks": NUMBERS, "web": page})):
+        assert texts(facts, "lineup") == ["Ada Birk – vocals"]
+        assert texts(facts, "guests")[0].startswith("Nils Orr – cello")
+        assert "Produced by: Lena Frost" in texts(facts, "credits")
+        assert "Quiet Label" in " ".join(texts(facts, "release"))
+        shown = " | ".join(text for key in facts for text in texts(facts, key))
+        assert not any(number in shown for number in ("(2)", "(5)", "(12)", "(3)")), shown
+    # The number that stands after a person's role is the track they are on, and says so.
+    on_one = album_facts({"tracks": NUMBERS, "discogs": discogs(("Ada Birk (2)", "Vocals", ""), ("Mick Gold (6)", "Uilleann Pipes", "3"))})
+    assert {"name": "Mick Gold", "roles": "uilleann pipes", "on": "track 3"} in [*on_one.get("lineup", []), *on_one.get("guests", [])]
+    # Another site's page means what it writes: "Trio (3)" may be the name.
+    assert texts(album_facts({"tracks": NUMBERS, "web": [web("person", "Trio (3)", role="vocals")]}), "lineup") == ["Trio (3) – vocals"]
 
 
 def test_a_discogs_credit_of_single_tracks_needs_an_edition_with_the_files_tracks():
@@ -233,8 +299,9 @@ def test_a_discogs_credit_of_single_tracks_needs_an_edition_with_the_files_track
     assert texts(facts, "lineup") == ["Ada Birk – vocals"]
 
 
-def web(field, value, *, role=None, url="https://pages.example/a", place=(None, None), confidence="high", written=None):
-    return {"field": field, "value": value, "role": role, "written": written, "url": url, "site": "pages.example", "confidence": confidence,
+def web(field, value, *, role=None, url="https://pages.example/a", place=(None, None), confidence="high", written=None,
+        site="pages.example"):
+    return {"field": field, "value": value, "role": role, "written": written, "url": url, "site": site, "confidence": confidence,
             "disc_number": place[0], "track_number": place[1]}
 
 
@@ -244,8 +311,8 @@ def test_a_web_page_speaks_where_nobody_else_does():
         web("person", "Lena Frost", role="producer"), web("person", "Nils Orr", role="composer", place=(1, 2)),
         web("label", "Small Hours"), web("catalogue_number", "SH 7"), web("date", "1997-05"), web("person", "Ivo", role="other")]})
     assert texts(facts, "lineup") == ["Ada Birk – vocals, guitar"]
-    assert texts(facts, "credits") == ["Music: Nils Orr (2)", "Produced by Lena Frost"]
-    assert texts(facts, "release") == ["Small Hours · SH 7", "May 1997"]
+    assert texts(facts, "credits") == ["Music by: Nils Orr (track 2)", "Produced by: Lena Frost"]
+    assert texts(facts, "release") == ["Released: May 1997", "© 1997 Small Hours"]
 
 
 def test_a_page_stored_with_its_own_role_words_is_read_by_the_standard_names():
@@ -257,8 +324,8 @@ def test_a_page_stored_with_its_own_role_words_is_read_by_the_standard_names():
         web("person", "Kai Moss", role="Guest vocals")]})
     assert texts(facts, "lineup") == ["Nils Orr – tabla, percussion"] and "Tomas Vale" not in str(facts) and "Uma Lind" not in str(facts)
     assert texts(facts, "guests") == ["Kai Moss – guest vocals"]
-    assert texts(facts, "credits") == ["Music: Ada Birk", "Written by Ada Birk", "Engineered by Ivo Reed", "Mixed by Lena Frost",
-                                       "Mastered by Lena Frost", "Cover art by Mara Voss"]
+    assert texts(facts, "credits") == ["Music by: Ada Birk", "Written by: Ada Birk", "Engineered by: Ivo Reed", "Mixed by: Lena Frost",
+                                       "Mastered by: Lena Frost", "Cover art by: Mara Voss"]
 
 
 def test_a_guest_is_known_by_the_pages_own_words_beside_the_roles_standard_name():
@@ -315,7 +382,7 @@ def test_the_order_holds_for_every_mix_of_missing_sections():
         "lineup": {"web": [web("person", "Ada Birk", role="vocals")]}, "guests": {"musicbrainz": stored(
             release_facts(payload([CELLO], labels=())), date=None, country=None, formats=())},
         "credits": {"web": [web("person", "Lena Frost", role="producer")]},
-        "did_you_know": {"web": [web("note", "A fact.", confidence="low")]}, "release": {"web": [web("label", "Small Hours")]}}
+        "release": {"web": [web("label", "Small Hours")]}, "did_you_know": {"web": [web("note", "A fact.", confidence="low")]}}
     assert FACT_ORDER == tuple(parts)
     for wanted in itertools.chain.from_iterable(itertools.combinations(parts, n) for n in range(6)):
         if {"lineup", "guests"} <= set(wanted):

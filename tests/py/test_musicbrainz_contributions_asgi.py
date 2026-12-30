@@ -132,6 +132,7 @@ def test_a_draft_comes_with_its_item_and_its_form_goes_only_to_musicbrainz():
     status, body = _ask(Repository(), "GET", f"{ROOT}/9")
     assert status == 200 and {field: body[field] for field in SHOWN} == SHOWN
     assert body["draft"]["form"]["url"] == "https://musicbrainz.org/release/add"
+    assert "year" in body
     assert _ask(Repository(item=None), "GET", f"{ROOT}/9")[0] == 404
     assert _ask(Repository(), "GET", f"{ROOT}/0")[0] == 404
 

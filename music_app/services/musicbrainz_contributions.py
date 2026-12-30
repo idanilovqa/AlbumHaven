@@ -463,11 +463,11 @@ def _paired_tracks(context: Mapping[str, object]) -> list[tuple[str, str, Json, 
 def _tracklist_fields(context: Mapping[str, object]) -> list[Json]:
     fields = []
     for key, name, track, file, remote in _paired_tracks(context):
-        # A title on MusicBrainz is changed only by what a source outside the files states.
-        if not (remote or {}).get("title"):
-            continue
         own = file or {}
-        found = _settled([((remote or {}).get("title"), _discogs_release(context)),
+        # A title on MusicBrainz is changed only to the files' own, and only where a source outside them states it too.
+        if not (own.get("title") and (remote or {}).get("title")) or fold(own["title"]) != fold(remote["title"]):
+            continue
+        found = _settled([(remote["title"], _discogs_release(context)),
                           (own.get("title"), _own(own.get("title_corrected")))],
                          lambda left, right: str(left) == str(right))
         if found and found[0] != track.get("title"):
@@ -559,7 +559,7 @@ def _fact_fields(facts: Iterable[Mapping[str, object]], fields: Iterable[str]) -
     return shown
 
 
-_NO_PROOF = "Nothing outside the files says what the titles are, so no change is proposed."
+_NO_PROOF = "Nothing outside the files confirms their titles, so no change is proposed."
 
 
 def _unnamed_release_page(context: Mapping[str, object]) -> Json:
@@ -570,7 +570,7 @@ def _unnamed_release_page(context: Mapping[str, object]) -> Json:
         draft["page"] = f"{seeding.MUSICBRAINZ}/"
     # The tracks are named only as a source outside the files lists them.
     draft["fields"] = [{**field, "inputs": [], "item": None} for field in _track_fields(context)
-                       if field["key"].endswith("-titles")
+                       if field["key"].endswith("-titles") and not field["others"]
                        and any(source["kind"] not in {"tags", "corrected"} for source in field["sources"])]
     draft["notes"].append("MusicBrainz lists a heading as a track of this album. Open its release there and compare the tracks.")
     if not draft["fields"]:
@@ -610,7 +610,7 @@ def _album_page(context: Mapping[str, object], kind: str) -> Json:
     if kind == "release_details" and not draft["fields"]:
         # The list goes by what Discogs has; "UK & Europe", or two barcodes, is nothing MusicBrainz can be told.
         draft["notes"].append("Discogs names no single country or barcode here, so there is nothing to copy.")
-    if kind == "tracklist" and context["discogs"] is None:
+    if kind == "tracklist" and not draft["fields"]:
         draft["notes"].append(_NO_PROOF)
     return draft
 
@@ -736,24 +736,9 @@ def _series_draft(context: Mapping[str, object]) -> Json:
           if len(fields) > form["most"] else [])]}
 
 
-# The Problematic Files labels a kind answers; ``labels`` of a draft are those of them the album has.
-_KIND_LABELS = {
-    "add_release": ("MBID: Album not found", "Discogs: Missing the album"),
-    "add_edition": ("MBID: Edition missing on MusicBrainz", "Discogs: Missing the edition"),
-    "track_lengths": ("MBID: Remote info update needed",),
-    "release_type": ("MBID: Unknown album type",),
-    "discogs_missing": ("Discogs: Missing the album", "Discogs: Missing the edition"),
-}
-
-
 def build_draft(kind: str, context: Mapping[str, object]) -> Json:
     """The draft of one contribution (this module's docstring). ``context`` is
     ``musicbrainz_contributions_postgres.load_context``'s."""
-    stored = context.get("labels") or ()
-    return {**_draft(kind, context), "labels": [label for label in _KIND_LABELS.get(kind, ()) if label in stored]}
-
-
-def _draft(kind: str, context: Mapping[str, object]) -> Json:
     if kind in DISCOGS_KINDS:
         return _discogs_draft(context)
     if kind == "series_albums":

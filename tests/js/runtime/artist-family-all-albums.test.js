@@ -59,6 +59,8 @@ test('the panel\'s switch row holds both switches, in the page and in the builde
   assert.match(row, /<span>All albums<\/span>/);
   const css = read('music_app/static/css/gallery-main.css');
   assert.match(css, /\.artist-family-panel__combine-row \{[^}]*display: flex; justify-content: space-between;/);
+  // The shared switch's own sizes: a knob of another size ends off centre when it is on.
+  assert.doesNotMatch(css, /\.artist-family-panel[^{]*\.gallery-switch__(track|knob)/);
 });
 
 test('pressing the switch saves the choice and reads the view again, once', () => {

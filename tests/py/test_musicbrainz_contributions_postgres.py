@@ -753,27 +753,12 @@ def _discogs_check(library, album, **stored):
           values["search_outdated"], values["not_on_discogs"]))
 
 
-def test_a_draft_names_the_stored_labels_its_kind_answers_and_no_other(library):
-    album, artist = _album(library), _artist(library)
+def test_the_album_s_year_is_read_to_be_shown_and_is_no_release_date(library):
+    album = _album(library)
     _flag(library, "missing_from_musicbrainz", album=album)
-    _flag(library, "missing_from_musicbrainz", artist=artist)
-    item = json.dumps({"problem_reasons": ["Missing cover art", "MBID: Album not found"]})
-    # Its own item, and the item of an album listed by its labels alone, stored under a label's earlier name.
-    _sql(library, "insert into library.problematic_index_items (library_id, item_key, album_id, sort_name, sort_artist,"
-         " sort_year, sort_key, search_text, item) values (%s, %s, %s, '', '', '', '', '', %s::jsonb),"
-         " (%s, %s, null, '', '', '', '', '', %s::jsonb)",
-         (library.id, f"album:{album.key}", album.id, item, library.id, f"musicbrainz-album:{album.key}",
-          json.dumps({"problem_reasons": ["MusicBrainz has no info", "MBID: Unknown album type"]})))
     row, context = library.repository.load(account_id=library.account, item_id=_items(library, album=album)["add_release"]["id"])
-    assert context["labels"] == ["MBID: Album not found", "MBID: Unknown album type", "Missing cover art"]
-    assert build_draft(row["kind"], context)["labels"] == ["MBID: Album not found"]
-    row, context = library.repository.load(account_id=library.account, item_id=_items(library, artist=artist)["add_artist"]["id"])
-    assert build_draft(row["kind"], context)["labels"] == [], "an artist has no label there"
-    # An album Problematic Files does not list has none.
-    other = _album(library)
-    _flag(library, "missing_from_musicbrainz", album=other)
-    assert build_draft("add_release", library.repository.load(
-        account_id=library.account, item_id=_items(library, album=other)["add_release"]["id"])[1])["labels"] == []
+    assert context["album"]["year"] == 1994
+    assert "date" not in {field["key"] for field in build_draft(row["kind"], context)["fields"]}
 
 
 def test_what_the_discogs_edition_check_lacks_is_listed_with_a_link_and_nothing_prepared(library):
@@ -785,7 +770,7 @@ def test_what_the_discogs_edition_check_lacks_is_listed_with_a_link_and_nothing_
     assert listed["counts"]["discogs_missing"] >= 2
 
     row, context = library.repository.load(account_id=library.account, item_id=_items(library, album=album)["discogs_missing"]["id"])
-    assert build_draft(row["kind"], context) == {"mode": "link", "page": "https://www.discogs.com/", "fields": [], "notes": [], "labels": []}
+    assert build_draft(row["kind"], context) == {"mode": "link", "page": "https://www.discogs.com/", "fields": [], "notes": []}
     edition = build_draft("discogs_missing", library.repository.load(
         account_id=library.account, item_id=_items(library, album=other)["discogs_missing"]["id"])[1])
     assert (edition["mode"], edition["page"], edition["fields"]) == ("link", "https://www.discogs.com/release/4502", [])

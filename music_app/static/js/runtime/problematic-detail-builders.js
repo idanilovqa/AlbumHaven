@@ -1,7 +1,9 @@
 // The parts every Problematic Files detail shares (and Song info's "Correct the recording"), written once: the
-// evidence chips of a suggestion, the list of suggested links to pick from, the field to connect a link by hand,
-// the line of searches, and what was looked at. Each is built from the app's own components (status badges, the
-// compact data table, the search field, the service links); a detail passes data and never draws these itself.
+// table that compares the user's tracks with a release, the evidence chips of a suggestion, the list of suggested
+// links to pick from, the field to connect a link by hand, the line of searches, what was looked at, and the buttons
+// at the detail's end. Its header is buildUtilityAlbumDetailHeaderHtml (utility-list-builders.js). Each is built from
+// the app's own components (status badges, the compact data table, the search field, the service links); a detail
+// passes data and never draws these itself.
 
 // What a hand-connected link may be, by kind: the service whose page it opens and the pages a pasted address may name.
 const DETAIL_LINK_KINDS = {
@@ -117,7 +119,75 @@ function buildDetailLookedAtHtml(items, { open = false } = {}) {
       escapeHtml(item.label)}</span>${item.detail ? `<span class="utility-detail-looked-at__detail">${escapeHtml(item.detail)}</span>` : ''}</li>`).join('')}</ul>` });
 }
 
+// What a comparison of tracks with a release found. The two are never mixed: each allows one kind of change alone.
+const DETAIL_COMPARE_FINDINGS = {
+  rename: { field: 'title', line: 'Same lengths in place; MusicBrainz has other titles for these tracks.' },
+  reorder: { field: 'position', line: 'The lengths show these files stand in another order than the release.' },
+};
+const DETAIL_CHANGE_LABELS = { title: 'Track title', position: 'Position' };
+// Two lengths this close are one length, as the server judges them.
+const DETAIL_LENGTH_TOLERANCE_SECONDS = 2;
+
+// What a row proposes, in the Edits Queue's words ("Track title: old \u2192 new"), or ''. A title or a place is
+// proposed only by the finding it belongs to; any other field (a year, an artist) names itself with `label`.
+function detailChangeText(change, finding = null) {
+  const field = String(change?.field || '');
+  const label = DETAIL_CHANGE_LABELS[field] || String(change?.label || '').trim();
+  if (!label || (DETAIL_CHANGE_LABELS[field] && DETAIL_COMPARE_FINDINGS[finding]?.field !== field)) return '';
+  return `${label}: ${change.old ?? ''} \u2192 ${change.new ?? ''}`;
+}
+
+// The user's tracks beside a release's: number, both titles, the length and, last, the change proposed for the row.
+// `finding`: 'rename' (the lengths agree in place, titles differ), 'reorder' (the lengths show another order) or none.
+// A row: key, position, title, remoteTitle, seconds, remoteSeconds, change ({ field, old, new }), note (shown where
+// nothing is proposed) and, for a title that opens something, titleAttributes and titleHint. What differs from the
+// user's side is marked. A reorder marks lengths alone: titles that stand elsewhere are no other titles. On a phone the
+// table stacks as every other does.
+function buildDetailCompareTableHtml({ id, ariaLabel, finding = null, line = '', ownLabel = 'Your track', remoteLabel = 'On MusicBrainz', rows = [] }) {
+  if (!rows.length) return '';
+  const known = (value) => String(value ?? '').trim();
+  const same = (left, right) => known(left).toLowerCase() === known(right).toLowerCase();
+  const differing = (text) => buildAlertLabelHtml({ severity: 'warning', message: text, wrap: true });
+  const length = (seconds) => (Number(seconds) > 0 ? musicBrainzEditionLength(seconds) : '');
+  const remoteTitle = (row) => {
+    const text = known(row.remoteTitle);
+    return !text || finding === 'reorder' || same(row.title, text) ? escapeHtml(text) : differing(text);
+  };
+  // One length where both agree; both, the release's marked, where they differ.
+  const lengths = (row) => {
+    const [own, remote] = [length(row.seconds), length(row.remoteSeconds)];
+    return own && remote && Math.abs(Number(row.seconds) - Number(row.remoteSeconds)) > DETAIL_LENGTH_TOLERANCE_SECONDS
+      ? `${escapeHtml(own)} ${differing(remote)}` : escapeHtml(own || remote);
+  };
+  const table = buildCompactDataTable({
+    id, ariaLabel, headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
+    columns: '40px minmax(0,1fr) minmax(0,1fr) 96px minmax(0,1.2fr)',
+    columnsConfig: [{ key: 'track', label: '#' }, { key: 'title', label: ownLabel }, { key: 'remote', label: remoteLabel },
+      { key: 'length', label: 'Length' }, { key: 'proposed', label: 'Proposed' }],
+    rows: rows.map((row) => ({ key: String(row.key), cells: {
+      track: escapeHtml(row.position ?? ''),
+      title: row.titleAttributes ? ButtonComponent.renderButton({ label: known(row.title) || '\u2014', className: 'ui-text-link',
+        title: row.titleHint || '', attributes: row.titleAttributes }) : escapeHtml(known(row.title) || '\u2014'),
+      remote: remoteTitle(row), length: lengths(row),
+      proposed: escapeHtml(detailChangeText(row.change, finding) || known(row.note)),
+    } })),
+  });
+  const said = DETAIL_COMPARE_FINDINGS[finding]?.line || known(line);
+  return `${said ? `<p class="utility-detail-meta">${escapeHtml(said)}</p>` : ''}<div class="utility-detected-table">${table}</div>`;
+}
+
+// The buttons at a detail's end, where they have always been. `apply` is the one solid button and always the rightmost
+// ("Apply" unless it names itself); `quiet` ("Keep my titles", in the neutral style) and `others` stand before it,
+// hollow. Each: label, attributes, disabled, title.
+function buildDetailFooterHtml({ apply = null, quiet = null, others = [] } = {}) {
+  const hollow = [quiet && { ...quiet, quiet: true }, ...others].filter(Boolean).map((button) => ButtonComponent.renderButton({ ...button, variant: 'secondary' }));
+  const solid = apply ? [ButtonComponent.renderButton({ label: 'Apply', ...apply, variant: 'primary', className: 'utility-detail-apply' })] : [];
+  const buttons = [...hollow, ...solid];
+  return buttons.length ? `<div class="utility-detected-actions">${buttons.join('')}</div>` : '';
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { detailLinkUrl, detailSearchQuery, buildDetailEvidenceHtml, buildDetailSuggestedLinksHtml, buildDetailLinkFieldHtml,
-    syncDetailLinkField, buildDetailSearchLinksHtml, buildDetailLookedAtHtml };
+    syncDetailLinkField, buildDetailSearchLinksHtml, buildDetailLookedAtHtml, detailChangeText, buildDetailCompareTableHtml,
+    buildDetailFooterHtml };
 }

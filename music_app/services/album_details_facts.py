@@ -11,30 +11,27 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 
 from music_app.services.album_lineup import plays, without_number
-from music_app.services.album_research_facts import HIGH, LOW, NOTE
+from music_app.services.album_research_facts import HIGH, LOW, NOTE, about_the_work
 from music_app.services.album_research_roles import OTHER, role_words, standard_roles
-from music_app.services.country_names import COUNTRY_NAMES, country_name
-from music_app.services.discogs_edition_display import edition_labels
-from music_app.services.discogs_edition_scoring import _COUNTRY_CODES
+from music_app.services.discogs_edition_display import edition_labels, names_no_label
 from music_app.services.discogs_release_credits import release_credits
 from music_app.services.music_sites import site_badge
 from music_app.services.musicbrainz_artist_family import GUEST_ATTRIBUTES
 from music_app.services.musicbrainz_client import _audio_tracks, _integer, _text, _valid_mbid, name_match_key
 
-FACT_ORDER = ("lineup", "guests", "credits", "did_you_know", "release")
+FACT_ORDER = ("lineup", "guests", "credits", "release", "did_you_know")
 # Raised when more is taken from a release: those read before are read again.
 FACTS_VERSION = 1
 MAX_CREDITS, MAX_LABELS, MAX_RIGHTS, MAX_PLACES = 500, 20, 40, 40
-_NAMES_PER_LINE = 8
 _ROLES_PER_PERSON = 6
 # Two of a band's members named: who else plays on a few tracks is a guest (as D7's LINEUP_MEMBERS).
 _MEMBERS_KNOWN = 2
 
 PERFORMER = "performer"
-# The credit lines, in order: how each begins, before the names.
-_CREDIT_LINES = {"music": "Music: ", "lyrics": "Lyrics: ", "written": "Written by ", "produced": "Produced by ",
-                 "recorded_at": "Recorded at ", "engineered": "Engineered by ", "mixed_at": "Mixed at ", "mixed": "Mixed by ",
-                 "mastered_at": "Mastered at ", "mastered": "Mastered by ", "cover_art": "Cover art by "}
+# The credit lines, in order: the name each stands under.
+_CREDIT_LINES = {"music": "Music by", "lyrics": "Lyrics by", "written": "Written by", "produced": "Produced by",
+                 "recorded_at": "Recorded at", "engineered": "Engineered by", "mixed_at": "Mixed at", "mixed": "Mixed by",
+                 "mastered_at": "Mastered at", "mastered": "Mastered by", "cover_art": "Cover art by"}
 _MUSICBRAINZ_KINDS = {
     "vocal": PERFORMER, "instrument": PERFORMER, "performer": PERFORMER, "performing orchestra": PERFORMER,
     "conductor": PERFORMER, "programming": PERFORMER, "composer": "music", "lyricist": "lyrics", "librettist": "lyrics",
@@ -157,9 +154,11 @@ def _spans(numbers: set[int] | None) -> list[list[int]] | None:
 # --- The sections ---------------------------------------------------------------------------------------------------------
 
 def album_facts(stored: Mapping[str, object]) -> dict[str, list[dict[str, str]]]:
-    """The sections by ``FACT_ORDER``, each a list of {"text"}, trivia with its page's link (as the pages under the
-    cover); only those with something to say. ``stored``: "musicbrainz" (a release's stored facts, date, country,
-    formats, and the album's pairing with it), "discogs" (its release row), "web" (its ``web_facts``), "tracks"
+    """The sections by ``FACT_ORDER``, each a list of lines: {"name", "roles", "on"} for a person of the lineup or a guest
+    ("on": the tracks, where not all), {"label", "names"} for names that stand beside a name of their own ("Produced by",
+    "Released"), else {"text"}; trivia with its page's link (as the pages under the cover). Only the sections with
+    something to say. ``stored``: "musicbrainz" (a release's stored facts, its date,
+    and the album's pairing with it), "discogs" (its release row), "web" (its ``web_facts``), "tracks"
     ([[disc, track]] of its files, in order) and "members" (who of its band is on it)."""
     files = [_place(*file) for file in stored.get("tracks") or []]
     web = [fact for fact in stored.get("web") or [] if fact["field"] != NOTE and fact["confidence"] == HIGH]
@@ -171,9 +170,10 @@ def album_facts(stored: Mapping[str, object]) -> dict[str, list[dict[str, str]]]
              "credits": max((_credit_lines(source) for source in sources), key=lambda said: said[1])[0],
              "did_you_know": [{"text": fact["value"], "provider": "web", "url": fact["url"], **site_badge(fact["site"])}
                               for fact in stored.get("web") or []
-                              # Our own remarks about a page are certain; trivia is only told.
-                              if fact["field"] == NOTE and fact["confidence"] == LOW],
-             "release": max((_release_lines(source) for source in sources), key=lambda said: said[1])[0]}
+                              # Our own remarks about a page are certain; trivia is only told. An answer stored before
+                              # its notes were checked may tell of pressings, or of what the page already shows.
+                              if fact["field"] == NOTE and fact["confidence"] == LOW and about_the_work(fact["value"])],
+             "release": _release_said(sources)}
     return {key: [item if isinstance(item, dict) else {"text": item} for item in found[key]]
             for key in FACT_ORDER if found[key]}
 
@@ -187,7 +187,7 @@ def _source(files: Sequence[tuple | None], credits=(), **release) -> dict[str, o
     """One source's word. ``credits``: (kind, name, id, role, guest, places); places None: the whole album, else the files
     it is on, None among them for a file that cannot be named."""
     return {"credits": list(credits), "count": len(files), "discs": Counter(file[0] for file in files if file),
-            "labels": [], "rights": [], "date": None, "country": None, "formats": [], **release}
+            "labels": [], "self_released": False, "rights": [], "date": None, **release}
 
 
 def _from_musicbrainz(row: Mapping[str, object], files: Sequence[tuple]) -> dict[str, object]:
@@ -211,14 +211,12 @@ def _from_musicbrainz(row: Mapping[str, object], files: Sequence[tuple]) -> dict
     credits = [(item["kind"], item["name"], item.get("mbid"), item.get("role"), bool(item.get("guest")),
                 places(item["tracks"]))
                for item in [*(row.get("credits") or []), *(row.get("places") or [])]]
-    formats = Counter(name for name in row.get("formats") or [] if name)
     # A file that holds two of the release's tracks is one file.
     own = [*dict.fromkeys(place for place in own if place), *(place for place in own if not place)]
     return _source(own or [None for track in order if disc in (None, track[0])] or files, credits,
                    labels=[(item["name"], item["number"]) for item in row.get("labels") or []],
                    rights=[(item["sign"], item["year"], item["name"]) for item in row.get("rights") or []],
-                   date=row.get("release_date"), country=_country(row.get("country")),
-                   formats=[f"{number} × {name}" if number > 1 else name for name, number in formats.items()])
+                   date=row.get("release_date"))
 
 
 def _from_discogs(release: Mapping[str, object], files: Sequence[tuple]) -> dict[str, object]:
@@ -236,12 +234,13 @@ def _from_discogs(release: Mapping[str, object], files: Sequence[tuple]) -> dict
             guest = any(word in written.casefold() for word in ("guest", "featuring", "additional", "session"))
             credits.append((kind or PERFORMER, without_number(credit["name"]), None,
                             None if kind or role in _NO_ROLE else role, guest, places))
-    formats = [f"{item.get('qty')} × {item['name']}" if str(item.get("qty") or "1") not in ("0", "1") else str(item["name"])
-               for item in release.get("formats") or [] if item.get("name")]
-    return _source(files, credits, date=release.get("released"), country=_country(release.get("country")), formats=formats,
-                   labels=[(without_number(label["name"]), label["catno"]) for label in edition_labels(release)])
+    return _source(files, credits, date=release.get("released"),
+                   labels=[(without_number(label["name"]), label["catno"]) for label in edition_labels(release)],
+                   self_released=any(names_no_label(label.get("name")) and _SELF_RELEASED.search(str(label["name"]))
+                                     for label in release.get("labels") or []))
 
 
+_SELF_RELEASED = re.compile(r"\bself[- ]?released\b", re.IGNORECASE)
 _GUEST_WORDS = re.compile(r"\b(?:guests?|featuring|featured|feat|additional|session)\b", re.IGNORECASE)
 
 
@@ -250,6 +249,7 @@ def _from_page(facts: Sequence[Mapping[str, object]], files: Sequence[tuple]) ->
     for fact in facts:
         if fact["field"] != "person":
             continue
+        person = _page_name(fact)
         place = (fact["disc_number"], fact["track_number"])
         # By the page's own words, which a role's standard name leaves out; once for the whole credit ("Vocals, guest").
         guest = bool(_GUEST_WORDS.search(f"{fact.get('written') or ''} {fact['role'] or ''}"))
@@ -262,24 +262,21 @@ def _from_page(facts: Sequence[Mapping[str, object]], files: Sequence[tuple]) ->
             # Beside another role, a guest's word is no role of its own.
             if kind and not (name == OTHER and words and not plays(words)) \
                     and not (len(parts) > 1 and _GUEST_WORDS.fullmatch(words.strip(". "))):
-                credits.append((kind, fact["value"], None, None if kind != PERFORMER or role in _NO_ROLE else role or None,
+                credits.append((kind, person, None, None if kind != PERFORMER or role in _NO_ROLE else role or None,
                                 guest, None if place == (None, None) else [place]))
 
     def first(field: str) -> str | None:
-        return next((str(fact["value"]) for fact in facts if fact["field"] == field and fact["track_number"] is None), None)
+        return next((_page_name(fact) for fact in facts if fact["field"] == field and fact["track_number"] is None), None)
 
     label, number = first("label"), first("catalogue_number")
-    return _source(files, credits, labels=[(label, number)] if label else [], date=first("date"),
-                   country=_country(first("country")))
+    alone = bool(label and _SELF_RELEASED.fullmatch(label.strip()))
+    return _source(files, credits, labels=[(label, number)] if label and not alone else [], self_released=alone, date=first("date"))
 
 
-def _country(value: object) -> str | None:
-    text = str(value or "").strip()
-    code = _COUNTRY_CODES.get(text.casefold(), text)  # Discogs writes "UK" and "US".
-    # Another code without a name is MusicBrainz's word for a country nobody knows.
-    if not text or text.casefold() == "unknown" or len(code) == 2 and code.upper() not in COUNTRY_NAMES:
-        return None
-    return country_name(code)
+def _page_name(fact: Mapping[str, object]) -> str:
+    """A page's word; one of Discogs' own pages numbers artists and labels of one name, as its releases do."""
+    value = str(fact["value"])
+    return without_number(value) if "discogs." in f".{fact.get('site') or ''}" else value
 
 
 def _gathered(credits: Iterable[tuple]) -> list[dict[str, object]]:
@@ -313,12 +310,13 @@ def _numbers(person: Mapping[str, object], source: Mapping[str, object], *, alwa
         tracks = {track for held, track in person["places"] if held == disc}
         shown = ", ".join(str(first) if first == last else f"{first}{'–' if last > first + 1 else ', '}{last}"
                           for first, last in _spans(tracks))
-        named.append(shown if len(source["discs"]) < 2 else f"CD {disc}" if len(tracks) == source["discs"].get(disc)
-                     else f"CD {disc}: {shown}")
+        # A bare number beside a name reads as part of the name.
+        named.append(f"{'track' if len(tracks) == 1 else 'tracks'} {shown}" if len(source["discs"]) < 2
+                     else f"CD {disc}" if len(tracks) == source["discs"].get(disc) else f"CD {disc}: {shown}")
     return f" ({'; '.join(named)})"
 
 
-def _people(source: Mapping[str, object], members: Sequence[Mapping[str, object]]) -> dict[str, list[str]]:
+def _people(source: Mapping[str, object], members: Sequence[Mapping[str, object]]) -> dict[str, list[dict[str, str]]]:
     people = _gathered(credit for credit in source["credits"] if credit[0] == PERFORMER)
     ids, names = {member["mbid"] for member in members}, {name_match_key(str(member["name"] or "")) for member in members}
     for person in people:
@@ -332,55 +330,64 @@ def _people(source: Mapping[str, object], members: Sequence[Mapping[str, object]
         rank = next((n for n, words in enumerate(_LINEUP_ORDER) if any(word in role for word in words)), len(_LINEUP_ORDER))
         return not person["member"], _on(person, source) * 2 <= source["count"], rank
 
-    def line(person: Mapping[str, object]) -> str:
-        roles = ", ".join(person["roles"][:_ROLES_PER_PERSON])
-        return f"{person['name']}{f' – {roles}' if roles else ''}{_numbers(person, source, always=person['guest'])}"
+    def line(person: Mapping[str, object]) -> dict[str, str]:
+        return {"name": person["name"], "roles": ", ".join(person["roles"][:_ROLES_PER_PERSON]),
+                "on": _numbers(person, source, always=person["guest"])[2:-1]}
 
     return {"lineup": [line(person) for person in sorted(people, key=place) if not person["guest"]],
             "guests": [line(person) for person in people if person["guest"]]}
 
 
-def _people_said(people: Mapping[str, list[str]]) -> int:
-    return sum(1 + (" – " in line) for lines in people.values() for line in lines)
+def _people_said(people: Mapping[str, list[dict[str, str]]]) -> int:
+    return sum(1 + bool(line["roles"]) for lines in people.values() for line in lines)
 
 
-def _credit_lines(source: Mapping[str, object]) -> tuple[list[str], int]:
-    """The lines, and how many names they hold."""
+def _credit_lines(source: Mapping[str, object]) -> tuple[list[dict[str, object]], int]:
+    """The lines, each the names under its own name, and how many names they hold."""
     lines, said = [], 0
-    for kind, start in _CREDIT_LINES.items():
+    for kind, label in _CREDIT_LINES.items():
         people = sorted(_gathered(credit for credit in source["credits"] if credit[0] == kind),
                         key=lambda person: -_on(person, source))
         if people:
-            # A studio's name holds its town: "Millpond Studio, Bergen".
-            names = ("; " if kind.endswith("_at") else ", ").join(
-                person["name"] + _numbers(person, source) for person in people[:_NAMES_PER_LINE])
-            more = f" and {len(people) - _NAMES_PER_LINE} more" if len(people) > _NAMES_PER_LINE else ""
-            lines.append(f"{start}{names}{more}")
+            lines.append({"label": label, "names": [person["name"] + _numbers(person, source) for person in people]})
             said += len(people)
     return lines, said
 
 
-def _release_lines(source: Mapping[str, object]) -> tuple[list[str], int]:
-    """The lines, and how many facts they hold."""
-    labels: dict[str, list[str]] = {}
-    for name, number in source["labels"]:
-        numbers = labels.setdefault(name, [])
-        if number and number not in numbers:
-            numbers.append(number)
+def _release_lines(source: Mapping[str, object]) -> tuple[list[object], int]:
+    """The lines, and how many facts they hold: when the album came out, its label, then whose it is. Rights stand as
+    their source gives them; where it gives none, a label is the release's owner in the year it came out. What belongs
+    to one edition (its country, its format and number of media, its catalogue number) is not the album's and stays
+    with the editions."""
+    labels = list(dict.fromkeys(name for name, _number in source["labels"]))
     rights: dict[tuple, list[str]] = {}
     for sign, year, name in source["rights"]:
         rights.setdefault((sign, year), []).append(name)
     date = _date(source["date"])
-    came_out = [part for part in (date, source["country"], ", ".join(source["formats"])) if part]
-    lines = [" · ".join([name, ", ".join(numbers)] if numbers else [name]) for name, numbers in labels.items()]
+    year = date[-4:] if date and not rights else None
+    named = {name for names in rights.values() for name in names}
+    lines: list[object] = []
     # The year alone stands in the album's title line already.
-    if came_out and (lines or rights or came_out != [date] or not re.fullmatch(r"\d{4}", date or "")):
-        lines.append(" · ".join(came_out))
-    lines += [" ".join(filter(None, (sign, year, ", ".join(names))))
-              for (sign, year), names in sorted(rights.items(), key=lambda item: item[0][0] != "℗")]
-    said = [*labels, *(number for numbers in labels.values() for number in numbers), *came_out, *source["rights"]]
+    if date and (labels or rights or not re.fullmatch(r"\d{4}", date)):
+        lines.append({"label": "Released", "names": [date]})
+    # A label stands once: as the owner where it is one, else under its own name.
+    if not year and (kept := [name for name in labels if name not in named]):
+        lines.append({"label": "Label", "names": kept})
+    lines += [" ".join(filter(None, (sign, held, ", ".join(names))))
+              for (sign, held), names in sorted(rights.items(), key=lambda item: item[0][0] != "℗")]
+    lines += [f"© {year} {name}" for name in labels] if year else []
     # A whole date says more than a year.
-    return lines, len(said) + str(source["date"] or "").count("-") if lines else 0
+    return lines, len([*labels, *([date] if date else []), *source["rights"]]) + str(source["date"] or "").count("-") if lines else 0
+
+
+def _release_said(sources: Sequence[Mapping[str, object]]) -> list[object]:
+    """The lines of the source that says more. Where it names neither a label nor an owner, the album is called
+    self-released if any source says so; nothing is concluded from a label that is missing."""
+    source = max(sources, key=lambda source: _release_lines(source)[1])
+    lines = _release_lines(source)[0]
+    if source["labels"] or source["rights"] or not any(other["self_released"] for other in sources):
+        return lines
+    return [*lines, {"label": "Label", "names": ["Self-released"]}]
 
 
 def _date(value: object) -> str | None:

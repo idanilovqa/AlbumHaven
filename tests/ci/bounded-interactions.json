@@ -1620,28 +1620,6 @@
       }
     },
     {
-      "id": "js:runtime/album-page-link.js#connectAlbumToRelease",
-      "action": "Connect an album to a pasted release: read its stored revision once",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/album-page-link.js#connectAlbumToRelease:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/album-page-link.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/albums/identity"
-        ],
-        "forbidden": []
-      }
-    },
-    {
       "id": "js:runtime/album-page-link.js#pasteAlbumInfo",
       "action": "\"Paste raw info\": a keystroke reads the form's own address and text and sets its Apply button",
       "entrypoints": [
@@ -1747,6 +1725,40 @@
       "command": "node --test --test-concurrency=1 tests/js/runtime/album-page-link.test.js",
       "testIdentity": "bounded interaction: a poll for an answer about a page reads its album once and keeps one timer",
       "rollback": "Remove the wait (waitForAlbumPage and followAlbumLink) and this entry; the panel then shows the answer when Problematic Files reloads. No server data change."
+    },
+    {
+      "id": "js:runtime/album-page-link.js#wireAlbumRemoteResources",
+      "action": "MusicBrainz Info's Remote resources: the page field and one resource's buttons update only the form's own nodes",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-page-link.js#wireAlbumRemoteResources:event:click",
+        "js:music_app/static/js/runtime/album-page-link.js#wireAlbumRemoteResources:event:input"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-page-link.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 22
+      },
+      "budgets": {
+        "requests": 0,
+        "domMutations": 0,
+        "outputEmissions": 1
+      },
+      "growth": {
+        "metric": "outputEmissions",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/musicbrainz-album-info.test.js",
+      "testIdentity": "bounded: a keystroke in \"Connect another page\" costs the same for one connected resource or many",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; MusicBrainz Info is unchanged. Reverting removes the test and returns this entry to unproven hazards, which the guard rejects."
     },
     {
       "id": "js:runtime/album-track-table-scale.js#initAlbumTrackTableScale",
@@ -7263,10 +7275,10 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/musicbrainz-album-info.js#openMusicBrainzAlbumInfo",
-      "action": "MusicBrainz Info: read one album's stored identity on open",
+      "id": "js:runtime/musicbrainz-album-info.js#readMusicBrainzAlbumInfo",
+      "action": "MusicBrainz Info: read one album's stored identity",
       "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-album-info.js#openMusicBrainzAlbumInfo:request:fetch"
+        "js:music_app/static/js/runtime/musicbrainz-album-info.js#readMusicBrainzAlbumInfo:request:fetch"
       ],
       "owners": [
         "music_app/static/js/runtime/musicbrainz-album-info.js"
@@ -7346,28 +7358,6 @@
       "requestOwnership": {
         "allowed": [
           "/api/musicbrainz/albums/identity/verify"
-        ],
-        "forbidden": []
-      }
-    },
-    {
-      "id": "js:runtime/musicbrainz-album-info.js#verifyMusicBrainzAlbumWebPage",
-      "action": "fetch requests installed by verifyMusicBrainzAlbumWebPage",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/musicbrainz-album-info.js#verifyMusicBrainzAlbumWebPage:request:fetch"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/musicbrainz-album-info.js"
-      ],
-      "rules": [
-        "BI-03",
-        "BI-13"
-      ],
-      "workClass": "constant",
-      "proof": "static",
-      "requestOwnership": {
-        "allowed": [
-          "/api/musicbrainz/albums/identity/web-page/verify"
         ],
         "forbidden": []
       }

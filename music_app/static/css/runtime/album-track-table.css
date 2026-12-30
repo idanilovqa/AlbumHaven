@@ -51,6 +51,9 @@
    A collapsed section hides its length and keeps one hairline. */
 .album-track-table__disc--collapsible > summary.album-track-table__disc-heading { display: flex; align-items: baseline; gap: 8px; margin: 0; padding: 6px 4px 8px; color: var(--appearance-ink, var(--text)); font-size: .92rem; font-weight: 500; }
 .album-track-table__disc--collapsible > summary::before { align-self: center; color: var(--appearance-ink, var(--text)); }
+/* Among lines of text instead of a table: the arrow on their edge, the name at the indent of their rows. */
+.album-track-table__disc--collapsible[data-heading-edge="flush"] > summary.album-track-table__disc-heading { gap: 0; padding-inline: 0; }
+.album-track-table__disc--collapsible[data-heading-edge="flush"] > summary::before { flex: none; width: .84rem; margin-right: 0; transform-origin: .18em 50%; }
 .album-track-table__disc-title { font-weight: 800; letter-spacing: .02em; text-transform: uppercase; }
 .album-track-table__disc-count { color: var(--appearance-muted, var(--muted)); font-size: .78rem; }
 .album-track-table__disc--collapsible:not([open]) > summary { border-bottom: 1px solid color-mix(in srgb, var(--appearance-line, var(--border)) 80%, transparent); }

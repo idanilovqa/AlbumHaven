@@ -113,7 +113,7 @@ from music_app.services.non_album_view_payloads import (
     has_meaningful_album_name,
     is_loose_track_album_value,
 )
-from music_app.services import musicbrainz_problem_labels, problematic_index
+from music_app.services import missing_relationships, musicbrainz_problem_labels, problematic_index
 from music_app.services.runtime_shutdown import create_daemon_executor
 from music_app.services.track_songs_postgres import (
     ALBUM_MACHINE_TITLE_COLUMN,
@@ -4272,9 +4272,10 @@ class PostgresLibraryBrowseRepository:
         (``problematic_index.listed_as_missing``)."""
         normalized_album_key = str(album_key or "")
         if normalized_album_key.startswith((problematic_index.CUE_SHEET_KEY_PREFIX,
+                                            missing_relationships.ITEM_KEY_PREFIX,
                                             musicbrainz_problem_labels.ALBUM_ITEM_KEY_PREFIX)):
-            # A CUE sheet without album, or an album listed by its MusicBrainz labels alone, has no problem
-            # detail to build: the client shows its entry.
+            # A CUE sheet without album, a relationship MusicBrainz lacks, or an album listed by its MusicBrainz
+            # labels alone, has no problem detail to build: the client shows its entry.
             return None
         if answer is not None and _is_problematic_loose_tracks_key(normalized_album_key):
             # A loose group is no album: the MusicBrainz labels, raised by album key, cannot name it.

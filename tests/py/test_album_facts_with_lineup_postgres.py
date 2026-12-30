@@ -43,4 +43,4 @@ def test_one_read_stores_performers_and_facts_together(library):  # noqa: F811
     assert kept["read_at"] == read["read_at"]
     assert {r["tx"] for r in performers} | {read["tx"], kept["tx"]} == {kept["tx"]}, "one transaction"
     shown = facts(library, "harbour")
-    assert [i["text"] for i in shown["lineup"]] == ["Tomas Vale – vocals"] and [i["text"] for i in shown["guests"]] == ["Yusuf Arden – cello (2)"]
+    assert [(i["name"], i["roles"]) for i in shown["lineup"]] == [("Tomas Vale", "vocals")] and [(i["name"], i["roles"], i["on"]) for i in shown["guests"]] == [("Yusuf Arden", "cello", "track 2")]

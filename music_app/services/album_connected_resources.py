@@ -22,7 +22,7 @@ from music_app.services.postgres_connections import pooled_connection
 
 MUSICBRAINZ, DISCOGS, WEB = "musicbrainz", "discogs", "web"
 # How a resource came to the album, as its row says it.
-BY_APP, BY_CLAUDE, BY_YOU, PASTED, NOT_READ = "found by the app", "found by Claude", "chosen by you", "pasted by you", "found by Claude, not read"
+BY_APP, BY_CLAUDE, BY_YOU, PASTED, NOT_READ = "found by the app", "found by Claude", "added by you", "pasted by you", "found by Claude, not read"
 PAGE_LIMIT = 20
 NO_TRACK_LIST = "This resource has no track list, so tags cannot be taken from it."
 _PAGES = f"""

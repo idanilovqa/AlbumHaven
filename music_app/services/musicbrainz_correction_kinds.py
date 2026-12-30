@@ -51,6 +51,9 @@ KINDS = (
 # is proven or the library owner named its recording, whatever its album's certainty, and are left out elsewhere until
 # they are proven.
 TRACK_IDENTITY_KIND = "track_identity"
+# An album's are one row of the Edits Queue, of up to four changes a track: a page of them holds this many pages'
+# changes, or it would show an album or two.
+IDENTITY_PAGES = 8
 # An artist the release matcher confirmed under another name (0443): one row per album of the artist, decided or
 # not, renaming its album artist and the track artists under the old name. Always waits for approval.
 ARTIST_RENAME_KIND = "artist_rename"

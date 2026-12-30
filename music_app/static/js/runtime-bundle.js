@@ -41420,6 +41420,7 @@ async function watchSaveTask(taskId, context = {}) {
           return !listed.length || listed.length === savedAlbumsShown.length;
         };
         let modalUpdatedAlbums = finalizedAlbums;
+        let modalAlbumsOnPage = false;
         let viewRefreshed = destinationViewReconciled;
         let viewReconciledLocally = false;
         const currentViewContainsAffectedAlbum = () => {
@@ -41550,6 +41551,7 @@ async function watchSaveTask(taskId, context = {}) {
               }
               if (viewRefreshed && originalAlbum && !modalUpdatedAlbums.length) {
                 modalUpdatedAlbums = collectVisibleAlbumsUnique();
+                modalAlbumsOnPage = true;
               }
             } catch (refreshError) {
               console.warn('[AlbumHaven][SaveTask] Saved tags, but failed to refresh the view.', refreshError);
@@ -41627,6 +41629,7 @@ async function watchSaveTask(taskId, context = {}) {
             originalAlbum,
             modalUpdatedAlbums,
             {
+              albumsOnPage: modalAlbumsOnPage,
               patchVisibleState: !viewRefreshed,
               preserveHydratedModalAfterCanonicalSave: (
                 viewRefreshed
@@ -41675,6 +41678,7 @@ async function watchSaveTask(taskId, context = {}) {
                     originalAlbum,
                     modalUpdatedAlbums,
                     {
+                      albumsOnPage: true,
                       patchVisibleState: !viewRefreshed,
                       preserveHydratedModalAfterCanonicalSave: true,
                     },
@@ -41883,6 +41887,8 @@ function completeTagEditMergeDestination(candidate) {
   return candidate;
 }
 
+
+
 function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options = {}) {
   const trackModal = document.getElementById('track-modal');
   const modalOpen = Boolean(trackModal && !trackModal.hidden);
@@ -41903,7 +41909,7 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
     ].map((alias) => String(alias || '').trim()).filter(Boolean));
     const sourceAliasOwner = candidates.find((candidate) => (
       albumsShareLogicalReleaseIdentity(candidate, originalAlbum)
-    )) || candidates[0];
+    )) || (options.albumsOnPage ? null : candidates[0]);
     cacheTagEditCandidateAlbums(candidates, sourceAliasOwner, aliases, {
       tagEditMutationClaim: options.tagEditMutationClaim || null,
     });
@@ -41936,7 +41942,9 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
   const updatedAlbum = remainingSourceAlbum
     || updatedCurrentAlbum
     || getUpdatedAlbumForTrackPaths(candidates, originalPaths)
-    || candidates[0];
+    || (options.albumsOnPage
+      ? candidates.find((candidate) => albumsShareLogicalReleaseIdentity(candidate, currentAlbum))
+      : candidates[0]);
   if (!updatedAlbum) return;
   const failedSaveModalAlbum = preserveHydratedModalAfterFailedSave(
     updatedAlbum,
@@ -62949,12 +62957,12 @@ function discogsBonusHtml(held) {
 
 
 
-function buildDiscogsEditionHtml(edition, used = null) {
-  const usedHtml = used && used.id !== edition?.release?.id
+function buildDiscogsEditionHtml(edition, used = null, listed = false) {
+  const usedHtml = used && !listed && used.id !== edition?.release?.id
     ? discogsEditionLineHtml(edition?.release ? 'Used for tag suggestions:' : 'Release:', used) : '';
   if (!edition?.release) {
     const message = { waiting: 'This album still waits to be compared with Discogs editions.',
-      not_found: used ? '' : edition?.reasons?.[0]?.text || 'Discogs has no release that matches this album.' }[edition?.state];
+      not_found: used || listed ? '' : edition?.reasons?.[0]?.text || 'Discogs has no release that matches this album.' }[edition?.state];
     if (!usedHtml && !message) return '';
     return buildUtilitySectionHeading('Discogs') + usedHtml
       + (message ? `<p class="musicbrainz-info__line"><span>${escapeHtml(message)}</span></p>` : '');
@@ -63761,8 +63769,8 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
     ${release ? '' : musicBrainzInfoSuggestionsHtml(info.suggestions || [])}
     ${info.resources?.length ? buildAlbumResourcesHtml({ musicbrainz_resources: info.resources }, false,
     { id: 'musicbrainz-info-resources', actions: false }) : ''}
-    ${buildDiscogsEditionHtml(info.discogs_edition, info.resources?.some((resource) => /(^|\.)discogs\.com$/.test(resource.site || ''))
-    ? null : info.discogs_release)}
+    ${buildDiscogsEditionHtml(info.discogs_edition, info.discogs_release,
+    info.resources?.some((resource) => /^https?:\/\/(www\.)?discogs\.com\//.test(resource.url)))}
     ${info.research ? `${buildUtilitySectionHeading('Album research')}${buildAlbumResearchHtml(info.research)}` : ''}
     ${info.artist_research ? `${buildUtilitySectionHeading('Artist research')}${buildAlbumResearchHtml(info.artist_research)}` : ''}
     ${info.web_facts?.length || info.web_genres?.length ? `${buildUtilitySectionHeading('Also found on the web')}${

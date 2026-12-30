@@ -317,3 +317,15 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* FactSheet (buildFactSheetHtml): the names stand on a band of their own, down the sheet's whole height. */
+.fact-sheet .compact-data-table { overflow: hidden; }
+.fact-sheet > .compact-data-table > .compact-data-table-body > .compact-data-table-row { align-items: stretch; gap: 0; padding: 0; }
+.fact-sheet [role="cell"] { display: flex; align-items: center; padding: var(--cdt-row-padding); }
+.fact-sheet [data-cdt-column="fact"] {
+  border-right: 1px solid color-mix(in srgb, var(--cdt-divider, rgba(148, 163, 184, 0.18)) 65%, transparent);
+  background: color-mix(in srgb, var(--appearance-ink, var(--text, #f3f6fa)) 4%, transparent);
+}
+.fact-sheet__name { color: var(--muted); font-size: 0.72rem; letter-spacing: 0.04em; text-transform: uppercase; }
+.fact-sheet__value { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.fact-sheet__value small { color: var(--muted); font-weight: 400; }

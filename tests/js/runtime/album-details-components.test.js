@@ -956,14 +956,14 @@ test('the server-rendered Gallery Bar gains the romanized slot right after the n
   assert.match(chrome, /const romanized = galleryContextRomanizedElement\(bar\);/);
 });
 
-test('the facts stand below the tracks in one order, Release last, whichever are missing', () => {
+test('the facts stand below the tracks in one order, Did you know last, whichever are missing', () => {
   const context = loadComponents();
   const item = (text) => ({ text });
   const all = {
-    lineup: ['Lineup', [item('Ada Birk – vocals')]], guests: ['Guests', [item('Yusuf Arden – cello (3)')]],
-    credits: ['Credits', [item('Produced by Lena Frost')]],
+    lineup: ['Lineup', [{ name: 'Ada Birk', roles: 'vocals', on: '' }]], guests: ['Guests', [{ name: 'Yusuf Arden', roles: 'cello', on: 'track 3' }]],
+    credits: ['Credits', [{ label: 'Produced by', names: ['Lena Frost'] }]],
+    release: ['Release', [{ label: 'Released', names: ['May 1997'] }, item('© 1997 Small Hours · SH 7')]],
     did_you_know: ['Did you know', [{ text: 'A <bell>.', provider: 'web', url: 'https://pages.example/a', name: 'pages.example' }]],
-    release: ['Release', [item('Small Hours · SH 7')]],
   };
   const keys = Object.keys(all);
   for (let mix = 0; mix < 2 ** keys.length; mix += 1) {
@@ -981,17 +981,82 @@ test('the facts stand below the tracks in one order, Release last, whichever are
   assert.equal(context.buildAlbumDetailsFactsHtml({ facts: { lineup: [] } }), '', 'an empty section is no section');
 });
 
-test('Did you know is closed, escapes its text and links its page; a long lineup folds after eight', () => {
+test('a section is pairs in two columns: a person and what they play, a line\'s name and its names one per line', () => {
+  const context = loadComponents();
+  const names = Array.from({ length: 11 }, (_value, index) => `Writer <${index + 1}>`);
+  const html = context.buildAlbumDetailsFactsHtml({ facts: {
+    lineup: [{ name: 'Ada <Birk>', roles: 'vocals, guitar', on: '' }, { name: 'Mick Gold', roles: 'uilleann pipes', on: 'track 6' }, { name: 'Kai Moss', roles: '', on: 'track 2' }],
+    credits: [{ label: 'Music <by>', names }, { label: 'Produced by', names: ['Lena Frost'] }],
+    release: [{ label: 'Released', names: ['1 January 2014'] }, { text: '© 2014 Harbour Music AB' }] } }, { inline: true });
+  assert.match(html, /<span class="album-details-series__label album-details-facts__left album-details-facts__left--person">Ada &lt;Birk&gt;<\/span><span class="album-details-series__names album-details-facts__right"><span class="album-details-series__link">vocals, guitar<\/span><\/span>/);
+  assert.match(html, />Mick Gold<\/span><span class="[^"]*album-details-facts__right"><span class="album-details-series__link">uilleann pipes \(track 6\)<\/span>/);
+  assert.match(html, />Kai Moss<\/span><span class="[^"]*album-details-facts__right"><span class="album-details-series__link">track 2<\/span>/);
+  assert.doesNotMatch(html, / – /, 'name and role never run together');
+  assert.match(html, /<span class="album-details-series__label album-details-facts__left">Music &lt;by&gt;<\/span><span class="album-details-series__names album-details-facts__right"><span class="album-details-series__link">Writer &lt;1&gt;<\/span>/);
+  assert.equal(html.match(/class="album-details-series__link">Writer /g).length, 11, 'every name is a line of its own');
+  assert.match(html, />Released<\/span><span class="[^"]*album-details-facts__right"><span class="album-details-series__link">1 January 2014<\/span><\/span><span class="album-details-series__link album-details-facts__wide">© 2014 Harbour Music AB<\/span>/);
+});
+
+test('a long list shows eight, then "more"; its rest ends with "less"; both are the app\'s text link', () => {
+  const context = loadComponents();
+  const people = (count) => Array.from({ length: count }, (_value, index) => ({ name: `Player ${index + 1}`, roles: 'violin', on: '' }));
+  assert.doesNotMatch(context.buildAlbumDetailsFactsHtml({ facts: { lineup: people(8) } }), /data-album-details-facts-toggle/);
+  const html = context.buildAlbumDetailsFactsHtml({ facts: { lineup: people(11) } });
+  const link = (label) => `<button[^>]*class="[^"]*\\bui-button [^"]*\\bui-text-link ui-text-link--accent album-details-facts__toggle"[^>]*data-album-details-facts-toggle="${label}"[^>]*><span class="ui-button__content">${label}</span></button>`;
+  assert.match(html, new RegExp(`${link('more')}<span class="album-details-facts__rest" data-album-details-facts-rest hidden>`));
+  assert.match(html, new RegExp(`${link('less')}</span></span></div>`), 'less ends the rest');
+  assert.ok(html.indexOf('Player 8<') < html.indexOf('data-album-details-facts-toggle="more"') && html.indexOf('data-album-details-facts-toggle="more"') < html.indexOf('Player 9<'));
+  assert.doesNotMatch(html, /<details|\d+ more|musicbrainz-info__more/);
+  // The click: "more" goes and the rest shows; "less" brings both back.
+  const focused = [];
+  const rest = { hidden: true, querySelector: () => ({ focus: () => focused.push('less') }) };
+  const more = { hidden: false, dataset: { albumDetailsFactsToggle: 'more' }, nextElementSibling: rest, focus: () => focused.push('more') };
+  rest.previousElementSibling = more;
+  context.toggleAlbumDetailsFactsList({ target: { closest: () => more } });
+  assert.deepEqual([rest.hidden, more.hidden, focused], [false, true, ['less']]);
+  context.toggleAlbumDetailsFactsList({ target: { closest: () => ({ dataset: { albumDetailsFactsToggle: 'less' }, parentElement: rest }) } });
+  assert.deepEqual([rest.hidden, more.hidden, focused], [true, false, ['less', 'more']]);
+  context.toggleAlbumDetailsFactsList({ target: { closest: () => null } });
+});
+
+test('Did you know is closed under the tables\' section header, escapes its text and links its page', () => {
   const context = loadComponents();
   context.URL = URL;
   const note = context.buildAlbumDetailsFactsHtml({ facts: { did_you_know: [{ text: 'A <bell>.', provider: 'web', url: 'https://pages.example/a', name: 'pages.example' }] } });
-  assert.match(note, /<details class="musicbrainz-info__more album-details-facts__fold">/);
+  assert.match(note, /^<details class="album-track-table__disc album-track-table__disc--collapsible" data-album-details-fact="did_you_know"><summary class="album-track-table__disc-heading" aria-expanded="false"><span class="album-track-table__disc-title">Did you know<\/span><\/summary>/);
+  assert.doesNotMatch(note, /musicbrainz-info__more|album-details-facts__fold/);
   assert.match(note, /A &lt;bell&gt;\./);
   assert.match(note, /href="https:\/\/pages\.example\/a"/);
-  const people = (count) => Array.from({ length: count }, (_value, index) => ({ text: `Player ${index + 1}` }));
-  assert.doesNotMatch(context.buildAlbumDetailsFactsHtml({ facts: { lineup: people(8) } }), /<details/);
-  assert.match(context.buildAlbumDetailsFactsHtml({ facts: { lineup: people(11) } }), /3 more<\/summary>/);
 });
+
+test('facts of one page stand together where its first one stood and name the page once, after the last', () => {
+  const context = loadComponents();
+  context.URL = URL;
+  const told = (text, page, name) => ({ text, provider: 'web', url: `https://${page}`, name });
+  const html = context.buildAlbumDetailsFactsHtml({ facts: { did_you_know: [
+    told('First.', 'en.wikipedia.org/wiki/A', 'Wikipedia'), told('Second.', 'pages.example/a', 'pages.example'),
+    told('Third.', 'en.wikipedia.org/wiki/A', 'Wikipedia'), told('Fourth.', 'en.wikipedia.org/wiki/B', 'Wikipedia'), { text: 'Fifth.' }, { text: 'Sixth.' }] } });
+  const groups = html.split('<div class="album-details-facts__told">').slice(1).map((group) => [
+    [...group.matchAll(/__trivia-text">([^<]*)/g)].map((match) => match[1]), [...group.matchAll(/href="([^"]*)"/g)].map((match) => match[1])]);
+  assert.deepEqual(groups, [[['First.', 'Third.'], ['https://en.wikipedia.org/wiki/A']], [['Second.'], ['https://pages.example/a']],
+    [['Fourth.'], ['https://en.wikipedia.org/wiki/B']], [['Fifth.'], []], [['Sixth.'], []]]);
+  assert.ok(html.indexOf('Third.') < html.indexOf('href='), 'the page is named after its last fact');
+});
+
+for (const mobile of [false, true]) {
+  test(`Album Details has no way into Contribute ${mobile ? 'on a phone' : 'on a PC'}, also for a user who may contribute`, () => {
+    const context = loadComponents();
+    const placed = [];
+    context.document = { querySelectorAll: () => [] };
+    context.buildContributionButtonHtml = () => '<button data-contribute="album_key">Add to or fix in MusicBrainz</button>';
+    const place = { insertAdjacentHTML: (_where, html) => placed.push(html) };
+    context.syncAlbumDetailsSeries({ key: 'k', musicbrainz_series: [{ mbid: '520f6fcd-251d-46cd-83a9-0bc725d42333', name: 'Harbour Lists' }] },
+      { cover: place, list: place, mobile });
+    assert.equal(placed.length, 1);
+    assert.match(placed[0], /Harbour Lists/);
+    assert.doesNotMatch(placed[0], /data-contribute|MusicBrainz/);
+  });
+}
 
 test('the Discogs label has no line of its own under the cover', () => {
   const context = loadComponents();

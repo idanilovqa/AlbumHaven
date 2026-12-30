@@ -29,6 +29,9 @@ vertical-align: middle;
 /* The page's font, not the browser's default button font (Arial on Windows). */
 font-family: inherit;
 cursor: pointer;
+/* Held down on a phone, the label would be selected as text, with Android's Copy and Share menu over the page. */
+-webkit-user-select: none;
+user-select: none;
 outline: 1px solid transparent;
 outline-offset: -1px;
 transition: background 150ms ease, border-color 150ms ease, color 150ms ease, outline-color 150ms ease;

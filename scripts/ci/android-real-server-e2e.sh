@@ -111,6 +111,7 @@ network_back() {
   return 1
 }
 
+# $1: the class; $2: the port the phone reaches the server at, when not the server's own.
 run_phone() {
   local class="$1" status=0
   if ! network_back; then
@@ -120,7 +121,8 @@ run_phone() {
   (cd "$shell_dir" && ./gradlew --no-daemon --console=plain connectedStableDebugAndroidTest \
     -PalbumHavenDevOrigin=https://127.0.0.1:18765 "-PalbumHavenTestServerCa=$ca" \
     "-Pandroid.testInstrumentationRunnerArguments.class=org.albumhaven.shell.$class" \
-    "-Pandroid.testInstrumentationRunnerArguments.albumHavenRealServerPort=$port") || status=$?
+    "-Pandroid.testInstrumentationRunnerArguments.albumHavenRealServerPort=${2:-$port}" \
+    "-Pandroid.testInstrumentationRunnerArguments.albumHavenControlPort=$((port + 3))") || status=$?
   mkdir -p "$reports/$class"
   cp -r "$shell_dir/app/build/reports/androidTests" "$shell_dir/app/build/outputs/androidTest-results" "$reports/$class/" 2>/dev/null || true
   for picture in $(adb shell 'ls /data/local/tmp/ah-picture-*.png 2>/dev/null' | tr -d '\r'); do
@@ -136,7 +138,12 @@ case "$leg" in
     returning=0
     opening=0
     run_phone ReturnWhilePlayingTest || returning=$?
-    run_phone OpeningWithoutServerTest || opening=$?
+    # Through HTTP/2, as the phone reaches its server; the folder of the CA holds the server's certificate too.
+    front_port=$((port + 5))
+    node "$root/scripts/ci/http2-front.cjs" "$front_port" "$port" "$(dirname "$ca")" > "$reports/http2-front.txt" 2>&1 &
+    front=$!
+    run_phone OpeningWithoutServerTest "$front_port" || opening=$?
+    kill "$front" 2>/dev/null || true
     test "$returning" -eq 0 && test "$opening" -eq 0
     exit
     ;;

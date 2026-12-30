@@ -63,6 +63,10 @@ class RealServerPhone : AutoCloseable {
     private val serverPort = checkNotNull(InstrumentationRegistry.getArguments().getString(SERVER_PORT_ARGUMENT)?.toInt()) {
         "Pass -e $SERVER_PORT_ARGUMENT <port> with the real server listening on the host"
     }
+    /** Where the test app takes orders ([setSessionsHeld]). */
+    private val controlPort by lazy {
+        checkNotNull(InstrumentationRegistry.getArguments().getString(CONTROL_PORT_ARGUMENT)?.toInt()) { "Pass -e $CONTROL_PORT_ARGUMENT <port>" }
+    }
     private val relay = TcpRelay()
     private var connection: ServiceConnection? = null
     private var bound: PlaybackServiceHandle? = null
@@ -418,7 +422,7 @@ class RealServerPhone : AutoCloseable {
     fun setSessionsHeld(held: Boolean) {
         Socket().use { socket ->
             socket.soTimeout = 20_000
-            socket.connect(InetSocketAddress(HOST_LOOPBACK, serverPort + CONTROL_PORT_OFFSET), 5_000)
+            socket.connect(InetSocketAddress(HOST_LOOPBACK, controlPort), 5_000)
             val action = if (held) "hold-sessions" else "release-sessions"
             socket.getOutputStream().write("POST /database/$action HTTP/1.0\r\nContent-Length: 0\r\n\r\n".toByteArray())
             val answer = socket.getInputStream().bufferedReader().readText()
@@ -571,6 +575,7 @@ class RealServerPhone : AutoCloseable {
 
     companion object {
         const val SERVER_PORT_ARGUMENT = "albumHavenRealServerPort"
+        const val CONTROL_PORT_ARGUMENT = "albumHavenControlPort"
 
         /** The emulator's alias for the host's loopback. */
         const val HOST_LOOPBACK = "10.0.2.2"
@@ -587,8 +592,6 @@ class RealServerPhone : AutoCloseable {
         const val PLAYING_ELSEWHERE = "Playing in another tab"
         const val PLAYBACK_UNAVAILABLE = "Playback unavailable"
 
-        /** The test app's control port, as the workflows start it: 18765 and 18768. */
-        private const val CONTROL_PORT_OFFSET = 3
         private const val SIGN_IN_PATH = "/login"
         private const val PAGE_WAIT_MS = 90_000L
         private const val ALBUM_RETAP_MS = 3_000L

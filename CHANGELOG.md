@@ -5,6 +5,7 @@
 - When the app cannot load at all, its start screen says "Can't connect to the server" and has a Retry button. It also keeps trying on its own and opens as soon as the server answers.
 - Phone: the "Offline" and "Server unavailable" line at the top goes away by itself shortly after the server answers in time again.
 - Phone: the app no longer says "Server unavailable" while the server is only slow to confirm the account.
+- Phone: holding a button down no longer selects its label and opens Android's Copy and Share menu.
 - Tests: the Android tests against the real server take less of the test phone's processor, start each class with the network back, and record a lost connection.
 
 ## 0.12.239 - 2026-12-30

@@ -241,6 +241,64 @@ def test_an_undo_makes_way_for_a_write_asked_for_meanwhile_and_goes_on_after_it(
     assert [entry["count"] for entry in run.entries("musicbrainz_write_run_undo")] == [3]
 
 
+def test_the_writers_own_task_never_cleans_up_a_run_it_writes_and_comes_back_to_an_undo_that_made_way(run, monkeypatch):
+    """The clean-up cannot tell a run being written, with its first write stored, from one of a single write: only the
+    task's order keeps it. Due at every pass here, it still comes between two runs."""
+    monkeypatch.setattr(writer_module, "_RUNS_DROPPED_EVERY", timedelta(0))
+    by = MusicBrainzCorrectionsWriter(run.route.app, poll_seconds=0.05, now=lambda: run.clock.now)
+    write_album, drop, settle, order = by._write_album, MusicBrainzWriteRuns.drop_old, MusicBrainzWriteRuns.settle, []
+
+    async def slowly(*album):
+        written = await write_album(*album)
+        order.append("album")
+        await asyncio.sleep(0.5)  # Many polls long.
+        return written
+
+    def dropped(self, **options):
+        order.append("clean-up")
+        return drop(self, **options)
+
+    def settled(self, write, **outcome):
+        settle(self, write, **outcome)
+        order.append("back")
+        if order.count("back") == 1:  # Write to files is pressed while the Undo goes on.
+            assert by.start_run(actor_account_id=run.library["owner_account_id"], rows=[], total_rows=1)
+
+    monkeypatch.setattr(by, "_write_album", slowly)
+    monkeypatch.setattr(MusicBrainzWriteRuns, "drop_old", dropped)
+    monkeypatch.setattr(MusicBrainzWriteRuns, "settle", settled)
+
+    async def until(met):
+        for _ in range(600):
+            if met():
+                return
+            await asyncio.sleep(0.1)
+        raise AssertionError(f"still waiting after {order[-20:]}")
+
+    async def use():
+        rows = run.due(ALBUM, SECOND_ALBUM)
+        by.start()
+        try:
+            await until(lambda: "clean-up" in order)
+            by.start_run(actor_account_id=run.library["owner_account_id"], rows=rows, total_rows=len(rows))
+            await until(lambda: not by.progress()["running"])
+            [entry] = run.entries("musicbrainz_write_run")
+            assert entry["count"] == 3, "the run kept its first write"
+            run.ask(entry["undo_ref"])
+            by.request_run_undo()  # The one press.
+            await until(lambda: run.entries("musicbrainz_write_run_undo"))
+        finally:
+            await by.stop()
+
+    asyncio.run(use())
+    first = order.index("album")
+    assert order[first:first + 2] == ["album", "album"], "no clean-up while the run is written"
+    first_back = order.index("back")
+    assert "clean-up" in order[first_back:len(order) - order[::-1].index("back")], "it made way: another pass came between"
+    assert order.count("back") == 2 and tuple(run.titles()) == TITLES
+    assert [entry["count"] for entry in run.entries("musicbrainz_write_run_undo")] == [3]
+
+
 def test_an_undo_stopped_by_writing_turned_off_says_so_and_goes_on_by_itself_once_it_is_on(run, monkeypatch):
     run.write(run.due(ALBUM, SECOND_ALBUM))
     [entry] = run.entries("musicbrainz_write_run")

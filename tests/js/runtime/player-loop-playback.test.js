@@ -3428,10 +3428,12 @@ test('plain Space intercepts only when foreground playback handles it', async ()
     canStartPlaybackInThisTab: () => false,
   });
   const ownershipDeniedShortcut = createSpaceEvent(new FakeElement({ tagName: 'A' }));
-  assert.equal(blockedContext.handlePlayerKeyboardPlayback(ownershipDeniedShortcut.event), false);
-  assert.equal(blockedAudio.playCalls, 0);
+  // The refusal comes after the press: Space is taken, and what resumed silently is paused again.
+  assert.equal(blockedContext.handlePlayerKeyboardPlayback(ownershipDeniedShortcut.event), true);
+  assert.deepEqual(ownershipDeniedShortcut.observed, { prevented: 1, stopped: 1 });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([blockedAudio.playCalls, blockedAudio.pauseCalls], [1, 1]);
   assert.equal(blockedAudio.paused, true);
-  assert.deepEqual(ownershipDeniedShortcut.observed, { prevented: 0, stopped: 0 });
 
   const noTrackAudio = new FakeAudioElement({ paused: true, src: '' });
   const { context: noTrackContext } = loadHelper({
@@ -3521,10 +3523,10 @@ test('plain Space intercepts only when foreground playback handles it', async ()
       handled: false,
       observed: { prevented: 0, stopped: 0 },
     },
-    controls: interceptedControlEvents.map((_, index) => ({
-      handled: [2, 7].includes(index),
-      observed: { prevented: [2, 7].includes(index) ? 1 : 0, stopped: [2, 7].includes(index) ? 1 : 0 },
-      playbackDelta: [2, 7].includes(index) ? 1 : 0,
+    controls: interceptedControlEvents.map(() => ({
+      handled: true,
+      observed: { prevented: 1, stopped: 1 },
+      playbackDelta: 1,
     })),
   });
 });
@@ -4376,22 +4378,22 @@ test('bottom-player edit mode preserves the stereo waveform and visible playhead
 });
 
 for (const action of ['cancel', 'create', 'play']) {
-  for (const key of ['Enter', ' ']) {
-    test(`main player native ${action} ${key === ' ' ? 'Space' : 'Enter'} preserves button activation`, () => {
-      const { context, audio } = loadHelper();
-      context.state.player.loopActive = true;
-      let saves = 0;
-      context.saveCurrentLoop = () => { saves += 1; };
-      const target = new FakeElement({ tagName: 'BUTTON', attributes: { 'data-loop-action': action } });
-      let prevented = false;
-      const event = { key, target, preventDefault() { prevented = true; } };
-      const handled = key === 'Enter' ? context.handlePlayerLoopEditKeydown(event) : context.handlePlayerKeyboardPlayback(event);
-      assert.equal(handled, false);
-      assert.equal(prevented, false);
-      assert.equal(saves, 0);
-      assert.equal(audio.pauseCalls + audio.playCalls, 0);
-    });
-  }
+  test(`main player ${action}: Enter activates the button, Space plays or pauses`, () => {
+    const { context, audio } = loadHelper({ audio: new FakeAudioElement({ paused: false, src: '/track?path=song.flac' }) });
+    context.state.player.loopActive = true;
+    let saves = 0;
+    context.saveCurrentLoop = () => { saves += 1; };
+    const target = new FakeElement({ tagName: 'BUTTON', attributes: { 'data-loop-action': action } });
+    let prevented = 0;
+    const press = key => ({ key, target, preventDefault() { prevented += 1; } });
+    assert.equal(context.handlePlayerLoopEditKeydown(press('Enter')), false);
+    assert.equal(prevented, 0);
+    assert.equal(audio.pauseCalls + audio.playCalls, 0);
+    assert.equal(context.handlePlayerKeyboardPlayback(press(' ')), true);
+    assert.equal(prevented, 1);
+    assert.equal(audio.pauseCalls, 1);
+    assert.equal(saves, 0);
+  });
 }
 
 for (const deleteAllowed of [true, false]) {

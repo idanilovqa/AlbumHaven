@@ -3,8 +3,8 @@
 An entry's path may be of another drive, folder or computer. A song is found by its path, else by its folder and
 file name, else as one of a renamed folder's files, else by its names (`PlayMatcher`, as a play is), else by a title
 much like it on the album its tags or folders name, else by its title or its place on that album and its length, else
-on an album of that name by an artist the library spells otherwise. A cue sheet's song is the library's song of that
-sheet, else the one audio file the sheet is about.
+on the album its folder's other songs are on, else on an album of that name by an artist the library spells otherwise.
+A cue sheet's song is the library's song of that sheet, else the one audio file the sheet is about.
 The library's songs are read by key, never as a whole. Spelling rules shared with other sources (name, artist, title
 and album keys, other recordings) belong to `lastfm_play_matching`; only what a path or a playlist tells is decided here.
 """
@@ -52,12 +52,17 @@ _LEADING_NUMBER = re.compile(r"^\s*[\[(]?(?:\d+[-.])?\d+[\])]?[\s.\-_]+(?=\S)")
 # "(минус)": the backing track of a song, without its voice.
 _BACKING = re.compile(r"\bминус\b", re.I)
 _BRACKETED = re.compile(r"\s*[(\[][^()\[\]]*[)\]]")
+_NOTE = re.compile(r"[(\[]([^()\[\]]*)[)\]]")
+# "Paradise / The Spell": two songs in one.
+_SONGS_IN_ONE = re.compile(r"\s+/\s+")
 # Entries looked up at once: between batches the reader hears how far it is.
 _FILES_AT_ONCE = 5000
 _NAMES_AT_ONCE = 1000
 
 # Told how much of the work is done, from 0 to 1. What it raises ends the work.
 Progress = Callable[[float], None]
+# Of each folder, the songs found for its entries, and those entries' numbers.
+_Taken = dict[str, dict[int, set[int | None]]]
 
 
 def unheard(_done: float) -> None:
@@ -213,6 +218,7 @@ def _find_by_names(connection: Any, library_id: int, entries: Sequence[PlaylistE
     else:
         artist_ids = _artists_spelled(connection, library_id, keys) if keys else []
     if not artist_ids:
+        _find_beside_found_songs(connection, entries, found)
         return
     songs, _artists = lastfm_history_store.read_songs(connection, library_id, artist_ids)
     working = _playable(connection, [song.id for song in songs])
@@ -245,30 +251,20 @@ def _find_by_names(connection: Any, library_id: int, entries: Sequence[PlaylistE
         for index, match in zip(batch, matches):
             song = by_id.get(match.song_id)
             # Another artist's song of the same name on an album of the same name is told by its length.
-            if song and is_theirs(index, song):
+            if song and is_theirs(index, song) and _is_meant(entries[index], song):
                 found[index] = song.id
         progress(0.6 + 0.4 * (start + len(batch)) / len(tagged))
-    # A folder is an album, also when the library calls it something else: that of the songs found from it.
-    by_album: dict[int, list[LocalSong]] = defaultdict(list)
-    for song in songs:
-        if song.album_id:
-            by_album[song.album_id].append(song)
-    folders: dict[str, Counter[int]] = defaultdict(Counter)
+    _find_beside_found_songs(connection, entries, found)
     titled: dict[tuple[str, str], list[LocalSong]] = defaultdict(list)
     for song in songs:
         for artist in {artist_key(name) for name in song.artists}:
             titled[artist, title_key(song.title)].append(song)
-    taken = set(found)
-    for entry, track_id in zip(entries, found):
-        if track_id in by_id and by_id[track_id].album_id:
-            folders[_folder(entry)][by_id[track_id].album_id] += 1
+    taken = _taken_in_folders(entries, found)
     for index in waiting:
         if found[index] is None:
             entry = entries[index]
             named = _named_albums(entry, [albums[key] for name in names[index] if (key := artist_key(name)) in albums])
-            beside = [song for album_id, count in folders[_folder(entry)].most_common(1) if count >= _SONGS_NAME_ALBUM
-                      for song in by_album[album_id] if _fits(entry, song)] if _folder(entry) else []
-            song = by_id.get(_titled_alike(entry, [*(song for held in named for song in held), *beside]))
+            song = by_id.get(_titled_alike(entry, [song for held in named for song in held]))
             if song and is_theirs(index, song):
                 found[index] = song.id
                 continue
@@ -280,9 +276,66 @@ def _find_by_names(connection: Any, library_id: int, entries: Sequence[PlaylistE
                 found[index] = min(versions, key=lambda song: (_apart(entry, song), song.id)).id
                 continue
             free = [song for held in named for song in held
-                    if song.id not in taken and not artists.isdisjoint(map(artist_key, song.artists))]
-            found[index] = _in_its_place(entry, [song for song in beside if song.id not in taken]) or _in_its_place(
-                entry, free, _SAME_PLACE_SECONDS)
+                    if _is_free(entry, song, taken) and not artists.isdisjoint(map(artist_key, song.artists))]
+            found[index] = _in_its_place(entry, free, _SAME_PLACE_SECONDS)
+
+
+def _taken_in_folders(entries: Sequence[PlaylistEntry], found: Sequence[int | None]) -> _Taken:
+    """The songs that each folder's entries are, with the numbers of those entries."""
+    taken: _Taken = defaultdict(lambda: defaultdict(set))
+    for entry, track_id in zip(entries, found):
+        if track_id is not None:
+            taken[_folder(entry)][track_id].add(entry.number)
+    return taken
+
+
+def _is_free(entry: PlaylistEntry, song: LocalSong, taken: _Taken) -> bool:
+    """Whether no entry of the folder with another number is the song. One with the same number is this entry under the
+    names it had at another time."""
+    numbers = taken[_folder(entry)].get(song.id)
+    return not numbers or entry.number in numbers
+
+
+def _find_beside_found_songs(connection: Any, entries: Sequence[PlaylistEntry], found: list[int | None]) -> None:
+    """A folder is an album, also when the library calls it something else: that of the songs found from it. Its other
+    songs are looked for there, whoever they are by."""
+    taken = _taken_in_folders(entries, found)
+    waiting = [index for index, entry in enumerate(entries)
+               if found[index] is None and len(taken.get(_folder(entry), ())) >= _SONGS_NAME_ALBUM and _folder(entry)]
+    if not waiting:
+        return
+    folders = {_folder(entries[index]) for index in waiting}
+    album_of = {row["id"]: row["album_id"] for row in connection.execute(
+        "select id, album_id from library.local_tracks where id = any(%s) and album_id is not null",
+        (sorted({track_id for folder in folders for track_id in taken[folder]}),))}
+    album_ids: dict[str, int] = {}
+    for folder in folders:
+        counted = Counter(album_of[track_id] for track_id in sorted(taken[folder]) if track_id in album_of)
+        for album_id, count in counted.most_common(1):
+            if count >= _SONGS_NAME_ALBUM:
+                album_ids[folder] = album_id
+    by_album: dict[int, list[LocalSong]] = defaultdict(list)
+    rows = connection.execute(
+        """select id, album_id, title, track_number, duration_seconds::float as duration
+           from library.local_tracks where album_id = any(%s) order by id""", (sorted(set(album_ids.values())),)).fetchall()
+    working = _playable(connection, [row["id"] for row in rows])
+    for row in rows:
+        if row["id"] in working:
+            by_album[row["album_id"]].append(LocalSong(
+                row["id"], row["album_id"], (), row["title"], number=row["track_number"], duration=row["duration"]))
+    # Places say something only where the songs found have the same ones: a collection has its own order.
+    numbers = {song.id: song.number for songs in by_album.values() for song in songs}
+    placed: Counter[str] = Counter()
+    for entry, track_id in zip(entries, found):
+        if track_id in numbers and entry.number:
+            placed[_folder(entry)] += 1 if numbers[track_id] == entry.number else -1
+    for index in waiting:
+        entry = entries[index]
+        folder = _folder(entry)
+        songs = by_album.get(album_ids.get(folder, 0), ())
+        found[index] = _titled_alike(entry, [song for song in songs if _fits(entry, song)])
+        if found[index] is None and placed[folder] >= 0:
+            found[index] = _in_its_place(entry, [song for song in songs if _is_free(entry, song, taken)])
 
 
 def _find_under_other_artists(connection: Any, library_id: int, entries: Sequence[PlaylistEntry],
@@ -394,7 +447,7 @@ def _titled_alike(entry: PlaylistEntry, songs: Sequence[LocalSong]) -> int | Non
     alike: dict[int, list[LocalSong]] = defaultdict(list)
     for song in songs:
         if (_is_other(title) == _is_other(song.title) and (rank := _likeness(title, song.title))
-                and (rank == 4 or _fits(entry, song))):
+                and (rank == 4 or rank == 3 and entry.number and song.number == entry.number or _fits(entry, song))):
             alike[rank].append(song)
     best = alike[max(alike)] if alike else []
     # An album can have two songs of one title.
@@ -403,6 +456,21 @@ def _titled_alike(entry: PlaylistEntry, songs: Sequence[LocalSong]) -> int | Non
     if len({title_key(song.title) for song in best}) != 1:
         return None
     return min(best, key=lambda song: _apart(entry, song)).id
+
+
+def _is_meant(entry: PlaylistEntry, song: LocalSong) -> bool:
+    """Whether a song found by its names alone is the entry's by its length too. One of quite another length has the
+    same title, or holds the entry's song as a part. A live or other recording is another song, unless the length or
+    the place on the album says it is this one."""
+    placed = bool(entry.number and song.number == entry.number and _plain(entry.album) == _plain(song.album))
+    if _is_other(entry.title) != _is_other(song.title):
+        return _as_long(entry, song) or _fits(entry, song) and placed
+    if _fits(entry, song) or _likeness(entry.title, song.title) >= (1 if placed else 3):
+        return True
+    parts = _SONGS_IN_ONE.split(song.title)
+    return song.duration > entry.seconds and (
+        len(parts) > 1 and any(_likeness(entry.title, part) >= 2 for part in parts)
+        or any(title_key(part) == title_key(song.title) for part in _NOTE.findall(entry.title)))
 
 
 def _in_its_place(entry: PlaylistEntry, songs: Sequence[LocalSong],

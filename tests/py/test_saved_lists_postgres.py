@@ -254,6 +254,39 @@ def test_a_song_of_another_title_is_found_by_its_number_and_length_on_the_album_
     assert found_ids(db, music, fpl(sent, lengths=(length + 3,))) == []
 
 
+def numbered(folder: str, number: int, title: str, artist: str = "Orlo", album: str = "Statisk Blomst"):
+    path, tags, subsong = entry(f"X:\\{folder}\\{number} {title}.mp3", artist, album, title)
+    return path, [*tags, ("TRACKNUMBER", [str(number)])], subsong
+
+
+def test_an_album_listed_under_its_old_and_its_new_titles_is_found_under_both(db, music):
+    """Owner's playlists, 2026-12-30: the old title was said to be missing, as the new one had the song already."""
+    bloom = music.albums["Static Bloom"][:3]
+    lengths = lengths_of(db, bloom)
+    titles = ("Undertow", "Rooftops", "Langsomt Vann", "Slow Water")
+    sent = [numbered("Blomst", number, title) for number, title in zip((1, 2, 3, 3), titles)]
+    preview = playlist_import.preview(db, music.account, music.id, "Mine.fpl", fpl(*sent, lengths=(*lengths, lengths[2])))
+    assert (preview["missing"], preview["songs"], preview["repeated"]) == (0, 3, 1)
+
+
+def test_a_guests_song_is_found_on_the_album_of_its_folders_other_songs(db, music):
+    bloom = music.albums["Static Bloom"][:3]
+    guest = db.execute("insert into library.local_artists (library_id, artist_key, name) values (%s, 'vesper', 'Vesper') returning id",
+                       (music.id,)).fetchone()["id"]
+    db.execute("update library.local_tracks set artist_id = %s where id = %s", (guest, bloom[2]))
+    sent = [numbered("Blomst", 1, "Undertow"), numbered("Blomst", 2, "Rooftops"),
+            numbered("Blomst", 3, "Slow Water", "Somebody with Vesper")]
+    assert found_ids(db, music, fpl(*sent, lengths=lengths_of(db, bloom))) == bloom
+
+
+def test_a_collection_in_its_own_order_says_nothing_about_a_song_of_another_title(db, music):
+    bloom = music.albums["Static Bloom"][:3]
+    lengths = lengths_of(db, bloom)
+    sent = [numbered("Best", 7, "Undertow", album="The Best"), numbered("Best", 9, "Rooftops", album="The Best"),
+            numbered("Best", 3, "Evening Star", album="The Best")]
+    assert found_ids(db, music, fpl(*sent, lengths=lengths)) == bloom[:2]
+
+
 def test_of_an_artists_recordings_of_one_title_the_one_as_long_is_taken(db, music):
     [other] = _add_album(music.library, "Orlo", "Evenings", ["Rooftops"])
     db.execute("insert into library.local_track_files (track_id, private_path) values (%s, %s)", (other, f"{ROOT}\\Evenings\\1.flac"))

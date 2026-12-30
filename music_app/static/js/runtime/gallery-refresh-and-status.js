@@ -1468,6 +1468,16 @@ function setGalleryEndOffline(message) {
   if (notice.hidden !== !message) notice.hidden = !message;
 }
 
+// Brings a view shown from the device copy up to date in place. The first requests after a reconnect can still fail:
+// such a refresh is asked for again once the server answers.
+async function refreshViewFromCopy(options = {}) {
+  try {
+    await refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, ...options });
+  } catch (error) {
+    if (error?.serverUnreachable) refreshCopyOnNextServerAnswer();
+  }
+}
+
 // The server answers again (onServerReachableAgain): the view that could not load loads, a view
 // shown from the device copy is brought up to date in place, and a gallery that could not load
 // more continues where it stopped.
@@ -1478,7 +1488,7 @@ function resumeGalleryAfterServerReachable({ copyServed = false } = {}) {
   if (state.ui?.galleryUnreachable) {
     void fetchAndRender(`${window.location.pathname}${window.location.search}`, false).catch(() => {});
   } else if (copyServed) {
-    void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true }).catch(() => {});
+    void refreshViewFromCopy();
   } else if (endWasOffline) {
     void loadNextRootGalleryPage();
   }

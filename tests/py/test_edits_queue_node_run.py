@@ -59,6 +59,12 @@ def without(start, end):
     return edit
 
 
+def ownership():
+    done = subprocess.run(["node", "scripts/ci/validate-component-css-ownership.cjs"], cwd=ROOT, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=600)
+    return [line.strip() for line in (done.stdout + done.stderr).splitlines() if line.strip()]
+
+
 def test_print_the_results(capsys):
     named = sorted(path for path in (ROOT / "tests/js").rglob("*.test.js") if CHANGED.search(path.read_text(encoding="utf-8")))
     named += [ROOT / "tests/js/validate-functional-shards.test.js"]
@@ -78,4 +84,17 @@ def test_print_the_results(capsys):
                 lambda: component("the word laid out in its row", "passing over the rows"))
         for script in ("scripts/ci/validate-functional-shards.cjs", "scripts/check-e2e-production-parity.cjs", "scripts/ci/validate-performance-matrix.cjs"):
             run(["node", script], script, r".", 15)
-        run([shutil.which("npm") or "npm", "run", "check:component-css-ownership"], "component css ownership", r".", 15)
+        # Of the style sheets only this rule is new, so without it the check sees the earlier ones.
+        now = ownership()
+        earlier = []
+        changed({CSS / "runtime/compact-data-table.css": without("/* A row picked with the pointer", "outline: none; }")},
+                lambda: earlier.extend(ownership()))
+        for name, lines in (("now", now), ("earlier", earlier)):
+            print(f"[edits-queue-run] component css ownership, {name}: {len(lines)} lines")
+        # A line's number may move with the new rule: the rest of the line says what it is about.
+        bare = lambda lines: {re.sub(r":\d+ ", " ", line) for line in lines}
+        print(f"[edits-queue-run]   only now: {sorted(bare(now) - bare(earlier))}")
+        print(f"[edits-queue-run]   only earlier: {sorted(bare(earlier) - bare(now))}")
+        kept = ROOT / "test-results/component-css-ownership.txt"
+        kept.parent.mkdir(exist_ok=True)
+        kept.write_text("\n".join(["now", *now, "", "earlier", *earlier]), encoding="utf-8")

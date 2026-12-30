@@ -127,20 +127,30 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     await measureAll(true);
     // Which calls make the browser lay the page out while Settings opens again, and how large the page is.
     await page.evaluate(() => {
-      const own = Element.prototype.getBoundingClientRect;
       window.layoutCalls = {};
-      Element.prototype.getBoundingClientRect = function measured() {
+      const timed = (name, own) => function measured(...given) {
         const from = performance.now();
-        const box = own.call(this);
+        const answer = own.apply(this, given);
         const took = performance.now() - from;
         if (took >= 0.5) {
-          const who = new Error().stack.split('\n').slice(2, 5).map((line) => line.trim().split(' ')[1]).join(' < ');
+          const who = `${name}: ${new Error().stack.split('\n').slice(2, 6).map((line) => line.trim().split(' ')[1]).join(' < ')}`;
           const entry = window.layoutCalls[who] || (window.layoutCalls[who] = { calls: 0, ms: 0 });
           entry.calls += 1;
           entry.ms = Math.round((entry.ms + took) * 10) / 10;
         }
-        return box;
+        return answer;
       };
+      const wrap = (holder, names) => names.forEach((name) => {
+        const own = Object.getOwnPropertyDescriptor(holder, name);
+        const kinds = ['value', 'get', 'set'].filter((kind) => typeof own?.[kind] === 'function');
+        kinds.forEach((kind) => { own[kind] = timed(kind === 'set' ? `${name} =` : name, own[kind]); });
+        if (kinds.length) Object.defineProperty(holder, name, own);
+      });
+      wrap(Element.prototype, ['getBoundingClientRect', 'getClientRects', 'clientHeight', 'clientWidth', 'clientTop', 'clientLeft',
+        'scrollHeight', 'scrollWidth', 'scrollTop', 'scrollLeft', 'scrollIntoView', 'scrollTo', 'innerHTML', 'insertAdjacentHTML']);
+      wrap(HTMLElement.prototype, ['offsetHeight', 'offsetWidth', 'offsetTop', 'offsetLeft', 'offsetParent', 'innerText', 'focus']);
+      wrap(Document.prototype, ['elementFromPoint']);
+      wrap(CSSStyleDeclaration.prototype, ['getPropertyValue']);
     });
     await settingsModalAppBarActions.closeSettings();
     await settingsModalAppBarActions.openSettings();

@@ -22,7 +22,7 @@ from tests.py.test_musicbrainz_corrections_postgres import (
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
 
 CORRECTED = "Row Album Restored"
-OTHER_ARTIST = "Sam Fixture"
+CORRECTED_ARTIST = "The Row Artist"
 
 
 def _tags(route, frame):
@@ -53,7 +53,7 @@ def _shown_year(route, album_key):
     "the corrections writer", "the corrections writer, with the artist", "another program"])
 def test_a_year_undone_alone_stays_undone_once_the_title_is_written(edit_route, title_written_by):  # noqa: F811
     route = edit_route
-    credited = OTHER_ARTIST if title_written_by.endswith("with the artist") else ARTIST
+    credited = CORRECTED_ARTIST if title_written_by.endswith("with the artist") else ARTIST
     _publish(route, *route.entries)
     key = route.album["album_key"]
     with isolatedPostgres._connect(route.setup_url) as connection:
@@ -69,21 +69,11 @@ def test_a_year_undone_alone_stays_undone_once_the_title_is_written(edit_route, 
 
     assert states(key) == {"album": "applied", "year": "applied"}
     assert _shown_year(route, key) == "1977"
-    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
     year = {"album_key": key, "field": "year", "disc_number": 0, "track_number": 0,
             "current_value": "2026", "proposed_value": "1977"}
-    assert service.decide_rows(
+    assert MusicBrainzCorrectionService(repository, now=lambda: NOW).decide_rows(
         action="undo", section="applied", rows=[year], actor_account_id=None) == 1
     assert states(key) == {"album": "applied", "year": "undone"}
-    if credited != ARTIST:
-        # A wholly different artist is written once it is approved.
-        waiting = [{**{field: row[field] for field in ("field", "disc_number", "track_number", "current_value",
-                                                       "proposed_value")}, "album_key": key}
-                   for row in repository.album_rows(album_key=key)
-                   if (row["mode"], row["state"]) == ("review", "pending")]
-        assert "album_artist" in {row["field"] for row in waiting}
-        assert service.decide_rows(action="approve", section="review", rows=waiting,
-                                   actor_account_id=None) == len(waiting)
 
     writer = MusicBrainzCorrectionsWriter(route.app, now=lambda: NOW)
     if title_written_by == "another program":

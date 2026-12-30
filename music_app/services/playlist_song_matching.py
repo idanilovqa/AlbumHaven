@@ -185,6 +185,19 @@ def _find_by_names(connection: Any, library_id: int, entries: Sequence[PlaylistE
     progress(0.3)
     matcher = PlayMatcher(songs)
     by_id = {song.id: song for song in songs}
+    albums: dict[str, dict[str, list[LocalSong]]] = defaultdict(lambda: defaultdict(list))
+    for song in songs:
+        for artist in {artist_key(name) for name in song.artists}:
+            albums[artist][_plain(song.album)].append(song)
+
+    def is_theirs(index: int, song: LocalSong) -> bool:
+        """Whether the song is by the entry's artist, or else as long as the entry. Its folders name the artist only
+        where its tags name none that the library has."""
+        entry = entries[index]
+        tagged = {artist_key(name) for name in (entry.artist, entry.album_artist)} & albums.keys()
+        artists = tagged or {artist_key(name) for name in names[index]}
+        return _fits(entry, song) or not artists.isdisjoint(map(artist_key, song.artists))
+
     progress(0.6)
     tagged = [index for index in waiting if entries[index].title and (entries[index].artist or entries[index].album_artist)]
     for start in range(0, len(tagged), _NAMES_AT_ONCE):
@@ -195,14 +208,9 @@ def _find_by_names(connection: Any, library_id: int, entries: Sequence[PlaylistE
         for index, match in zip(batch, matches):
             song = by_id.get(match.song_id)
             # Another artist's song of the same name on an album of the same name is told by its length.
-            if song and (_fits(entries[index], song) or keys.intersection(map(artist_key, song.artists), (
-                    artist_key(name) for name in names[index]))):
+            if song and is_theirs(index, song):
                 found[index] = song.id
         progress(0.6 + 0.4 * (start + len(batch)) / len(tagged))
-    albums: dict[str, dict[str, list[LocalSong]]] = defaultdict(lambda: defaultdict(list))
-    for song in songs:
-        for artist in {artist_key(name) for name in song.artists}:
-            albums[artist][_plain(song.album)].append(song)
     # A folder is an album, also when the library calls it something else: that of the songs found from it.
     by_album: dict[int, list[LocalSong]] = defaultdict(list)
     for song in songs:
@@ -219,7 +227,8 @@ def _find_by_names(connection: Any, library_id: int, entries: Sequence[PlaylistE
             named = _named_albums(entry, [albums[key] for name in names[index] if (key := artist_key(name)) in albums])
             beside = [song for album_id, count in folders[_folder(entry)].most_common(1) if count >= _SONGS_NAME_ALBUM
                       for song in by_album[album_id] if _fits(entry, song)] if _folder(entry) else []
-            found[index] = _titled_alike(entry, [*(song for held in named for song in held), *beside]) or _in_its_place(
+            song = by_id.get(_titled_alike(entry, [*(song for held in named for song in held), *beside]))
+            found[index] = song.id if song and is_theirs(index, song) else _in_its_place(
                 entry, [song for song in beside if song.id not in taken])
 
 

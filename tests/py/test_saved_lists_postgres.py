@@ -85,7 +85,8 @@ def test_songs_are_found_by_path_by_folder_and_by_names_and_kept_once_in_order(d
         entry("X:\\gone\\nothing.mp3", "Nobody", "None", "Unknown"))
     assert (preview["songs"], preview["repeated"], preview["missing"]) == (3, 1, 1)
     assert preview["missing_names"] == ["Nobody - Unknown"]
-    listed = {kind: playlist_import.read_import(db, music.account, music.id, preview["ref"], kind) for kind in (PLAYLIST, ALBUM_TOP)}
+    listed = {kind: playlist_import.read_import(db, music.account, music.id, preview["ref"], kind)[0]
+              for kind in (PLAYLIST, ALBUM_TOP)}
     assert (len(listed[PLAYLIST]), len(listed[ALBUM_TOP])) == (preview["songs"], preview["albums"])
     named = db.execute("""select tracks.title from app.playlist_imports kept, unnest(kept.track_ids) with ordinality as sent(id, number)
                           join library.local_tracks tracks on tracks.id = sent.id
@@ -133,8 +134,12 @@ def test_the_songs_of_a_cue_sheet_are_the_librarys_one_file_until_it_splits_it(d
     """Owner, 2026-12-29: an album kept as one file with a cue sheet read as "not found", though it was there."""
     folder = f"{ROOT}\\Kest\\2010 - Dusk"
     whole = _add_album(music.library, "Kest", "Whole", ["Kest - Dusk"])[0]
-    db.execute("insert into library.local_track_files (track_id, private_path) values (%s, %s)", (whole, f"{folder}\\Kest - Dusk.flac"))
-    db.execute("update library.local_tracks set album_id = null where id = %s", (whole,))
+    # Saved at once: until then it would keep the artist's counts locked, and the album added below would wait forever.
+    with music.library.owner_connect() as owner:
+        owner.execute("insert into library.local_track_files (track_id, private_path) values (%s, %s)",
+                      (whole, f"{folder}\\Kest - Dusk.flac"))
+        owner.execute("update library.local_tracks set album_id = null where id = %s", (whole,))
+        owner.commit()
     entries = [cue_entry(f"{folder}\\Kest - Dusk.cue", "Kest", "Dusk", title, number, "Kest - Dusk.flac")
                for number, title in enumerate(["Low", "High"], 1)]
     unread = cue_entry("D:\\Music\\Orin\\CDImage.ape.cue", "Orin", "Tide", "Ebb", 1, "CDImage.ape")
@@ -187,7 +192,8 @@ def test_a_song_whose_path_is_gone_is_found_on_the_album_its_tags_or_folders_nam
     if found is None:
         assert preview["missing"] == 1
     else:
-        assert [row["title"] for row in playlist_import.read_import(db, music.account, music.id, preview["ref"], PLAYLIST)] == [found]
+        [song], _others = playlist_import.read_import(db, music.account, music.id, preview["ref"], PLAYLIST)
+        assert song["title"] == found
 
 
 def lengths_of(db, tracks) -> list[float]:
@@ -207,7 +213,8 @@ def test_a_song_under_a_translated_title_is_found_by_its_place_and_length_on_its
     for length, found in ((lengths[2] + 1, bloom[:3]), (lengths[2] + 9, bloom[:2])):
         data = fpl(*known, third, lengths=(*lengths[:2], length))
         saved = playlist_import.preview(db, music.account, music.id, "Mine.fpl", data)
-        assert [row["id"] for row in playlist_import.read_import(db, music.account, music.id, saved["ref"], PLAYLIST)] == found
+        listed, _others = playlist_import.read_import(db, music.account, music.id, saved["ref"], PLAYLIST)
+        assert [row["id"] for row in listed] == found
 
 
 def test_an_artist_is_found_whatever_its_accents_and_script(db, music):
@@ -224,16 +231,21 @@ def test_a_renamed_artist_is_found_by_its_new_name_only(db, music):
     assert db.execute(kept, (music.id, "Vesper")).fetchone()["spelled"] is None
     assert read(db, music, song)["missing"] == 1
     assert read(db, music, entry("X:\\gone\\1.mp3", "The Vésper", "Static Bloom", "Rooftops"))["missing"] == 0
-    # A deleted artist leaves no spelling behind.
-    gone = db.execute("""insert into library.local_artists (library_id, artist_key, name) values (%s, 'gone', 'Gone')
-                         returning id""", (music.id,)).fetchone()["id"]
-    assert db.execute(kept, (music.id, "Gone")).fetchone()
-    db.execute("delete from library.local_artists where id = %s", (gone,))
-    assert db.execute(kept, (music.id, "Gone")).fetchone() is None
+
+
+def test_a_deleted_artist_leaves_no_spelling_behind(music):
+    kept = "select 1 from library.local_artist_spellings where library_id = %s and name = %s"
+    with music.library.owner_connect() as owner:
+        owner.execute("insert into library.local_artists (library_id, artist_key, name) values (%s, 'gone', 'Gone')", (music.id,))
+        assert owner.execute(kept, (music.id, "Gone")).fetchone()
+        owner.execute("delete from library.local_artists where library_id = %s and name = 'Gone'", (music.id,))
+        assert owner.execute(kept, (music.id, "Gone")).fetchone() is None
 
 
 def test_another_artists_song_of_the_same_name_on_an_album_of_the_same_name_is_not_taken(db, music):
-    _add_album(music.library, "Somebody", "Elsewhere", ["Nothing"])
+    [nothing] = _add_album(music.library, "Somebody", "Elsewhere", ["Nothing"])
+    db.execute("insert into library.local_track_files (track_id, private_path) values (%s, %s)",
+               (nothing, f"{ROOT}\\Somebody\\Elsewhere\\1.flac"))
     data = fpl(entry("X:\\Orlo\\Dawn\\1.mp3", "Somebody", "Static Bloom", "Rooftops"), lengths=(900.0,))
     assert playlist_import.preview(db, music.account, music.id, "Mine.fpl", data)["missing"] == 1
 
@@ -295,7 +307,8 @@ def test_adding_again_changes_nothing_and_removing_a_song_takes_its_album_off_a_
     [before] = saved_lists.read_lists(db, music.account, music.id, ALBUM_TOP)
     saved_lists.rename_list(db, top, "Best yet")
     [renamed] = saved_lists.read_lists(db, music.account, music.id, ALBUM_TOP)
-    assert before == {"ref": top["ref"], "title": "Best of", "count": 1, "changed": renamed["changed"]}
+    assert before == {"ref": top["ref"], "title": "Best of", "count": 1, "changed": renamed["changed"],
+                      "covers": [{"cover_path": None}]}
     assert renamed["title"] == "Best yet"
     saved_lists.add_songs(db, top, dawn)
     assert saved_lists.read_lists(db, music.account, music.id, ALBUM_TOP)[0]["changed"] != renamed["changed"]
@@ -388,6 +401,8 @@ def test_a_tops_covers_are_its_most_played_albums_and_follow_new_plays(db, music
     saved_lists.remove_songs(db, top, [songs[5]])
     assert covers() == ["Album 0", "Album 1", "Album 3", "Album 4"]
     # foobar2000's plays do not count while they are only a preview.
+    db.execute("insert into integration.foobar_sources (account_id, library_id, kind, location, zone)"
+               " values (%s, %s, 'xml', 'export.xml', 'UTC')", (music.account, music.id))
     db.execute("insert into integration.foobar_track_plays (account_id, track_id, foobar_plays, undated, only_foobar, shared,"
                " uncertain) values (%s, %s, 9, 0, 9, 0, 0)", (music.account, songs[4]))
     saved_lists.forget_covers(db, music.account, [songs[4]])

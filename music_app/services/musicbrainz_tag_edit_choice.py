@@ -28,23 +28,27 @@ RECORD_CHOICE_SQL = """
     on conflict (intent_id) do nothing
 """
 
-# The answer, its save's changes, and the matched albums the edited files belong to now: one statement.
+# The answer, its save's changes, and the matched albums the edited files belong to now: one statement. The albums
+# come first, each once, so an album's release and its other files are read once however many of its songs were
+# edited. "Continue" on a save that set no album or album artist has nothing to keep here: no album is read.
 _CHOICE_SQL = """
     select choice.choice, choice.chosen_by_account_id, intent.changes,
-           coalesce((select jsonb_agg(distinct jsonb_build_object(
+           coalesce((select jsonb_agg(jsonb_build_object(
                        'library_id', albums.library_id, 'album_key', albums.album_key, 'state', decision.state,
                        'release_title', release.title, 'group_title', release_group.title,
-                       'artist_credit', release.artist_credit, 'media', release.media))
-                     from library.local_track_files files
-                     join library.local_tracks tracks on tracks.id = files.track_id
-                     join library.local_albums albums on albums.id = tracks.album_id
+                       'artist_credit', release.artist_credit, 'media', release.media) order by albums.id)
+                     from (select distinct tracks.album_id
+                           from library.local_track_files files
+                           join library.local_tracks tracks on tracks.id = files.track_id
+                           where files.private_path = any(edited.paths) and files.scan_cache_stale is false) mine
+                     join library.local_albums albums on albums.id = mine.album_id
                      join library.local_album_musicbrainz_releases decision
                        on decision.library_id = albums.library_id and decision.album_key = albums.album_key
                       and decision.state in ('release', 'release_group')
                      join integration.musicbrainz_release_groups release_group
                        on release_group.mbid = decision.release_group_mbid
                      left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
-                     where files.private_path = any(edited.paths) and files.scan_cache_stale is false
+                     where (choice.choice = 'unlink' or edited.names_album)
                        -- An album still holding a live file this save did not edit held tracks before it: the
                        -- save merged into it, and its match is its own, not the one the answer is about.
                        and not exists (
@@ -55,7 +59,8 @@ _CHOICE_SQL = """
                     '[]'::jsonb) as albums
     from ops.tag_edit_match_choices choice
     join library.tag_edit_intents intent on intent.id = choice.intent_id
-    cross join lateral (select array_agg(change ->> 'path') as paths
+    cross join lateral (select array_agg(change ->> 'path') as paths,
+                               bool_or(change -> 'requested_values' ?| array['album', 'album_artist']) as names_album
                         from jsonb_array_elements(intent.changes) change) edited
     where choice.intent_id = %(intent_id)s::uuid
 """
@@ -138,7 +143,7 @@ _ANSWERED_SQL = """
 # _CHOICE_SQL for the songs: with each album's pairing, and an album the save only edited songs of is the one edited.
 _SONG_CHOICE_SQL = """
     select choice.choice, choice.chosen_by_account_id, intent.changes, edited.stays,
-           coalesce((select jsonb_agg(distinct jsonb_build_object(
+           coalesce((select jsonb_agg(jsonb_build_object(
                        'library_id', albums.library_id, 'album_key', albums.album_key, 'state', decision.state,
                        'decided_since', decision.decision_source = 'manual'
                                         and decision.decided_at > intent.completed_at,
@@ -146,22 +151,23 @@ _SONG_CHOICE_SQL = """
                        'release_mbid', decision.release_mbid, 'match_quality', decision.match_quality,
                        'track_pairing', decision.track_pairing, 'track_order_differs', decision.track_order_differs,
                        'disc_position', decision.disc_position,
-                       'artist_credit', release.artist_credit, 'media', release.media))
-                     from library.local_track_files files
-                     join library.local_tracks tracks on tracks.id = files.track_id
-                     join library.local_albums albums on albums.id = tracks.album_id
+                       'artist_credit', release.artist_credit, 'media', release.media) order by albums.id)
+                     from (select distinct tracks.album_id
+                           from library.local_track_files files
+                           join library.local_tracks tracks on tracks.id = files.track_id
+                           where files.private_path = any(edited.paths) and files.scan_cache_stale is false) mine
+                     join library.local_albums albums on albums.id = mine.album_id
                      join library.local_album_musicbrainz_releases decision
                        on decision.library_id = albums.library_id and decision.album_key = albums.album_key
                       and decision.state in ('release', 'release_group')
                      join integration.musicbrainz_release_groups release_group
                        on release_group.mbid = decision.release_group_mbid
                      left join integration.musicbrainz_releases release on release.mbid = decision.release_mbid
-                     where files.private_path = any(edited.paths) and files.scan_cache_stale is false
                        -- An album still holding a live file this save did not edit held tracks before it: the
                        -- save merged into it, and its match is its own, not the one the answer is about. A save
                        -- that changed no file's album or album artist moved nothing: the album is the one edited,
                        -- unless a song without an album artist followed its new artist there.
-                       and ((edited.stays and (select owner.name from library.local_artists owner
+                     where ((edited.stays and (select owner.name from library.local_artists owner
                                                where owner.id = albums.artist_id) <> all(edited.artists)) or not exists (
                          select 1 from library.local_tracks held
                          join library.local_track_files held_files

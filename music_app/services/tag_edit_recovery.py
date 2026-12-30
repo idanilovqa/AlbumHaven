@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path, PureWindowsPath
 import uuid
 
@@ -23,10 +24,11 @@ def reconcile_tag_edit_intents(
     mark_recovery_failed: Callable[[str, object], None],
     resolve_path: Callable[[str], Path] = Path,
     leave_files_alone: Callable[[dict[str, object], dict[str, str]], None] | None = None,
-    files_saved_since: Callable[[str], set[str]] = lambda _intent_id: set(),
+    files_saved_since: Callable[[str], dict[str, bool]] = lambda _intent_id: {},
 ) -> dict[str, int]:
     """Resolve unfinished intents from real files without trusting UI state. A file that a later save took up
-    never gets this record's old tags back, not even where both saves asked for the same value."""
+    never gets this record's old tags back, not even where both saves asked for the same value; where that save
+    wrote the file whole, this record's own write no longer counts as broken off."""
     summary = {
         "completed": 0,
         "rolled_back": 0,
@@ -44,6 +46,7 @@ def reconcile_tag_edit_intents(
             field_states: list[str] = []
             states_by_path: dict[str, set[str]] = {}
             left_alone: dict[str, str] = {}
+            saved_since = cache(lambda intent_id=intent_id: files_saved_since(intent_id))  # read once, if at all
             for change in changes:
                 if change["left_alone"]:
                     left_alone[change["path"]] = change["left_alone"]
@@ -90,7 +93,7 @@ def reconcile_tag_edit_intents(
                         field_states.append("external")
                     states_by_path.setdefault(path, set()).add(field_states[-1])
                 reason = reason_left_alone(path, states_by_path[path]) if began else None
-                if reason:
+                if reason and not saved_since().get(path):
                     left_alone[path] = reason
 
             if left_alone:
@@ -98,9 +101,8 @@ def reconcile_tag_edit_intents(
                 old_values = _physical_values(changes, "old_values")
                 put_back = [path for path, states in states_by_path.items()
                             if path not in left_alone and "requested" in states and "external" not in states]
-                saved_since = files_saved_since(intent_id) if put_back else set()
                 for path in put_back:
-                    if path not in saved_since:
+                    if path not in saved_since():
                         restore_physical_values(path, old_values[path])
                 leave_files_alone(intent, left_alone)
                 summary["left_alone"] = summary.get("left_alone", 0) + 1
@@ -138,8 +140,7 @@ def reconcile_tag_edit_intents(
                 }
                 exception_source = "old_values"
                 last_error = None
-            elif any("requested" in states_by_path[path]
-                     for path in files_saved_since(intent_id).intersection(states_by_path)):
+            elif any("requested" in states_by_path.get(path, ()) for path in saved_since()):
                 resolution_status = "reconciled_external"
                 resolved_values = observed
                 exception_source = "old_values"

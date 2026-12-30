@@ -184,7 +184,12 @@ def test_live_a_waiting_save_never_replaces_what_another_program_wrote_since(lib
 
     _find_the_move(library)
 
-    assert _settled(library) == [("reconciled_external", sorted(str(moved / name) for name in (SONG, SECOND)))]
+    # Whether the stopped save's own write of that song was whole cannot be known: it is left alone and stays named.
+    for _attempt in range(100):
+        if _records(library) == [("recovery_failed", [str(moved / SONG)])]:
+            break
+        time.sleep(0.1)
+    assert _records(library) == [("recovery_failed", [str(moved / SONG)])]
     assert (FLAC(moved / SONG)["album"], FLAC(moved / SECOND)["album"]) == (["Newer Album"], [ALBUM])
 
 
@@ -207,7 +212,7 @@ def test_live_a_save_finished_late_never_replaces_a_newer_save(library, newer): 
         away.rename(root)
     repository = PostgresTagEditIntentRepository(library.config)
     assert repository.request_status(stopped) == "recovery_failed"
-    assert repository.files_saved_since(stopped) == set() and repository.exceptions_set_since(stopped) == {}
+    assert repository.files_saved_since(stopped) == {} and repository.exceptions_set_since(stopped) == {}
 
     song = str(folder / SONG)
     later = repository.prepare_intent(
@@ -216,7 +221,7 @@ def test_live_a_save_finished_late_never_replaces_a_newer_save(library, newer): 
     apply_text_repairs_to_file(folder / SONG, {"album": newer})
     repository.mark_terminal(later, status="completed")
     _save_exception(library, song)
-    assert repository.files_saved_since(stopped) == {song}
+    assert repository.files_saved_since(stopped) == {song: True}
     assert set(repository.exceptions_set_since(stopped)) == {song}
 
     _recover(library)

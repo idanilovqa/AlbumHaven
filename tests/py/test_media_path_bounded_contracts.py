@@ -287,7 +287,7 @@ def recovery_runtime(tmp_path, monkeypatch):
             return [deepcopy(intent)]
 
         def files_saved_since(self, _intent_id):
-            return set()
+            return {}
 
         def exceptions_set_since(self, _intent_id):
             return {}

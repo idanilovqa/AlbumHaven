@@ -36,7 +36,7 @@ class _Library:
              "file_before": file_stamp(str(path)), "file_number": file_number(file_identity(path, path.stat()))}
             for path in self.paths
         ]}
-        self.saved_since = set()
+        self.saved_since = {}
         library = self
 
         class Repository:
@@ -50,7 +50,7 @@ class _Library:
                 return nullcontext(library.record)
 
             def files_saved_since(self, _intent_id):
-                return {str(library.root / name) for name in library.saved_since}
+                return {str(library.root / name): whole for name, whole in library.saved_since.items()}
 
             def files_known_at(self, _numbers, *, also_missed):
                 assert not also_missed, "at a start"
@@ -253,10 +253,22 @@ def test_a_file_saved_again_since_does_not_get_its_old_tags_back_beside_one_left
     library.stopped_while_writing("01.mp3", "New")
     library.stopped_while_writing("02.mp3", "New")
     library.stopped_while_writing("03.mp3", "Ol")
-    library.saved_since = {"01.mp3"}
+    library.saved_since = {"01.mp3": False}
 
     assert library.recover()["left_alone"] == 1
     assert [name for name, _values in library.written] == ["02.mp3"]
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_later_save_that_wrote_the_file_whole_ends_the_question_of_a_broken_write(monkeypatch, tmp_path, whole):
+    library = _Library(monkeypatch, tmp_path, ["01.mp3"])
+    library.stopped_while_writing("01.mp3", "Newer")
+    library.saved_since = {"01.mp3": whole}
+
+    summary = library.recover()
+
+    assert library.written == []
+    assert (summary["reconciled_external"], summary.get("left_alone", 0)) == ((1, 0) if whole else (0, 1))
 
 
 def test_the_catch_up_after_a_failed_save_does_not_try_again_and_again(monkeypatch):

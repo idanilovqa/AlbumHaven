@@ -104,7 +104,7 @@ def run_startup_recovery(
             return [{"id": "intent-1", "status": "prepared", "changes": changes}]
 
         def files_saved_since(self, _intent_id):
-            return set()
+            return {}
 
         def exceptions_set_since(self, _intent_id):
             return {}
@@ -397,7 +397,7 @@ def _missing_file_startup_recovery(monkeypatch, tmp_path, *, requested, present)
             ]}]
 
         def files_saved_since(self, _intent_id):
-            return set()
+            return {}
 
         def exceptions_set_since(self, _intent_id):
             return {}
@@ -748,7 +748,7 @@ def test_startup_recovery_rejects_journal_paths_outside_configured_media_roots(
             return self.rows
 
         def files_saved_since(self, _intent_id):
-            return set()
+            return {}
 
         def exceptions_set_since(self, _intent_id):
             return {}
@@ -839,7 +839,7 @@ def test_startup_recovery_claims_one_intent_at_a_time_before_reconciling(monkeyp
         def load_unfinished_intents(self, **_kwargs):
             return [{"id": "one"}, {"id": "two"}]
         def files_saved_since(self, _intent_id):
-            return set()
+            return {}
 
         def exceptions_set_since(self, _intent_id):
             return {}
@@ -919,7 +919,7 @@ def test_the_catch_up_rolls_back_a_prepared_intent_whose_files_were_put_back(mon
             pass
 
         def files_saved_since(self, _intent_id):
-            return set()
+            return {}
 
         def exceptions_set_since(self, _intent_id):
             return {}
@@ -980,19 +980,20 @@ def test_a_catch_up_that_keeps_failing_backs_off_instead_of_retrying_every_half_
 
 @pytest.mark.parametrize("current, kept", [("Interview", True), ("", False)])
 def test_recovery_keeps_an_exception_chosen_after_the_stopped_save(monkeypatch, tmp_path, current, kept):
-    entry = {"path": PATH, "title": "Old", "album": "", "exception_type": current or None}
+    path = str(tmp_path / "track.mp3")
+    entry = {"path": path, "title": "Old", "album": "", "exception_type": current or None}
     written = []
 
     summary, structural_calls, _generic = run_startup_recovery(
-        monkeypatch, tmp_path, file_cache={PATH: entry},
-        changes=[{"path": PATH, "old_values": {"title": "Old", "exception_type": ""},
+        monkeypatch, tmp_path, file_cache={path: entry},
+        changes=[{"path": path, "old_values": {"title": "Old", "exception_type": ""},
                   "requested_values": {"title": "New", "exception_type": "non_album_rarity"}}],
-        physical_values={PATH: {"title": "New"}}, refreshed_entries={PATH: {"title": "New", "album": ""}},
+        physical_values={path: {"title": "New"}}, refreshed_entries={path: {"title": "New", "album": ""}},
         exception_updates=written,
     )
     structural_calls[0]["before_commit"](object())
 
     assert summary["completed"] == 1
-    saved = structural_calls[0]["updated_file_entries"][PATH]
+    saved = structural_calls[0]["updated_file_entries"][path]
     assert (saved["title"], saved["exception_type"]) == ("New", current if kept else "non_album_rarity")
-    assert written == [{} if kept else {PATH: "non_album_rarity"}]
+    assert written == [{} if kept else {path: "non_album_rarity"}]

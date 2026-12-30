@@ -318,11 +318,12 @@ class PostgresTagEditIntentRepository:
                 "paths": sorted(numbers), "numbers": _jsonb(dict(numbers)), "also_missed": also_missed}).fetchall()
         return {str(_row_mapping(row)["private_path"]) for row in rows}
 
-    def files_saved_since(self, intent_id: str) -> set[str]:
-        """The record's files that a later save took up; one that ended with its files put back does not count."""
+    def files_saved_since(self, intent_id: str) -> dict[str, bool]:
+        """The record's files that a later save took up, and whether one of those wrote the file whole. A save that
+        ended with its files put back does not count."""
         with self._connect_to_database() as connection:
             rows = connection.execute(_files_saved_since_sql(), {"intent_id": str(intent_id)}).fetchall()
-        return {str(_row_mapping(row)["path"]) for row in rows}
+        return {str(row["path"]): bool(row["written_whole"]) for row in map(_row_mapping, rows)}
 
     def exceptions_set_since(self, intent_id: str) -> dict[str, dict[str, object]]:
         """The exception overrides of the record's files that were written after the record, by path."""
@@ -659,15 +660,16 @@ def _files_known_at_sql() -> str:
 
 def _files_saved_since_sql() -> str:
     return """
-        select change ->> 'path' as path
+        select change ->> 'path' as path, bool_or(later.status in ('completed', 'files_verified')) as written_whole
         from library.tag_edit_intents record
         cross join lateral jsonb_array_elements(record.changes) change
+        cross join lateral (
+          select status from library.tag_edit_intents
+          where changes @> jsonb_build_array(jsonb_build_object('path', change ->> 'path'))
+            and created_at > record.created_at and id <> record.id and status <> 'rolled_back'
+        ) later
         where record.id = %(intent_id)s::uuid
-          and exists (
-            select 1 from library.tag_edit_intents later
-            where later.changes @> jsonb_build_array(jsonb_build_object('path', change ->> 'path'))
-              and later.created_at > record.created_at and later.id <> record.id
-              and later.status <> 'rolled_back')
+        group by 1
     """
 
 

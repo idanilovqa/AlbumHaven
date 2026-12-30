@@ -337,7 +337,9 @@ def test_an_approval_saved_late_never_replaces_a_release_decided_meanwhile(album
     # The same release group is the approval done. Another ends it: nothing of it waits, and nothing is left approved.
     assert ended == ("release_saved" if group == GROUP else "release_not_open")
     assert sound.waiting() == (0, int(group == GROUP), 0) and counted() == set()
-    assert album["rows"]("select 1 from ops.log_history_events") == []
+    # The release decided meanwhile is the one choice Log History names: the approval adds none.
+    [logged] = album["rows"]("select payload::text as payload from ops.log_history_events")
+    assert "MusicBrainz release chosen" in logged["payload"]
     [release] = stored()
     assert [release] == decided
     assert (release["mbid"], release["decision_source"]) == (group, "manual" if by_hand else "automatic")
@@ -710,16 +712,19 @@ def test_undo_of_a_chosen_release_puts_the_album_back_as_it_was(owned, quiet_und
 
 
 def test_undo_leaves_out_what_the_user_set_for_a_song_that_is_gone(album, quiet_undo):
-    assert album["save"](_verified()) == "saved"
+    album["rows"](f"insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                  f" values ('{GROUP}', 'Harbour Lights', now()) on conflict (mbid) do nothing returning mbid")
+    album["rows"](f"insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
+                  f" values ('{RELEASE}', '{GROUP}', 'Harbour Lights', now()) on conflict (mbid) do nothing returning mbid")
     (song,) = album["rows"](f"select max(id) as id from library.local_tracks where album_id = {album['album_id']}")
     for field, track in (("album", "null"), ("title", song["id"])):
         album["rows"](f"""insert into library.local_album_tag_exceptions (library_id, album_key, field, local_track_id,
             user_value, musicbrainz_value, release_mbid, origin, created_at) values ({album["library_id"]}, 'info-album',
             '{field}', {track}, 'Own Words', 'Harbour Lights', '{RELEASE}', 'confirmed_edit', now()) returning id""")
-    assert album["save"](_verified(), at=NOW + timedelta(hours=1)) == "saved"
+    assert album["save"](_verified()) == "saved"
     album["rows"](f"delete from library.local_tracks where id = {song['id']} returning id")
 
-    _undo_of_last, _reference, run = _undo(album, at=NOW + timedelta(hours=2))
+    _undo_of_last, _reference, run = _undo(album, at=NOW + timedelta(hours=1))
 
     assert run() == {"undone": True}
     assert album["rows"]("select field, user_value from library.local_album_tag_exceptions") == [

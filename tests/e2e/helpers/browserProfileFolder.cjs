@@ -3,7 +3,8 @@
 // Where a browser that a test starts keeps its temporary profile. On a hosted Windows runner the temp folder lies on
 // the system drive. There the first page of a fresh browser came 0.4 to 0.7 s late in 3 of 60 starts, nearly all of it
 // before Chrome connected, and in none of 60 with the profile on the drive of the checkout. Every config loads this
-// file, so every browser of every job starts the same way; anywhere else the profile stays in the temp folder.
+// file, so every browser that a test starts there does so the same way; anywhere else the profile stays in the temp
+// folder.
 // The drive is read from the checkout itself: the gate scripts give RUNNER_TEMP a folder of their own, which can lie
 // on the system drive again.
 //

@@ -3339,7 +3339,7 @@ def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
 
 
 # The read that starts a retirement, answered with an emptied album that holds every kind of carried state.
-_EMPTIED_HOLDING_ALL = [{"holds_album_rating": True, "holds_disc_rating": True, "holds_artist_identity": True}]
+_EMPTIED_HOLDING_ALL = [{"id": 5, "holds_album_rating": True, "holds_disc_rating": True, "holds_artist_identity": True}]
 
 
 def _move(vacated, successor):
@@ -3396,7 +3396,7 @@ def test_retirement_carries_ratings_then_deletes_every_vacated_album_left_empty(
     retirement.retire_vacated_local_albums(connection, [(5, 8)])
 
     # First what the emptied albums hold and which choices (none here), then the ratings it would drop, for Log History
-    # (none here, so no entry).
+    # (none here, so no entry). The read of the choices deletes only an album that holds nothing.
     ((read_sql, _), (choices_sql, _), (dropped_sql, _), (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _),
      (delete_sql, params)) = executed
     for sql in (read_sql, choices_sql, dropped_sql):

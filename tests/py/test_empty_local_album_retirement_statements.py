@@ -12,7 +12,9 @@ NOTHING = {"holds_album_rating": False, "holds_disc_rating": False, "holds_artis
 
 class _Connection:
     def __init__(self, emptied, choices=()):
-        self.reads, self.statements = [emptied, list(choices) or [NO_CHOICE for _row in emptied]], []
+        choices = list(choices) or [{**NO_CHOICE, "id": 41 - place} for place in range(len(emptied))]
+        emptied = [{**row, "id": choice["id"]} for row, choice in zip(emptied, choices)]
+        self.reads, self.statements = [emptied, choices], []
 
     def execute(self, sql, _parameters=None):
         self.statements.append(" ".join(sql.split()))
@@ -22,7 +24,8 @@ class _Connection:
 
 @pytest.mark.parametrize(("emptied", "expected"), [
     ([], []),
-    ([NOTHING], ["delete from library.local_albums"]),
+    # The read of its choices deletes an album that holds nothing.
+    ([NOTHING], []),
     ([{**NOTHING, "holds_artist_identity": True}],
      ["insert into library.local_album_artist_identities", "delete from library.local_albums"]),
     ([{**NOTHING, "holds_album_rating": True}],
@@ -37,7 +40,9 @@ def test_a_retirement_runs_only_the_statements_the_emptied_albums_need(emptied, 
     assert read.startswith("select exists")
     assert not any(kind.held in read for kind in KINDS), "the read every move makes asks for no other choice"
     if emptied:
-        assert rest.pop(0).startswith("select album.id, successor.album_key as successor_key, successor.artist_id")
+        choices = rest.pop(0)
+        assert choices.startswith("with emptied as materialized ( select album.id, successor.album_key as successor_key")
+        assert "delete from library.local_albums" in choices
     assert len(rest) == len(expected)
     assert all(statement.startswith(start) for statement, start in zip(rest, expected)), rest
 

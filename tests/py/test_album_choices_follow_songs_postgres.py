@@ -784,7 +784,7 @@ def test_live_an_approval_that_does_not_name_its_song_waits_again(watcher_repair
         "Approved change not written: the album's tags changed. It waits for approval again."]
 
 
-def test_live_a_rename_costs_one_read_more_without_a_choice_and_is_timed(
+def test_live_a_rename_costs_two_statements_without_a_choice_and_is_timed(
         watcher_repair_inventory, monkeypatch):  # noqa: F811
     """Fifteen albums whose title changes outside the app, with and without a cover and a rating chosen: the
     statements the retirement sends, and its time, as a warning in the run's report."""
@@ -830,4 +830,4 @@ def test_live_a_rename_costs_one_read_more_without_a_choice_and_is_timed(
             times[chosen].append(sum(spent))
     warnings.warn("retirement of one renamed album, median ms: " + ", ".join(
         f"{chosen} {statistics.median(values):.2f}" for chosen, values in times.items()))
-    assert counts == {"nothing": {3}, "cover and rating": {7}}
+    assert counts == {"nothing": {2}, "cover and rating": {7}}

@@ -1653,12 +1653,14 @@ class PostgresScanCacheAdapter:
                     entry.get("file_object_id") is not None and path in stored_identities
                     and stored_identities[path] != (int(entry["file_volume_id"]), int(entry["file_object_id"])))
             ]
+            moved_covers: Mapping[tuple[str, str], str] = {}
             if moved_entries and retirement is None:
                 adopted = adopt_moved_files(
                     connection, moved_entries, reported=reported, moved_pictures=pictures)
                 existing_track_paths |= adopted.paths
                 for path, exception in adopted.exceptions.items():
                     file_cache[path] = {**file_cache[path], "exception_type": exception or None}
+                moved_covers = adopted.covers.places
             move_destination_paths: set[str] = set()
             for move in moves:
                 destination_path = str(move.get("destination_path") or "").strip()
@@ -1853,6 +1855,7 @@ class PostgresScanCacheAdapter:
                         {str(row.get("album_key") or "") for row in album_rows}
                         | {str(row.get("album_key") or "") for row in existing_memberships}
                     )
+                _name_moved_covers(album_rows, moved_covers)
                 _execute_pipeline_batches(
                     connection,
                     _upsert_local_album_sql(preserve_existing_cover_authority=True),
@@ -1932,7 +1935,7 @@ class PostgresScanCacheAdapter:
             lap("targeted.missing_and_retire")
             published_albums = _publish_album_credits(
                 connection, self._build_albums, separate_release_keys, affected_album_keys,
-                with_cover_and_year=True, cover_proofs=cover_proofs,
+                with_cover_and_year=True, cover_proofs=cover_proofs, moved_covers=moved_covers,
                 folders_answered=confirmed_duplicate_removal is not None,
             )
             # The aggregate never moves an ordered selection's primary; its files show that primary. The
@@ -4019,6 +4022,7 @@ class PostgresScanCacheAdapter:
             )
             _assert_ordered_cover_album_membership_preserved(connection, track_rows, track_file_rows)
             cancellation.check()
+            _name_moved_covers(album_rows, adopted.covers.places)
             for part in statistics.parts(album_rows, first=FIRST_REFRESH_ROWS):
                 _execute_pipeline_batches(connection, _upsert_local_album_sql(), part)
             _settle_user_covers(connection, _track_paths_by_album(track_rows), cover_proofs)
@@ -4245,8 +4249,8 @@ class PostgresScanCacheAdapter:
                 after_batches=self._after_missing_marks_job(deferred_missing_job, after_missing_marks),
             )
         retry_waiting_catch_ups()
-        if adopted.undecided:
-            repaired_cover_entries.update(self._follow_chosen_covers(adopted.undecided))
+        if adopted.covers.undecided:
+            repaired_cover_entries.update(self._follow_chosen_covers(adopted.covers.undecided))
         if repaired_cover_entries or newer_cover_selections or moved_exceptions:
             # The caller applies these to the in-memory library, so it shows the
             # covers saved during the scan as well as repaired ones, and moved songs' exceptions.
@@ -11883,9 +11887,17 @@ def _upsert_local_album_sql(
     """
 
 
+def _name_moved_covers(album_rows: Iterable[dict[str, object]], places: Mapping[tuple[str, str], str]) -> None:
+    """``places`` as in MovedCovers: an album built from entries that name its cover's old place gets the new one."""
+    for row in album_rows if places else ():
+        old_place = str(row.get("cover_path") or "")
+        row["cover_path"] = places.get((str(row["album_key"]), old_place), row.get("cover_path"))
+
+
 def _publish_album_credits(
     connection, build_albums, separate_release_keys, album_keys, *, with_cover_and_year,
     cover_proofs: Mapping[int, CoverProof] | None = None, folders_answered: bool = False,
+    moved_covers: Mapping[tuple[str, str], str] = {},
 ):
     """Replace each album's scan-owned credits (its member and featured artists) from all of its
     retained active members, not just the paths a watcher event or a save named: a logical album
@@ -11960,6 +11972,7 @@ def _publish_album_credits(
             if featured_row["featured_kind"] == "owner" and owner_keys[album_key]:
                 featured_row["artist_key"] = owner_keys[album_key]
         featured_artist_rows.extend(complete_featured)
+    _name_moved_covers(aggregate_rows if with_cover_and_year else (), moved_covers)
     _execute_pipeline_batches(
         connection,
         _update_targeted_album_aggregate_sql() if with_cover_and_year else _update_album_credit_metadata_sql(),

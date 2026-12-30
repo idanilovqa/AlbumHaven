@@ -135,6 +135,8 @@
     "music_app/routes/api_wave_d_asgi_routes.py",
     "tests/e2e/syntheticLargeLibrary/coverLookupPerformance.spec.js",
     "tests/e2e/syntheticLargeLibrary/projectionPendingWindows.js",
+    "tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js",
+    "tests/e2e/syntheticLargeLibrary/searchShownGalleryClock.js",
     "music_app/services/cover_reference_boundary.py",
     "music_app/services/cover_references.py",
     "migrations/postgres/0200_create_cover_references.sql",
@@ -725,6 +727,15 @@
       ],
       "targets": [
         "search-during-scan"
+      ]
+    },
+    {
+      "paths": [
+        "tests/e2e/syntheticLargeLibrary/artistFamilyResponsiveness.spec.js",
+        "tests/e2e/syntheticLargeLibrary/searchShownGalleryClock.js"
+      ],
+      "targets": [
+        "artist-family"
       ]
     },
     {

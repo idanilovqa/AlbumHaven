@@ -124791,7 +124791,7 @@
     "expectedContracts": [
       "loose-tracks-drawn-anew-while-a-button-of-the-header-has-the-focus-keeps-the-focus-in-the-window-and-its-place"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -124806,7 +124806,7 @@
     "expectedContracts": [
       "loose-tracks-drawn-anew-while-a-row-of-the-list-has-the-focus-keeps-the-focus-in-the-window-and-its-place"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -124821,7 +124821,7 @@
     "expectedContracts": [
       "loose-tracks-drawn-anew-leaves-the-focus-alone-where-it-is-outside-the-window"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
@@ -124836,7 +124836,7 @@
     "expectedContracts": [
       "on-a-phone-loose-tracks-is-a-page-and-takes-no-focus-when-it-is-drawn-anew"
     ],
-    "ownerApproval": "pending"
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",

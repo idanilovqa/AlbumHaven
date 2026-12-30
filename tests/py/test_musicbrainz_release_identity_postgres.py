@@ -2401,6 +2401,50 @@ def test_a_release_an_album_holds_stays_while_the_jobs_requests_end_before_it(mo
     assert {key: row["signals"] for key, row in held().items()} == {key: row["signals"] for key, row in before.items()}
 
 
+def test_a_release_group_an_album_holds_stays_until_musicbrainz_answers_whole(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    from music_app.services import musicbrainz_release_identity as module
+
+    clock, result = {"now": NOW}, {"diagnostic": "budget_exhausted"}
+
+    def resolve(context, client):
+        return {**_outcome({"albums": []}), "albums": [
+            {"local_album_id": album["id"], "local_title": album["title"], "state": "unresolved", "release_mbid": None,
+             "release_group_mbid": None, "disc_position": None, "signals": [], **result} for album in context["albums"]]}
+
+    monkeypatch.setattr(module, "resolve_album_releases", resolve)
+    processor = MusicBrainzAlbumReleaseProcessor(repository=repository, client=FakeResolverClient(), now=lambda: clock["now"])
+    monkeypatch.setattr(processor, "_size_new_series", lambda _observed_at: None)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)"
+                           " values (%s, 'Amber Cedar', %s)", (GROUP, NOW))
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " signals, matcher_version, observed_at) select library_id, album_key, 'release_group', %s, '{year}', %s, %s"
+            " from library.local_albums where album_key = 'rel-cedar'", (GROUP, module.RELEASE_MATCHER_VERSION, NOW))
+
+    def after_jobs():
+        clock["now"] += timedelta(hours=1)
+        processor.queue_artist(ids["amber"])
+        for _job in range(4):
+            processor.process_next(worker_id="w")
+            clock["now"] += module.ASK_WAITING_AGAIN_IN
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute(
+                "select state, release_group_mbid::text as held, diagnostic, signals"
+                " from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'").fetchone()
+
+    row = after_jobs()
+    assert (row["state"], row["held"], row["diagnostic"]) == ("release_group", GROUP, None)
+    assert set(row["signals"]) == {"year", "asked_first"}
+    assert repository.enqueue(
+        reason="album_release_sweep", local_artist_id=ids["amber"], observed_at=clock["now"]) == 0, "it had its turn"
+    # A whole answer that MusicBrainz has no such album replaces it.
+    result["diagnostic"] = "no_title_match"
+    row = after_jobs()
+    assert (row["state"], row["held"], row["diagnostic"]) == ("unresolved", None, "no_title_match")
+
+
 def test_a_main_album_s_context_names_its_joined_records_with_their_edition(monkeypatch):
     """The matcher sets a joined record's songs aside and labels them by the record's edition (0476)."""
     setup_url, repository, ids, albums = _seed(monkeypatch)

@@ -1,3 +1,4 @@
+import { tellOpeningsWithAndWithoutFocus } from '../helpers/windowFocusOpening.js';
 import { expect, test } from '../support/baseFixtures.js';
 import { pullFingerUp, waysThatScrollGallery } from '../helpers/galleryBehindOverlay.js';
 import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
@@ -239,12 +240,14 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
   const expectRound = async (name, id, { playerToo = true } = {}) => {
     const top = await galleryTop();
     const visited = {};
+    const outside = [];
     let furthest = 0;
     for (const key of ['Tab', 'Shift+Tab']) {
       for (let press = 0; press < 24; press += 1) {
         await page.keyboard.press(key);
-        const { area } = await focus();
+        const { area, element } = await focus();
         visited[area] = (visited[area] || 0) + 1;
+        if (area !== id && !(playerToo && area === 'player')) outside.push(`${key} ${press + 1}: ${area}, ${element}`);
         furthest = Math.max(furthest, Math.abs(await galleryTop() - top));
       }
     }
@@ -260,7 +263,7 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
       return { median: Number(took[20].toFixed(2)), longest: Number(took[39].toFixed(2)) };
     });
     walked[name] = { visited, furthest: Math.round(furthest), press };
-    expect.soft(Object.keys(visited).filter(area => area !== id && !(playerToo && area === 'player')), `${name}: places Tab went to outside it and the player`).toEqual([]);
+    expect.soft(outside, `${name}: places Tab went to outside it and the player`).toEqual([]);
     expect.soft(visited[id], `${name}: presses that stopped in it`).toBeGreaterThan(0);
     expect.soft(walked[name].furthest, `${name}: pixels the gallery moved by Tab`).toBe(0);
   };
@@ -357,10 +360,10 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
   });
 
   await openGallery('/?surface=albums&all_artists=1', 700);
-  await require('../helpers/windowFocusOpening').tellOpeningsWithAndWithoutFocus(page, 'test library');
 
   testArtifacts.queueJsonAttachment('where-tab-went', walked);
   console.log(`[window-focus] ${JSON.stringify(walked)}`);
+  await tellOpeningsWithAndWithoutFocus(page, 'test library');
 
   await stepLogger.step('Space with the focus on the window pauses and plays, and presses nothing', async () => {
     await galleryActions.goto(`/albums?artist=${encodeURIComponent(ONE_ALBUM_ARTIST)}`);

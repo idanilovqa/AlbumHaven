@@ -1,3 +1,4 @@
+import { tellOpeningsWithAndWithoutFocus } from '../helpers/windowFocusOpening.js';
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
 
@@ -487,7 +488,7 @@ test.describe('FTC-GALLERY-STARTUP-005A synthetic-large responsiveness', () => {
         finalMemory: memory,
       };
     });
-    await require('../helpers/windowFocusOpening').tellOpeningsWithAndWithoutFocus(page, 'large library');
+    await tellOpeningsWithAndWithoutFocus(page, 'large library');
 
     for (const [key, label, timingMs] of [
       ['albumDetailsShellMs', 'Album details shell visible', albumDetailsShellMs],

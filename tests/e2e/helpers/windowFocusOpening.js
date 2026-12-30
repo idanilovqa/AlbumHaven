@@ -1,6 +1,6 @@
 // Run-only: opens Album Details with and without the focus, in turns on one machine. Each album is one title button, so
 // no album is opened twice in a pass; the second pass takes each the other way round, from memory.
-async function tellOpeningsWithAndWithoutFocus(page, where) {
+export async function tellOpeningsWithAndWithoutFocus(page, where) {
   const { rounds, albums } = await page.locator('#artist-groups').evaluate(async (groups) => {
     const overlay = document.getElementById('track-modal');
     const frame = () => new Promise(done => requestAnimationFrame(done));
@@ -52,5 +52,3 @@ async function tellOpeningsWithAndWithoutFocus(page, where) {
     }
   }
 }
-
-module.exports = { tellOpeningsWithAndWithoutFocus };

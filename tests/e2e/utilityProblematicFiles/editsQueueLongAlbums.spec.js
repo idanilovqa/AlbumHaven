@@ -76,6 +76,8 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       await galleryActions.goto('/');
       await settingsModalAppBarActions.openSettings();
       await utilityTabBarActions.openTab('problematic-files');
+      // The reads of the round before are not this opening's.
+      requests.splice(0);
       const startedAt = startClock();
       await utilityTabBarActions.openTab('edits-queue');
       await utilityEditsQueueActions.waitForFirstChanges();
@@ -114,9 +116,11 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     let round = 0;
     const measureAll = async (code) => {
     round += 1;
+    // Rows of its own each round, from a second kind before the first runs out of rows on the screen.
+    const waitingKind = round > 7 ? 'suite_part' : 'track_title';
     // An undone change that needed approval is listed only by the filter; one that was applied by itself always is.
     const { applied, waiting } = await stepLogger.step('Undo a change of each sort and list them again beside the applied and approved ones', async () => {
-      const [undone, approved] = (await firstRowIds('track_title', 2 * round)).slice(-2);
+      const [undone, approved] = (await firstRowIds(waitingKind, 2 * (round > 7 ? round - 7 : round))).slice(-2);
       await decide(approved, 'Approve');
       await decide(undone, 'Undo');
       await expect(tab.rowById(undone), 'an undone change that needed approval leaves the queue').toHaveCount(0);
@@ -128,7 +132,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       await utilityEditsQueueActions.closeFilter();
       return { applied: automatic, waiting: undone };
     });
-    await utilityEditsQueueActions.expectOpenKindsFilledIn({ maxMounted: 200 });
+    await utilityEditsQueueActions.expectOpenKindsFilledIn({ maxMounted: 200, belowScreenMs: 60000 });
 
     // Scrolling to a row reads the pages of the kinds it passes: they are the scroll's, and have ended before a click is timed.
     const scrollReadsEnded = async () => {
@@ -155,7 +159,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         'the row takes its place without the queue being read again').toEqual([]);
       return measured;
     });
-    const redone = [['a change applied by itself', await redo('case', applied)], ['a change that needed approval', await redo('track_title', waiting)]];
+    const redone = [['a change applied by itself', await redo('case', applied)], ['a change that needed approval', await redo(waitingKind, waiting)]];
 
     const from = await counts();
     const reopened = await stepLogger.step('Close Settings and open it on the Edits Queue again', async () => {
@@ -176,17 +180,20 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     const bundle = 'music_app/static/js/runtime-bundle.js';
     const own = fs.readFileSync(bundle);
     const load = async (code) => {
+      await session.send('Emulation.setCPUThrottlingRate', { rate: 1 });
       fs.writeFileSync(bundle, code === 'with the cure' ? own : fs.readFileSync('tests/py/edits_queue_before/bundle.js'));
       await open(`Load the page ${code}`);
       // parity-check: allow-read-only-measurement-evaluate -- run-only, says which code the page runs
       const runs = await page.evaluate(() => (typeof window.ProblematicFilesVirtualList.renderTogether === 'function' ? 'with the cure' : 'without the cure'));
       if (runs !== code) throw new Error('the page runs the other code');
     };
-    // A round that ends early says why and stops no other.
-    for (const code of ['without the cure', 'with the cure', 'without the cure', 'with the cure', 'without the cure', 'with the cure']) {
+    // A round that ends early says why and stops no other. The last four run on a processor slowed four times.
+    const turns = ['without the cure', 'with the cure'];
+    for (const [code, slower] of [...turns, ...turns, ...turns].map((turn) => [turn, 1]).concat([...turns, ...turns].map((turn) => [turn, 4]))) {
       try {
         await load(code);
-        await measureAll(code);
+        await session.send('Emulation.setCPUThrottlingRate', { rate: slower });
+        await measureAll(slower > 1 ? `${code}, processor ${slower} times slower` : code);
       } catch (error) {
         print(`${code}, round ${round}, ended early`, error.message.slice(0, 600));
       }

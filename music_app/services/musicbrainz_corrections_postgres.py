@@ -581,12 +581,11 @@ _OTHER_DISCOGS_DISCS_LOCAL_SQL = "(" + " or ".join(
 # How the files of an album matched to one disc of that release pair with it, as its lookup stored it.
 _DISCOGS_PAIRING_SQL = discogs_edition_sql("albums", "track_pairing")
 _DISCOGS_QUALITY_SQL = discogs_edition_sql("albums", "match_quality")
-# Bonus tracks found on another edition (0437): each one's local place and that edition's title.
-_EDITION_TITLES_SQL = """(select json_agg(json_build_object('disc_number', nullif(tracks.disc_number, 0),
-                                              'track_number', tracks.track_number, 'proposed', placed ->> 'title'))
+# Bonus tracks found on another edition (0437): each one's file and that edition's title.
+_EDITION_TITLES_SQL = """(select json_agg(json_build_object('track_id', placed -> 'track_id',
+                                              'proposed', placed ->> 'title'))
             from library.local_album_musicbrainz_leftovers leftovers
             cross join lateral jsonb_array_elements(leftovers.edition_tracks) as edition(placed)
-            join library.local_tracks tracks on tracks.id = (placed ->> 'track_id')::bigint
             where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
               and leftovers.outcome = 'other_edition')"""
 # Each disc joined to the album (album_bonus_joins, applied) with its songs and what names it, by the joins' main album

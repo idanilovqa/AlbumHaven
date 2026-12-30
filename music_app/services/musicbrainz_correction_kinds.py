@@ -1477,14 +1477,13 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             add("track_number", disc, number, "", group_keys[id(remote)].split(":")[1], "disc_track_number",
                 track_id=own(local))
     # A bonus track found on another edition of the album (BONUS FROM ANOTHER EDITION, matcher 12) takes that
-    # edition's title: "edition_titles" holds each one's local place and the edition track's title.
-    # Each is addressed as the pairs are (``paired_tracks``).
-    titles = {(local_disc_number(track.get("disc_number"), untagged), int(track.get("track_number") or 0)):
-              track for track in album.get("tracks") or ()}
+    # edition's title: "edition_titles" names each one's file with the edition track's title. Never by its place:
+    # a joined disc without disc tags has its songs at the numbers of the album's own.
+    songs = {int(track.get("track_id") or 0): track for track in album.get("tracks") or ()}
     for item in album.get("edition_titles") or ():
-        place = (local_disc_number(item.get("disc_number"), untagged), int(item.get("track_number") or 0))
-        if place in titles:
-            add("title", *place, titles[place].get("title"), item.get("proposed"), track_id=own(titles[place]))
+        if (local := songs.get(int(item["track_id"]))) is not None:
+            add("title", local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0),
+                local.get("title"), item.get("proposed"), track_id=own(local))
     # Each track takes the number and name of the release disc it is paired with: an album
     # that is one disc of a release (a "(CD2)" folder, whose title loses the marker through the album title row
     # above), and an album holding several discs' tracks on one level, whose tracks moving to another disc are

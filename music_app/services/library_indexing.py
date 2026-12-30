@@ -212,10 +212,10 @@ def read_cue_source_again(
         return ()
 
 
-def note_known_cue_revisions(publication_target: dict[str, object]) -> None:
-    """The CUE sheets stored before the scan reads their files. One stored later may be newer than what it reads."""
-    load = publication_target.pop("_load_known_cue_revisions", None)
-    publication_target["_known_cue_revisions"] = load() if callable(load) else None
+def note_known_cue_sheets(publication_target: dict[str, object]) -> None:
+    """The CUE sheets as stored before the scan reads their files. One changed later may be newer than what it reads."""
+    load = publication_target.pop("_load_known_cue_sheets", None)
+    publication_target["_known_cue_sheets"] = load() if callable(load) else None
 
 
 _SCAN_PARTIAL_ALBUM_PUBLISH_INTERVAL_FILES = 1000
@@ -1269,7 +1269,7 @@ def scan_library_file_cache(
     finish_scan_stage(library_state, "metadata")
     cue_source_paths = tuple(library_state.pop("_cue_source_paths", ()))
     cue_candidates: list[CueSourceCandidate] = []
-    note_known_cue_revisions(publication_target)
+    note_known_cue_sheets(publication_target)
     for root in roots:
         resolved_root = root.resolve(strict=False)
         matched_root = root_definition_for_path(configured_root_definitions, resolved_root)

@@ -657,7 +657,7 @@ def refresh_library_state(
         cover_check = LocalCoverScanCheck(scan_started_at, checked_at, full_rescan=ignore_existing_cache)
         publication_state["cover_inventory_check"] = cover_check
 
-    publication_state["_load_known_cue_revisions"] = getattr(scan_cache_adapter, "load_active_cue_revisions", None)
+    publication_state["_load_known_cue_sheets"] = getattr(scan_cache_adapter, "load_active_cue_sheets", None)
 
     # Albums publish as their folders finish reading; the final publication
     # below then writes only what the batches did not, plus stale-marking.
@@ -847,7 +847,7 @@ def refresh_library_state(
                     )
         publication_state.pop("cover_inventory_checked_at", None)
         publication_state.pop("scan_library_roots", None)
-        publication_state.pop("_known_cue_revisions", None)
+        publication_state.pop("_known_cue_sheets", None)
         with cache_lock:
             library_state["published_root_identity"] = root_identity
         if ignore_existing_cache and local_cover_inventory is not None:

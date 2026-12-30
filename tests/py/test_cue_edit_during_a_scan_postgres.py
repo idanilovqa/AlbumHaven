@@ -128,7 +128,7 @@ def _scan(fixture, image, *, full, before_its_sheets=lambda: None, after_its_wal
     def walk(*, publication_state, on_entries_ready, **_options):
         publication_state["observed_library_root_ids"] = {root["id"] for root in fixture.roots}
         before_its_sheets()
-        library_indexing.note_known_cue_revisions(publication_state)
+        library_indexing.note_known_cue_sheets(publication_state)
         on_entries_ready(image["library_root_id"], {str(Path(image["path"]).parent): {image["path"]: image}},
                          False, frozenset())
         publication_state["_cue_source_candidates"] = _discover(fixture, image)
@@ -267,7 +267,7 @@ def test_live_a_new_sheet_stored_during_a_scan_stays_when_it_is_the_newer_one(wa
 
 
 def test_live_two_copies_of_one_sheet_do_not_count_as_edited_during_a_scan(watcher_repair_inventory):
-    """Storing one copy switches the other off; the scan's own work is no edit."""
+    """Storing one copy switches the other off. That one is read once more and stored as before."""
     fixture = watcher_repair_inventory
     images = [fixture.entry(f"Rips/{folder}/image.flac", album="Two Tones") for folder in ("Copy One", "Copy Two")]
     for image in images:
@@ -281,11 +281,49 @@ def test_live_two_copies_of_one_sheet_do_not_count_as_edited_during_a_scan(watch
     read_again = []
 
     results = fixture.adapter.reconcile_cue_sources(
-        root_id=root_id, candidates=candidates, known_revisions=fixture.adapter.load_active_cue_revisions(),
-        read_again=lambda candidate: read_again.append(candidate) or (),
+        root_id=root_id, candidates=candidates, known_sheets=fixture.adapter.load_active_cue_sheets(),
+        read_again=lambda candidate: read_again.append(candidate) or (candidate,),
     )
 
-    assert len(results) == 2 and read_again == []
+    assert len(results) == 2 and len(read_again) == 1
+    assert _shown(fixture) == [("First", 0), ("Second", 10 * _FRAMES)]
+
+
+def _file_missing(fixture):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return [row["source_status"] == "offline" for row in connection.execute(
+            "select source_status from library.cue_programs where is_active").fetchall()]
+
+
+def test_live_a_sheet_removed_during_a_scan_stays_removed(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    image = _library_with_a_sheet(fixture)
+    sheet = Path(image["path"]).with_name("image.cue")
+
+    def removed_and_told_by_the_watcher():
+        sheet.unlink()
+        fixture.adapter.reconcile_cue_sources(
+            root_id=fixture.roots[0]["id"], candidates=(), changed_paths=(str(sheet),))
+
+    _scan(fixture, image, full=False, after_its_walk=removed_and_told_by_the_watcher)
+    assert _file_missing(fixture) == [True]
+
+    _scan(fixture, image, full=False)
+    assert _file_missing(fixture) == [True]
+
+
+def test_live_a_scan_takes_in_a_removed_sheet_that_came_back(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    image = _library_with_a_sheet(fixture)
+    sheet = Path(image["path"]).with_name("image.cue")
+    sheet.unlink()
+    fixture.adapter.reconcile_cue_sources(root_id=fixture.roots[0]["id"], candidates=(), changed_paths=(str(sheet),))
+    assert _file_missing(fixture) == [True]
+    sheet.write_text(_SHEET, encoding="utf-8")
+
+    _scan(fixture, image, full=False)
+
+    assert _file_missing(fixture) == [False]
 
 
 def test_live_a_sheet_edited_during_a_scan_can_be_edited_again(watcher_repair_inventory):

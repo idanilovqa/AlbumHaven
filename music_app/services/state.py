@@ -1607,7 +1607,7 @@ def refresh_relation_views_for_state(
         snapshot_options["cue_candidates"] = tuple(
             target_state.get("_cue_source_candidates") or ()
         )
-        snapshot_options["known_cue_revisions"] = target_state.get("_known_cue_revisions")
+        snapshot_options["known_cue_sheets"] = target_state.get("_known_cue_sheets")
     elif guarded_live_repair:
         snapshot_options["publication_commit_guard"] = (
             lambda commit_action: _run_snapshot_commit_for_current_generation(
@@ -1733,7 +1733,7 @@ def finish_quick_scan_for_state(
     reconcile_scan_cue_candidates(
         adapter, tuple(publication_state.get("_cue_source_candidates") or ()), config,
         file_cache=publication_state.get("file_cache") or {},
-        known_revisions=publication_state.get("_known_cue_revisions"),
+        known_sheets=publication_state.get("_known_cue_sheets"),
     )
     # A startup preparation still running read the library before this scan (FTC-OPS-016): joined, then every
     # header still behind catches up by key (owner, 12-04: no whole-scope rebuild at a scan's end).

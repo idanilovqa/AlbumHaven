@@ -2097,7 +2097,7 @@ def test_full_scan_discovers_cue_without_projecting_it_as_playable_media(tmp_pat
     read_sheets = library_indexing.discover_cue_sources
     monkeypatch.setattr(library_indexing, "discover_cue_sources",
                         lambda *arguments, **options: events.append("sheets") or read_sheets(*arguments, **options))
-    state = {"file_cache": {}, "_load_known_cue_revisions": lambda: events.append("stored") or {}}
+    state = {"file_cache": {}, "_load_known_cue_sheets": lambda: events.append("stored") or {}}
     file_cache, _ = library_indexing.scan_library_file_cache(
         state,
         roots=[tmp_path],
@@ -2108,7 +2108,7 @@ def test_full_scan_discovers_cue_without_projecting_it_as_playable_media(tmp_pat
     )
 
     # An edit stored after the sheets were read must be told apart from one the scan has read.
-    assert events == ["stored", "sheets"] and state["_known_cue_revisions"] == {}
+    assert events == ["stored", "sheets"] and state["_known_cue_sheets"] == {}
     assert set(file_cache) == {str(audio)}
     [candidate] = state["_cue_source_candidates"]
     assert candidate.root_id == "main"

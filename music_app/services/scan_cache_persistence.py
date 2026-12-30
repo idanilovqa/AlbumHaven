@@ -340,10 +340,11 @@ def _log_skipped_cue_source(source_identity: str, reason: object) -> None:
     _LOGGER.warning("CUE source skipped: %s (%s)", source_identity or "unnamed CUE source", reason)
 
 
-_ACTIVE_CUE_REVISIONS_SQL = """
-    /* cue_active_revisions */
+_ACTIVE_CUE_SHEETS_SQL = """
+    /* cue_active_sheets */
     select coalesce(nullif(root.metadata ->> 'root_id', ''), root.id::text) as root_id,
-           program.source_kind, program.source_identity, program.revision_sha256
+           program.source_kind, program.source_identity, program.revision_sha256,
+           program.source_status = 'offline' as is_offline
     from app.bootstrap_owners owner
     join library.libraries lib
       on lib.owner_account_id = owner.account_id
@@ -1119,37 +1120,37 @@ class PostgresScanCacheAdapter:
         new = tuple(track_id for track_id in persisted_ids if track_id not in set(preserved))
         return CueReconciliationResult(tuple(sorted(preserved)), tuple(sorted(new)), retired_ids, revision)
 
-    def load_active_cue_revisions(self) -> dict[tuple[str, str, str], str]:
-        """The active CUE sheets' revisions by root, kind and place."""
+    def load_active_cue_sheets(self) -> dict[tuple[str, str, str], tuple[str, bool]]:
+        """The active CUE sheets by root, kind and place: each one's revision, and whether its file is missing."""
         with self._connect_to_database() as connection:
-            rows = connection.execute(_ACTIVE_CUE_REVISIONS_SQL).fetchall()
+            rows = connection.execute(_ACTIVE_CUE_SHEETS_SQL).fetchall()
         return {
-            (str(row["root_id"]), str(row["source_kind"]), str(row["source_identity"])): str(row["revision_sha256"])
+            (str(row["root_id"]), str(row["source_kind"]), str(row["source_identity"])):
+                (str(row["revision_sha256"]), bool(row["is_offline"]))
             for row in map(_row_mapping, rows)
         }
 
-    def _cue_revision_stored_meanwhile(self, connection, prepared: tuple, known_revisions) -> str | None:
-        """The sheet's active revision, when it is neither the one known before the file was read nor the one read.
-        Takes the publication lock, so the answer holds until the caller's transaction ends."""
-        root_id, _program, source_kind, source_identity, _source_bytes, revision, *_rest = prepared
+    def _cue_sheet_under_lock(self, connection, prepared: tuple) -> tuple[str, bool] | None:
+        """One sheet as ``load_active_cue_sheets`` gives it, or None without an active one. Takes the publication
+        lock, so the answer holds until the caller's transaction ends."""
+        root_id, _program, source_kind, source_identity, *_rest = prepared
         connection.execute(_inventory_publication_advisory_lock_sql(caller="cue"))
-        active = str(_row_mapping(_first_row(connection.execute(_ACTIVE_CUE_REVISIONS_SQL + """
+        row = _row_mapping(_first_row(connection.execute(_ACTIVE_CUE_SHEETS_SQL + """
               and coalesce(nullif(root.metadata ->> 'root_id', ''), root.id::text) = %(root_id)s
               and program.source_kind = %(source_kind)s and program.source_identity = %(source_identity)s
         """, {
             "root_id": root_id, "source_kind": source_kind, "source_identity": source_identity,
-        }))).get("revision_sha256") or "")
-        known = known_revisions.get((root_id, source_kind, source_identity))
-        return active if active and active not in (known, revision) else None
+        })))
+        return (str(row["revision_sha256"]), bool(row["is_offline"])) if row else None
 
     def reconcile_cue_sources(
         self, *, root_id: str, candidates: tuple[object, ...], changed_paths: tuple[str, ...] = (),
-        known_revisions: Mapping[tuple[str, str, str], str] | None = None,
+        known_sheets: Mapping[tuple[str, str, str], tuple[str, bool] | None] | None = None,
         read_again: Callable[[object], tuple[object, ...]] | None = None,
     ) -> tuple[CueReconciliationResult, ...]:
         """Store CUE sheets read from their files. A scan stores its sheets long after reading them, so it passes the
-        revisions it knew before: a sheet stored since then is read once more, and left as it is when it was
-        stored yet again. The next scan settles that one."""
+        sheets it knew before: one stored, removed or gone offline since then is read once more, and left as it is
+        when it changed yet again. The next scan settles that one."""
         prepared = []
         for candidate in candidates:
             try:
@@ -1157,7 +1158,7 @@ class PostgresScanCacheAdapter:
             except ValueError as error:
                 _log_skipped_cue_source(str(getattr(candidate, "source_identity", "") or ""), error)
         written: list[CueReconciliationResult] = []
-        stored_meanwhile: dict[tuple[str, str, str], str] = {}
+        changed_meanwhile: dict[tuple[str, str, str], tuple[str, bool] | None] = {}
         if prepared:
             # One connection writes every program, each in its own transaction. One CUE that cannot be persisted
             # (its audio not indexed in this pass, say) is rolled back and logged; it never fails the pass
@@ -1165,25 +1166,30 @@ class PostgresScanCacheAdapter:
             with self._connect_to_database() as connection:
                 for item in prepared:
                     try:
-                        if known_revisions is not None and (
-                            active := self._cue_revision_stored_meanwhile(connection, item, known_revisions)
-                        ):
-                            connection.rollback()
-                            stored_meanwhile[item[0], item[2], item[3]] = active
-                            continue
+                        if known_sheets is not None:
+                            sheet = (item[0], item[2], item[3])
+                            stored = self._cue_sheet_under_lock(connection, item)
+                            # An embedded sheet gets no second look, and storing one of two copies of a sheet
+                            # switches the other off: without an active version it is stored as read.
+                            if stored not in (known_sheets.get(sheet), (item[5], False)) and (
+                                stored is not None or item[2] == "external"
+                            ):
+                                connection.rollback()
+                                changed_meanwhile[sheet] = stored
+                                continue
                         written.append(self._write_cue_program_revision(connection, item))
                     except ValueError as error:
                         connection.rollback()
                         _log_skipped_cue_source(item[3], error)
-        if stored_meanwhile and read_again is None:
+        if changed_meanwhile and read_again is None:
             _LOGGER.info("CUE sheets changed again while the scan stored them; left for the next scan: %d",
-                         len(stored_meanwhile))
-        elif stored_meanwhile:
+                         len(changed_meanwhile))
+        elif changed_meanwhile:
             written.extend(self.reconcile_cue_sources(
-                root_id=root_id, known_revisions=stored_meanwhile,
+                root_id=root_id, known_sheets=changed_meanwhile,
                 candidates=tuple(
                     current for candidate in candidates
-                    if (str(root_id).strip(), candidate.source_kind, candidate.source_identity) in stored_meanwhile
+                    if (str(root_id).strip(), candidate.source_kind, candidate.source_identity) in changed_meanwhile
                     for current in read_again(candidate)
                 ),
             ))

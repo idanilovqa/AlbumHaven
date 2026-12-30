@@ -194,8 +194,9 @@ returns void language sql set search_path = pg_catalog as $$
 $$;
 
 -- The answer the album's decision now contradicts: about another release, or where the library owner chose.
+-- No default for the row: PostgreSQL 18.7 and later refuse to change a table that a function's default names.
 create or replace function library.retire_album_research(changed_library_id bigint, changed_album_key text,
-  kept library.local_album_musicbrainz_releases default null)
+  kept library.local_album_musicbrainz_releases)
 returns void language sql set search_path = pg_catalog as $$
   update library.research_answers answers set is_current = false
   where answers.library_id = changed_library_id and answers.album_key = changed_album_key
@@ -211,7 +212,7 @@ returns trigger language plpgsql security definer set search_path = pg_catalog a
 declare wanted smallint;
 begin
   if tg_op = 'DELETE' then
-    perform library.retire_album_research(old.library_id, old.album_key);
+    perform library.retire_album_research(old.library_id, old.album_key, null::library.local_album_musicbrainz_releases);
     return null;
   end if;
   perform library.retire_album_research(new.library_id, new.album_key, new);
@@ -232,7 +233,7 @@ create trigger local_album_musicbrainz_releases_research
 create or replace function library.retire_research_of_unlinked_album()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
-  perform library.retire_album_research(new.library_id, new.album_key);
+  perform library.retire_album_research(new.library_id, new.album_key, null::library.local_album_musicbrainz_releases);
   return null;
 end $$;
 

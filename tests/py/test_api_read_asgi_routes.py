@@ -3768,6 +3768,24 @@ def test_asgi_album_details_preserves_statuses_and_client_surface(app, monkeypat
     assert detail_calls == [("missing", "private_web"), ("album-1", "tv")]
 
 
+@pytest.mark.parametrize(("owner", "labels", "shown"), [
+    (True, ["Missing year", "MusicBrainz has no info"], ["Missing year", "MusicBrainz has no info"]),
+    (False, ["Missing year", "MusicBrainz has no info"], ["Missing year"]),
+    (False, ["MusicBrainz has no info"], None),
+])
+def test_asgi_album_details_names_musicbrainz_labels_to_the_library_owner_alone(app, monkeypatch, owner, labels, shown):
+    """As Problematic Files does: another listener sees the album's other labels, and no mark for these alone."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    _postgres_album_details_route(monkeypatch, asgi_read_routes, lambda album_key, **_surface: {
+        "album_key": album_key, "problem_labels": list(labels)})
+    monkeypatch.setattr(asgi_read_routes, "_is_current_library_owner", lambda _actor: owner)
+    status, _headers, body = _run_asgi_request(
+        _make_asgi_app(), "GET", "/album-details", query={"album_key": "album-1"})
+    assert status == 200
+    assert _decode_json(body)["album"].get("problem_labels") == shown
+
+
 def test_asgi_album_details_uses_postgres_repository_when_library_browse_is_postgres(
     asgi_app,
     app,

@@ -3693,9 +3693,14 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     .reduce((total, group) => total + group.tracks.reduce((seconds, track) => (
       seconds + (Number.isFinite(track.durationSeconds) ? Math.max(0, track.durationSeconds) : 0)
     ), 0), 0);
+  const problemLabels = Array.isArray(album?.problem_labels) ? album.problem_labels : [];
   return buildAlbumTrackTableHtml({
     groups: componentGroups,
     albumRating: albumPreference.rating ?? null,
+    // The album's own Problematic Files labels: the table's header carries their "!".
+    albumProblem: problemLabels.length
+      ? { reasons: problemLabels, trackPath: componentGroups.flatMap((group) => group.tracks || []).map((track) => track.path).find(Boolean) || '' }
+      : null,
 
     multiDisc: discGroups.length > 1,
     perDiscLengths: hasNamedLaterDisc,

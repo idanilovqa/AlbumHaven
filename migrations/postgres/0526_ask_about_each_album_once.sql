@@ -94,7 +94,7 @@ end $$;
 create or replace function library.retire_research_of_unlinked_album()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
-  perform library.retire_album_research(new.library_id, new.album_key);
+  perform library.retire_album_research(new.library_id, new.album_key, null::library.local_album_musicbrainz_releases);
   perform library.group_album_for_research(new.library_id, new.album_key, null);
   return null;
 end $$;

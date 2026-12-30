@@ -9,7 +9,7 @@ alter table library.research_answers add column if not exists proposed_release_g
 
 -- 0500's function, which keeps such an answer.
 create or replace function library.retire_album_research(changed_library_id bigint, changed_album_key text,
-  kept library.local_album_musicbrainz_releases default null)
+  kept library.local_album_musicbrainz_releases)
 returns void language sql set search_path = pg_catalog as $$
   update library.research_answers answers set is_current = false
   where answers.library_id = changed_library_id and answers.album_key = changed_album_key
@@ -39,12 +39,12 @@ create or replace function library.queue_research_of_decision()
 returns trigger language plpgsql security definer set search_path = pg_catalog as $$
 begin
   if tg_op = 'DELETE' then
-    perform library.retire_album_research(old.library_id, old.album_key);
+    perform library.retire_album_research(old.library_id, old.album_key, null::library.local_album_musicbrainz_releases);
     return null;
   end if;
   if tg_op = 'UPDATE' and old.decision_source = 'manual'
      and (old.release_group_mbid, old.release_mbid) is distinct from (new.release_group_mbid, new.release_mbid) then
-    perform library.retire_album_research(new.library_id, new.album_key);
+    perform library.retire_album_research(new.library_id, new.album_key, null::library.local_album_musicbrainz_releases);
   else
     perform library.retire_album_research(new.library_id, new.album_key, new);
   end if;

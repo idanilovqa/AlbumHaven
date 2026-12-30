@@ -1581,3 +1581,19 @@ test('line 1 holds the title and its transliteration at every width; the transla
   // The line never breaks between the title and the dot, so the wrap cannot leave the Latin form a line of its own.
   assert.match(phone, /\.album-track-table__transliteration > \[aria-hidden="true"\]::before \{ content: '\\2060'; \}/);
 });
+
+test('the table header carries the album\'s Problematic Files "!" on its right, naming its labels; none without labels', () => {
+  const context = loadTrackTable();
+  const groups = [{ tracks: [{ path: 'C:/Music/Album/01.flac', title: 'One', trackNumber: 1, duration: '3:00' }] }];
+  const html = context.buildAlbumTrackTableHtml({ groups,
+    albumProblem: { reasons: ['Discogs: Missing the album', 'MBID: Album <not> found'], trackPath: 'C:/Music/Album/01.flac' } });
+  const header = /<div class="album-track-table__header"><span class="album-track-table__header-actions">(.*?)<\/span><\/div><div class="album-track-table__frame">/s.exec(html);
+  assert.ok(header, html.slice(0, 600));
+  // The very "!" a track row carries: same class, same opener, the album's first track as its target.
+  assert.match(header[1], /^<button class="track-problem-link" type="button" data-open-track-problematic="1" data-track-path="C:\/Music\/Album\/01\.flac"/);
+  assert.match(header[1], /title="Discogs: Missing the album, MBID: Album &lt;not&gt; found\. Open this album in Problematic Files"/);
+  assert.match(header[1], /aria-label="Open this album in Problematic Files: Discogs: Missing the album, MBID: Album &lt;not&gt; found"/);
+  for (const albumProblem of [undefined, null, { reasons: [], trackPath: 'C:/Music/Album/01.flac' }, { reasons: ['Missing year'], trackPath: '' }]) {
+    assert.doesNotMatch(context.buildAlbumTrackTableHtml({ groups, albumProblem }), /album-track-table__header/);
+  }
+});

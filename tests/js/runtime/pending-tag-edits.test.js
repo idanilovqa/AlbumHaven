@@ -207,6 +207,26 @@ test('bounded interaction: a retry pass sends one status request per 500 waiting
     budgets: { requests: 3, timers: 1, renderCommits: 1 },
     growth: { metric: 'requests', largeMinusSmallMax: 2 },
   });
+
+  // A page load asks about all failed saves the server may still finish in one request, once, and about nothing else.
+  const pageLoad = async (count, fields) => {
+    const page = loadPendingTagEdits({
+      answers: ({ ids }) => ({ status: 200, body: { ok: true, invalid: [], requests: Object.fromEntries(
+        ids.map((id) => [id, { found: true, status: 'recovery_failed' }])) } }),
+      stored: Array.from({ length: count }, (_, index) => (
+        { id: `failed-${index}`, payload, state: 'failed', created_at: 1, ...fields })),
+    });
+    const timers = page.timers.length;
+    if (timers) await page.runNext();
+    assert.equal(page.timers.length, 0, 'saves older than a day are not asked about again on this page');
+    assert.equal(page.api.list().length, count);
+    return { timers, asked: page.requests.map(([, url, body]) => [url, body.ids.length]) };
+  };
+  for (const count of [1, 50]) {
+    assert.deepEqual(await pageLoad(count, { may_finish: true }), { timers: 1, asked: [[STATUS_URL, count]] });
+  }
+  assert.deepEqual(await pageLoad(0, {}), { timers: 0, asked: [] }, 'an empty queue sends nothing');
+  assert.deepEqual(await pageLoad(50, {}), { timers: 0, asked: [] }, 'saves the server refused are not asked about');
 });
 
 // Owner (2026-11-23): a save whose files are written is saved; while the library catches up ("finishing"),

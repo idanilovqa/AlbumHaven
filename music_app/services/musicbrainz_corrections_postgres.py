@@ -125,7 +125,9 @@ _DECIDED_AS = DECISIONS | {"redo"}
 # the albums where such a change applied by itself).
 # 23: letters of another script in a Latin word are the ones they look like, and a symbol for a plain word waits
 # (musicbrainz_rules_refresh marks the albums with such a change, once per library).
-COMPARE_RULES_VERSION = 23
+# 24: a name that differs in capitals alone applies on every match, an ambiguous one too, and is no part of a track order
+# (musicbrainz_rules_refresh marks the albums where such a change waits, once per library).
+COMPARE_RULES_VERSION = 24
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
 # from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a

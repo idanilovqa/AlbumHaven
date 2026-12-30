@@ -1,6 +1,8 @@
 jinja2
 markupsafe
 fastapi==0.115.6
+# 4.17.0 leaves worker threads running after their loop ends, and a stalled cover save waits for its thread.
+anyio==4.16.0
 uvicorn
 websockets
 mutagen

@@ -39,12 +39,14 @@ test('FTC-MBID-063 a kind of the Edits Queue whose read fails once fills in by i
   const faults = await refuseEditsQueueKinds({ [FAILS_ONCE]: 1, [KEEPS_FAILING]: null });
   try {
     await settingsModalAppBarActions.openSettings();
+    const loadingLines = await utilityEditsQueueActions.watchLoadingLines();
     await utilityTabBarActions.openTab('edits-queue');
     await utilityEditsQueueActions.waitForFirstChanges();
 
     await stepLogger.step('The kind refused once shows its changes, and nothing says it failed', async () => {
       await tab.kindSummary(FAILS_ONCE).scrollIntoViewIfNeeded();
       await expect(tab.kindRows(FAILS_ONCE)).toHaveCount(CHANGES, { timeout: 30000 });
+      expect(await loadingLines(), 'one text from the click to the last rows').toEqual(['Loading the Edits Queue…']);
       await expectNoMessage('for a read that failed once');
       expect(refused(FAILS_ONCE), 'its first read was refused').toBe(1);
       await expect(tab.kindReadAgainButton(FAILS_ONCE)).toHaveCount(0);
@@ -55,7 +57,7 @@ test('FTC-MBID-063 a kind of the Edits Queue whose read fails once fills in by i
       await expect(tab.kindReadAgainButton(KEEPS_FAILING)).toBeVisible({ timeout: 30000 });
       await expectNoMessage('for a read that keeps failing');
       await expect(tab.kindGroup(KEEPS_FAILING)).toContainText('These changes could not be loaded.');
-      await expect(tab.kindGroup(KEEPS_FAILING).getByText('Loading…')).toBeHidden();
+      await expect(tab.kindGroup(KEEPS_FAILING).locator(tab.selectors.kindLoading)).toHaveCount(0);
       await expect(tab.kindRows(KEEPS_FAILING)).toHaveCount(0);
       expect(refused(KEEPS_FAILING), 'it was tried once more before that').toBe(2);
     });

@@ -318,7 +318,7 @@ def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
     return {"albums": [{**{field: album.get(field) for field in ("album_key", "album_title", "artist_name", "year",
                                                                   "cover_path", "source", "release_mbid",
                                                                   "discogs_release_id", "track_count",
-                                                                  "folder_name")},
+                                                                  "folder_name", "sort_title")},
                         "rows": _queue_rows(album.get("rows"))} for album in albums],
             "next_after": _cursor_text((albums[-1]["sort_title"], albums[-1]["album_key"]))
             if page.get("more") and albums else None}

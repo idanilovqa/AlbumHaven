@@ -35,9 +35,27 @@ export const BEHIND = [
   ['Lumi Strandvik', 'Birch Telegraph', [['White Relay', 23], ['Snowed Under Ada', 27]]],
 ].map(([artist, album, songs]) => ({ artist, album, songs, year: '1998' }));
 
-// The matcher finds the release and waits with its answer: held, no join is stored.
+// Started while the scan runs. As soon as the scan has stored the two albums, an uncommitted record of each is
+// written, so that the matcher, which asks MusicBrainz first, waits with its own answer for just these two. A lock on
+// the whole table would hold up the scan as well. Taken back on release.
 export const holdJoinDecision = () => holdStructuralSavePersistence({
-  lockSql: 'LOCK TABLE library.album_bonus_joins IN SHARE MODE;',
+  lockSql: `DO $hold$
+    DECLARE held integer; deadline timestamptz := clock_timestamp() + interval '14 seconds';
+    BEGIN
+      LOOP
+        INSERT INTO library.album_bonus_joins (library_id, bonus_album_key, state, reason, bonus_track_ids,
+                                               bonus_signature)
+        SELECT albums.library_id, albums.album_key, 'apart', 'uncertain_match', '{}'::bigint[], 'held by a test'
+        FROM library.local_albums albums JOIN library.local_artists artists ON artists.id = albums.artist_id
+        WHERE artists.name = '${ARTIST}';
+        GET DIAGNOSTICS held = ROW_COUNT;
+        EXIT WHEN held = ${TWO_DISCS.albums.length};
+        IF held > 0 THEN RAISE EXCEPTION 'The scan stored % of the albums', held; END IF;
+        IF clock_timestamp() > deadline THEN RAISE EXCEPTION 'The scan stored no album of the two folders'; END IF;
+        PERFORM pg_sleep(0.02);
+      END LOOP;
+    END $hold$;`,
+  releaseSql: 'ROLLBACK;',
 });
 
 const CONNECT = `
@@ -57,8 +75,11 @@ WAITING = """select count(*) as jobs from ops.metadata_enrichment_jobs jobs
 // Returns once the matcher waits to store its answer, with the four other artists' jobs queued behind it.
 const QUEUE_BEHIND = `${CONNECT}
 from datetime import datetime, timezone
-HELD = """select 1 from pg_locks where relation = 'library.album_bonus_joins'::regclass and not granted
-          and database = (select oid from pg_database where datname = current_database())"""
+# A connection that writes the joins and waits for another transaction to end: the matcher, for the held records.
+HELD = """select 1 from pg_locks waits join pg_locks writes on writes.pid = waits.pid
+          where waits.locktype = 'transactionid' and not waits.granted and writes.granted
+            and writes.relation = 'library.album_bonus_joins'::regclass and writes.mode = 'RowExclusiveLock'
+            and writes.database = (select oid from pg_database where datname = current_database())"""
 with connect() as connection:
     deadline = time.time() + float(sys.argv[3])
     while connection.execute(HELD).fetchone() is None:

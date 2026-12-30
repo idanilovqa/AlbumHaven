@@ -41,13 +41,12 @@ test('FTC-MBID-078 two folders the matcher finds to be the two discs of one rele
   await managedAppLifecycle.stop();
   try {
     fixture = await createTaggedAlbums('disc-join-time', [...albums, ...BEHIND]);
-    decision = await holdJoinDecision();
   } finally {
     await managedAppLifecycle.restart();
   }
   await galleryActions.goto();
   await galleryActions.waitForGalleryReady();
-  await appBarActions.triggerFullRescanAndWait();
+  await appBarActions.triggerFullRescanAndWait({ onScanBusy: async () => { decision = await holdJoinDecision(); } });
   await appBarActions.waitForScanAndCoverRefreshIdle();
 
   const frames = new GalleryStructureFrames(page);

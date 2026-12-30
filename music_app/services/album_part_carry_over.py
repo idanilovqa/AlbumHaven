@@ -313,9 +313,15 @@ _COVER_KEYS = ("cover_selection_origin", "cover_selection_provenance", "selected
                "local_cover_width", "local_cover_height", "cover_selection_repair_previous", "absent_cover",
                "followed_cover", "selected_covers", "selected_covers_revision", "selected_covers_last_request")
 _COVER_ARRAY = "array[" + ", ".join(f"'{key}'" for key in _COVER_KEYS) + "]::text[]"
-# The fields as they are stored: a saved order of covers keeps its empty values.
+# The fields as they are stored: a saved order of covers keeps its empty values. The part's last save is not the
+# album's, and the order takes a revision neither album had: a save that is open on the album must see the change.
+_REVISION = """case when jsonb_typeof({0}.metadata -> 'selected_covers_revision') = 'number'
+           then ({0}.metadata ->> 'selected_covers_revision')::numeric else 0 end"""
 _COVER_OBJECT = f"""(select coalesce(jsonb_object_agg(field.key, field.value), '{{}}'::jsonb)
-           from jsonb_each(part.metadata) as field where field.key = any({_COVER_ARRAY}))"""
+           from jsonb_each(part.metadata - 'selected_covers_last_request') as field
+           where field.key = any({_COVER_ARRAY}))
+          || case when part.metadata ? 'selected_covers' then jsonb_build_object('selected_covers_revision',
+               1 + greatest({_REVISION.format("part")}, {_REVISION.format("base")})) else '{{}}'::jsonb end"""
 
 ARTWORK_ON_JOIN_SQL = f"""insert into library.local_album_additional_artworks
     select (jsonb_populate_record(null::library.local_album_additional_artworks,

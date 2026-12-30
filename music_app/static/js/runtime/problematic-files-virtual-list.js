@@ -304,6 +304,8 @@
     let forcedOffset = null;
     // Where the list stands, read for all lists drawn together before any of them mounts a row (see renderTogether).
     let knownPlace = null;
+    // Where the list last stood while it was drawn.
+    let seenPlace = null;
     const getStride = () => (
       horizontal ? Math.min(240, Math.max(1, Number(list.clientWidth) * 0.78)) + 8 : rowStride
     );
@@ -319,8 +321,12 @@
           ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
           : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
       }
+      // Not drawn (its window is closed), a list has no place: read as the top of the screen, every list of the page
+      // would mount a whole screen of rows, to drop them one list after another when the window opens again.
+      if (seenPlace && list.getClientRects?.().length === 0) return seenPlace;
       const { top } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
-      return { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
+      seenPlace = { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
+      return seenPlace;
     };
     const mountedRange = ({ offset, viewport, reach = viewport }) => (
       calculateRange({ count: items.length, offset, viewport: reach, stride: getStride(), overscan }));

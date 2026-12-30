@@ -55,6 +55,7 @@ from music_app.services.library_browse_postgres import (
     schedule_musicbrainz_correction_refresh,
 )
 from music_app.services.problematic_albums import (
+    drop_problematic_albums_payload_cache,
     invalidate_problematic_albums_payload_cache,
 )
 from music_app.services.utility_rules import invalidate_utility_rules_payload_cache
@@ -214,6 +215,26 @@ def invalidate_targeted_cover_projections(
     the Postgres projections that do."""
     _mark_targeted_albums(library_state, revision=revision, affected_album_keys=affected_album_keys)
     drop_in_memory_cover_payloads(library_state)
+
+
+def invalidate_shown_value_projections(
+    library_state: dict[str, object],
+    config: dict[str, object],
+    *,
+    affected_album_keys: tuple[str, ...],
+) -> None:
+    """Follow albums whose shown values changed (a decision on a correction, a Latin title). No tag, file or membership
+    did, and the Rules, the duplicates and the artists' alias maps read none of these values: they stay built. The
+    database marked the albums; each indexed projection evaluates those marks alone."""
+    _mark_targeted_albums(library_state, revision=0, affected_album_keys=affected_album_keys)
+    drop_problematic_albums_payload_cache(library_state)
+    if not str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
+        return
+    queue_journaled_relation_drain(config)
+    if library_browse_postgres_is_effective(config):
+        repository = PostgresLibraryBrowseRepository(config)
+        problematic_index.queue_maintenance(repository)
+        repository.queue_utility_projection_prewarm("loose-tracks")
 
 
 def _announce_missing_marks(library_state: dict[str, object], config: dict[str, object]):

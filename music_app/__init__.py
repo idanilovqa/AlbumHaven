@@ -560,6 +560,7 @@ def create_asgi_app():
         file_metadata_repair_required_on_startup,
         hydrate_runtime_scan_metadata_on_startup,
         recover_runtime_library_persistence_on_startup,
+        invalidate_shown_value_projections,
         invalidate_targeted_library_projections,
         queue_watcher_cover_refresh_for_track_paths_for_state,
         start_background_refresh_for_state,
@@ -1015,12 +1016,10 @@ def create_asgi_app():
                 # refresh compares stored rows alone, so it runs with enrichment off too.
                 enable_background_correction_refresh(
                     runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL"),
-                    # Corrected values feed search and the gallery: the existing targeted
-                    # invalidation drops their caches and Problematic Files'.
-                    on_change=lambda album_keys: invalidate_targeted_library_projections(
-                        runtime.library_state, runtime.config,
-                        revision=int(runtime.library_state.get("inventory_mutation_revision") or 0),
-                        affected_album_keys=tuple(album_keys)),
+                    # Corrected values feed search, the gallery and Problematic Files, and nothing built of the
+                    # whole library.
+                    on_change=lambda album_keys: invalidate_shown_value_projections(
+                        runtime.library_state, runtime.config, affected_album_keys=tuple(album_keys)),
                     # After the first pages, like the relation warm-up.
                     after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS,
                 )

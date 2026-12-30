@@ -442,7 +442,9 @@ function initCompactPlayer() {
   els.play?.addEventListener('click', () => togglePlayerPlayback());
   els.previous?.addEventListener('click', () => playCompactQueueOffset(-1));
   els.next?.addEventListener('click', () => playCompactQueueOffset(1));
-  const openCurrentAlbumDetails = () => {
+  const openCurrentAlbumDetails = event => {
+    // A pointer leaves no focus behind, or the next key would highlight the control.
+    if (event.detail > 0) event.currentTarget.blur();
     void openPlayerTrackAlbum(state.player.current, { coverLightboxGallery: false, foreground: true });
   };
   els.albumLink?.addEventListener('click', openCurrentAlbumDetails);
@@ -457,19 +459,22 @@ function initCompactPlayer() {
       }, 300);
       return;
     }
-    if (!shouldOpenCompactPlayerAlbum({ style: compactPlayerPresentation, eventType: event.type, detail: event.detail })) return;
-    openCurrentAlbumDetails();
+    if (!shouldOpenCompactPlayerAlbum({ style: compactPlayerPresentation, eventType: event.type, detail: event.detail })) {
+      els.cover.blur();
+      return;
+    }
+    openCurrentAlbumDetails(event);
   });
   els.cover?.addEventListener('dblclick', event => {
     clearCompactPlayerArtClick();
     event.preventDefault();
-    openCurrentAlbumDetails();
+    openCurrentAlbumDetails(event);
   });
   els.cover?.addEventListener('keydown', event => {
     if (['docked', 'rail_artbox'].includes(compactPlayerPresentation) && event.key === 'ArrowUp') {
       event.preventDefault();
       clearCompactPlayerArtClick();
-      openCurrentAlbumDetails();
+      openCurrentAlbumDetails(event);
     }
   });
   const revealArt = visible => {

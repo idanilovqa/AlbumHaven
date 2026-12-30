@@ -155,8 +155,19 @@ test('compact pending navigation refreshes button bounds and cannot step past th
   assert.equal(controls.previous.disabled, false);
 });
 
+test('a song that does not start gives the cursor its old place back, also while a song of another queue plays', async t => {
+  const { context, starts, settle } = loadQueueController(t, 1);
+  context.state.player.current = { path: 'elsewhere.flac' };
+  context.playCompactQueueOffset(1);
+  assert.equal(starts[0].track.path, 'C.flac');
+  assert.equal(context.state.player.playbackQueue.currentIndex, 2);
+  await settle(0, new Error('did not start'));
+  assert.equal(context.state.player.playbackQueue.currentIndex, 1);
+});
+
 test('compact navigation passes a song the phone left out of its queue, and Next is disabled where none follows', t => {
   const { context, starts, controls } = loadQueueController(t);
+  context.androidNativeQueueLeavesSongsOut = () => true;
   context.isLeftOutOfAndroidNativeQueue = track => track.path === 'B.flac' || track.path === 'D.flac';
   context.syncCompactPlayerUi();
   assert.equal(controls.next.disabled, false);

@@ -478,6 +478,10 @@ function isLeftOutOfAndroidNativeQueue(track) {
   return androidNativePlayback.leftOut.has(androidNativeReferenceIdentity(track));
 }
 
+function androidNativeQueueLeavesSongsOut() {
+  return androidNativePlayback.leftOut.size > 0;
+}
+
 // The web's own track identity (`getTrackIdentity`, which decides "same track" for a listen),
 // hashed to 64 opaque bits, so Android tells a refreshed reference from another track without a path.
 function androidNativeListenKey(item) {

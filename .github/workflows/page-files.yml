@@ -1,0 +1,38 @@
+name: Page files
+on:
+  push:
+    branches: [claude/musicbrainz-page-files]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build every level
+        shell: bash
+        run: |
+          set -euo pipefail
+          for x in 3:762e15b6a7e279172072c860c9ed070c15557fd2 4:54d83d6f710ddc6777d242c40e910e56b50246b1 5:e3a0db8a68f0df6e5dc26abc9ada6fde0aa77b37 6:63a4aced6db721293e98337338730970082d2f4c 7:53f83019a1ba717cda90c6b0366914f570cd7daf 8:a744e323390897d5f70f4d8f4334826eb55b5c51 9:f944f6c075f8ccafe3aad9e2bfed13ab89237a5e ; do
+            n="${x%%:*}"; git checkout -q -f "${x#*:}"
+            [ -d node_modules/acorn ] || npm install --no-save --ignore-scripts acorn@8.15.0 >/dev/null
+            node scripts/component-manifest.cjs --write
+            node scripts/build-runtime-bundle.cjs
+            c=$(node -p "require('./scripts/build-runtime-bundle.cjs').RUNTIME_SCRIPT_PATHS.length")
+            sed -i -E "s/bundledScriptCount: [0-9]+/bundledScriptCount: $c/" music_app/static/app.js
+            node --test tests/js/runtime/app-loader-bundle.test.js tests/js/runtime/component-manifest.test.js tests/js/runtime-bundle-comments.test.js > "/tmp/t$n" 2>&1 && echo "level $n tests pass" || { echo "level $n tests fail"; grep -E "^✖|Error" "/tmp/t$n" | sort -u | head -20; }
+            git diff --name-only | while read -r f; do mkdir -p "out/$n/$(dirname "$f")"; cp "$f" "out/$n/$f"; done
+            echo "level $n: $(git diff --name-only | tr '\n' ' ')"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: page-files
+          path: out
+          retention-days: 3

@@ -572,9 +572,10 @@ function editsQueueRowActionOff(row, action) {
     || (writesFile && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true);
 }
 
-// The word a row's state is told by, before its buttons; a phone's rows leave it out (utilities.css).
-const buildEditsQueueStateHtml = (row) => `<span class="edits-queue-row-state">${
-  buildStatusBadgeHtml({ label: row.state === 'pending' ? 'Waiting' : MUSICBRAINZ_ROW_STATES[row.state] || 'Applied', size: 'small' })}</span>`;
+// The word a row's state is told by: plain text, as nothing there is pressed, before the row's buttons. A phone's rows
+// leave it out there (utilities.css).
+const editsQueueStateWord = (row) => (row.state === 'pending' ? 'Waiting' : MUSICBRAINZ_ROW_STATES[row.state] || 'Applied');
+const buildEditsQueueStateHtml = (row) => `<span class="edits-queue-row-state">${editsQueueStateWord(row)}</span>`;
 
 // The tags whose two values a row tells apart: what the app shows, and what the file holds.
 const EDITS_QUEUE_TAGS = new Set(['album', 'edition', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total',
@@ -598,7 +599,7 @@ function buildEditsQueueRowActionsHtml(row) {
   }
   // A finished split or conversion has no Undo: its old file has left the library.
   if (row.state === 'finished') {
-    return `<span class="edits-queue-row-actions">${buildStatusBadgeHtml({ label: 'Applied', size: 'small' })}</span>`;
+    return `<span class="edits-queue-row-actions">${buildEditsQueueStateHtml(row)}</span>`;
   }
   // An album in one file is decided from its Split dialog, only where its file change is allowed: a split moves
   // files, a CUE sheet writes one.
@@ -658,7 +659,8 @@ const EDITS_QUEUE_TABLE = {
     { key: 'summary', label: 'Change', visibility: 'mobile' },
     { key: 'actions', label: '', header: 'absent', action: true }],
   headers: 'visible', density: 'compact', overflow: 'local', mobile: 'grouped', mobileColumns: 'minmax(0,1fr) auto',
-  mobileHeaders: 'hidden', frame: 'outline',
+  // The action cell as wide as its column: the states' words line up at its left edge, the buttons at its right.
+  mobileHeaders: 'hidden', frame: 'outline', actionTrackWidth: '100%',
 };
 
 // A broken file that stayed after its approval says why beside its change, and keeps waiting.
@@ -845,10 +847,9 @@ function editsQueueTableRow(row, { moves = false } = {}) {
     : row.found_by === 'sound' ? soundLookupText('loose_track') : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
     : edit;
-  // Beside the change where there is room for it whole; a phone has it after the field.
+  // Under the change; a phone has it after the field, or the state's word where the two do not apply.
   const where = escapeHtml(editsQueueWhereText(row));
-  const changeCell = where ? `<span class="edits-queue-change-line"><span>${change}</span>`
-    + `<span class="edits-queue-where"><span>${where}</span></span></span>` : change;
+  const changeCell = where ? `${change}<span class="edits-queue-where">${where}</span>` : change;
   const selected = editsQueue.selected.has(row.id);
   // A loose track has no number in an album: its title alone names it.
   const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ')
@@ -856,6 +857,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
   // A broken file's row names its track; its change says the rest.
   const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
     : row.fieldLabel || editsQueueFieldLabel(row.field);
+  const phoneField = [escapeHtml(field), where || editsQueueStateWord(row)].filter(Boolean).join(' · ');
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     busyLabel: editsQueueRowSaving(row) ? 'Saving' : '',
@@ -867,11 +869,11 @@ function editsQueueTableRow(row, { moves = false } = {}) {
       // beside its change, so the Move to line hangs from the change.
       summary: moves
         ? `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}`
-          + `${field ? `<span class="edits-queue-row-field"> · ${escapeHtml(field)}</span>` : ''}</div>`
+          + `<span class="edits-queue-row-field"> · ${phoneField}</span></div>`
           + `<div class="edits-queue-row-line edits-queue-row-change">${source}<span class="edits-queue-row-change__text">${change}</span></div>`
         : `<div class="edits-queue-row-line edits-queue-row-title"><span class="edits-queue-row-title__text">`
           + `${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</span>${source}</div>`
-          + `<div class="edits-queue-row-line edits-queue-row-change edits-queue-row-change--field">${field ? `<span class="edits-queue-row-field">${escapeHtml(field)}${where ? ` · ${where}` : ''}</span>` : ''}`
+          + `<div class="edits-queue-row-line edits-queue-row-change edits-queue-row-change--field"><span class="edits-queue-row-field">${phoneField}</span>`
           + `<span class="edits-queue-row-change__text">${change}</span></div>`,
       actions: buildEditsQueueRowActionsHtml(row) } };
 }

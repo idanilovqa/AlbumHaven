@@ -247,12 +247,12 @@ test('one page: every kind is a section, each row shows its own state, with no t
   assert.match(text(html), /Edition or version suffix 3 albums, 5 changes.*Whole albums to review.*Case only 1 album, 1 change/,
     'the kinds waiting for approval first, then those applied automatically');
   const applied = shownRow(html, 'sail out');
-  assert.match(applied, /ui-status-badge[^>]*>Applied</);
+  assert.match(applied, /edits-queue-row-state">Applied</);
   assert.match(applied, /data-edits-queue-row-action="undo"/);
   assert.doesNotMatch(applied, /data-edits-queue-row-action="approve"/, 'an automatic change is only undone');
   const waiting = shownRow(html, 'Lumor (Live)');
   assert.match(waiting, /data-edits-queue-row-action="approve"[^>]*aria-pressed="false"/);
-  assert.match(waiting, /ui-status-badge[^>]*>Waiting</, 'its state\'s word stands before its Approve');
+  assert.match(waiting, /edits-queue-row-state">Waiting</, 'its state\'s word stands before its Approve');
   assert.match(html, /id="edits-queue-auto-submit"/);
   assert.match(text(html), /Write to files \(7\)/);
   assert.deepEqual(requests.map(([, url]) => url), [QUEUE_URL], 'one read');
@@ -718,7 +718,7 @@ test('an Edit Tags save with no answer is listed in its fields\' kinds like any 
   assert.match(text(html), /Other tags 1 album, 1 change/);
   for (const words of ['Sail Away', '1975', 'Chamber Folk']) {
     const row = shownRow(html, words);
-    assert.match(row, /ui-status-badge[^>]*>Applied</, `${words}: Applied`);
+    assert.match(row, /edits-queue-row-state">Applied</, `${words}: Applied`);
     assert.match(row, /data-edits-queue-row-action="undo"/, `${words}: Undo`);
     assert.doesNotMatch(row, /data-edits-queue-row-action="approve"/);
     assert.match(row, /data-cdt-column="change"[^>]*>.*ui-status-badge--small">Manual edit</s, `${words}: marked as the user's own edit`);
@@ -1700,7 +1700,7 @@ test('an undone row offers Redo, which applies its change again: the row reads A
   const { context, detail, requests } = undoneContext([undone, titleRow(6, 'slow tide', 'Slow Tide')], 1);
   await context.loadUtilityEditsQueue(true);
   const row = shownRow(detail.innerHTML, 'quay dusk');
-  assert.match(row, /ui-status-badge[^>]*>Undone<[\s\S]*data-edits-queue-row-action="redo"[^>]*>[\s\S]*?Redo/);
+  assert.match(row, /edits-queue-row-state">Undone<[\s\S]*data-edits-queue-row-action="redo"[^>]*>[\s\S]*?Redo/);
   assert.doesNotMatch(row, /data-edits-queue-row-action="undo"/);
 
   await clickRedo(context, row);
@@ -1709,7 +1709,7 @@ test('an undone row offers Redo, which applies its change again: the row reads A
   assert.deepEqual(posts, [['POST', '/api/musicbrainz/corrections/rows/redo', { section: 'applied', rows: [picked(undone, 'night')] }]]);
   assert.equal(requests.filter(([, url]) => url === QUEUE_URL).length, 1, 'the list stays where it is: only its counts are read again');
   const after = shownRow(detail.innerHTML, 'quay dusk');
-  assert.match(after, /ui-status-badge[^>]*>Applied<[\s\S]*data-edits-queue-row-action="undo"/);
+  assert.match(after, /edits-queue-row-state">Applied<[\s\S]*data-edits-queue-row-action="undo"/);
   assert.doesNotMatch(after, /edits-queue-row--undone|action="redo"/);
 });
 
@@ -2408,7 +2408,7 @@ test('an album in one file lists its written CUE sheet as applied with Undo, and
   assert.match(text(html), /Album in one file: split suggested 1 album, 1 change/);
   const cue = oneFileRow(html, 'tracks');
   assert.match(text(cue), /One file → 3 tracks/);
-  assert.match(cue, /ui-status-badge[^>]*>Written</);
+  assert.match(cue, /edits-queue-row-state">Written</);
   assert.match(cue, /data-edits-queue-row-action="undo"/);
   const split = oneFileRow(html, 'files');
   assert.ok(split, 'the split row');
@@ -2426,7 +2426,7 @@ test('an approved one-file row whose write failed says so after its change, and 
   const split = oneFileRow(detail.innerHTML, 'files');
 
   assert.match(text(split), /One file → 3 files Couldn(&#39;|')t write CUE/, 'after its change, clear of the row\'s buttons');
-  assert.deepEqual(split.slice(split.indexOf('edits-queue-row-actions')).match(/ui-status-badge--small">[^<]*/g), ['ui-status-badge--small">Approved'],
+  assert.deepEqual(split.slice(split.indexOf('edits-queue-row-actions')).match(/edits-queue-row-state">[^<]*|ui-status-badge/g), ['edits-queue-row-state">Approved'],
     'the state\'s word alone beside the buttons');
   assert.match(split, /data-edits-queue-row-action="approve"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*data-edits-queue-row-action="approve"/);
   assert.doesNotMatch(detail.innerHTML, /data-edits-queue-top-action="approve"/,

@@ -62913,7 +62913,7 @@ function buildEditsQueueKindTableHtml(group) {
   const body = editsQueueKindPages(group).length ? buildEditsQueueTableHtml(`edits-queue-${group.kind}`,
     MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueOnlySelected(editsQueueShownRows(editsQueueKindRows(group))))
     : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueShowsUnreadable(group.kind) ? ' hidden' : ''}${
-      room ? ` style="min-height: ${room}px"` : ''}>Loading…</div>`;
+      room ? ` style="min-height: ${room}px"` : ''}>${EDITS_QUEUE_LOADING_TEXT}</div>`;
   return `<div data-edits-queue-kind-body="${escapeHtml(group.kind)}">${body}${buildEditsQueueUnreadableSlotHtml(group.kind)}</div>`;
 }
 
@@ -64005,7 +64005,7 @@ function mergeEditsQueueKinds() {
 function editsQueuePageRows(page, section) {
   return (page.albums || []).flatMap((album) => (album.rows || []).map((row) => {
     const listed = { ...row, section, album_key: album.album_key, album_title: album.album_title, artist_name: album.artist_name,
-      source: album.source, release_mbid: album.release_mbid, discogs_release_id: album.discogs_release_id,
+      sort_title: album.sort_title, source: album.source, release_mbid: album.release_mbid, discogs_release_id: album.discogs_release_id,
       web_page_url: album.web_page_url,
       track_count: album.track_count, folder_name: album.folder_name };
     return { ...listed, id: editsQueueRowId(listed) };
@@ -64371,7 +64371,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
     .then((payload) => {
       if (!payload || !follows()) return;
       const arrived = editsQueuePageRows(payload, section);
-      editsQueue.pages[key] = { rows: [...(more ? previous.rows : []), ...arrived], nextAfter: payload.next_after ?? null,
+      editsQueue.pages[key] = { rows: joinEditsQueueRows(more ? previous.rows : [], arrived), nextAfter: payload.next_after ?? null,
         reached: through && payload.reached === true ? through : null };
       selectEditsQueueArrivedRows(section, kind, arrived);
       renderEditsQueueKind(kind, { ahead });
@@ -64392,7 +64392,8 @@ function readEditsQueueFlatPage(after, through) {
 }
 
 
-function joinEditsQueueFlatRows(rows, arrived) {
+
+function joinEditsQueueRows(rows, arrived) {
   const ids = new Set(rows.map((row) => row.id));
   return [...rows, ...arrived.filter((row) => !ids.has(row.id))];
 }
@@ -64414,7 +64415,7 @@ function loadEditsQueueFlatMore({ through = '', asked = Boolean(through) } = {})
   const read = readEditsQueuePage(() => follows() && state.utility.activeTab === 'edits-queue',
     () => readEditsQueueFlatPage(page.nextAfter, through)).then((next) => {
     if (!next || !follows()) return;
-    editsQueue.pages[key] = { rows: joinEditsQueueFlatRows(page.rows, next.rows), nextAfter: next.nextAfter,
+    editsQueue.pages[key] = { rows: joinEditsQueueRows(page.rows, next.rows), nextAfter: next.nextAfter,
       reached: through && next.reached ? through : null };
     if (editsQueue.view === 'flat') renderEditsQueueKind('flat', { ahead: !through });
   }).then(() => endEditsQueuePageRead(key), () => endEditsQueuePageRead(key, true));
@@ -64458,7 +64459,7 @@ async function fillEditsQueueFlat({ asked = false } = {}) {
         filled.delete(key);
         return;
       }
-      page = { rows: joinEditsQueueFlatRows(page.rows, next.rows), nextAfter: next.nextAfter };
+      page = { rows: joinEditsQueueRows(page.rows, next.rows), nextAfter: next.nextAfter };
       if (page.nextAfter === null || !place || next.reached) break;
     }
 
@@ -64645,6 +64646,8 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   const ids = new Set(rows.map((row) => row.id));
 
   const chosen = editsQueueSelectedRows().some((row) => ids.has(row.id)) ? [...editsQueue.selected] : [];
+
+  const placed = action === 'redo' ? readEditsQueueRedonePlace(rows).catch(() => null) : false;
   let sent = 0;
   let decided = 0;
   for (const body of bodies) {
@@ -64674,28 +64677,95 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   }
   chosen.forEach((id) => editsQueue.selected.delete(id));
   if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
+  const place = await placed;
 
 
 
   const moved = (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
-    || (action === 'redo' && (decided < rows.length || rows.some((row) => row.mode !== 'auto')))
+    || (action === 'redo' && (decided < rows.length || place === null))
     || (action === 'undo' && editsQueue.filter.states.includes('undone') && rows.some((row) => row.section === 'review'));
   if (moved || editsQueueRegroups(rows, ids)) {
     await readEditsQueueAgain();
     return;
   }
-  const next = { approve: 'approved', unapprove: 'pending', undo: 'undone', redo: 'applied' }[action];
   await changeEditsQueueRows((row) => {
     if (!ids.has(row.id)) return [row];
+    const next = action === 'redo' ? editsQueueRedoneState(row)
+      : { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
 
 
-    return (next === 'undone' && row.section === 'review') || !editsQueueFilterKeeps(next) ? [] : [{ ...row, state: next }];
-  }, release);
+    if ((next === 'undone' && row.section === 'review') || !editsQueueFilterKeeps(next)) return [];
+
+    return [{ ...row, state: next, ...(action === 'redo' && next !== 'applied' ? { section: 'review' } : {}) }];
+  }, release, place);
 }
 
 
-async function changeEditsQueueRows(change, release = () => {}) {
+
+const editsQueueRedoneState = (row) => (row.mode === 'auto' ? 'applied' : ['split', 'convert'].includes(row.field) ? 'pending' : 'approved');
+
+
+
+
+async function readEditsQueueRedonePlace(rows) {
+  const moving = rows.filter((row) => editsQueueRedoneState(row) !== 'applied' && editsQueueFilterKeeps(editsQueueRedoneState(row)));
+  if (!moving.length) return false;
+  if (moving.some((row) => row.album_key !== moving[0].album_key)) return null;
+  const [kind, ...others] = [...new Set(moving.map((row) => row.kind))].filter((name) => {
+    const listed = editsQueue.pages[`review:${name}`]?.rows || [];
+    return listed.length && !listed.some((row) => row.album_key === moving[0].album_key);
+  });
+  if (!kind) return false;
+  if (others.length) return null;
+  const after = encodeURIComponent(JSON.stringify([moving[0].sort_title, moving[0].album_key]));
+  const next = await readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=review&after=${after}&limit=1${
+    editsQueueFilterParam()}`);
+  return { kind, before: next.albums?.[0]?.album_key ?? null };
+}
+
+
+function editsQueueRowComesFirst(row, other) {
+  const place = (item) => [Number(item.disc_number || 0), Number(item.track_number || 0), item.field];
+  const [a, b] = [place(row), place(other)];
+  const index = a.findIndex((value, at) => value !== b[at]);
+  return index >= 0 && a[index] < b[index];
+}
+
+
+
+
+function moveEditsQueueRowsBetweenSections(place) {
+  const moved = new Map();
+  EDITS_QUEUE_SECTIONS.forEach((section) => (editsQueue.sections[section] || []).forEach(({ kind }) => {
+    const page = editsQueue.pages[`${section}:${kind}`];
+    const left = (page?.rows || []).filter((row) => row.section !== section);
+    if (!left.length) return;
+    page.rows = page.rows.filter((row) => row.section === section);
+    moved.set(kind, left);
+  }));
+  moved.forEach((rows, kind) => {
+    const [{ section, album_key: album }] = rows;
+    const key = `${section}:${kind}`;
+    if (!(editsQueue.sections[section] || []).some((group) => group.kind === kind)) {
+
+      editsQueue.sections[section] = [...(editsQueue.sections[section] || []), { kind, albums: 0, rows: 0 }];
+      editsQueue.pages[key] = { rows: [], nextAfter: null };
+    }
+    const page = editsQueue.pages[key];
+    if (!page) return;
+    const own = page.rows.filter((row) => row.album_key === album);
+    const at = page.rows.findIndex((row) => row.album_key === (own.length ? album : place?.kind === kind ? place.before : null));
+    const others = page.rows.filter((row) => row.album_key !== album);
+    const together = [...own, ...rows].sort((row, other) => (editsQueueRowComesFirst(row, other) ? -1 : 1));
+    page.rows = at < 0 ? [...others, ...together] : [...others.slice(0, at), ...together, ...others.slice(at)];
+  });
+  if (moved.size) mergeEditsQueueKinds();
+}
+
+
+async function changeEditsQueueRows(change, release = () => {}, place = null) {
   Object.values(editsQueue.pages).forEach((page) => { page.rows = page.rows.flatMap(change); });
+  moveEditsQueueRowsBetweenSections(place);
 
   if (editsQueue.loading) editsQueue.outdated = true;
   release();
@@ -65176,7 +65246,7 @@ async function openEditsQueueFilter() {
   const { menu } = editsQueueFilterParts();
   if (!menu) return;
   menu.hidden = false;
-  editsQueue.filterNote = 'Loading\u2026';
+  editsQueue.filterNote = EDITS_QUEUE_LOADING_TEXT;
   renderEditsQueueFilter();
 
   const answer = await readEditsQueueJson('/api/musicbrainz/corrections/edits/filter').catch(() => null);

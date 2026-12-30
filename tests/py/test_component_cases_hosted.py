@@ -34,7 +34,7 @@ def _component(capsys, label, *grep):
                              text=True, timeout=120)
     assert written.returncode == 0, written.stderr[-800:]
     return _shown(capsys, label, "node", "node_modules/@playwright/test/cli.js", "test",
-                  "--config=playwright.component.config.js", "logHistoryUndo.spec.js", "--retries=0", *grep,
+                  "--config=playwright.component.config.js", "logHistoryUndo.spec.js", "musicbrainzCorrections.spec.js", "--retries=0", *grep,
                   env={"PLAYWRIGHT_COMPONENT_RUN_ID": label})
 
 

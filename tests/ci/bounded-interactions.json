@@ -10393,13 +10393,33 @@
         "js:music_app/static/js/runtime/song-info.js#openSongInfo:event:input"
       ],
       "owners": [
+        "music_app/static/js/runtime/problematic-detail-builders.js",
         "music_app/static/js/runtime/song-info.js"
       ],
       "rules": [
+        "BI-01",
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 0,
+        "domQueries": 7,
+        "domMutations": 2,
+        "nodesCreated": 1
+      },
+      "growth": {
+        "metric": "domQueries",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/song-info.test.js",
+      "testIdentity": "bounded interaction: typing in the link field redraws only its own badge, however many versions the song shows",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; an input already redraws one badge of the field it was typed into. Reverting returns this entry to static proof, which the guard rejects for its input listener."
     },
     {
       "id": "js:runtime/song-info.js#proposeSongInfoTags",

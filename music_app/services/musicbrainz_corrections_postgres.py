@@ -2686,27 +2686,39 @@ _SYNC_SQL = _active_library_cte() + f"""
 """
 
 # Whether the library holds another edition of the given albums and of those they may be an edition of (0766), found
-# by key through the database's own rule. Returns the albums whose flag changed.
+# by key through the database's own rule. An album with none it may be an edition of has no other edition, and only an
+# album whose flag changes is met again. Returns those albums.
 _OTHER_EDITIONS_SQL = """
-    with scope as (
-      select unnest(%(album_ids)s::bigint[]) as id
-      union
-      select partner.id
+    with given as materialized (
+      select albums.id, albums.other_local_edition, partners.ids as partner_ids
       from library.local_albums albums
       left join library.local_album_musicbrainz_releases decision
         on decision.library_id = albums.library_id and decision.album_key = albums.album_key
        and decision.state = 'release'
-      cross join lateral library.local_album_edition_partners(
-        albums.library_id, albums.id, albums.artist_id, albums.title, decision.release_group_mbid) partner(id)
+      cross join lateral (
+        select array_agg(partner.id) as ids
+        from library.local_album_edition_partners(
+          albums.library_id, albums.id, albums.artist_id, albums.title, decision.release_group_mbid) partner(id)
+      ) partners
       where albums.id = any(%(album_ids)s::bigint[])
     ), judged as materialized (
-      select id, library.local_album_has_other_edition(id) as held from scope
+      select id, other_local_edition,
+             case when partner_ids is null then false else library.local_album_has_other_edition(id) end as held
+      from given
+      union all
+      select partner.id, partner.other_local_edition, library.local_album_has_other_edition(partner.id)
+      from (select distinct unnest(partner_ids) as id from given) found
+      cross join lateral (
+        select id, other_local_edition from library.local_albums where id = found.id offset 0
+      ) partner
+      where not exists (select 1 from given where given.id = found.id)
+    ), changing as materialized (
+      select id, held from judged where held is distinct from other_local_edition
     )
     update library.local_albums albums
-    set other_local_edition = judged.held
-    from judged
-    where albums.id = any(array(select id from scope)) and albums.id = judged.id
-      and albums.other_local_edition is distinct from judged.held
+    set other_local_edition = changing.held
+    from changing
+    where albums.id = any(array(select id from changing)) and albums.id = changing.id
     returning albums.album_key;
 """
 

@@ -1030,7 +1030,9 @@ def _nodes(node):
 
 
 def _matches_by_full_join(plan):
-    return any({"old_rows", "new_rows"} <= {child.get("Tuplestore Name") for child in _nodes(node)}
+    # A plan does not name the changed rows it reads, only the join's condition does.
+    return any({"old_rows", "new_rows"} <= set(re.findall(r"\b(?:old|new)_rows\b", node.get("Hash Cond", "")
+                                                          + node.get("Merge Cond", "")))
                for node in _nodes(plan) if node.get("Join Type") == "Full")
 
 

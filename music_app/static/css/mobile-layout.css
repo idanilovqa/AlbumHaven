@@ -889,6 +889,22 @@
   .album-card .rating-row::after { display: none; }
   .album-card .gallery-card-info > .album-meta-row { grid-column: 1 / -1; grid-row: 2; }
   .album-card .gallery-card-info > .chip-row { display: contents; }
+  /* A card's genres sit on its bottom line, left of the length, in the room the track count, the length and the rating
+     leave. Where one card of a row cannot hold its first genre there, every card of the row has a genre line below
+     (fitGalleryCardGenres). A phone list row puts its genres at the right of its tracks line and keeps its height. */
+  .album-card .gallery-card-info > .chip-row > .gallery-card__genre { min-width: 0; }
+  .album-card[data-gallery-display="list"] .gallery-card-info > .chip-row > .gallery-card__genre { grid-column: 2; grid-row: 3; justify-self: end; max-width: 65%; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres { grid-template-columns: auto auto minmax(0, 1fr) auto; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { grid-column: 3; grid-row: 3; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres .album-length { grid-column: 4; }
+  /* Cards in a row keep their genres at the same level (row 32): the bottom line takes the card's spare height and
+     its items sit on its bottom edge. The line is as high as its genre label, whose width never widens a column.
+     A line of genres below others stands 6 px from them: a framed label needs more air than the text lines' 3 px. */
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres { grid-template-rows: auto 1fr auto; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres > .album-meta-row { align-self: start; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info.gallery-card-info--genres :is(.track-count, .album-length, .gallery-card__status-group, .rating-row) { align-self: end; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { align-self: end; height: auto; contain: inline-size; }
+  .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row[data-gallery-genre-line] > .gallery-card__genre { grid-column: 1 / -1; grid-row: 4; margin-top: 3px; }
   .album-card .gallery-card-info .track-count { grid-column: 2; grid-row: 3; }
   .album-card .gallery-card-info .album-length { grid-column: 3; grid-row: 3; justify-self: end; }
   .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .rating-row:not([data-rating-value="0"]))):not(:has(> .gallery-card__status-group > .gallery-card__source-actions)) .track-count { grid-column: 1 / 3; }
@@ -906,6 +922,7 @@
     .album-card .gallery-card-info .album-length { grid-column: 2 / -1; grid-row: 4; }
     .album-card .gallery-card-info:not(:has(> .gallery-card__status-group > .gallery-card__source-actions)) .album-length,
     :is(:root[data-library-source-icons="false"] .album-card:not([data-library-source-scope] *), [data-library-source-scope][data-library-source-icons="false"] .album-card) .gallery-card-info .album-length { grid-column: 1 / -1; }
+    .album-card:not([data-gallery-display="list"]) .gallery-card-info > .chip-row > .gallery-card__genre { grid-column: 1 / 4; grid-row: 4; margin-top: 3px; }
   }
 
   /* Keep gutter width stable; only its initial paint is hidden, for touch and mouse alike, until the first touch,

@@ -164,12 +164,8 @@ function showHomeNoPicture(image) {
   artbox.dataset.albumArtboxState = 'empty';
   image.outerHTML = buildMissingAlbumMarkHtml();
 }
-// A label's colour is its own wherever it stands: on a filter and on a card (button-component.css, ui-tone).
-function homeLabelTone(label) {
-  return `ui-tone ui-tone--${String(label).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
-}
 function buildHomeFilterPillHtml(label, selected, dataAttributes) {
-  return buildFilterPillHtml({ label, selected, className: homeLabelTone(label), dataAttributes });
+  return buildFilterPillHtml({ label, selected, className: 'ui-filter-pill--glow', dataAttributes });
 }
 function formatHomePrice(price, currency) {
   if (!(Number(price) > 0) || !/^[A-Z]{3}$/.test(String(currency || ''))) return '';
@@ -187,9 +183,13 @@ function buildHomeShopTagHtml(shop) {
   const name = String(shop.shop || '') || 'the shop';
   return `<a class="home-shop-tag" href="${escapeHtml(shop.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(asked ? `Open at ${name}, which asks ${asked}` : `Open at ${name}`)}">${shown ? `<b class="home-shop-tag__price">${escapeHtml(shown)}</b>` : ''}${escapeHtml(shop.shop || 'Shop')}</a>`;
 }
-// The album's genre under its artist, and the site it comes from at the card's bottom, as on Reviews (owner, 2026-12-30).
-function buildHomeGenreHtml(genre) {
-  return genre ? `<div class="home-card-genre"><span class="ui-metadata-pill ui-metadata-pill--genre ui-tone--on-picture ${homeLabelTone(genre)}">${escapeHtml(genre)}</span></div>` : '';
+// The gallery card's own genre label (MusicBrainz deliveries), on the tracks line between the track count and the length.
+function addHomeCardGenre(cardHtml, genre) {
+  if (!genre) return cardHtml;
+  const label = `<div class="gallery-card__genre"><div class="ui-metadata-pill-list"><span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span></div></div>`;
+  return cardHtml.replace('gallery-card-info"', 'gallery-card-info gallery-card-info--genres"')
+    .replace('<div class="chip-row">', '<div class="chip-row chip-row--genres">')
+    .replace('<span class="album-length">', () => `${label}<span class="album-length">`);
 }
 function buildHomeSourceFootHtml(release) {
   if (!release.source) return '';
@@ -220,7 +220,7 @@ function buildHomeReleaseCardHtml(release) {
   });
   // A release with no track list yet names its type where the track count would be.
   if (!trackCount) card = card.replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(release.type || 'Album')}</span>`);
-  return card.replace(/<\/div>\s*<\/section>\s*$/, `${buildHomeGenreHtml(release.genre)}${buildHomeSourceFootHtml(release)}</div></section>`)
+  return addHomeCardGenre(card, release.genre).replace(/<\/div>\s*<\/section>\s*$/, () => `${buildHomeSourceFootHtml(release)}</div></section>`)
     .replace('<section class="album-card"', `<section class="album-card home-release-card" data-home-release-id="${id}"${release.added === true ? ' data-home-release-added' : ''}`);
 }
 function buildHomeGenrePillsHtml(sectionState) {

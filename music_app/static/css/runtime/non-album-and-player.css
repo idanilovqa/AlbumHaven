@@ -402,6 +402,17 @@ align-items: center;
 gap: 8px;
 margin-top: 0;
 }
+/* The card's genres sit on its tracks line, between the track count and the length, so a card with genres keeps
+   the height of one without (U17). The genre box has no height of its own, its pill centred on the line: the line is
+   as high as its text, which differs by font, and never higher for a pill taller than that. The line follows the
+   stars directly; free height is below it. */
+.chip-row.chip-row--genres { --gallery-genre-line-gap: 5px; grid-template-columns: auto minmax(0, 1fr) auto; }
+.gallery-card__genre {
+display: flex;
+align-items: center;
+min-width: 0;
+height: 0;
+}
 .album-footer-line {
 margin-top: 6px;
 border-top: 1px solid var(--border);

@@ -124,40 +124,25 @@ user-select: none;
 }
 .ui-filter-pill__label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* Coloured labels: each kind has a colour of its own (ui-tone--<name>), the same on a filter and on a card. A filter
-   that is not chosen is a tint of it; the chosen one is filled. */
-.ui-tone { --label-tone: #667085; }
-.ui-tone--prog { --label-tone: #7350d8; }
-.ui-tone--metal { --label-tone: #b93a34; }
-.ui-tone--rock { --label-tone: #b95a17; }
-.ui-tone--folk { --label-tone: #8d6c1a; }
-.ui-tone--world { --label-tone: #177a6e; }
-.ui-tone--jazz { --label-tone: #2f6cc4; }
-.ui-tone--electronic { --label-tone: #ae3594; }
-.ui-tone--pop { --label-tone: #c43e6a; }
-.ui-tone--vinyl { --label-tone: #a8402f; }
-.ui-tone--cd { --label-tone: #3a72b0; }
-.ui-tone--blu-ray-dvd { --label-tone: #4a54c9; }
-.ui-tone--pre-order { --label-tone: #96650f; }
-.ui-tone--out-now { --label-tone: #177a6e; }
-:root .ui-filter-pill.ui-tone {
---dropdown-item-hover-background: color-mix(in srgb, var(--label-tone) 58%, transparent);
-flex: 0 0 auto; width: auto; height: 28px; padding: 0 12px; border: 0; border-radius: 8px;
-background: color-mix(in srgb, var(--label-tone) 34%, transparent);
-color: color-mix(in srgb, var(--label-tone) 32%, #fff);
-font-size: 12.5px; font-weight: 700; letter-spacing: .01em;
+/* A row of filters: quiet grey words; the chosen one glows in the selection colour. No outline. */
+:root .ui-filter-pill.ui-filter-pill--glow {
+--dropdown-item-hover-background: color-mix(in srgb, var(--text, #eee) 11%, transparent);
+flex: 0 0 auto; width: auto; height: 28px; padding: 0 13px; border: 0; border-radius: 999px;
+background: color-mix(in srgb, var(--text, #eee) 6%, transparent);
+color: var(--muted, #9aa7b6);
+font-size: 12.5px; font-weight: 600;
+transition: color .16s ease, background-color .16s ease, filter .16s ease;
 }
-:root .ui-filter-pill.ui-tone.is-active {
---dropdown-item-hover-background: linear-gradient(180deg, color-mix(in srgb, var(--label-tone) 86%, #fff), var(--label-tone));
-background: linear-gradient(180deg, color-mix(in srgb, var(--label-tone) 86%, #fff), var(--label-tone)); color: #fff;
+:root .ui-filter-pill.ui-filter-pill--glow:hover { color: var(--text, #eee); }
+:root .ui-filter-pill.ui-filter-pill--glow.is-active {
+--glow-tone: var(--appearance-selected-accent, #55c7ff);
+--dropdown-item-hover-background: color-mix(in srgb, var(--glow-tone) 20%, var(--app-surface, #111d2c));
+background: var(--dropdown-item-hover-background);
+color: color-mix(in srgb, var(--glow-tone) 45%, var(--text, #fff));
+filter: drop-shadow(0 0 7px color-mix(in srgb, var(--glow-tone) 55%, transparent));
 }
-.ui-metadata-pill--genre.ui-tone { border-color: transparent; border-radius: 6px; background: color-mix(in srgb, var(--label-tone) 40%, transparent); color: color-mix(in srgb, var(--label-tone) 28%, #fff); }
-:root[data-appearance-mode='light'] :is(.ui-filter-pill.ui-tone:not(.is-active), .ui-metadata-pill--genre.ui-tone) { background: color-mix(in srgb, var(--label-tone) 16%, transparent); color: color-mix(in srgb, var(--label-tone) 82%, #000); }
-@media (max-width: 900px) {
-:root .ui-filter-pill.ui-tone { height: 34px; padding: 0 14px; }
-/* On a phone it lies on a picture and needs its full colour. */
-:root .ui-metadata-pill--genre.ui-tone--on-picture { background: var(--label-tone); color: #fff; }
-}
+@media (max-width: 900px) { :root .ui-filter-pill.ui-filter-pill--glow { height: 34px; padding: 0 15px; } }
+@media (prefers-reduced-motion: reduce) { :root .ui-filter-pill.ui-filter-pill--glow { transition: none; } }
 
 /* Shared app-bar-style specialization for compact icon actions. */
 .action-button {
@@ -395,6 +380,28 @@ color: var(--ui-metadata-pill-country-ink);
 --ui-metadata-pill-country-fill: #f1ecfd;
 --ui-metadata-pill-country-ink: #4a2e99;
 }
+
+/* Gold: every genre pill (gallery cards and header, Artist Info, Album Details, the phone album header). Its ink
+   and border are the Hoard source gold (--library-source-hoard, the gallery card's token); outside a card the same
+   values stand in. Text contrast 7.9:1 dark, 5.3:1 light. */
+.ui-metadata-pill--gold {
+--ui-metadata-pill-gold-fill: #1f1910;
+--ui-metadata-pill-gold-ink: var(--library-source-hoard, #d5a757);
+background: var(--ui-metadata-pill-gold-fill);
+border: 1px solid var(--ui-metadata-pill-gold-ink);
+color: var(--ui-metadata-pill-gold-ink);
+}
+:root[data-appearance-mode='light'] .ui-metadata-pill--gold {
+--ui-metadata-pill-gold-fill: #f8f0e1;
+--ui-metadata-pill-gold-ink: var(--library-source-hoard, #865b13);
+}
+
+/* Compact: the denser pill of a card's genre list, denser still on a phone's narrower cards. */
+.ui-metadata-pill.ui-metadata-pill--compact { box-sizing: border-box; min-height: 17px; padding: 0 6px; font-size: .68rem; line-height: 15px; }
+@media (max-width: 900px) {
+.ui-metadata-pill.ui-metadata-pill--compact { min-height: 15px; padding: 0 5px; font-size: .62rem; line-height: 13px; }
+}
+.ui-metadata-pill-list { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
 
 /* External service links: a small service icon and plain text, in one left-aligned row. */
 .ui-external-link-list { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px 16px; }

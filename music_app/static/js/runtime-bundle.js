@@ -78028,12 +78028,8 @@ function showHomeNoPicture(image) {
   artbox.dataset.albumArtboxState = 'empty';
   image.outerHTML = buildMissingAlbumMarkHtml();
 }
-
-function homeLabelTone(label) {
-  return `ui-tone ui-tone--${String(label).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
-}
 function buildHomeFilterPillHtml(label, selected, dataAttributes) {
-  return buildFilterPillHtml({ label, selected, className: homeLabelTone(label), dataAttributes });
+  return buildFilterPillHtml({ label, selected, className: 'ui-filter-pill--glow', dataAttributes });
 }
 function formatHomePrice(price, currency) {
   if (!(Number(price) > 0) || !/^[A-Z]{3}$/.test(String(currency || ''))) return '';
@@ -78052,8 +78048,12 @@ function buildHomeShopTagHtml(shop) {
   return `<a class="home-shop-tag" href="${escapeHtml(shop.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(asked ? `Open at ${name}, which asks ${asked}` : `Open at ${name}`)}">${shown ? `<b class="home-shop-tag__price">${escapeHtml(shown)}</b>` : ''}${escapeHtml(shop.shop || 'Shop')}</a>`;
 }
 
-function buildHomeGenreHtml(genre) {
-  return genre ? `<div class="home-card-genre"><span class="ui-metadata-pill ui-metadata-pill--genre ui-tone--on-picture ${homeLabelTone(genre)}">${escapeHtml(genre)}</span></div>` : '';
+function addHomeCardGenre(cardHtml, genre) {
+  if (!genre) return cardHtml;
+  const label = `<div class="gallery-card__genre"><div class="ui-metadata-pill-list"><span class="ui-metadata-pill ui-metadata-pill--compact ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span></div></div>`;
+  return cardHtml.replace('gallery-card-info"', 'gallery-card-info gallery-card-info--genres"')
+    .replace('<div class="chip-row">', '<div class="chip-row chip-row--genres">')
+    .replace('<span class="album-length">', () => `${label}<span class="album-length">`);
 }
 function buildHomeSourceFootHtml(release) {
   if (!release.source) return '';
@@ -78084,7 +78084,7 @@ function buildHomeReleaseCardHtml(release) {
   });
 
   if (!trackCount) card = card.replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(release.type || 'Album')}</span>`);
-  return card.replace(/<\/div>\s*<\/section>\s*$/, `${buildHomeGenreHtml(release.genre)}${buildHomeSourceFootHtml(release)}</div></section>`)
+  return addHomeCardGenre(card, release.genre).replace(/<\/div>\s*<\/section>\s*$/, () => `${buildHomeSourceFootHtml(release)}</div></section>`)
     .replace('<section class="album-card"', `<section class="album-card home-release-card" data-home-release-id="${id}"${release.added === true ? ' data-home-release-added' : ''}`);
 }
 function buildHomeGenrePillsHtml(sectionState) {
@@ -78815,9 +78815,9 @@ function buildHomeReviewCardHtml(review) {
     sourceCategories: [], displayMode: 'cards',
   }).replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(homeReviewDay(review.date, thisYear ? { day: 'numeric', month: 'long' } : { day: 'numeric', month: 'short', year: 'numeric' }))}</span>`)
     .replace('<section class="album-card"', `<section class="album-card home-review-card" data-home-album-card${review.release_id ? ` data-home-release-id="${Number(review.release_id)}"` : ''}${review.album_key ? ` data-home-local-album="${escapeHtml(review.album_key)}"` : ''}`)
-    .replace(/<\/div>\s*<\/section>\s*$/, `${buildHomeGenreHtml(review.genre)}${buildReviewVerdictHtml(review)}<div class="home-review-foot">${buildReviewLinkHtml(review)}</div></div></section>`);
+    .replace(/<\/div>\s*<\/section>\s*$/, `${buildReviewVerdictHtml(review)}<div class="home-review-foot">${buildReviewLinkHtml(review)}</div></div></section>`);
 
-  return withReleaseCountdown(card, addedReleaseCountdownTarget({ release_date: review.release_date }));
+  return withReleaseCountdown(addHomeCardGenre(card, review.genre), addedReleaseCountdownTarget({ release_date: review.release_date }));
 }
 function renderHomeReviews() {
   const panel = homeReleasesState.host?.querySelector('[data-home-section="reviews"]');

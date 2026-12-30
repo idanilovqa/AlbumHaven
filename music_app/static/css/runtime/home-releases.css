@@ -17,14 +17,12 @@
 .home-card-separator::after { content: ''; position: absolute; top: 50%; left: 50%; width: 5px; height: 5px; background: var(--separator-tone); transform: translate(-50%, -50%) rotate(45deg); }
 
 /* Filters: one row of the shared coloured labels, scrolled sideways where they do not fit. */
-.home-section-bar.home-labels { flex-wrap: nowrap; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.home-section-bar.home-labels { flex-wrap: nowrap; gap: 6px; margin: 4px -10px 6px; padding: 8px 10px; overflow-x: auto; scrollbar-width: none; }
 /* While a section with a search is shown, the row that holds it stays at the top. */
 .mobile-home > .gallery-bar.home-bar-stays { position: sticky; top: var(--home-bar-gone, 0); background: var(--app-surface); }
-.home-card-genre { margin: 5px 0 8px; }
-/* On a phone the text under a cover never grows taller than the cover: the genre lies on the picture's corner. */
+/* On a phone the text under a cover never grows taller than the cover: a review card leaves out its date and genre. */
 @media (max-width: 900px) {
-  .home-card-genre { position: absolute; z-index: 2; bottom: calc(100% + 6px); left: 6px; margin: 0; }
-  .mobile-home .home-review-card :is(.track-count, .album-length, .gallery-card__status-group) { display: none; }
+  .mobile-home .home-review-card :is(.track-count, .album-length, .gallery-card__genre, .gallery-card__status-group) { display: none; }
   .home-review-foot { padding-top: 3px; }
   .home-review-card .home-review-verdict { grid-row: 3; grid-column: 1 / -1; margin: 0; font-size: 12px; line-height: 1.15; }
 }

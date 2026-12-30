@@ -114,6 +114,14 @@ _CLEAR_MISSING_SQL = """
 """ + _UNPROVEN_SQL
 # Without the page the album is looked at again, in the group it belongs to; nobody is asked while another page proves it.
 _QUEUE_SQL = "select library.requeue_album_research(%(library_id)s, %(album_key)s)"
+# One writer of an album's pages at a time: two that each found no page speaking first would both choose theirs.
+_LOCK_SQL = "select pg_advisory_xact_lock(hashtextextended('album-haven:album-pages:' || %(library_id)s::text || ':' || %(album_key)s::text, 0))"
+# Problematic Files looks at the album again: 0506's triggers miss a page without a kind of match that is added beside the
+# one that speaks first.
+_MARK_SQL = """
+    select library.mark_problematic_album_dirty(library_id, id) from library.local_albums
+    where library_id = %(library_id)s and album_key = %(album_key)s
+"""
 _AUDIT_SQL = """
     insert into app.security_audit_events (
       actor_account_id, target_account_id, event_category, outcome, reason_code, request_ref, occurred_at, metadata)
@@ -153,6 +161,7 @@ class AlbumWebPageRepository:
             params = {"library_id": library_id, "album_key": album_key, "account_id": account_id, "now": now,
                       "request_ref": request_ref, "reason_code": "album_web_page_cleared" if refused else "album_web_page_chosen",
                       "metadata": json.dumps({"album_key": album_key, "url": page["url"]}), "url": page["url"]}
+            connection.execute(_LOCK_SQL, params)
             if asked_at and connection.execute(STILL_ASKED_SQL, {**params, "requested_at": asked_at}).fetchone() is None:
                 return
             if refused:
@@ -181,6 +190,8 @@ class AlbumWebPageRepository:
                 decided = not pasted and connection.execute(_CHOOSE_DECIDED_SQL, params).rowcount
                 steps = (*(() if decided else (_CHOOSE_SQL,)), _RETIRE_ANSWER_SQL)
                 drop_request(connection, library_id, album_key)
+            if not refused and page.get("match_kind") is None:
+                steps = (*steps, _MARK_SQL)
             for sql in (*steps, _AUDIT_SQL):
                 connection.execute(sql, params)
         schedule_correction_refresh(self._database_url)  # What the page corrects, or no longer does.

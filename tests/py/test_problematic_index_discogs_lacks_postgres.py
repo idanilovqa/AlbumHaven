@@ -4,9 +4,12 @@ label away, and the owner's "Not on Discogs" keeps it away. Every change marks t
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 from psycopg.types.json import Jsonb
 
+from music_app.services.album_web_page import AlbumWebPageRepository
 from music_app.services.discogs_edition_scoring import SCORER_VERSION
 from music_app.services.discogs_lacks import keep_off_discogs
 from tests.py.test_problematic_index_musicbrainz_labels_postgres import (  # noqa: F401 (live fixtures)
@@ -169,21 +172,28 @@ def test_live_a_connected_discogs_page_ends_the_label_and_a_refused_or_unproven_
     fixture, label = labelled_library, LABELS[missing]
     quiet = _album(fixture, "Quiet Album")
     _lacks(fixture, quiet, missing)
+    [account] = _sql(fixture, "insert into app.accounts (display_name) values ('Pages Test') returning id")
+    pages = AlbumWebPageRepository({"ALBUM_HAVEN_APP_DATABASE_URL": fixture.database_url})
 
-    def page(url, site, chosen):
-        _sql(fixture, "insert into library.web_release_pages (library_id, album_key, url, site, observed_at, chosen_at)"
-                      " values (%(library_id)s, %(album_key)s, %(url)s, %(site)s, now(),"
-                      " case when %(chosen)s then now() end)", {**quiet, "url": url, "site": site, "chosen": chosen})
+    def connect(url, site, **values):
+        # A page that fits only in part, connected all the same: it has no kind of match.
+        page = {"url": url, "site": site, "title": None, "artist": None, "tracks": [], "proves_album": False,
+                "names_tracks": False, "match_kind": None, "difference": 0, "match_note": None, "cuts": [], "file_count": 1}
+        pages.choose(library_id=quiet["library_id"], album_key=quiet["album_key"], page=page, account_id=account["id"],
+                     now=datetime.now(timezone.utc), request_ref="r", **values)
 
-    page("https://www.discogs.com/release/77", "discogs.com", False)
-    page("https://shop.example/quiet-album", "shop.example", True)
+    _sql(fixture, "insert into library.web_release_pages (library_id, album_key, url, site, observed_at)"
+                  " values (%(library_id)s, %(album_key)s, 'https://www.discogs.com/release/77', 'discogs.com', now())", quiet)
+    connect("https://shop.example/quiet-album", "shop.example")
     assert _labels(fixture) == [label], "a page only seen, and one of another site, say nothing of Discogs"
     _clear_marks(fixture)
-    page("https://www.discogs.com/release/78", "discogs.com", True)
+    connect("https://www.discogs.com/release/78", "discogs.com")
+    assert _sql(fixture, "select url from library.web_release_pages where library_id = %(library_id)s"
+                         " and album_key = %(album_key)s and chosen_at is not null", quiet) == [
+        {"url": "https://shop.example/quiet-album"}], "the page connected first still speaks first"
     assert _marked(fixture, quiet) and _labels(fixture) == []
     _clear_marks(fixture)
-    _sql(fixture, "update library.web_release_pages set chosen_at = null, rejected_at = now()"
-                  " where library_id = %(library_id)s and album_key = %(album_key)s and url like '%%/78'", quiet)
+    connect("https://www.discogs.com/release/78", "discogs.com", refused=True)
     assert _marked(fixture, quiet) and _labels(fixture) == [label]
 
 

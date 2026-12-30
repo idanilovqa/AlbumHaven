@@ -199,7 +199,10 @@ SONG_PATH_COLUMNS = {
 }
 # The user's rows that name the song's record alone, and so move with it, and the column that holds it: a record with
 # one is not empty.
-USER_ROWS_BY_TRACK = {"app.saved_loop_orders": "track_id", "library.cue_corrections": "track_id"}
+USER_ROWS_BY_TRACK = {
+    "app.saved_loop_orders": "track_id", "library.cue_corrections": "track_id",
+    "library.local_album_tag_exceptions": "local_track_id",
+}
 
 
 def _payload_with_new_path(payload: str) -> str:
@@ -263,6 +266,10 @@ _WITH_USER_DATA_SQL = """
     """(select true from library.local_track_files files
           join library.local_track_file_text_correction_writes writes on writes.track_file_id = files.id
           where files.track_id = songs.track_id limit 1)""",
+    # Matching writes these for every loose track; only an answer to one is the user's.
+    """(select true from library.local_track_musicbrainz_corrections corrections
+          where corrections.library_id = songs.library_id and corrections.track_id = songs.track_id
+            and corrections.decision is not null limit 1)""",
     # The user's rules once, not once per song.
     """(songs.library_id, songs.path) in (
           select kept.library_id, split_part(kept.repair_key, '::', 1) from library.ignored_repairs kept)""",

@@ -371,6 +371,9 @@ const editsQueueKindRows = (group) => editsQueueKindPages(group).flatMap((page) 
 const EDITS_QUEUE_FLAT_PAGE = 'flat:all';
 const editsQueueReadsFlat = () => editsQueue.view === 'flat' && editsQueue.flatReady && !editsQueue.query;
 const editsQueueFlatPage = () => (editsQueueReadsFlat() ? editsQueue.pages[EDITS_QUEUE_FLAT_PAGE] || null : null);
+// Until its first page is here Flat lists nothing. The kinds' rows stand in another order, and would give way to that
+// page under a reader who had scrolled on through them.
+const editsQueueFlatWaits = () => editsQueueReadsFlat() && !editsQueueFlatPage();
 const editsQueueDeviceRows = () => (editsQueue.sections[EDITS_QUEUE_DEVICE] || [])
   .flatMap((group) => editsQueue.pages[`${EDITS_QUEUE_DEVICE}:${group.kind}`]?.rows || []);
 
@@ -951,13 +954,16 @@ function holdEditsQueueUnreadRooms() {
   else hold();
 }
 
+// The line in place of rows on their way, hidden while they could not be read.
+const buildEditsQueueLoadingHtml = (kind, room = 0) => `<div class="utility-empty-state" data-edits-queue-kind-loading${
+  editsQueueShowsUnreadable(kind) ? ' hidden' : ''}${room ? ` style="min-height: ${room}px"` : ''}>${EDITS_QUEUE_LOADING_TEXT}</div>`;
+
 // A kind's rows: its table, or while its first page is on its way (or it is collapsed and not yet read) a line.
 function buildEditsQueueKindTableHtml(group) {
   const room = editsQueueKindRoom(group);
   const body = editsQueueKindPages(group).length ? buildEditsQueueTableHtml(`edits-queue-${group.kind}`,
     MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueOnlySelected(editsQueueShownRows(editsQueueKindRows(group))))
-    : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueShowsUnreadable(group.kind) ? ' hidden' : ''}${
-      room ? ` style="min-height: ${room}px"` : ''}>${EDITS_QUEUE_LOADING_TEXT}</div>`;
+    : buildEditsQueueLoadingHtml(group.kind, room);
   return `<div data-edits-queue-kind-body="${escapeHtml(group.kind)}">${body}${buildEditsQueueUnreadableSlotHtml(group.kind)}</div>`;
 }
 
@@ -1050,8 +1056,8 @@ function editsQueueFlatRows() {
   return rows.sort((left, right) => places.get(left) - places.get(right));
 }
 
-// How many changes the flat list has: all of them once it reads its own pages, else the ones listed.
-const editsQueueFlatCount = (rows) => (editsQueueFlatPage() && !editsQueue.onlySelected
+// How many changes the flat list has: all of them when it reads its own pages, else the ones listed.
+const editsQueueFlatCount = (rows) => (editsQueueReadsFlat() && !editsQueue.onlySelected
   ? (editsQueue.kinds || []).reduce((sum, group) => sum + group.rows, 0) : rows.length);
 
 const editsQueueChangeCount = (count) => `${count} change${count === 1 ? '' : 's'}`;
@@ -1059,8 +1065,10 @@ const editsQueueChangeCount = (count) => `${count} change${count === 1 ? '' : 's
 function buildEditsQueueFlatHtml() {
   const rows = editsQueueFlatRows();
   return `<div class="utility-detail-meta" data-edits-queue-flat-count>${editsQueueChangeCount(editsQueueFlatCount(rows))}</div>`
-    + buildEditsQueueTableHtml('edits-queue-flat', 'Changes', rows) + buildEditsQueueUnreadableSlotHtml('flat');
+    + (editsQueueFlatWaits() ? buildEditsQueueLoadingHtml('flat') : buildEditsQueueFlatTableHtml(rows)) + buildEditsQueueUnreadableSlotHtml('flat');
 }
+
+const buildEditsQueueFlatTableHtml = (rows) => buildEditsQueueTableHtml('edits-queue-flat', 'Changes', rows);
 
 // How many albums a filter's changes stand in is not known: an album stands in several states.
 const editsQueueKindCount = (group) => `${group.albums === null ? '' : `${group.albums} ${group.kind === 'loose_track' ? 'track' : 'album'}${
@@ -1710,6 +1718,16 @@ function renderEditsQueueKind(kind, { ahead = false, reached = false } = {}) {
   }
   const group = editsQueueGroup(kind);
   const api = editsQueueVirtualList();
+  const flatLoading = key === 'flat' && api ? detail?.querySelector?.('.edits-queue-tables > [data-edits-queue-kind-loading]') : null;
+  if (flatLoading) {
+    // A kind's page that was still on its way brings Flat nothing.
+    if (editsQueueFlatWaits()) return;
+    flatLoading.outerHTML = buildEditsQueueFlatTableHtml([]);
+    mountEditsQueueList('flat');
+    editsQueue.selection?.refreshRows();
+    flashEditsQueueFoundRow();
+    return;
+  }
   const slot = key === 'flat' || !group || !api ? null
     : detail?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(kind)}"]`);
   if (!slot) {
@@ -1990,9 +2008,10 @@ function setEditsQueueRowsSaving(saving) {
 }
 
 function applyEditsQueueCounts(payload) {
+  const shownBefore = editsQueue.query || editsQueue.pagesAskedWith !== editsQueueAskedWith() ? {} : editsQueue.pages;
+  const flatOfKinds = editsQueue.view === 'flat' && !editsQueueReadsFlat() && Object.keys(shownBefore).length > 0;
   applyEditsQueueSections(payload);
   editsQueue.settings = payload.settings || {};
-  const shownBefore = editsQueue.query || editsQueue.pagesAskedWith !== editsQueueAskedWith() ? {} : editsQueue.pages;
   editsQueue.pagesAskedWith = editsQueueAskedWith();
   editsQueue.pages = {};
   editsQueue.filled = new Set();
@@ -2012,6 +2031,11 @@ function applyEditsQueueCounts(payload) {
   // The flat list keeps its rows until its pages are read again (fillEditsQueueFlat).
   const flat = shownBefore[EDITS_QUEUE_FLAT_PAGE];
   if (flat) editsQueue.pages[EDITS_QUEUE_FLAT_PAGE] = { rows: flat.rows, nextAfter: null, outdated: true };
+  // So does one that listed the kinds' rows until its order was stored, which it now is.
+  else if (flatOfKinds && editsQueueReadsFlat()) {
+    const rows = Object.values(editsQueue.pages).flatMap((page) => page.rows).sort(compareEditsQueueFlat);
+    editsQueue.pages[EDITS_QUEUE_FLAT_PAGE] = { rows, nextAfter: null, outdated: true };
+  }
   applyEditsQueueUnsavedKind();
   applyEditsQueueWriteState(payload);
 }
@@ -2483,8 +2507,8 @@ function editsQueueFlatPlace() {
   return { id, index, albumKey: rows[index]?.album_key, top: row.getBoundingClientRect().top, scroller };
 }
 
-// The flat list takes its pages from the top, as far as the reader has come, and shows them at once in place of the
-// rows it had: those of the kinds before the order was stored, or its own from before the queue was read again.
+// The flat list takes its pages from the top, as far as the reader has come, and shows them at once in place of what it
+// had: its loading line, the kinds' rows from before the order was stored, or its own from before the queue was read again.
 async function fillEditsQueueFlat({ asked = false } = {}) {
   const key = EDITS_QUEUE_FLAT_PAGE;
   const before = editsQueue.pages[key];
@@ -2506,16 +2530,20 @@ async function fillEditsQueueFlat({ asked = false } = {}) {
         return;
       }
       page = { rows: joinEditsQueueRows(page.rows, next.rows), nextAfter: next.nextAfter };
-      if (page.nextAfter === null || !place || next.reached) break;
-    }
-    // These rows take the place of others: not while the scroll bar is held.
-    const api = editsQueueVirtualList();
-    if (api?.barHeld?.(editsQueue.drawn?.tables)) {
-      await new Promise((released) => { api.afterBarReleased(released); });
-      if (!wanted()) {
-        filled.delete(key);
-        return;
+      if (page.nextAfter !== null && place && !next.reached) continue;
+      // These rows take the place of others: not while the scroll bar is held.
+      const api = editsQueueVirtualList();
+      if (api?.barHeld?.(editsQueue.drawn?.tables)) {
+        await new Promise((released) => { api.afterBarReleased(released); });
+        if (!wanted()) {
+          filled.delete(key);
+          return;
+        }
       }
+      // The reader may have scrolled on meanwhile, to an album these pages do not reach: they are read on through it.
+      const albumKey = editsQueueFlatPlace()?.albumKey;
+      if (page.nextAfter === null || !albumKey || albumKey === place?.albumKey
+        || page.rows.some((row) => row.album_key === albumKey)) break;
     }
     const place = editsQueueFlatPlace();
     editsQueue.pages[key] = page;

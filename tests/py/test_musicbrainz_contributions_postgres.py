@@ -277,6 +277,55 @@ def test_titles_are_listed_only_while_discogs_states_the_files_own_and_musicbrai
     assert _title_row(library, album) == release.mbid
 
 
+def test_an_album_s_new_answer_lists_its_titles_only_with_one_to_propose(library):
+    album = _album(library)
+    release = _release(library, album)
+    _sql(library, "update integration.musicbrainz_releases set media = %s where mbid = %s",
+         (json.dumps([{"position": 1, "tracks": [{"position": 1, "title": "Neap Tide", "length": None}]}]), release.mbid))
+    _sql(library, "insert into integration.discogs_releases (id, title, release_year, country, barcodes, tracks, refreshed_at)"
+         " values (790004, %s, '1994', null, '{}', %s, now())", (album.title, _titles_json("Flood")))
+    _flag(library, "part_number_style", album=album)
+    # Each answer below reaches the list only by the trigger of the album's own answers.
+    _on_discogs(library, album, 790003, "Ebb")
+    assert _title_row(library, album) == release.mbid
+
+    def found(discogs_release):
+        _sql(library, "update library.local_album_discogs_lookups set discogs_release_id = %s where album_key = %s",
+             (discogs_release, album.key))
+
+    found(790004)
+    assert _title_row(library, album) is False, "Discogs's other release has not the file's title"
+    found(790003)
+    assert _title_row(library, album) == release.mbid
+    _release(library, album)
+    assert _title_row(library, album) is False, "MusicBrainz's other release has the title the file and Discogs have"
+
+
+def test_the_rows_with_no_title_to_propose_go_once_unless_a_user_did_something_with_them(library):
+    def listed(number, title):
+        """An album whose title row is there, though the files, Discogs and MusicBrainz agree unless ``title`` is another."""
+        album = _album(library)
+        release = _release(library, album)
+        _on_discogs(library, album, 790010 + number, "Ebb")
+        _flag(library, "part_number_style", album=album)
+        _sql(library, "update integration.musicbrainz_releases set media = %s where mbid = %s",
+             (json.dumps([{"position": 1, "tracks": [{"position": 1, "title": title, "length": None}]}]), release.mbid))
+        _sql(library, "insert into library.musicbrainz_contribution_items (library_id, kind, album_id, target_mbid, title, artist)"
+             " values (%s, 'tracklist', %s, %s, %s, %s) on conflict do nothing",
+             (library.id, album.id, release.mbid, album.title, album.artist.name))
+        return album
+
+    empty, touched, proposing = listed(1, "Ebb"), listed(2, "Ebb"), listed(3, "Neap Tide")
+    _save(library, _items(library, album=touched)["tracklist"], "dismissed")
+    before = _items(library, album=touched)
+    migration = Path(__file__).parents[2] / "migrations/postgres/0663_list_titles_and_read_albums_by_one_refresh.sql"
+    with isolatedPostgres._connect(library.url) as connection:
+        connection.execute(migration.read_text(encoding="utf-8"))
+    assert _items(library, album=empty) == {}
+    assert _items(library, album=touched) == before and before["tracklist"]["is_open"]
+    assert _title_row(library, proposing)
+
+
 def test_no_title_the_review_would_propose_is_left_off_the_list(library):
     cases = ("Ebb", "\u00c9bb", "ebb.", "Flood", "Ebb (Live)", "\u00d8bb")
     for number, (stated, own) in enumerate(itertools.product(cases, cases)):
@@ -440,6 +489,20 @@ def test_the_database_names_a_discogs_country_as_the_edition_check_does(library)
         name: (code, code) for name, code in _COUNTRY_CODES.items()}
     assert _sql(library, "select library.discogs_country_code('gb') as code, library.discogs_country_code('UK & Europe') as none")[0] == {
         "code": "GB", "none": None}
+
+
+def test_an_answer_stored_again_as_it_was_refreshes_nothing_and_a_changed_one_does(library):
+    album = _album(library)
+    release = _release(library, album, primary=None)
+    gone = "delete from library.musicbrainz_contribution_items where album_id = %s"
+    decided = "update library.local_album_musicbrainz_releases set {} where album_key = %s"
+    # An item that is gone comes back only with a refresh.
+    _sql(library, gone, (album.id,))
+    _sql(library, decided.format("observed_at = now()"), (album.key,))
+    assert _items(library, album=album) == {}
+    _sql(library, decided.format("state = 'release_group', release_mbid = null"), (album.key,))
+    row = _items(library, album=album)["release_type"]
+    assert (str(row["target_mbid"]), row["title"], row["artist"]) == (release.group, album.title, album.artist.name)
 
 
 def test_a_missing_discogs_link_is_asked_for_by_itself(library):
@@ -1084,7 +1147,8 @@ def test_the_plan_kept_from_an_update_of_one_row_suits_many(library):
     with isolatedPostgres._connect(library.url) as connection:
         watched = connection.execute("""
             select functions.proname as name, functions.prosrc as source, triggers.tgrelid::regclass::text as target,
-                   (select attname from pg_attribute where attrelid = triggers.tgrelid and attnum = 1) as first_column
+                   (select attname from pg_attribute where attrelid = triggers.tgrelid and attnum > 0
+                     and not attisdropped and attidentity = '' and attgenerated = '' order by attnum limit 1) as writable
             from pg_trigger triggers join pg_proc functions on functions.oid = triggers.tgfoid
             where functions.proname like 'refresh_contributions_by_%'
               and triggers.tgoldtable is not null and triggers.tgnewtable is not null
@@ -1110,7 +1174,7 @@ def test_the_plan_kept_from_an_update_of_one_row_suits_many(library):
             if not statements or row["name"] in _GIVEN_A_FEW_ROWS:
                 continue
             expected.add(row["name"])
-            target, column = sql.Identifier(*row["target"].split(".")), sql.Identifier(row["first_column"])
+            target, column = sql.Identifier(*row["target"].split(".")), sql.Identifier(row["writable"])
             connection.execute(sql.SQL(
                 "create trigger {} after update on {} referencing old table as old_rows new table as new_rows"
                 " for each statement execute function pg_temp.keep_plans({})").format(
@@ -1124,9 +1188,12 @@ def test_the_plan_kept_from_an_update_of_one_row_suits_many(library):
         connection.rollback()
     assert expected >= {"refresh_contributions_by_album_type", "refresh_contributions_by_release_group",
                         "refresh_contributions_by_discogs_release", "refresh_contributions_by_recording",
-                        "refresh_contributions_by_recording_text"}
+                        "refresh_contributions_by_recording_text", "refresh_contributions_by_song_title"}
     assert {row["name"] for row in plans} == expected
     assert [(row["name"], row["target"]) for row in plans if not _matches_by_full_join(row["plan"][0]["Plan"])] == []
+    # Whether a save of songs changed a title is told by its own rows: no table is read to find out that none did.
+    assert [node["Relation Name"] for row in plans if row["name"] == "refresh_contributions_by_song_title"
+            for node in _nodes(row["plan"][0]["Plan"]) if "Relation Name" in node] == []
 
 
 def test_a_large_change_after_a_change_of_one_row_lists_every_album(library):

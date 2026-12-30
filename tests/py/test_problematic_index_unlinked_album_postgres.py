@@ -125,6 +125,19 @@ def test_live_an_album_left_undecided_with_candidates_is_listed_until_it_is_deci
     listed = _sql(fixture, musicbrainz_problem_labels.LABELLED_ALBUM_IDS_SQL, dict(quiet))
     assert quiet["id"] in {row["album_id"] for row in listed}
 
+    # Suggestions alone list an album only when one of them has half or more of its songs.
+    for agree, songs, listed in ((5, 10, True), (4, 9, False), (5, 9, True), (1, 1, True), (0, 1, False), (0, 0, False),
+                                 (None, 9, False), (None, 1, False)):
+        _sql(fixture, "update library.local_album_musicbrainz_release_suggestions set tracks_agree = %(agree)s,"
+                      " track_count = %(songs)s where album_key = %(album_key)s", {**quiet, "agree": agree, "songs": songs})
+        item = _by_name(_page(fixture))["Quiet Album"]
+        assert (CORRECTION in item["problem_reasons"]) is listed, (agree, songs)
+        assert item["musicbrainz_release_candidates"]["count"] == 1, "listed anyway, it shows its suggestions"
+        ids = {row["album_id"] for row in _sql(fixture, musicbrainz_problem_labels.LABELLED_ALBUM_IDS_SQL, dict(quiet))}
+        assert (quiet["id"] in ids) is listed, (agree, songs)
+    _sql(fixture, "update library.local_album_musicbrainz_release_suggestions set tracks_agree = 7, track_count = 9"
+                  " where album_key = %(album_key)s", dict(quiet))
+
     # An album with a MusicBrainz label of its own is listed by that label.
     _sql(fixture, "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
                   " values (%(library_id)s, 'album', %(album_key)s, 'automatic', 'musicbrainz_no_matching_edition')",

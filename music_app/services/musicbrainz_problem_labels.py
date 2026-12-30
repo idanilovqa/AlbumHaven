@@ -358,9 +358,12 @@ _UNLINKED_SUGGESTIONS_SQL = f"""
 """
 
 # How many releases the look-up of an album left undecided proposes (0975), by its key; no row when it has none. The
-# releases themselves are read when the album's details open. 0430 marks it.
+# releases themselves are read when the album's details open. 0430 marks it. ``listed``: one of them has half or more
+# of the album's songs, enough to list an album nothing else lists; songs never compared do not count.
 _RELEASE_CANDIDATES_SQL = """
-      select count(*)::integer as count
+      select count(*)::integer as count,
+             coalesce(bool_or(suggestions.tracks_agree > 0
+                              and suggestions.tracks_agree * 2 >= suggestions.track_count), false) as listed
       from library.local_album_musicbrainz_releases undecided_release
       join library.local_album_musicbrainz_release_suggestions suggestions
         on suggestions.library_id = undecided_release.library_id
@@ -547,8 +550,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(correction)s::text, 3 where unlinked.suggestions is not null
                union
-               -- An album whose look-up only found releases of its title has no other label to be listed by.
-               select %(correction)s::text, 3 where release_candidates.count is not null
+               -- An album without another label, one of whose suggested releases has half or more of its songs.
+               select %(correction)s::text, 3 where release_candidates.listed
                  and undecided.evidence is null and edition_missing.source is null
                  and not exists (select 1 from library.musicbrainz_contribution_flags flags
                                  where flags.library_id = albums.library_id and flags.album_key = albums.album_key
@@ -624,7 +627,7 @@ LABELLED_ALBUM_IDS_SQL = f"""
                    and {suggestions_only_sql("unlinks")})
       or exists (select 1 from ({_EDITION_GAPS_SQL}) gaps
                  where jsonb_array_length(gaps.missing_tracks) + jsonb_array_length(gaps.missing_discs) > 0)
-      or exists ({_RELEASE_CANDIDATES_SQL})
+      or exists (select 1 from ({_RELEASE_CANDIDATES_SQL}) candidates where candidates.listed)
       or exists ({_EDITION_MAPPING_SQL})
       or exists ({_COPIED_LENGTHS_SQL})
       or exists ({_BONUS_DISC_OF_SQL})

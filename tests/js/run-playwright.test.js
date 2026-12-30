@@ -3924,7 +3924,7 @@ test('functional fixture startup waits for a stable idle production status befor
   );
 });
 
-test('functional fixture background idle waits for the file identity and folder file count backfills', async () => {
+test('functional fixture background idle waits for the file identity, folder file count and search row backfills', async () => {
   const child = createFakeChildProcess(5458);
   const idle = {
     scan_in_progress: false,
@@ -3937,7 +3937,8 @@ test('functional fixture background idle waits for the file identity and folder 
     { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: { roots_done: 0, roots_total: 1 } },
     { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
     { ...idle, file_identity_backfill_in_progress: true, folder_file_counts_backfill: null },
-    { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
+    { ...idle, search_index_backfill: { done: 0, total: 1 } },
+    { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null, search_index_backfill: null },
     { ...idle, file_identity_backfill_in_progress: false },
   ];
   let reads = 0;
@@ -3946,8 +3947,8 @@ test('functional fixture background idle waits for the file identity and folder 
     sleepFn: async () => {},
     stablePollCount: 2,
   });
-  // Idle only on two reads in a row with neither running (a missing field is an app without that backfill).
-  assert.equal(reads, 6);
+  // Idle only on two reads in a row with none running (a missing field is an app without that backfill).
+  assert.equal(reads, 7);
 });
 
 const FIXTURE_COVER_REF = 'fixtureCoverRef0000000';

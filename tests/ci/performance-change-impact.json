@@ -9,6 +9,7 @@
     "music_app/services/response_protection.py",
     "music_app/services/route_templates.py",
     "music_app/services/problematic_index.py",
+    "music_app/services/search_index.py",
     "migrations/postgres/0268_create_album_duplicate_results.sql",
     "migrations/postgres/0269_index_stray_decision_lookups.sql",
     "migrations/postgres/0355_index_track_artist_duplicate_identity.sql",
@@ -169,6 +170,7 @@
     {
       "paths": [
         "music_app/services/problematic_index.py",
+        "music_app/services/search_index.py",
         "migrations/postgres/0268_create_album_duplicate_results.sql",
         "migrations/postgres/0269_index_stray_decision_lookups.sql",
         "migrations/postgres/0310_key_problematic_items_by_track_path.sql",
@@ -615,6 +617,7 @@
         "music_app/services/loose_track_store.py",
         "migrations/postgres/0300_key_loose_track_rows_by_artist.sql",
         "music_app/services/problematic_index.py",
+        "music_app/services/search_index.py",
         "scripts/ci/load-fixture-profile.py",
         "music_app/services/relation_projection_postgres.py",
         "music_app/services/scoped_relation_projection.py",
@@ -663,6 +666,7 @@
         "music_app/services/keyset_pages.py",
         "music_app/services/gallery_projection_postgres.py",
         "music_app/services/problematic_index.py",
+        "music_app/services/search_index.py",
         "music_app/services/loose_track_store.py",
         "music_app/services/startup_bootstrap.py",
         "music_app/routes/web_asgi.py",

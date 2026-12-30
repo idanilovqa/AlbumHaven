@@ -87,6 +87,11 @@ function buildStatusIndicatorTitleParts(data = {}) {
     const total = Number(signatures.total);
     parts.push(`Reading cover pictures: ${Math.min(Number(signatures.done || 0), total)} / ${total} folders`);
   }
+  // The one-time fill of the stored search rows (migration 0902); search answers without them meanwhile.
+  const searchRows = data.search_index_backfill;
+  if (searchRows && Number(searchRows.total) > 0) {
+    parts.push(`Preparing search: ${Number(searchRows.done || 0)} / ${Number(searchRows.total)} albums`);
+  }
   const watcherProblems = Array.isArray(data?.watcher_health?.problems)
     ? data.watcher_health.problems
     : [];

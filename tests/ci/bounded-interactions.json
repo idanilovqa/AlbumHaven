@@ -21800,6 +21800,55 @@
       "proof": "static"
     },
     {
+      "id": "py:services/search_index.py#_maintain",
+      "action": "Background search rows maintenance: each pass (backfill batches, then marked-album batches) runs on one connection of its own, with no pool lease and no other connection, and each batch's evaluation runs the same few statements at any library size",
+      "entrypoints": [
+        "py:music_app/services/search_index.py#_maintain:background:executor"
+      ],
+      "owners": [
+        "music_app/services/search_index.py",
+        "music_app/services/library_browse_postgres.py"
+      ],
+      "rules": [
+        "BI-05",
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 10,
+        "production": 60
+      },
+      "budgets": {
+        "pool_leases": 0,
+        "sql_statements": 3
+      },
+      "growth": {
+        "metric": "sql_statements",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_search_index_bounded_contracts.py::test_the_pass_holds_one_connection_of_its_own_and_its_batches_stay_flat",
+      "testIdentity": "test_the_pass_holds_one_connection_of_its_own_and_its_batches_stay_flat",
+      "rollback": "An evaluation that reads or writes per album instead of per batch runs more statements at the larger size; a batch that leases the browse pool or opens a connection fails pool_leases or the one-connection check."
+    },
+    {
+      "id": "py:services/search_index.py#refresh",
+      "action": "Run refresh refresh",
+      "entrypoints": [
+        "py:music_app/services/search_index.py#refresh:refresh:name"
+      ],
+      "owners": [
+        "music_app/services/search_index.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
       "id": "py:services/stall_watch.py#StallWatch._run",
       "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms once it is over, with where each thread was (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
       "entrypoints": [

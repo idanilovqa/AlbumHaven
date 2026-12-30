@@ -793,6 +793,33 @@
     "library.remote_cover_previews": {
       "kind": "append"
     },
+    "library.search_index_albums": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.search_index_dirty_albums": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.search_index_state": {
+      "kind": "aggregate"
+    },
+    "library.search_index_track_texts": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
     "library.separate_releases": {
       "owner": [
         [

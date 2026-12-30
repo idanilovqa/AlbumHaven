@@ -47,7 +47,7 @@ from music_app.services.library_scan_job import (
     ROOT_CHANGE_SCAN_MODE, SCAN_OPTION_FIELDS, SCAN_RUNS_IN_WORKER_KEY, scan_starting_fields,
 )
 from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
-from music_app.services import ignored_repair_intents, problematic_index
+from music_app.services import ignored_repair_intents, problematic_index, search_index
 from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
 from music_app.services.library_browse_postgres import (
     invalidate_postgres_utility_projection_cache,
@@ -1983,6 +1983,7 @@ def _queue_problematic_albums_prewarm_for_state(library_state, config, logger) -
     if library_browse_postgres_is_effective(config):
         repository = PostgresLibraryBrowseRepository(config)
         problematic_index.queue_maintenance(repository)
+        search_index.queue_maintenance(repository)
         # Ignores a stopped server kept behind a publication apply now, before anyone reads them stale.
         ignored_repair_intents.queue_drain(config)
         return

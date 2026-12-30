@@ -1832,6 +1832,11 @@ def test_state_utility_prewarm_routes_to_authoritative_postgres_projections_when
         lambda repository: queued_kinds.append("problematic-files") if isinstance(repository, RepositoryStub) else None,
     )
     monkeypatch.setattr(
+        state_module.search_index,
+        "queue_maintenance",
+        lambda repository: queued_kinds.append("search-rows") if isinstance(repository, RepositoryStub) else None,
+    )
+    monkeypatch.setattr(
         problematic_albums,
         "queue_problematic_albums_prewarm",
         lambda **_kwargs: legacy_calls.append("problematic-files"),
@@ -1847,7 +1852,7 @@ def test_state_utility_prewarm_routes_to_authoritative_postgres_projections_when
 
     assert repository_configs == [config, config]
     # No whole-library duplicate identity index is built at startup: candidates come from the keyed read.
-    assert queued_kinds == ["problematic-files", "rules"]
+    assert queued_kinds == ["problematic-files", "search-rows", "rules"]
     assert legacy_calls == []
 
 

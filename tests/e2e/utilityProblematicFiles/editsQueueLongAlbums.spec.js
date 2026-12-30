@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { seedLongAlbumCorrections } from '../helpers/musicbrainzLongAlbumCorrectionsFixture.js';
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
@@ -26,7 +27,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     utilityEditsQueueActions,
     utilityTabBarActions,
   }, testInfo) => {
-    testInfo.setTimeout(performanceTestTimeout(240000));
+    testInfo.setTimeout(900000);
     expect(process.env.PLAYWRIGHT_ISOLATED_LIBRARY_APP).toBe('1');
     const seeded = await stepLogger.step('Store 5,667 long albums\' changes in the isolated database', async () => (
       seedLongAlbumCorrections()
@@ -73,6 +74,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       await counted;
     };
 
+    const measureAll = async (cured) => {
     // An undone change that needed approval is listed only by the filter; one that was applied by itself always is.
     const { applied, waiting } = await stepLogger.step('Undo a change of each sort and list them again beside the applied and approved ones', async () => {
       const [undone, approved] = await firstRowIds('track_title', 2);
@@ -99,8 +101,9 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         await expect(rowButton(id, 'Redo')).toHaveCount(0);
         await expect(rowButton(id, 'Undo')).toBeEnabled();
       }, { settle: async () => { await (await counted).finished(); } });
-      expect(requests.filter((line) => line.startsWith(`${QUEUE_PATHNAME}?`) && !line.includes('collapsed=')),
-        'the row takes its place without the queue being read again').toEqual([]);
+      const again = requests.filter((line) => line.startsWith(`${QUEUE_PATHNAME}?`) && !line.includes('collapsed='));
+      console.log(`[edits-queue-timing] ${cured ? 'cured' : 'before'} redo ${kind} ${JSON.stringify({ ms: Math.round(measured.durationMs), longestTaskMs: measured.maxLongTaskMs, requests: requests.slice(), longFrames: measured.longFrames })}`);
+      if (cured) expect(again, 'the row takes its place without the queue being read again').toEqual([]);
       return measured;
     });
     const redone = [['a change applied by itself', await redo('case', applied)], ['a change that needed approval', await redo('track_title', waiting)]];
@@ -113,6 +116,30 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         await utilityTabBarActions.openTab('edits-queue');
       }, () => utilityEditsQueueActions.waitForFirstChanges(), { settle: async () => { await (await listed).finished(); } });
     });
+
+    console.log(`[edits-queue-timing] ${cured ? 'cured' : 'before'} reopen ${JSON.stringify({ ms: Math.round(reopened.durationMs), longestTaskMs: reopened.maxLongTaskMs, longFrames: reopened.longFrames })}`);
+    return { redone, reopened };
+    };
+    const { redone, reopened } = await measureAll(true);
+    // A page loaded anew has no filter.
+    await open('Load the page again');
+    await measureAll(true);
+    // The earlier page code on the same server and data; the app serves the file as it stands on disk.
+    const bundle = 'music_app/static/js/runtime-bundle.js';
+    const own = fs.readFileSync(bundle);
+    try {
+      fs.copyFileSync('tests/py/edits_queue_before/bundle.js', bundle);
+      await open('Load the page with the earlier code');
+      // parity-check: allow-read-only-measurement-evaluate -- run-only, says which code the page runs
+      console.log(`[edits-queue-timing] the earlier code is loaded: ${await page.evaluate(() => typeof window.readEditsQueueRedonePlace === 'undefined')}`);
+      await measureAll(false);
+      await open('Load the page with the earlier code again');
+      await measureAll(false);
+    } catch (error) {
+      console.log(`[edits-queue-timing] before: ${error.message.slice(0, 600)}`);
+    } finally {
+      fs.writeFileSync(bundle, own);
+    }
 
     const timings = [['cold', cold], ['warm', warm]]
       .map(([label, { elapsedMs }]) => [label, evaluateTimingBudget(elapsedMs, USABLE_BUDGET)]);

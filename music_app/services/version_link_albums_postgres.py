@@ -39,6 +39,9 @@ def load_version_link_albums(
     those artists that the published relation projection names an alias."""
     keys = sorted({str(key) for key in album_keys if str(key or "").strip()})
     with _connect(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
+        # Both reads name their rows by key. On a small library the planner would rather scan the whole tables, so
+        # sequential scans stay off to the transaction's end.
+        connection.execute("SET LOCAL enable_seqscan = off")
         rows = connection.execute(_ALBUMS_BY_KEY_SQL, {"album_keys": keys}).fetchall()
         albums = {}
         for row in rows:

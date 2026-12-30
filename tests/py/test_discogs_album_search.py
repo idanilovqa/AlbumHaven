@@ -2,6 +2,8 @@
 master's editions, by a song's title or in the artist's discography. What makes a release certain stays the same."""
 from __future__ import annotations
 
+import pytest
+
 from music_app.services.discogs_album_search import MAX_EDITIONS, MAX_FURTHER_REQUESTS, _Search, without_karaoke
 from music_app.services.discogs_metadata import DiscogsMetadataClient
 from music_app.services.musicbrainz_album_discogs_lookup import lookup_album, musicbrainz_lacks_edition
@@ -238,6 +240,49 @@ def test_a_long_discography_costs_no_more_than_an_albums_requests():
     discogs = _discogs(releases, discography=[_item(number, release["title"], 2001) for number, release in releases.items()])
     assert _found(_album(), discogs) == "not_found"
     assert len(discogs.calls) <= 13 + MAX_FURTHER_REQUESTS
+
+
+TRANSLATED = [("Fyrtårnet", "The Lighthouse", 165), ("Bølgerne", "The Waves", 391), ("Isbjerget", "Glacier", 273),
+              ("Tågen", "Fog", 438), ("Havnen", "Quay", 199), ("Skibet", "Vessel", 292), ("Stormen", "Tempest", 351),
+              ("Månen", "Moonlight", 267)]
+
+
+def _translated(*, year=2001, tagged=2001, songs=8, gaps=None, title="Book of Tides", credit="Fen Arbour", more=()):
+    """What the search makes of an album in one language whose release Discogs lists in another."""
+    def listed(gaps, **options):
+        return _release(title, [(name, seconds + gaps.get(place, 0)) for place, (_own, name, seconds)
+                                in enumerate(TRANSLATED[:songs])], credit=credit, **options)
+
+    releases = {700: listed(gaps or {}, year=year), **{number: listed({}, year=other, master=master)
+                                                       for number, other, master in more}}
+    discogs = _discogs(releases, discography=[_item(number, title, release["year"]) for number, release in releases.items()])
+    return lookup_album(_album([(own, seconds) for own, _name, seconds in TRANSLATED[:songs]],
+                               title="Tidevandets Bog", year=tagged), discogs=discogs)
+
+
+def test_an_album_under_translated_titles_is_found_by_eight_lengths_and_says_so():
+    found = _translated(gaps={2: 1, 5: -2})
+    assert (found["album"]["discogs_release_id"], found["search_step"]) == (700, "translated_titles")
+    assert "translated_titles" in found["album"]["signals"] and "track_list" not in found["album"]["signals"]
+    assert len(found["album"]["track_pairing"]) == 8
+
+
+@pytest.mark.parametrize("unlike", [
+    {"gaps": {3: 3}}, {"songs": 7}, {"year": 2004}, {"tagged": None}, {"credit": "Ada North"},
+    {"title": "Book of Tides (Live)"}, {"title": "Book of Tides (Instrumental)"},
+    {"gaps": {place: 4 for place in range(8)}},           # An offset and other titles together prove nothing.
+    {"more": [(701, 2001, None)]}, {"more": [(701, 1988, None)]},   # A second release fits as well.
+])
+def test_equal_lengths_under_other_titles_need_eight_songs_the_year_the_artist_and_no_second_release(unlike):
+    assert _translated(**unlike)["classification"] == "not_found"
+
+
+def test_a_translated_release_counts_only_once_all_of_its_years_were_read():
+    releases = {number: _release(f"Other {number}", SONGS[:2]) for number in range(701, 760)}
+    releases[700] = _release("Book of Tides", [(name, seconds) for _own, name, seconds in TRANSLATED])
+    discogs = _discogs(releases, discography=[_item(number, releases[number]["title"], 2001) for number in sorted(releases)])
+    album = _album([(own, seconds) for own, _name, seconds in TRANSLATED], title="Tidevandets Bog")
+    assert _found(album, discogs) == "not_found"
 
 
 def test_an_artists_discography_is_asked_once_for_all_its_albums():

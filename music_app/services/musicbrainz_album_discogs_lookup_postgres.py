@@ -64,7 +64,8 @@ def _asked_again_sql(lookup: str, album: str) -> str:
 
 
 # The artist's albums that are due, each with why it is asked and the signature of what would be
-# searched, and what its MusicBrainz release says of its edition: a matched band's album MusicBrainz lacks; any other album MusicBrainz left unresolved
+# searched, and what its MusicBrainz release says of its edition: a matched band's album MusicBrainz lacks;
+# any other album MusicBrainz left unresolved
 # or decided only to a release group, of a matched artist, one it is unsure of, a split name's (per_album) or a
 # collaboration's whose credit names no MusicBrainz artist
 # (``musicbrainz_unresolved``); a decided release

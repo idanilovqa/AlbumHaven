@@ -131,10 +131,13 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     const wide = page.viewportSize();
     for (const [name, size] of [['pc', wide], ['phone-390', { width: 390, height: 844 }]]) {
       await page.setViewportSize(size);
-      await utilityProblematicFilesActions.expectReleaseCandidatesWhole();
+      // On a phone the list and the album's details are two pages.
+      await utilityProblematicFilesActions.selectAlbumByTitle(album);
+      await utilityProblematicFilesActions.expectReleaseCandidatesWhole(listed.length);
       await utilityProblematicFilesActions.savePicture(`test-results/regression-gates/pictures/release-candidates-${name}.png`);
     }
     await page.setViewportSize(wide);
+    await utilityProblematicFilesActions.selectAlbumByTitle(album);
   });
 
   await stepLogger.step('Picked in MusicBrainz Info, the release is the album\'s, and the album leaves that list', async () => {

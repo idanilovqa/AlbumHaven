@@ -839,9 +839,10 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     return read;
   }
 
-  // Every suggested release and its links stand inside the window, none cut off at a side.
-  async expectReleaseCandidatesWhole() {
+  // All [count] suggested releases and their links stand inside the window, none cut off at a side.
+  async expectReleaseCandidatesWhole(count) {
     const tab = this.utilityProblematicFilesTab;
+    await expect(tab.releaseCandidateRows).toHaveCount(count, { timeout: 60000 });
     for (const row of await tab.releaseCandidateRows.all()) {
       await row.scrollIntoViewIfNeeded();
       for (const part of [row, ...await tab.releaseCandidateLinks(row).all()]) await expect(part).toBeInViewport({ ratio: 1 });

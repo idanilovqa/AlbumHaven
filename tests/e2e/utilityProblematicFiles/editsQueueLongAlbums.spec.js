@@ -39,8 +39,6 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     const reads = { started: 0, open: new Set() };
     const isQueueRead = (request) => new URL(request.url()).pathname.startsWith(QUEUE_PATHNAME);
     page.on('request', (request) => {
-      // A read that a load of the page cuts off may never be said to have ended.
-      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) reads.open.clear();
       if (!isQueueRead(request)) return;
       reads.started += 1;
       reads.open.add(request);
@@ -54,6 +52,9 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     });
     const open = async (label) => stepLogger.step(label, async () => {
       await galleryActions.goto('/');
+      // The page before may have asked until it was gone, and such a read may never be said to have ended. This one
+      // reads the queue only once Settings opens.
+      reads.open.clear();
       await settingsModalAppBarActions.openSettings();
       await utilityTabBarActions.openTab('problematic-files');
       const startedAt = startClock();

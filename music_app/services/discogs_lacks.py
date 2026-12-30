@@ -3,8 +3,8 @@
 
 They are read with an album's other labels (``musicbrainz_problem_labels``), from its stored edition check by key: every
 release of the title was compared, for the album's present tags, and none is the album, or none fits its files. A
-Discogs release found any way takes the label away, one connected to the album as a page too (0506 marks the album
-then), and so does the owner's "Not on Discogs", which later checks keep.
+Discogs release found any way takes the label away, a page of one that somebody added to the album too, whether it fits or
+not and whichever page speaks first, and so does the owner's "Not on Discogs", which later checks keep.
 A newer scorer blanks nothing: an older one's answer, label and detail from the one row, stands until the album's own
 recompare replaces it.
 """
@@ -34,7 +34,7 @@ DISCOGS_LACKS_SQL = f"""
         and not exists (select 1 from library.web_release_pages pages
                         where pages.library_id = albums.library_id and pages.album_key = albums.album_key
                           and pages.site = 'discogs.com' and pages.rejected_at is null
-                          and (pages.chosen_at is not null or pages.match_kind is not null or pages.proves_album))
+                          and (pages.added_by is not null or pages.match_kind is not null or pages.proves_album))
 """
 
 # Only the label shown is dismissed: not one an edit took back.

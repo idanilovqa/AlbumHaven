@@ -127,21 +127,18 @@ test('utility searches keep shared actions mounted and synchronize Clear after t
   assert.match(utilitySource, /updateSearchClearAction\(els\.search\)/);
 });
 
-test('mobile-branch Combine uses the shared configured hover fill without a transparent late override', () => {
-  const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'trigger-anchor.css'), 'utf8');
-  assert.match(css, /\.artist-family-panel__combine-row \.gallery-switch, \.ui-filter-pill\):hover[^{}]*\{\s*background: var\(--dropdown-item-hover-background/);
-  assert.doesNotMatch(css, /\.artist-family-panel__combine-row \.gallery-switch:hover[^{}]*\{\s*background: transparent/);
-});
-
 test('quiet buttons preserve transparent hover and the configured pressed fill', () => {
   const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
   assert.match(css, /\.ui-button\.ui-button--quiet:hover[^{}]*\{[^}]*background: transparent;/);
   assert.match(css, /\.ui-button\.ui-button--quiet:active[^{}]*\{\s*background: var\(--appearance-item-action-pressed,/);
 });
 
-test('ordinary dropdown switches are excluded from the mobile Combine hover treatment', () => {
+test('a switch row has no fill on hover, press or focus, and no dropdown row rule reaches it', () => {
   const appearanceCss = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'appearance-backgrounds.css'), 'utf8');
   assert.match(appearanceCss, /:where\(:not\(\.gallery-switch\)/);
   const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'trigger-anchor.css'), 'utf8');
-  assert.match(css, /\.gallery-switch:not\(\.artist-family-panel__combine-row \.gallery-switch\):hover[^{}]*\{\s*background: transparent !important;/);
+  assert.match(css, /:root \.gallery-switch:is\(:hover, :active, :focus-visible\) \{ background: transparent !important; \}/);
+  const rowRules = css.split(/\r?\n/).filter((line) => line.includes('.gallery-anchored-menu button') && line.endsWith('{'));
+  assert.equal(rowRules.length, 6);
+  for (const rule of rowRules) assert.match(rule, /:not\(:where\(\.gallery-switch\)\)/);
 });

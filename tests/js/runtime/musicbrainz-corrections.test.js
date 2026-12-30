@@ -3477,8 +3477,9 @@ function flatQueue(pages, { ready = true } = {}) {
     const body = address.includes('/corrections/flat?') ? (() => {
       asked.push(new URL(address, 'http://queue').searchParams);
       const [albums, next] = answers.pages.shift();
+      const through = asked.at(-1).get('through');
       return { albums: albums.map(([key, artist, title]) => ({ ...ALBUM, section: 'applied', album_key: key, artist_name: artist,
-        album_title: title, rows: [CASE_ROW] })), next_after: next, reached: false };
+        album_title: title, rows: [CASE_ROW] })), next_after: next, reached: albums.some(([key]) => key === through) };
     })() : address.includes('/corrections/edits?section=all&collapsed=') ? answers.opened : null;
     return body ? { ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(body)) } : real(url, options);
   };
@@ -3524,6 +3525,51 @@ test('Flat sorts the loaded changes until its order is stored, and then changes 
   await reading;
   await settleEditsQueue();
   assert.deepEqual(flat.listed(), ['b']);
+});
+
+test('Flat opened from Grouped lists none of the kinds\' rows while its own first page is on its way', async () => {
+  const flat = flatQueue([[[['b', 'Amber', 'Two']], null]]);
+  vm.runInContext("editsQueue.view = 'grouped'", flat.context);
+  await flat.context.loadUtilityEditsQueue(true);
+  await settleEditsQueue();
+  const kindsRows = vm.runInContext('editsQueueShownListedRows().length', flat.context);
+  assert.ok(kindsRows > 0, 'the kinds have rows that could stand in');
+  vm.runInContext("editsQueue.view = 'flat'", flat.context);
+  flat.context.renderUtilityEditsQueue();
+  assert.match(text(flat.detail.innerHTML), /9 changes Loading the Edits Queue…/);
+  assert.doesNotMatch(flat.detail.innerHTML, /data-edits-queue-row=/);
+  assert.equal(vm.runInContext('editsQueueShownListedRows().length', flat.context), kindsRows, 'what was selected in Grouped is still known');
+  await settleEditsQueue();
+  assert.deepEqual(flat.listed(), ['b']);
+  assert.match(flat.detail.innerHTML, /data-edits-queue-row=/);
+  assert.doesNotMatch(flat.detail.innerHTML, /data-edits-queue-kind-loading/);
+});
+
+test('a Flat list read again under a held scroll bar is read on through the album the bar was let go at, before its rows are replaced', async () => {
+  const [a, b, c] = [['a', 'Amber', 'One'], ['b', 'Beryl', 'Two'], ['c', 'Coral', 'Three']];
+  const flat = flatQueue([[[a, b, c], null], [[a], 'cursor-1'], [[b], 'cursor-2'], [[c], 'cursor-3']]);
+  const { context } = flat;
+  await context.loadUtilityEditsQueue(true);
+  await settleEditsQueue();
+  // Held at the top while the first page is read again, then pulled down to "c".
+  let held = true;
+  let place = null;
+  const released = [];
+  context.window.ProblematicFilesVirtualList = { visibleBottom: () => 900, barHeld: () => held, afterBarReleased: (change) => released.push(change),
+    keepPlaceBelow: (_node, change) => change(), create: () => ({ render() {}, dispose() {}, reveal() {}, moved() {}, sync() {} }) };
+  context.editsQueueFlatPlace = () => place;
+  const kept = [];
+  context.keepEditsQueueFlatPlace = (at) => { if (at) kept.push([at.albumKey, flat.listed()]); };
+  await context.loadUtilityEditsQueue(true);
+  await settleEditsQueue();
+  assert.equal(flat.asked.length, 2, 'the first page, and nothing more while the bar is held');
+  assert.equal(released.length, 1);
+  place = { id: 'c', index: 2, albumKey: 'c' };
+  held = false;
+  released.splice(0).forEach((change) => change());
+  await settleEditsQueue();
+  assert.deepEqual(flat.asked.slice(2).map((query) => [query.get('after'), query.get('through')]), [['cursor-1', 'c'], ['cursor-2', 'c']]);
+  assert.deepEqual(kept.at(-1), ['c', ['a', 'b', 'c']], 'the album on screen is among the new rows');
 });
 
 test('a Flat list read again keeps its rows until the new pages are here, and one that fails keeps them', async () => {

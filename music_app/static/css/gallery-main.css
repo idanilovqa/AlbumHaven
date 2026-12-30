@@ -115,7 +115,6 @@
 }
 /* Sources keep plain rows; shared dropdown rules own hover. */
 #gallery-sources-menu .gallery-switch { border: 0; border-radius: 0; background: transparent; }
-#gallery-sources-menu .gallery-switch:focus-visible .gallery-switch__track { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-play, #55c7ff)); outline-offset: 2px; }
 .gallery-type-choice > span { width: 17px; height: 17px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 5px; color: transparent; }
 .gallery-type-choice[aria-pressed="true"] > span { border-color: var(--appearance-play, #4bc173); background: var(--appearance-play, #4bc173); color: white; }
 /* "Unknown type" and its Fix button share one line, as do the types the user chose and Change. */

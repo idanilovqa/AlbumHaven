@@ -27,7 +27,7 @@ function collect(dir) {
 
 test('every shard of the plan brings its evidence: the evidence of all attempts is combined', () => {
   const shards = unitsOf('test_python');
-  assert.deepEqual(shards, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.deepEqual(shards, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
   const dir = shardFolders([...shards.map((shard) => [shard, 1, `{"shard":${shard}}`]), [3, 2, '{"shard":"3 again"}']]);
   const { status, stderr, combined } = collect(dir);
   assert.equal(status, 0, stderr);
@@ -42,7 +42,7 @@ test('missing shards fail by name before any contract is checked', () => {
   const { status, stderr, combined } = collect(dir);
   assert.equal(status, 1);
   assert.equal(combined, null);
-  assert.equal(stderr.trim(), 'Python contract evidence is incomplete: shards 2, 3, 5, 7, 9, 10, 11 and 12 of 12 brought no '
+  assert.equal(stderr.trim(), 'Python contract evidence is incomplete: shards 2, 3, 5, 7, 9, 10, 11, 12, 13 and 14 of 14 brought no '
     + 'bounded-interactions-evidence.jsonl (artifact foundation-versions-python-windows-<shard>-<attempt>). '
     + 'Found shards 1, 4, 6 and 8.');
 });

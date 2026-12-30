@@ -31,7 +31,7 @@ const WAVE_LISTS = {
   test_android_instrumentation: LEGS,
   test_android_instrumentation_wave2: [],
   test_python: [6],
-  test_python_wave2: [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12],
+  test_python_wave2: [1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14],
   e2e_functional: FUNCTIONAL_UNITS.slice(0, 20),
   e2e_functional_wave2: FUNCTIONAL_UNITS.slice(20),
   e2e_mobile: PLANNED_MOBILE_SHARDS,
@@ -737,7 +737,7 @@ test('a push to main may skip only the jobs its verified reuse names, and must s
   }).conclusion, 'success');
   // A reused job whose copy still ran is red under the copy's name.
   assert.ok(push(['test_python'], [], { test_python: 'skipped', test_python_wave2: 'success' }).errors
-    .includes('test_python_wave2 must be skipped: its list has 11 units'));
+    .includes('test_python_wave2 must be skipped: its list has 13 units'));
   // Functional legs: those that ran and those reused are every functional job, each once.
   const [first, ...rest] = FUNCTIONAL_JOBS;
   assert.equal(push([], [first], {}, { functionalJobs: rest }).conclusion, 'success');

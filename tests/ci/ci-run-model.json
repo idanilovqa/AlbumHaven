@@ -211,89 +211,103 @@
     5.15
    ]
   },
-  "Python Tests: 1/12": {
+  "Python Tests: 1/14": {
    "definition": "test_python",
    "minutes": [
-    21.23
+    20.36
    ],
    "unit": "1"
   },
-  "Python Tests: 2/12": {
+  "Python Tests: 2/14": {
    "definition": "test_python",
    "minutes": [
-    21.23
+    20.36
    ],
    "unit": "2"
   },
-  "Python Tests: 3/12": {
+  "Python Tests: 3/14": {
    "definition": "test_python",
    "minutes": [
-    21.23
+    20.36
    ],
    "unit": "3"
   },
-  "Python Tests: 4/12": {
+  "Python Tests: 4/14": {
    "definition": "test_python",
    "minutes": [
-    21.23
+    20.36
    ],
    "unit": "4"
   },
-  "Python Tests: 5/12": {
+  "Python Tests: 5/14": {
    "definition": "test_python",
    "minutes": [
-    21.23
+    20.36
    ],
    "unit": "5"
   },
-  "Python Tests: 6/12": {
+  "Python Tests: 6/14": {
    "definition": "test_python",
    "minutes": [
-    21.23
+    20.36
    ],
    "unit": "6"
   },
-  "Python Tests: 7/12": {
+  "Python Tests: 7/14": {
    "definition": "test_python",
    "minutes": [
-    21.23
+    20.36
    ],
    "unit": "7"
   },
-  "Python Tests: 8/12": {
+  "Python Tests: 8/14": {
    "definition": "test_python",
    "minutes": [
-    21.23
+    20.36
    ],
    "unit": "8"
   },
-  "Python Tests: 9/12": {
+  "Python Tests: 9/14": {
    "definition": "test_python",
    "minutes": [
-    21.23
+    20.36
    ],
    "unit": "9"
   },
-  "Python Tests: 10/12": {
+  "Python Tests: 10/14": {
    "definition": "test_python",
    "minutes": [
-    21.23
+    20.36
    ],
    "unit": "10"
   },
-  "Python Tests: 11/12": {
+  "Python Tests: 11/14": {
    "definition": "test_python",
    "minutes": [
-    21.23
+    20.36
    ],
    "unit": "11"
   },
-  "Python Tests: 12/12": {
+  "Python Tests: 12/14": {
    "definition": "test_python",
    "minutes": [
-    21.23
+    20.36
    ],
    "unit": "12"
+  },
+  "Python Tests: 13/14": {
+   "definition": "test_python",
+   "minutes": [
+    20.36
+   ],
+   "unit": "13"
+  },
+  "Python Tests: 14/14": {
+   "definition": "test_python",
+   "minutes": [
+    20.36
+   ],
+   "unit": "14"
   }
  },
  "draws": 1000,
@@ -323,19 +337,21 @@
    "E2E: Production Parity": 0.25,
    "JavaScript Tests (Portable)": 5.87,
    "JavaScript Tests (Windows Contract)": 5.15,
-   "Python Tests: 1/12": 21.23,
-   "Python Tests: 2/12": 21.23,
-   "Python Tests: 3/12": 21.23,
-   "Python Tests: 4/12": 21.23,
-   "Python Tests: 5/12": 21.23,
-   "Python Tests: 6/12": 21.23,
-   "Python Tests: 7/12": 21.23,
-   "Python Tests: 8/12": 21.23,
-   "Python Tests: 9/12": 21.23,
-   "Python Tests: 10/12": 21.23,
-   "Python Tests: 11/12": 21.23,
-   "Python Tests: 12/12": 21.23
+   "Python Tests: 1/14": 20.36,
+   "Python Tests: 2/14": 20.36,
+   "Python Tests: 3/14": 20.36,
+   "Python Tests: 4/14": 20.36,
+   "Python Tests: 5/14": 20.36,
+   "Python Tests: 6/14": 20.36,
+   "Python Tests: 7/14": 20.36,
+   "Python Tests: 8/14": 20.36,
+   "Python Tests: 9/14": 20.36,
+   "Python Tests: 10/14": 20.36,
+   "Python Tests: 11/14": 20.36,
+   "Python Tests: 12/14": 20.36,
+   "Python Tests: 13/14": 20.36,
+   "Python Tests: 14/14": 20.36
   }
  },
- "unplannedMeasuredFrom": "pr-gates runs 51451595324, 51496970695 and 51505815084 (jobs' started to completed minutes; Production Parity did not run in 51496970695, so its second sample is run 51309807004's). The planner places a job by its slowest sample. The twelve Python shards have not run yet: their minutes are calculated from tests/ci/pytest-shard-weights.json (three workers a shard and 2.5 minutes a job besides its tests), and the same number stands for them in lastRecordedRun."
+ "unplannedMeasuredFrom": "pr-gates runs 51451595324, 51496970695 and 51505815084 (jobs' started to completed minutes; Production Parity did not run in 51496970695, so its second sample is run 51309807004's). The planner places a job by its slowest sample. The fourteen Python shards have not run yet: their minutes are calculated from tests/ci/pytest-shard-weights.json (three workers a shard and 2.5 minutes a job besides its tests), and the same number stands for them in lastRecordedRun."
 }

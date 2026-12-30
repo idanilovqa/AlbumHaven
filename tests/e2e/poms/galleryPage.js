@@ -451,6 +451,8 @@ export class GalleryPage extends BasePage {
       return {
         area: overlay?.id || (node?.closest('.global-player') ? 'player' : node?.closest('#albums-scroll') ? 'gallery' : 'elsewhere'),
         onWindow: Boolean(overlay) && node.tabIndex < 0,
+        // The element itself, without its text: what a press outside the round is told by.
+        element: node ? `${node.localName}${node.id ? `#${node.id}` : ''}${[...node.classList].map(name => `.${name}`).join('')}` : 'none',
         outline: style && style.outlineStyle !== 'none' ? style.outline : 'none',
         card: node?.closest('[data-gallery-card-key]')?.getAttribute('data-gallery-card-key') || '',
         scrolled: node ? node.scrollTop : 0,

@@ -239,17 +239,19 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
   const expectRound = async (name, id, { playerToo = true } = {}) => {
     const top = await galleryTop();
     const visited = {};
+    const outside = [];
     let furthest = 0;
     for (const key of ['Tab', 'Shift+Tab']) {
       for (let press = 0; press < 24; press += 1) {
         await page.keyboard.press(key);
-        const { area } = await focus();
+        const { area, element } = await focus();
         visited[area] = (visited[area] || 0) + 1;
+        if (area !== id && !(playerToo && area === 'player')) outside.push(`${key} ${press + 1}: ${area}, ${element}`);
         furthest = Math.max(furthest, Math.abs(await galleryTop() - top));
       }
     }
     walked[name] = { visited, furthest: Math.round(furthest) };
-    expect.soft(Object.keys(visited).filter(area => area !== id && !(playerToo && area === 'player')), `${name}: places Tab went to outside it and the player`).toEqual([]);
+    expect.soft(outside, `${name}: places Tab went to outside it and the player`).toEqual([]);
     expect.soft(visited[id], `${name}: presses that stopped in it`).toBeGreaterThan(0);
     expect.soft(walked[name].furthest, `${name}: pixels the gallery moved by Tab`).toBe(0);
   };

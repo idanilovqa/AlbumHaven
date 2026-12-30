@@ -109,6 +109,10 @@ create index if not exists musicbrainz_contribution_items_open_kind_idx
   on library.musicbrainz_contribution_items (library_id, kind, sort_title, id) where is_open;
 create index if not exists musicbrainz_contribution_items_series_idx
   on library.musicbrainz_contribution_items (series_mbid) where series_mbid is not null;
+-- 0650's index of the artists' rows holds those alone, which the check of a deleted artist cannot use.
+create index if not exists musicbrainz_contribution_items_local_artist_idx
+  on library.musicbrainz_contribution_items (library_id, local_artist_id);
+drop index if exists library.musicbrainz_contribution_items_artist_idx;
 
 -- 0654's function, for every user's own work and for series. The older refreshes call it without a series.
 drop function if exists library.save_contribution_items(bigint[], bigint[], uuid[], jsonb);

@@ -85,20 +85,18 @@ def test_live_a_release_copied_under_its_track_artist_is_a_duplicate_found_from_
     assert not {"Duplicate files", "Album artist does not match track artist"} & listed.get("Другой", set())
 
 
-@pytest.mark.parametrize("table, source, linked", [
-    ("local_artist_family_links", "manual", True),
-    ("local_artist_family_links_current", "musicbrainz_family", True),
-    ("local_artist_family_links_current", "discogs_family", True),
-    ("local_artist_family_links", "folder_derived_runtime", False),
-    ("local_artist_family_links_current", "folder_derived_current_v11", False),
+@pytest.mark.parametrize("table, source", [
+    ("local_artist_family_links", "manual"),
+    ("local_artist_family_links_current", "musicbrainz_family"),
+    ("local_artist_family_links_current", "discogs_family"),
 ])
 def test_live_a_release_copied_under_a_family_linked_artist_is_a_duplicate_found_from_either_album(
-    watcher_repair_inventory, table, source, linked,
+    watcher_repair_inventory, table, source,
 ):
     """Owner (2026-12-07): a band and its side project, linked in the Gallery's Artist Family, hold one release
     twice. The keyed read finds each from the other through the stored link (either direction), the stored
-    results mark both, and an unlinked artist's identical album stays apart. A link an older version guessed from
-    folders joins nothing."""
+    results mark both, and an unlinked artist's identical album stays apart. The links an older
+    version guessed from folders are gone (0624)."""
     from music_app.services import problematic_index
     from music_app.services.library_browse_postgres import (
         PostgresLibraryBrowseRepository, _load_duplicate_candidate_album_ids,
@@ -132,16 +130,13 @@ def test_live_a_release_copied_under_a_family_linked_artist_is_a_duplicate_found
         """, (band["library_id"], side["artist_id"], band["artist_id"], source))
         for requested, twin in ((band, side), (side, band)):
             candidates = _load_duplicate_candidate_album_ids(connection, [requested["album_key"]], repository=repository)
-            assert (twin["id"] in candidates) is linked, (requested, candidates)
+            assert twin["id"] in candidates, (requested, candidates)
             assert other["id"] not in candidates
             scope = connection.execute(problematic_index._SCOPE_SQL, {
                 "library_id": requested["library_id"], "album_ids": [requested["id"]], "old_identities": [],
             }).fetchall()
-            assert (twin["id"] in {int(row["album_id"]) for row in scope}) is linked
+            assert twin["id"] in {int(row["album_id"]) for row in scope}
         results = repository.compute_duplicate_results_for_album_keys(connection, keys)
-    if not linked:
-        assert not results
-        return
     assert results[band["album_key"]]["has_duplicate_files"] is True
     assert results[side["album_key"]]["has_duplicate_files"] is True
     assert other["album_key"] not in results
@@ -152,8 +147,8 @@ def test_live_linking_two_artists_in_the_artist_family_marks_both_albums_so_thei
 ):
     """Owner rule (2026-11-19): stored duplicate results stay current album by album through the journal. A
     family link written after the results are stored marks the albums of both its artists (a metadata-only
-    rewrite and a legacy folder-derived link mark nothing), and the next drain lists both copies as "Duplicate
-    files" with no rescan or version bump. Removing the link marks them again and the marker goes."""
+    rewrite marks nothing), and the next drain lists both copies as "Duplicate files" with no rescan or version
+    bump. Removing the link marks them again and the marker goes."""
     from music_app.services import problematic_index
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
@@ -186,15 +181,12 @@ def test_live_linking_two_artists_in_the_artist_family_marks_both_albums_so_thei
             select artists.name, albums.id, albums.artist_id, albums.library_id
             from library.local_albums albums join library.local_artists artists on artists.id = albums.artist_id
         """).fetchall()}
-        band, side, other = albums["ДДТ"], albums["Шевчук и Ко"], albums["Другой"]
+        band, side = albums["ДДТ"], albums["Шевчук и Ко"]
         link = """
             insert into library.local_artist_family_links (library_id, artist_id, related_artist_id, source_family)
             values (%s, %s, %s, %s)
         """
         connection.execute("delete from library.problematic_index_dirty_albums")
-        for folder_source in ("folder_derived_runtime", "folder_derived_current_v11"):
-            connection.execute(link, (band["library_id"], band["artist_id"], other["artist_id"], folder_source))
-        assert marked(connection) == set(), "a link guessed from folders is no family"
         connection.execute(link, (band["library_id"], side["artist_id"], band["artist_id"], "manual"))
         assert marked(connection) == {band["id"], side["id"]}
         marks_xid = "select album_id, marked_xid::text from library.problematic_index_dirty_albums order by album_id"

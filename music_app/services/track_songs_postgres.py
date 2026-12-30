@@ -33,8 +33,15 @@ _REMIX = re.compile(r"\bremix\b", re.IGNORECASE)
 # The machine translation of the title ``{title}`` of ``{of}`` (migration 0566), read by its key.
 _MACHINE_TITLE_JOIN = """left join library.title_translations machine on machine.library_id = {of}.library_id
         and machine.title_key = md5(btrim({title})) and machine.state = 'translated'"""
-# Album Details' columns (``_album_musicbrainz_detail``): the tracks with a section or an English title, the second
-# from MusicBrainz or else a machine's; and the machine's English title of the album.
+# The tracks of the album ``%(album_id)s``, read once for every column of Album Details' statement that needs them.
+ALBUM_TRACKS_CTE = """
+        album_tracks as materialized (
+          select tracks.id, tracks.library_id, tracks.disc_number, tracks.track_number, tracks.corrected_artist,
+                 coalesce(tracks.corrected_title, tracks.title) as shown_title
+          from library.local_tracks tracks where tracks.album_id = %(album_id)s
+        )"""
+# Album Details' columns (``_album_musicbrainz_detail``), beside ``ALBUM_TRACKS_CTE``: the tracks with a section or an
+# English title, the second from MusicBrainz or else a machine's; and the machine's English title of the album.
 ALBUM_SONGS_COLUMN = f"""(
       select jsonb_agg(jsonb_build_object(
                'disc_number', tracks.disc_number, 'track_number', tracks.track_number,
@@ -43,11 +50,10 @@ ALBUM_SONGS_COLUMN = f"""(
              order by tracks.disc_number, tracks.track_number, tracks.id)
              filter (where identity.work_section is not null or identity.translated_title is not null
                      or machine.english is not null)
-      from library.local_tracks tracks
+      from album_tracks tracks
       left join library.local_track_identities identity on identity.track_id = tracks.id
-      {_MACHINE_TITLE_JOIN.format(of="tracks", title="coalesce(tracks.corrected_title, tracks.title)")}
-        and identity.translated_title is null
-      where tracks.album_id = album.id)"""
+      {_MACHINE_TITLE_JOIN.format(of="tracks", title="tracks.shown_title")}
+        and identity.translated_title is null)"""
 ALBUM_MACHINE_TITLE_COLUMN = """(
       select jsonb_build_object('english', machine.english) from library.title_translations machine
       where machine.library_id = album.library_id and machine.state = 'translated'

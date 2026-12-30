@@ -195,7 +195,7 @@ def test_only_the_albums_a_write_touches_are_refreshed_and_only_a_change_is_writ
     assert after[0] > before[0] and after[1] == before[1]
 
 
-def test_becoming_and_leaving_unknown_marks_the_album_for_problematic_files_with_its_label(library):
+def test_a_matched_album_becoming_and_leaving_unknown_is_marked_for_problematic_files_with_its_label(library):
     from tests.py.test_musicbrainz_release_identity_postgres import _album_labels
 
     album = _album(library)
@@ -206,10 +206,10 @@ def test_becoming_and_leaving_unknown_marks_the_album_for_problematic_files_with
         with isolatedPostgres._connect(library.url) as connection:
             return (_album_labels(connection, library.id, album.id) or {}).get("labels") or []
 
-    # Not matched: it has no type for that reason alone, so its missing match is the only thing said.
+    # Not matched: it has no type for that reason alone, so nothing is said of it and the index has nothing to redo.
     _sql(library, clear, (album.id,))
     _decide(library, album)
-    assert _stored(library, album)[0] == "unknown" and _sql(library, marked, (album.id,))
+    assert _stored(library, album)[0] == "unknown" and not _sql(library, marked, (album.id,))
     assert "MBID: Unknown album type" not in labels()
     # Matched with a release group that has no type: the type stays unknown, the album is marked, the label is there.
     _sql(library, clear, (album.id,))
@@ -220,10 +220,13 @@ def test_becoming_and_leaving_unknown_marks_the_album_for_problematic_files_with
     _sql(library, clear, (album.id,))
     _decide(library, album)
     assert _sql(library, marked, (album.id,)) and "MBID: Unknown album type" not in labels()
+    # Matched once more: the user's choice takes the label off.
+    _decide(library, album, _group(library, None))
+    assert labels() == ["MBID: Unknown album type"]
     _sql(library, clear, (album.id,))
     assert choose_album_types(library.config, {album.key: "live"}, account_id=library.account, connect=library.connect) == {
-        album.key: {"type_key": "live", "release_key": f"album:{album.id}", "type_chosen": True}}
-    assert _sql(library, marked, (album.id,))
+        album.key: {"type_key": "live", "release_key": _stored(library, album)[3], "type_chosen": True}}
+    assert _sql(library, marked, (album.id,)) and "MBID: Unknown album type" not in labels()
     # A typed album changing type is no matter of Problematic Files.
     _sql(library, clear, (album.id,))
     choose_album_types(library.config, {album.key: "ep"}, account_id=library.account, connect=library.connect)

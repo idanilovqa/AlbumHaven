@@ -100,15 +100,20 @@ def _problematic_item(fixture, album_id):
 
 
 def _run_background_passes(config):
-    """The passes that evaluate the albums marked by the removal: Problematic Files, the Series tree and the
-    MusicBrainz data corrections."""
+    """The passes that evaluate the albums marked by the removal: Problematic Files, the Series tree, the
+    MusicBrainz data corrections and the album lineups."""
     from music_app.services import problematic_index, series_tree_projection
+    from music_app.services.album_lineup_postgres import AlbumMemberPresence
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 
     problematic_index._maintain(PostgresLibraryBrowseRepository(dict(config)))
     series_tree_projection.maintain(config)
     MusicBrainzCorrectionsPostgresRepository(config, connect=isolatedPostgres._connect).refresh()
+    lineups = AlbumMemberPresence(config, connect=isolatedPostgres._connect)
+    for _step in range(20):
+        if not lineups.process_next(worker_id="lane")["processed"]:
+            break
 
 
 def _watcher_deletes_folder(fixture, folder, _kept):

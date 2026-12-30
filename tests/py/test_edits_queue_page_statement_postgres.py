@@ -139,6 +139,9 @@ def test_the_page_statement_answers_as_the_one_before_it_for_every_kind_disc_and
         assert {album.pop("folder_compilation") for album in listed} == {False}
         # Nor a release found by sound, and none of these is one.
         assert {row.pop("sound") for album in listed for row in album["rows"]} == {None}
+        # Nor a release research proposes, nor an album corrected by a web page: none of these is one.
+        assert {row.pop("research") for album in listed for row in album["rows"]} == {None}
+        assert {album.pop("web_page_url") for album in listed} == {None}
         # Nor did it name its rows: a Shift-click covers no change stored after the list was read, told by their ids.
         with isolatedPostgres._connect(setup_url) as connection:
             stored = {row["id"]: (row["album_key"], *_row_place(row)) for row in map(dict, connection.execute(

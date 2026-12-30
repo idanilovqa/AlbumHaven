@@ -2524,6 +2524,8 @@ for (const modifier of ['Shift', 'ControlOrMeta']) {
 
 test('a solid button keeps its colour under the pointer and glows', async ({ page }) => {
   await mount(page);
+  // The app loads the buttons' style sheet after the page's own ones (appearance-bootstrap.html); `mount` loads it first.
+  await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
   await showQueue(page);
   const solid = page.locator('#utility-problematic-detail .ui-button--primary:not(:disabled)').filter({ visible: true });
   const count = await solid.count();
@@ -2604,6 +2606,8 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
   ['a small window (1024 px)', { width: 1024, height: 800 }], ['desktop (1440 px)', { width: 1440, height: 900 }]]) {
   test(`EQ-WRITTEN: every state's row keeps its word and buttons on one line, and App and File give way first, on ${name}`, async ({ page }, testInfo) => {
     await mount(page, viewport);
+    // The buttons as the app draws them: their style sheet after the page's own ones.
+    await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
     await require('./appearanceFixture').applyFixtureAppearance(page, { palette_id: 'black', panel_index: 0 });
     await page.evaluate(() => {
       window.AlbumHavenCapabilities = { ...window.AlbumHavenCapabilities, allows: () => true };

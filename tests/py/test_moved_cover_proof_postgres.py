@@ -183,9 +183,11 @@ def test_live_a_second_picture_needs_a_proof_of_its_own(library, way, second):  
 ], ids=["catch_up", "full_rescan", "full_rescan, swapped after the read"])
 def test_live_the_picture_is_read_once_without_the_lock_and_confirmed_under_it(
         library, monkeypatch, way, swapped):  # noqa: F811
-    from music_app.services import scan_cache_persistence
+    from music_app.services import gallery_projection_postgres, scan_cache_persistence
     from music_app.services.scan_cache_persistence import _try_inventory_publication_advisory_lock_sql
 
+    # The background replay of the choice below takes the same lock: only this publication's lock is asked about.
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda *_args, **_kwargs: None)
     old = _seed(library, library.roots[0], "Owner/Old Folder")
     _chosen(library, old)
     new = _move_songs(old)

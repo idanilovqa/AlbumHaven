@@ -262,6 +262,19 @@ def test_of_an_artists_recordings_of_one_title_the_one_as_long_is_taken(db, musi
         assert found_ids(db, music, fpl(sent, lengths=lengths_of(db, [song]))) == [song]
 
 
+def test_an_album_is_found_under_another_name_of_its_artist_when_its_songs_agree(db, music):
+    """Owner, 2026-12-30: "X & His Band" in the playlist, "X" in the library, the folder on another drive."""
+    bloom = music.albums["Static Bloom"]
+    lengths = lengths_of(db, bloom)
+    titles = ("Undertow", "Rooftops", "Slow Water", "Last Train")
+    sent = [entry(f"X:\\Orlo & Her Band\\1998 - Static Bloom\\{number}.mp3", "Orlo & Her Band", "Static Bloom", title)
+            for number, title in enumerate(titles, 1)]
+    assert found_ids(db, music, fpl(*sent, lengths=lengths)) == bloom
+    # The same titles in quite other lengths are another artist's album, and one song is no album.
+    assert found_ids(db, music, fpl(*sent, lengths=[length + 30 for length in lengths])) == []
+    assert found_ids(db, music, fpl(sent[0], lengths=lengths[:1])) == []
+
+
 @pytest.mark.parametrize("name", ["Órlo", "Ørlo"])
 def test_an_artist_is_found_whatever_its_accents_and_script(db, music, name):
     db.execute("update library.local_artists set name = %s, artist_key = %s where library_id = %s and name = 'Orlo'",

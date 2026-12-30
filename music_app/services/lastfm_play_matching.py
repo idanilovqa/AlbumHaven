@@ -68,6 +68,7 @@ _OTHER_RECORDING = re.compile(
 _YEAR_EDITION = re.compile(
     r"\s*(?:[\(\[]|\s-\s)\s*((?:19|20)\d\d)\s+(?:re-?mix(?:ed)?|re-?master(?:ed)?|re-?record(?:ed|ing)?|mix|version|edition)"
     r"\b[^)\]]*[\)\]]?\s*$", re.I)
+_INITIALS = re.compile(r"(?<=\b[a-z]) (?=[a-z]\b)")
 # Letters that are no accented form of another one, by the Latin letters they are commonly written with ("Bjørn").
 _LATIN_LETTERS = str.maketrans({"ø": "o", "æ": "ae", "œ": "oe", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "ı": "i"})
 _NUMBERS = {word: str(number) for number, words in enumerate((
@@ -134,6 +135,7 @@ class SongPlays:
 def name_key(value: object) -> str:
     """One spelling for a name: case, accents, punctuation, "&" and Cyrillic aside; other scripts stay."""
     text = unicodedata.normalize("NFKC", str(value or "")).replace("&", " and ").replace("'", "").replace("’", "")
+    text = text.replace("`", "")
     folded = (text if text.isascii() else unicodedata.normalize("NFKD", transliterate_cyrillic(text))).casefold(
     ).translate(_LATIN_LETTERS)
     words = "".join(
@@ -146,7 +148,8 @@ def name_key(value: object) -> str:
 
 @lru_cache(maxsize=262144)
 def artist_key(value: object) -> str:
-    key = name_key(value)
+    # Initials are one word: "U.K." and "J. S. Bach" are "UK" and "J.S. Bach".
+    key = _INITIALS.sub("", name_key(value))
     return key.removeprefix("the ") or key
 
 

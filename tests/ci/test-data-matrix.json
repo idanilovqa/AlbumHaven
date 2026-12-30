@@ -72142,6 +72142,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/problematicFilesVirtualFocus.spec.js",
+    "case": "the list closed while scrolled down opens at its place, with its rows in the first painted frame",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "problematic-files-list-reopens-at-its-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicFilesVirtualFocus.spec.js",
     "case": "scroll and resize retain focused row identity within unchanged and overlapping windows",
     "profile": null,
     "setupScope": "suite",
@@ -79129,6 +79144,36 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-virtual-rows-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a queue that got shorter, and a window that got taller, while Settings was closed open with their rows, on a phone (390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-changed-while-closed-phone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a queue that got shorter, and a window that got taller, while Settings was closed open with their rows, on desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-changed-while-closed"
     ],
     "ownerApproval": "approved"
   },

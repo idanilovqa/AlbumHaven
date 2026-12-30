@@ -3395,9 +3395,10 @@ def test_retirement_carries_ratings_then_deletes_every_vacated_album_left_empty(
                                  or SimpleNamespace(fetchall=lambda: _EMPTIED_HOLDING_ALL if len(executed) == 1 else []))
     retirement.retire_vacated_local_albums(connection, [(5, 8)])
 
-    # First what the emptied albums hold, then the ratings it would drop, for Log History (none here, so no entry).
-    (read_sql, _), (dropped_sql, _), (carry_sql, _), (delete_sql, params) = executed
-    for sql in (read_sql, dropped_sql):
+    # First what the emptied albums hold and what a person chose about them (nothing here), then the ratings it would
+    # drop, for Log History (none here, so no entry).
+    (read_sql, _), (choices_sql, _), (dropped_sql, _), (carry_sql, _), (delete_sql, params) = executed
+    for sql in (read_sql, choices_sql, dropped_sql):
         assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in _normalized_sql(sql)
     assert params == {"album_ids": [5], "successor_ids": [8]}
     carry, delete = _normalized_sql(carry_sql), _normalized_sql(delete_sql)
@@ -3425,7 +3426,8 @@ def test_nothing_is_carried_where_no_single_album_took_the_tracks():
     retirement.retire_vacated_local_albums(connection, [(5, 8), (5, 9), (6, None)])
     retirement.retire_vacated_local_albums(connection, [])
 
-    assert len(executed) == 2 and retirement._CARRY_SQL not in executed
+    # What they hold, what a person chose about them, and the delete.
+    assert len(executed) == 3 and executed[1] == retirement._EMPTIED_CHOICES_SQL and retirement._CARRY_SQL not in executed
 
 
 def test_a_carried_table_may_name_its_album_by_id():

@@ -105,6 +105,8 @@ def album(database):
         connection.execute("delete from ops.ai_runs")
         connection.execute("delete from app.ai_settings")
         connection.execute("delete from library.web_facts")  # They queue their albums when a shared release is read anew.
+        # Research rests while the matcher has work, and an album marked a copy of another in an earlier test left it some.
+        connection.execute("delete from ops.metadata_enrichment_jobs")
         artist_id = connection.execute(
             "insert into library.local_artists (library_id, artist_key, name, metadata)"
             " values (%s, 'research-' || gen_random_uuid(), 'Amberline', '{}') returning id", (database.library_id,)).fetchone()["id"]
@@ -1433,7 +1435,7 @@ def _on_discogs(database, album, release_id, tracks):
 
 
 def test_a_discogs_release_that_is_no_proof_leaves_the_album_among_those_not_found(database, album):
-    _look_up(database, album, 5)
+    _on_discogs(database, album, 5, [])
     with database.setup() as connection:
         priority = lambda: connection.execute("select library.unmatched_research_priority(%s, %s)", (database.library_id, album.key)).fetchone()[0]  # noqa: E731
         assert priority() == 0, "not compared yet"

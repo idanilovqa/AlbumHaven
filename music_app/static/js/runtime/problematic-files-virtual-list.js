@@ -302,6 +302,8 @@
     markScrollHost();
     const scrollListenerOptions = { passive: true, capture: !scrollsItself };
     let forcedOffset = null;
+    // Where the list stands, read for all lists drawn together before any of them mounts a row (see renderTogether).
+    let knownPlace = null;
     const getStride = () => (
       horizontal ? Math.min(240, Math.max(1, Number(list.clientWidth) * 0.78)) + 8 : rowStride
     );
@@ -310,6 +312,7 @@
     // of it, and past two screens only the overscan: the lists of a long page do not add up, and the rows of one
     // that comes near are there before it is seen.
     const readViewport = () => {
+      if (knownPlace) return knownPlace;
       if (forcedOffset !== null) return { offset: forcedOffset, viewport: Number(global.innerHeight) };
       if (scrollsItself) {
         return horizontal
@@ -477,6 +480,8 @@
       for (const [key, value] of Object.entries(metadata)) {
         if (list.dataset[key] !== value) list.dataset[key] = value;
       }
+      // Drawn together with others: the render that follows for each reads the page again and does the rest.
+      if (knownPlace) return;
       if (remeasures > 0) {
         const settled = mountedRange(readViewport());
         if (settled.start !== range.start || settled.end !== range.end) {
@@ -613,8 +618,35 @@
     // What stands above the list grew or shrank without a scroll: mount its window in the next frame, before its paint.
     const moved = () => schedule();
 
-    return { render, reveal, sync, moved, dispose };
+    // The steps of renderTogether. A list that scrolls itself, or in a page scrolled down, is drawn by its render alone.
+    const drawsAlone = () => scrollsItself || Boolean(scrolledDown(list));
+    const holdRoom = (nextItems) => {
+      items = nextItems;
+      list.replaceChildren(before, after);
+      spaceRows(0, items.length * getStride(), false);
+      spacerGeometry = `0:${items.length * getStride()}:false`;
+    };
+    const readPlace = () => { knownPlace = readViewport(); };
+    const mountAtPlace = () => {
+      renderPass(0, false);
+      knownPlace = null;
+    };
+
+    return { render, reveal, sync, moved, dispose, drawsAlone, holdRoom, readPlace, mountAtPlace };
   }
 
-  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, keepRowsPlace, readAheadExtent, visibleBottom };
+  // Draws several new lists that stand below one another in a page, each given as { list, items }. One after another,
+  // every list would read its place after the one above it was filled, so the page would be laid out for each. Here all
+  // take their full height first, then all read their places, then all mount their rows; the render that ends it reads
+  // the page once more and corrects a list whose rows were not as tall as its room.
+  function renderTogether(draws) {
+    if (draws.length > 1 && !draws.some(({ list }) => list.drawsAlone())) {
+      draws.forEach(({ list, items }) => list.holdRoom(items));
+      draws.forEach(({ list }) => list.readPlace());
+      draws.forEach(({ list }) => list.mountAtPlace());
+    }
+    draws.forEach(({ list, items }) => list.render(items, ''));
+  }
+
+  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, keepRowsPlace, readAheadExtent, renderTogether, visibleBottom };
 }(window));

@@ -3432,7 +3432,7 @@ test('plain Space intercepts only when foreground playback handles it', async ()
   assert.equal(blockedContext.handlePlayerKeyboardPlayback(ownershipDeniedShortcut.event), true);
   assert.deepEqual(ownershipDeniedShortcut.observed, { prevented: 1, stopped: 1 });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(blockedAudio.pauseCalls, blockedAudio.playCalls);
+  assert.deepEqual([blockedAudio.playCalls, blockedAudio.pauseCalls], [1, 1]);
   assert.equal(blockedAudio.paused, true);
 
   const noTrackAudio = new FakeAudioElement({ paused: true, src: '' });

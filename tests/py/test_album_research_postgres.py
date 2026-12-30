@@ -1437,7 +1437,7 @@ def _on_discogs(database, album, release_id, tracks):
 def test_a_discogs_release_that_is_no_proof_leaves_the_album_among_those_not_found(database, album):
     _on_discogs(database, album, 5, [])
     with database.setup() as connection:
-        priority = lambda: connection.execute("select library.unmatched_research_priority(%s, %s)", (database.library_id, album.key)).fetchone()[0]  # noqa: E731
+        priority = lambda: connection.execute("select library.unmatched_research_priority(%s, %s) as priority", (database.library_id, album.key)).fetchone()["priority"]  # noqa: E731
         assert priority() == 0, "not compared yet"
         connection.execute("""insert into library.web_release_pages (library_id, album_key, url, site, proves_album, observed_at)
                               values (%s, %s, 'https://www.discogs.com/release/5', 'discogs.com', false, %s)""", (database.library_id, album.key, NOW))
@@ -2067,7 +2067,8 @@ def test_a_paid_answer_is_stored_once_though_every_connection_after_it_is_refuse
         paid = connection.execute("select state, cost_usd from ops.research_calls where key_slot = 1").fetchall()
         entry = connection.execute("select lease_owner from library.research_queue where album_key = %s", (album.key,)).fetchone()
     assert asked == ["album_search"] and [row["verdict"] for row in stored] == ["not_sure"] and waited
-    assert [(row["state"], row["cost_usd"]) for row in paid] == [("settled", Decimal("0.44"))] and entry["lease_owner"] is None
+    assert [(row["state"], row["cost_usd"]) for row in paid] == [("settled", Decimal("0.44"))]
+    assert entry is None, "it names no page to decide from, so the album is done with and nobody is asked again"
 
 
 def test_a_call_whose_cost_was_never_learned_counts_as_all_it_held(database):

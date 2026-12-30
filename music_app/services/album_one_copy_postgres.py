@@ -72,12 +72,17 @@ def copies_sql(asked: str = "asked") -> str:
       where tracks.library_id = asked.library_id and tracks.album_id = asked.id and {COMPARED_TRACK_SQL}
     ) held
 """
-_ALBUMS_SQL = """
+def _albums_sql(chosen: str) -> str:
+    return f"""
     with asked as materialized (
       select albums.id, albums.library_id, albums.album_key, albums.title from library.local_albums albums
-      where albums.library_id = %(library_id)s and albums.id = any(%(album_ids)s::bigint[])
+      where albums.library_id = %(library_id)s and {chosen}
     )
 """ + copies_sql()
+
+
+_ALBUMS_SQL = _albums_sql("albums.id = any(%(album_ids)s::bigint[])")
+_ALBUM_SQL = _albums_sql("albums.album_key = %(album_key)s")
 
 
 def read_one_copy(connection: Any, library_id: int, album_ids: Iterable[int], *, now: datetime,
@@ -105,6 +110,17 @@ def read_one_copy(connection: Any, library_id: int, album_ids: Iterable[int], *,
         albums[album_id] = {**album, "tracks": [], "copies": [], "unpaired": []} if waits else \
             one_copy({**album, "tracks": row["tracks"]}, stored=not out_of_date)
     return albums
+
+
+def read_one_copy_now(connection: Any, library_id: int, album_key: str) -> dict[str, object] | None:
+    """The album of that key as ``read_one_copy`` gives it, for somebody who waits for the answer: a result that is out of
+    date is not waited for, the files tell copies apart. None for an album the library does not hold."""
+    from music_app.services.problematic_index import DUPLICATE_RESULTS_VERSION
+
+    row = connection.execute(_ALBUM_SQL, {
+        "library_id": library_id, "album_key": album_key, "version": DUPLICATE_RESULTS_VERSION}).fetchone()
+    return one_copy({"id": int(row["id"]), "album_key": row["album_key"], "title": row["title"], "waits": False, "tracks": row["tracks"]},
+                    stored=not row["out_of_date"]) if row else None
 
 
 def mark_copies(connection: Any, job_id: int, albums: list[dict[str, object]], config: Mapping[str, object], *,

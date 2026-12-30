@@ -330,6 +330,28 @@ function Invoke-MeasuredTargets([string]$TargetList, [string]$FixtureProfile, [s
             SourceMaxEdge = 960
         }
     }
+    # Trial only: the ten repetitions of one job take the app's changed files from two versions in turn, five pairs of
+    # neighbours on one machine. The first repetition runs the newer version: a slow first one counts against it.
+    # The tests are the newer version's in every repetition.
+    $counterPath = Join-Path $env:RUNNER_TEMP "trial-version-count-$ShardName.txt"
+    $count = if (Test-Path -LiteralPath $counterPath) { [int](Get-Content -Raw -LiteralPath $counterPath) } else { 0 }
+    Set-Content -LiteralPath $counterPath -Value ($count + 1)
+    $version = @('after', 'before', 'before', 'after', 'after', 'before', 'before', 'after', 'after', 'before')[$count]
+    $afterRoot = Join-Path $repositoryRoot 'trial-versions\after'
+    $hashes = foreach ($file in Get-ChildItem -LiteralPath $afterRoot -Recurse -File | Sort-Object FullName) {
+        $relative = $file.FullName.Substring($afterRoot.Length + 1)
+        $source = Join-Path $repositoryRoot "trial-versions\$version\$relative"
+        $target = Join-Path $repositoryRoot $relative
+        Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $source) {
+            Copy-Item -LiteralPath $source -Destination $target
+            "$relative $((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash)"
+        } else { "$relative absent" }
+    }
+    Get-ChildItem -LiteralPath (Join-Path $repositoryRoot 'music_app') -Recurse -Directory -Filter '__pycache__' | Remove-Item -Recurse -Force
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($hashes -join "`n"))
+    $digest = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').Substring(0, 16)
+    Write-Host "[trial-version] repetition=$($count + 1) version=$version files=$($hashes.Count) hash=$digest processor=$((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)"
     Invoke-Checked {
         & (Join-Path $PSScriptRoot 'ci\run-performance-shard.ps1') `
             -Targets $TargetList `

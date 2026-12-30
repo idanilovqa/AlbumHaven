@@ -1081,3 +1081,8 @@ relation publication looks each name and connection key up through these indexes
 the albums it publishes; with fast update, every lookup also read all that was written since the last
 vacuum, so a journal replay's batches slowed until autovacuum ran. It changes no rows. Each index is locked
 exclusively until the migration commits. For rollback, the setting can stay.
+
+Migration `0824_index_open_outbox_mail.sql` adds the partial index `mail_outbox_open_idx` over the mail in
+`app.mail_outbox` that can still need work: new, due for another try, or left mid-send. The welcome retry pass
+reads it every 30 seconds; before, each pass read every mail ever queued. It changes no rows. For rollback, drop
+the index.

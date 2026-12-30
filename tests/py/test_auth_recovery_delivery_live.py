@@ -296,3 +296,60 @@ def test_live_welcome_workers_share_one_claim_and_reconcile_stale_send_without_r
         rows = connection.execute("select id, delivery_status, attempt_count from app.mail_outbox where id = any(%s) order by id", ([pending, stale],)).fetchall()
     assert rows == [{"id": pending, "delivery_status": "sent", "attempt_count": 1},
                     {"id": stale, "delivery_status": "unknown", "attempt_count": 1}]
+
+
+def test_live_welcome_pass_reads_only_open_mail_from_its_index(auth_lock_inventory):
+    """The pass runs every 30 seconds: finished mail, which only ever grows, must cost it nothing."""
+    from music_app.services.auth_mail_outbox_postgres import PostgresWelcomeOutboxService
+    fixture = auth_lock_inventory
+    plans = []
+
+    def explaining_connect(url):
+        connection = isolatedPostgres._connect(url)
+        run = connection.execute
+
+        def execute(sql, params=None):
+            plans.append(run("explain (analyze, format json) " + sql, params).fetchone()["QUERY PLAN"][0]["Plan"])
+            return run(sql, params)
+
+        connection.execute = execute
+        return connection
+
+    def add(status, *, attempts=1, next_attempt=None, claimed=None):
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return connection.execute("""insert into app.mail_outbox
+                (account_id, message_category, delivery_status, attempt_count, next_attempt_at, claimed_at, created_at)
+                values (%s, 'welcome', %s, %s, %s, %s, %s) returning id""",
+                (fixture.target_id, status, attempts, next_attempt, claimed, fixture.now)).fetchone()["id"]
+
+    def due():
+        plans.clear()
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            connection.execute("analyze app.mail_outbox")
+        found = PostgresWelcomeOutboxService(
+            fixture.config, connect=explaining_connect, now=lambda: fixture.now,
+        ).list_due_welcome_ids(limit=20)
+        assert len(plans) == 1, "One read per pass"
+        nodes = [plans[0]]
+        for node in nodes:
+            nodes.extend(node.get("Plans", []))
+        scans = [node for node in nodes if "Relation Name" in node]
+        assert [node.get("Index Name") for node in scans] == ["mail_outbox_open_idx"], plans[0]
+        return found, scans[0]["Actual Rows"] + scans[0].get("Rows Removed by Filter", 0)
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""insert into app.mail_outbox
+            (account_id, message_category, delivery_status, attempt_count, sent_at, created_at)
+            select %s, 'welcome', status, 5, %s, %s
+            from generate_series(1, 2000), unnest(array['sent', 'failed', 'unknown']) status""",
+            (fixture.target_id, fixture.now, fixture.now))
+    assert due() == ([], 0), "With no open mail the pass reads no mail at all"
+
+    stale = add("sending", claimed=fixture.now - timedelta(hours=2))
+    retry = add("failed", next_attempt=fixture.now - timedelta(minutes=5))
+    new = add("pending", attempts=0)
+    add("failed", next_attempt=fixture.now + timedelta(minutes=5))
+    add("sending", claimed=fixture.now - timedelta(minutes=1))
+    found, rows_read = due()
+    assert found == [stale, retry, new]
+    assert rows_read == 5, "Only the open mail is read, whatever is already finished"

@@ -664,6 +664,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0486_analyze_tables_during_bulk_scan_saves.sql",
         "0490_index_album_titles_by_artist.sql",
         "0491_keep_relation_indexes_without_pending_lists.sql",
+        "0824_index_open_outbox_mail.sql",
     ]
 
 

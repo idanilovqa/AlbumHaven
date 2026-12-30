@@ -12,6 +12,7 @@ import pytest
 
 from music_app.services.release_catalog import PostgresReleaseCatalog
 from music_app.services.release_identity import release_identity_key
+from music_app.services.release_met_albums import Lookup
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip
 
@@ -144,17 +145,20 @@ def test_details_fill_tracks_and_a_live_track_list_hides_the_album(catalog, owne
     catalog.upsert_releases([_release(artist, "Studio", TODAY + timedelta(days=5)), _release(artist, "Concert", TODAY + timedelta(days=6))])
     scope = {"library_id": owned["library"], "account_id": owned["adder"], "may_remove": False, "today": TODAY}
     ids = {row["title"]: row["id"] for row in _mine(catalog.list_releases(tab="upcoming", genres=[], **scope), artist)}
-    pending = {row["id"] for row in catalog.releases_needing_details(10_000)}
+    met = catalog.met_albums()
+    pending = {row["id"] for row in met.due(10_000)}
     assert set(ids.values()) <= pending
 
     tracks = [{"disc": 1, "position": 1, "title": "One", "length_seconds": 200}, {"disc": 1, "position": 2, "title": "Two", "length_seconds": 100}]
-    catalog.save_details(ids["Studio"], tracks=tracks, label="Label")
-    catalog.save_details(ids["Concert"], tracks=tracks, label="", hidden_reason="live")
+    cover = ({"url": "https://covers.example/a.jpg", "thumbnail_url": "", "source": "site"},)
+    concert = [{**track, "title": f"{track['title']} (live)"} for track in tracks]
+    met.remember_lookup(ids["Studio"], Lookup({"tracks": tracks, "label": "Label"}, cover, True, True))
+    met.remember_lookup(ids["Concert"], Lookup({"tracks": concert}, cover, True, True))
 
     shown = _mine(catalog.list_releases(tab="upcoming", genres=[], **scope), artist)
     assert [(row["title"], row["track_count"], row["length_seconds"], row["label"]) for row in shown] == [("Studio", 2, 300, "Label")]
     assert catalog.release(ids["Studio"], **{k: v for k, v in scope.items() if k != "today"})["tracks"] == tracks
-    assert not set(ids.values()) & {row["id"] for row in catalog.releases_needing_details(10_000)}
+    assert not set(ids.values()) & {row["id"] for row in met.due(10_000)}
 
 
 def test_the_same_edition_at_two_shops_is_one_line_with_two_links(catalog, owned):
@@ -373,7 +377,7 @@ def test_a_reviewed_album_gets_a_page_of_its_own_which_no_release_list_shows(cat
     assert (release["title"], release["facts_known"]) == ("Only Reviewed", False)
     for tab in ("new", "upcoming"):
         assert _mine(catalog.list_releases(tab=tab, genres=[], today=TODAY, **scope), artist) == []
-    catalog.save_page_facts(review["release_id"], None)
+    catalog.met_albums().remember_lookup(review["release_id"], Lookup(asked_facts=True))
     assert catalog.release(review["release_id"], **scope)["facts_known"] is True
     assert catalog.add_to_library(review["release_id"], library_id=library, account_id=account)
     [review] = catalog.list_reviews(query=artist, **scope)["reviews"]
@@ -409,6 +413,54 @@ def test_an_album_two_sources_name_differently_is_shown_once_with_its_source(cat
     shown = _mine(catalog.list_releases(tab="upcoming", genres=[], today=today, **scope), artist)
     assert sorted(row["title"] for row in shown) == ["1126", "1127"]
     assert next(row for row in shown if row["title"] == "1126")["source"] == "MusicBrainz"
+
+
+def _row(url, release_id):
+    with isolatedPostgres._connect(url) as connection:
+        return connection.execute(
+            """select c.*, a.identity as artist_identity, extract(day from c.lookup_due_at - now() + interval '1 hour')::int as days
+               from integration.release_catalog c left join integration.release_artists a on a.id = c.artist_id
+               where c.id = %s""", (release_id,)).fetchone()
+
+
+def test_an_album_nobody_knows_is_asked_about_less_and_less_and_a_busy_database_costs_it_nothing(catalog, owned, runtime_url):
+    artist = owned["artist"]
+    catalog.upsert_reviews([_review(artist, "Obscure", "8 / 10", TODAY)])
+    catalog.add_page_rows()
+    [review] = catalog.list_reviews(query=artist, account_id=owned["adder"])["reviews"]
+    met, album = catalog.met_albums(), review["release_id"]
+    waits = []
+    for _again in range(6):
+        met.remember_lookup(album, Lookup(asked_facts=True, asked_cover=True))
+        waits.append(_row(runtime_url, album)["days"])
+    assert waits == [1, 3, 7, 30, 90, 90]
+    met.remember_lookup(album, Lookup(asked_facts=True, busy=True))
+    row = _row(runtime_url, album)
+    assert (row["lookup_misses"], row["days"]) == (5, 0)
+    assert row["artist_identity"].startswith("name:")
+    assert album not in {due["id"] for due in met.due(10_000)}
+
+
+def test_a_reviewed_album_that_is_an_announced_one_under_another_name_becomes_one_with_it(catalog, owned, runtime_url):
+    artist, group, person = owned["artist"], str(uuid.uuid4()), str(uuid.uuid4())
+    day, scope = date.today() + timedelta(days=9), {"account_id": owned["adder"], "library_id": owned["library"]}
+    catalog.upsert_releases([_release(artist, "Etudes", day, release_group_mbid=group)])
+    catalog.upsert_reviews([_review(artist, "The Studies", "8 / 10", TODAY)])
+    catalog.add_page_rows()
+    [review] = catalog.list_reviews(query=artist, **scope)["reviews"]
+    met = catalog.met_albums()
+    tracks = [{"disc": 1, "position": 1, "title": "One", "length_seconds": 200}]
+    cover = {"url": "https://covers.example/a.jpg", "thumbnail_url": "", "source": "archive"}
+    kept = met.remember_lookup(review["release_id"], Lookup(
+        {"release_group_mbid": group, "artist_mbid": person, "artist_name": artist, "tracks": tracks}, (cover,), True, True))
+    assert kept != review["release_id"] and _row(runtime_url, review["release_id"]) is None
+    row = _row(runtime_url, kept)
+    assert (row["title"], row["release_date"], row["track_count"], row["lookup_due_at"]) == ("Etudes", day, 1, None)
+    assert row["artist_identity"] == f"mbid:{person}"
+    # The other name leads to it from now on, and brings no new row.
+    catalog.upsert_reviews([replace(_review(artist, "The Studies", "9 / 10", TODAY), url=f"https://other.example/{artist}")])
+    catalog.add_page_rows()
+    assert {found["release_id"] for found in catalog.list_reviews(query=artist, **scope)["reviews"]} == {kept}
 
 
 def test_a_wanted_album_that_comes_out_is_announced_until_dismissed(catalog, owned, monkeypatch):

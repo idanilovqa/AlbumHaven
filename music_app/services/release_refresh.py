@@ -18,9 +18,7 @@ from types import SimpleNamespace
 from music_app.services import musicbrainz_http
 from music_app.services.cover_provider_discogs import discogs_api_get_json
 from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes
-from music_app.services.release_album_facts import (
-    COVER_ART_ARCHIVE, SourceBusy, album_facts, release_tracks,
-)
+from music_app.services.release_album_facts import COVER_ART_ARCHIVE, LIVE_TITLE
 from music_app.services.release_announcements import Announcement
 from music_app.services.release_catalog import PostgresReleaseCatalog
 from music_app.services.release_feeds import FEEDS, read_posts
@@ -45,7 +43,6 @@ LISTENBRAINZ_API = "https://api.listenbrainz.org/1"
 FRESH_RELEASE_DAYS = 90  # the most the ListenBrainz endpoint serves each way
 # A released album needs this many ListenBrainz listeners of its artist; an announced one is always kept.
 PAST_RELEASE_MIN_LISTENERS = 3500
-DETAILS_PER_RUN = 150
 # Titles from newsletters asked of MusicBrainz in one run; the mails left over wait for the next one.
 NEWSLETTER_TITLES_PER_RUN = 120
 NEWSLETTER_REFUSALS_PER_RUN = 3
@@ -57,15 +54,11 @@ RATED_ON_PAGE = ("feed:NME Album Reviews", "feed:Rolling Stone Album Reviews", "
 REVIEW_PAGES_PER_RUN = 300
 # Each costs a paid question to Claude; older reviews follow over the next days.
 REVIEW_ESTIMATES_PER_RUN = 100
-ALBUM_FACTS_PER_RUN = 200
-# This many refusals one after another end the step.
-ALBUM_FACTS_REFUSALS = 5
 _RESPONSE_BYTES = 30_000_000
 _READ_ATTEMPTS = 3
 _SOURCE_PAUSE_SECONDS = 2.0
 _DISCOGS_PAUSE_SECONDS = 1.1  # its limit is 60 a minute
 
-_LIVE_TITLE = re.compile(r"\blive\b|\bin concert\b|\bunplugged\b|\bbootleg\b", re.I)
 
 class SourceRefused(Exception):
     """The source answered 429 or 403: leave it alone until the next daily run."""
@@ -120,7 +113,7 @@ def listenbrainz_releases(
             and not release.get("release_group_secondary_type")
             and release.get("release_group_mbid") and release.get("artist_mbids")
             and release.get("artist_credit_name") != "Various Artists"
-            and not _LIVE_TITLE.search(str(release.get("release_name") or ""))
+            and not LIVE_TITLE.search(str(release.get("release_name") or ""))
         ):
             by_group.setdefault(release["release_group_mbid"], release)
     named = mentioned_albums(posts, (
@@ -281,12 +274,6 @@ def announced_release(
 
 
 # --- MusicBrainz track lists ------------------------------------------------------------------------------------
-
-def is_live_release(tracks: list[dict[str, object]]) -> bool:
-    """Live when at least half of the tracks say so: a studio album with a few live bonus tracks is not."""
-    marked = sum(1 for track in tracks if _LIVE_TITLE.search(str(track.get("title") or "")))
-    return bool(tracks) and marked * 2 >= len(tracks)
-
 
 # --- the job ----------------------------------------------------------------------------------------------------
 
@@ -449,26 +436,6 @@ def refresh_releases(
 
     source("member-sites", member_sites)
 
-    def details() -> int:
-        done = 0
-        for release in catalog.releases_needing_details(DETAILS_PER_RUN):
-            checkpoint()
-            payload, metadata = musicbrainz_http.get_json(
-                f"{musicbrainz}/release/{release['release_mbid']}?inc=recordings+labels&fmt=json", user_agent,
-                context="release-catalog",
-            )
-            if payload is None and metadata.get("status") not in {"not_found", "cached_miss"}:
-                break  # blocked or unreachable: the rest waits for the next run
-            tracks, label = release_tracks(payload or {})
-            catalog.save_details(
-                int(release["id"]), tracks=tracks, label=label, hidden_reason="live" if is_live_release(tracks) else "",
-            )
-            done += 1
-            progress(phase="details", processed=done)
-        return done
-
-    source("musicbrainz-details", details)
-
     source("review-archives", lambda: read_archives(
         catalog, fetch_text, today, pause=lambda: pause(_SOURCE_PAUSE_SECONDS), checkpoint=checkpoint, progress=progress))
 
@@ -532,25 +499,7 @@ def refresh_releases(
 
     source("album-pages", catalog.add_page_rows)
 
-    def page_facts() -> int:
-        done = refused = 0
-        for album in catalog.pages_needing_facts(ALBUM_FACTS_PER_RUN):
-            checkpoint()
-            try:
-                facts = album_facts(config, album["artist"], album["title"], fetch=fetch_picture)
-            except SourceBusy:
-                refused += 1
-                if refused == ALBUM_FACTS_REFUSALS:
-                    break
-                continue  # it waits for the next run, or for whoever opens the album
-            refused = 0
-            catalog.save_page_facts(album["id"], facts)
-            done += 1
-            progress(phase="album-facts", processed=done)
-        return done
-
-    source("album-facts", page_facts)
-
+    # What is new here is looked up by the covers job (release_met_albums).
     source("doubles", catalog.hide_doubles)
     source("finished-wants", catalog.remove_finished_wants)
     return summary

@@ -77007,7 +77007,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/homeHeader.spec.js",
-    "case": "Reviews keeps its search, site, year and order in the header at 1660 px, and shows a rating on one scale",
+    "case": "Reviews keeps its search, site, year and order in the header at 1660 px, and shows only the site's own rating",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -77022,7 +77022,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/homeHeader.spec.js",
-    "case": "Reviews keeps its search, site, year and order in the header at 1100 px, and shows a rating on one scale",
+    "case": "Reviews keeps its search, site, year and order in the header at 1100 px, and shows only the site's own rating",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -77037,7 +77037,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/homeHeader.spec.js",
-    "case": "Reviews keeps its search, site, year and order in the header at 390 px, and shows a rating on one scale",
+    "case": "Reviews keeps its search, site, year and order in the header at 390 px, and shows only the site's own rating",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -77045,6 +77045,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "home-header-review-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "every dropdown opens under its own field at 1660 px, and closes with its tab",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-dropdown-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Shop editions has a search that stays in view at 1660 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-shop-search"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "every dropdown opens under its own field at 390 px, and closes with its tab",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-header-dropdown-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/homeHeader.spec.js",
+    "case": "Shop editions has a search that stays in view at 390 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "home-shop-search"
     ],
     "ownerApproval": "approved"
   },
@@ -77060,51 +77120,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "home-shop-album-page"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsMarkers.spec.js",
-    "case": "mobile classic_bar keeps a remote album's library button on screen, above its tracks",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-library-action"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsMarkers.spec.js",
-    "case": "mobile stacked_bar keeps a remote album's library button on screen, above its tracks",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-library-action"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsMarkers.spec.js",
-    "case": "mobile editorial_canvas keeps a remote album's library button on screen, above its tracks",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-library-action"
     ],
     "ownerApproval": "approved"
   },

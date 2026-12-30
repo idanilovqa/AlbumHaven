@@ -19,9 +19,9 @@ from music_app.services.cover_lookup_runtime import (
     fetch_remote_cover_bytes, kept_remote_cover_card_preview, remote_cover_card_preview,
 )
 from music_app.services.policy_asgi import _library_scope, allowed_actions_for_request
-from music_app.services.release_album_facts import SourceBusy, album_facts
 from music_app.services.release_catalog import GENRES, PostgresReleaseCatalog
 from music_app.services.release_identity import release_identity_key
+from music_app.services.release_met_albums import look_up_facts
 from music_app.services.release_member_sites import (
     check_member_site, fetch_public_text, site_address, site_host,
 )
@@ -83,15 +83,10 @@ def _release_with_facts(
     release = catalog.release(release_id, **scope)
     if release is None or release["facts_known"]:
         return release
-    agent = str(config.get("MUSICBRAINZ_USER_AGENT") or "AlbumHaven")
-    try:
-        facts = album_facts(
-            config, str(release["artist"]), str(release["title"]),
-            fetch=lambda url: fetch_remote_cover_bytes(url, user_agent=agent)[0])
-    except SourceBusy:
-        return release
-    catalog.save_page_facts(release_id, facts)
-    return catalog.release(release_id, **scope)
+    met = catalog.met_albums()
+    album = met.album(release_id)
+    # Its cover follows in the background. It may turn out to be an album the app knows under another name.
+    return catalog.release(met.remember_lookup(release_id, look_up_facts(config, album)), **scope) if album else None
 
 
 @router.get("/home/releases/{release_id:int}")

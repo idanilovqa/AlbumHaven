@@ -571,7 +571,8 @@ function homeSectionLoaded(section) {
 }
 function showHomeSection(section) {
   if (!homeSectionTabs().some(tab => tab.key === section)) return;
-  if (HOME_DROPDOWNS[galleryMainSurfaceController?.current?.()?.key]) closeGalleryMainSurface(false);
+  const surfaces = typeof galleryMainSurfaceController === 'undefined' ? null : galleryMainSurfaceController;
+  if (HOME_DROPDOWNS[surfaces?.current?.()?.key]) closeGalleryMainSurface(false);
   homeReleasesState.section = section;
   homeReleasesState.host?.querySelectorAll('[data-home-controls]').forEach((controls) => { controls.hidden = controls.dataset.homeControls !== section; });
   keepHomeSearchInView();

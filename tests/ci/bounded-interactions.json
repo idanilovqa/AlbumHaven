@@ -21959,7 +21959,7 @@
     },
     {
       "id": "py:services/release_covers.py#run_release_covers_job",
-      "action": "One bounded round that finds missing covers of Home albums and stores their card pictures: 24 searches, 48 pictures, 48 shop pictures",
+      "action": "One bounded round that looks up newly met albums and stores their card pictures: 24 lookups, 48 pictures, 48 shop pictures",
       "entrypoints": [
         "py:music_app/services/release_covers.py#run_release_covers_job:worker:job:job releases.covers"
       ],

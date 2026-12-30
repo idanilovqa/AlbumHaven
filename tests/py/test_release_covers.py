@@ -2,44 +2,49 @@
 from types import SimpleNamespace
 
 from music_app.services import release_covers
+from music_app.services.release_met_albums import Lookup
 
 
 class _Catalog:
-    def __init__(self, pictures=(), shops=(), missing=()):
-        self.pictures, self.shops, self.missing = list(pictures), list(shops), list(missing)
+    """The stored pictures, and the met albums that are due."""
+    def __init__(self, pictures=(), shops=(), due=()):
+        self.pictures, self.shops, self.waiting = [{"others": [], "untried": True, **row} for row in pictures], list(shops), list(due)
+        self.joined = 0
         self.asked, self.stored, self.shop_stored, self.found = [], [], [], []
 
     def pictures_to_store(self, limit): self.asked.append(limit); return self.pictures[:limit]
     def shop_pictures_to_store(self, limit): self.asked.append(limit); return self.shops[:limit]
-    def releases_needing_covers(self, limit): self.asked.append(limit); return self.missing[:limit]
+    def hide_doubles(self): self.joined += 1
+    def due(self, limit): self.asked.append(limit); return self.waiting[:limit]
     def save_picture_stored(self, release_id, *, stored, other_url=""): self.stored.append((release_id, stored, other_url))
     def save_shop_picture_stored(self, link_id, *, stored): self.shop_stored.append((link_id, stored))
-    def save_cover(self, release_id, url): self.found.append((release_id, url))
+    def remember_lookup(self, release_id, lookup): self.found.append((release_id, lookup))
 
 
-def _run(catalog, *, answers, other=""):
+def _run(catalog, *, answers, other="", lookup=Lookup(asked_facts=True)):
     """One round where only the addresses in `answers` give a picture and the regular search finds `other`."""
     names = {"remote_cover_card_preview": lambda url, **_kwargs: (b"picture" if url in answers else None, "image/jpeg"),
-             "find_cover": lambda artist, title, pictures, *, fetch, search: other}
+             "find_covers": lambda artist, title, *, fetch, search: [{"url": other}] if other else [],
+             "look_up_album": lambda _config, _album, *, fetch, search: lookup}
     kept = {name: getattr(release_covers, name) for name in names}
     for name, value in names.items():
         setattr(release_covers, name, value)
     try:
-        return release_covers.store_release_covers({"MUSICBRAINZ_USER_AGENT": "AlbumHaven/test"}, catalog)
+        return release_covers.store_release_covers({"MUSICBRAINZ_USER_AGENT": "AlbumHaven/test"}, catalog, catalog)
     finally:
         for name, value in kept.items():
             setattr(release_covers, name, value)
 
 
-def test_a_round_stores_the_albums_and_the_shops_pictures_and_looks_for_missing_covers():
+def test_a_round_stores_the_albums_and_the_shops_pictures_and_looks_up_a_new_album():
     album = {"id": 1, "artist": "Gypsum Quay", "title": "Salt", "url": "https://a.example/1.jpg"}
     catalog = _Catalog([album], [{"id": 9, "url": "https://shop.example/9.jpg"}],
-                       [{"id": 2, "artist": "Gypsum Quay", "title": "Lime", "pictures": []}])
+                       [{"id": 2}])
     worked = _run(catalog, answers={"https://a.example/1.jpg"}, other="https://b.example/2.jpg")
     assert worked == 3
     assert catalog.stored == [(1, True, "")]
     assert catalog.shop_stored == [(9, False)]
-    assert catalog.found == [(2, "https://b.example/2.jpg")]
+    assert catalog.found == [(2, Lookup(asked_facts=True))] and catalog.joined == 1
 
 
 def test_a_picture_whose_site_does_not_answer_is_taken_from_another_that_does():
@@ -50,17 +55,25 @@ def test_a_picture_whose_site_does_not_answer_is_taken_from_another_that_does():
     catalog = _Catalog([album])
     _run(catalog, answers=set(), other="https://b.example/1.jpg")
     assert catalog.stored == [(1, False, "")]
+    # A cover found earlier is taken before anything is searched for, and the search is made only once.
+    catalog = _Catalog([{**album, "others": ["https://c.example/1.jpg"]}, {**album, "id": 2, "untried": False}])
+    _run(catalog, answers={"https://b.example/1.jpg", "https://c.example/1.jpg"}, other="https://b.example/1.jpg")
+    assert sorted(catalog.stored) == [(1, True, "https://c.example/1.jpg"), (2, False, "")]
+
+
+def test_a_round_in_which_no_database_answers_does_not_call_the_next_one_at_once():
+    assert _run(_Catalog(due=[{"id": n} for n in range(9)]), answers=set(), lookup=Lookup(asked_facts=True, busy=True)) == 0
 
 
 def test_a_round_is_bounded_however_many_albums_wait():
     albums = [{"id": n, "artist": "A", "title": str(n), "url": f"https://a.example/{n}"} for n in range(1000)]
-    catalog = _Catalog(albums, albums, [{**album, "pictures": []} for album in albums])
+    catalog = _Catalog(albums, albums, albums)
     _run(catalog, answers=set())
     assert len(catalog.stored) == len(catalog.shop_stored) == release_covers.PICTURES_PER_ROUND
-    assert catalog.found == []  # known pictures come before the slow searches
-    catalog = _Catalog([], [], [{**album, "pictures": []} for album in albums])
+    assert catalog.found == []  # known pictures come before the slow lookups
+    catalog = _Catalog([], [], albums)
     _run(catalog, answers=set())
-    assert len(catalog.found) == release_covers.SEARCHES_PER_ROUND
+    assert len(catalog.found) == release_covers.LOOKUPS_PER_ROUND and catalog.joined == 0, "more albums follow"
 
 
 def test_the_next_round_follows_at_once_while_albums_wait_and_also_after_a_failure():

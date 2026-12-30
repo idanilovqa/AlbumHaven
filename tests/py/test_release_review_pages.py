@@ -11,7 +11,7 @@ import pytest
 from PIL import Image
 
 from music_app.services import release_album_facts, release_review_archives
-from music_app.services.release_album_facts import SourceBusy, album_facts, find_cover, larger_picture
+from music_app.services.release_album_facts import SourceBusy, album_facts, find_covers, larger_picture
 from music_app.services.release_review_archives import ARCHIVES, PAGES_PER_RUN, read_archives
 from music_app.services.release_review_pages import page_verdict, pitchfork_reviews, verdict_score
 from music_app.services.release_reviews import Review, filed_subject
@@ -125,16 +125,17 @@ def test_a_sites_own_picture_is_the_cover_when_it_is_square_and_sharp():
         "https://x.example/small.jpg": _picture(1000, 1000),
     }
     asked = []
-    found = find_cover("A", "B", ["https://x.example/columnist.jpg", "https://x.example/small-150x150.jpg"],
+    found = find_covers("A", "B", pictures=["https://x.example/columnist.jpg", "https://x.example/small-150x150.jpg"],
                        fetch=pictures.get, search=lambda *_names: asked.append(1))
-    assert found == "https://x.example/small.jpg" and asked == []
+    assert [cover["url"] for cover in found] == ["https://x.example/small.jpg"] and asked == []
 
 
 @pytest.mark.parametrize(("artist", "expected"), [("Northlight", "https://covers.example/n.jpg"), ("Someone Else", "")])
 def test_without_a_good_picture_the_cover_search_answers_for_the_same_album_only(artist, expected):
     match = SimpleNamespace(url="https://covers.example/n.jpg", matched_artist=artist, matched_album="Low Water", raw_bytes=_picture(600, 600))
-    assert find_cover("Northlight", "Low Water", ["https://x.example/blurry.jpg"],
-                      fetch=lambda _url: _picture(120, 120), search=lambda *_names: match) == expected
+    found = find_covers("Northlight", "Low Water", pictures=["https://x.example/blurry.jpg"],
+                        fetch=lambda _url: _picture(120, 120), search=lambda *_names: match)
+    assert [cover["url"] for cover in found] == ([expected] if expected else [])
 
 
 def test_the_large_picture_behind_a_thumbnail():
@@ -145,4 +146,4 @@ def test_the_large_picture_behind_a_thumbnail():
 def test_a_busy_database_is_not_taken_for_an_unknown_album(monkeypatch):
     monkeypatch.setattr(release_album_facts.musicbrainz_http, "get_json", lambda *_a, **_k: (None, {"status": "http_503"}))
     with pytest.raises(SourceBusy):
-        album_facts({}, "Northlight", "Low Water", fetch=lambda _url: None)
+        album_facts({}, "Northlight", "Low Water")

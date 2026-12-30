@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import re
 import urllib.parse
+import uuid
 from collections.abc import Callable, Iterable, Mapping
 from types import SimpleNamespace
 
@@ -24,6 +25,7 @@ COVER_ART_ARCHIVE = "https://coverartarchive.org"
 MINIMUM_COVER_EDGE = 300
 SEARCHED_COVER_EDGE = 500
 _PICTURES_TRIED = 3
+LIVE_TITLE = re.compile(r"\blive\b|\bin concert\b|\bunplugged\b|\bbootleg\b", re.I)
 _ARTIST_NUMBER = re.compile(r"\*|\s\(\d+\)")  # Discogs numbers namesakes: "Other (3)"
 
 
@@ -45,6 +47,33 @@ def release_tracks(payload: Mapping[str, object]) -> tuple[list[dict[str, object
     return tracks, next((label for label in labels if label), "")
 
 
+def is_live_release(tracks: Iterable[Mapping[str, object]]) -> bool:
+    """Live when at least half of the tracks say so: a studio album with a few live bonus tracks is not."""
+    marked = [bool(LIVE_TITLE.search(str(track.get("title") or ""))) for track in tracks]
+    return bool(marked) and sum(marked) * 2 >= len(marked)
+
+
+def _credited_artist(credit: Iterable[Mapping[str, object]]) -> dict[str, object]:
+    """The first artist a MusicBrainz album is credited to."""
+    artist = next((part["artist"] for part in credit if part.get("artist")), None) or {}
+    return {"artist_name": str(artist.get("name") or ""), "artist_mbid": artist.get("id")}
+
+
+def musicbrainz_release_facts(
+    release_mbid: object, read: Callable[[str], Mapping[str, object] | None],
+) -> dict[str, object] | None:
+    """The same for an album whose edition is known: one read, no search by name."""
+    payload = read(f"release/{uuid.UUID(str(release_mbid))}?inc=recordings+labels+release-groups+artist-credits&fmt=json")
+    if payload is None:
+        return None
+    tracks, label = release_tracks(payload)
+    group = (payload.get("release-group") or {}).get("id")
+    return {
+        "release_mbid": str(release_mbid), "release_group_mbid": group, "label": label, "tracks": tracks, "tags": [],
+        **_credited_artist(payload.get("artist-credit") or []),
+    }
+
+
 def _quoted(value: str) -> str:
     return value.replace("\\", " ").replace('"', " ")
 
@@ -64,11 +93,11 @@ def musicbrainz_facts(artist: str, title: str, read: Callable[[str], Mapping[str
         # The first edition is the album as it came out; a later one may carry bonus tracks.
         tracks, label = release_tracks(read(f"release/{editions[0]['id']}?inc=recordings+labels&fmt=json") or {})
         dated = date_precision(str(group.get("first-release-date") or ""))
-        front = f"{COVER_ART_ARCHIVE}/release-group/{group['id']}/front"
         return {
-            "release_mbid": editions[0]["id"], "release_type": "EP" if group.get("primary-type") == "EP" else "Album",
+            "release_mbid": editions[0]["id"], "release_group_mbid": group["id"],
+            **_credited_artist(group.get("artist-credit") or []), "release_type": "EP" if group.get("primary-type") == "EP" else "Album",
             "release_date": dated[0] if dated else None, "date_precision": dated[1] if dated else None,
-            "label": label, "tracks": tracks, "archive_cover": front,
+            "label": label, "tracks": tracks,
             "tags": [str(tag.get("name") or "") for tag in
                      sorted(group.get("tags") or [], key=lambda tag: int(tag.get("count") or 0), reverse=True)],
         }
@@ -97,7 +126,10 @@ def discogs_facts(artist: str, title: str, read: Callable[..., Mapping[str, obje
         year = str(release.get("year") or result.get("year") or "")
         dated = date_precision(year) if year.isdigit() and int(year) > 1900 else None
         labels = [str(label.get("name") or "") for label in release.get("labels") or []]
+        performer = next(iter(release.get("artists") or []), {})
         return {
+            "discogs_release_id": int(result["id"]), "discogs_artist_id": performer.get("id"),
+            "artist_name": _ARTIST_NUMBER.sub("", str(performer.get("name") or "")),
             "release_type": "EP" if "EP" in (result.get("format") or ()) else "Album",
             "release_date": dated[0] if dated else None, "date_precision": dated[1] if dated else None,
             "label": _ARTIST_NUMBER.sub("", labels[0]) if labels else "",
@@ -110,10 +142,11 @@ def discogs_facts(artist: str, title: str, read: Callable[..., Mapping[str, obje
 
 
 def album_facts(
-    config: Mapping[str, object], artist: str, title: str, *, fetch: Callable[[str], bytes | None],
+    config: Mapping[str, object], artist: str, title: str, *, release_mbid: object = None,
 ) -> dict[str, object] | None:
-    """What the databases list about the album, with the Cover Art Archive's front cover when it is good enough;
-    None when neither knows it. SourceBusy when that could not be found out."""
+    """What the databases list about the album; None when neither knows it. MusicBrainz is asked by the edition's id
+    where that is known, and Discogs only for what MusicBrainz lacks. SourceBusy when that could not be found out;
+    `incomplete` when Discogs answered while MusicBrainz did not."""
     user_agent = str(config.get("MUSICBRAINZ_USER_AGENT") or "AlbumHaven")
     base = str(config.get("MUSICBRAINZ_BASE_URL") or "https://musicbrainz.org/ws/2").rstrip("/")
 
@@ -132,23 +165,23 @@ def album_facts(
 
     busy = None
     try:
-        facts = musicbrainz_facts(artist, title, musicbrainz)
+        facts = (musicbrainz_release_facts(release_mbid, musicbrainz) if release_mbid
+                 else musicbrainz_facts(artist, title, musicbrainz))
     except SourceBusy as error:
         facts, busy = None, error
     if (facts is None or not facts["tracks"]) and config.get("DISCOGS_AUTH_ENABLED"):
         listed = discogs_facts(artist, title, discogs)
         if facts is None:
             facts = listed
-        elif listed and listed["tracks"]:
-            facts = {**facts, "tracks": listed["tracks"], "label": facts["label"] or listed["label"],
+        elif listed:
+            facts = {**facts, "discogs_release_id": listed["discogs_release_id"],
+                     "tracks": listed["tracks"], "label": facts["label"] or listed["label"],
                      "tags": facts["tags"] or listed["tags"]}
     if facts is None and busy is not None:
         raise busy
     if facts is not None:
         facts["genre"] = genre_for_tags(facts.pop("tags"))
-    front = (facts or {}).get("archive_cover")
-    if front and is_good_cover(fetch(f"{front}-500")):
-        facts.update(cover_url=front, cover_thumbnail_url=f"{front}-500")
+        facts["incomplete"] = busy is not None
     return facts
 
 
@@ -172,17 +205,27 @@ def is_good_cover(payload: bytes | None) -> bool:
     return min(width, height) >= MINIMUM_COVER_EDGE and 0.92 <= width / height <= 1.08
 
 
-def find_cover(
-    artist: str, title: str, pictures: Iterable[str], *, fetch: Callable[[str], bytes | None],
-    search: Callable[[str, str], object | None],
-) -> str:
-    """The address of a cover worth showing, or ''."""
+def find_covers(
+    artist: str, title: str, *, release_group_mbid: object = None, pictures: Iterable[str] = (),
+    fetch: Callable[[str], bytes | None], search: Callable[[str, str], object | None],
+) -> list[dict[str, str]]:
+    """The covers worth showing, best first: the Cover Art Archive's, then those the sites show. Only when there are
+    none is the album searched for by name."""
+    found = []
+    if release_group_mbid:
+        front = f"{COVER_ART_ARCHIVE}/release-group/{release_group_mbid}/front"
+        if is_good_cover(fetch(f"{front}-500")):
+            found.append({"url": front, "thumbnail_url": f"{front}-500", "source": "archive"})
     for picture in list(dict.fromkeys(pictures))[:_PICTURES_TRIED]:
         for url in dict.fromkeys((larger_picture(picture), picture)):
             if url.startswith("https://") and is_good_cover(fetch(url)):
-                return url
-    found = search(artist, title)
-    if found is None or not str(found.url).startswith("https://"):
-        return ""
-    same = release_identity_key(found.matched_artist, found.matched_album) == release_identity_key(artist, title)
-    return str(found.url) if same and is_good_cover(found.raw_bytes or fetch(found.url)) else ""
+                found.append({"url": url, "thumbnail_url": "", "source": "site"})
+                break
+    if found:
+        return found
+    match = search(artist, title)
+    if match is None or not str(match.url).startswith("https://"):
+        return []
+    same = release_identity_key(match.matched_artist, match.matched_album) == release_identity_key(artist, title)
+    good = same and is_good_cover(match.raw_bytes or fetch(match.url))
+    return [{"url": str(match.url), "thumbnail_url": "", "source": "search"}] if good else []

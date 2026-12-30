@@ -12,6 +12,7 @@ from music_app.services.release_catalog import GENRES
 from music_app.services.release_feeds import FEEDS, read_posts
 from music_app.services.release_announcements import announced_album
 from music_app.services.release_identity import release_identity_key
+from music_app.services.release_album_facts import is_live_release, release_tracks
 from music_app.services.release_mentions import Post, candidate_titles, mentioned_albums, names_artist
 from music_app.services.release_newsletters import SENDERS, Mail, newsletter_mailbox, parse_mail, read_new_mail
 
@@ -25,7 +26,6 @@ class _SettledCatalog:
     def reviews_to_estimate(self, _sources, _limit): return []
     def add_page_rows(self): return 0
     def remove_finished_wants(self): return 0
-    def pages_needing_facts(self, _limit): return []
     def hide_doubles(self): return 0
 
 
@@ -86,13 +86,13 @@ def test_listenbrainz_keeps_albums_and_eps_with_a_wanted_genre_only():
 def test_a_studio_album_with_live_bonus_tracks_is_not_live_but_a_concert_is():
     studio = [{"title": f"Song {n}"} for n in range(8)] + [{"title": "Song 1 (live)"}, {"title": "Song 2 (Live in Oslo)"}]
     concert = [{"title": f"Song {n} (live)"} for n in range(6)] + [{"title": "Intro"}]
-    assert release_refresh.is_live_release(studio) is False
-    assert release_refresh.is_live_release(concert) is True
-    assert release_refresh.is_live_release([]) is False
+    assert is_live_release(studio) is False
+    assert is_live_release(concert) is True
+    assert is_live_release([]) is False
 
 
 def test_release_details_reads_tracks_lengths_and_label():
-    tracks, label = release_refresh.release_tracks({
+    tracks, label = release_tracks({
         "label-info": [{"label": None}, {"label": {"name": "Karisma"}}],
         "media": [{"position": 1, "tracks": [{"position": 1, "title": "One", "length": 61500},
                                              {"position": 2, "title": "Two", "recording": {"length": 120000}}]},
@@ -382,8 +382,6 @@ def test_one_run_reads_each_source_once_and_looks_up_a_bounded_number_of_albums(
         def member_sites_to_read(self): return []
         def newsletters_to_read(self, ids): return set(ids)
         def record_newsletter(self, *_args, **_kwargs): recorded.append(_args[0])
-        def releases_needing_details(self, limit): return [{"id": n, "release_mbid": f"r{n}"} for n in range(limit)]
-        def save_details(self, *_args, **_kwargs): pass
         def record_refresh(self, *_args, **_kwargs): pass
     recorded = []
     monkeypatch.setattr(release_refresh.musicbrainz_http, "get_json", lambda url, *_a, **_k: (lookups.append(url), ({}, {}))[1])
@@ -396,7 +394,7 @@ def test_one_run_reads_each_source_once_and_looks_up_a_bounded_number_of_albums(
     assert len(texts) == len(set(texts)) == len(FEEDS) + 2
     titles = [url for url in lookups if "/release-group?" in url]
     assert 0 < len(titles) <= release_refresh.NEWSLETTER_TITLES_PER_RUN and recorded == ["<0>"]
-    assert len(lookups) - len(titles) == release_refresh.DETAILS_PER_RUN
+    assert lookups == titles, "albums are looked up by the covers job, not by the daily read"
 
 
 def test_a_refused_newsletter_waits_for_the_next_run_and_three_refusals_end_the_step(monkeypatch):
@@ -441,8 +439,6 @@ def test_one_failing_or_refusing_source_does_not_stop_the_others():
             return [dict(site) for site in self.sites]
         def save_member_site_read(self, site_id, read):
             self.read[site_id] = (read["status"], read["reason"])
-        def releases_needing_details(self, limit):
-            return []
         def newsletters_to_read(self, message_ids):
             return set(message_ids)
         def record_refresh(self, source, *, status, error_class="", item_count=0):
@@ -461,7 +457,7 @@ def test_one_failing_or_refusing_source_does_not_stop_the_others():
         today=TODAY, pause=lambda _seconds: None)
     assert summary["listenbrainz"] == "failed" and catalog.recorded["listenbrainz"] == "failed"
     assert catalog.recorded["shop:Nuclear Blast"] == "refused"
-    assert catalog.recorded["shop:GEP"] == "ok" and catalog.recorded["musicbrainz-details"] == "ok"
+    assert catalog.recorded["shop:GEP"] == "ok"
     assert catalog.recorded["shop:Just For Kicks"] == "failed"  # a page without products is a changed page
     assert "newsletters" not in catalog.recorded  # no mailbox set
 

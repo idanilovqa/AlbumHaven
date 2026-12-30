@@ -5,7 +5,6 @@ from the daily refresh job (`release_refresh.py`) and from Add to Library.
 """
 from __future__ import annotations
 
-import json
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, timedelta
@@ -14,6 +13,7 @@ from typing import Any
 from music_app.services.added_release_gallery import load_finished_wants, publish_added_release
 from music_app.services.postgres_connections import pooled_connection as _connect
 from music_app.services.release_identity import release_identity_key
+from music_app.services.release_met_albums import PostgresMetAlbums
 from music_app.services.release_reviews import SEVERAL_ALBUMS, names_several_albums
 
 GENRES = ("Prog", "Metal", "Rock", "Folk", "World", "Jazz", "Electronic", "Pop")
@@ -27,6 +27,16 @@ MEMBER_SITES_PER_RUN = 500
 SHOP_LINK_KEEP_DAYS = 14
 NEWSLETTER_READS = 3
 NEWSLETTER_READ_AGAIN_DAYS = 10
+
+# An album met under a name the app already knows it by belongs to that album.
+_KNOWN_KEY = """coalesce(
+  (select album.identity_key from integration.release_names other
+   join integration.release_catalog album on album.id = other.release_id
+   where other.identity_key = %(identity_key)s::text), %(identity_key)s::text)"""
+# A feed names its album by MusicBrainz id first; a row of its own comes before another name of an album.
+_ANNOUNCED_KEY = f"""coalesce(
+  (select identity_key from integration.release_catalog where release_group_mbid = %(release_group_mbid)s::uuid),
+  (select identity_key from integration.release_catalog where identity_key = %(identity_key)s::text), {_KNOWN_KEY})"""
 
 _LIST_SQL = """
 select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.label,
@@ -54,11 +64,11 @@ left join library.added_releases listed on listed.release_id = c.id and listed.l
 where c.id = %(id)s
 """
 
-_UPSERT_SQL = """
+_UPSERT_SQL = f"""
 insert into integration.release_catalog
   (identity_key, release_group_mbid, release_mbid, artist, title, release_date, date_precision, release_type,
    genre, cover_url, cover_thumbnail_url, source)
-values (%(identity_key)s, %(release_group_mbid)s, %(release_mbid)s, %(artist)s, %(title)s, %(release_date)s,
+values ({_ANNOUNCED_KEY}, %(release_group_mbid)s, %(release_mbid)s, %(artist)s, %(title)s, %(release_date)s,
         %(date_precision)s, %(release_type)s, %(genre)s, %(cover_url)s, %(cover_thumbnail_url)s, %(source)s)
 on conflict (identity_key) do update set
   release_group_mbid = coalesce(integration.release_catalog.release_group_mbid, excluded.release_group_mbid),
@@ -79,6 +89,8 @@ on conflict (identity_key) do update set
   -- A changed edition has other tracks: look its details up again.
   details_checked_at = case when excluded.release_mbid is distinct from integration.release_catalog.release_mbid
                             then null else integration.release_catalog.details_checked_at end,
+  lookup_due_at = case when excluded.release_mbid is distinct from integration.release_catalog.release_mbid
+                       then now() else integration.release_catalog.lookup_due_at end,
   updated_at = now()
 where (integration.release_catalog.hidden_reason = 'page'
        or (integration.release_catalog.source = '' and excluded.source <> '')
@@ -100,24 +112,33 @@ with shown as materialized (
            not exists (select 1 from library.added_releases listed where listed.release_id = c.id) as unwanted
     from integration.release_catalog c
     where c.hidden_reason = '' and c.date_precision = 'day' and c.release_date >= %(since)s
+), pairs as materialized (
+    select extra.id, (
+        select kept.id from shown kept
+        where kept.artist_key = extra.artist_key and kept.release_date = extra.release_date
+          and (kept.unwanted, kept.size, kept.id) < (extra.unwanted, extra.size, extra.id)
+          and ((kept.track_count > 1 and kept.track_count = extra.track_count
+                and kept.length_seconds > 0 and kept.length_seconds = extra.length_seconds)
+               or extra.title_key = kept.artist_key || ' ' || kept.title_key
+               or kept.title_key = extra.artist_key || ' ' || extra.title_key)
+        order by kept.unwanted, kept.size, kept.id limit 1) as kept_id
+    from shown extra where extra.unwanted
+), learned as (
+    -- Reviews and shops that use the hidden name lead to the album that is shown.
+    insert into integration.release_names (identity_key, release_id)
+    select c.identity_key, pairs.kept_id from pairs join integration.release_catalog c on c.id = pairs.id
+    where pairs.kept_id is not null
+    on conflict (identity_key) do update set release_id = excluded.release_id
 )
 update integration.release_catalog c set hidden_reason = 'double', updated_at = now()
-from shown extra
-where c.id = extra.id and extra.unwanted and exists (
-    select 1 from shown kept
-    where kept.artist_key = extra.artist_key and kept.release_date = extra.release_date
-      and (kept.unwanted, kept.size, kept.id) < (extra.unwanted, extra.size, extra.id)
-      and ((kept.track_count > 1 and kept.track_count = extra.track_count
-            and kept.length_seconds > 0 and kept.length_seconds = extra.length_seconds)
-           or extra.title_key = kept.artist_key || ' ' || kept.title_key
-           or kept.title_key = extra.artist_key || ' ' || extra.title_key))
+from pairs where c.id = pairs.id and pairs.kept_id is not null
 """
 
-_SHOP_UPSERT_SQL = """
+_SHOP_UPSERT_SQL = f"""
 insert into integration.release_shop_links
   (edition_key, shop, url, identity_key, artist, title, format, edition_name, release_date, listed_date,
    image_url, preorder, site_id, price, currency)
-values (%(edition_key)s, %(shop)s, %(url)s, %(identity_key)s, %(artist)s, %(title)s, %(format)s,
+values (%(edition_key)s, %(shop)s, %(url)s, {_KNOWN_KEY}, %(artist)s, %(title)s, %(format)s,
         %(edition_name)s, %(release_date)s, %(listed_date)s, %(image_url)s, %(preorder)s, %(site_id)s, %(price)s, %(currency)s)
 on conflict (edition_key, shop) do update set
   url = excluded.url, release_date = coalesce(excluded.release_date, integration.release_shop_links.release_date),
@@ -182,10 +203,10 @@ order by {{order}}
 limit %(limit)s offset %(offset)s
 """
 
-_REVIEW_UPSERT_SQL = """
+_REVIEW_UPSERT_SQL = f"""
 insert into integration.release_reviews
   (source, site_id, site_name, url, identity_key, artist, title, verdict, score, score_by, image_url, posted)
-values (%(source)s, %(site_id)s, %(site_name)s, %(url)s, %(identity_key)s, %(artist)s, %(title)s, %(verdict)s,
+values (%(source)s, %(site_id)s, %(site_name)s, %(url)s, {_KNOWN_KEY}, %(artist)s, %(title)s, %(verdict)s,
         %(score)s, %(score_by)s, %(image_url)s, %(posted)s)
 on conflict (source, url) do update set
   identity_key = excluded.identity_key, artist = excluded.artist, title = excluded.title,
@@ -202,10 +223,10 @@ where (integration.release_reviews.artist, integration.release_reviews.title, in
 """
 
 # One album of an article that reviews several.
-_REVIEW_PART_SQL = """
+_REVIEW_PART_SQL = f"""
 insert into integration.release_reviews
   (source, site_id, site_name, url, identity_key, artist, title, verdict, score, score_by, image_url, posted, page_checked_at)
-select article.source, article.site_id, article.site_name, %(url)s, %(identity_key)s, %(artist)s, %(title)s, %(verdict)s,
+select article.source, article.site_id, article.site_name, %(url)s, {_KNOWN_KEY}, %(artist)s, %(title)s, %(verdict)s,
        %(score)s::smallint, case when %(score)s::smallint is null then '' else 'site' end, %(image_url)s, article.posted, now()
 from integration.release_reviews article where article.id = %(id)s
 on conflict (source, url) do update set verdict = excluded.verdict, score = excluded.score, score_by = excluded.score_by,
@@ -297,6 +318,9 @@ class PostgresReleaseCatalog:
         self._config = config
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
         self._connect = connect or _connect
+
+    def met_albums(self) -> PostgresMetAlbums:
+        return PostgresMetAlbums(self._connection)
 
     def _connection(self):
         if not self._database_url:
@@ -433,7 +457,7 @@ class PostgresReleaseCatalog:
                 f"""select review.id, review.site_name, review.url, review.artist, review.title, review.verdict,
                            review.score, review.score_by, review.posted
                     from integration.release_reviews review
-                    where review.identity_key = %(identity_key)s and {_REVIEW_VISIBLE}
+                    where review.identity_key = {_KNOWN_KEY} and {_REVIEW_VISIBLE}
                     order by review.score desc nulls last, review.posted desc limit 20""",
                 {"identity_key": identity_key, "account_id": account_id},
             ).fetchall()
@@ -634,35 +658,6 @@ class PostgresReleaseCatalog:
             ).fetchall()
         return {row["identity_key"] for row in rows}
 
-    def releases_needing_details(self, limit: int) -> list[dict[str, object]]:
-        with self._connection() as connection:
-            rows = connection.execute(
-                """
-                select id, release_mbid::text as release_mbid from integration.release_catalog
-                where details_checked_at is null and release_mbid is not null
-                order by release_date desc limit %s
-                """,
-                (limit,),
-            ).fetchall()
-        return [dict(row) for row in rows]
-
-    def save_details(
-        self, release_id: int, *, tracks: list[dict[str, object]] | None, label: str, hidden_reason: str = "",
-    ) -> None:
-        length = sum(int(track.get("length_seconds") or 0) for track in tracks or [])
-        with self._connection() as connection:
-            connection.execute(
-                """
-                update integration.release_catalog
-                set details_checked_at = now(), updated_at = now(), label = %s,
-                    hidden_reason = case when hidden_reason = 'page' then hidden_reason else %s end,
-                    tracks = %s::jsonb, track_count = %s, length_seconds = %s
-                where id = %s
-                """,
-                (label, hidden_reason, json.dumps(tracks) if tracks else None, len(tracks) if tracks else None,
-                 length or None, release_id),
-            )
-
     def upsert_shop_links(self, links: Iterable[Mapping[str, object]]) -> int:
         count = 0
         with self._connection() as connection:
@@ -672,6 +667,10 @@ class PostgresReleaseCatalog:
                 "delete from integration.release_shop_links where seen_at < now() - make_interval(days => %s)",
                 (SHOP_LINK_KEEP_DAYS,),
             )
+            # The page was read just now and no longer names this edition, or names it otherwise.
+            connection.execute(
+                """delete from integration.release_shop_links old using integration.release_shop_links new
+                   where new.seen_at = now() and new.shop = old.shop and new.url = old.url and old.seen_at < now()""")
         return count
 
     def upsert_reviews(self, reviews: Iterable[Any], *, site_id: int | None = None) -> int:
@@ -764,75 +763,29 @@ class PostgresReleaseCatalog:
 
     def add_page_rows(self) -> int:
         with self._connection() as connection:
+            # A name nothing uses any more and no database knew is not an album worth asking about again.
+            connection.execute(
+                """delete from integration.release_catalog c
+                   where c.hidden_reason = 'page' and c.release_group_mbid is null and c.discogs_release_id is null
+                     and c.track_count is null
+                     and not exists (select 1 from integration.release_reviews r where r.identity_key = c.identity_key)
+                     and not exists (select 1 from integration.release_shop_links l where l.identity_key = c.identity_key)
+                     and not exists (select 1 from library.added_releases added where added.release_id = c.id)""")
             return connection.execute(_PAGE_ROWS_SQL, {"several": SEVERAL_ALBUMS}).rowcount
-
-    def pages_needing_facts(self, limit: int) -> list[dict[str, object]]:
-        with self._connection() as connection:
-            rows = connection.execute(
-                """select id, artist, title, release_date from integration.release_catalog
-                   where hidden_reason = 'page' and (details_checked_at is null
-                     or (genre = '' and details_checked_at < now() - interval '30 days'))
-                   order by details_checked_at nulls first, release_date desc, id desc limit %s""",
-                (limit,)).fetchall()
-        return [dict(row) for row in rows]
-
-    def save_page_facts(self, release_id: int, facts: Mapping[str, object] | None) -> None:
-        """What MusicBrainz or Discogs lists about the album; None when neither knows it."""
-        with self._connection() as connection:
-            if facts is None:
-                connection.execute("update integration.release_catalog set details_checked_at = now() where id = %s", (release_id,))
-                return
-            tracks = facts.get("tracks") or []
-            connection.execute(
-                """update integration.release_catalog set details_checked_at = now(), updated_at = now(),
-                     release_mbid = coalesce(%(release_mbid)s::uuid, release_mbid), release_type = %(release_type)s,
-                     release_date = coalesce(%(release_date)s, release_date),
-                     date_precision = coalesce(%(date_precision)s, date_precision), label = %(label)s,
-                     genre = coalesce(nullif(%(genre)s, ''), genre),
-                     cover_url = case when cover_url = '' then %(cover_url)s else cover_url end,
-                     cover_thumbnail_url = case when cover_url = '' then %(cover_thumbnail_url)s else cover_thumbnail_url end,
-                     tracks = %(tracks)s::jsonb, track_count = %(track_count)s, length_seconds = %(length_seconds)s
-                   where id = %(id)s""",
-                {**{key: facts.get(key) for key in ("release_mbid", "release_date", "date_precision")},
-                 **{key: facts.get(key) or "" for key in ("label", "genre", "cover_url", "cover_thumbnail_url")},
-                 "release_type": facts.get("release_type") or "Album", "id": release_id,
-                 "tracks": json.dumps(tracks) if tracks else None, "track_count": len(tracks) or None,
-                 "length_seconds": sum(int(track.get("length_seconds") or 0) for track in tracks) or None})
-
-    def releases_needing_covers(self, limit: int) -> list[dict[str, object]]:
-        """Albums without a cover that were not looked for this month, with the pictures shops and reviews show."""
-        with self._connection() as connection:
-            rows = connection.execute(
-                """select c.id, c.artist, c.title, array(
-                       select image_url from integration.release_shop_links link
-                       where link.identity_key = c.identity_key and image_url <> ''
-                       union all
-                       select image_url from integration.release_reviews review
-                       where review.identity_key = c.identity_key and image_url <> '') as pictures
-                   from integration.release_catalog c
-                   where c.cover_url = '' and c.hidden_reason in ('', 'page')
-                     and (c.cover_checked_at is null or c.cover_checked_at < now()
-                          - case when c.release_date > current_date - 14 then interval '2 days' else interval '30 days' end)
-                   order by c.hidden_reason, c.cover_checked_at nulls first, abs(c.release_date - current_date), c.id
-                   limit %s""", (limit,)).fetchall()
-        return [dict(row) for row in rows]
-
-    def save_cover(self, release_id: int, url: str) -> None:
-        with self._connection() as connection:
-            connection.execute(
-                """update integration.release_catalog set cover_checked_at = now(),
-                     cover_url = case when %(url)s <> '' then %(url)s else cover_url end where id = %(id)s""",
-                {"id": release_id, "url": url})
 
     def pictures_to_store(self, limit: int) -> list[dict[str, object]]:
         """Covers whose card picture is not stored, or soon leaves its store (30 days); the listed albums first."""
         with self._connection() as connection:
             rows = connection.execute(
-                """select id, artist, title, coalesce(nullif(cover_thumbnail_url, ''), cover_url) as url
-                   from integration.release_catalog
+                """select id, artist, title, coalesce(nullif(cover_thumbnail_url, ''), cover_url) as url,
+                          cover_tried_at is null as untried,
+                          array(select cover.url from integration.release_covers cover
+                                where cover.release_id = c.id and cover.url <> c.cover_url
+                                order by cover.position) as others
+                   from integration.release_catalog c
                    where cover_url <> '' and hidden_reason in ('', 'page')
                      and (cover_ready_at is null or cover_ready_at < now() - interval '25 days')
-                     and (cover_tried_at is null or cover_tried_at < now() - interval '1 hour')
+                     and (cover_tried_at is null or cover_tried_at < now() - interval '12 hours')
                    order by hidden_reason, abs(release_date - current_date), id limit %s""", (limit,)).fetchall()
         return [dict(row) for row in rows]
 

@@ -462,7 +462,7 @@ def test_asgi_status_remains_responsive_while_view_data_build_is_blocked(app, as
     }
 
     class BlockedRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config is app.config
 
         def build_root_startup_preview_payload(self, *, query_params=None, library_state=None):
@@ -703,7 +703,7 @@ def test_asgi_view_data_reads_postgres_not_the_scan_preview_during_active_scan(
         raise AssertionError("Active-scan view data must not hydrate file or cache state")
 
     class RecordingRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config is app.config
 
         def __getattr__(self, name):
@@ -786,7 +786,7 @@ def test_asgi_active_scan_album_search_prefers_postgres_committed_library_over_t
         )
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config is app.config
 
         def build_search_payload(self, *, query_params=None, library_state=None):
@@ -849,7 +849,7 @@ def test_asgi_loose_track_availability_forwards_cyrillic_artist_scope(
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config is app.config
 
         def build_library_loose_tracks_payload(self, *, query_params=None):
@@ -890,7 +890,7 @@ def test_asgi_custom_collection_catalog_returns_names_and_counts_only(asgi_app, 
     calls = []
 
     class FakePostgresBrowseRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_custom_collection_catalog_payload(self, *, query_params):
@@ -919,7 +919,7 @@ def test_asgi_search_highlights_only_loose_track_titles(asgi_app, monkeypatch):
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     class FakePostgresBrowseRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_custom_collection_catalog_payload(self, *, query_params):
@@ -968,7 +968,7 @@ def test_asgi_loose_tracks_page_sends_readable_paths_only_to_path_readers(app, a
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             pass
 
         def build_library_loose_tracks_payload(self, *, query_params=None):
@@ -1003,7 +1003,7 @@ def test_asgi_loose_tracks_route_projects_production_rows_without_copying_them_a
     payloads = []
 
     class FakePostgresBrowseRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_library_loose_tracks_payload(self, *, query_params=None):
@@ -1101,7 +1101,7 @@ def test_asgi_member_loose_tracks_route_reads_references_by_key_and_no_library_s
         counts = OperationCounts()
 
         class FakePostgresBrowseRepository:
-            def __init__(self, _config):
+            def __init__(self, _config, account_id=None):
                 pass
 
             def build_library_loose_tracks_payload(self, *, query_params=None):
@@ -1175,7 +1175,7 @@ def test_asgi_search_preview_uses_postgres_without_file_backed_hydration(
         )
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config is app.config
 
         def build_search_payload(self, *, query_params=None, library_state=None):
@@ -1258,7 +1258,7 @@ def test_asgi_view_data_scan_guard_preserves_postgres_root_sidebar_routing(
         raise AssertionError("Postgres root/sidebar routing must not hydrate file or cache state")
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config is app.config
 
         def build_root_sidebar_payload(self, *, query_params=None):
@@ -1306,7 +1306,7 @@ def test_asgi_view_and_home_routes_log_through_explicit_asgi_dependencies_withou
         raise AssertionError("Neither route waits for or queues the in-memory library")
 
     class HomeRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config is app.config
 
         def build_home_payload(self, *, query_params=None, library_state=None):
@@ -1400,7 +1400,7 @@ def test_log_view_data_request_from_asgi_records_request_summary(app, monkeypatc
 def _postgres_home_route(monkeypatch, asgi_read_routes, build_home_payload):
     """/home-data over a fake Postgres browse whose Home is ``build_home_payload``; the real threadpool hop."""
     class HomeRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_home_payload(self, *, query_params=None, library_state=None):
@@ -1594,7 +1594,7 @@ def _install_postgres_home_fakes(app, monkeypatch, *, repository_calls, threadpo
         # The real Home composition over fake root reads.
         build_home_payload = PostgresLibraryBrowseRepository.build_home_payload
 
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config is app.config
 
         def _record(self, name, query_params):
@@ -1859,7 +1859,7 @@ def test_asgi_sidebar_root_uses_postgres_browse_without_flask_bridge(app, asgi_a
         raise AssertionError("Postgres sidebar path must not read config through the Flask bridge")
 
     class FakePostgresSidebarRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
 
         def build_root_sidebar_payload(self, *, query_params=None):
@@ -1954,7 +1954,7 @@ def test_asgi_selected_artist_uses_postgres_browse_without_flask_bridge(app, asg
         raise AssertionError("Postgres selected artist path must not read config through the Flask bridge")
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
 
         def build_selected_artist_payload(self, *, query_params=None, library_state=None):
@@ -2031,7 +2031,7 @@ def test_asgi_selected_artist_without_omit_sidebar_uses_postgres_browse(app, asg
         return True
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
 
         def build_root_sidebar_payload(self, *, query_params=None):
@@ -2105,7 +2105,7 @@ def test_asgi_selected_artist_root_sidebar_composes_only_root_sidebar_fields(
     calls: list[str] = []
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
             repository_instances.append(self)
 
@@ -2211,7 +2211,7 @@ def test_asgi_selected_artist_serves_its_gallery_while_the_root_sidebar_is_rebui
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     class PendingRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_selected_artist_payload(self, **_kwargs):
@@ -2228,7 +2228,7 @@ def test_asgi_selected_artist_serves_its_gallery_while_the_root_sidebar_is_rebui
             "surface=albums&artist=Broadcast&root_sidebar=1&payload_tier=gallery_summary"
             "&gallery_scope=new_arrivals&gallery_display=list&category=main_library&category=hoard"
         ),
-        app=SimpleNamespace(state=SimpleNamespace(config={}, library_state={})),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, library_state={})), state=SimpleNamespace(),
     )
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", PendingRepository)
     monkeypatch.setattr(asgi_read_routes, "_is_postgres_root_album_browse_request", lambda _request: False)
@@ -2271,7 +2271,7 @@ def test_asgi_root_artist_tree_answers_the_projected_tree_alone(monkeypatch, pen
     tree = [{"artist": "Broadcast", "artist_display": "Broadcast", "count": 3}]
 
     class TreeRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_projected_root_sidebar_payload(self, *, query_params=None, allow_stale=False):
@@ -2294,7 +2294,7 @@ def test_asgi_root_artist_tree_answers_the_projected_tree_alone(monkeypatch, pen
             "surface=albums&all_artists=1&gallery_scope=all&gallery_display=list"
             "&category=main_library&category=hoard&payload_tier=artist_tree"
         ),
-        app=SimpleNamespace(state=SimpleNamespace(config={}, library_state={})),
+        app=SimpleNamespace(state=SimpleNamespace(config={}, library_state={})), state=SimpleNamespace(),
     )
 
     _skip_view_data_actor_projection(monkeypatch, asgi_read_routes)
@@ -2320,7 +2320,7 @@ def _selected_page_with_pending_root_header(monkeypatch, root_sidebar):
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     class PendingHeaderRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_selected_artist_payload(self, **_kwargs):
@@ -2339,7 +2339,7 @@ def _selected_page_with_pending_root_header(monkeypatch, root_sidebar):
 
     def request(query):
         return SimpleNamespace(query_params=QueryParams(query),
-                               app=SimpleNamespace(state=SimpleNamespace(config={}, library_state={})))
+                               app=SimpleNamespace(state=SimpleNamespace(config={}, library_state={})), state=SimpleNamespace())
 
     monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", PendingHeaderRepository)
     monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter", lambda *_args: SimpleNamespace(
@@ -2408,7 +2408,7 @@ def test_asgi_selected_artist_query_context_uses_postgres_browse(app, asgi_app, 
         return True
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
 
         def build_selected_artist_payload(self, *, query_params=None, library_state=None):
@@ -2485,7 +2485,7 @@ def test_asgi_selected_artist_family_display_uses_postgres_browse(app, asgi_app,
         return True
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
 
         def build_selected_artist_payload(self, *, query_params=None, library_state=None):
@@ -2559,7 +2559,7 @@ def test_asgi_selected_artist_related_artist_filter_uses_postgres_browse(app, as
         return True
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
 
         def build_selected_artist_payload(self, *, query_params=None, library_state=None):
@@ -2635,7 +2635,7 @@ def test_asgi_selected_artist_primary_filter_uses_postgres_browse(app, asgi_app,
         return True
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
 
         def build_selected_artist_payload(self, *, query_params=None, library_state=None):
@@ -2728,7 +2728,7 @@ def test_asgi_album_search_uses_postgres_browse_without_flask_bridge(app, asgi_a
         raise AssertionError("Postgres album search path must not read config through the Flask bridge")
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
 
         def build_search_payload(self, *, query_params=None, library_state=None):
@@ -2794,7 +2794,7 @@ def test_asgi_search_loose_tracks_prefetch_skips_gallery_search(app, asgi_app, m
     search_calls = []
 
     class LooseTracksRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config is app.config
 
         def build_search_payload(self, **kwargs):
@@ -2859,7 +2859,7 @@ def test_asgi_search_pending_projection_schedules_recovery_and_returns_retryable
     scheduled = []
 
     class PendingRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             pass
 
         def build_search_payload(self, **kwargs):
@@ -2897,7 +2897,7 @@ def test_asgi_album_search_all_artists_without_omit_sidebar_uses_postgres_browse
         return True
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
 
         def build_search_payload(self, *, query_params=None, library_state=None):
@@ -3213,7 +3213,7 @@ def test_asgi_full_root_album_browse_answers_the_published_first_page(app, asgi_
         raise AssertionError("Postgres root album browse path must not hydrate the JSON cache")
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
 
         def build_root_startup_preview_payload(self, *, query_params=None, library_state=None):
@@ -3299,7 +3299,7 @@ def test_asgi_queryless_root_album_browse_defaults_to_bounded_gallery_page(
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
 
         def build_root_startup_preview_payload(self, *, query_params=None, library_state=None):
@@ -3484,7 +3484,7 @@ def test_asgi_selected_artist_page_shapes_without_surface_use_postgres_browse(
         return True
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["ALBUM_HAVEN_APP_DATABASE_URL"] == "postgresql://album_haven_app@localhost/app"
 
         def build_selected_artist_payload(self, *, query_params=None, library_state=None):
@@ -3643,7 +3643,7 @@ def test_asgi_root_album_browse_postgres_selection_rejects_unsupported_requests(
 def _postgres_album_details_route(monkeypatch, asgi_read_routes, build_album_detail_payload):
     """/album-details over a fake Postgres browse; the in-memory builder and hydration fail if reached."""
     class DetailRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_album_detail_payload(self, album_key, *, client_surface_class=None):
@@ -3724,7 +3724,7 @@ def test_asgi_album_details_uses_postgres_repository_when_library_browse_is_post
         raise AssertionError("Postgres album-details should not hydrate file-backed library state first")
 
     class FakeRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["MUSIC_DIR"] == app.config["MUSIC_DIR"]
 
         def build_album_detail_payload(self, album_key, *, client_surface_class=None):
@@ -3808,7 +3808,7 @@ def test_asgi_album_details_finds_the_playing_album_by_its_track_file(
         return await run_in_threadpool(function, *args, **kwargs)
 
     class FakeSnapshotRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def resolve_album_id_for_track_paths(self, *, track_paths: set[str]):
@@ -3816,7 +3816,7 @@ def test_asgi_album_details_finds_the_playing_album_by_its_track_file(
             return 41 if track_paths == {r"N:\Music\Artist\Album\01.flac"} else None
 
     class FakeRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_album_detail_payload_by_id(self, album_id, *, client_surface_class=None):
@@ -3881,7 +3881,7 @@ def test_asgi_album_details_unknown_query_parameter_never_falls_back_to_full_hyd
         )
 
     class FakeRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config is app.config
 
         def build_album_detail_payload(self, album_key, *, client_surface_class=None):
@@ -3932,7 +3932,7 @@ def test_asgi_album_details_resolves_a_stale_identity_through_shared_lineage(
         return await run_in_threadpool(function, *args, **kwargs)
 
     class FakeLineageRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config["MUSIC_DIR"] == app.config["MUSIC_DIR"]
 
         def resolve(self, **identity):
@@ -3950,7 +3950,7 @@ def test_asgi_album_details_resolves_a_stale_identity_through_shared_lineage(
             }
 
     class FakeBrowseRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_album_detail_payload_by_id(self, album_id, *, client_surface_class=None):
@@ -4012,7 +4012,7 @@ def test_asgi_album_details_accepts_matching_current_id_and_key_before_lineage(
         return await run_in_threadpool(function, *args, **kwargs)
 
     class FakeBrowseRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_album_detail_payload_by_id(self, album_id, *, client_surface_class=None):
@@ -4020,7 +4020,7 @@ def test_asgi_album_details_accepts_matching_current_id_and_key_before_lineage(
             return {"album_id": 17, "key": "artist::current"}
 
     class FakeLineageRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def resolve(self, **_identity):
@@ -4100,7 +4100,7 @@ def test_asgi_album_details_resolves_lineage_first_for_a_known_stale_client_iden
         choices[0]["album_key"] = "artist::current"
 
     class FakeBrowseRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_album_detail_payload_by_id(self, album_id, *, client_surface_class=None):
@@ -4112,7 +4112,7 @@ def test_asgi_album_details_resolves_lineage_first_for_a_known_stale_client_iden
             )
 
     class FakeLineageRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def resolve(self, **identity):
@@ -4180,7 +4180,7 @@ def test_asgi_album_details_uses_valid_key_when_numeric_id_is_stale(
         return await run_in_threadpool(function, *args, **kwargs)
 
     class FakeBrowseRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_album_detail_payload_by_id(self, album_id, *, client_surface_class=None):
@@ -4192,7 +4192,7 @@ def test_asgi_album_details_uses_valid_key_when_numeric_id_is_stale(
             return {"album_id": 402, "key": album_key}
 
     class FakeLineageRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def resolve(self, **_identity):
@@ -4279,14 +4279,14 @@ def test_asgi_album_details_never_offers_the_split_chooser_without_lineage_reque
     ]
 
     class FakeLineageRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def resolve(self, **_identity):
             return {"status": "split", "album": None, "choices": choices}
 
     class FakeBrowseRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_album_detail_payload_by_id(self, album_id, *, client_surface_class=None):
@@ -4422,7 +4422,7 @@ def test_asgi_active_scan_album_details_prefers_postgres_for_existing_committed_
         )
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config is app.config
 
         def build_album_detail_payload(self, album_key, *, client_surface_class=None):
@@ -4481,7 +4481,7 @@ def test_asgi_album_details_uses_postgres_repository_for_regular_album_keys_with
         raise AssertionError("Postgres album-details must not hydrate file-backed state for regular album keys")
 
     class FakeRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config is app.config
 
         def build_album_detail_payload(self, album_key, *, client_surface_class=None):
@@ -4529,7 +4529,7 @@ def test_asgi_album_details_postgres_selection_rejects_non_album_requests(
         raise AssertionError("Postgres non-album modal requests must not hydrate file-backed state")
 
     class FakeRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_album_detail_payload(self, *_args, **_kwargs):
@@ -4836,7 +4836,7 @@ def test_asgi_bounded_problematic_files_page_does_not_wait_for_artist_attention(
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     class FakePostgresRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
@@ -4880,7 +4880,7 @@ def test_asgi_problematic_files_page_logs_each_phase_once(app, asgi_app, monkeyp
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     class FakePostgresRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             self.last_problematic_page_phase_ms = {}
 
         def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
@@ -4919,7 +4919,7 @@ def test_asgi_bounded_first_problematic_files_page_carries_the_first_artist_page
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     class FakePostgresRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_problematic_files_page(self, *, limit, cursor="", reasons=()):
@@ -4976,7 +4976,7 @@ def test_asgi_problematic_files_rejects_malformed_base_and_search_cursors(
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     class FakePostgresRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_problematic_files_page(self, **_options):
@@ -5015,7 +5015,7 @@ def test_asgi_problematic_files_use_postgres_repository_without_fixture_env_or_r
     page_reasons: list[tuple[str, ...]] = []
 
     class FakePostgresRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             repository_configs.append(config)
 
         def build_problematic_files_payload(self):
@@ -5688,7 +5688,7 @@ def test_asgi_gallery_pending_projection_returns_retryable_response(app, asgi_ap
     from music_app.routes import api_read_asgi_routes as routes
 
     class PendingRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_root_startup_preview_payload(self, **_kwargs):
@@ -5724,7 +5724,7 @@ def test_library_loose_tracks_applies_request_privacy_projection(monkeypatch):
     )
 
     class FakeRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         def build_library_loose_tracks_payload(self, *, query_params):
@@ -5790,7 +5790,7 @@ def test_non_owner_non_album_projection_omits_raw_paths_and_reuses_playback_refe
     calls = []
 
     class FakePlaybackReferences:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             assert config == {
                 "database": "app",
                 "hmac": {"secret": "x" * 32, "key_version": 1},
@@ -5916,7 +5916,7 @@ def test_asgi_runtime_payload_builds_keep_health_responsive(app, asgi_app, monke
             finished.set()
 
     class BlockedRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             pass
 
         build_home_payload = staticmethod(blocked_builder)
@@ -5978,7 +5978,7 @@ def test_asgi_problematic_detail_names_folders_only_to_path_readers(app, asgi_ap
     from music_app.routes import api_read_asgi_routes as asgi_read_routes
 
     class FakePostgresBrowseRepository:
-        def __init__(self, config):
+        def __init__(self, config, account_id=None):
             pass
 
         def build_problematic_file_detail_payload(self, album_key):
@@ -6028,7 +6028,7 @@ def test_asgi_problematic_cue_sheet_path_and_folder_reach_only_path_readers(
                 "detail_loaded": False}
 
     class FakePostgresRepository:
-        def __init__(self, _config):
+        def __init__(self, _config, account_id=None):
             self.last_problematic_page_phase_ms = {}
 
         def build_problematic_files_page(self, *, limit, cursor="", reasons=()):

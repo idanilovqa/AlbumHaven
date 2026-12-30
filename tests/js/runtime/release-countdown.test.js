@@ -165,7 +165,7 @@ function reviewsPage(changes = {}) {
 const settleTurns = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 const reviewRequests = requests => requests.filter(url => url.startsWith('/home/reviews'));
 
-test('a review card shows the album, the verdict as written and on one scale, and a link to the review; Reviews asks once', async () => {
+test('a review card shows the album, the verdict as the site wrote it, and a link to the review; Reviews asks once', async () => {
   const { context, requests, panel } = reviewsPage();
   context.showHomeSection('reviews');
   context.showHomeSection('reviews');
@@ -174,7 +174,8 @@ test('a review card shows the album, the verdict as written and on one scale, an
   const [first, second] = panel.innerHTML.split('</section>');
   assert.match(first, /home-review-card" data-home-album-card data-home-release-id="9"/);
   assert.match(first, /<img[^>]+src="\/home\/releases\/9\/cover\?size=thumb"[\s\S]*Low Water[\s\S]*Northlight/);
-  assert.match(first, /<span>4\.0 \/ 5<\/span><span class="home-review-score"[^>]*>80<\/span>/);
+  assert.match(first, /<span>4\.0 \/ 5<\/span><\/p>/);
+  assert.doesNotMatch(first, />80</, 'the common scale only sorts (owner, 2026-12-30)');
   assert.match(first, /class="home-review-link" href="https:\/\/blog\.example\/low-water" target="_blank" rel="noopener noreferrer"[^>]*>A &#60;Blog&#62;/);
   assert.match(first, /release-countdown/, 'an album reviewed before it is out counts down');
   assert.doesNotMatch(first, /0 tracks/);

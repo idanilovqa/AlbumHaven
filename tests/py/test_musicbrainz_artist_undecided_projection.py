@@ -36,7 +36,7 @@ def test_an_undecided_album_becomes_its_own_row_and_its_own_detail():
     undecided = item["musicbrainz_artist_undecided"]
     assert (undecided["album_key"], undecided["artist_name"], undecided["track_count"]) == ("ark", "Ark", 7)
     assert undecided["candidates"][0] == {
-        **CANDIDATES[0], "musicbrainz_url": f"https://musicbrainz.org/artist/{NORWAY}"}
+        **CANDIDATES[0], "musicbrainz_url": f"https://musicbrainz.org/artist/{NORWAY}", "discogs_url": None}
 
 
 def test_a_listed_album_gains_the_label_without_the_no_info_lookups():

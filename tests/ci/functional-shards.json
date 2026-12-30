@@ -4294,6 +4294,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
+      "case": "FTC-MBID-076 an album without a certain match lists its suggested releases with both services' pages, picking one makes it the album's release, and Undo brings the list back",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/filesMissing.functional.spec.js",
       "case": "FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep takes one off the list until its files change, Remove takes the other out of the library",
       "area": "problematic-files",

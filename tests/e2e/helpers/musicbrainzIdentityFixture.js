@@ -355,10 +355,16 @@ export async function createMusicBrainzIdentityFixture() {
         ${suggestions.map((item, index) => `insert into integration.musicbrainz_release_groups
             (mbid, title, primary_type, first_release_date, refreshed_at)
           values ('${item.mbid}', ${literal(item.title)}, 'Album', '${Number(item.year)}', now()) on conflict (mbid) do nothing;
+          ${item.discogs ? `insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, release_date, refreshed_at)
+            values ('${item.release}', '${item.mbid}', ${literal(item.title)}, '${Number(item.year)}', now()) on conflict (mbid) do nothing;
+          insert into integration.discogs_release_musicbrainz_releases (discogs_release_id, state, release_mbid, how, checked_at)
+            values (${Number(item.discogs)}, 'found', '${item.release}', 'url_relation', now());` : ''}
           insert into library.local_album_musicbrainz_release_suggestions (library_id, album_key, rank, release_group_mbid,
-            title_agrees, tracks_agree, track_count, matcher_version, observed_at)
+            title_agrees, tracks_agree, track_count, artist_name, release_track_count, matcher_version, observed_at)
           values (${artist.library}, ${literal(albumKey)}, ${index + 1}, '${item.mbid}', ${item.titleAgrees ? 'true' : 'false'},
-            ${Number(item.tracksAgree)}, ${Number(item.trackCount)}, ${PINNED_MATCHER_VERSION}, now());`).join('\n')}
+            ${item.tracksAgree === null ? 'null' : Number(item.tracksAgree)}, ${Number(item.trackCount)}, ${
+  item.artist ? literal(item.artist) : 'null'}, ${item.releaseTracks ? Number(item.releaseTracks) : 'null'},
+            ${PINNED_MATCHER_VERSION}, now());`).join('\n')}
         commit;`);
     },
     /** Gives an album's tracks, in track order, these [title, seconds] pairs; with no seconds a length stays. */
@@ -642,6 +648,18 @@ const CASES = {
     await fixture.discogsLookupsRest(artist);
     await undecidedHarbourline(fixture);
   },
+  // An album its look-up left undecided between two releases, and one it has no label for (musicbrainzShortTags.spec.js).
+  'FTC-MBID-076': async (fixture) => {
+    const { source, band, album, unlabelled, candidates, other } = RELEASE_CANDIDATES;
+    const artist = await fixture.infoAlbums(source, band.name, [album, unlabelled], band);
+    await fixture.albumTracks(artist, artist.keys[album], MUSICBRAINZ_INFO.pasted.tracks);
+    await fixture.discogsRelease(candidates[0].discogs, { title: candidates[0].title });
+    await fixture.releaseSuggestions(artist, artist.keys[album], candidates);
+    await fixture.albumUnknown(artist, artist.keys[album]);
+    await fixture.releaseSuggestions(artist, artist.keys[unlabelled], [other]);
+    await fixture.albumsDecided(artist, band.mbid);
+    await fixture.discogsLookupsRest(artist);
+  },
   'FTC-MBID-005': async (fixture) => {
     const { artist, album, release } = DISCOGS_STAND_IN.lookup;
     await fixture.discogsRelease(release, { title: album });
@@ -834,6 +852,23 @@ export const MUSICBRAINZ_INFO = {
     // One song's tag as the files have it: the Edits Queue lists it once the release is saved.
     misspelt: { tag: 'Last ferry Out', shown: 'Last Ferry Out' },
   },
+};
+
+// FTC-MBID-076: the first candidate is the release the app's MusicBrainz stand-in serves (MUSICBRAINZ_INFO.pasted).
+export const RELEASE_CANDIDATES = {
+  source: 'Soundtrack Signal Guest',
+  band: { mbid: '0e2e0001-0000-4000-8000-000000000076', name: 'Cinder Wharf', disambiguation: 'estuary quintet' },
+  album: MUSICBRAINZ_INFO.pasted.title,
+  unlabelled: 'Quarry Lamps',
+  candidates: [
+    { mbid: MUSICBRAINZ_INFO.pasted.group, release: MUSICBRAINZ_INFO.pasted.release, title: MUSICBRAINZ_INFO.pasted.title,
+      year: MUSICBRAINZ_INFO.pasted.year, artist: MUSICBRAINZ_INFO.pasted.artist.name, releaseTracks: 18, titleAgrees: true,
+      tracksAgree: 17, trackCount: 18, discogs: 9107601 },
+    { mbid: '0e2e0001-0000-4000-8000-000000000177', title: 'Lanterns on the Quay (Live)', year: 2003, titleAgrees: false,
+      tracksAgree: null, trackCount: 18 },
+  ],
+  other: { mbid: '0e2e0001-0000-4000-8000-000000000178', title: 'Quarry Lamps', year: 1991, artist: 'Slate Choir',
+    releaseTracks: 4, titleAgrees: true, tracksAgree: null, trackCount: 18 },
 };
 
 // How many songs of FTC-MBID-058's album are on the release found by their sound.

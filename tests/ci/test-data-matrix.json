@@ -87823,6 +87823,29 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
+    "case": "FTC-MBID-076 an album without a certain match lists its suggested releases with both services' pages, picking one makes it the album's release, and Undo brings the list back",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:release-candidates"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-undecided-album-lists-its-suggested-releases",
+      "mbid-suggested-release-picked-is-the-albums-release",
+      "mbid-release-choice-undone"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-release-candidates"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/filesMissing.functional.spec.js",
     "case": "FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep takes one off the list until its files change, Remove takes the other out of the library",
     "profile": "functional-core",

@@ -11270,6 +11270,28 @@
       }
     },
     {
+      "id": "js:runtime/utility-list-builders.js#loadMusicBrainzReleaseCandidates",
+      "action": "Problematic Files: read the releases suggested for the opened album",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-list-builders.js#loadMusicBrainzReleaseCandidates:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-list-builders.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/identity"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/utility-list-builders.js#openPlayerTrackAlbum",
       "action": "fetch requests installed by openPlayerTrackAlbum",
       "entrypoints": [

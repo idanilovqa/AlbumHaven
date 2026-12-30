@@ -99,3 +99,39 @@ def test_live_the_index_backfill_lists_albums_unlinked_before_it(labelled_librar
     ids = [row["album_id"] for row in _sql(fixture, musicbrainz_problem_labels.LABELLED_ALBUM_IDS_SQL,
                                            {"library_id": quiet["library_id"]})]
     assert quiet["id"] in ids
+
+
+def test_live_an_album_left_undecided_with_candidates_is_listed_until_it_is_decided(labelled_library):
+    """The item holds how many releases are proposed, never the releases: they are read when its details open."""
+    from music_app.services import musicbrainz_problem_labels
+
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    _sql(fixture, "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic,"
+                  " decision_source, matcher_version, observed_at) values (%(library_id)s, %(album_key)s, 'unresolved',"
+                  " 'title_only', 'automatic', 19, now()) on conflict (library_id, album_key) do update"
+                  " set state = 'unresolved', diagnostic = 'title_only', release_group_mbid = null, release_mbid = null",
+         dict(quiet))
+    assert "musicbrainz_release_candidates" not in _by_name(_page(fixture))["Quiet Album"]
+    _clear_marks(fixture)
+
+    _suggest(fixture, quiet)
+
+    assert _marked(fixture, quiet), "the matcher's write marks the album"
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert item["musicbrainz_release_candidates"] == {"album_key": quiet["album_key"], "count": 1}
+    assert item["problem_reasons"][-1] == CORRECTION and "musicbrainz_unlinked" not in item
+    assert "musicbrainz_release_candidates" not in _by_name(_page(fixture, owner=False))["Quiet Album"]
+    listed = _sql(fixture, musicbrainz_problem_labels.LABELLED_ALBUM_IDS_SQL, dict(quiet))
+    assert quiet["id"] in {row["album_id"] for row in listed}
+
+    # An album with a MusicBrainz label of its own is listed by that label.
+    _sql(fixture, "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
+                  " values (%(library_id)s, 'album', %(album_key)s, 'automatic', 'musicbrainz_no_matching_edition')",
+         dict(quiet))
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert CORRECTION not in item["problem_reasons"] and item["musicbrainz_release_candidates"]["count"] == 1
+
+    _sql(fixture, "delete from library.local_album_musicbrainz_release_suggestions where album_key = %(album_key)s",
+         dict(quiet))
+    assert "musicbrainz_release_candidates" not in _by_name(_page(fixture))["Quiet Album"]

@@ -826,6 +826,32 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     };
   }
 
+  // Each suggested release as it reads, with the pages its badges open.
+  async readReleaseCandidates() {
+    const tab = this.utilityProblematicFilesTab;
+    await expect(tab.releaseCandidateRows.first()).toBeVisible({ timeout: 60000 });
+    const read = [];
+    for (const row of await tab.releaseCandidateRows.all()) {
+      const pages = [];
+      for (const link of await tab.releaseCandidateLinks(row).all()) pages.push(await link.getAttribute('href'));
+      read.push({ text: String(await row.innerText()).replace(/\s+/g, ' ').trim(), pages });
+    }
+    return read;
+  }
+
+  // Every suggested release and its links stand inside the window, none cut off at a side.
+  async expectReleaseCandidatesWhole() {
+    const tab = this.utilityProblematicFilesTab;
+    for (const row of await tab.releaseCandidateRows.all()) {
+      await row.scrollIntoViewIfNeeded();
+      for (const part of [row, ...await tab.releaseCandidateLinks(row).all()]) await expect(part).toBeInViewport({ ratio: 1 });
+    }
+  }
+
+  async savePicture(path) {
+    await this.utilityProblematicFilesTab.page.screenshot({ path });
+  }
+
   async readMusicBrainzRetryStatus() {
     return String(await this.utilityProblematicFilesTab.musicBrainzRetryStatus.innerText() || '')
       .replace(/\s+/g, ' ').trim();

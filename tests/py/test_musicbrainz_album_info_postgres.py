@@ -48,7 +48,7 @@ def album(monkeypatch):
                                observed_at=at, request_ref="test")
 
     return {"repository": repository, "account": account, "rows": rows, "save": save, "library_id": library_id,
-            "artist_id": artist_id, "album_id": album_id, "setup_url": setup_url}
+            "artist_id": artist_id, "album_id": album_id, "setup_url": setup_url, "runtime_url": runtime_url}
 
 
 def _verified(client=None, reference=RELEASE):
@@ -619,3 +619,121 @@ def test_a_release_saved_through_the_route_lists_its_changes_without_another_sav
     while corrections._REFRESH_RUNNING and time.monotonic() < deadline:
         time.sleep(0.05)
     assert listed() == [("title", "cold front", "Cold Front")]
+
+
+def _undo(album, *, at):
+    """Undo of the album's last chosen release, as its Log History entry asks for it."""
+    import asyncio
+
+    from music_app.services.musicbrainz_history_undo import HistoryUndo
+
+    (entry,) = album["rows"]("select id from library.musicbrainz_release_choices order by id desc limit 1")
+    reference = f"release_choice:{entry['id']}"
+    undo = HistoryUndo({"ALBUM_HAVEN_APP_DATABASE_URL": album["runtime_url"]},
+                       connect=lambda _url: isolatedPostgres._connect(album["runtime_url"]), now=lambda: at)
+    return undo, reference, lambda: asyncio.run(undo.undo(reference, actor_account_id=album["account"]))
+
+
+def _musicbrainz_rows(album):
+    """Everything stored of the album's match, as rows."""
+    from music_app.services.musicbrainz_release_choice import _TABLES
+
+    return {table: sorted(str(row["kept"]) for row in album["rows"](
+        f"select to_jsonb(kept)::text as kept from library.{table} kept where album_key = 'info-album'"))
+        for table in _TABLES}
+
+
+@pytest.fixture
+def quiet_undo(album, monkeypatch):
+    """The follow-ups an Undo queues are other tests' own."""
+    from music_app.services import gallery_projection_postgres, library_browse_postgres
+    queued = []
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain",
+                        lambda *_args, **_kwargs: queued.append("gallery"))
+    monkeypatch.setattr(library_browse_postgres, "schedule_musicbrainz_correction_refresh",
+                        lambda *_args: queued.append("comparison"))
+    return queued
+
+
+def _left_undecided(album):
+    """The album as the matcher leaves it: no release, a flag, and the release it proposes."""
+    album["rows"](f"""with stored as (
+        insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)
+        values ('{GROUP}', 'Harbour Lights', now()) on conflict (mbid) do nothing returning 1)
+      insert into library.local_album_musicbrainz_releases (library_id, album_key, state, diagnostic, decision_source,
+        matcher_version, observed_at)
+      select {album['library_id']}, 'info-album', 'unresolved', 'tracks_differ', 'automatic', 19, now()
+      where (select count(*) from stored) >= 0 returning library_id""")
+    album["rows"](f"""insert into library.local_album_musicbrainz_release_suggestions (library_id, album_key, rank,
+        release_group_mbid, title_agrees, tracks_agree, track_count, artist_name, release_track_count, release_year,
+        matcher_version, observed_at)
+      values ({album['library_id']}, 'info-album', 1, '{GROUP}', true, null, {len(LOCAL)}, 'Harbourline', 12, 1998, 19,
+              now()) returning rank""")
+    _flag(album, "musicbrainz_no_matching_edition")
+
+
+def test_an_undecided_album_reads_its_candidates_with_their_artist_songs_and_both_pages(album):
+    _left_undecided(album)
+    album["rows"](f"""with release as (
+        insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)
+        values ('{RELEASE}', '{GROUP}', 'Harbour Lights', now()) returning mbid), discogs as (
+        insert into integration.discogs_releases (id, title, refreshed_at) values (9109751, 'Harbour Lights', now())
+        returning id)
+      insert into integration.discogs_release_musicbrainz_releases (discogs_release_id, state, release_mbid, how, checked_at)
+      select discogs.id, 'found', release.mbid, 'url_relation', now() from release, discogs returning state""")
+
+    info = album["repository"].read(album_key="info-album", actor_account_id=album["account"])
+
+    assert info["suggestions"] == [{
+        "release_group_mbid": GROUP, "title": "Harbour Lights", "year": 1998, "title_agrees": True,
+        "tracks_agree": None, "track_count": len(LOCAL), "artist_name": "Harbourline", "release_track_count": 12,
+        "musicbrainz_url": f"https://musicbrainz.org/release-group/{GROUP}",
+        "discogs_url": "https://www.discogs.com/release/9109751"}]
+
+
+def test_undo_of_a_chosen_release_puts_the_album_back_as_it_was(owned, quiet_undo):
+    _left_undecided(owned)
+    before = _musicbrainz_rows(owned)
+    assert owned["save"](_verified()) == "saved"
+    assert _filed_under(owned) == ["Harbourline"] and _musicbrainz_rows(owned) != before
+    (logged,) = owned["rows"]("select payload from ops.log_history_events where payload::text like '%release_choice:%'")
+    assert "MusicBrainz release chosen" in str(logged["payload"])
+
+    undo, reference, run = _undo(owned, at=NOW + timedelta(hours=1))
+    assert undo.assess(reference)["state"] == "ready"
+    assert run() == {"undone": True}
+
+    assert _musicbrainz_rows(owned) == before
+    assert _filed_under(owned) == ["Rowan Vale"]
+    assert undo.assess(reference)["state"] == "undone"
+    assert quiet_undo == ["gallery", "comparison"]
+
+
+def test_undo_leaves_out_what_the_user_set_for_a_song_that_is_gone(album, quiet_undo):
+    assert album["save"](_verified()) == "saved"
+    (song,) = album["rows"](f"select max(id) as id from library.local_tracks where album_id = {album['album_id']}")
+    for field, track in (("album", "null"), ("title", song["id"])):
+        album["rows"](f"""insert into library.local_album_tag_exceptions (library_id, album_key, field, local_track_id,
+            user_value, musicbrainz_value, release_mbid, origin, created_at) values ({album["library_id"]}, 'info-album',
+            '{field}', {track}, 'Own Words', 'Harbour Lights', '{RELEASE}', 'confirmed_edit', now()) returning id""")
+    assert album["save"](_verified(), at=NOW + timedelta(hours=1)) == "saved"
+    album["rows"](f"delete from library.local_tracks where id = {song['id']} returning id")
+
+    _undo_of_last, _reference, run = _undo(album, at=NOW + timedelta(hours=2))
+
+    assert run() == {"undone": True}
+    assert album["rows"]("select field, user_value from library.local_album_tag_exceptions") == [
+        {"field": "album", "user_value": "Own Words"}]
+
+
+def test_a_chosen_release_changed_again_since_cannot_be_undone(album, quiet_undo):
+    from music_app.services.musicbrainz_release_choice import CHANGED_SINCE
+
+    assert album["save"](_verified()) == "saved"
+    undo, reference, run = _undo(album, at=NOW + timedelta(hours=2))
+    assert album["save"](None, at=NOW + timedelta(hours=1)) == "saved"
+    unlinked = _musicbrainz_rows(album)
+
+    assert undo.assess(reference) == {"state": "refused", "reason": CHANGED_SINCE}
+    assert run() == {"refused": CHANGED_SINCE}
+    assert _musicbrainz_rows(album) == unlinked and quiet_undo == []

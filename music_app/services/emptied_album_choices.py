@@ -21,9 +21,10 @@ automatic join of parts already uses (album_part_carry_over) are used here too.
   edit of the year made is no choice. Cover Look Up's pasted pictures and the queue's own rows are none either.
 * A version mark between the album and the one its songs joined has nothing left to say, and is not named.
 
-``carry_choices`` costs one statement for each kind an emptied album holds and one that finds what is dropped,
-however many albums were emptied. The caller asks which kinds are held (``HOLDS_SQL``) only once a move emptied an
-album: the read every move makes stays as short as it was.
+``carry_choices`` costs one statement for each kind an emptied album holds (three for a release picked by hand, whose
+Undo goes along where the choice does) and one that finds what is dropped, however many albums were
+emptied. The caller asks which kinds are held (``HOLDS_SQL``) only once a move emptied an album: the read every move
+makes stays as short as it was.
 """
 from __future__ import annotations
 
@@ -90,6 +91,7 @@ def _moved_rows(table: str) -> str:
 
 
 _RELEASES = "library.local_album_musicbrainz_releases"
+_RELEASE_CHOICES = "library.musicbrainz_release_choices"
 _UNLINKS = "library.local_album_release_unlinks"
 _DECISIONS = "library.local_album_musicbrainz_correction_decisions"
 _EXCEPTIONS = "library.local_album_tag_exceptions"
@@ -131,6 +133,22 @@ def _take_place(table: str, chosen: str, unless: str) -> tuple[str, str]:
         from {picked}
         on conflict do nothing""")
 
+
+# The Undo of a picked release goes along where that very decision did: each keeps its id, which Log History names.
+# Moved by delete and insert, as the app may not update the table.
+_TAKEN = joined_parts_sql(f"""join {_RELEASES} chosen on chosen.library_id = part.library_id
+      and chosen.album_key = part.album_key and chosen.decision_source = 'manual'
+      join {_RELEASES} taken on taken.library_id = base.library_id and taken.album_key = base.album_key
+      and taken.decision_source = 'manual' and taken.decided_at = chosen.decided_at""")
+_RELEASE_CHOICES_FOLLOW = f"""with left_behind as (
+        delete from {_RELEASE_CHOICES} as choices
+        using {_TAKEN}
+          and choices.library_id = part.library_id and choices.album_key = part.album_key
+        returning choices.*, base.album_key as taken_by)
+      insert into {_RELEASE_CHOICES} (id, library_id, album_key, release_group_mbid, release_mbid,
+        chosen_by_account_id, chosen_at, before) overriding system value
+      select id, library_id, taken_by, release_group_mbid, release_mbid, chosen_by_account_id, chosen_at, before
+      from left_behind"""
 
 # On each of several albums, and from then on, an unlink is about its one release (0973): what else the album is
 # matched to stays.
@@ -210,7 +228,7 @@ KINDS = (
              held="held.decision_source = 'manual'")),)),
     Kind("holds_manual_release",
          f"{_RELEASES} held where {_KEY.format('held')} and held.decision_source = 'manual'",
-         _take_place(_RELEASES, _PICKED, _OWN_RELEASE),
+         (*_take_place(_RELEASES, _PICKED, _OWN_RELEASE), _RELEASE_CHOICES_FOLLOW),
          # Not named when there are several: the new albums are matched again.
          (("MusicBrainz release", f"not {_SPLIT} and " + _without_alike(
              _RELEASES, "decision_source", "state", "release_group_mbid", "release_mbid",

@@ -6,7 +6,7 @@ const { mountLooseTracksShell } = require('./helpers/looseTracksShell.js');
 const TRACKS = Array.from({ length: 60 }, (_, index) => ({
   path: `loose-${index}.flac`, filename: `loose-${index}.flac`, title: `Loose ${index}`, artist: 'Artist', duration: '3:00',
 }));
-const PARTS = [['a button of the header', '#non-album-modal-header button'], ['a row of the list', '[data-track-row-path="loose-30.flac"]']];
+const PARTS = [['a button of the header', '#non-album-modal-edit-tags'], ['a row of the list', '[data-track-row-path="loose-30.flac"]']];
 
 async function open(page, viewport) {
   await page.setViewportSize(viewport);

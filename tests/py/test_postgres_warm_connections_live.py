@@ -20,7 +20,7 @@ from tests.py.test_isolated_postgres_live import (
 # Pool key suffix (workload, then a nested lease's depth) -> connections it keeps.
 _WARM_POOLS = {
     ("browse",): 2, ("default",): 2, ("cover-references",): 2, ("cover_inventory",): 2, ("track-references",): 2,
-    ("session",): 1, ("save",): 1, ("save", 1): 1, ("browse", 1): 1, ("playback",): 1,
+    ("session",): 3, ("save",): 1, ("save", 1): 1, ("browse", 1): 1, ("playback",): 1,
 }
 
 

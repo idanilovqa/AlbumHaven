@@ -376,7 +376,7 @@ def _http_get_json(
                 logger=active_logger,
                 app_event_logger=emit_app_event,
                 append_apple_request_trace=append_apple_request_trace,
-                mark_discogs_rate_limited=mark_discogs_rate_limited,
+                mark_discogs_rate_limited=discogs_refused,
             )
     else:
         get_bytes = http_get_bytes
@@ -425,7 +425,16 @@ def _http_get_json(
         return None
 
     attempts = 2 if service == "discogs" else 1
+    refused = False
+
+    def discogs_refused() -> None:
+        nonlocal refused
+        refused = True
+        (mark_discogs_rate_limited or _noop_rate_limit_marker)()
+
     for attempt in range(1, attempts + 1):
+        if refused:  # too many requests: asking again at once only prolongs it
+            break
         payload = get_bytes(
             url,
             user_agent=user_agent,

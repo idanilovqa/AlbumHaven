@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import io
+import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 from music_app.services import cover_manual_links
 from music_app.services import cover_provider_discogs
+from music_app.services import cover_provider_http
 from music_app.services import cover_provider_matching
 from music_app.services import cover_provider_runtime
 from music_app.services.cover_provider_candidates import CoverCandidate
@@ -586,3 +590,56 @@ def test_manual_discogs_release_url_serializes_adapter_candidate(monkeypatch):
         "resource_url": "https://api.discogs.com/releases/456",
         "discogs_type": "release",
     }]
+
+
+class _Clock:
+    def __init__(self, monkeypatch) -> None:
+        self.now, self.sent, self.refuse = 1000.0, [], False
+        for name in ("_BACKGROUND_NEXT_AT", "_BACKGROUND_CLOSED_UNTIL"):
+            monkeypatch.setattr(cover_provider_discogs, name, [0.0])
+        monkeypatch.setattr(cover_provider_discogs, "time", SimpleNamespace(monotonic=lambda: self.now, sleep=self.sleep))
+        monkeypatch.setattr(cover_provider_http, "open_public_url", self.open)
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+    def open(self, request, **_kwargs):
+        self.sent.append(self.now)
+        if self.refuse:
+            raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", {}, io.BytesIO(b"{}"))
+        return _Answer(request.full_url)
+
+
+class _Answer(io.BytesIO):
+    status, headers = 200, {}
+
+    def __init__(self, url: str) -> None:
+        super().__init__(b'{"results": []}')
+        self.url = url
+
+
+def _ask(_number: int = 0):
+    return cover_provider_discogs.background_discogs_json("/database/search", "Tests/1.0", {"artist": "Lantern Gate"}, {})
+
+
+def test_background_jobs_take_turns_at_the_pace_discogs_allows(monkeypatch):
+    """Twelve lookups at once sent up to 300 requests a minute, and took the whole address's limit."""
+    clock = _Clock(monkeypatch)
+    with ThreadPoolExecutor(12) as pool:
+        assert all(answer == {"results": []} for answer in pool.map(_ask, range(36)))
+    gaps = [later - earlier for earlier, later in zip(clock.sent, clock.sent[1:])]
+    assert len(clock.sent) == 36 and min(gaps) >= 1.04
+
+
+def test_after_a_refusal_no_background_job_asks_discogs_for_a_minute(monkeypatch):
+    clock = _Clock(monkeypatch)
+    clock.refuse = True
+    with ThreadPoolExecutor(12) as pool:
+        assert list(pool.map(_ask, range(36))) == [None] * 36
+    # Not even the refused request itself is sent a second time.
+    assert len(clock.sent) == 1
+    clock.refuse = False
+    clock.now = clock.sent[0] + 59
+    assert _ask() is None and len(clock.sent) == 1
+    clock.now = clock.sent[0] + 61
+    assert _ask() == {"results": []} and len(clock.sent) == 2

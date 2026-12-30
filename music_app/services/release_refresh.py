@@ -13,10 +13,9 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, timedelta
-from types import SimpleNamespace
 
 from music_app.services import musicbrainz_http
-from music_app.services.cover_provider_discogs import discogs_api_get_json
+from music_app.services.cover_provider_discogs import background_discogs_json
 from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes
 from music_app.services.release_album_facts import COVER_ART_ARCHIVE, LIVE_TITLE
 from music_app.services.release_announcements import Announcement
@@ -58,7 +57,6 @@ REVIEW_ESTIMATES_PER_RUN = 100
 _RESPONSE_BYTES = 30_000_000
 _READ_ATTEMPTS = 3
 _SOURCE_PAUSE_SECONDS = 2.0
-_DISCOGS_PAUSE_SECONDS = 1.1  # its limit is 60 a minute
 
 
 class SourceRefused(Exception):
@@ -348,11 +346,8 @@ def refresh_releases(
         return payload
 
     def search_discogs(artist: str, title: str) -> Mapping[str, object]:
-        pause(_DISCOGS_PAUSE_SECONDS)
-        payload = discogs_api_get_json(
-            "/database/search", user_agent, params={"type": "release", "artist": artist, "release_title": title, "per_page": 25},
-            context="release-catalog", config=SimpleNamespace(**config),
-        )
+        payload = background_discogs_json(
+            "/database/search", user_agent, {"type": "release", "artist": artist, "release_title": title, "per_page": 25}, config)
         if payload is None:
             raise SourceRefused("discogs")
         return payload

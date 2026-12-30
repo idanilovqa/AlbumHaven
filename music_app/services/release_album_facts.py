@@ -12,12 +12,11 @@ import re
 import urllib.parse
 import uuid
 from collections.abc import Callable, Iterable, Mapping
-from types import SimpleNamespace
 
 from PIL import Image
 
 from music_app.services import musicbrainz_http
-from music_app.services.cover_provider_discogs import discogs_api_get_json
+from music_app.services.cover_provider_discogs import background_discogs_json
 from music_app.services.release_genres import genre_for_tags
 from music_app.services.release_identity import artist_identity, core_title, date_precision, release_identity_key
 
@@ -157,8 +156,7 @@ def album_facts(
         return payload
 
     def discogs(path: str, params: Mapping[str, object] | None) -> Mapping[str, object] | None:
-        payload = discogs_api_get_json(
-            path, user_agent, params=dict(params or {}), context="release-catalog", config=SimpleNamespace(**config))
+        payload = background_discogs_json(path, user_agent, params, config)
         if payload is None:
             raise SourceBusy("discogs")
         return payload

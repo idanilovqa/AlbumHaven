@@ -137,7 +137,7 @@ def test_the_discogs_release_a_per_album_lookup_found_is_shown_and_the_artist_fa
     album["rows"]("""update integration.discogs_releases set country = 'Sweden', labels = '[{"name": "Pier Records", "catno": "PR 7"}]',
                      formats = '[{"name": "CD", "descriptions": ["Album"]}]' where id = 7301 returning id""")
     album["rows"]("update library.local_album_discogs_lookups set signals = '{track_count,durations}' where album_key = 'info-album' returning album_key")
-    assert read()["discogs_release"] == {"id": 7301, "title": "Harbour Lights", "year": "2004", "country": "Sweden", "formats": ["CD, Album"],
+    assert read()["discogs_release"] == {"id": 7301, "title": "Harbour Lights", "year": "2004", "country": "Sweden", "formats": ["CD"],
                                          "labels": [{"name": "Pier Records", "catno": "PR 7"}], "matches_on": ["Number of tracks", "Track lengths"]}
     assert looked_up["revision"] != before["revision"]
 
@@ -150,7 +150,7 @@ def test_the_discogs_release_a_per_album_lookup_found_is_shown_and_the_artist_fa
 def test_what_a_discogs_release_matches_on_is_only_what_was_compared():
     release = {"labels": [{"name": "Pier Records"}, {"name": None}], "formats": [{"name": "Vinyl", "qty": 2, "descriptions": ["LP", "Album"]}], "country": "Sweden"}
     facts = discogs_facts(release, ["durations", "track_count", "track_list", "year"])
-    assert facts == {"labels": [{"name": "Pier Records", "catno": None}], "formats": ["Vinyl, LP, Album"], "country": "Sweden",
+    assert facts == {"labels": [{"name": "Pier Records", "catno": None}], "formats": ["2 × Vinyl"], "country": "Sweden",
                      "matches_on": ["Track titles", "Number of tracks", "Track lengths", "Year"]}
     # The lengths proved the tracks, or one has another title: the titles are not said to agree.
     for apart in ("lengths_only", "renamed_track", "translated_titles"):

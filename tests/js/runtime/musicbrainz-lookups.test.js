@@ -263,7 +263,10 @@ test('the album entry shows its label and the album lookup for its own album key
   const html = context.buildMusicBrainzAlbumProblemDetail(ALBUM_ROW);
   assert.match(html, /utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">…Фонарь Ветров…</);
   assert.match(html, /MBID: Album not found/);
-  assert.match(html, /data-musicbrainz-lookup-album="lantern"[^>]*data-musicbrainz-lookup="album"[^>]*>.*Search MusicBrainz for the album/s);
+  assert.match(html, /data-musicbrainz-lookup-album="lantern"[^>]*data-musicbrainz-lookup="album"[^>]*>.*Look up again/s);
+  // One click to each service's own search, for the album as the detail names it.
+  assert.deepEqual([...html.matchAll(/ui-external-link--(\w+) ui-external-link--search/g)].map(([, service]) => service),
+    ['musicbrainz', 'discogs', 'google', 'yandex']);
   assert.doesNotMatch(html, /Queue MusicBrainz|next MusicBrainz sync/);
 
   const button = { dataset: { musicbrainzLookup: 'album', musicbrainzLookupAlbum: 'lantern' } };
@@ -273,7 +276,9 @@ test('the album entry shows its label and the album lookup for its own album key
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(requests.find(([method]) => method === 'POST')[2], { target_kind: 'album', album_key: 'lantern' });
 
-  assert.doesNotMatch(loadContext({ allowed: false }).context.buildMusicBrainzAlbumLookupHtml(ALBUM_ROW), /<button/);
+  const refused = loadContext({ allowed: false }).context;
+  refused.buildUtilityAlbumArtbox = context.buildUtilityAlbumArtbox;
+  assert.doesNotMatch(refused.buildMusicBrainzAlbumProblemDetail(ALBUM_ROW), /data-musicbrainz-lookup-album/);
 });
 
 test('the pasted artist field is the app search-field component with its open-link action inside', () => {

@@ -75,7 +75,9 @@ ACTION_SELECTORS = MappingProxyType({
     "library.covers.fetch": ("[data-fetch-problematic-cover]", '[data-status-action="fetch-covers"]'),
     "library.covers.fetch.cancel": ('[data-status-action="cancel-cover-scan"]',),
     "library.musicbrainz_contributions.manage": ("[data-contribute]",),
-    "library.artist_subsections.manage": ("[data-gallery-customize]", "[data-gallery-fix-types]"),
+    "library.artist_subsections.manage": (
+        "[data-gallery-customize]", "[data-gallery-fix-types]", "[data-choose-album-type]",
+    ),
     "library.rules.manage": ("[data-revert-problem-ignore]",),
     "accounts.read": ('a[href="/admin/members"]',),
 })

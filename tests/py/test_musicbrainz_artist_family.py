@@ -576,6 +576,47 @@ def test_a_band_the_members_musicbrainz_page_names_as_guest_work_stays_out_thoug
     assert [card["name"] for card in family._cards.values() if card["source"] == "discogs"] == []
 
 
+def _of_kind(item, kind):
+    return {**item, "artist_kind": kind, "name": f"Harbour {kind}", "native_name": None, "discogs_artist_id": None}
+
+
+@pytest.mark.parametrize("kind", ["Orchestra", "Choir"])
+@pytest.mark.parametrize("role", ["member of band", "founder", "collaboration"])
+def test_what_musicbrainz_calls_an_orchestra_or_a_choir_is_no_family_of_its_players_or_of_their_bands(
+        monkeypatch, kind, role):
+    ensemble = _of_kind(relation(5, role, forward=True), kind)
+    # A band whose kind MusicBrainz does not give is not guessed to be one by its name.
+    unknown = {**_of_kind(relation(6, role, forward=True), None), "name": "Harbour Symphony Orchestra"}
+    group = _of_kind(relation(7, role, forward=True), "Group")
+    band, seed, known = _band_with_members(monkeypatch, ensemble, unknown, group)
+    assert set(band._cards) == {mbid(2), mbid(3), mbid(6), mbid(7)}
+    # Discogs does not bring back what MusicBrainz's page names, whatever its name says.
+    _bands_on_discogs(monkeypatch, (82, 95, f"Harbour {kind}", True))
+    band.add_discogs_bands(None, 1, None, known, seed)
+    assert set(band._cards) == {mbid(2), mbid(3), mbid(6), mbid(7)}
+
+    player = cards._Family()
+    player.add_musicbrainz(None, {**page(ensemble, unknown, group, kind="Person"), "complete": True})
+    assert set(player._cards) == {mbid(6), mbid(7)}
+    # Linked by hand it is family all the same.
+    for number in "67":
+        player._cards[mbid(int(number))]["name"] = f"Band {number}"
+    player.add_manual([f"Harbour {kind}"])
+    assert f"Harbour {kind}" in {card["name"] for card in player.result(own_names=("Bo Falk",))["cards"]}
+
+
+def test_an_opened_orchestra_names_its_members_and_none_of_their_bands(monkeypatch):
+    monkeypatch.setattr(cards, "_pages", lambda *_args: pytest.fail("no member's page is needed"))
+    family = cards._Family()
+    family.add_musicbrainz(None, {**page(relation(2, begin="1980"), kind="Orchestra", begin="1980"), "complete": True})
+    assert list(family._cards) == [mbid(2)] and not family.pending
+
+
+def test_a_person_without_an_artist_of_their_own_still_has_the_albums_of_their_orchestra(monkeypatch):
+    _stored_person(monkeypatch, read=True, own=[_of_kind(relation(1, forward=True), "Orchestra")])
+    assert [card["name"] for card in cards.load_artist_family(None, "Bo Falk")["cards"]] == ["Band 1"]
+
+
 def test_the_members_of_an_orchestra_bring_no_band_and_nobody_is_asked_about(monkeypatch):
     family, seed, known = _band_with_members(monkeypatch)
     asked = _bands_on_discogs(monkeypatch, (81, 90, "Harbour Lights", True))

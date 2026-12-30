@@ -599,6 +599,10 @@ def test_a_suggestion_is_listed_when_the_found_covers_are_full_and_waits_while_a
     told = library.run("select suggestions_told from library.album_cover_states")[0]["suggestions_told"]
     assert told == [key * 32 for key in "bcdef012"]
     assert repository.suggest_instead(album, candidate(FOUND), because="It says so.", key="2" * 32)["told"] is True
+    # Problematic Files names the suggested cover: another one marks the album also where the reason stays the same.
+    library.run("delete from library.problematic_index_dirty_albums where album_id = %s returning 1", library.id)
+    assert repository.suggest_instead(album, candidate("https://images.example/3.jpg"), because="It says so.", key="2" * 32)
+    assert library.run("select 1 as marked from library.problematic_index_dirty_albums where album_id = %s", library.id) == [{"marked": 1}]
 
 
 def test_the_search_for_another_cover_is_noted_under_the_names_it_was_made_with(library):
@@ -2890,16 +2894,22 @@ def test_covers_that_look_wrong_are_one_list_whose_count_follows_every_change(li
         assert page["projection_cache_status"] == "indexed"
         assert covers_that_look_wrong(library.config) == len(page["items"])
         assert all("Cover may be wrong" not in item["problem_reasons"] for item in page["items"])
+        suggested.append(page["items"][0]["cover_suggestion"] if page["items"] else None)
         return page["items"][0]["cover_doubt"] if page["items"] else None
 
     library.cover("blue", 600)
     library.matched()
     queue_existing_cover_checks(library.config)
+    suggested = []
     assert listed() is None
     notices = []
     unclear = said("wrong", release="another", artwork="different")
     library.check(Calls(unclear, NOTHING_USABLE), web={FRONT: art("amber")}, times=2, tell=lambda *_what, **_more: notices.append(1))
     assert listed() == "It says so." and notices == []
+    # The opened album shows the suggested cover from its item alone.
+    cover = suggested[-1]["cover"]
+    assert (cover["id"], cover["url"], cover["page_url"]) == (f"release:{RELEASE}", FRONT, f"https://musicbrainz.org/release/{RELEASE}")
+    assert cover["width"] > 0 and cover["source"] and datetime.fromisoformat(suggested[-1]["checked_at"])
     # Chosen in the app, it is no longer one of them; nor is another cover, or one that is found right after all.
     metadata = library.row()["metadata"]
     choose = "update library.local_albums set metadata = metadata || %s::jsonb where id = %s"

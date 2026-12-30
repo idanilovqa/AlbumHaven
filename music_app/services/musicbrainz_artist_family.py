@@ -34,7 +34,9 @@ MAX_RELATIONSHIPS = 500
 # A member who qualifies is one of these cards; an orchestra's hundreds are cut, and the family says so.
 MAX_MEMBERS = 100
 GUEST_ATTRIBUTES = frozenset({"additional", "guest", "session"})
-_GROUP_KINDS = frozenset({"Group", "Orchestra", "Choir"})
+# Playing in one of these makes no family.
+ENSEMBLE_KINDS = frozenset({"Orchestra", "Choir"})
+_GROUP_KINDS = ENSEMBLE_KINDS | {"Group"}
 _DATE = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?$")
 
 
@@ -184,12 +186,13 @@ def _spans(items: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
             for item in items]
 
 
-def own_bands(artist: Mapping[str, object]) -> list[dict[str, object]]:
+def own_bands(artist: Mapping[str, object], *, ensembles: bool = False) -> list[dict[str, object]]:
     """The bands, projects and other names of a person: ``{"mbid", "role", "founder", "former", "spans",
-    "instruments"}``."""
+    "instruments"}``. What MusicBrainz calls an orchestra or a choir only with ``ensembles``."""
     found: dict[str, list[Mapping[str, object]]] = {}
     for item in artist["relationships"]:
-        if not _is_guest(item) and (item["forward"] or item["type"] == "is person"):
+        if not _is_guest(item) and (item["forward"] or item["type"] == "is person") \
+                and (ensembles or item.get("artist_kind") not in ENSEMBLE_KINDS):
             found.setdefault(item["related_mbid"], []).append(item)
     bands = []
     for mbid, items in found.items():

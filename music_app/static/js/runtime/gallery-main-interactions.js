@@ -831,10 +831,11 @@ function syncGallerySourcesIndicator(mainState) {
   }
 }
 
-// The type rows follow the loaded view while their menu is open: closed, nothing reads the albums for them.
-function syncGalleryAlbumTypeControls(mainState) {
+// The type rows follow the loaded view while their menu is open: closed, nothing reads the albums for them. They are
+// made before the menu opens, so it is placed at the height it has.
+function syncGalleryAlbumTypeControls(mainState, { opening = false } = {}) {
   const menu = document.getElementById?.('gallery-album-types-menu');
-  if (menu?.hidden !== false) return;
+  if (!menu || (menu.hidden !== false && !opening)) return;
   syncGalleryAlbumTypeRows(menu.querySelector('[data-gallery-album-type-list]'), galleryAlbumsInGroups(
     state.view.primary_artist_groups, state.view.family_artist_groups, state.view.artist_groups,
   ), mainState.hiddenAlbumTypes);
@@ -1808,8 +1809,8 @@ function handleGalleryMainClick(event) {
   const typeAnchor = event.target.closest?.('[data-gallery-bar-action="album-types"]');
   if (typeAnchor) {
     event.preventDefault();
+    syncGalleryAlbumTypeControls(ensureGalleryMainState(), { opening: true });
     openGalleryMainSurface('album-types', typeAnchor, document.getElementById('gallery-album-types-menu'));
-    syncGalleryAlbumTypeControls(ensureGalleryMainState());
     hydrateDeferredNonAlbumTracksForAlbumTypes();
     return true;
   }

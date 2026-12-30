@@ -678,6 +678,12 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  if (event.target.closest('[data-open-problematic-cover-lookup="1"]')) {
+    event.preventDefault();
+    void openProblematicCoverLookup(getSelectedProblematicAlbum());
+    return;
+  }
+
   const fetchCoverButton = event.target.closest('[data-fetch-problematic-cover="1"]');
   if (fetchCoverButton) {
     event.preventDefault();

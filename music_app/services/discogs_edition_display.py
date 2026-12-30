@@ -89,10 +89,11 @@ def edition_info(edition: object, *, waits: bool = False,
     """The dialog's Discogs block, or None when there is nothing to say. ``decision`` is the album's
     MusicBrainz release decision (``state``, ``source``, ``exact``: whether that release's tracks are the
     files', None when not known, and ``release``: what MusicBrainz says of the chosen release, ``date``,
-    ``country``, ``barcode``, ``formats``).
+    ``barcode``).
 
-    Where MusicBrainz names the album's one release, the block is the link and the facts that release lacks: what
-    speaks for the edition and the other editions that fit are left out, the edition being settled."""
+    ``matches_on``: what of the files was compared and agrees; ``differs`` and ``notes``: what does not, and what else
+    there is to know of the comparison. Where MusicBrainz names the album's one release the edition is settled: what
+    differs and the other editions that fit are left out."""
     stored = json.loads(edition) if isinstance(edition, str) else edition
     if not stored:
         return {"state": "waiting"} if waits else None
@@ -103,7 +104,7 @@ def edition_info(edition: object, *, waits: bool = False,
     settled = decision.get("state") == "release"
     return {
         "state": stored["state"], "fit": stored["fit"], "score": stored["score"],
-        "note": _note(stored, decision), "reasons": [] if settled else stored.get("reasons") or [],
+        "note": _note(stored, decision), **_comparison(stored.get("reasons") or [], settled=settled),
         "disc_position": stored.get("disc_position"), "others": [] if settled else stored.get("others") or [],
         # Files the edition lacks that another edition holds: [{"id", "title", "year", "tracks": [title]}].
         "bonus": [{"id": item["id"], "title": item["title"], "year": item.get("year"),
@@ -111,6 +112,26 @@ def edition_info(edition: object, *, waits: bool = False,
         "release": {"id": stored["id"], "title": stored["title"], "year": stored.get("year"),
                     **_facts(stored, decision.get("release") or {} if settled else {})},
         **_credits(stored.get("credits") or [])}
+
+
+def _comparison(reasons: list[dict[str, object]], *, settled: bool) -> dict[str, list[str]]:
+    """The reasons an edition was ranked by, as far as they are about the files. The barcode, year, country and format
+    rank it too, but are MusicBrainz's, which files do not tell: they are never named here."""
+    told = {reason["key"]: reason["agrees"] for reason in reasons}
+    tracks = told.get("tracks") is True
+    # The tracks agree by their lengths alone ("titles"), or only some of the files or of its tracks were counted.
+    agreed = {"Track titles": tracks and "titles" not in told,
+              "Number of tracks": tracks and not {"missing", "copies", "bonus"} & set(told),
+              "Track lengths": told.get("lengths") is True, "Catalogue number": told.get("catno") is True,
+              "Label": told.get("label") is True}
+
+    shown = [] if settled else reasons
+    return {"matches_on": [name for name, agrees in agreed.items() if agrees],
+            "differs": [reason["text"] for reason in shown
+                        if reason["agrees"] is False and reason["key"] in {"tracks", "missing", "lengths", "order"}],
+            # The bonus tracks have a row of their own.
+            "notes": [reason["text"] for reason in shown
+                      if reason["key"] == "joined" or reason["agrees"] is None and reason["key"] != "bonus"]}
 
 
 def _note(edition: Mapping[str, object], decision: Mapping[str, object]) -> str | None:
@@ -147,9 +168,9 @@ def edition_labels(edition: Mapping[str, object]) -> list[dict[str, object]]:
 
 
 def _facts(stored: Mapping[str, object], known: Mapping[str, object]) -> dict[str, object]:
-    """The facts of a Discogs release worth showing: its labels, barcode, release date, country and media. One that
-    MusicBrainz's release (``known``) has a value for is left out, also where the two differ; the date is kept
-    where MusicBrainz has none or only its year. A year alone is not a date: the release's link names it."""
+    """The facts of a Discogs release worth showing: its labels, media and country always, its barcode and release date
+    where MusicBrainz's release (``known``) has none, also where the two differ; the date is kept too where MusicBrainz
+    has only its year. A year alone is not a date: the release's link names it."""
     released, date = str(stored.get("released") or ""), str(known.get("date") or "")
     barcodes = [code for code in (str(code).strip() for code in stored.get("barcodes") or []) if code]
     return {
@@ -157,12 +178,12 @@ def _facts(stored: Mapping[str, object], known: Mapping[str, object]) -> dict[st
         "barcode": barcodes[0] if barcodes and not known.get("barcode") else None,
         "released": released if len(released) > 4 and (not date or len(date) == 4 and released.startswith(date))
         else None,
-        "country": None if known.get("country") else stored.get("country"),
-        "formats": [] if known.get("formats") else _media(stored.get("formats")),
+        "country": stored.get("country"),
+        "formats": release_media(stored.get("formats")),
     }
 
 
-def _media(formats: object) -> list[str]:
+def release_media(formats: object) -> list[str]:
     """"2 × CD": the medium and how many. What Discogs says of a pressing (a reissue, a colour, a limited run) is
     never shown."""
     shown = []

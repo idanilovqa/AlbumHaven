@@ -215,16 +215,83 @@ def test_the_list_and_the_review_agree_on_when_a_type_differs(library):
     assert _sql(library, "select library.album_type_differs_on_musicbrainz('single', null, '{}') as differs")[0]["differs"] is False
 
 
+def _titles_json(*titles):
+    return json.dumps([{"position": str(number), "disc": 1, "title": title, "length": None} for number, title in enumerate(titles, 1)])
+
+
+def _on_discogs(library, album, release, *titles):
+    """The album found as this Discogs release, with these tracks."""
+    _sql(library, "insert into integration.discogs_releases (id, title, release_year, country, barcodes, tracks, refreshed_at)"
+         " values (%s, %s, '1994', null, '{}', %s, now())", (release, album.title, _titles_json(*titles)))
+    _sql(library, "insert into library.local_album_discogs_lookups (library_id, album_key, state, discogs_release_id,"
+         " searched_signature, observed_at) values (%s, %s, 'found', %s, 'x', now())", (library.id, album.key, release))
+
+
+def _title_row(library, album):
+    """The album's open title row's release, or False where it has no such row."""
+    row = _items(library, album=album).get("tracklist")
+    return row["target_mbid"] and str(row["target_mbid"]) if row and row["is_open"] else False
+
+
 def test_a_heading_among_the_tracks_is_listed_without_a_release(library):
     album = _album(library)
     _flag(library, "musicbrainz_tracklist_malformed", album=album)
     # Titles are proposed only where a source outside the files states them: here, once Discogs has the release.
     assert _items(library, album=album) == {}
-    _sql(library, "insert into integration.discogs_releases (id, title, release_year, country, barcodes, refreshed_at)"
-         " values (790001, %s, '1994', null, '{}', now())", (album.title,))
-    _sql(library, "insert into library.local_album_discogs_lookups (library_id, album_key, state, discogs_release_id,"
-         " searched_signature, observed_at) values (%s, %s, 'found', 790001, 'x', now())", (library.id, album.key))
+    _on_discogs(library, album, 790001, "Ebb")
     assert {kind: row["target_mbid"] for kind, row in _items(library, album=album).items()} == {"tracklist": None}
+    # Discogs has another title than the files: nothing would be shown, so nothing is listed.
+    _sql(library, "update integration.discogs_releases set tracks = %s where id = 790001", (_titles_json("Flood"),))
+    assert _title_row(library, album) is False
+
+
+def test_titles_are_listed_only_while_discogs_states_the_files_own_and_musicbrainz_another(library):
+    album = _album(library)
+    release = _release(library, album)  # MusicBrainz's one track is "Ebb", and so is the file's.
+    _on_discogs(library, album, 790002, "Ebb")
+    _flag(library, "part_number_style", album=album)
+    assert _title_row(library, album) is False, "all three agree"
+
+    def discogs(*titles):
+        _sql(library, "update integration.discogs_releases set tracks = %s where id = 790002", (_titles_json(*titles),))
+
+    def file(column, title):
+        _sql(library, f"update library.local_tracks set {column} = %s where id = %s", (title, album.track))
+
+    discogs("Neap Tide")
+    assert _title_row(library, album) is False, "the file has not Discogs's title"
+    file("title", "Neap-tide!")
+    assert _title_row(library, album) == release.mbid, "a song's new title is followed; punctuation makes no other title"
+    file("corrected_title", "Slack")
+    assert _title_row(library, album) is False, "a corrected title stands for the tag"
+    file("corrected_title", None)
+    discogs("Neap Tide", "Flood")
+    assert _title_row(library, album) is False, "another number of tracks is not compared"
+    discogs("Neap Tide")
+    assert _title_row(library, album) == release.mbid
+    _sql(library, "update integration.musicbrainz_releases set media = %s where mbid = %s",
+         (json.dumps([{"position": 1, "tracks": [{"position": 1, "title": "Neap Tide", "length": None}]}]), release.mbid))
+    assert _title_row(library, album) is False, "MusicBrainz has it now"
+    # Titles in other letters are compared by the review alone, so they stay listed.
+    discogs("\u041f\u0440\u0438\u043b\u0438\u0432")
+    assert _title_row(library, album) == release.mbid
+
+
+def test_no_title_the_review_would_propose_is_left_off_the_list(library):
+    cases = ("Ebb", "\u00c9bb", "ebb.", "Flood", "Ebb (Live)", "\u00d8bb")
+    for number, (stated, own) in enumerate(itertools.product(cases, cases)):
+        album = _album(library)
+        _release(library, album)
+        _sql(library, "update library.local_tracks set title = %s where id = %s", (own, album.track))
+        _on_discogs(library, album, 790100 + number, stated)
+        _flag(library, "part_number_style", album=album)
+        item = {"library_id": library.id, "album_id": album.id, "kind": "tracklist", "series_mbid": None,
+                "recording_mbid": None, "local_artist_id": None}
+        with isolatedPostgres._connect(library.url) as connection:
+            proposed = build_draft("tracklist", contributions.load_context(connection, item, library.account))["fields"]
+        assert _title_row(library, album) or not proposed, (stated, own)
+        if stated == own == "Flood":
+            assert proposed and _title_row(library, album)
 
 
 def test_submitted_is_the_users_word_queues_a_lookup_and_applies_once_musicbrainz_has_it(library):

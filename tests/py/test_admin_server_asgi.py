@@ -631,6 +631,10 @@ def test_cover_checks_report_the_switch_what_waits_and_what_it_would_cost(tmp_pa
     status, body = asyncio.run(_request_async(app, "GET", "/admin/server/cover-checks"))
     assert status == 200 and body["available"] is body["enabled"] is False and body["missing"] == 149
     assert 149 * 0.01 < body["expected_usd"] < 149 * 0.02 < body["highest_usd"]
+    # Each group's part, which add up to the whole but for the cents they are rounded to.
+    parts = body["expected_by_group"]
+    assert set(parts) == {"missing", "unsettled", "asked", "existing"} and parts["missing"] > parts["unsettled"] > parts["asked"] > 0 < parts["existing"]
+    assert abs(sum(parts.values()) - body["expected_usd"]) <= 0.03
     assert body["existing"] == {"albums": 40, "unread": 4, "unjudged": 30, "unjudged_unproven": 20, "wrong": 10, "wrong_unproven": 5,
                                 "answered": 200, "answered_wrong": 20, "wrong_share": 0.1}
     # How far the walk over existing covers has come, which starts by itself.

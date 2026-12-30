@@ -472,6 +472,18 @@ def test_a_membership_musicbrainz_lacks_is_a_problematic_files_entry_until_music
     assert marked() == {"90:82"} and lists() == ([], False)
 
 
+def test_a_band_musicbrainz_comes_to_call_an_orchestra_is_no_card_and_no_link_any_more(matched, monkeypatch):
+    """Tidewater, which Bo Falk plays in too, turns out to be an orchestra on MusicBrainz."""
+    matched.read_all()
+    assert "Tidewater" in _cards(matched.view()) and ("Velnar", "Tidewater", "musicbrainz_family") in matched.keep_links()
+    monkeypatch.setitem(PAGES, TIDE, {**PAGES[TIDE], "type": "Orchestra"})
+    matched.sql("update integration.musicbrainz_family_artists set due_at = %s where mbid = %s", (matched.now, TIDE))
+    matched.read_all()
+    assert "Tidewater" not in _cards(matched.view())
+    linked = {frozenset(link[:2]) for link in matched.keep_links()}
+    assert frozenset(("Velnar", "Tidewater")) not in linked
+
+
 def _joined_again_per_row(plan, inner=False):
     """The transition tables a plan reads once for each row of something else."""
     found = [plan["Tuplestore Name"]] if inner and plan["Node Type"] == "Named Tuplestore Scan" else []

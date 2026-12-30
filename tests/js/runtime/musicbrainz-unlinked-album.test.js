@@ -1,5 +1,5 @@
 // An album unlinked from MusicBrainz in Problematic Files (row 8): "Data Correction Needed", its suggested
-// releases, and MusicBrainz Info to pick a match.
+// releases, and the button that applies the picked one (unmatched-album-detail.js).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -23,7 +23,7 @@ function unlinkedItem(suggestions = [{ release_group_mbid: GROUP, title: 'Lanter
   };
 }
 
-function loadContext(item, { saved = 'saved', allowed = true } = {}) {
+function loadContext(item, { allowed = true } = {}) {
   const events = [];
   const context = {
     console,
@@ -44,26 +44,19 @@ function loadContext(item, { saved = 'saved', allowed = true } = {}) {
   }
   // The loaded modules declare these; the fakes stay the ones under test.
   context.renderProblematicFiles = () => events.push('render');
-  context.openMusicBrainzAlbumInfo = async (albumKey) => { events.push(`info:${albumKey}`); return saved; };
   return { context, events };
 }
 
-const settle = () => new Promise((resolve) => setImmediate(resolve));
-const pick = (context) => context.handleMusicBrainzArtistProblemEvent({
-  type: 'click', preventDefault() {},
-  target: { matches: () => false, closest: (selector) => (selector === '[data-musicbrainz-info-album]' ? { dataset: { musicbrainzInfoAlbum: 'lanterns' } } : null) },
-});
-
-test('an unlinked album shows Data Correction Needed, its suggested releases and MusicBrainz Info', () => {
+test('an unlinked album says so in one line, with its suggested releases to pick from', () => {
   const item = unlinkedItem();
   const html = loadContext(item).context.buildMusicBrainzAlbumProblemDetail(item);
 
   assert.equal(html.match(/Data Correction Needed/g).length, 1, 'one label, in the label row');
-  assert.match(html, /You unlinked this album from MusicBrainz, so no match is picked for it automatically\./);
-  assert.match(html, /Suggested: <\/span><strong>Lanterns Over Water<\/strong><small>2004<\/small>/);
-  assert.match(html, new RegExp(`https://musicbrainz\\.org/release-group/${GROUP}`));
-  assert.match(html, /musicbrainz-identity-evidence">7 of 9 tracks agree</);
-  assert.match(html, /<button[^>]*data-musicbrainz-info-album="lanterns"[^>]*>[\s\S]*?Pick a match in MusicBrainz Info/);
+  assert.match(html, /<p class="utility-detail-meta">You unlinked this album from MusicBrainz\.<\/p>/);
+  assert.match(html, /<strong>Lanterns Over Water<\/strong><span class="musicbrainz-identity-evidence">2004<\/span>/);
+  assert.match(html, new RegExp(`href="https://musicbrainz\\.org/release-group/${GROUP}"`));
+  assert.match(html, />7 of 9 tracks agree</);
+  assert.doesNotMatch(html, /Pick a match in MusicBrainz Info/, 'a release is picked and applied here');
 });
 
 test('a suggested release links to MusicBrainz and, when known, to Discogs with the shared service badges', () => {
@@ -73,7 +66,7 @@ test('a suggested release links to MusicBrainz and, when known, to Discogs with 
     { release_group_mbid: '00000000-0000-4000-8000-000000000432', title: 'Lanterns Live', year: 2006,
       musicbrainz_url: 'https://musicbrainz.org/release-group/00000000-0000-4000-8000-000000000432' },
   ]);
-  const html = loadContext(item).context.buildMusicBrainzAlbumProblemDetail(item);
+  const html = loadContext(item).context.buildMusicBrainzSuggestedReleasesHtml(item.musicbrainz_unlinked.suggestions, { id: 'releases', ariaLabel: 'Releases' });
   const rows = html.split('musicbrainz-identity-line').slice(1);
 
   assert.equal(rows.length, 2);
@@ -99,34 +92,20 @@ test('a release list can drop the "Suggested:" prefix and keep name and year on 
   assert.match(html, /<span class="musicbrainz-identity-line musicbrainz-identity-line--one-line"><strong>Harbor Nights<\/strong><small>1985<\/small><\/span>/);
 });
 
-test('with no suggestion yet the album still offers MusicBrainz Info, and no empty table', () => {
+test('with no suggestion the album offers the field and the searches, no empty table and nothing to apply', () => {
   const item = unlinkedItem([]);
   const html = loadContext(item).context.buildMusicBrainzAlbumProblemDetail(item);
 
-  assert.match(html, /No match is suggested yet\./);
-  assert.doesNotMatch(html, /Suggested: /);
-  assert.match(html, /data-musicbrainz-info-album="lanterns"/);
+  assert.match(html, /Connect it yourself/);
+  assert.match(html, /Search for it:/);
+  assert.doesNotMatch(html, /data-detail-suggestion|data-album-match-apply/);
 });
 
-test('picking a match opens MusicBrainz Info for the album, and a saved match reloads the list', async () => {
+test('a reviewer without the permission sees the suggestions and gets neither the field nor the button', () => {
   const item = unlinkedItem();
-  const { context, events } = loadContext(item);
-
-  assert.equal(pick(context), true);
-  await settle();
-
-  assert.deepEqual(events, ['info:lanterns', 'reload']);
-});
-
-test('a closed MusicBrainz Info reloads nothing, and a reviewer without the permission gets no button', async () => {
-  const item = unlinkedItem();
-  const closed = loadContext(item, { saved: null });
-  pick(closed.context);
-  await settle();
-  assert.deepEqual(closed.events, ['info:lanterns']);
-
   const html = loadContext(item, { allowed: false }).context.buildMusicBrainzAlbumProblemDetail(item);
-  assert.doesNotMatch(html, /data-musicbrainz-info-album/);
+  assert.match(html, /Lanterns Over Water/);
+  assert.doesNotMatch(html, /data-album-match-apply|data-album-link/);
 });
 
 test('an album row keeps its MusicBrainz labels when its problem detail arrives, so its filter still lists it', () => {

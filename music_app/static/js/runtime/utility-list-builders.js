@@ -546,7 +546,6 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '
     });
   }).join('') + (album?.cover_not_found && albumRows.some(item => item.reason === 'Missing cover art')
     ? buildAlertLabelHtml({ severity: 'info', message: 'Found no cover for the album', wrap: true }) : '')
-    + (album?.cover_doubt ? buildAlertLabelHtml({ severity: 'info', message: album.cover_doubt, wrap: true }) : '')
     + buildMusicBrainzLabelRowHtml(album, albumRows.map(item => item.reason));
   const tableRows = rows.map((row, rowIndex) => {
     const track = row.folderNeighbor
@@ -859,9 +858,9 @@ function buildProblematicAlbumDetail(album) {
           ${ButtonComponent.renderActionButton({ ariaLabel: 'Edit Tags', title: 'Edit Tags', presentation: 'bare', className: 'track-modal-edit-tags album-details-header__action', iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit', disabled: !album.allowed_actions?.['library.files.edit_tags'], attributes: { 'data-open-tag-editor': '1' } })}
         </div>` })}
     ${moveActionsHtml ? buildUtilityCollapsibleSection('moves', 'Move Album', moveActionsHtml) : ''}
-    ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album),
+    ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album, { beside: true }),
     buildDuplicateCopyReviewHtml(album) + buildAlbumFolderReviewHtml(album))}
-    ${album.musicbrainz_album_key ? buildAlbumLinkHtml(album) : ''}
+    ${buildMatchedAlbumLinkHtml(album)}
     ${album.musicbrainz_correction ? buildMusicBrainzCorrectionHtml(album) : ''}
   `;
 }
@@ -4650,11 +4649,11 @@ function buildMusicBrainzArtistProblemDetail(item) {
     <div class="utility-detected-actions">${actions}</div>`;
 }
 
-// G: the album menu's lookup for an artist or album entry, also when it already has a match.
-function buildMusicBrainzLookupButtonHtml({ subject, disabled = false, attributes = {} }) {
+// G: the album menu's lookup for an artist entry, also when it already has a match.
+function buildMusicBrainzLookupButtonHtml({ subject, disabled = false }) {
   if (typeof canRequestMusicBrainzLookups !== 'function' || !canRequestMusicBrainzLookups()) return '';
   return ButtonComponent.renderButton({
-    label: `Search MusicBrainz for the ${subject}`, disabled, attributes: { ...attributes, 'data-musicbrainz-lookup': subject },
+    label: `Search MusicBrainz for the ${subject}`, disabled, attributes: { 'data-musicbrainz-lookup': subject },
   });
 }
 
@@ -4685,11 +4684,12 @@ const MUSICBRAINZ_EDITION_WORDING = {
 const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', MUSICBRAINZ_EDITION_MISSING_LABEL,
   MUSICBRAINZ_EDITION_WORDING.missingTracks,
   MUSICBRAINZ_EDITION_WORDING.missingCd, MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'File may be cut off'];
+const MUSICBRAINZ_UNKNOWN_TYPE_LABEL = 'MBID: Unknown album type';
 const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Match not confirmed', 'MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
-  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear', 'MBID: Unknown album type',
+  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear', MUSICBRAINZ_UNKNOWN_TYPE_LABEL,
   'Cover looks wrong'];
 // Only informs: nothing is wrong with the album or its match.
 const MUSICBRAINZ_INFO_LABELS = ['MBID: Lineup unknown'];
@@ -4719,12 +4719,27 @@ function withRowMusicBrainzLabels(item, detail) {
   return { ...item, ...detail, problem_reasons: [...reasons, ...carried] };
 }
 
-function buildMusicBrainzAlbumSectionsHtml(album) {
+// Whether the album is matched with no release for certain: its detail offers one (unmatched-album-detail.js).
+function isUnmatchedAlbum(album) {
+  return Boolean(album?.musicbrainz_unlinked?.album_key
+    || (album?.musicbrainz_album_key && [MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'MBID: Match not confirmed'].some((label) => album.problem_reasons?.includes(label))));
+}
+
+// The panel of the album's connected resources, under its sections; an unmatched album's detail holds its own.
+function buildMatchedAlbumLinkHtml(album) {
+  return album?.musicbrainz_album_key && !isUnmatchedAlbum(album) ? buildAlbumLinkHtml(album) : '';
+}
+
+// Whether the album's detail has the button that opens Cover Look Up for its wrong cover.
+function offersCoverLookUp(album) {
+  return Boolean(album?.problem_reasons?.includes('Cover looks wrong')) && window.AlbumHavenCapabilities?.allows?.('library.covers.lookup') !== false;
+}
+
+// `beside`: these stand among an album's other problems, whose own buttons the detail already has.
+function buildMusicBrainzAlbumSectionsHtml(album, { beside = false } = {}) {
   const reasons = Array.isArray(album?.problem_reasons) ? album.problem_reasons : [];
-  return [
+  const sections = [
     album?.musicbrainz_artist_undecided ? buildMusicBrainzArtistUndecidedBodyHtml(album) : '',
-    album?.musicbrainz_unlinked ? buildMusicBrainzUnlinkedBodyHtml(album.musicbrainz_unlinked) : '',
-    album?.musicbrainz_album_key && reasons.includes(MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL) ? buildMusicBrainzAlbumLookupHtml(album) : '',
     buildMusicBrainzRemoteInfoHtml(album),
     album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
     album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
@@ -4734,26 +4749,66 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_web_match ? buildMusicBrainzWebMatchHtml(album.musicbrainz_web_match) : '',
     album?.musicbrainz_edition_missing && reasons.includes(MUSICBRAINZ_EDITION_MISSING_LABEL) ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
     album?.musicbrainz_edition_parts ? buildMusicBrainzEditionPartsHtml(album.musicbrainz_edition_parts) : '',
-    album?.discogs_lacks ? buildDiscogsLacksHtml(album.discogs_lacks) : '',
-    album?.musicbrainz_research ? buildAlbumResearchNoteHtml(album.musicbrainz_research) : '',
+    album?.discogs_lacks ? buildDiscogsLacksHtml(album) : '',
+    isUnmatchedAlbum(album) ? buildUnmatchedAlbumHtml(album)
+      : album?.musicbrainz_research ? buildAlbumResearchNoteHtml(album.musicbrainz_research) : '',
     album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
     album?.musicbrainz_unclear_recordings ? buildMusicBrainzUnclearRecordingsHtml(album.musicbrainz_unclear_recordings) : '',
     reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
-    reasons.includes('MBID: Unknown album type') ? '<p class="utility-detail-meta">Neither MusicBrainz nor Discogs says what type of release this is. To choose one, open the artist, then Album types, and select Fix beside Unknown type.</p>' : '',
+    reasons.includes(MUSICBRAINZ_UNKNOWN_TYPE_LABEL) ? '<p class="utility-detail-meta">Neither MusicBrainz nor Discogs says what type of release this is.</p>' : '',
     reasons.includes('MBID: Lineup unknown') ? '<p class="utility-detail-meta">Neither MusicBrainz, Discogs nor the web pages found name anybody who plays or sings on this album, except any guests.</p>' : '',
-    reasons.includes('Cover looks wrong') ? '<p class="utility-detail-meta">Another cover is suggested. To see it, select the cover above.</p>' : '',
-    buildMusicBrainzContributeHtml(album, reasons),
-  ].join('');
+  ];
+  // An unmatched album's detail ends with these buttons itself, beside its own.
+  const footer = isUnmatchedAlbum(album) ? '' : buildMusicBrainzAlbumFooterHtml(album, { beside });
+  // A detail has one solid button: the wrong cover's only where no other part drew one.
+  const solid = beside || [...sections, footer].some((html) => html.includes('ui-button--primary'));
+  return [...sections, reasons.includes('Cover looks wrong') ? buildWrongCoverDetailHtml(album, { beside: solid }) : '', footer].join('');
 }
 
 // The labels that say MusicBrainz lacks something: each can be prepared for it (Delivery 8). What only Discogs lacks is
 // in the MusicBrainz editor's list with a link to Discogs; this button names MusicBrainz, so no Discogs label shows it.
-const MUSICBRAINZ_CONTRIBUTION_LABELS = [MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, MUSICBRAINZ_EDITION_MISSING_LABEL,
-  'MBID: Remote info update needed', 'MBID: Unknown album type'];
-function buildMusicBrainzContributeHtml(album, reasons) {
-  const button = typeof buildContributionButtonHtml === 'function' && reasons.some((reason) => MUSICBRAINZ_CONTRIBUTION_LABELS.includes(reason))
-    ? buildContributionButtonHtml('album_key', album?.musicbrainz_album_key) : '';
-  return button ? `<div class="utility-detected-actions">${button}</div>` : '';
+const MUSICBRAINZ_ADD_LABELS = [MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, MUSICBRAINZ_EDITION_MISSING_LABEL];
+const MUSICBRAINZ_FIX_LABELS = ['MBID: Remote info update needed', MUSICBRAINZ_UNKNOWN_TYPE_LABEL];
+
+// The buttons an album's labels ask for, null where there is none: choose the type no source gives, and prepare the
+// MusicBrainz edit.
+function musicBrainzAlbumButtons(album) {
+  const albumKey = album?.musicbrainz_album_key;
+  const has = (labels) => Boolean(albumKey) && labels.some((label) => album.problem_reasons?.includes(label));
+  const [adds, fixes] = [has(MUSICBRAINZ_ADD_LABELS), has(MUSICBRAINZ_FIX_LABELS)];
+  return {
+    type: has([MUSICBRAINZ_UNKNOWN_TYPE_LABEL]) && canChooseAlbumTypes()
+      ? { label: 'Choose type', attributes: { 'data-choose-album-type': albumKey } } : null,
+    edit: (adds || fixes) && typeof contributionButton === 'function'
+      ? contributionButton('album_key', albumKey, !fixes ? 'Add to MusicBrainz' : !adds ? 'Fix in MusicBrainz' : undefined) : null,
+  };
+}
+
+// They stand in the footer every detail shares. The edit is the solid one, except beside an album's other problems.
+function buildMusicBrainzAlbumFooterHtml(album, { beside = false } = {}) {
+  const { type, edit } = musicBrainzAlbumButtons(album);
+  if (!type && !edit) return '';
+  return buildDetailFooterHtml({ apply: beside ? null : edit, others: [type, beside ? edit : null].filter(Boolean) });
+}
+
+function canChooseAlbumTypes() {
+  return typeof openGalleryAlbumTypeEditor === 'function'
+    && window.AlbumHavenCapabilities?.allows?.('library.artist_subsections.manage') === true;
+}
+
+// The type editor over the selected album alone. A type saved for it ends its label: with no other problem the album
+// leaves the list. The server marked it for the index in the same save.
+async function chooseProblematicAlbumType(item) {
+  const saved = await openGalleryAlbumTypeEditor({ ...item, key: item.musicbrainz_album_key || item.key, album_ref: '', type_key: 'unknown' });
+  if (!saved || saved.type_key === 'unknown') return;
+  ['problematicFiles', 'problematicServerSearchItems'].forEach((owner) => {
+    state.utility[owner] = (state.utility[owner] || []).flatMap((listed) => {
+      if (listed?.key !== item.key) return [listed];
+      const settled = { ...listed, ...saved, problem_reasons: (listed.problem_reasons || []).filter((reason) => reason !== MUSICBRAINZ_UNKNOWN_TYPE_LABEL) };
+      return settled.problem_reasons.length || settled.musicbrainz_artist_undecided || settled.musicbrainz_unlinked ? [settled] : [];
+    });
+  });
+  renderProblematicFiles();
 }
 
 // "MBID: Rare edition": what makes it rare, then the releases the matcher suggests in its place, when it stored any.
@@ -4992,26 +5047,6 @@ function buildMusicBrainzSuggestedReleasesHtml(suggestions, {
   }) : '';
 }
 
-// An album the user unlinked from MusicBrainz (Edit Tags' Continue & Unlink, a cleared MBID): no match is picked
-// for it automatically; the release groups suggested for it are the ones MusicBrainz Info lists and picks from.
-function buildMusicBrainzUnlinkedBodyHtml(unlinked) {
-  const suggestions = Array.isArray(unlinked.suggestions) ? unlinked.suggestions : [];
-  const table = buildMusicBrainzSuggestedReleasesHtml(suggestions, {
-    id: 'problematic-musicbrainz-unlinked-suggestions', ariaLabel: 'Suggested MusicBrainz matches',
-  });
-  const pick = canReviewMusicBrainzMatches() ? ButtonComponent.renderButton({
-    label: 'Pick a match in MusicBrainz Info', variant: 'primary',
-    attributes: { 'data-musicbrainz-info-album': unlinked.album_key },
-  }) : '';
-  return `<p class="utility-detail-meta">You unlinked this album from MusicBrainz, so no match is picked for it automatically. ${suggestions.length ? 'MusicBrainz suggests the matches below.' : 'No match is suggested yet.'}</p>
-    ${table ? `<div class="utility-detected-table">${table}</div>` : ''}
-    ${pick ? `<div class="utility-detected-actions">${pick}</div>` : ''}`;
-}
-
-async function pickMusicBrainzUnlinkedMatch(albumKey) {
-  if (await openMusicBrainzAlbumInfo(albumKey) === 'saved') await loadProblematicFiles(true);
-}
-
 // "MBID: Remote info update needed" names the field MusicBrainz lacks; a missing value is a problem label.
 function buildMusicBrainzRemoteLengthsHtml(remote) {
   const words = MUSICBRAINZ_EDITION_WORDING.copiedColumns;
@@ -5059,14 +5094,6 @@ function buildMusicBrainzRemoteInfoHtml(album) {
     .join('');
 }
 
-function buildMusicBrainzAlbumLookupHtml(album) {
-  const discogs = album.musicbrainz_edition_missing?.source === 'discogs_edition' ? ' Discogs has it.' : '';
-  return `<p class="utility-detail-meta">Not on MusicBrainz.${discogs}</p>
-    <div class="utility-detected-actions">${buildMusicBrainzLookupButtonHtml({
-      subject: 'album', attributes: { 'data-musicbrainz-lookup-album': album.musicbrainz_album_key },
-    })}</div>`;
-}
-
 function buildMusicBrainzAlbumProblemDetail(item) {
   const title = String(item.name || 'Unknown Album');
   const undecided = item.musicbrainz_artist_undecided;
@@ -5079,7 +5106,7 @@ function buildMusicBrainzAlbumProblemDetail(item) {
   })}
     <div class="utility-album-problem-labels">${buildMusicBrainzLabelRowHtml(item)}</div>
     ${buildMusicBrainzAlbumSectionsHtml(item)}
-    ${item.musicbrainz_album_key ? buildAlbumLinkHtml(item) : ''}`;
+    ${buildMatchedAlbumLinkHtml(item)}`;
 }
 
 // A split name's album the evidence could not decide (rows P1, P2): the favoured
@@ -5418,19 +5445,15 @@ function handleMusicBrainzArtistProblemEvent(event) {
     return true;
   }
   if (handleMusicBrainzArtistUndecidedEvent(event)) return true;
-  const notOnDiscogs = event.type === 'click' && target?.closest?.('[data-not-on-discogs]');
-  if (notOnDiscogs) {
-    event.preventDefault();
-    void keepAlbumOffDiscogs(notOnDiscogs.dataset.notOnDiscogs, notOnDiscogs.dataset.discogsMissing);
-    return true;
-  }
+  if (typeof handleDiscogsLacksEvent === 'function' && handleDiscogsLacksEvent(event)) return true;
   if (typeof handleAlbumLinkEvent === 'function' && handleAlbumLinkEvent(event)) return true;
-  const pickMatch = event.type === 'click' && target?.closest?.('[data-musicbrainz-info-album]');
-  if (pickMatch) {
+  const untyped = event.type === 'click' && target?.closest?.('[data-choose-album-type]') && selectedProblematicItem();
+  if (untyped) {
     event.preventDefault();
-    void pickMusicBrainzUnlinkedMatch(pickMatch.dataset.musicbrainzInfoAlbum);
+    void chooseProblematicAlbumType(untyped);
     return true;
   }
+  if (typeof handleUnmatchedAlbumEvent === 'function' && handleUnmatchedAlbumEvent(event)) return true;
   const item = getSelectedMusicBrainzArtistProblem();
   if (!item) return false;
   const ui = item.musicbrainz_ui || (item.musicbrainz_ui = {});

@@ -98,8 +98,10 @@
   // Paid checks start only after the user approved a number of albums and a cost limit, both shown first, and only while
   // AI is on: ``aiIs`` says whether it is.
   // Paid work with an approval of its own. ``counted``: its unit; the words after it say what Claude does with one.
+  // ``rows``: for each row of its table how much is left, in words, and about what that costs (null: nothing to pay for).
+  // ``notes``: what else its numbers rest on, a line each. ``lacks``: why it cannot be switched on, or ''.
   function mountPaidCovers(root, form, request, confirmChange, {
-    name, title, describe, counted = albums, does = 'checks', submitLabel = 'Start checks',
+    name, title, rows, notes, lacks, counted = albums, does = 'checks', submitLabel = 'Start checks',
     allDone = 'every approved album was checked', next = 'check',
   }) {
     const section = root.querySelector(`[data-${name}]`);
@@ -125,12 +127,28 @@
       const { enabled, approval } = data;
       offer = data.offer;
       setting.show(enabled === true);
-      toggle.disabled = !enabled && (!ai || data.available === false);
-      const text = document.createElement('p');
-      const used = approval ? ` ${enabled ? 'Approved' : 'Last approval'}: ${approval.albums_used} of ${counted(approval.albums)} and $${approval.spent_usd.toFixed(2)} of $${approval.cost_limit_usd.toFixed(2)} used.` : '';
+      const locked = enabled ? '' : !ai ? AI_OFF_WHY : lacks(data);
+      toggle.disabled = Boolean(locked);
+      const why = section.querySelector(`[data-${name}-why]`);
+      if (why) {
+        why.textContent = locked;
+        why.hidden = !locked;
+      }
+      for (const [row, [left, cost]] of Object.entries(rows(data))) {
+        const price = cost === null ? '\u2013' : cost < 0.01 ? 'under $0.01' : `about ${dollars(cost)}`;
+        for (const [column, text] of [['left', left], ['cost', price], ['numbers', cost === null ? `${left} left` : `${left} left, ${price}`]]) {
+          const cell = section.querySelector(`[data-paid-number="${row}:${column}"]`);
+          if (cell) cell.textContent = text;
+        }
+      }
+      // What is left to pay stands in the table; what was paid stands here.
       const ended = { albums: ` It ended because ${allDone}.`, cost: ` It ended because the next ${next} could have passed the cost limit.` }[approval?.used_up] || '';
-      text.textContent = `${describe(data)}${used}${ended}`;
-      section.querySelector(`[data-${name}-waiting]`)?.replaceChildren(text);
+      const spent = approval ? `${enabled ? 'Spent so far' : 'Last approval'}: ${dollars(approval.spent_usd)} of ${dollars(approval.cost_limit_usd)}, for ${approval.albums_used} of ${counted(approval.albums)}.${ended}` : '';
+      section.querySelector(`[data-${name}-waiting]`)?.replaceChildren(...[...notes(data), spent].filter(Boolean).map(line => {
+        const text = document.createElement('p');
+        text.textContent = line;
+        return text;
+      }));
     };
     const load = () => request(url, { headers: { Accept: 'application/json' } })
       .then(readJson)
@@ -152,26 +170,33 @@
   }
 
   // What the estimate for existing covers counts on.
-  const existingCovers = ({ albums: count, unread, unjudged, wrong, answered, wrong_share: share }) => {
-    if (!count) return '';
-    const known = wrong ? ` ${albums(wrong)} ${wrong === 1 ? 'is' : 'are'} already known to show a wrong cover.` : '';
-    const counted = !unjudged ? '' : share === null
-      ? ' Too few covers were checked to know how many are wrong, so the expected cost counts on every one being wrong.'
-      : ` The expected cost counts on ${Number((share * 100).toFixed(1))}% wrong covers, as among the ${answered} checked so far.`;
-    const free = unread ? ` ${albums(unread)} still ${unread === 1 ? 'has' : 'have'} a free comparison ahead, which can lower the cost.` : '';
-    return `${known}${counted}${free}`;
-  };
+  const existingCovers = ({ albums: count, unread, unjudged, wrong, answered, wrong_share: share }) => (!count ? [] : [
+    wrong ? `${albums(wrong)} ${wrong === 1 ? 'is' : 'are'} already known to show a wrong cover.` : '',
+    !unjudged ? '' : share === null
+      ? 'Too few covers were checked to know how many are wrong, so the cost counts on every one being wrong.'
+      : `The cost counts on ${Number((share * 100).toFixed(1))}% wrong covers, as among the ${answered} checked so far.`,
+    unread ? `${albums(unread)} still ${unread === 1 ? 'has' : 'have'} a free comparison ahead, which can lower the cost.` : '',
+  ]);
 
   // The free look at the covers albums came with, which starts by itself: how far it has come.
   const existingPass = walk => (!walk ? '' : walk.completed_at
-    ? ` The free look at existing covers has gone through all ${albums(walk.total)}.`
-    : ` The free look at existing covers has gone through ${walk.walked} of ${albums(walk.total)}.`);
+    ? `The free look at existing covers has gone through all ${albums(walk.total)}.`
+    : `The free look at existing covers has gone through ${walk.walked} of ${albums(walk.total)}.`);
+
+  // What is left of a unit, and its cost: none where nothing is left.
+  const leftToPay = (count, cost, left = String(count)) => [left, count ? cost : null];
 
   const COVER_CHECKS = {
     name: 'cover-checks',
     title: 'Check covers with Claude',
-    describe: ({ available, missing, unsettled, asked, existing, existing_pass: walk, expected_usd: cost, highest_usd: most }) => (!available ? `${NEEDS_KEY}${existingPass(walk)}`
-      : `Waiting: ${albums(missing)} without a cover, ${albums(unsettled)} with a cover that is not settled, ${albums(asked)} you asked for${existing.albums ? `, ${albums(existing.albums)} whose own cover is to be checked` : ''}. Expected cost: about $${cost.toFixed(2)}. The most it can cost is $${most.toFixed(2)}, and it always stops at the limit you approve.${existingCovers(existing)}${existingPass(walk)}`),
+    lacks: ({ available }) => (available ? '' : NEEDS_KEY),
+    rows: ({ missing, unsettled, asked, existing, expected_by_group: cost, expected_usd: all }) => ({
+      missing: leftToPay(missing, cost.missing), unsettled: leftToPay(unsettled, cost.unsettled), asked: leftToPay(asked, cost.asked),
+      existing: leftToPay(existing.albums, cost.existing), all: leftToPay(missing + unsettled + asked + existing.albums, all),
+    }),
+    notes: ({ missing, unsettled, asked, existing, existing_pass: walk, highest_usd: most }) => [
+      missing + unsettled + asked + existing.albums ? `The most it can cost is ${dollars(most)}, and it always stops at the limit you approve.` : '',
+      ...existingCovers(existing), existingPass(walk)],
   };
   // Machine translations of titles (title_translations): the same approval, counted in titles.
   const titles = count => `${count} ${count === 1 ? 'title' : 'titles'}`;
@@ -183,18 +208,19 @@
     submitLabel: 'Start translating',
     allDone: 'every approved title was asked about',
     next: 'question',
-    describe: ({ available, waiting, expected_usd: cost }) => (!available ? 'Unavailable: it needs a Claude key.'
-      : waiting ? `Waiting: ${titles(waiting)}${waiting >= 10000 ? ' or more' : ''}. Expected cost: about $${cost.toFixed(2)}.` : 'No titles are waiting.'),
+    lacks: ({ available }) => (available ? '' : 'Unavailable: it needs a Claude key.'),
+    // More than so many are not counted.
+    rows: ({ waiting, expected_usd: cost }) => ({ all: leftToPay(waiting, cost, waiting >= 10000 ? `${waiting} or more` : String(waiting)) }),
+    notes: () => [],
   };
   const EDITION_COVERS = {
     name: 'edition-covers',
     title: 'Add covers of other editions',
-    describe: ({ has_key: hasKey, albums: count, pictures, being_read: left, expected_usd: cost }) => {
-      if (!hasKey) return NEEDS_KEY;
-      const reading = left ? ` The editions of ${albums(left)} are still to be read, which is free.` : '';
-      return count ? `Waiting: ${albums(count)} with ${pictures} different ${pictures === 1 ? 'picture' : 'pictures'}. Expected cost: about $${cost.toFixed(2)}.${reading}`
-        : `No album waits.${reading}`;
-    },
+    lacks: ({ available, has_key: hasKey }) => (available ? '' : hasKey ? 'No album waits.' : NEEDS_KEY),
+    rows: ({ albums: count, expected_usd: cost }) => ({ all: leftToPay(count, cost) }),
+    notes: ({ albums: count, pictures, being_read: left }) => [
+      count ? `${albums(count)} with ${pictures} different ${pictures === 1 ? 'picture' : 'pictures'}.` : '',
+      left ? `The editions of ${albums(left)} are still to be read, which is free.` : ''],
   };
 
   const RESEARCH_PAUSES = { capped: 'monthly limit reached', provider_limit: 'the provider\'s own limit reached', out_of_credit: 'out of credit', key_refused: 'key refused' };

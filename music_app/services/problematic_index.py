@@ -69,7 +69,8 @@ _LOGGER = logging.getLogger(__name__)
 # 20: an album no source has a lineup for, each having been asked, lists "MBID: Lineup unknown" (0626).
 # 21: 18 and 19 together, for an index that was built with only one of them. 22: 20 and 21 together.
 # 23: no "Cover may be wrong": a cover the check is only not sure about lists nothing; "Cover looks wrong" stays.
-BUILDER_VERSION = "23"
+# 24: an album that lists "Cover looks wrong" names the suggested cover ("cover_suggestion").
+BUILDER_VERSION = "24"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the

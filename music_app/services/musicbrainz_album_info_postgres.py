@@ -31,7 +31,7 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _transaction,
 )
 from music_app.services.discogs_metadata import has_discogs_key
-from music_app.services.discogs_edition_display import album_edition_sql, edition_info, edition_waits_sql
+from music_app.services.discogs_edition_display import album_edition_sql, edition_info, edition_waits_sql, release_media
 from music_app.services.edition_placement import settled_placement
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_evidence import name_keys
@@ -212,7 +212,7 @@ def discogs_facts(release: Mapping[str, object], signals: Sequence[str]) -> dict
     apart = {"lengths_only", "renamed_track", "translated_titles"} & set(signals)
     return {
         "labels": [{"name": label["name"], "catno": label.get("catno")} for label in release.get("labels") or [] if label.get("name")],
-        "formats": [", ".join([str(item["name"]), *(item.get("descriptions") or [])]) for item in release.get("formats") or [] if item.get("name")],
+        "formats": release_media(release.get("formats")),
         "country": release.get("country"),
         "matches_on": [label for signal, label in _AGREED.items() if signal in signals and not (apart and signal == "track_list")],
     }
@@ -245,9 +245,7 @@ def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> di
                                         decision={"state": row["release_state"], "source": row["release_source"],
                                                   "exact": row.get("release_fits"),
                                                   "release": {"date": row.get("release_date"),
-                                                              "country": row.get("release_country"),
-                                                              "barcode": row.get("release_barcode"),
-                                                              "formats": row.get("release_has_format")}}),
+                                                              "barcode": row.get("release_barcode")}}),
         "suggestions": [{"release_group_mbid": text(item["release_group_mbid"]), "title": item["title"],
                          "year": item["year"], "title_agrees": item["title_agrees"],
                          "tracks_agree": item["tracks_agree"], "track_count": item["track_count"]}
@@ -293,9 +291,7 @@ _READ_SQL = _active_library_cte(owner=True) + """
            releases.decision_source as release_source, groups.title as group_title,
            editions.artist_credit as release_credit,
            left(groups.first_release_date, 4)::integer as group_year, editions.title as release_title,
-           editions.release_date, editions.country as release_country, editions.barcode as release_barcode,
-           exists (select 1 from jsonb_array_elements(editions.media) medium
-                   where nullif(medium.value ->> 'format', '') is not null) as release_has_format,
+           editions.release_date, editions.barcode as release_barcode,
            exists (select 1 from library.local_album_release_unlinks unlinks
                    where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key
                      and """ + suggestions_only_sql("unlinks") + """) as unlinked,

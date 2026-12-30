@@ -8,9 +8,9 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 
+from music_app.services.musicbrainz_artist_family import ENSEMBLE_KINDS
 from music_app.services.musicbrainz_enrichment_postgres import _row_mapping
 
-_ENSEMBLE_KINDS = frozenset({"Orchestra", "Choir"})
 # Discogs does not say that a group is an orchestra or a choir: without MusicBrainz's word only its name does.
 _ENSEMBLE_NAME = re.compile(r"\b(?:orchest(?!ral)|orkest|orkiestr|orquest|оркестр|choir\b|chorus\b)"
                             r"|philharmon|filharmon|filarm[oó]n|филармон", re.IGNORECASE)
@@ -21,7 +21,7 @@ def is_ensemble(name: object, kinds: Sequence[object] = ()) -> bool:
     links to the same Discogs page; a band that only calls itself an orchestra is a band."""
     known = {str(kind) for kind in kinds if kind}
     if known:
-        return not known.isdisjoint(_ENSEMBLE_KINDS)
+        return not known.isdisjoint(ENSEMBLE_KINDS)
     return bool(_ENSEMBLE_NAME.search(str(name or "")))
 
 

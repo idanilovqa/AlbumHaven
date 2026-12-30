@@ -133,8 +133,7 @@ test('the menu filters an artist page by type, and its sections keep release ord
   expect(await headings(page)).toEqual(['Studio & EP', 'Early years', 'Live Albums', 'Compilations', 'Unknown Type']);
   await page.getByRole('button', { name: 'Types', exact: true }).click();
   const menu = page.locator('#gallery-album-types-menu');
-  await expect(menu.locator('[data-gallery-album-type]')).toHaveText(['✓Studio', '✓EP', '✓Live', '✓Demo', '✓Compilation', '✓Single', '✓Unknown type']);
-  await expect(menu.locator('[data-gallery-album-type="demo"]')).toBeDisabled();
+  await expect(menu.locator('[data-gallery-album-type]')).toHaveText(['✓Studio', '✓EP', '✓Live', '✓Compilation', '✓Unknown type']);
   await menu.locator('[data-gallery-album-type="live"]').click();
   await expect(menu.locator('[data-gallery-album-type="live"]')).toHaveAttribute('aria-pressed', 'false');
   await expect(page.locator('#artist-groups [data-album-key="Harbour Night"]')).toHaveCount(0);
@@ -376,9 +375,9 @@ test('Fix gives an unknown album its type, which moves it to that section of the
     const album = state.view.primary_artist_groups[0].albums.find(({ key }) => key === 'Odd Tape');
     return albumDetailsReleaseType({ release_type: 'ALBUM', ...album });
   })).toBe('Demo');
-  // It was the last unknown album: the type cannot be filtered by, but Fix stays to change or take back the choice.
-  await open(page, 'Fix unknown types');
-  await expect(page.locator('[data-gallery-album-type="unknown"]')).toBeDisabled();
+  // It was the last unknown album: the type is no row any more, but the choice can be changed or taken back.
+  await open(page, 'Change the types you chose');
+  await expect(page.locator('[data-gallery-album-type="unknown"]')).toHaveCount(0);
   expect(await cards(lane(page, 'unknown'))).toEqual([]);
   expect(await cards(lane(page, 'demo'))).toEqual(['Odd Tape']);
   await card(page, 'Odd Tape').click();
@@ -420,6 +419,30 @@ test('the menu has no Unknown type and no Fix on a page without an unknown album
   await page.getByRole('button', { name: 'Types', exact: true }).click();
   await expect(page.locator('[data-gallery-album-type="live"]')).toBeEnabled();
   await expect(page.locator('[data-gallery-album-type="unknown"], [data-gallery-fix-types]')).toHaveCount(0);
+});
+
+test('Customize heads each section as the gallery does, with its album count and Add subsection on one line', async ({ page }) => {
+  await mount(page, { albums: DISCOGRAPHY, sections: EARLY });
+  await open(page, 'Customize');
+  const section = page.getByRole('region', { name: 'Studio & EP', exact: true });
+  const heading = section.locator('.gallery-lane-group__heading > .gallery-divider');
+  await expect(heading).toContainText('3 albums');
+  const [line, add] = [await heading.boundingBox(), await section.getByRole('button', { name: 'Add a subsection to Studio & EP' }).boundingBox()];
+  expect(add.x).toBeGreaterThanOrEqual(line.x + line.width);
+  expect(Math.abs((line.y + line.height / 2) - (add.y + add.height / 2))).toBeLessThan(2);
+});
+
+test('a type turned on again that the page does not hold leaves the menu, and the focus stays in it', async ({ page }) => {
+  await mount(page, { albums: DISCOGRAPHY });
+  await page.evaluate(() => { state.gallery.mainState = createGalleryMainState({ hiddenAlbumTypes: ['demo'] }); });
+  await page.getByRole('button', { name: 'Types', exact: true }).click();
+  const menu = page.locator('#gallery-album-types-menu');
+  const demo = menu.locator('[data-gallery-album-type="demo"]');
+  await expect(demo).toHaveAttribute('aria-pressed', 'false');
+  await demo.focus();
+  await page.keyboard.press('Enter');
+  await expect(demo).toHaveCount(0);
+  await expect(menu.locator('[data-gallery-album-type="studio"]')).toBeFocused();
 });
 
 // Every control in the editor is a shared component as its owner draws it: the editor's own sheet places them only.
@@ -605,9 +628,11 @@ test('in Fix every type is a full section, an empty one its heading alone, and a
   await open(page, 'Fix unknown types');
   const box = (key) => lane(page, key).boundingBox();
   const [unknown, studio, single, boxset] = [await box('unknown'), await box('studio'), await box('single'), await box('boxset')];
+  // Every section is as wide as the dialog, one under the other, whether it holds an album or not.
   expect(unknown.y).toBeLessThan(studio.y);
   expect(studio.width).toBe(unknown.width);
-  expect([boxset.y, single.width < unknown.width / 2]).toEqual([single.y, true]);
+  expect([single.width, boxset.width, single.x, boxset.x]).toEqual([unknown.width, unknown.width, unknown.x, unknown.x]);
+  expect(boxset.y).toBeGreaterThanOrEqual(single.y + single.height);
   await expect(lane(page, 'single')).toHaveText('Single');
   await expect(lane(page, 'unknown')).toContainText('150 albums');
 

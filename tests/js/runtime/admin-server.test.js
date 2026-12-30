@@ -741,9 +741,14 @@ async function coverChecksRuntime(answers, confirm = async () => true, name = 'c
   toggle.removeEventListener = () => {};
   const error = element();
   error.hidden = true;
-  const waiting = { replaceChildren(child) { this.text = child.textContent; } };
-  const section = { querySelector: selector => ({ [`[data-${name}-switch]`]: toggle, [`[data-${name}-error]`]: error,
-    [`[data-${name}-waiting]`]: waiting })[selector] };
+  const waiting = { replaceChildren(...lines) { this.lines = lines.map(line => line.textContent); } };
+  const why = element();
+  const numbers = {};
+  const section = { querySelector: selector => {
+    const number = /^\[data-paid-number="(.+)"\]$/.exec(selector)?.[1];
+    if (number) return { set textContent(text) { numbers[number] = text; } };
+    return { [`[data-${name}-switch]`]: toggle, [`[data-${name}-error]`]: error, [`[data-${name}-why]`]: why, [`[data-${name}-waiting]`]: waiting }[selector];
+  } };
   const other = element({ replaceChildren() {}, closest: () => null });
   const aiSwitch = element();
   const tab = { querySelector: selector => (selector === '[data-ai-enabled]' ? aiSwitch : other), querySelectorAll: () => [] };
@@ -774,7 +779,7 @@ async function coverChecksRuntime(answers, confirm = async () => true, name = 'c
   context.window.AlbumHavenMountAdminServer({ querySelector: selector => (
     { '[data-admin-server]': form, [`[data-${name}]`]: section, '[data-album-research]': tab })[selector] || null }, { request, confirm });
   await settleController();
-  return { toggle, waiting, error, sent, async switchAi(on) {
+  return { toggle, waiting, why, numbers, error, sent, async switchAi(on) {
     aiSwitch.checked = on;
     await aiSwitch.listeners.get('change')();
     await settleController();
@@ -782,35 +787,45 @@ async function coverChecksRuntime(answers, confirm = async () => true, name = 'c
 }
 
 const NO_EXISTING_COVERS = { albums: 0, unread: 0, unjudged: 0, wrong: 0, answered: 0, wrong_share: null };
+const COVERS_WAIT = { available: true, enabled: false, missing: 149, unsettled: 1, asked: 0, existing: NO_EXISTING_COVERS, expected_usd: 21.5, highest_usd: 310.4,
+  expected_by_group: { missing: 21.36, unsettled: 0.14, asked: 0, existing: 0 }, approval: null, offer: { albums: 150, cost_limit_usd: 33 } };
 
-test('cover checks show how many albums wait and what they cost before they are turned on', async () => {
-  const waiting = { available: true, enabled: false, missing: 149, unsettled: 1, asked: 0, existing: NO_EXISTING_COVERS, expected_usd: 21.5, highest_usd: 310.4, approval: null,
-    offer: { albums: 150, cost_limit_usd: 33 } };
+test('cover checks show what is left of each group and its cost, apart from the money already spent', async () => {
   const shown = [];
-  const approval = { albums: 150, albums_used: 0, cost_limit_usd: 33, spent_usd: 0 };
-  const ui = await coverChecksRuntime([waiting, { ...waiting, enabled: true, approval }], async message => { shown.push(message); return true; });
-  assert.deepEqual([ui.toggle.checked, ui.toggle.disabled], [false, false]);
-  assert.equal(ui.waiting.text, 'Waiting: 149 albums without a cover, 1 album with a cover that is not settled, 0 albums you asked for. Expected cost: about $21.50. The most it can cost is $310.40, and it always stops at the limit you approve.');
+  const approval = { albums: 150, albums_used: 12, cost_limit_usd: 33, spent_usd: 1.5 };
+  const ui = await coverChecksRuntime([COVERS_WAIT, { ...COVERS_WAIT, enabled: true, approval }], async message => { shown.push(message); return true; });
+  assert.deepEqual([ui.toggle.checked, ui.toggle.disabled, ui.why.hidden], [false, false, true]);
+  assert.deepEqual(ui.numbers, {
+    'missing:left': '149', 'missing:cost': 'about $21.36', 'missing:numbers': '149 left, about $21.36',
+    'unsettled:left': '1', 'unsettled:cost': 'about $0.14', 'unsettled:numbers': '1 left, about $0.14',
+    'asked:left': '0', 'asked:cost': '\u2013', 'asked:numbers': '0 left',
+    'existing:left': '0', 'existing:cost': '\u2013', 'existing:numbers': '0 left',
+    'all:left': '150', 'all:cost': 'about $21.50', 'all:numbers': '150 left, about $21.50',
+  });
+  assert.deepEqual(ui.waiting.lines, ['The most it can cost is $310.40, and it always stops at the limit you approve.']);
   ui.toggle.checked = true;
   await ui.toggle.listeners.get('change')();
   assert.deepEqual(shown, ['Claude checks up to 150 albums and stops at $33, whichever comes first. This costs money.']);
   assert.deepEqual(ui.sent, [[{ enabled: true, albums: 150, cost_limit_usd: 33 }, 'csrf-1']]);
   assert.equal(ui.toggle.checked, true);
-  assert.match(ui.waiting.text, / Approved: 0 of 150 albums and \$0\.00 of \$33\.00 used\.$/);
-  const existing = async covers => (await coverChecksRuntime([{ ...waiting, existing: { ...NO_EXISTING_COVERS, albums: 5000, ...covers } }])).waiting.text;
-  const unmeasured = await existing({ unjudged: 5000, unread: 1 });
-  assert.match(unmeasured, /0 albums you asked for, 5000 albums whose own cover is to be checked\. Expected/);
-  assert.match(unmeasured, /approve\. Too few covers were checked to know how many are wrong, so the expected cost counts on every one being wrong\. 1 album still has a free comparison ahead, which can lower the cost\.$/);
-  const measured = await existing({ unjudged: 4988, wrong: 12, answered: 640, wrong_share: 0.0421875 });
-  assert.match(measured, /approve\. 12 albums are already known to show a wrong cover\. The expected cost counts on 4\.2% wrong covers, as among the 640 checked so far\.$/);
-  assert.match(await existing({ albums: 1, wrong: 1 }), /approve\. 1 album is already known to show a wrong cover\.$/);
+  assert.equal(ui.waiting.lines.at(-1), 'Spent so far: $1.50 of $33.00, for 12 of 150 albums.');
+  const ended = await coverChecksRuntime([{ ...COVERS_WAIT, approval: { ...approval, spent_usd: 29.5, used_up: 'cost' } }]);
+  assert.equal(ended.waiting.lines.at(-1), 'Last approval: $29.50 of $33.00, for 12 of 150 albums. It ended because the next check could have passed the cost limit.');
+});
+
+test('cover checks say what the cost of existing covers rests on, a line each', async () => {
+  const lines = async covers => (await coverChecksRuntime([{ ...COVERS_WAIT, existing: { ...NO_EXISTING_COVERS, albums: 5000, ...covers },
+    expected_by_group: { ...COVERS_WAIT.expected_by_group, existing: 70 } }])).waiting.lines.slice(1);
+  assert.deepEqual(await lines({ unjudged: 5000, unread: 1 }), [
+    'Too few covers were checked to know how many are wrong, so the cost counts on every one being wrong.',
+    '1 album still has a free comparison ahead, which can lower the cost.']);
+  assert.deepEqual(await lines({ unjudged: 4988, wrong: 12, answered: 640, wrong_share: 0.0421875 }), [
+    '12 albums are already known to show a wrong cover.', 'The cost counts on 4.2% wrong covers, as among the 640 checked so far.']);
+  assert.deepEqual(await lines({ albums: 1, wrong: 1 }), ['1 album is already known to show a wrong cover.']);
   // The free look at existing covers starts by itself: how far it has come is told after the counts.
-  const walking = await coverChecksRuntime([{ ...waiting, existing_pass: { rule_version: 1, walked: 150, total: 4000, completed_at: null } }]);
-  assert.match(walking.waiting.text, /approve\. The free look at existing covers has gone through 150 of 4000 albums\.$/);
-  const walked = await coverChecksRuntime([{ ...waiting, existing_pass: { rule_version: 1, walked: 4000, total: 4000, completed_at: '2026-01-01T10:00:00+00:00' } }]);
-  assert.match(walked.waiting.text, /approve\. The free look at existing covers has gone through all 4000 albums\.$/);
-  const ended = await coverChecksRuntime([{ ...waiting, approval: { ...approval, spent_usd: 29.5, used_up: 'cost' } }]);
-  assert.match(ended.waiting.text, /Last approval: .* \$29\.50 of \$33\.00 used\. It ended because the next check could have passed the cost limit\.$/);
+  const walk = async pass => (await coverChecksRuntime([{ ...COVERS_WAIT, existing_pass: { rule_version: 1, total: 4000, ...pass } }])).waiting.lines.at(-1);
+  assert.equal(await walk({ walked: 150, completed_at: null }), 'The free look at existing covers has gone through 150 of 4000 albums.');
+  assert.equal(await walk({ walked: 4000, completed_at: '2026-01-01T10:00:00+00:00' }), 'The free look at existing covers has gone through all 4000 albums.');
 });
 
 test('covers of other editions show their count and cost, and start only as approved', async () => {
@@ -819,59 +834,59 @@ test('covers of other editions show their count and cost, and start only as appr
   const shown = [];
   const confirm = async message => { shown.push(message); return true; };
   const ui = await coverChecksRuntime([waiting, { ...waiting, enabled: true }], confirm, 'edition-covers');
-  assert.equal(ui.waiting.text, 'Waiting: 12 albums with 19 different pictures. Expected cost: about $0.04. The editions of 1 album are still to be read, which is free.');
+  assert.deepEqual(ui.numbers, { 'all:left': '12', 'all:cost': 'about $0.04', 'all:numbers': '12 left, about $0.04' });
+  assert.deepEqual(ui.waiting.lines, ['12 albums with 19 different pictures.', 'The editions of 1 album are still to be read, which is free.']);
   ui.toggle.checked = true;
   await ui.toggle.listeners.get('change')();
   assert.deepEqual(shown, ['Claude checks up to 12 albums and stops at $1, whichever comes first. This costs money.']);
   assert.deepEqual(ui.sent, [[{ enabled: true, albums: 12, cost_limit_usd: 1 }, 'csrf-1']]);
-  const none = await coverChecksRuntime([{ ...waiting, available: false, albums: 0, pictures: 0, being_read: 0 }], confirm, 'edition-covers');
-  assert.deepEqual([none.waiting.text, none.toggle.disabled], ['No album waits.', true]);
+  const none = await coverChecksRuntime([{ ...waiting, available: false, albums: 0, pictures: 0, being_read: 0, expected_usd: 0 }], confirm, 'edition-covers');
+  assert.deepEqual([none.numbers['all:numbers'], none.waiting.lines, none.why.textContent, none.toggle.disabled], ['0 left', [], 'No album waits.', true]);
 });
 
 test('title translations are counted in titles and start only as approved', async () => {
-  const waiting = { available: true, enabled: false, waiting: 40, expected_usd: 0.01, approval: null, offer: { albums: 40, cost_limit_usd: 1 } };
+  const waiting = { available: true, enabled: false, waiting: 40, expected_usd: 0.004, approval: null, offer: { albums: 40, cost_limit_usd: 1 } };
   const shown = [];
   const confirm = async message => { shown.push(message); return true; };
   const ui = await coverChecksRuntime([waiting, { ...waiting, enabled: true,
     approval: { albums: 40, albums_used: 40, spent_usd: 0.01, cost_limit_usd: 1, used_up: 'albums' } }], confirm, 'title-translations');
-  assert.equal(ui.waiting.text, 'Waiting: 40 titles. Expected cost: about $0.01.');
+  assert.deepEqual(ui.numbers, { 'all:left': '40', 'all:cost': 'under $0.01', 'all:numbers': '40 left, under $0.01' });
   ui.toggle.checked = true;
   await ui.toggle.listeners.get('change')();
   assert.deepEqual(shown, ['Claude translates up to 40 titles and stops at $1, whichever comes first. This costs money.']);
   assert.deepEqual(ui.sent, [[{ enabled: true, albums: 40, cost_limit_usd: 1 }, 'csrf-1']]);
-  assert.match(ui.waiting.text, /Approved: 40 of 40 titles and \$0\.01 of \$1\.00 used\. It ended because every approved title was asked about\./);
-  const many = await coverChecksRuntime([{ ...waiting, waiting: 10000 }], confirm, 'title-translations');
-  assert.match(many.waiting.text, /^Waiting: 10000 titles or more\./);
+  assert.deepEqual(ui.waiting.lines, ['Spent so far: $0.01 of $1.00, for 40 of 40 titles. It ended because every approved title was asked about.']);
+  const many = await coverChecksRuntime([{ ...waiting, waiting: 10000, expected_usd: 1.2 }], confirm, 'title-translations');
+  assert.equal(many.numbers['all:left'], '10000 or more');
   const none = await coverChecksRuntime([{ ...waiting, available: false }], confirm, 'title-translations');
-  assert.deepEqual([none.waiting.text, none.toggle.disabled], ['Unavailable: it needs a Claude key.', true]);
+  assert.deepEqual([none.why.textContent, none.toggle.disabled], ['Unavailable: it needs a Claude key.', true]);
 });
 
 test('cover checks that are not approved stay off and nothing is sent', async () => {
-  const ui = await coverChecksRuntime([{ available: true, enabled: false, missing: 1, unsettled: 0, asked: 0, existing: NO_EXISTING_COVERS, expected_usd: 0.3, highest_usd: 4,
-    approval: null, offer: { albums: 10, cost_limit_usd: 8 } }], async () => false);
+  const ui = await coverChecksRuntime([COVERS_WAIT], async () => false);
   ui.toggle.checked = true;
   await ui.toggle.listeners.get('change')();
   assert.deepEqual([ui.sent, ui.toggle.checked, ui.toggle.disabled, ui.error.hidden], [[], false, false, true]);
 });
 
-test('cover checks can be turned on only while AI is on', async () => {
-  const waiting = { available: true, enabled: false, missing: 1, unsettled: 0, asked: 0, existing: NO_EXISTING_COVERS, expected_usd: 0.3, highest_usd: 4, approval: null,
-    offer: { albums: 10, cost_limit_usd: 8 } };
-  const ui = await coverChecksRuntime([waiting], undefined, undefined, false);
-  assert.equal(ui.toggle.disabled, true);
-  assert.match(ui.waiting.text, /^Waiting: 1 album without a cover/);
+test('cover checks can be turned on only while AI is on, and say so', async () => {
+  const ui = await coverChecksRuntime([COVERS_WAIT], undefined, undefined, false);
+  const locked = () => [ui.toggle.disabled, ui.why.hidden, ui.why.textContent];
+  assert.deepEqual(locked(), [true, false, 'Turn on "AI enhancement of search results" first.']);
+  assert.equal(ui.numbers['missing:left'], '149');
   await ui.switchAi(true);
-  assert.equal(ui.toggle.disabled, false);
+  assert.deepEqual(locked(), [false, true, '']);
   await ui.switchAi(false);
-  assert.deepEqual([ui.toggle.disabled, ui.sent], [true, []]);
+  assert.deepEqual([ui.toggle.disabled, ui.why.hidden, ui.sent], [true, false, []]);
 });
 
 test('cover checks cannot be turned on without a Claude key, and still be turned off', async () => {
-  const waiting = { available: false, enabled: false, missing: 2, unsettled: 0, asked: 0, expected_usd: 0.3 };
+  const waiting = { ...COVERS_WAIT, available: false };
   const off = await coverChecksRuntime([waiting]);
-  assert.equal(off.toggle.disabled, true);
-  assert.match(off.waiting.text, /needs a Claude key/);
-  assert.equal((await coverChecksRuntime([{ ...waiting, enabled: true }])).toggle.disabled, false);
+  assert.deepEqual([off.toggle.disabled, off.why.hidden], [true, false]);
+  assert.match(off.why.textContent, /needs a Claude key/);
+  const on = await coverChecksRuntime([{ ...waiting, enabled: true }]);
+  assert.deepEqual([on.toggle.disabled, on.why.hidden], [false, true]);
 });
 
 test('a started search shows its progress and money, and has the button that stops it', async () => {

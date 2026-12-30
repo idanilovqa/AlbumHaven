@@ -362,8 +362,12 @@ def get_cover_checks(request: Request) -> Response:
     waiting = settings["missing"], settings["unsettled"] + settings["asked"], existing
     albums, cost_limit = offered_scope(config, *waiting)
     share = existing.wrong_share
+    # Each group's part of the expected cost, which they add up to.
+    by_group = {"missing": (settings["missing"], 0), "unsettled": (0, settings["unsettled"]), "asked": (0, settings["asked"]),
+                "existing": (0, 0, existing)}
     return JSONResponse({**settings, "existing": {**asdict(existing), "wrong_share": None if share is None else float(share)},
                          "available": covers_are_judged(config), "expected_usd": round(float(waiting_cost(*waiting)), 2),
+                         "expected_by_group": {name: round(float(waiting_cost(*counts)), 2) for name, counts in by_group.items()},
                          "highest_usd": round(float(highest_waiting_cost(config, *waiting)), 2),
                          "offer": {"albums": albums, "cost_limit_usd": cost_limit}})
 

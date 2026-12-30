@@ -78,6 +78,7 @@ test('a selected write is assessed once and shows a hollow small Undo, the heigh
   assert.match(button, /ui-button--quiet/);
   assert.match(button, /ui-button--small/);
   assert.match(button, /aria-label="Undo this write"/);
+  assert.match(h.html(), /<svg class="ui-icon ui-button__icon"[^>]*>.*?<\/svg>Undo<\/span>/, 'its pictogram says what it takes back');
   assert.doesNotMatch(button, /disabled/);
   assert.doesNotMatch(button, /ui-button--primary/);
   // Selecting it again, or another entry and back, never asks the server again.
@@ -235,6 +236,7 @@ test('a whole write: Undo counts what went back, one read at a time, and ends as
   assert.deepEqual(h.timers.map(timer => timer.pause), [2000]);
   await h.timers[0].run();
   assert.match(h.html(), /Undoing… 120 of 345/);
+  assert.match(undoButton(h.html()), /ui-button--progress[^>]*--ui-button-progress:34\.8%/, 'the button fills with its count');
   assert.match(h.html(), /Files are being written\./, 'it says why it stands still');
   assert.equal(h.timers.length, 2, 'the next read waits for this one');
   assert.deepEqual(h.queueRefreshes, []);
@@ -252,7 +254,7 @@ const newActivity = /New activity is available/;
 test('an Undo is no news to refresh for: its own entries are listed, and only activity from elsewhere still says so', async () => {
   const h = setup({ assess: { 'tags:41': [200, { state: 'ready', questions: [] }] }, undo: [[200, { undone: true }]] });
   await h.select('e41');
-  h.server.onUndo = () => { h.server.revision = '1:9:0'; h.status('1:8:0'); assert.doesNotMatch(h.html(), newActivity, 'while it runs'); };
+  h.server.onUndo = () => { assert.match(undoButton(h.html()), /ui-button--progress[^>]*aria-busy="true"/, 'one write has no count: it spins'); h.server.revision = '1:9:0'; h.status('1:8:0'); assert.doesNotMatch(h.html(), newActivity, 'while it runs'); };
   h.server.onList = () => { h.status('1:9:0'); assert.match(h.html(), />Undone</); assert.doesNotMatch(h.html(), newActivity, 'while its entries are read'); };
   await h.click();
   assert.match(h.html(), />Undone</);

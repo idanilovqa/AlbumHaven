@@ -93,6 +93,10 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
       const shown = await box(undo);
       expect(shown.height, 'the small size, as the Undone badge').toBe(26);
       expect(shown.background, 'hollow, like Cancel').toBe('rgba(0, 0, 0, 0)');
+      const middle = locator => locator.evaluate(node => { const { top, height, width } = node.getBoundingClientRect(); return { at: top + height / 2, width }; });
+      const [button, icon] = [await middle(undo), await middle(undo.locator('svg.ui-button__icon'))];
+      expect(icon.width).toBe(16);
+      expect(Math.abs(icon.at - button.at), 'its pictogram sits in the middle').toBeLessThanOrEqual(0.75);
       expect(shown.left).toBeGreaterThanOrEqual(0);
       expect(shown.right).toBeLessThanOrEqual(shown.width);
 
@@ -127,6 +131,10 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
       await expect(going).toBeDisabled();
       const shown = await box(going);
       expect(shown.height, 'one line, as before').toBe(height);
+      const look = await going.evaluate(node => { const style = getComputedStyle(node);
+        return { opacity: style.opacity, fills: style.backgroundSize }; });
+      expect(look.opacity, 'it works, so it does not look switched off').toBe('1');
+      expect(look.fills, '120 of 345').toBe('34.8% 2px, 34.8% 100%');
       expect(shown.right).toBeLessThanOrEqual(shown.width);
       const waiting = await box(page.locator('#detail .on-page-alert', { hasText: waits }));
       expect(waiting.right, 'why it stands still, inside the page').toBeLessThanOrEqual(waiting.width);

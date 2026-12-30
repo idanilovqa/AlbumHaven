@@ -33,7 +33,8 @@ from music_app.services.library_file_changes import FileChange, FileChangeConfli
 from music_app.services.log_history_postgres import APPEND_CTE, append_many, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.library_reachability import MISSING_DELETED, missing_reason_for_path
-from music_app.services.musicbrainz_file_steps import FileStepFailed, finish_step, plan_removal, record_step
+from music_app.services.musicbrainz_file_steps import (
+    FileStepFailed, finish_step, follow_file_step, plan_removal, record_step)
 from music_app.services.musicbrainz_file_conversion_steps import FileConversion
 from music_app.services.musicbrainz_history_undo import UNDONE_MARK_CTE
 from music_app.services.one_file_levels_postgres import file_identity, unchanged_since
@@ -391,7 +392,6 @@ class OneFileSteps(FileConversion):
                  file_changes=None, recount: Callable[[str], None] | None = None,
                  read_entry: Callable[[Path, tuple[str, str]], Mapping[str, object]] | None = None,
                  queue_drain: Callable[[], object] | None = None) -> None:
-        from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
         from music_app.services.postgres_connections import leased_connection
 
         self._config = config
@@ -410,7 +410,7 @@ class OneFileSteps(FileConversion):
         self._queue_reconcile = queue_reconcile
         # After a commit that changed an album: published before the Gallery took in a scan, it stays journaled, and
         # this brings it there.
-        self._queue_drain = queue_drain or (lambda: queue_journaled_relation_drain(config))
+        self._queue_drain = queue_drain or (lambda: follow_file_step(config))
         self._ffmpeg = ffmpeg
         self._cut, self._length, self._tag = cut, length, tag
         self._convert = convert or convert_album

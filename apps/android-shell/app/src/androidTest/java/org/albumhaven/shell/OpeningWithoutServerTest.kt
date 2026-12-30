@@ -47,12 +47,14 @@ class OpeningWithoutServerTest {
     @Test
     fun ftcShell031ASavedLibraryOpensWithItsLineAndTheLineGoesByItself() {
         val before = phone.launch().also { scenario = it }
+        waitStarted(before)
         savePage(before, "/")
         before.close()
 
         phone.setServerGone(true)
         val app = phone.launch().also { scenario = it }
         assertFromPhone(app)
+        waitStarted(app)
         phone.waitShowing(app, "the line in the header") { phone.visible(app, LINE, "Server unavailable") }
         phone.picture("opening-saved-page")
         assertFalse("a Retry button", phone.visible(app, "button", "Retry"))
@@ -72,6 +74,7 @@ class OpeningWithoutServerTest {
     @Test
     fun ftcShell033ASlowServerIsNeverCalledUnavailable() {
         val before = phone.launch().also { scenario = it }
+        waitStarted(before)
         savePage(before, "/")
         // The album and its artist's page, seen once, are kept too.
         phone.openAlbum(phone.screen(before), RealServerPhone.SHORT_TRACK)
@@ -84,6 +87,7 @@ class OpeningWithoutServerTest {
             val app = phone.launch().also { scenario = it }
             assertFromPhone(app)
             noteLine(app)
+            waitStarted(app)
             phone.js(app, ASK_BOTH)
             Thread.sleep(SLOW_WATCH_MS)
             assertEquals("the server's answers while it is slow", "health 200, account none", phone.js(app, "window.askedBoth"))
@@ -108,17 +112,18 @@ class OpeningWithoutServerTest {
     }
 
     /**
-     * FTC-SHELL-032: the opening with no saved page, as the first one or after signing out. The app's
+     * FTC-SHELL-032: the first opening, with nothing of the page on the phone, its worker included. The app's
      * own screen says "Can't connect to the server" with Retry, a press changes nothing around the
      * button, and once the server is back a tap opens the library.
      */
     @Test
     fun ftcShell032WithoutASavedPageTheAppsOwnRetryOpensTheLibrary() {
         val before = phone.launch().also { scenario = it }
-        phone.js(before, "AlbumHavenAppCopy.forget().then(() => { window.copyForgotten = true; }); true")
-        phone.waitShowing(before, "the saved page deleted") { phone.js(before, "window.copyForgotten === true") == true }
-        // Gone before the app closes: leaving the screen would save the page anew.
+        waitStarted(before)
+        // Gone first: the page saves itself anew whenever the server lets it.
         phone.setServerGone(true)
+        phone.js(before, FORGET_PAGE)
+        phone.waitShowing(before, "the page and its worker gone from the phone") { phone.js(before, "window.pageForgotten") == true }
         before.close()
 
         val app = ActivityScenario.launch(ShellActivity::class.java).also { scenario = it }
@@ -163,6 +168,8 @@ class OpeningWithoutServerTest {
     @Test
     fun ftcShell030RetryShowsOnlyTheAppsPressedColourAndATapReconnects() {
         val app = phone.launch().also { scenario = it }
+        // The page's own start would take the start screen away again.
+        waitStarted(app)
         phone.setServerGone(true)
         showFailedStart(app)
         val button = phone.placeOnScreen(phone.screen(app), RETRY)
@@ -184,7 +191,12 @@ class OpeningWithoutServerTest {
         phone.waitLibraryLoadedAnew(phone.screen(app), "startScreenOfTest")
         val waited = phone.js(app, "Number(sessionStorage.getItem('retryAsked')) - Number(sessionStorage.getItem('retryTapped'))") as Number
         assertTrue("the server was asked ${waited.toLong()} ms after the tap", waited.toLong() in 0..1_000)
-        phone.waitShowing(app, "the start screen gone") { phone.js(app, "document.querySelector('[data-startup-progress]').hidden") == true }
+        waitStarted(app)
+    }
+
+    /** The library itself shows: the page's start screen is gone from above it. */
+    private fun waitStarted(app: ActivityScenario<ShellActivity>) = phone.waitShowing(app, "the start screen gone") {
+        phone.js(app, "document.querySelector('[data-startup-progress]').hidden") == true
     }
 
     private fun shown(app: ActivityScenario<ShellActivity>, id: Int): Boolean {
@@ -320,6 +332,15 @@ class OpeningWithoutServerTest {
     private companion object {
         const val RETRY = "[data-startup-retry]"
         const val LINE = "#app-copy-offline-notice"
+
+        /** The kept page, the shell's note of it, and the worker that keeps it. */
+        const val FORGET_PAGE = """(() => {
+          void AlbumHavenAppCopy.forget()
+            .then(() => navigator.serviceWorker.getRegistration('/'))
+            .then((worker) => worker?.unregister())
+            .then(() => { window.pageForgotten = true; });
+          return true;
+        })()"""
 
         /** What the slow server answers within 8 s, asked as the page's own checks ask. */
         const val ASK_BOTH = """(() => {

@@ -1358,14 +1358,19 @@ def _copy_seconds(track: Track) -> int:
     return safe_int(getattr(track, "duration_seconds", None)) or 0
 
 
-def _copy_position(track: Track) -> tuple[int, int, str] | None:
+def _copy_position(track: Track, discs: dict[str, int | None]) -> tuple[int, int, str] | None:
+    """Where the track is in its album. ``discs`` keeps the disc each folder names: its songs share one answer."""
     track_number = safe_int(getattr(track, "track_number", None))
     title = _normalized_duplicate_card_text(getattr(track, "title", None))
     if track_number is None or not title:
         return None
     # Sibling disc folders are discs of one album, whatever their files' tags say: a file in one is at its
     # folder's disc, so only another file of that disc can be its copy. The tag counts outside a disc folder.
-    disc_number = disc_folder_number(getattr(track, "path", None))
+    path = str(getattr(track, "path", None) or "")
+    folder = os.path.dirname(path)
+    if folder not in discs:
+        discs[folder] = disc_folder_number(path)
+    disc_number = discs[folder]
     if disc_number is None:
         disc_number = safe_int(getattr(track, "disc_number", None)) or 1
     return (disc_number, track_number, title)
@@ -1389,8 +1394,9 @@ def _same_folder_copy_groups(folder: str, tracks: list[Track]) -> list[tuple[str
     by_position: dict[tuple[int, int, str], list[Track]] = {}
     unplaced: list[Track] = []
     image_candidates: list[Track] = []
+    discs: dict[str, int | None] = {}
     for track in tracks:
-        position = _copy_position(track)
+        position = _copy_position(track, discs)
         (by_position.setdefault(position, []) if position else unplaced).append(track)
         if _copy_seconds(track) and (position is None or position[2] == album_title):
             image_candidates.append(track)

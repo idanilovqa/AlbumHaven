@@ -57,6 +57,9 @@ def test_a_round_is_bounded_however_many_albums_wait():
     catalog = _Catalog(albums, albums, [{**album, "pictures": []} for album in albums])
     _run(catalog, answers=set())
     assert len(catalog.stored) == len(catalog.shop_stored) == release_covers.PICTURES_PER_ROUND
+    assert catalog.found == []  # known pictures come before the slow searches
+    catalog = _Catalog([], [], [{**album, "pictures": []} for album in albums])
+    _run(catalog, answers=set())
     assert len(catalog.found) == release_covers.SEARCHES_PER_ROUND
 
 

@@ -63,7 +63,8 @@ def store_release_covers(
         return lambda: catalog.save_cover(album["id"], url)
 
     work = [(store_album_picture, album) for album in catalog.pictures_to_store(PICTURES_PER_ROUND)]
-    work += [(find_missing, album) for album in catalog.releases_needing_covers(SEARCHES_PER_ROUND)]
+    if len(work) < PICTURES_PER_ROUND:  # a search takes far longer than a picture: known pictures come first
+        work += [(find_missing, album) for album in catalog.releases_needing_covers(SEARCHES_PER_ROUND)]
     work += [(store_shop_picture, link) for link in catalog.shop_pictures_to_store(PICTURES_PER_ROUND)]
     with ThreadPoolExecutor(AT_ONCE, thread_name_prefix="release-cover") as pool:
         waiting = [pool.submit(step, item) for step, item in work]

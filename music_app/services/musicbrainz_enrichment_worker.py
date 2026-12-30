@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 
+from music_app.services import album_separation_drain
 from music_app.services import foreground_requests
 from music_app.services.enrichment_job_leases import RENEW_SECONDS, EnrichmentLeaseRepository, lane_at_work
 from music_app.services.gallery_projection_postgres import (
@@ -50,6 +51,7 @@ class MusicBrainzEnrichmentWorker:
         logger=None,
         concurrency: int = 1,
         after_busy_pass: Callable[[], object] | None = None,
+        after_join: Callable[[], object] | None = None,
         leases: EnrichmentLeaseRepository | None = None,
         renew_seconds: float = RENEW_SECONDS,
     ) -> None:
@@ -75,6 +77,7 @@ class MusicBrainzEnrichmentWorker:
         self._set_provider_cooldown = set_provider_cooldown or (lambda _seconds: None)
         self._logger = logger or logging.getLogger(__name__)
         self._after_busy_pass = after_busy_pass
+        self._after_join = after_join
         self._leases = leases
         self._renew_seconds = float(renew_seconds)
         self._stopping, self._woken = asyncio.Event(), asyncio.Event()
@@ -110,6 +113,9 @@ class MusicBrainzEnrichmentWorker:
             if not result.get("processed"):
                 break
             summary["processed"] += 1
+            if result.get("joins") and self._after_join is not None:
+                # Not at the end of the pass: each job behind this one asks MusicBrainz, a second a request.
+                await asyncio.to_thread(self._after_join)
             state = str(result.get("state") or "")
             if state in summary:
                 summary[state] += 1
@@ -408,6 +414,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
             cooldown_seconds=seconds,
         ),
         after_busy_pass=lambda: _publish_after_pass(config),
+        after_join=lambda: album_separation_drain.queue_drain(config),
         leases=EnrichmentLeaseRepository(config),
     )
 

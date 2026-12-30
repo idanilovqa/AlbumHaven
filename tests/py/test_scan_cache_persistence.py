@@ -3381,7 +3381,12 @@ def test_track_upsert_retires_only_vacated_albums_in_same_connection(
     if expected is None:
         assert retirement == []
     else:
-        (carry_sql, carry_params), (delete_sql, delete_params) = retirement
+        # The read of the choices deletes only what holds nothing (`bare_ids`): here nothing, each album holds ratings.
+        (choices_sql, choices_params), (carry_sql, carry_params), (delete_sql, delete_params) = retirement
+        assert choices_sql.startswith("with emptied as materialized")
+        assert "emptied.id = any(%(bare_ids)s::bigint[])" in choices_sql
+        assert choices_params == {
+            "album_ids": expected["album_ids"], "successor_ids": expected["successor_ids"], "bare_ids": []}
         assert "insert into app.album_ratings" in carry_sql
         assert "delete from library.local_albums" in delete_sql
         assert carry_params == delete_params == expected

@@ -501,6 +501,13 @@ test('Write to files writes all as a background run: the button counts it, its c
     rows: 14, failed: 1 }));
   assert.deepEqual([partly.statusLabel, partly.byline], ['Partly written', '1 album not written, 13 of 14 changes written'],
     'a failure leads the line, so a narrow drawer still shows it');
+  const brokeOff = JSON.parse(context.buildMusicBrainzWriteCardHtml({ ...context.getMusicBrainzWriteRuns()[0], written: 3,
+    rows: 14, broke_off: true }));
+  assert.deepEqual([brokeOff.statusLabel, brokeOff.byline, brokeOff.stateClass],
+    ['Partly written', '3 of 14 changes written', 'is-failed'], 'a run that broke off is not told as written');
+  context.setEditsQueueWriteRun({ ...running, id: 'r2' });
+  context.setEditsQueueWriteRun({ ...running, id: 'r2', written: 3, running: false, broke_off: true });
+  assert.deepEqual(toasts.at(-1), ['warning', 'Wrote 3 of 7 changes to files.']);
 });
 
 test('bounded interaction: a poll while files are written reads the run once, keeps one timer and repaints only the button, however many rows are listed', async () => {
@@ -3700,6 +3707,17 @@ test('a loose track\'s tag found by sound says so beside its change, one found b
   const change = (extra) => text(context.editsQueueTableRow({ ...row, id: 'r1', ...extra }).cells.change);
   assert.match(change({ found_by: 'sound' }), /→ Harbour Glass Found by sound$/);
   assert.match(change({}), /→ Harbour Glass$/);
+});
+
+test('a loose track\'s tag that was not written says why beside its change, as a folder that stayed does', () => {
+  const { context } = queueContext({});
+  const row = { id: 'r1', field: 'title', label: 'Title', disc_number: 0, track_number: 0, current_value: 'Harbuor Glass',
+    proposed_value: 'Harbour Glass', kind: 'loose_track', mode: 'review', state: 'approved', source: 'musicbrainz',
+    track_title: 'Harbuor Glass', local_track_id: 7 };
+  const change = (extra) => context.editsQueueTableRow({ ...row, ...extra }).cells.change;
+  const alert = context.window.AlertComponent.buildSmallAlertHtml({ severity: 'warning', message: 'Its file is in use.' });
+  assert.ok(!change({}).includes('edits-queue-change'));
+  assert.ok(change({ reason: 'Its file is in use.' }).includes(alert));
 });
 
 test('a loose track\'s title is listed under Loose Tracks by its track, counted in tracks, with Applied and Undo', async () => {

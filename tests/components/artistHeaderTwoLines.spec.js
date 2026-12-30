@@ -131,7 +131,7 @@ function expectTwoLines(seen, artist) {
   expect(country.cut, 'the country is never cut').toBe(false);
   for (const item of [seen.info, country]) expect(Math.abs(item.centre - seen.name.centre)).toBeLessThanOrEqual(1);
   // Line two: the count directly under the name's start, a fat dot and only the top genre.
-  expect(seen.line.labels, 'line two carries only the top genre').toEqual([context.artist_musicbrainz.genres[0]]);
+  expect(seen.line.labels, 'line two carries only the top genre').toEqual([context.artist_musicbrainz.genres[0].toLowerCase()]);
   expect(seen.genreCount).toBe(1);
   expect(seen.count.text).toBe(`${context.albumCount} albums`);
   expect(Math.abs(seen.count.left - seen.name.left), 'the count starts under the name').toBeLessThanOrEqual(1);
@@ -221,7 +221,7 @@ for (const artist of ['ranked', 'crowded']) {
   test(`desktop artist line two shows one fat dot and only the top genre (${artist})`, async ({ page }) => {
     const seen = await desktopSummary(page, { width: 1280, artist });
     expect(seen.total, 'the header renders one genre').toBe(1);
-    expect(seen.shown).toEqual([DESKTOP_ARTISTS[artist].artist_musicbrainz.genres[0]]);
+    expect(seen.shown).toEqual([DESKTOP_ARTISTS[artist].artist_musicbrainz.genres[0].toLowerCase()]);
     expect(seen.dots, 'exactly one fat dot, before the genre').toEqual(['gallery-bar__artist-genres::before']);
     expect(seen.lead, 'the dot and its spacing sit between the count and the genre').toBeGreaterThan(12);
     expect(seen.cut, 'the genre ends before the buttons and is never cut').toEqual([]);

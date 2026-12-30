@@ -142,21 +142,19 @@ def test_the_fill_of_a_large_queue_is_told_with_its_time(monkeypatch, capsys):
         changes = connection.execute(
             "select count(*) as n from library.local_album_musicbrainz_correction_rows").fetchone()["n"]
         connection.execute("analyze")
-    laps, open_batch = [], both_sections.fill_batch
-
-    def timed(*args, **kwargs):
-        began = time.perf_counter()
-        batch = open_batch(*args, **kwargs)
-        laps.append(time.perf_counter() - began)
-        return batch
-
-    monkeypatch.setattr(both_sections, "fill_batch", timed)
-    began = time.perf_counter()
+    locked, ended, open_batch = [], [], both_sections.fill_batch
+    # What an Approve or an Undo may wait for: from the lock, taken right before a batch, to the end of its transaction,
+    # after which the fill steps aside for the next.
+    monkeypatch.setattr(both_sections, "fill_batch", lambda *args, **kwargs: (
+        locked.append(time.perf_counter()), open_batch(*args, **kwargs))[1])
+    monkeypatch.setattr(store.foreground_requests, "step_aside", lambda: ended.append(time.perf_counter()))
     _fill(setup_url, repository)
-    took = time.perf_counter() - began
+    ended.append(time.perf_counter())
+    took = ended[-1] - ended[0]
+    laps = [end - start for start, end in zip(locked, ended[1:], strict=True)]
     added = len(_groups(setup_url, "section = 'both'"))
     with capsys.disabled():
         print(f"\n[queue-both-sections] {MANY} albums, {changes} changes: fill {took:.2f} s in {len(laps)} batches,"
-              f" longest {max(laps) * 1000:.1f} ms; {added} groups added", flush=True)
+              f" the lock held {max(laps) * 1000:.1f} ms at most; {added} groups added", flush=True)
     assert _headings(service) == _standing(setup_url)
     assert len(laps) <= MANY // both_sections.FILL_ALBUMS + 4

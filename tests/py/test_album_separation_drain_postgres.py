@@ -90,6 +90,71 @@ def test_the_pass_takes_the_locks_saves_wait_for_only_for_albums_it_changes(libr
         assert _drain(connection) == [] and _due(connection, library_id) == set()
 
 
+def _inventory_changes(connection, library_id):
+    """The library's inventory revision, and the revisions its change events named to open pages."""
+    revision = connection.execute("""select coalesce(metadata ->> 'inventory_mutation_revision', '0')::int as revision
+        from library.libraries where id = %s""", (library_id,)).fetchone()["revision"]
+    named = connection.execute("""select refs -> 'inventory_revisions' as revisions from library.change_events
+        where library_id = %s and 'inventory' = any(kinds) order by revision""", (library_id,)).fetchall()
+    return revision, [int(value) for row in named for value in row["revisions"] or ()]
+
+
+def test_open_pages_hear_of_the_albums_a_pass_changed_once_and_of_nothing_else(library):  # noqa: F811
+    from music_app.services.gallery_membership_catch_up import ANNOUNCE_CONFIG_KEY
+
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    announced = []
+    with isolatedPostgres._connect(setup_url) as connection, isolatedPostgres._connect(setup_url) as reader:
+        def announce(revision, album_keys):
+            # Told once it is committed: another connection reads the revision already.
+            announced.append((revision, {key.split("::part::")[0] for key in album_keys},
+                              _inventory_changes(reader, library_id)[0]))
+            reader.rollback()
+
+        config = {**OFF, ANNOUNCE_CONFIG_KEY: announce}
+        before, named_before = _inventory_changes(connection, library_id)
+        assert len(_drain(connection, config)) == 1
+        revision, named = _inventory_changes(connection, library_id)
+        assert revision == before + 1 and named[len(named_before):] == [revision]
+        assert announced == [(revision, {solenium["album_key"]}, revision)]
+
+        # Decided again with the same outcome: no page reads anything again.
+        connection.execute("select library.queue_album_separation(array[%s]::bigint[], array[%s]::bigint[])",
+                           (library_id, solenium["id"]))
+        connection.commit()
+        assert _drain(connection, config) == [] and _due(connection, library_id) == set()
+        assert _inventory_changes(connection, library_id) == (revision, named) and len(announced) == 1
+
+
+def test_in_the_worker_web_hears_of_the_changed_albums_with_their_transaction(library, monkeypatch):  # noqa: F811
+    import json
+    from types import SimpleNamespace
+
+    from music_app.services import (
+        gallery_projection_postgres, musicbrainz_corrections_postgres, relation_projection_postgres,
+        scoped_relation_projection)
+    from music_app.services.gallery_membership_catch_up import ANNOUNCE_CONFIG_KEY, INVENTORY_REVISION_ANNOUNCEMENT
+    from music_app.worker.listener import WEB_CHANNEL
+
+    setup_url, library_id, _root_id, _albums = library
+    monkeypatch.setattr(scoped_relation_projection, "publish_affected_relation_projection", lambda _c, **_values: None)
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda *_a, **_k: None)
+    monkeypatch.setattr(musicbrainz_corrections_postgres, "request_correction_refresh", lambda *_a, **_k: None)
+    monkeypatch.setattr(relation_projection_postgres, "_connect", isolatedPostgres._connect)
+    in_process = []
+    config = {**OFF, "ALBUM_HAVEN_APP_DATABASE_URL": setup_url,
+              ANNOUNCE_CONFIG_KEY: lambda revision, _keys: in_process.append(revision)}
+    with isolatedPostgres._connect(setup_url) as web:
+        web.autocommit = True
+        web.execute(f"listen {WEB_CHANNEL}")
+        separation.run_drain_job(SimpleNamespace(
+            config=config, checkpoint=lambda: None, progress=lambda **_values: None))
+        heard = [json.loads(notice.payload) for notice in web.notifies(timeout=5, stop_after=1)]
+        assert heard == [{"kind": INVENTORY_REVISION_ANNOUNCEMENT, "revision": _inventory_changes(web, library_id)[0]}]
+    assert in_process == [], "the worker tells web through Postgres, not its own process"
+
+
 def test_the_locks_are_let_go_between_a_few_albums(library, monkeypatch):  # noqa: F811
     setup_url, library_id, _root_id, _albums = library
     monkeypatch.setattr(separation, "LOCKED_ALBUMS", 2)

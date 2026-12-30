@@ -41,8 +41,8 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
   await stepLogger.step('An album with a stored release shows it, its band and its Discogs release', async () => {
     await musicBrainzInfoActions.open(scenes.stored, EDIT);
     expect(await musicBrainzInfoActions.read()).toEqual({
-      headings: ['MusicBrainz', 'Connected Resources', 'Discogs'],
-      lines: [`Release: ${title(stored)}`, `This album belongs to ${BAND}`, stored.title, `Release: ${title(discogs.stored)}`],
+      headings: ['MusicBrainz', 'Connected Resources'],
+      lines: [`Release: ${title(stored)}`, `This album belongs to ${BAND}`, stored.title, discogs.stored.title],
       alerts: [], candidates: [], reference: stored.release, helper: expect.any(String), saveEnabled: false,
     });
     // The field holds a release's ID, so its link opens the release's page, never a release group's.
@@ -77,8 +77,8 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
   await stepLogger.step('An album known only to Discogs shows its Discogs release', async () => {
     await musicBrainzInfoActions.open(scenes.discogs, ADD);
     expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining({
-      headings: ['Add MusicBrainz release', 'Discogs'],
-      lines: [`This album belongs to ${BAND}`, `Release: ${title(discogs.only)}`], alerts: [NO_RELEASE],
+      headings: ['Add MusicBrainz release', 'Connected Resources'],
+      lines: [`This album belongs to ${BAND}`, discogs.only.title], alerts: [NO_RELEASE],
     }));
     await musicBrainzInfoActions.closeDialog();
   });

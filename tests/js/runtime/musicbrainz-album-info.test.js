@@ -441,7 +441,7 @@ test('a page that does not connect says why, and only a second save keeps it', a
 test('the form lists every connected resource as the Problematic Files panel does, without its actions', async () => {
   const web_page = { url: 'https://shop.example/lights', site: 'shop.example', proves_album: true };
   const resources = [
-    { source: 'discogs', reference: '4411', url: 'https://www.discogs.com/release/4411', site: 'discogs.com', title: 'Harbour Lights',
+    { source: 'discogs', reference: '4411', url: 'https://www.discogs.com/release/4411', site: 'Discogs', title: 'Harbour Lights',
       how: 'found by the app', removable: false, tag_source: true, tag_source_by: 'app', has_tracks: true },
     { source: 'web', reference: web_page.url, url: web_page.url, site: 'shop.example', title: 'Harbour Lights at the shop',
       how: 'chosen by you', removable: true, tag_source: false, has_tracks: true }];

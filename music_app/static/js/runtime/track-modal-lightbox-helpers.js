@@ -1970,22 +1970,12 @@ function attachModalEvents() {
   });
   document.addEventListener('keydown', handleModalEscapeKeydown, true);
   document.addEventListener('keydown', (event) => {
-    const lightboxEls = getLightboxElements();
-    if (!lightboxEls.overlay || lightboxEls.overlay.hidden) return;
-    if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      const controls = Array.from(lightboxEls.overlay.querySelectorAll?.('button, [href], input, select, textarea, [tabindex]') || [])
-        .filter(control => !control.hidden && !control.disabled && control.tabIndex >= 0
-          && !control.closest?.('[hidden], [inert]') && control.getClientRects().length > 0);
-      const first = controls[0];
-      const last = controls[controls.length - 1];
-      if (!first) return;
-      const outside = !lightboxEls.overlay.contains(document.activeElement);
-      if (outside || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-      }
+    if (event.key === 'Tab') {
+      if (typeof keepTabInWindow === 'function') keepTabInWindow(event);
       return;
     }
+    const lightboxEls = getLightboxElements();
+    if (!lightboxEls.overlay || lightboxEls.overlay.hidden) return;
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
       stepLightbox(-1);

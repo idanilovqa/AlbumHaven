@@ -76,7 +76,10 @@ def test_connection_pool_prewarm_is_bounded_to_one_released_lease_per_warm_pool(
     # and a save's other pools one.
     assert [pool.options["min_size"] for pool in _FakePool.created] == [0] * 10
     assert [pool.min_size for pool in _FakePool.created] == [2, 2, 2, 2, 2, 3, 1, 1, 1, 1]
-    assert [pool.options["max_lifetime"] for pool in _FakePool.created] == [600] * 5 + [0] + [600] * 4
+    # A save's own connections, at both depths, live longer: a new one plans the save's large statements again.
+    assert [pool.options["max_lifetime"] for pool in _FakePool.created] == (
+        [600] * 5 + [0] + [3600] * 2 + [600] * 2
+    )
     for pool in _FakePool.created:
         assert pool.options["max_waiting"] == 32
         assert pool.options["timeout"] == 30

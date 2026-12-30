@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [js, components-1, components-2, components-3]
+        part: [js, components-1, components-2, components-3, components-4]
     runs-on: ${{ matrix.part == 'js' && 'ubuntu-latest' || 'windows-2025' }}
     timeout-minutes: 45
     defaults:
@@ -20,7 +20,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: git config --global core.autocrlf false && git checkout -q -f bf89a995f926fe9e2cdff5c5487cf606ec370f77
+      - run: git config --global core.autocrlf false && git checkout -q -f 5cc4f5a83b016ff28e669d7770df5be91fe789c2
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -55,4 +55,11 @@ jobs:
           PLAYWRIGHT_CHROME_EXECUTABLE: ${{ steps.chrome.outputs.chrome-path }}
           PLAYWRIGHT_PYTHON: ${{ env.pythonLocation }}\python.exe
           PART: ${{ matrix.part }}
-        run: node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js --shard="${PART#components-}/3"
+        run: node node_modules/@playwright/test/cli.js test --config=playwright.component.config.js --shard="${PART#components-}/4"
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() && matrix.part != 'js' }}
+        with:
+          name: pictures-${{ matrix.part }}
+          path: test-results/**/*.png
+          if-no-files-found: ignore
+          retention-days: 3

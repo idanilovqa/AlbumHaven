@@ -97,6 +97,10 @@ svg.album-details-service-link__icon { fill: none; stroke: currentColor; stroke-
 .album-details-service-link--web { min-width: 0; max-width: min(100%, max(50% - 8px, 120px)); }
 /* Dark marks on a clear ground stay visible on dark themes. */
 .album-details-service-link--web img { background: #fff; }
+/* These marks are too light for a white or light ground: they stand on a dark one in every theme. */
+.album-details-service-link--web img:is([src$="/melon-favicon-16.png"], [src$="/muziekweb-favicon-32.png"], [src$="/spotify-icon-green.svg"], [src$="/yandex-favicon-32.png"]) { background: #17202b; }
+/* White on a mid-grey tile of its own: the tile a little darker, so the mark reads. */
+.album-details-service-link--web img[src$="/itunes-favicon-16.png"] { filter: brightness(.85) contrast(1.3); }
 .album-details-service-link--web .album-details-service-link__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .album-details-service-link:is(:hover, :focus-visible) .album-details-service-link__label { text-decoration: underline; }
 /* The source of a text: small and dimmed beside it, its whole name shown, its icon level with the first line. A finger gets

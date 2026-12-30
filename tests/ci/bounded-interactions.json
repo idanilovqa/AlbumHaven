@@ -1546,6 +1546,21 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/album-details-components.js#syncAlbumDetailsFacts",
+      "action": "\"more\" or \"less\" on a list of the open album's facts: shows or hides what is already drawn, one listener per block",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-details-components.js#syncAlbumDetailsFacts:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-details-components.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/album-details-components.js#watchAlbumDetailsTitle",
       "action": "fit the open album's title again when its header gets another width: one title, one observer",
       "entrypoints": [

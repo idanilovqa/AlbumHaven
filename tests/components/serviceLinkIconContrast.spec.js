@@ -47,22 +47,23 @@ for (const [theme, [mode, panel, ink]] of Object.entries(THEMES)) {
           const image = new Image(); image.src = source;
           try { await image.decode(); } catch { found.push(`not loaded: ${source}`); continue; }
           const canvas = Object.assign(document.createElement('canvas'), { width: 32, height: 32 });
-          const context = canvas.getContext('2d'); context.drawImage(image, 0, 0, 32, 32);
+          const context = canvas.getContext('2d'); context.filter = style.filter; context.drawImage(image, 0, 0, 32, 32);
           const pixels = context.getImageData(0, 0, 32, 32).data;
           // An image has its own ground only where it is given one (a web site's icon stands on white).
           const own = rgb(style.backgroundColor);
           const ground = node.tagName === 'IMG' && own[3] !== 0 ? own.slice(0, 3) : hex(backdrop);
-          const inverted = /invert\(1\)/.test(style.filter);
-          let seen = 0; let clear = 0;
-          for (let at = 0; at < pixels.length; at += 4) {
-            if (pixels[at + 3] < 128) continue;
-            seen += 1;
-            const colour = [pixels[at], pixels[at + 1], pixels[at + 2]].map((v) => (inverted ? 255 - v : v));
-            if (ratio(colour, ground) >= 3) clear += 1;
+          const drawn = [];
+          for (let at = 0; at < pixels.length; at += 4) if (pixels[at + 3] >= 128) drawn.push([...pixels.slice(at, at + 3)]);
+          const clear = drawn.filter((colour) => ratio(colour, ground) >= 3).length;
+          // A fifth of what is drawn stands out from the ground. An icon that fills its box covers that ground and brings
+          // its own, its commonest colour ("W" on a white tile): there the mark stands out, a twentieth of the box.
+          const shades = new Map();
+          for (const colour of drawn) { const key = colour.map((v) => v >> 4).join(); shades.set(key, [...(shades.get(key) || []), colour]); }
+          const [tile = [0, 0, 0]] = [...shades.values()].sort((a, b) => b.length - a.length)[0] || [];
+          const marked = drawn.length >= 0.9 * 32 * 32 ? drawn.filter((colour) => ratio(colour, tile) >= 3).length : 0;
+          if (!drawn.length || (clear / drawn.length < 0.2 && marked / drawn.length < 0.05)) {
+            found.push(`${source.split('/').pop()}: ${clear} of ${drawn.length} clear, ${marked} on its own tile`);
           }
-          // Its own ground must itself differ from the panel, or the mark must: a fifth of what is drawn, at least.
-          const tile = node.tagName === 'IMG' && own[3] !== 0 && ratio(ground, hex(backdrop)) >= 1.5;
-          if (!seen || (clear / seen < 0.2 && !(tile && clear > 0))) found.push(`${source.split('/').pop()}: ${clear} of ${seen} clear`);
         }
         return found;
       }, [LINKS, panel]);

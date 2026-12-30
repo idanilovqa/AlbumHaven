@@ -29,7 +29,8 @@ async function openAlbum(page, { width, listWidth }) {
   await page.addScriptTag({ content: 'window.escapeHtml = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;","\\"":"&quot;"}[c]));' });
   for (const file of ['button-component.js', 'runtime/gallery-main-components.js', 'runtime/alert-components.js',
     'runtime/compact-data-table.js', 'runtime/album-track-table.js', 'runtime/album-details-components.js']) await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
-  for (const file of ['appearance-backgrounds.css', 'mobile-layout.css', 'button-component.css', 'runtime/non-album-and-player.css', 'runtime/utilities.css',
+  // alert-components.css is the sheet every page loads: the document's own rules, such as no tap highlight, are in it.
+  for (const file of ['appearance-backgrounds.css', 'mobile-layout.css', 'button-component.css', 'runtime/alert-components.css', 'runtime/non-album-and-player.css', 'runtime/utilities.css',
     'runtime/album-track-table.css', 'runtime/album-details-components.css']) await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
 }
 

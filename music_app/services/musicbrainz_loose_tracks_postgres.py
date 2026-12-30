@@ -1,6 +1,7 @@
 """The stored side of loose-track matching (0761): the job's track, read by key, and its stored match."""
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from datetime import datetime
 

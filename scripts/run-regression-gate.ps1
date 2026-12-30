@@ -37,6 +37,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $env:PGCLIENTENCODING = 'UTF8'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
+# Run-only: this branch carries no built bundle, so the pages of this run are served from one built from its own sources.
+if (-not $ListFixtureProfiles) { Push-Location $repositoryRoot; try { node scripts/build-runtime-bundle.cjs; if ($LASTEXITCODE -ne 0) { throw 'bundle' } } finally { Pop-Location } }
 if ([string]::IsNullOrWhiteSpace($Pgbin)) { $Pgbin = "C:\PostgreSQL\$PostgresMajor\bin" }
 
 $gates = @{

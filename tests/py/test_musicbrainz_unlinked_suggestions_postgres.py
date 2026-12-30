@@ -110,3 +110,61 @@ def test_part_of_an_edition_in_another_order_keeps_its_group_and_is_suggested_un
     _run(monkeypatch, repository, ids, _outcome, at=NOW + timedelta(days=1))
     assert _decision(setup_url, "rel-cedar") == ("release", RELEASE, "automatic")
     assert _suggestions(setup_url, "rel-cedar") == []
+
+
+SECOND = "0e2e0975-0000-4000-8000-000000000002"
+
+
+def _undecided(context):
+    """Harbor Field is left undecided between two release groups."""
+    result = _outcome(context)
+    for album in result["albums"]:
+        if album["local_title"] == "Harbor Field":
+            album.update(local_track_count=9, candidates=[
+                {"release_group": {"id": GROUP, "title": "Another Name", "first_release_date": "1999"},
+                 "title_agreement": "exact", "year": 1999, "artist_name": "Amberline", "tracks_agree": 7,
+                 "release_track_count": 10},
+                {"release_group": {"id": SECOND, "title": "Harbor Fields", "first_release_date": None},
+                 "title_agreement": "partial", "year": 2004, "artist_name": None, "tracks_agree": None,
+                 "release_track_count": None}])
+    return result
+
+
+def _candidates(setup_url, album_key="rel-harbor"):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return [tuple(row.values()) for row in connection.execute(
+            "select suggestions.rank, release_group_mbid::text as mbid, groups.title, title_agrees, tracks_agree,"
+            " track_count, artist_name, release_track_count, release_year"
+            " from library.local_album_musicbrainz_release_suggestions suggestions"
+            " join integration.musicbrainz_release_groups groups on groups.mbid = release_group_mbid"
+            " where album_key = %s order by suggestions.rank", (album_key,)).fetchall()]
+
+
+def test_an_undecided_albums_candidates_are_stored_with_its_verdict_and_go_once_it_has_none(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, ids, _undecided)
+
+    assert _decision(setup_url, "rel-harbor")[0] == "unresolved", "a candidate decides nothing"
+    assert _candidates(setup_url) == [
+        # The release group another album of the band is decided to keeps what its own look-up stored.
+        (1, GROUP, "Amber Cedar", True, 7, 9, "Amberline", 10, 1999),
+        (2, SECOND, "Harbor Fields", False, None, 9, None, None, 2004)]
+    assert _candidates(setup_url, "rel-cedar") == [], "a decided album has none"
+
+    _run(monkeypatch, repository, ids, _outcome, at=NOW + timedelta(days=1))
+    assert _candidates(setup_url) == []
+
+
+def test_a_release_the_user_refused_is_no_candidate(monkeypatch):
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, ids, _undecided)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(
+            "insert into library.local_album_release_unlinks (library_id, album_key, unlinked_release_group_mbid,"
+            " unlinked_at, only_this_release) select library_id, album_key, %s, %s, true from library.local_albums"
+            " where album_key = 'rel-harbor'", (GROUP, NOW))
+        connection.commit()
+
+    _run(monkeypatch, repository, ids, _undecided, at=NOW + timedelta(days=1))
+
+    assert [(row[0], row[1]) for row in _candidates(setup_url)] == [(1, SECOND)]

@@ -246,6 +246,17 @@ export class UtilityProblematicFilesTab extends BasePage {
   // The line under a MusicBrainz tag, and the album's MusicBrainz look up.
   get detailMetaLines() { return this.page.locator('#utility-problematic-detail p.utility-detail-meta'); }
 
+  // The releases suggested for an album its look-up left undecided, each with its services' pages.
+  get releaseCandidateRows() {
+    return this.page.locator('#problematic-musicbrainz-release-candidates .compact-data-table-row');
+  }
+
+  releaseCandidateLinks(row) { return row.getByRole('link'); }
+
+  get pickMatchButton() {
+    return this.page.locator('#utility-problematic-detail').getByRole('button', { name: 'Pick a match in MusicBrainz Info', exact: true });
+  }
+
   get musicBrainzAlbumLookupButton() {
     return this.page.locator('#utility-problematic-detail').getByRole('button', { name: 'Search MusicBrainz for the album', exact: true });
   }

@@ -120,6 +120,7 @@ def test_an_entry_names_its_write_by_kind_and_ids_and_nothing_else_reads_as_one(
     assert parse_ref("tags:12") == ("tags", [12]) and parse_ref("steps:4,5") == ("steps", [4, 5])
     assert parse_ref("bonus_join:7") == ("bonus_join", [7])
     assert parse_ref("bonus_join:7,8") is None, "a join is one record"
+    assert parse_ref("release_choice:7") == ("release_choice", [7]) and parse_ref("release_choice:7,8") is None
     assert ref("cue_sheet", [3]) == "cue_sheet:3" and ref("steps", []) is None
     for value in ("tags:", "split:4", "tags:1;drop", "steps:4,", None, 12):
         assert parse_ref(value) is None

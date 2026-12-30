@@ -2,7 +2,7 @@
 // the real UI; an album whose release group MusicBrainz knows keeps the edition's tag; an undecided artist's tag and line
 // are short too. The albums are seeded before the app starts (musicbrainzIdentityFixture.js, SHORT_TAGS).
 import { expect, test } from '../support/baseFixtures.js';
-import { SHORT_TAGS } from '../helpers/musicbrainzIdentityFixture.js';
+import { RELEASE_CANDIDATES, SHORT_TAGS } from '../helpers/musicbrainzIdentityFixture.js';
 
 const NOT_FOUND = 'MBID: Album not found';
 const EDITION_MISSING = 'MBID: Edition missing on MusicBrainz';
@@ -73,5 +73,101 @@ test('FTC-MBID-066 an album MusicBrainz lacks has one short tag with one line un
     await expect(tab.detailMetaLines.filter({ hasText: 'artists have this name' }))
       .toHaveText(['2 artists have this name. Choose one:']);
     expect((await utilityProblematicFilesActions.readMusicBrainzIdentityTable()).rows).toHaveLength(2);
+  });
+});
+
+// FTC-MBID-076: the releases a look-up compared for an album it could not decide, read when the album opens.
+test('FTC-MBID-076 an album without a certain match lists its suggested releases with both services\' pages, picking one makes it the album\'s release, and Undo brings the list back', { tag: '@area:problematic-files' }, async ({
+  galleryActions,
+  musicBrainzInfoActions,
+  page,
+  searchToolbarActions,
+  settingsModalAppBarActions,
+  stepLogger,
+  utilityAppearanceActions,
+  utilityLogHistoryActions,
+  utilityProblematicFilesActions,
+  utilityTabBarActions,
+}) => {
+  test.setTimeout(300000);
+  const tab = utilityProblematicFilesActions.utilityProblematicFilesTab;
+  const { album, band, unlabelled, candidates: [first, second], other } = RELEASE_CANDIDATES;
+  const group = (candidate) => `https://musicbrainz.org/release-group/${candidate.mbid}`;
+  const listed = [
+    { text: `${first.title} ${first.artist} · ${first.year} · 18 tracks 17 of 18 tracks agree`,
+      pages: [group(first), `https://www.discogs.com/release/${first.discogs}`] },
+    { text: `${second.title} ${second.year} Similar title`, pages: [group(second)] },
+  ];
+  const openProblems = async () => {
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('problematic-files');
+    await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
+  };
+  const openArtist = async (name) => {
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await searchToolbarActions.search(name, { submitWithEnter: true });
+    await searchToolbarActions.waitForQuery(name);
+    await galleryActions.waitForContextName(name);
+  };
+
+  await stepLogger.step('The album lists both releases, each with its pages, and does not say MusicBrainz lacks it', async () => {
+    await galleryActions.goto('/?surface=albums');
+    await galleryActions.waitForGalleryReady();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('appearance');
+    await utilityAppearanceActions.choosePalette('black');
+    await utilityTabBarActions.openTab('problematic-files');
+    await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
+    await utilityProblematicFilesActions.applySingleProblemFilter(NOT_FOUND);
+    await utilityProblematicFilesActions.selectAlbumByTitle(album);
+    await expect(tab.detailTitle).toHaveText(album, { timeout: 60000 });
+    expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual(listed);
+    await expect(tab.detailMetaLines.filter({ hasText: 'MusicBrainz' })).toHaveText(['MusicBrainz suggests the matches below.']);
+  });
+
+  await stepLogger.step('The list reads whole at PC width and on a phone, the pages\' badges included', async () => {
+    const wide = page.viewportSize();
+    for (const [name, size] of [['pc', wide], ['phone-390', { width: 390, height: 844 }]]) {
+      await page.setViewportSize(size);
+      await utilityProblematicFilesActions.expectReleaseCandidatesWhole();
+      await utilityProblematicFilesActions.savePicture(test.info().outputPath(`release-candidates-${name}.png`));
+    }
+    await page.setViewportSize(wide);
+  });
+
+  await stepLogger.step('Picked in MusicBrainz Info, the release is the album\'s, and the album leaves that list', async () => {
+    await tab.pickMatchButton.click();
+    await musicBrainzInfoActions.chooseCandidate(first.title, `${first.title} (${first.year})`);
+    await musicBrainzInfoActions.saveAndWait();
+    await expect(tab.listItemByTitle(album)).toBeHidden({ timeout: 60000 });
+    await openArtist(first.artist);
+    await musicBrainzInfoActions.open(album, 'Edit MusicBrainz ID');
+    expect((await musicBrainzInfoActions.read()).lines)
+      .toEqual([`Release: ${first.title} (${first.year})`, `This album belongs to ${first.artist}`]);
+    await musicBrainzInfoActions.closeDialog();
+  });
+
+  await stepLogger.step('Undo of the choice in Log History brings the album and its suggested releases back', async () => {
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('log-history');
+    await utilityLogHistoryActions.waitForReady();
+    await utilityLogHistoryActions.selectEntryByAction('MusicBrainz release chosen', { timeout: 60000 });
+    await utilityLogHistoryActions.undoSelectedWrite();
+    await openArtist(band.name);
+    await openProblems();
+    await utilityProblematicFilesActions.applySingleProblemFilter(NOT_FOUND);
+    await utilityProblematicFilesActions.selectAlbumByTitle(album);
+    await expect(tab.detailTitle).toHaveText(album, { timeout: 60000 });
+    expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual(listed);
+    await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
+  });
+
+  await stepLogger.step('An album with a suggested release and no other tag is listed for a correction', async () => {
+    await utilityProblematicFilesActions.applySingleProblemFilter('Data Correction Needed');
+    await utilityProblematicFilesActions.selectAlbumByTitle(unlabelled);
+    await expect(tab.detailTitle).toHaveText(unlabelled, { timeout: 60000 });
+    expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual([
+      { text: `${other.title} ${other.artist} · ${other.year} · 4 tracks Title agrees`, pages: [group(other)] }]);
   });
 });

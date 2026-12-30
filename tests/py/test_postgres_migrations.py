@@ -859,6 +859,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0971_keep_every_song_set_of_a_folder.sql",
         "0972_try_failed_musicbrainz_writes_again.sql",
         "0973_let_an_unlink_refuse_one_release_only.sql",
+        "0975_suggest_releases_of_undecided_albums.sql",
         "0978_ask_again_albums_beside_a_group_of_their_year.sql",
         "0979_mark_corrections_of_changed_songs_once.sql",
         "0981_let_lookup_requests_follow_a_renamed_album.sql",
@@ -4767,3 +4768,15 @@ def test_richer_discogs_titles_migration_watches_the_match_pairing_and_the_artis
     assert "when (old.artist_mbid is distinct from new.artist_mbid)" in sql
     for forbidden in ("update library.", "delete from"):
         assert forbidden not in sql, forbidden
+
+
+def test_the_candidates_migration_queues_each_undecided_artist_once_and_decides_nothing():
+    sql = (MIGRATIONS_DIR / "0975_suggest_releases_of_undecided_albums.sql").read_text(encoding="utf-8")
+    lowered = " ".join(sql.lower().split())
+    assert "alter column tracks_agree drop not null" in lowered
+    assert "create table if not exists library.musicbrainz_release_choices" in lowered
+    assert "(bonus_join|release_choice):[0-9]{1,19}$" in lowered
+    assert lowered.count("insert into ops.metadata_enrichment_jobs") == lowered.count("do nothing;") == 2
+    assert lowered.count("decision.state = 'unresolved' and decision.decision_source = 'automatic'") == 2
+    for forbidden in ("update library.local_album", "delete from", "insert into library.local_album"):
+        assert forbidden not in lowered, forbidden

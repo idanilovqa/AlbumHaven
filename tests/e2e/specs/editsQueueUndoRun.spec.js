@@ -53,6 +53,55 @@ async function pictures(page, name) {
   }
 }
 
+// Evidence only: the queue in the app, header and player with it, in Solid Black: on a PC, and in a tab of its own at 390 px,
+// where the page, the toolbar and the table must have one ground.
+async function queuePictures(page, name) {
+  const folder = path.resolve('test-results/playwright-artifacts/pictures');
+  mkdirSync(folder, { recursive: true });
+  const before = page.viewportSize();
+  await applyFixtureAppearance(page, { palette_id: 'black', panel_index: 0 });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: path.join(folder, `edits-queue-app-${name}-1440.png`) });
+  await page.setViewportSize(before);
+  const phone = await page.context().newPage();
+  try {
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await phone.goto(new URL('/?mobile_page=utilities&utility_tab=edits-queue', page.url()).href);
+    await expect(phone.getByRole('heading', { name: 'Just a sec' })).toBeHidden({ timeout: 60_000 });
+    const rows = phone.locator('#utility-problematic-detail [data-edits-queue-row]');
+    await expect(rows.first()).toBeVisible({ timeout: 60_000 });
+    await applyFixtureAppearance(phone, { palette_id: 'black', panel_index: 0 });
+    await phone.waitForTimeout(600);
+    const shot = await phone.screenshot({ path: path.join(folder, `edits-queue-app-${name}-390.png`) });
+    const tones = await phone.evaluate(async (held) => {
+      const image = await createImageBitmap(new Blob([Uint8Array.from(atob(held), (letter) => letter.charCodeAt(0))]));
+      const canvas = document.createElement('canvas');
+      Object.assign(canvas, { width: image.width, height: image.height });
+      const drawing = canvas.getContext('2d', { willReadFrequently: true });
+      drawing.drawImage(image, 0, 0);
+      const at = (x, y) => [...drawing.getImageData(Math.round(x), Math.round(y), 1, 1).data].slice(0, 3).join(',');
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const [surface, bar] = [box('.shell-main-surface'), box('.edits-queue-controls')];
+      const listed = [...document.querySelectorAll('.compact-data-table-row + [data-edits-queue-row]')].map((row) => row.getBoundingClientRect());
+      const row = listed.find(({ top, bottom }) => top > bar.bottom + 4 && bottom < window.innerHeight);
+      const free = new Set();
+      for (let y = Math.ceil(bar.top); y < Math.floor(bar.bottom); y += 1) {
+        const line = new Set();
+        for (let x = Math.ceil(bar.left); x < Math.floor(bar.right) - 1; x += 1) line.add(at(x, y));
+        if (line.size === 1) free.add([...line][0]);
+      }
+      return { page: at(surface.left + 3, bar.bottom + 6), toolbar: [...free], table: row && at(row.left + 4, row.top + 4),
+        lines: row && [-2, -1, 0, 1, 2].map((off) => at(row.left + 4, row.top + off)) };
+    }, shot.toString('base64'));
+    console.log(`[edits-queue-phone] ${name}: ${JSON.stringify(tones)}`);
+    expect.soft(tones.toolbar, 'the toolbar on the page\'s ground').toEqual([tones.page]);
+    expect.soft(tones.table, 'the table on the page\'s ground').toBe(tones.page);
+  } finally {
+    await phone.close();
+  }
+}
+
 async function chooseDataCorrections({ librarySettingsActions, settingsModalAppBarActions }, mode) {
   await settingsModalAppBarActions.openSettings();
   await librarySettingsActions.open();
@@ -158,5 +207,24 @@ test('FTC-MBID-080 a whole Write to files is one entry in Log History, and its o
       trackTitles: TAGGED });
     await expect.poll(() => Promise.all([0, 1].map(async (index) => (await trackModalActions.readTrackCreditAt(index)).title)),
       { timeout: 30_000 }).toEqual(TAGGED);
+  });
+
+  // Evidence only: a row in every state.
+  await stepLogger.step('Pictures of the queue with a written, a waiting, an approved and an undone row, then an applied one', async () => {
+    await trackModalActions.close();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('edits-queue');
+    await utilityEditsQueueActions.expectLoaded();
+    const queue = utilityEditsQueueActions;
+    const [written, waiting, approved, undone] = fixtures.flatMap(({ album }) => RELEASED.map((released) => ['case', album, released]));
+    for (const change of [written, waiting, approved]) await queue.redoChange(...change);
+    await queue.writeToFilesAndWait();
+    for (const change of [written, waiting, approved]) await queue.expectChangeState(...change, 'Written', { timeout: 60_000 });
+    for (const change of [waiting, approved]) await queue.undoWrittenChange(...change, 'Undo write', 'Waiting');
+    await queue.approveChange(...approved);
+    await queue.expectChangeState(...approved, 'Approved');
+    await queuePictures(page, 'states');
+    await queue.redoChange(...undone);
+    await queuePictures(page, 'applied');
   });
 });

@@ -482,6 +482,106 @@ test('while its scroll bar is held a list takes in no rows read ahead, and lists
   virtualList.dispose();
 });
 
+// A list of 50 rows and 300 px of other content below it, in a page of 700 px scrolled to its very end: the list's end
+// is on screen, and no scroll down can take it off. `arrive` brings rows read ahead.
+function pageAtItsEnd({ renderRow = (item) => `<button data-problematic-album-key="${item.key}"></button>` } = {}) {
+  const pageListeners = new Map();
+  const listeners = new Map();
+  const loaded = loadVirtualList({
+    innerHeight: 700,
+    getComputedStyle: (node) => ({ display: 'block', overflowX: 'visible', overflowY: node === scroller ? 'auto' : 'visible' }),
+    addEventListener: (type, callback) => pageListeners.set(type, callback),
+    removeEventListener: (type) => pageListeners.delete(type),
+  });
+  const height = () => list.children.reduce((sum, node) => sum + Number(/height:(\d+)px/.exec(node.style.cssText)?.[1] ?? 68), 0);
+  const scroller = { scrollTop: 0, clientLeft: 0, clientWidth: 285, clientHeight: 700, parentElement: null,
+    get scrollHeight() { return 120 + height() + 300; },
+    getBoundingClientRect: () => ({ left: 0, right: 300, top: 0, bottom: 700 }),
+    contains: () => true, hasAttribute: () => false, setAttribute() {}, removeAttribute() {}, querySelector: () => null,
+    addEventListener: (type, callback) => listeners.set(type, callback),
+    removeEventListener: (type, callback) => { if (listeners.get(type) === callback) listeners.delete(type); } };
+  const list = createList({ parentElement: scroller, getBoundingClientRect: () => {
+    const top = 120 - scroller.scrollTop;
+    return { top, bottom: top + height(), height: height() };
+  } });
+  Object.assign(list.ownerDocument, { addEventListener() {}, removeEventListener() {} });
+  const virtualList = loaded.api.create({ list, renderRow });
+  virtualList.render(makeItems(50), '');
+  const settle = () => { while (loaded.frames.length) loaded.frames.shift()(); };
+  const toEnd = () => { scroller.scrollTop = scroller.scrollHeight - 700; virtualList.sync(); };
+  toEnd();
+  return { ...loaded, list, scroller, listeners, pageListeners, virtualList, settle, toEnd,
+    arrive: (rows = makeItems(100)) => { virtualList.render(rows, '', { ahead: true }); settle(); },
+    listed: () => (height() / 68) };
+}
+
+for (const [name, push] of Object.entries({
+  'a wheel turn': ({ listeners }) => listeners.get('wheel')({ deltaY: 100 }),
+  'a finger moving up': ({ listeners }) => {
+    listeners.get('touchstart')({ type: 'touchstart', touches: [{ clientY: 400 }] });
+    listeners.get('touchmove')({ type: 'touchmove', touches: [{ clientY: 380 }] });
+  },
+  'Page Down': ({ listeners }) => listeners.get('keydown')({ key: 'PageDown', target: {} }),
+  'the scroll bar let go there': ({ scroller, pageListeners }) => {
+    pageListeners.get('pointerdown')({ target: scroller, clientX: 292, clientY: 690 });
+    pageListeners.get('pointerup')({ type: 'pointerup' });
+  },
+})) {
+  test(`rows waiting below a list's end are listed by one more push at the page's very end: ${name}`, () => {
+    const page = pageAtItsEnd();
+    assert.equal(page.listeners.size, 0, 'nothing waits: nothing listens');
+    page.arrive();
+    assert.equal(page.listed(), 50, 'the page stands still until then');
+    assert.equal(page.listeners.size, 4);
+
+    push(page);
+    page.settle();
+    assert.equal(page.listed(), 100);
+    assert.equal(page.listeners.size, 0);
+    page.virtualList.dispose();
+  });
+}
+
+test('rows waiting below a list\'s end stay waiting for a push up, a zoom, a key typed in a field, and away from the page\'s end', () => {
+  const page = pageAtItsEnd();
+  page.arrive();
+  const { listeners, scroller } = page;
+  listeners.get('wheel')({ deltaY: -100 });
+  listeners.get('wheel')({ deltaY: 100, ctrlKey: true });
+  listeners.get('touchstart')({ type: 'touchstart', touches: [{ clientY: 380 }] });
+  listeners.get('touchmove')({ type: 'touchmove', touches: [{ clientY: 400 }] });
+  listeners.get('keydown')({ key: 'ArrowUp', target: {} });
+  listeners.get('keydown')({ key: 'End', target: { closest: () => ({}) } });
+  scroller.scrollTop -= 100;
+  listeners.get('wheel')({ deltaY: 100 });
+  assert.equal(page.frames.length, 0);
+  page.virtualList.sync();
+  assert.equal(page.listed(), 50);
+  page.virtualList.dispose();
+  assert.equal(listeners.size, 0);
+});
+
+test('a scroll bar let go at the page\'s very end also lists the rows that come after it, until the page is scrolled up', () => {
+  const letGo = ({ scroller, pageListeners, settle }) => {
+    pageListeners.get('pointerdown')({ target: scroller, clientX: 292, clientY: 690 });
+    pageListeners.get('pointerup')({ type: 'pointerup' });
+    settle();
+  };
+  const stayed = pageAtItsEnd();
+  letGo(stayed);
+  stayed.arrive();
+  assert.equal(stayed.listed(), 100);
+
+  const left = pageAtItsEnd();
+  letGo(left);
+  left.scroller.scrollTop -= 200;
+  left.virtualList.sync();
+  left.toEnd();
+  left.arrive();
+  assert.equal(left.listed(), 50);
+  [stayed, left].forEach(({ virtualList }) => virtualList.dispose());
+});
+
 test('rows a render brings above the first one on screen leave it where it is, and nothing else moves the list', () => {
   const { api, frames } = loadVirtualList();
   const list = createList();
@@ -765,6 +865,39 @@ test('bounded interaction: list scroll mounts only the next window of 706 Proble
     budgets: { itemsVisited: 17, renderCommits: 17, nodesCreated: 17, domMutations: 17, markupBytes: 935, animationFrames: 1 },
     growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
   });
+});
+
+test('bounded interaction: pushes at the end of a page work once, and only for the rows on screen of 706', async () => {
+  const { countedCollection, createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter.js');
+  const run = async (cardinality) => {
+    const counter = createInteractionCounter();
+    const page = pageAtItsEnd();
+    page.arrive(countedCollection(makeItems(cardinality), counter));
+    const { listeners, scroller, frames } = page;
+    const work = await counter.measure(() => {
+      scroller.scrollTop -= 100;
+      for (let turns = 0; turns < cardinality; turns += 1) listeners.get('wheel')({ deltaY: 100 });
+      assert.equal(frames.length, 0, 'away from the page\'s end a push does nothing');
+      scroller.scrollTop += 100;
+      for (let turns = 0; turns < cardinality; turns += 1) listeners.get('wheel')({ deltaY: 100 });
+      counter.count('animationFrames', frames.length);
+      page.settle();
+    });
+    assert.equal(page.listed(), cardinality);
+    page.virtualList.dispose();
+    return work;
+  };
+  // The listeners, and the one frame they ask for.
+  for (const owner of ['watchPushDown', 'schedule']) {
+    await measureScalePair({
+      id: `js:runtime/problematic-files-virtual-list.js#${owner}`,
+      small: 100,
+      large: 706,
+      run,
+      budgets: { itemsVisited: 23, animationFrames: 1 },
+      growth: { metric: 'itemsVisited', largeMinusSmallMax: 0 },
+    });
+  }
 });
 
 test('every row the list mounts, a scroll\'s included, is handed to onRowMounted once with its item', () => {

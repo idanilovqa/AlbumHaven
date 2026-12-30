@@ -78900,6 +78900,38 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R27: a user who only scrolls down with the wheel comes to every row of a long kind above short ones",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "edits-queue-long-kind-lists-every-row-by-wheel",
+      "edits-queue-waiting-page-moves-nothing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "R27: a user who only scrolls down with the scroll bar comes to every row of a long kind above short ones",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "edits-queue-long-kind-lists-every-row-by-scroll-bar",
+      "edits-queue-waiting-page-moves-nothing"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "R27: a page arriving in a long kind the user scrolled past never moves what is on screen, and it reads no further until its end is back",
     "profile": null,
     "setupScope": "suite",

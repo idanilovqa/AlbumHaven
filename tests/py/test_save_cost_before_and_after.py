@@ -109,6 +109,22 @@ def _plan_lines(name, document):
                f" | removed {node.get('Rows Removed by Filter', 0)} | {str(node.get('Filter', ''))[:160]}")
 
 
+def _profile_lines(name, profile, saves):
+    """Where the app's own time goes: per function and save, its own time and with what it calls, app code by both."""
+    import pstats
+
+    rows = []
+    for (path, line, function), (_calls, calls, own, whole, _callers) in pstats.Stats(profile).stats.items():
+        place = path.replace("\\", "/")
+        place = place[place.index("music_app/"):] if "music_app/" in place else place.rsplit("/", 1)[-1]
+        rows.append((1000 * own / saves, 1000 * whole / saves, calls / saves, f"{place}:{line} {function}"))
+    yield f"{name} | all of it {sum(row[0] for row in rows):.1f} ms"
+    for kind, chosen in (("own", sorted(rows, reverse=True)[:30]),
+                         ("whole", sorted((row for row in rows if "music_app/" in row[3]), key=lambda row: -row[1])[:70])):
+        for own, whole, calls, function in chosen:
+            yield f"{name} | by {kind} | own {own:.1f} | whole {whole:.1f} | {calls:.0f}x | {function}"
+
+
 def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
     import psycopg
 
@@ -279,6 +295,23 @@ def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
             queued.run_owners()
             repository.refresh()
     title, band = f"Harbour {max(SIZES.values())}", f"Band Harbour {max(SIZES.values())}"
+    for name in ("artist of all, continue", "album renamed, no answer"):
+        import cProfile
+
+        _which, values, choice = SAVES[name]
+        profile, saves = cProfile.Profile(), 5
+        for _round in range(saves):
+            profile.enable()
+            save(songs[title], values, choice)
+            profile.disable()
+            if MusicBrainzCorrectionService is not None:
+                repository.refresh()
+            save(songs[title], {field: {"album": title}.get(field, band) for field in values}, None)
+            queued.run_owners()
+            match(title, band, 2, max(SIZES.values()))
+            if MusicBrainzCorrectionService is not None:
+                repository.refresh()
+        planned["lines"] += [f"profile, {name} | {line}" for line in _profile_lines("save", profile, saves)]
     for name in ("artist of all, continue", "album renamed, no answer"):
         _which, values, choice = SAVES[name]
         planned["case"] = f"save, {name}"

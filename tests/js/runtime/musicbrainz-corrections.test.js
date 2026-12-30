@@ -1852,14 +1852,14 @@ test('each state of a tag row says its word, its buttons, and what the app shows
 });
 
 const HISTORY_UNDO = 'POST /api/musicbrainz/corrections/history/undo';
-function writtenQueue(answer) {
+function writtenQueue(answer, routes = {}) {
   const written = (track, ref) => ({ ...titleRow(track, `quay ${track}`, `Quay ${track}`), state: 'written', undo_ref: ref });
   const queue = queueContext({
     'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED, kinds: [{ kind: 'case', albums: 2, rows: 4 }] } },
     'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200, body: { albums: [
       { ...ALBUM, album_key: 'night', rows: [written(1, 'tags:12'), written(2, 'tags:12'), titleRow(3, 'quay 3', 'Quay 3')] },
       { ...ALBUM, album_key: 'day', rows: [written(1, 'tags:13')] }], next_after: null } },
-    [HISTORY_UNDO]: answer }, { allowed: ['library.files.edit_tags'] });
+    [HISTORY_UNDO]: answer, ...routes }, { allowed: ['library.files.edit_tags'] });
   queue.context.historyUndoStates = () => ({});
   queue.sent = () => queue.requests.filter(([method, path]) => `${method} ${path}` === HISTORY_UNDO).map(([, , body]) => body);
   queue.settle = async () => { for (let turn = 0; turn < 12; turn += 1) await new Promise((resolve) => setImmediate(resolve)); };
@@ -1868,7 +1868,13 @@ function writtenQueue(answer) {
 
 test('Undo write and Undo of a written row send that row alone to its write\'s undo, and the row changes in place', async () => {
   for (const [action, held, state] of [['undo-write', true, 'pending'], ['undo', undefined, 'undone']]) {
-    const { context, requests, sent, settle } = writtenQueue({ status: 200, body: { undone: true } });
+    // Held, the change is counted among those waiting from then on.
+    const counts = { section: 'all', write_count: 0, settings: APPLIED.settings, sections: {
+      review: { kinds: [...REVIEW.kinds, { kind: 'case', albums: 1, rows: 1 }], pages: {} },
+      applied: { kinds: [{ kind: 'case', albums: 2, rows: 3 }], pages: {} } } };
+    const kinds = ['album_artist_renamed', 'case', 'edition_suffix', 'whole_album'];
+    const { context, requests, sent, settle } = writtenQueue({ status: 200, body: { undone: true } },
+      held ? { [`GET ${countsOnlyUrl('all', kinds)}`]: { status: 200, body: counts } } : {});
     await context.loadUtilityEditsQueue(true);
     const row = context.editsQueueShownListedRows().find((entry) => entry.undo_ref === 'tags:12' && entry.track_number === 2);
     requests.length = 0;

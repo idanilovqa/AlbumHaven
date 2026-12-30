@@ -79380,7 +79380,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "R4: on a phone each row is one two-line cell beside Approve and Undo at the small button size, within the screen",
+    "case": "R4: on a phone each row is one cell beside Approve and, under it, Undo at the small button size, within the screen",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

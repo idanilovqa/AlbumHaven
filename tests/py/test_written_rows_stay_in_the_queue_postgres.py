@@ -94,6 +94,7 @@ def test_written_tags_are_listed_as_written_and_counted_for_seven_days_and_then_
     for field in ("album", "title"):
         assert (rows[field]["state"], rows[field]["section"]) == ("written", "applied")
         assert rows[field]["undo_ref"].startswith("tags:") and "old_file" not in rows[field]
+    assert rows["title"]["mode"] == "auto", "the page keeps an undone automatic change listed, and no other"
     assert sum(row["rows"] for row in written.service.queue_filter_counts()["counts"]
                if row["state"] == "state_written") == 2
     assert written.service.write_count() == 0, "nothing is left to write"

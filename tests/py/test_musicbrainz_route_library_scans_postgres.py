@@ -749,6 +749,12 @@ def test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_productio
             print(f"{interaction_id} at {album_count} albums: scanned_rows={counts.scanned_rows} "
                   f"sql_statements={counts.sql_statements} returned_rows={counts.returned_rows}; "
                   f"largest reads: {largest_reads(counts)}")
+            if interaction_id.endswith("#save_album_identity"):
+                report = Path(__file__).parents[2] / "test-results" / "regression-gates" / "focused" / "save-rows.txt"
+                report.parent.mkdir(parents=True, exist_ok=True)
+                with report.open("a", encoding="utf-8") as lines:
+                    lines.write(f"{album_count} albums: {counts.scanned_rows} rows\n"
+                                + largest_reads(counts, 99).replace("; ", "\n") + "\n\n")
 
     for interaction_id in GROUPS[group]:
         if any(interaction_id not in measured for measured in results.values()):

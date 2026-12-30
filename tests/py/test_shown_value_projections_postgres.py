@@ -62,10 +62,15 @@ def decide_and_look(monkeypatch, follow):
         library_state["_view_payload_root_browse_cache"] = {"gallery": "as shown before"}
         queued.clear()
         assert decide_album(service, action, ALBUM, section) > 0
-        assert _shown(setup_url) != before, f"{action} changes what the album shows"
-        assert library_state["_view_payload_root_browse_cache"] == {}, f"{action}: the gallery shows the new values"
-        assert library_state["targeted_inventory_album_keys"] == (ALBUM,)
-        assert queued == ["gallery", "problematic files", "loose-tracks"], f"{action}: the marked albums are evaluated"
+        if action == "approve":
+            # A waiting change is shown at once; Approve only lets it be written, so there is nothing to follow.
+            assert _shown(setup_url) == before and queued == [], "approve changes nothing the album shows"
+            assert library_state["_view_payload_root_browse_cache"], "approve: the gallery stays as it is"
+        else:
+            assert _shown(setup_url) != before, f"{action} changes what the album shows"
+            assert library_state["_view_payload_root_browse_cache"] == {}, f"{action}: the gallery shows the new values"
+            assert library_state["targeted_inventory_album_keys"] == (ALBUM,)
+            assert queued == ["gallery", "problematic files", "loose-tracks"], f"{action}: the marked albums are evaluated"
         kept = browse._UTILITY_PROJECTION_CACHE
         assert {key[1] for key, value in built.items() if kept.get(key) is not value} == set(), \
             f"{action}: nothing built of the whole library is dropped"

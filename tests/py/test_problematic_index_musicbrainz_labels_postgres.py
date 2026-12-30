@@ -82,7 +82,7 @@ def _leftover(fixture, album, outcome):
     _sql(fixture, "insert into library.local_album_musicbrainz_leftovers (library_id, album_key, folder, outcome,"
                   " track_ids, observed_at) values (%(library_id)s, %(album_key)s, 'Owner/Extra', %(outcome)s,"
                   " array[1]::bigint[], now())"
-                  " on conflict (library_id, album_key, folder) do update set outcome = excluded.outcome",
+                  " on conflict (library_id, album_key, folder, set_number) do update set outcome = excluded.outcome",
          {**album, "outcome": outcome})
 
 

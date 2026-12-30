@@ -119,14 +119,14 @@ for (const [name, album, changes, title] of [
 ]) {
   test(`the rebuilt header ${name} keeps the open genre list, its place and its focus`, async ({ page }) => {
     const details = await openFromCard(page, album);
-    const close = await details.close.elementHandle();
+    const shownTitle = await details.title.elementHandle();
     await details.more.click();
     const before = await boxes(details);
 
     await details.answer(changes);
 
     await expect(details.title).toContainText(title);
-    expect(await close.evaluate((element) => element.isConnected), 'the header was rebuilt').toBe(false);
+    expect(await shownTitle.evaluate((element) => element.isConnected), 'the header was rebuilt').toBe(false);
     await expect(details.popover).toBeVisible();
     expect(await details.popover.locator('.ui-metadata-pill').allTextContents()).toEqual(GENRES.slice(await shownGenres(details)));
     expect(await boxes(details)).toEqual(before);

@@ -246,6 +246,9 @@ export class UtilityProblematicFilesTab extends BasePage {
   // The line under a MusicBrainz tag, and the album's MusicBrainz look up.
   get detailMetaLines() { return this.page.locator('#utility-problematic-detail p.utility-detail-meta'); }
 
+  // A phone's way back from an album's details to the list: there the two are pages of their own.
+  get phoneBackButton() { return this.page.locator('#mobile-back-button'); }
+
   // The releases suggested for an album its look-up left undecided, each with its services' pages.
   get releaseCandidateRows() {
     return this.page.locator('#problematic-musicbrainz-release-candidates .compact-data-table-row');

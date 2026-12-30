@@ -1132,6 +1132,19 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     return this.readSelectedDetailSummary();
   }
 
+  // On a phone the chosen album's details take the list's place, so no row stays marked as chosen.
+  async openAlbumOnPhone(albumTitle) {
+    await this.revealListItemByIdentity({ title: albumTitle }, { timeout: 60000 });
+    await this.utilityProblematicFilesTab.listItemByTitle(albumTitle).click();
+    await expect(this.utilityProblematicFilesTab.detailTitle).toHaveText(albumTitle, { timeout: 60000 });
+    await expect(this.utilityProblematicFilesTab.detailTitle).toBeInViewport();
+  }
+
+  async returnToListOnPhone() {
+    await this.utilityProblematicFilesTab.phoneBackButton.click();
+    await expect(this.utilityProblematicFilesTab.detailTitle).toBeHidden({ timeout: 60000 });
+  }
+
   async readErrorToastCount() {
     return this.utilityProblematicFilesTab.errorToasts.count();
   }

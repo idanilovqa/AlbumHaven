@@ -118,11 +118,15 @@ test('FTC-MBID-080 a whole Write to files is one entry in Log History, and its o
     await expect(page.getByRole('button', { name: 'Undo this write', exact: true })).toBeEnabled({ timeout: 60_000 });
     await pictures(page, 'ready');
     // The progress of a large write, as the server words it; nothing is undone by it.
+    let waits = '';
     const undoPath = '**/api/musicbrainz/corrections/history/undo*';
-    await page.route(undoPath, (route) => route.fulfill({ json: { state: 'undoing', done: 120, total: 345 } }));
+    await page.route(undoPath, (route) => route.fulfill({ json: { state: 'undoing', done: 120, total: 345, ...(waits ? { waits } : {}) } }));
     await page.getByRole('button', { name: 'Undo this write', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Undoing… 120 of 345', exact: true })).toBeVisible();
     await pictures(page, 'going');
+    waits = 'Files are being written. The Undo goes on by itself after that.';
+    await expect(page.getByText(waits)).toBeVisible({ timeout: 15_000 });
+    await pictures(page, 'waits');
     await page.unroute(undoPath);
     await expect(page.getByRole('button', { name: 'Undo this write', exact: true })).toBeEnabled({ timeout: 30_000 });
     await utilityLogHistoryActions.undoSelectedWrite({ timeout: 120_000 });

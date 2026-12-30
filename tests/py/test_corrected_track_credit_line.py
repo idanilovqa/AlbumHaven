@@ -150,3 +150,22 @@ def test_a_correction_taken_from_a_tracks_recording_names_each_artist_of_the_rec
 
     assert rows[0]["secondary_credit"] == [{"name": "Other Band", "join": " & "}, {"name": "Oren Vale", "join": ""}]
     assert rows[1]["secondary_credit"] == [{"name": "Halden & Vale", "join": ""}], "a band's own name stays whole"
+
+
+def test_a_credit_the_release_gives_every_track_is_put_together_once(monkeypatch):
+    from music_app.services import musicbrainz_release_identity as identity
+
+    asked, put_together = [], identity.credit_text
+    monkeypatch.setattr(identity, "credit_text", lambda credit: asked.append(credit) or put_together(credit))
+    both, alone = (("Stonewake", " feat. "), ("Mira Halden", "")), (("Oren Vale", ""),)
+    credits = [_credit(*(alone if number == 40 else both)) for number in range(1, 151)]
+    tracks = [_track(number, display_artist=put_together(credit)) for number, credit in enumerate(credits, start=1)]
+
+    rows = _link_track_credits(_apply_corrected_track_credits(_album(*tracks), _media(*credits)),
+                               {"mbid-1": "Mira Halden"})["track_rows"]
+
+    assert len(asked) == 2, "one for each different credit"
+    assert [row["secondary_artist"] for row in rows[38:41]] == ["feat. Mira Halden", "Oren Vale", "feat. Mira Halden"]
+    assert rows[0]["secondary_credit"] == rows[1]["secondary_credit"] == [
+        {"lead": "feat. ", "name": "Mira Halden", "join": "", "artist": "Mira Halden"}]
+    assert rows[0]["secondary_credit"][0] is not rows[1]["secondary_credit"][0], "each row's line is its own"

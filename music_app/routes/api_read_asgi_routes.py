@@ -855,6 +855,10 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         "cover_identity_in_progress": bool(library_state.get("cover_identity_in_progress")),
         "cover_identity_checked": int(library_state.get("cover_identity_checked") or 0),
         "cover_identity_total": int(library_state.get("cover_identity_total") or 0),
+        # Migration 0625: the one-time pass that works out who of a band is on which album (album_lineup_postgres).
+        "album_lineup_fill_in_progress": bool(library_state.get("album_lineup_fill_in_progress")),
+        "album_lineup_fill_checked": int(library_state.get("album_lineup_fill_checked") or 0),
+        "album_lineup_fill_total": int(library_state.get("album_lineup_fill_total") or 0),
         "startup_warmup_complete": bool(library_state.get("startup_warmup_complete")),
         "relation_projection": {
             "ready": bool(library_state.get("relation_projection_ready")),

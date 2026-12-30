@@ -645,6 +645,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "Fix gives an unknown album its type, which moves it to that section of the gallery",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "fix-gives-an-unknown-album-its-type-which"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
     "case": "touch › a finger holds a card to move it; a swipe scrolls and moves nothing",
     "profile": null,
     "setupScope": "suite",
@@ -788,6 +803,36 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "sign-in-above-keyboard"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/songInfo.spec.js",
+    "case": "the i opens the song as a widget that grows to the whole screen and back",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-i-opens-the-song-as-a-widget"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/songInfo.spec.js",
+    "case": "on a phone › a left swipe uncovers one row's i, which opens the bottom sheet",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-a-left-swipe-uncovers-one"
     ],
     "ownerApproval": "approved"
   },

@@ -797,7 +797,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     scan_processed: 0,
     scan_total: 0,
     relations_in_progress: true,
-    relations_phase: 'Preparing Artist Family build',
+    relations_phase: 'Preparing artist names',
     relations_processed: 0,
     relations_total: 5328,
     relations_source: 'local',
@@ -808,7 +808,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
       detail: 'Discovering music files before progress is available...',
     },
     {
-      title: 'Preparing Artist Family build',
+      title: 'Preparing artist names',
       detail: '0 of 5328 artists (local)',
     },
   ]);
@@ -827,7 +827,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     scan_album_folders_processed: 2,
     scan_album_folders_total: 5,
     relations_in_progress: true,
-    relations_phase: 'Linking artist families',
+    relations_phase: 'Linking artist names',
     relations_processed: 2,
     relations_total: 5,
     relations_source: 'cache',
@@ -847,7 +847,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
       detail: 'ETA 32s | elapsed 16s | 2 of 5 albums',
     },
     {
-      title: 'Linking artist families',
+      title: 'Linking artist names',
       detail: '2 of 5 artists (cache)',
     },
     {
@@ -917,7 +917,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     scan_processed: 0,
     scan_total: 0,
     relations_in_progress: true,
-    relations_phase: 'Preparing Artist Family build',
+    relations_phase: 'Preparing artist names',
     relations_processed: 0,
     relations_total: 5328,
     relations_source: 'local',
@@ -925,7 +925,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
   assert.deepEqual(parts, [
     'Preparing library scan',
     'Discovering music files before progress is available',
-    'Preparing Artist Family build: 0 / 5328 (local)',
+    'Preparing artist names: 0 / 5328 (local)',
   ]);
 }
 
@@ -942,7 +942,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     scan_album_folders_processed: 2,
     scan_album_folders_total: 5,
     relations_in_progress: true,
-    relations_phase: 'Linking artist families',
+    relations_phase: 'Linking artist names',
     relations_processed: 2,
     relations_total: 5,
     relations_source: 'cache',
@@ -961,7 +961,7 @@ test('rootFullPayload requests full root albums without changing other browse UR
     'Elapsed: 16s',
     'Album folders: 2 / 5',
     'Current file: C:/Music/Stereolab/Track 01.flac',
-    'Linking artist families: 2 / 5 (cache)',
+    'Linking artist names: 2 / 5 (cache)',
     'Updating cover art: 1 / 3 cover searches completed',
     'Downloaded covers: 1',
     'Current album folder: C:/Music/Stereolab/Dots and Loops',

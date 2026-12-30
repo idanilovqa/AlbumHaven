@@ -1067,8 +1067,8 @@ test('applyUpdatedAlbumsToCurrentView keeps a restored album beside an existing 
   assert.equal(context.state.view.album_count, 3);
 });
 
-test('undoing a credit move drops the family artist that only the move created (FTC-TAGS-040)', () => {
-  // A failed save undoes its optimistic credit move. The moved-to artist stayed in related_artists,
+test('a credit move never makes the new artist family, and undoing it restores the album (FTC-TAGS-040, FTC-ARTIST-FAMILY-002)', () => {
+  // A failed save undoes its optimistic credit move. The moved-to artist once stayed in related_artists,
   // so the selected artist's bar became a one-artist family and lost its "N albums" count.
   const context = loadHelpers();
   const path = 'D:\\Music\\Save Artist\\Twin Release\\01.mp3';
@@ -1079,7 +1079,9 @@ test('undoing a credit move drops the family artist that only the move created (
     year: 2020,
     tracks: [{ path, album: 'Twin Release', artist: 'Save Artist', album_artist: 'Save Artist' }],
   };
-  const group = { artist: 'Save Artist', artist_display: 'Save Artist', albums: [twin] };
+  const kept = { key: 'save artist::kept', name: 'Kept', album_artist: 'Save Artist', year: 2021,
+    tracks: [{ path: 'D:\\Music\\Save Artist\\Kept\\01.mp3', album: 'Kept', artist: 'Save Artist', album_artist: 'Save Artist' }] };
+  const group = { artist: 'Save Artist', artist_display: 'Save Artist', albums: [twin, kept] };
   context.state.view = {
     ...context.state.view,
     selected_artist: 'Save Artist',
@@ -1100,7 +1102,9 @@ test('undoing a credit move drops the family artist that only the move created (
     skipRender: true,
     tagEdits: { [path]: { artist: 'Save Artist moved', album_artist: 'Save Artist moved' } },
   });
-  assert.deepEqual([...context.state.view.related_artists], ['Kept Relative', 'Save Artist moved']);
+  assert.deepEqual([...context.state.view.related_artists], ['Kept Relative']);
+  assert.deepEqual([...context.state.view.artist_groups].map((shown) => [shown.artist, shown.albums.map(({ name }) => name).join()]),
+    [['Save Artist', 'Kept']], 'the album left with its artist');
 
   context.applyUpdatedAlbumsToCurrentView([twin], {
     originalAlbum: twin,
@@ -1110,7 +1114,7 @@ test('undoing a credit move drops the family artist that only the move created (
   assert.deepEqual([...context.state.view.related_artists], ['Kept Relative']);
   assert.deepEqual(
     context.state.view.primary_artist_groups.map((primary) => primary.albums.length),
-    [1],
+    [2],
   );
 });
 
@@ -9740,8 +9744,8 @@ test('a new artist section from an Album Artist edit takes its sorted place in t
 });
 
 // Owner report (11-29, Dark Moor2): an artist whose only own album an edit removes keeps its page and shows FEATURED
-// ON from the tracks still credited to it; with no own album and no album it is credited on throughout, it is no
-// longer a member of any family (the server's family rule), so the post-save guess drops the family it showed.
+// ON from the tracks still credited to it. Its family comes from MusicBrainz and links made by hand, never from
+// its albums, so an edit leaves the family as it is.
 function darkMoorShadowland() {
   const path = (number) => `D:/Music/Metal/Dark Moor/2002 - Shadowland/${String(number).padStart(2, "0")}.flac`;
   const track = (number, artist, albumArtist) => ({
@@ -9767,7 +9771,7 @@ function darkMoorShadowland() {
   };
 }
 
-test('an artist that loses its only own album shows FEATURED ON and no family, as the server does', () => {
+test('an artist that loses its only own album shows FEATURED ON and keeps its family, as the server does', () => {
   const context = loadHelpers();
   const { path, own, featured, merged, discography } = darkMoorShadowland();
   const primary = { artist: 'Dark Moor2', albums: [own, featured] };
@@ -9788,13 +9792,13 @@ test('an artist that loses its only own album shows FEATURED ON and no family, a
   });
 
   const view = JSON.parse(JSON.stringify(context.state.view));
-  assert.deepEqual(view.family_artist_groups, []);
-  assert.deepEqual(view.related_artists, []);
+  assert.deepEqual(view.family_artist_groups.map((group) => [group.artist, group.albums.length]), [['Dark Moor', 2]]);
+  assert.deepEqual(view.related_artists, ['Dark Moor']);
   assert.deepEqual(view.primary_artist_groups.map((group) => [group.artist, group.albums.map((album) => [
     album.name, album.album_artist, album.artist_relationship, album.tracks.length])]),
   [['Dark Moor2', [['Shadowland', 'Dark Moor', 'featured', 10]]]]);
-  assert.equal(view.album_count, 1);
-  assert.equal(view.artist_count, 1);
+  assert.equal(view.album_count, 3);
+  assert.equal(view.artist_count, 2);
 });
 
 test('an artist that keeps an own album keeps its family in the post-save guess', () => {

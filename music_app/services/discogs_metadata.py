@@ -301,6 +301,8 @@ class DiscogsMetadataClient:
             "members": _relations(payload.get("members")), "groups": _relations(payload.get("groups")),
             # The one country of origin its profile clearly states, else None.
             "country": profile_origin_country(payload.get("profile")),
+            # As Discogs writes it, markup included; artist_biography.plain_profile reads it.
+            "profile": str(payload.get("profile") or "").strip(),
         }}
 
     def artist_releases(self, artist_id: int, *, max_pages: int = 2, per_page: int = 100) -> JsonDict:

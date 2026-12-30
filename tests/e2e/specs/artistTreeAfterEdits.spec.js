@@ -41,9 +41,9 @@ async function openLibrary({ managedAppLifecycle, galleryActions, appBarActions 
   await appBarActions.waitForScanAndCoverRefreshIdle();
 }
 
-async function openArtist(galleryActions, artist, { exclusive = true } = {}) {
+async function openArtist(galleryActions, artist) {
   await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(artist)}`);
-  await galleryActions.waitForSelectedArtistGallery(artist, { requireExclusiveView: exclusive });
+  await galleryActions.waitForSelectedArtistGallery(artist, { requireExclusiveView: true });
 }
 
 // The page's sections as the frames record them, without the cards' order inside a block.
@@ -237,7 +237,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     const bandAlbums = shadowland => [{ title: null, albums: [[album, shadowland], [otherAlbum, 2]].sort() }];
     const bandBlocks = frame => sectionOf(frame, band)?.blocks ?? null;
     // The band's folder holds its albums one level down, one of them in a disc folder, as a library filed by
-    // genre does: today's folder rule makes the band and any artist filed in that folder one family.
+    // genre does. An artist filed in that folder is no family of the band for it (FTC-ARTIST-FAMILY-002).
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [
       ...albumTracks(band, album, titles, { folder: `${band}/Albums/1999 - ${album}/CD 1` }),
       ...albumTracks(band, otherAlbum, ['Olden Dreams', 'Silver Lake'], { folder: `${band}/Albums/2000 - ${otherAlbum}` }),
@@ -276,13 +276,13 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await saveAndExpectOneRender(page, tagEditorActions, bandBlocks,
       [...bandAlbums(9), { title: 'Featured On', albums: [[album, 1]] }]);
     await expectBandShadowlands(9, 1);
-    await openArtist(galleryActions, renamed, { exclusive: false });
+    await openArtist(galleryActions, renamed);
     await expect.poll(readRenamedPage, { message: 'The new artist owns its one-track album and is featured on the band\'s.', timeout: 30000 })
       .toEqual([{ title: null, albums: [album] }, { title: 'Featured On', albums: [album] }]);
     await expect(galleryPage.sectionByArtistHeading(renamed).locator(galleryPage.albumCard.trackCountWithinCardSelector))
       .toHaveText(['1 track', '9 tracks']);
-    // Today's folder rule: the band, whose folder holds the new artist's album, is its family.
-    await expect(galleryPage.familyArtistSectionByName(band)).toHaveCount(1);
+    // The band, whose folder holds the new artist's album, is not its family for that.
+    await expect(galleryPage.familyArtistSections).toHaveCount(0);
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('problematic-files');
     await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
@@ -311,7 +311,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await settingsModalAppBarActions.closeSettings();
 
     // 3-4: from the new artist's page its album goes back to the band: the page stays, with Featured On only.
-    await openArtist(galleryActions, renamed, { exclusive: false });
+    await openArtist(galleryActions, renamed);
     await navigationPanelActions.waitForSidebarSelection(renamed);
     await editShadowland(null, 1, actions => actions.setAlbumArtist(band));
     await saveAndExpectOneRender(page, tagEditorActions,
@@ -347,7 +347,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     const renamed = `Quillmere Collective ${suffix}`;
     const moved = 'North Shore';
     const kept = 'South Shore';
-    // Filed as FTC-TAGS-051's band is: today's folder rule makes an artist filed in the band's folder its family.
+    // Filed as FTC-TAGS-051's band is; sharing the band's folder makes nobody its family.
     await openLibrary({ managedAppLifecycle, galleryActions, appBarActions }, [
       ...albumTracks(band, moved, ['Harbor', 'Tide', 'Lantern'], { folder: `${band}/Albums/${moved}` }),
       ...albumTracks(band, kept, ['Gull', 'Pier'], { folder: `${band}/Albums/${kept}` }),
@@ -360,14 +360,14 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await tagEditorActions.selectAllTracks();
     await tagEditorActions.setArtist(renamed);
     await tagEditorActions.setAlbumArtist(renamed);
-    // At the click: the tree lists the new artist, Album Details names it, and the band's page shows the album
-    // as its new artist's, a family member's.
+    // At the click: the tree lists the new artist, Album Details names it, and the album leaves the band's page
+    // with its new artist.
     await saveAndExpectOneRender(page, tagEditorActions,
       frame => sectionsOf(frame).map(({ name, blocks }) => [name, blocks.flatMap(({ albums }) => albums)]),
-      [[band, [[kept, 2]]], [renamed, [[moved, 3]]]], { adds: renamed, details: renamed });
+      [[band, [[kept, 2]]]], { adds: renamed, details: renamed });
     expect(await navigationPanelActions.readSidebarArtistAlbumCount(renamed)).toBe(1);
     await trackModalActions.close();
-    await openArtist(galleryActions, renamed, { exclusive: false });
+    await openArtist(galleryActions, renamed);
     await expect(galleryActions.galleryPage.albumCard.cardsByArtistAndAlbum(renamed, moved)
       .locator(galleryActions.galleryPage.albumCard.trackCountWithinCardSelector)).toHaveText('3 tracks');
   });
@@ -426,7 +426,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     // 2-3: Tarot moves to the new artist and back. Each Save keeps the gallery where it is; back on the band, its
     // card is at its alphabetical place from its first frame.
     for (const [owner, expectedPlace] of [[renamed, null], [band, bandAlbums.indexOf(moved)]]) {
-      await openArtist(galleryActions, band, { exclusive: false });
+      await openArtist(galleryActions, band);
       await galleryActions.openAlbumTagEditorFromContextMenu(moved);
       await tagEditorActions.waitForOpen({ expectedTrackCount: 2 });
       await tagEditorActions.selectAllTracks();
@@ -464,7 +464,7 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await tagEditorActions.selectTracksByFilenames(['01. Shadowland.mp3']);
     await tagEditorActions.setAlbumArtist(renamed);
     await tagEditorActions.applyAndWaitForSavedFiles();
-    await openArtist(galleryActions, renamed, { exclusive: false });
+    await openArtist(galleryActions, renamed);
     await navigationPanelActions.waitForSidebarSelection(renamed);
     await expect(galleryPage.sectionByArtistHeading(renamed).locator(galleryPage.albumCard.trackCountWithinCardSelector))
       .toHaveText(['1 track', '9 tracks']);

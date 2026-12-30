@@ -93,8 +93,7 @@ test('FTC-SEARCH-NAV-052 watcher identities keep slash names joint credits sound
     return credits;
   };
   let fixture;
-  // INT-019: the album titled with the symbol sits in a folder of its own, so the approved folder-family
-  // heuristic (a search lists the artists sharing the found artist's folder) cannot pull its artist in.
+  // INT-019: the album titled with the symbol, in a folder of its own.
   let symbolFixture;
   let originalFailure;
   try {

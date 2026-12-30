@@ -58,9 +58,6 @@ from music_app.services.cover_mutation import (
 )
 from music_app.services.ordered_cover_sources import load_source_owners
 from music_app.services.cue_program import CueProgram, index_one_frame
-from music_app.services.artist_family_postgres import (
-    replace_artist_family_projection_in_transaction,
-)
 from music_app.services.bulk_save_statistics import FIRST_REFRESH_ROWS, BulkSaveStatistics
 from music_app.services.cache import (
     _AUTHORITATIVE_COVER_FIELDS,
@@ -4257,13 +4254,6 @@ class PostgresScanCacheAdapter:
                     source_row_count=len(relation_source_rows),
                 )
                 with persistence_stage("publication.search_tables"):
-                    replace_artist_family_projection_in_transaction(
-                        connection,
-                        relation_views_payload,
-                        relations_last_built=_float_or_zero(
-                            resolved_relations_last_built
-                        ),
-                    )
                     replace_artist_search_projection_in_transaction(
                         connection,
                         relation_views_payload,

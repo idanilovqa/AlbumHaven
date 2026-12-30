@@ -319,9 +319,6 @@ def test_finalize_save_task_marks_task_completed(tmp_path, monkeypatch):
         "relation_views": {
             "artists": ["Canonical Artist"],
             "artists_sidebar": [{"artist": "Canonical Artist", "count": 1}],
-            "family_to_artists": {},
-            "folder_related": {"Canonical Artist": set()},
-            "sidebar_families": [],
             "alias_to_canonical": {"Canonical Artist": "Canonical Artist"},
             "canonical_to_aliases": {"Canonical Artist": ["Canonical Artist"]},
         },
@@ -562,9 +559,6 @@ def test_finalize_relation_rebuild_preserves_cover_selected_after_initial_rebase
         "relation_views": {
             "artists": ["Kaipa (Sweden)"],
             "artists_sidebar": [{"artist": "Kaipa (Sweden)", "count": 1}],
-            "family_to_artists": {},
-            "folder_related": {"Kaipa (Sweden)": set()},
-            "sidebar_families": [],
             "alias_to_canonical": {"Kaipa (Sweden)": "Kaipa (Sweden)"},
             "canonical_to_aliases": {"Kaipa (Sweden)": ["Kaipa (Sweden)"]},
         },
@@ -812,9 +806,6 @@ def test_finalize_save_task_uses_direct_callbacks_without_framework_context(tmp_
         "relation_views": {
             "artists": ["Canonical Artist"],
             "artists_sidebar": [{"artist": "Canonical Artist", "count": 1}],
-            "family_to_artists": {},
-            "folder_related": {"Canonical Artist": set()},
-            "sidebar_families": [],
             "alias_to_canonical": {"Canonical Artist": "Canonical Artist"},
             "canonical_to_aliases": {"Canonical Artist": ["Canonical Artist"]},
         },
@@ -919,9 +910,6 @@ def test_finalize_save_task_installs_relation_views_from_single_guarded_save(
     committed_relation_state = {
         "relation_views": {
             "artists": ["Artist"],
-            "folder_related": {},
-            "family_to_artists": {},
-            "sidebar_families": [],
         },
         "relations_last_built": 55.0,
     }

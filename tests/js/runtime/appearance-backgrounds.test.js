@@ -460,14 +460,34 @@ test('Artist Family panel and artist states retain Appearance palette and intera
   hasMapping(":root[data-appearance-mode='light'] .artist-family-panel__artist.is-active", 'inset 0 0 18px color-mix(in srgb, var(--appearance-play) 18%, transparent)');
   const lightActiveRules = rules.filter(rule => rule.selector.includes("[data-appearance-mode='light']") && rule.selector.includes('.artist-family-panel__artist.is-active'));
   assert.ok(lightActiveRules.some(rule => rule.declarations.includes('background: color-mix(in srgb, #4bc173 20%, transparent)')));
-  assert.ok(lightActiveRules.some(rule => rule.declarations.includes('color: var(--appearance-play-ink, #10201a)')));
+  assert.ok(lightActiveRules.every(rule => !/(^|[;\s])color:/.test(rule.declarations)), 'the selected name and count keep the ink of the other rows');
   const lightCountRule = lightActiveRules.find(rule => rule.selector.includes('.artist-family-panel__count'));
   assert.ok(lightCountRule?.declarations.includes('background: color-mix(in srgb, var(--appearance-card, #fff) 82%, var(--appearance-play, #4bc173))'));
-  assert.ok(lightCountRule?.declarations.includes('color: var(--appearance-play-ink, #10201a)'));
   for (const token of ['--appearance-item-action-hover-background', '--appearance-item-action-pressed']) {
     const actionRules = rules.filter(rule => rule.selector.includes(":is(button, .button, [role='button'], [data-actionable])") && rule.declarations.includes(`background: var(${token}`));
     assert.ok(actionRules.length > 0);
     assert.ok(actionRules.every(rule => rule.selector.includes(':not(.artist-family-panel__artist)')), 'Artist Family navigation rows must not inherit generic action fills');
+  }
+});
+
+test('the selected Artist Family name and count are readable on every light palette', () => {
+  const { palettes } = require('../../../music_app/static/js/appearance-palettes.js');
+  const rgb = hex => hex.slice(1).match(/../g).map(part => parseInt(part, 16));
+  const mix = (over, under, share) => over.map((value, index) => value * share + under[index] * (1 - share));
+  const luminance = color => color.map(value => value / 255)
+    .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+  const contrast = (first, second) => {
+    const [light, dark] = [luminance(first), luminance(second)].sort((a, b) => b - a);
+    return (light + 0.05) / (dark + 0.05);
+  };
+  const light = palettes.filter(palette => palette.mode === 'light');
+  assert.ok(light.length > 0);
+  for (const { id, tokens } of light) {
+    const [ink, card, play] = [tokens.ink, tokens.card, tokens.play].map(rgb);
+    // The two fills of the light selected-row rules in appearance-backgrounds.css.
+    assert.ok(contrast(ink, mix(rgb('#4bc173'), card, 0.2)) >= 7, `${id}: name on the selected fill`);
+    assert.ok(contrast(ink, mix(card, play, 0.82)) >= 7, `${id}: count on its badge`);
   }
 });
 

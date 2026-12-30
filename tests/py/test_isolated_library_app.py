@@ -2863,6 +2863,9 @@ def test_isolated_fixture_generation_builds_40_artists_400_albums_and_7200_track
     )
     assert len(compilation_entries) == 18
     assert len(control_entries) == 18
+    album_artists = {" ".join(entry["album_artist"].split()) for entry in file_cache.values()}
+    linked = {" ".join(artist.split()) for family in isolatedLibraryApp.LINKED_ARTIST_FAMILIES for artist in family}
+    assert linked <= album_artists, "every artist the fixture links by hand has an album"
     assert {
         entry["album_artist"]
         for entry in compilation_entries
@@ -2911,12 +2914,6 @@ def test_isolated_fixture_generation_builds_40_artists_400_albums_and_7200_track
             for index, entry in enumerate(control_entries, start=1)
         ],
     )
-    assert set(control_relation_views["folder_related"][isolatedLibraryApp.CONTROL_FAMILY_MEMBERS[0]]) == {
-        isolatedLibraryApp.CONTROL_FAMILY_MEMBERS[1],
-    }
-    assert set(control_relation_views["folder_related"][isolatedLibraryApp.CONTROL_FAMILY_MEMBERS[1]]) == {
-        isolatedLibraryApp.CONTROL_FAMILY_MEMBERS[0],
-    }
     assert control_relation_views["alias_to_canonical"][control_owner] == (
         isolatedLibraryApp.CONTROL_FAMILY_MEMBERS[0]
     )
@@ -3715,36 +3712,6 @@ def test_isolated_fixture_seeds_alias_parity_rows_and_nested_family_paths(tmp_pa
         path.relative_to(tmp_path / "media").parts[:2] != soundtrack_root
         for path in soundtrack_solo_paths.values()
     )
-
-    from music_app.services.relation_projection_postgres import (
-        build_relation_views_from_postgres_rows,
-    )
-
-    relation_rows = []
-    relation_root = tmp_path / "media"
-    for album_id, artist in enumerate(
-        isolatedLibraryApp.WHITESPACE_FAMILY_FIXTURES,
-        start=1,
-    ):
-        track_path = min(whitespace_paths[artist], key=str)
-        relation_rows.append({
-            "album_id": album_id,
-            "album_artist": artist,
-            "owner_artist_name": artist,
-            "member_artist_name": artist,
-            "library_root_id": "isolated-main-root",
-            "root_kind": "main_library",
-            "root_path": str(relation_root),
-            "relative_path": str(track_path.relative_to(relation_root)),
-            "private_path": str(track_path),
-        })
-    relation_views = build_relation_views_from_postgres_rows(
-        {"MUSIC_DIR": relation_root},
-        relation_rows,
-    )
-    assert relation_views["folder_related"][whitespace_display_artist] == {
-        "Signal Family Relative"
-    }
 
 
 def test_isolated_fixture_copies_playback_album_bytes_and_other_production_paths(tmp_path, monkeypatch):

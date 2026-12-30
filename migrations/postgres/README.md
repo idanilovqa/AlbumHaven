@@ -1081,3 +1081,90 @@ relation publication looks each name and connection key up through these indexes
 the albums it publishes; with fast update, every lookup also read all that was written since the last
 vacuum, so a journal replay's batches slowed until autovacuum ran. It changes no rows. Each index is locked
 exclusively until the migration commits. For rollback, the setting can stay.
+
+## 0620 and 0621: Artist Family from MusicBrainz, and artists' biographies
+
+Migration `0620_create_musicbrainz_artist_family.sql` adds `integration.musicbrainz_family_artists` and
+`integration.musicbrainz_artist_relationships`; `0621_create_artist_biographies.sql` adds
+`integration.artist_biographies`. Triggers queue an artist when its match or its certain Discogs identity is
+stored; the enrichment worker reads MusicBrainz, Wikipedia, Wikidata and Discogs, never a page load. Both fill
+their queue once from the artists already matched and change no other row: the links made by hand stay.
+Rollback: drop the three triggers, their two functions and the three tables.
+
+## 0622: no family from folders
+
+Migration `0622_remove_folder_family_sections.sql` removes the folder-derived family from the published relations:
+the sections `family_to_artists`, `folder_related` and `sidebar_families` leave
+`library.local_relation_projection_entries` and `library.local_relation_compatibility_entries`, and
+`library.local_relation_views` and `library.local_relation_compatibility_views` no longer return them. Artists,
+counts and aliases are unchanged and nothing is rebuilt. It must be deployed with the application build that
+stopped reading the sections. Rollback: restore the two functions from `0111` and start the older build, which
+rebuilds the relations once.
+
+## 0623: the duplicate check follows the Artist Family
+
+Migration `0623_follow_artist_family_in_duplicate_check.sql` makes copies under related album artists follow what
+the Gallery shows: links made by hand, MusicBrainz relationships and what Discogs adds, no longer links guessed from
+folders. The enrichment worker keeps the derived links in `library.local_artist_family_links_current` (sources
+`musicbrainz_family`, `discogs_family`), one artist at a time from `library.artist_family_link_queue`; triggers on
+the matches, the stored MusicBrainz pages and the Discogs identities, relationships and aliases queue whom a change
+can alter. `library.retire_confirmed_duplicate_copy_files` (0356) and `library.capture_artist_family_link_changes`
+(0357) now leave out both folder sources. Once, the albums the folder links joined are marked for the Problematic
+Files index and the artists already read are queued; no link is changed. Rollback: drop the seven
+`artist_family_links_*` triggers this migration made, its six functions and the queue, delete the two derived
+sources, and restore the two functions from 0356 and 0357.
+
+## 0624: the links guessed from folders are removed
+
+Migration `0624_remove_folder_family_links.sql` deletes the Artist Family links an older version guessed from
+folders, by their exact sources (`folder_derived_runtime`, `folder_derived_current_v11`), from
+`library.local_artist_family_links` and `library.local_artist_family_links_current`. Nothing has read them since
+0623. Links made by hand and links from MusicBrainz or Discogs stay. There is no rollback: no version makes these
+links any more, and a backup taken before the migration is the only copy.
+
+## 0625: who of a band is on which album
+
+Migration `0625_create_album_member_presence.sql` adds the stored answer to "is this member on this album":
+`library.album_member_presence`, one row per album and member of the album's band, with the evidence it rests on.
+The album's own lineup decides: the performer credits of its MusicBrainz release
+(`integration.musicbrainz_release_performers`, stored by the track identity reader of 0560 with each release it
+reads), then the stored credits of its Discogs release (0405), then the lineup of a web page proven to be the
+album, then the years of the membership, else unknown. A lineup that does not name the member means the member is
+not on the album, even when the membership has no end date. MusicBrainz or Discogs credits are such a lineup only
+when they name at least two of the band's members, or when they give the member's own role in the band (lead
+vocals, drums, bass, or keyboards where the band has one keyboard player) to somebody else for the whole release or
+most of its tracks; a guest's or an additional credit takes nobody's role.
+
+`library.album_member_presence_queue` says which albums to work out again; triggers add an album when its release,
+its credits, its Discogs release, its web pages, its artist's match or a membership of its band changes. An update
+of the album's own rows queues it only when a column the lineup reads really changed; a release read again and an
+artist page read again queue their albums each time. New albums are queued once per statement, however many a scan adds, and no trigger searches the queue for a row that is already there: the worker takes an album that waits more than once as one. The migration queues every album once
+(`library.album_member_presence_fill` counts that one-time fill for the Library status line); the worker drains the
+queue in the background. It asks MusicBrainz nothing: a release the track identity reader had read before this
+migration has no stored performers until it is read again (it goes stale after 90 days), and its album is answered
+from the other evidence until then. There is no rollback beyond dropping the five tables, the triggers and the
+functions; nothing else reads them but the artist page.
+
+## 0627: a person who is only inside bands
+
+Migration `0627_find_people_of_the_librarys_bands.sql` adds three indexes and no data. A member of a band of the
+library who has no artist of their own opens like an artist: the page lists the bands and, of their albums, those the
+member is on (0625). The person is found by name through
+`integration.musicbrainz_family_artists (lower(name))` and `(lower(native_name))`, and their albums through
+`library.album_member_presence (library_id, artist_mbid, state)`. Rollback: drop the three indexes.
+
+## 0628: a changed original year
+
+Migration `0628_queue_lineups_when_the_original_year_changes.sql` adds one trigger on
+`integration.musicbrainz_release_groups`: a release group whose first release year changes queues its albums for the
+lineup worker of 0625, which compares that year with the years of each membership. A date rewritten within the same
+year queues nothing. Rollback: drop the trigger and its function.
+
+## 0629: a biography for an artist whose match ends
+
+Migration `0629_queue_discogs_biography_when_a_match_ends.sql` adds two triggers on
+`library.local_artist_musicbrainz_matches`: an artist that stops being matched, or whose match is removed, and has a
+certain Discogs identity waits for its Discogs profile (0621 queued it only when the identity was stored). A third
+trigger, on `library.local_artist_discogs_identities`, makes a matched artist without a text due again when its
+certain Discogs identity is found: the look-up before it could ask Wikipedia only. It changes no stored row.
+Rollback: drop the three triggers and their two functions.

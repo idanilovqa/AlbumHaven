@@ -584,9 +584,19 @@ function buildFilterPillHtml(config = {}) {
     .map(([name, value]) => ` data-${name}="${escapeHtml(value)}"`)
     .join('');
   const artwork = String(config.artworkHtml || '');
+  // detail: lines under the label, in full (why the item is listed).
+  const detail = (config.detail || []).filter(Boolean)
+    .map((line) => `<span class="${partClass('detail')}">${escapeHtml(line)}</span>`).join('');
+  const labelHtml = `<span class="${partClass('label')}">${escapeHtml(label)}</span>`;
+  const text = detail ? `<span class="${partClass('text')}">${labelHtml}${detail}</span>` : labelHtml;
+  const classes = `ui-filter-pill${config.static ? ' ui-filter-pill--static' : ''}${detail ? ' ui-filter-pill--detailed' : ''}${config.className ? ` ${escapeHtml(config.className)}` : ''}`;
+  // static: listed beside the pills but not selectable; trailingHtml holds its own links.
+  if (config.static) {
+    return `<div class="${classes}" title="${escapeHtml(config.title || label)}"${dataAttributes}>${text}${String(config.trailingHtml || '')}</div>`;
+  }
   const count = config.count === undefined || config.count === null
     ? '' : `<span class="${partClass('count')}">${escapeHtml(config.count)}</span>`;
-  return `<button class="ui-filter-pill${config.className ? ` ${escapeHtml(config.className)}` : ''}${selected ? ' is-active' : ''}${config.modifierClassName ? ` ${escapeHtml(config.modifierClassName)}` : ''}" type="button" title="${escapeHtml(config.title || label)}" aria-label="${escapeHtml(config.ariaLabel || label)}" aria-pressed="${selected ? 'true' : 'false'}"${dataAttributes}${config.draggable === false ? ' draggable="false"' : ''}><span class="${partClass('marker')}" aria-hidden="true"></span>${artwork ? `<span class="${partClass('artwork')}" aria-hidden="true">${artwork}</span>` : ''}<span class="${partClass('label')}">${escapeHtml(label)}</span>${count}</button>`;
+  return `<button class="${classes}${selected ? ' is-active' : ''}${config.modifierClassName ? ` ${escapeHtml(config.modifierClassName)}` : ''}" type="button" title="${escapeHtml(config.title || label)}" aria-label="${escapeHtml(config.ariaLabel || label)}" aria-pressed="${selected ? 'true' : 'false'}"${dataAttributes}${config.draggable === false ? ' draggable="false"' : ''}><span class="${partClass('marker')}" aria-hidden="true"></span>${artwork ? `<span class="${partClass('artwork')}" aria-hidden="true">${artwork}</span>` : ''}${text}${count}</button>`;
 }
 
 function buildGalleryBarContentsHtml(config = {}) {

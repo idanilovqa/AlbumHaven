@@ -14,7 +14,7 @@ from music_app.services import relation_projection_postgres as relations
 from music_app.services import scoped_relation_projection as scoped
 
 _CONFIG = {"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://album_haven_app_test@localhost/album_haven_ci_test"}
-_STORED_VIEWS = {"artists": ["Neal Morse"], "folder_related": {"Neal Morse": []}}
+_STORED_VIEWS = {"artists": ["Neal Morse"]}
 
 
 class _SnapshotConnection:

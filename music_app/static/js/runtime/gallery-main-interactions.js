@@ -1027,7 +1027,7 @@ function buildGalleryFamilyPanelBody() {
       count,
       selected: active,
       className: 'artist-family-panel__artist',
-      modifierClassName: primary ? 'is-primary' : '',
+      modifierClassName: primary ? 'is-primary' : galleryArtistFamily() ? 'has-reasons' : '',
       partClasses: {
         marker: 'artist-family-panel__marker',
         artwork: 'artist-family-panel__artwork',
@@ -1037,8 +1037,9 @@ function buildGalleryFamilyPanelBody() {
       artworkHtml: artwork,
       draggable: false,
       dataAttributes: { 'gallery-family-artist': artist },
+      ...(primary ? {} : galleryFamilyPillConfig(artist)),
     })}`;
-  }).join('');
+  }).join('') + buildGalleryFamilyOtherCardsHtml();
 }
 
 function renderGalleryFamilyPanelBody(panelBody, html) {
@@ -1400,6 +1401,7 @@ function updateGalleryFamilyPanelChrome(primaryArtist) {
     const panelSignature = JSON.stringify({
       filters: ensureGalleryMainState(),
       groups: getGalleryFamilyPanelGroups().map((group) => [group.artist_display || group.artist, group.albums?.length || 0]),
+      family: galleryArtistFamilySignature(),
     });
     if (panelBody.dataset.galleryRenderSignature !== panelSignature) {
       renderGalleryFamilyPanelBody(panelBody, buildGalleryFamilyPanelBody());
@@ -1571,7 +1573,8 @@ function renderGalleryArtistInfo(anchor) {
   const overlay = document.querySelector('[data-artist-info-overlay]');
   if (!overlay) return null;
   if (group.series) return renderGallerySeriesInfo(overlay, group.series);
-  const { summary, imageUrl, wikipediaUrl, isLongBiography } = resolveGalleryArtistInfo(group, artist);
+  const { summary, imageUrl, isLongBiography } = resolveGalleryArtistInfo(group, artist, storedArtistBiography(artist)?.text);
+  const biographySource = buildArtistBiographySourceHtml(artist);
   overlay.setAttribute('aria-label', `Information about ${artist}`);
   // The text always ends with the full-page control; it stays disabled until artist pages exist.
   const fullPage = `<button type="button" class="artist-info-overlay__full-page" aria-disabled="true" disabled title="Artist pages are not available yet">${GALLERY_ARTIST_FULL_PAGE_LABEL}</button>`;
@@ -1581,7 +1584,7 @@ function renderGalleryArtistInfo(anchor) {
   const displayName = galleryArtistDisplayName(artist, group.artist_musicbrainz);
   const identities = buildGalleryArtistIdentitiesHtml(group.artist_musicbrainz);
   const closeAction = ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: 'Close artist information', presentation: 'bare', className: 'mobile-artist-info-close', attributes: { 'data-close-mobile-artist-info': '' } });
-  overlay.innerHTML = `${closeAction}<header>${imageUrl ? `<img class="artist-info-overlay__image" src="${escapeHtml(imageUrl)}" alt="" width="176" height="176" decoding="async" fetchpriority="high">` : '<div class="artist-info-overlay__image artist-info-overlay__image--empty" aria-hidden="true">♪</div>'}<div><span>Artist</span><h2>${escapeHtml(displayName)}</h2>${metadata ? `<div class="artist-info-overlay__metadata">${metadata}</div>` : ''}</div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-artist-info-summary${isLongBiography ? ' data-artist-info-long' : ''}>${escapeHtml(summary)} ${fullPage}</p>${links ? `<div class="artist-info-overlay__links">${links}</div>` : ''}${identities}${artist === 'Neal Morse' ? '<p class="artist-info-overlay__source">Biography adapted from Wikipedia.</p>' : ''}</div>`;
+  overlay.innerHTML = `${closeAction}<header>${imageUrl ? `<img class="artist-info-overlay__image" src="${escapeHtml(imageUrl)}" alt="" width="176" height="176" decoding="async" fetchpriority="high">` : '<div class="artist-info-overlay__image artist-info-overlay__image--empty" aria-hidden="true">♪</div>'}<div><span>Artist</span><h2>${escapeHtml(displayName)}</h2>${metadata ? `<div class="artist-info-overlay__metadata">${metadata}</div>` : ''}</div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-artist-info-summary${isLongBiography ? ' data-artist-info-long' : ''}>${escapeHtml(summary)} ${fullPage}</p>${biographySource}${links ? `<div class="artist-info-overlay__links">${links}</div>` : ''}${identities}</div>`;
   // A long biography that still fits in five lines needs no clamp or fade.
   const summaryElement = overlay.querySelector('[data-artist-info-long]');
   if (summaryElement && summaryElement.scrollHeight <= summaryElement.clientHeight + 1) summaryElement.removeAttribute('data-artist-info-long');
@@ -1658,7 +1661,14 @@ function restoreOpenGalleryArtistInfo(captured) {
 function openGalleryArtistInfo(anchor) {
   const artist = String(anchor.dataset.artist || '').trim();
   const overlay = renderGalleryArtistInfo(anchor);
-  if (overlay) openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left');
+  if (!overlay || !openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left')) return;
+  const group = findGalleryMainGroup(artist) || {};
+  // A name several artists share, a credited pair and a series are no one artist.
+  if (group.series || group.artist_musicbrainz?.identities || group.artist_musicbrainz?.collaboration) return;
+  const refresh = (found) => {
+    if (found && galleryMainSurfaceController.current()?.key === `artist:${artist}`) refreshOpenGalleryArtistInfo();
+  };
+  if (typeof loadArtistBiography === 'function') void loadArtistBiography(artist).then(refresh);
 }
 
 // A link to a gallery from album details or a card: the gallery opens, closing Album Details first, and the

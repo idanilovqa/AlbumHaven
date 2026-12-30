@@ -2036,12 +2036,6 @@ function synchronizeCurrentViewAlbumIndex() {
 // never lays them again (the overlay itself commits through here; FTC-TAGS-043's reload recursion).
 const UPDATED_ALBUMS_COMMIT_OPTIONS = Object.freeze({ trackSidebarReveal: false, overlayPendingTagEdits: false });
 
-// The selected artist's own albums: those it is not only featured on.
-function countOwnAlbums(groups) {
-  return (groups || []).flatMap((group) => group?.albums || [])
-    .filter((album) => album && album.artist_relationship !== 'featured').length;
-}
-
 function trackCreditsArtist(track, artist) {
   // The edited value: a track's ``artists`` list is the one before the save.
   return String(track?.artist || '').trim().toLocaleLowerCase() === String(artist || '').trim().toLocaleLowerCase();
@@ -2056,11 +2050,6 @@ function albumStillCreditsArtist(album, artist, tagEdits) {
 
 function countGroupAlbums(groups) {
   return (groups || []).reduce((sum, group) => sum + (group?.albums || []).length, 0);
-}
-
-function albumCreditsArtistThroughout(album, artist) {
-  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
-  return tracks.length > 0 && tracks.every((track) => trackCreditsArtist(track, artist));
 }
 
 // Removes from ``groups`` the albums with a track credited to ``artist`` and returns them; emptied groups go too.
@@ -2216,9 +2205,9 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
         (artist) => artist !== selectedArtist,
         false,
       );
-    // Some of the artist's album went to another Album Artist and stays in its folder: whether the folder now
-    // makes that artist family is the server's folder rule, which the page cannot read. The page stays as it
-    // is while the save is written and draws the server's answer once (owner, 11-29).
+    // Some of the artist's album went to another Album Artist: whether that name is another spelling of this
+    // artist, whose albums this page shows, is the server's answer. The page stays as it is while the save is
+    // written and draws that answer once (owner, 11-29).
     const selectedKey = selectedArtist.toLocaleLowerCase();
     const albumArtistKeys = new Set(candidates.map((album) => String(album?.album_artist || '').trim().toLocaleLowerCase()));
     const editsAlbumArtist = Object.values(options.tagEdits || {}).some((edit) => edit && 'album_artist' in edit);
@@ -2229,18 +2218,14 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     // As the server builds the page, an album one of whose tracks credits the artist is on its page, under
     // Featured On; the family lists only the albums the page does not.
     const featuredFromFamily = takeAlbumsCreditingArtist(allFamilyGroups, selectedArtist);
-    // The artist lost its last own album while tracks of the edit are still credited to it (only featured now).
-    const lostOwnAlbums = hasMountedRoleGroups && featuredFromFamily.length > 0
-      && countOwnAlbums(state.view.primary_artist_groups) > 0 && countOwnAlbums(primaryGroups) === 0;
-    if (lostOwnAlbums) {
-      if (featuredFromFamily.some((album) => albumCreditsArtistThroughout(album, selectedArtist))) {
-        // Still a family member through an album it is credited on throughout: only the server knows the family.
-        return candidates;
-      }
-      // As the server builds it (owner, 11-29): with no own album and none credited throughout, the artist is in
-      // no family; it keeps its page with the albums its tracks are still credited on.
-      allFamilyGroups.length = 0;
-    }
+    // An edit makes nobody family: an album that goes to an artist outside the family leaves this page.
+    const familyArtistKeys = new Set([
+      ...(Array.isArray(state.view.related_artists) ? state.view.related_artists : []),
+      ...((hasMountedRoleGroups ? state.view.family_artist_groups : state.view.artist_groups) || [])
+        .map((group) => group.artist),
+    ].map((artist) => String(artist || '').trim().toLocaleLowerCase()));
+    const isFamilyArtist = (artist) => familyArtistKeys.has(String(artist || '').trim().toLocaleLowerCase());
+    allFamilyGroups.splice(0, allFamilyGroups.length, ...allFamilyGroups.filter((group) => isFamilyArtist(group.artist)));
     if (featuredFromFamily.length) {
       const featured = featuredFromFamily.map((album) => ({ ...album, artist_relationship: 'featured' }));
       const own = primaryGroups.find((group) => String(group?.artist || '') === selectedArtist);
@@ -2262,14 +2247,14 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     const nextFamilyArtists = [
       ...allFamilyGroups.map((group) => String(group.artist || '').trim()),
       ...featuredFromFamily.map((album) => String(album?.album_artist || '').trim()),
-    ].filter((artist) => artist && artist !== selectedArtist);
-    // An artist whose mounted family group this edit emptied (an undone credit move) is no longer family.
+    ].filter((artist) => artist !== selectedArtist && isFamilyArtist(artist));
+    // The page lists only the family's artists it shows albums of.
     const emptiedFamilyArtists = new Set(
       ((hasMountedRoleGroups ? state.view.family_artist_groups : state.view.artist_groups) || [])
         .map((group) => String(group.artist || '').trim())
         .filter((artist) => artist && artist !== selectedArtist && !nextFamilyArtists.includes(artist)),
     );
-    const allFamilyArtists = lostOwnAlbums ? [] : Array.from(new Set([
+    const allFamilyArtists = Array.from(new Set([
       ...(Array.isArray(state.view.related_artists) ? state.view.related_artists : [])
         .filter((artist) => !emptiedFamilyArtists.has(String(artist || '').trim())),
       ...nextFamilyArtists,

@@ -336,6 +336,7 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.routes.musicbrainz_album_identity_asgi import router as musicbrainz_album_identity_asgi_router
     from music_app.routes.discogs_albums_asgi import router as discogs_albums_asgi_router
     from music_app.routes.discogs_artist_asgi import router as discogs_artist_asgi_router
+    from music_app.routes.artist_biography_asgi import router as artist_biography_asgi_router
     from music_app.routes.musicbrainz_album_info_asgi import router as musicbrainz_album_info_asgi_router
     from music_app.routes.song_pages_asgi import router as song_pages_asgi_router
     from music_app.routes.musicbrainz_new_album_asgi import router as musicbrainz_new_album_asgi_router
@@ -514,6 +515,7 @@ def _configure_asgi_app(app, runtime) -> None:
     app.include_router(musicbrainz_album_info_asgi_router)
     app.include_router(discogs_artist_asgi_router)
     app.include_router(discogs_albums_asgi_router)
+    app.include_router(artist_biography_asgi_router)
     app.include_router(song_pages_asgi_router)
     app.include_router(musicbrainz_new_album_asgi_router)
     app.include_router(artist_sections_asgi_router)

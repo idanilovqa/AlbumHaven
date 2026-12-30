@@ -10,6 +10,8 @@ const proposedRuntimeFiles = [
   'gallery-main-components.js',
   'gallery-album-types.js',
   'gallery-main-state.js',
+  'artist-family-cards.js',
+  'artist-biography.js',
   'gallery-main-interactions.js',
 ];
 const bootstrapGalleryEventHandlersSource = fs.readFileSync(
@@ -1398,6 +1400,30 @@ test('Artist Family pills disable native dragging while the primary artist stays
     plain(reorderGalleryFamilyArtists(['Cosmic Cathedral', 'The Neal Morse Band'], 'The Neal Morse Band', 'Cosmic Cathedral')),
     ['The Neal Morse Band', 'Cosmic Cathedral'],
   );
+});
+
+test('the Artist Family panel says why each artist is listed and lists those not in the library after the pills', () => {
+  const card = { key: 'k', name: 'Ada Birk', reasons: ['Member from the start, 1980–1989'], missing: [], source: 'musicbrainz',
+    musicbrainz_url: null, discogs_url: null, in_library: true, artists: ['Ada Birk'] };
+  const context = loadRuntime({
+    buildUtilitySectionHeading: title => `<h4>${title}</h4>`,
+    state: {
+      view: {
+        selected_artist: 'Velnar',
+        primary_artist_groups: [{ artist: 'Velnar', albums: [{}] }],
+        family_artist_groups: [{ artist: 'Ada Birk', albums: [{}] }],
+        artist_family: { artist: 'Velnar', pending: false, cut: false, cards: [card,
+          { ...card, key: 'k2', name: 'Bo Falk', reasons: ['Current member'], in_library: false, artists: [] }] },
+      },
+      gallery: { mainState: createStateForContract() },
+    },
+  });
+  const markup = context.buildGalleryFamilyPanelBody();
+  const primary = markup.slice(0, markup.indexOf('</button>'));
+  assert.match(primary, /data-gallery-family-artist="Velnar"/);
+  assert.doesNotMatch(primary, /has-reasons|__detail/, 'the artist itself needs no reason');
+  assert.match(markup, /data-gallery-family-artist="Ada Birk"[\s\S]*Member from the start, 1980–1989[\s\S]*<h4>Not in your library<\/h4>[\s\S]*Bo Falk/);
+  assert.equal(markup.match(/data-gallery-family-artist=/g).length, 2, 'only local artists can be selected');
 });
 
 function createStateForContract() {
@@ -3641,6 +3667,7 @@ test('retained gallery chrome leaves unchanged Artist Family DOM untouched and s
   body.dataset.galleryRenderSignature = JSON.stringify({
     filters: mainState,
     groups: groups.map(group => [group.artist, group.albums.length]),
+    family: '',
   });
   context.getFilteredGalleryMainModel = () => ({ groups, totals: { artistCount: 1, albumCount } });
   context.getGalleryFamilyPanelGroups = () => groups;
@@ -3805,8 +3832,8 @@ test('the artist panel ends its text with one disabled Open full page and lists 
   const builder = galleryMainInteractionsSource.slice(galleryMainInteractionsSource.indexOf('function renderGalleryArtistInfo('));
   assert.match(builder, /const fullPage = `<button type="button" class="artist-info-overlay__full-page" aria-disabled="true" disabled title="Artist pages are not available yet">\$\{GALLERY_ARTIST_FULL_PAGE_LABEL\}<\/button>`;/,
     'disabled for every artist, with the same title Full page had');
-  assert.match(builder, /<p data-artist-info-summary\$\{isLongBiography \? ' data-artist-info-long' : ''\}>\$\{escapeHtml\(summary\)\} \$\{fullPage\}<\/p>\$\{links \? `<div class="artist-info-overlay__links">\$\{links\}<\/div>` : ''\}/,
-    'the control is the last item of the text, and the service links follow below it');
+  assert.match(builder, /<p data-artist-info-summary\$\{isLongBiography \? ' data-artist-info-long' : ''\}>\$\{escapeHtml\(summary\)\} \$\{fullPage\}<\/p>\$\{biographySource\}\$\{links \? `<div class="artist-info-overlay__links">\$\{links\}<\/div>` : ''\}/,
+    'the control is the last item of the text; the biography source, then the service links follow below it');
   // An artist matched under another name shows the MusicBrainz name as its title, with no
   // "Tagged as" line; a split artist lists its MusicBrainz artists.
   assert.match(builder, /<\/div>` : ''\}\$\{identities\}/);

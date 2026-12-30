@@ -72,14 +72,12 @@ def test_artist_search_buckets_prefers_direct_artist_and_track_matches():
         {
             "alias_to_canonical": {},
             "canonical_to_aliases": {},
-            "folder_related": {},
         },
         "neal",
     )
 
     assert [album.key for album in buckets["albums"]] == ["neal-1", "spock-1"]
     assert buckets["direct_artists_ordered"] == ["Neal Morse", "Spock's Beard"]
-    assert buckets["related_artists_ordered"] == []
     assert buckets["direct_album_keys"] == {"neal-1", "spock-1"}
     assert buckets["artist_name_match_artists"] == {"Neal Morse"}
 
@@ -109,14 +107,13 @@ def test_artist_search_buckets_skips_track_fields_after_direct_artist_match(monk
         {
             "alias_to_canonical": {},
             "canonical_to_aliases": {},
-            "folder_related": {},
         },
         "scan artist 00",
     )
 
     assert [matched.key for matched in buckets["albums"]] == ["scan-artist-001-album"]
 
-def test_artist_search_buckets_surfaces_related_artists_after_direct_matches():
+def test_artist_search_finds_only_what_matches_the_query():
     direct_album = SimpleNamespace(
         key="transatlantic-1",
         name="Bridge Across Forever",
@@ -139,16 +136,12 @@ def test_artist_search_buckets_surfaces_related_artists_after_direct_matches():
         {
             "alias_to_canonical": {},
             "canonical_to_aliases": {},
-            "folder_related": {
-                "Mike Portnoy": {"Transatlantic"},
-            },
         },
         "transatlantic",
     )
 
-    assert [album.key for album in buckets["albums"]] == ["transatlantic-1", "portnoy-1"]
+    assert [album.key for album in buckets["albums"]] == ["transatlantic-1"]
     assert buckets["direct_artists_ordered"] == ["Transatlantic"]
-    assert buckets["related_artists_ordered"] == ["Mike Portnoy"]
 
 
 def test_artist_search_buckets_matches_romanized_album_name_variants():
@@ -170,14 +163,12 @@ def test_artist_search_buckets_matches_romanized_album_name_variants():
             "canonical_to_aliases": {
                 "宇多田ヒカル": ["Hikaru Utada"],
             },
-            "folder_related": {},
         },
         "hatsukoi",
     )
 
     assert [matched.key for matched in buckets["albums"]] == ["utada-1"]
     assert buckets["direct_artists_ordered"] == ["宇多田ヒカル"]
-    assert buckets["related_artists_ordered"] == []
 
 
 def test_artist_search_buckets_matches_exact_multiword_album_name_case_insensitively():
@@ -195,14 +186,12 @@ def test_artist_search_buckets_matches_exact_multiword_album_name_case_insensiti
         {
             "alias_to_canonical": {},
             "canonical_to_aliases": {},
-            "folder_related": {},
         },
         "Two Track Rarity Fixture",
     )
 
     assert [matched.key for matched in buckets["albums"]] == ["rarity-fixture-1"]
     assert buckets["direct_artists_ordered"] == ["E2E Rarity Artist"]
-    assert buckets["related_artists_ordered"] == []
 
 
 def test_album_track_matches_query_uses_romanized_track_variants():

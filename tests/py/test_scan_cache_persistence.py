@@ -1158,7 +1158,6 @@ def test_one_file_reconciliation_never_rebuilds_full_library_relations(monkeypat
         pytest.fail("one-file reconciliation must not rebuild full-library relations")
 
     monkeypatch.setattr(persistence, "load_relation_source_rows_sql", unexpected_global_work)
-    monkeypatch.setattr(persistence, "replace_artist_family_projection_in_transaction", unexpected_global_work)
     monkeypatch.setattr(persistence, "replace_artist_search_projection_in_transaction", unexpected_global_work)
     # The scoped publication runs this text through load_scoped_relation_source_rows; the full loader is forbidden.
     scoped_source_sql = relations._relation_source_rows_sql(scoped=True)
@@ -3994,7 +3993,7 @@ def test_exception_file_with_album_tags_stays_detached_from_album_inventory(monk
     assert track_rows[0]["album_key"] is None
 
 
-def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_metadata_on_same_transaction(monkeypatch):
+def test_explicit_scan_publishes_search_names_before_compilation_aware_ready_metadata_on_same_transaction(monkeypatch):
     from music_app.services import scan_cache_persistence
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
 
@@ -4004,21 +4003,10 @@ def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_met
     relation_views = {
         "artists": ["Artist One", "Artist Two"],
         "artists_sidebar": ["Artist One"],
-        "family_to_artists": {},
-        "folder_related": {"Artist One": ["Artist Two"]},
-        "sidebar_families": [],
         "alias_to_canonical": {},
         "canonical_to_aliases": {},
     }
     published_relation_timestamps = []
-
-    def replace_family_projection(active_connection, payload, *, relations_last_built):
-        assert active_connection is connection
-        assert payload["folder_related"] == relation_views["folder_related"]
-        assert payload["artists"] == relation_views["artists"]
-        assert relations_last_built > 0
-        published_relation_timestamps.append(relations_last_built)
-        events.append("family_replace")
 
     published_search_metadata = []
 
@@ -4031,16 +4019,11 @@ def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_met
     ):
         assert active_connection is connection
         assert payload["artists"] == relation_views["artists"]
-        assert payload["folder_related"] == relation_views["folder_related"]
-        assert relations_last_built == published_relation_timestamps[0]
+        assert relations_last_built > 0
+        published_relation_timestamps.append(relations_last_built)
         published_search_metadata.append(dict(metadata))
         events.append("search_replace")
 
-    monkeypatch.setattr(
-        scan_cache_persistence,
-        "replace_artist_family_projection_in_transaction",
-        replace_family_projection,
-    )
     monkeypatch.setattr(
         scan_cache_persistence,
         "replace_artist_search_projection_in_transaction",
@@ -4078,7 +4061,7 @@ def test_explicit_scan_publishes_family_links_before_compilation_aware_ready_met
         rebuild_relation_projection=True,
     )
 
-    assert events == ["family_replace", "search_replace", "scan_cache_save"]
+    assert events == ["search_replace", "scan_cache_save"]
     snapshot_params = next(
         params
         for sql, params in connection.executed
@@ -4204,9 +4187,6 @@ def test_unrebuilt_projection_with_changed_fingerprint_stays_stale_and_preserves
     relation_views = {
         "artists": ["Artist One", "Artist Two"],
         "artists_sidebar": ["Artist One"],
-        "family_to_artists": {"artist-one": ["Artist One", "Artist Two"]},
-        "folder_related": {"Artist One": ["Artist Two"]},
-        "sidebar_families": [],
         "alias_to_canonical": {"Artist Two": "Artist One"},
         "canonical_to_aliases": {"Artist One": ["Artist Two"]},
     }
@@ -4233,7 +4213,7 @@ def test_unrebuilt_projection_with_changed_fingerprint_stays_stale_and_preserves
     replacements = []
     monkeypatch.setattr(
         scan_cache_persistence,
-        "replace_artist_family_projection_in_transaction",
+        "replace_artist_search_projection_in_transaction",
         lambda *_args, **_kwargs: replacements.append("replace"),
     )
     monkeypatch.setattr(
@@ -4293,9 +4273,6 @@ def test_equal_caller_views_do_not_replace_or_certify_unhealthy_existing_project
     relation_views = {
         "artists": ["Artist One", "Artist Two"],
         "artists_sidebar": [],
-        "family_to_artists": {"artist-one": ["Artist One", "Artist Two"]},
-        "folder_related": {"Artist One": ["Artist Two"]},
-        "sidebar_families": [],
         "alias_to_canonical": {"Artist Two": "Artist One"},
         "canonical_to_aliases": {"Artist One": ["Artist Two"]},
     }
@@ -4313,7 +4290,7 @@ def test_equal_caller_views_do_not_replace_or_certify_unhealthy_existing_project
     replacements = []
     monkeypatch.setattr(
         scan_cache_persistence,
-        "replace_artist_family_projection_in_transaction",
+        "replace_artist_search_projection_in_transaction",
         lambda *_args, **_kwargs: replacements.append("replace"),
     )
     monkeypatch.setattr(
@@ -4424,9 +4401,6 @@ def _complete_projection_for_certification(artist):
     return {
         "artists": [artist],
         "artists_sidebar": [{"artist": artist, "count": 1}],
-        "family_to_artists": {},
-        "folder_related": {artist: set()},
-        "sidebar_families": [],
         "alias_to_canonical": {artist: artist},
         "canonical_to_aliases": {artist: [artist]},
     }

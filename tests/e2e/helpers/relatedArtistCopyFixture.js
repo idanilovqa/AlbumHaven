@@ -4,6 +4,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import { resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
+import { executeFixtureSql } from './seriesTreeFixture.js';
 
 const require = createRequire(import.meta.url);
 const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
@@ -18,8 +19,7 @@ export const SOLO_ALBUM = 'Тихий свет';
 
 // Owner, 2026-12-07: one release copied under a band and under a member's solo name. The band's copy names the
 // member (his full name) on every track; the solo copy is filed under his short solo name, so only the stored
-// Artist Family relates the two album artists. A scan derives that family the way it does for a real library:
-// both artists' folders sit in one shared family folder.
+// Artist Family relates the two album artists: the link made by hand once the scan has found both.
 const GENERATE = `
 import json, shutil, sys
 from pathlib import Path
@@ -32,10 +32,9 @@ if owner.exists():
 source = next(root.rglob("*.mp3"), None)
 if source is None:
     raise RuntimeError("Related-artist copy fixture requires one generated MP3 source")
-family = owner / names["family_folder"]
 copies = {
-    "band": (family / names["band"] / names["band_album"], names["band_album"], names["band"], names["member"]),
-    "solo": (family / names["solo"] / names["solo_folder"], names["solo_album"], names["solo"], names["solo"]),
+    "band": (owner / names["band"] / names["band_album"], names["band_album"], names["band"], names["member"]),
+    "solo": (owner / names["solo"] / names["solo_folder"], names["solo_album"], names["solo"], names["solo"]),
 }
 for folder, album, album_artist, track_artist in copies.values():
     for number, title in enumerate(names["titles"], start=1):
@@ -57,7 +56,6 @@ export async function createRelatedArtistCopyFixture(owner) {
   // Synthetic Cyrillic names, unique to this run: the hex of the owner's id spelled in Cyrillic letters.
   const suffix = [...owner.split(' ').pop().slice(0, 8)].map(digit => CYRILLIC_DIGITS[parseInt(digit, 16)]).join('');
   const names = {
-    family_folder: `Семья ${suffix}`,
     band: `Тихий Сад ${suffix}`,
     member: `Иван Ветров ${suffix}`,
     solo: `Ветров ${suffix}`,
@@ -74,6 +72,18 @@ export async function createRelatedArtistCopyFixture(owner) {
   );
   // The generator's absolute folder paths win over the bare folder names they were built from.
   return { ...names, ...JSON.parse(stdout), suffix, mediaRoot };
+}
+
+// Links the band and the member's solo name both ways, as the library's owner does.
+export async function linkRelatedArtistCopyArtists({ band, solo }) {
+  const name = (value) => `'${value.replaceAll("'", "''")}'`;
+  const linked = Number(await executeFixtureSql(`with linked as (
+    insert into library.local_artist_family_links (library_id, artist_id, related_artist_id, source_family)
+    select artist.library_id, artist.id, related.id, 'manual' from library.local_artists artist
+    join library.local_artists related on related.library_id = artist.library_id and related.id <> artist.id
+    where artist.name in (${name(band)}, ${name(solo)}) and related.name in (${name(band)}, ${name(solo)})
+    returning 1) select count(*) from linked`));
+  if (linked !== 2) throw new Error(`Expected both ways of one family link, made ${linked}.`);
 }
 
 export async function removeRelatedArtistCopyFixture(fixture) {

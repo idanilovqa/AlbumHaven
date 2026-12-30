@@ -25,3 +25,16 @@ test('the song pass line is gone once the pass completes', () => {
   const lines = context.buildLoaderStatusLines({ track_identity_backfill_in_progress: false });
   assert.equal(lines.some((entry) => entry.title === 'Finding songs on MusicBrainz'), false);
 });
+
+test('the one-time album lineup pass shows its progress only while it runs', () => {
+  const lines = context.buildLoaderStatusLines({
+    album_lineup_fill_in_progress: true,
+    album_lineup_fill_checked: 1250,
+    album_lineup_fill_total: 21000,
+  });
+  const line = lines.find((entry) => entry.title === 'Working out album lineups');
+  assert.ok(line, 'the status line is shown');
+  assert.equal(line.detail, '1,250 of 21,000 albums');
+  const done = context.buildLoaderStatusLines({ album_lineup_fill_in_progress: false });
+  assert.equal(done.some((entry) => entry.title === 'Working out album lineups'), false);
+});

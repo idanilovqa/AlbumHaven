@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
+from music_app.services.album_lineup_postgres import store_release_performers
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows
 from music_app.services.musicbrainz_enrichment_postgres import (
@@ -376,6 +377,10 @@ def _store_found(connection: Any, answer: Mapping[str, object], now: datetime, *
         connection.execute("delete from integration.musicbrainz_release_recordings"
                            " where release_mbid = %(release)s::uuid", params)
         connection.execute(_STORE_RELEASE_TRACKS_SQL, params)
+        if "performers" in answer:
+            store_release_performers(connection, release=params["release"], performers=answer["performers"],
+                                     lineup_credits=answer["lineup_credits"], taken_roles=answer["taken_roles"],
+                                     now=now)
 
 
 def _store_identities(connection: Any, tracks: list[dict[str, object]], results: Mapping[int, Mapping[str, object]],

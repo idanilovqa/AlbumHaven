@@ -183,6 +183,12 @@ def prepare_mobile_layout_media(root: Path, *, extended: bool = False) -> dict[s
     return inventory
 
 
+def link_mobile_artist_family(database_url: str) -> None:
+    from artistFamilyLinks import link_artist_families
+    # Northlight, whom it played with, and the albums they made together.
+    link_artist_families(database_url, [[artist for artist, *_ in mobile_layout_albums(True) if artist != "Echo Harbor"]])
+
+
 def seed_mobile_recent_history(database_url: str) -> None:
     import psycopg
     with psycopg.connect(database_url) as connection:

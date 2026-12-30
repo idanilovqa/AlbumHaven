@@ -175,36 +175,9 @@ def serialize_relation_views(relation_views: dict[str, object] | None) -> dict[s
             "count": int(entry.get("count") or 0),
         })
 
-    sidebar_families: list[dict[str, object]] = []
-    for entry in relation_views.get("sidebar_families") or []:
-        if not isinstance(entry, dict):
-            continue
-        family = str(entry.get("family") or "").strip()
-        label = str(entry.get("label") or family).strip()
-        artists = _sorted_text_values(entry.get("artists") or [])
-        if not family:
-            continue
-        sidebar_families.append({
-            "family": family,
-            "label": label,
-            "artists": artists,
-            "count": int(entry.get("count") or len(artists)),
-        })
-
     return {
         "artists": _sorted_text_values(relation_views.get("artists") or []),
         "artists_sidebar": artists_sidebar,
-        "family_to_artists": {
-            str(family): _sorted_text_values(members)
-            for family, members in (relation_views.get("family_to_artists") or {}).items()
-            if str(family or "").strip()
-        },
-        "folder_related": {
-            str(artist): _sorted_text_values(related)
-            for artist, related in (relation_views.get("folder_related") or {}).items()
-            if str(artist or "").strip()
-        },
-        "sidebar_families": sidebar_families,
         "alias_to_canonical": {
             str(alias): str(canonical)
             for alias, canonical in (relation_views.get("alias_to_canonical") or {}).items()
@@ -234,36 +207,9 @@ def deserialize_relation_views(payload: object) -> dict[str, object]:
             "count": int(entry.get("count") or 0),
         })
 
-    sidebar_families: list[dict[str, object]] = []
-    for entry in payload.get("sidebar_families") or []:
-        if not isinstance(entry, dict):
-            continue
-        family = str(entry.get("family") or "").strip()
-        label = str(entry.get("label") or family).strip()
-        artists = _sorted_text_values(entry.get("artists") or [])
-        if not family:
-            continue
-        sidebar_families.append({
-            "family": family,
-            "label": label,
-            "artists": artists,
-            "count": int(entry.get("count") or len(artists)),
-        })
-
     return {
         "artists": _sorted_text_values(payload.get("artists") or []),
         "artists_sidebar": artists_sidebar,
-        "family_to_artists": {
-            str(family): set(_sorted_text_values(members))
-            for family, members in (payload.get("family_to_artists") or {}).items()
-            if str(family or "").strip()
-        },
-        "folder_related": {
-            str(artist): set(_sorted_text_values(related))
-            for artist, related in (payload.get("folder_related") or {}).items()
-            if str(artist or "").strip()
-        },
-        "sidebar_families": sidebar_families,
         "alias_to_canonical": {
             str(alias): str(canonical)
             for alias, canonical in (payload.get("alias_to_canonical") or {}).items()

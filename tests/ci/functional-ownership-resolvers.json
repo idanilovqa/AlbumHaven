@@ -154,6 +154,9 @@
     "app.virtual_artist_snapshots": {
       "account": "account_id"
     },
+    "integration.artist_biographies": {
+      "kind": "global"
+    },
     "integration.discogs_artist_relationships": {
       "kind": "global"
     },
@@ -202,7 +205,13 @@
     "integration.musicbrainz_artist_tags": {
       "kind": "global"
     },
+    "integration.musicbrainz_artist_relationships": {
+      "kind": "global"
+    },
     "integration.musicbrainz_artists": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_family_artists": {
       "kind": "global"
     },
     "integration.musicbrainz_genre_aliases": {

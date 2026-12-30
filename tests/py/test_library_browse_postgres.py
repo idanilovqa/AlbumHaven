@@ -175,6 +175,13 @@ class _NoopSearchSnapshotConnection:
 
 
 @pytest.fixture(autouse=True)
+def _no_musicbrainz_answer(monkeypatch):
+    """These scripted databases hold only the links made by hand. The family from MusicBrainz is tested on a real
+    database in test_artist_family_postgres_live.py."""
+    monkeypatch.setattr("music_app.services.artist_family_cards.find_gallery_artist", lambda *_args: None)
+
+
+@pytest.fixture(autouse=True)
 def default_empty_inventory_fingerprint(monkeypatch):
     import music_app.services.library_browse_postgres as browse
 
@@ -2510,20 +2517,17 @@ def test_selected_collaboration_artist_keeps_distinct_family_chip_outside_primar
     )
 
 
-@pytest.mark.parametrize("stale_reason,family", [
-    ("missing_readiness_metadata", []),
-    ("builder_version_changed", []),
-    ("projection_not_ready", ["Neal Morse & The Resonance"]),
-    ("", ["Neal Morse & The Resonance"]),
+@pytest.mark.parametrize("stale_reason", [
+    "missing_readiness_metadata", "builder_version_changed", "projection_not_ready", "",
 ])
-def test_selected_artist_shows_no_family_while_its_published_relations_are_gone(
+def test_selected_artist_keeps_its_family_whatever_state_the_published_relations_are_in(
     monkeypatch,
     committed_inventory_queries_for_legacy_browse_fakes,
     stale_reason,
-    family,
 ):
-    """FTC-GALLERY-STARTUP-005Q: until start-up rebuilds a projection whose readiness is gone or from an older
-    builder, the selected view shows only the artist; a journaled staleness keeps its last published family."""
+    """FTC-GALLERY-STARTUP-005Q: a family comes from MusicBrainz, Discogs and links made by hand, so it shows
+    also while start-up still rebuilds the published relations."""
+    family = ["Neal Morse & The Resonance"]
     from music_app.services import artist_family_postgres
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
@@ -4580,9 +4584,6 @@ def test_relation_alias_loader_reports_persisted_projection_authority(
     relation_views = {
         "artists": ["Canonical"],
         "artists_sidebar": [{"artist": "Canonical"}],
-        "family_to_artists": {},
-        "folder_related": {},
-        "sidebar_families": [],
         "alias_to_canonical": {"Alias": "Canonical"},
         "canonical_to_aliases": {"Canonical": ["Canonical", "Alias"]},
     }
@@ -9569,9 +9570,6 @@ def test_postgres_selected_artist_payload_does_not_fall_back_to_runtime_family_w
         library_state={
             "relation_views": {
                 "artists": ["Broadcast", "Trish Keenan", "James Cargill"],
-                "folder_related": {
-                    "Broadcast": {"Trish Keenan", "James Cargill"},
-                },
                 "alias_to_canonical": {},
                 "canonical_to_aliases": {},
             },
@@ -9652,13 +9650,6 @@ def test_postgres_selected_artist_payload_uses_loaded_projection_even_when_runti
                     "The Neal Morse Band",
                     "Cosmic Cathedral",
                 ],
-                "folder_related": {
-                    "Neal Morse": {
-                        "Neal Morse & The Resonance",
-                        "The Neal Morse Band",
-                        "Cosmic Cathedral",
-                    },
-                },
                 "alias_to_canonical": {},
                 "canonical_to_aliases": {},
             },
@@ -9731,9 +9722,6 @@ def test_postgres_selected_artist_payload_suppresses_family_without_contributing
         library_state={
             "relation_views": {
                 "artists": ["Neal Morse"],
-                "folder_related": {
-                    "Neal Morse": set(),
-                },
                 "alias_to_canonical": {},
                 "canonical_to_aliases": {},
             },
@@ -14555,7 +14543,6 @@ def test_selected_artist_family_context_does_not_rebuild_partial_relation_views_
                 "Mono": ["Mono"],
                 "Broadcast": ["Broadcast"],
             },
-            "folder_related": {"Other Artist": {"Guest Artist"}},
         },
     }
 
@@ -14589,7 +14576,7 @@ def test_load_selected_artist_family_projection_builds_alias_maps_from_postgres_
         def execute(self, sql, params=None):
             compact_sql = " ".join(str(sql).split())
             executed_sql.append(compact_sql)
-            if params and "relationship_source" in params:
+            if params and "not_by_hand" in params:
                 return FakeCursor(
                     [
                         {
@@ -14597,14 +14584,12 @@ def test_load_selected_artist_family_projection_builds_alias_maps_from_postgres_
                             "selected_artist_name": "Neal Morse",
                             "family_artist_name": "The Neal Morse Band",
                             "family_artist_key": "the neal morse band",
-                            "relations_last_built": 12.5,
                         },
                         {
                             "selected_artist_key": "neal morse",
                             "selected_artist_name": "Neal Morse",
                             "family_artist_name": "The Neal Morse Band",
                             "family_artist_key": "the neal morse band",
-                            "relations_last_built": 11.0,
                         },
                     ]
                 )
@@ -14631,7 +14616,6 @@ def test_load_selected_artist_family_projection_builds_alias_maps_from_postgres_
     )
 
     assert projection["loaded"] is True
-    assert projection["relations_last_built"] == 12.5
     assert projection["family_artists"] == ["The Neal Morse Band"]
     assert projection["alias_to_canonical"] == {
         "Neal Morse": "Neal Morse",
@@ -14661,14 +14645,13 @@ def test_load_selected_artist_family_projection_reuses_caller_owned_snapshot():
     class FakeConnection:
         def execute(self, _sql, params=None):
             calls.append(dict(params or {}))
-            if "relationship_source" in (params or {}):
+            if "not_by_hand" in (params or {}):
                 return FakeCursor([
                     {
                         "selected_artist_key": "joseph",
                         "selected_artist_name": "Joseph",
                         "family_artist_name": "Joseph Family",
                         "family_artist_key": "joseph family",
-                        "relations_last_built": 1.0,
                     }
                 ])
             return FakeCursor([
@@ -14702,14 +14685,13 @@ def test_load_selected_artist_family_projection_can_skip_alias_queries():
                     "selected_artist_name": "Neal Morse",
                     "family_artist_name": "The Neal Morse Band",
                     "family_artist_key": "the neal morse band",
-                    "relations_last_built": 1.0,
                 }
             ]
 
     class FakeConnection:
         def execute(self, _sql, params=None):
             calls.append(dict(params or {}))
-            if "relationship_source" not in (params or {}):
+            if "not_by_hand" not in (params or {}):
                 raise AssertionError("alias query should be skipped")
             return FakeCursor()
 
@@ -14751,11 +14733,10 @@ def test_load_selected_artist_family_projection_sql_selects_target_artist_name()
 
     assert "select library.local_artists.id, library.local_artists.name, library.local_artists.artist_key from library.local_artists" in sql
     assert "target_artist.name as selected_artist_name" in sql
-    assert "and library.local_artist_family_links.source_family = %(relationship_source)s" not in sql
     assert "select * from library.local_artist_family_links_current" in sql
-    assert "select * from library.local_artist_family_links where source_family <> 'folder_derived_runtime'" in sql
+    assert "select * from library.local_artist_family_links ) as family_links" in sql
+    assert "family_links.source_family <> all(%(not_by_hand)s::text[])" in sql
     assert "family_links.library_id = (select library_id from bootstrap_context)" in sql
-    assert "case when family_links.source_family = %(relationship_source)s then 0 else 1 end" in sql
 
 
 def _normal_problematic_product_row(*, album_key="product-album", album_title="Product Album"):
@@ -19232,8 +19213,7 @@ def _forbid_full_relation_rebuild(monkeypatch, message):
         pytest.fail(message)
 
     for module in (persistence, projections):
-        for name in ('build_relation_views_from_postgres_rows', 'replace_artist_family_projection_in_transaction',
-                     'replace_artist_search_projection_in_transaction'):
+        for name in ('build_relation_views_from_postgres_rows', 'replace_artist_search_projection_in_transaction'):
             monkeypatch.setattr(module, name, unexpected)
 
 

@@ -401,13 +401,11 @@ html .cover-lookup-drawer {
 :root[data-appearance-mode='light'] .artist-family-panel__artist.is-active {
   background: color-mix(in srgb, #4bc173 20%, transparent);
   border-color: #4bc173;
-  color: var(--appearance-play-ink, #10201a);
 }
 :root[data-appearance-mode='light']
   .artist-family-panel__artist.is-active
   .artist-family-panel__count {
   background: color-mix(in srgb, var(--appearance-card, #fff) 82%, var(--appearance-play, #4bc173));
-  color: var(--appearance-play-ink, #10201a);
 }
 :root[data-appearance-palette] :is(.utility-modal-header, .track-modal-header, .utility-tabs, .utility-tab) { background: var(--appearance-panel-background); border-color: var(--appearance-line); }
 :root[data-appearance-palette] :is(.utility-list-item-meta, .utility-list-item-issues, .utility-rule-description, .utility-section-subtitle) { color: var(--appearance-muted); }

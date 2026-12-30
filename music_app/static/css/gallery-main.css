@@ -192,6 +192,10 @@
   outline: none !important;
 }
 :root .artist-family-panel__artist.is-active { border-color: var(--appearance-play, #4bc173); }
+/* A row that says why the artist is listed is as tall as what it says. */
+.artist-family-panel__artist.has-reasons { height: auto; min-height: 60px; }
+.artist-family-panel__body > .utility-section-heading { margin: 16px 0 10px; }
+.artist-family-panel__note { margin: 6px 0 0; color: var(--muted); font-size: .75rem; }
 .artist-family-panel__marker { flex: 0 0 5px; height: 28px; margin-right: 6px; border-radius: 999px; background: var(--appearance-play, #4bc173); visibility: hidden; }
 .artist-family-panel__artist.is-active .artist-family-panel__marker { visibility: visible; }
 .artist-family-panel__artwork { flex: 0 0 48px; height: 48px; margin-right: 14px; }

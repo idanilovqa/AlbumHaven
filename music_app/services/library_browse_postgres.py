@@ -32,6 +32,7 @@ from music_app.routes.api_rules_helpers import (
 from music_app.services.album_bonus_joins import joined_disc_titles_sql
 from music_app.services.album_local_extras import BONUS_FROM_ANOTHER_EDITION_SECTION, LOCAL_EXTRAS_SECTION
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
+from music_app.services.artist_family_cards import artist_family_payload
 from music_app.services.credited_guests import GUEST_CREDITS_CTE, GUEST_TARGET_ARTISTS_SQL, credited_guest_albums
 from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
@@ -2289,11 +2290,6 @@ class PostgresLibraryBrowseRepository:
             connection=_connection,
             include_alias_names=relation_alias_maps.get("include_names"),
         )
-        from music_app.services.relation_projection_postgres import UNPUBLISHED_PROJECTION_REASONS
-
-        if relation_alias_maps.get("projection_stale_reason") in UNPUBLISHED_PROJECTION_REASONS:
-            # The published relations are gone or from an older builder: no family until start-up rebuilds them.
-            family_context = {**family_context, "family_artists": []}
         if selected_subphase_ms is not None:
             selected_subphase_ms["selected_family_context"] = (
                 perf_counter() - family_context_started_at
@@ -2512,6 +2508,7 @@ class PostgresLibraryBrowseRepository:
             family_preview_rows,
             alias_to_canonical=family_context["alias_to_canonical"],
             canonical_to_aliases=family_context["canonical_to_aliases"],
+            album_lineups=(family_context.get("family") or {}).get("album_lineups"),
         )
         sidebar_family_artist_groups = list(family_artist_groups)
         if selected_subphase_ms is not None:
@@ -2699,6 +2696,9 @@ class PostgresLibraryBrowseRepository:
             "related_filter_base_family_groups": sidebar_family_artist_groups,
             "related_artists": family_artists,
             "artist_family_filters": selected_artist_family_filters,
+            "artist_family": artist_family_payload(
+                family_context.get("family"), artist_display, family_artists,
+                partial(_canonical_artist_name, alias_to_canonical=family_context["alias_to_canonical"])),
             "album_count": (
                 len(_selected_artist_included_album_payloads(primary_artist_groups, family_artist_groups))
                 if artist_display
@@ -3556,6 +3556,7 @@ class PostgresLibraryBrowseRepository:
                 family_preview_rows,
                 alias_to_canonical=family_context["alias_to_canonical"],
                 canonical_to_aliases=family_context["canonical_to_aliases"],
+                album_lineups=(family_context.get("family") or {}).get("album_lineups"),
             )
             if selected_artist and not requested_all_artists
             else []
@@ -3707,6 +3708,9 @@ class PostgresLibraryBrowseRepository:
             "family_artist_groups": family_artist_groups,
             "related_artists": family_artists,
             "artist_family_filters": selected_artist_family_filters,
+            "artist_family": artist_family_payload(
+                family_context.get("family"), selected_artist, family_artists,
+                partial(_canonical_artist_name, alias_to_canonical=family_context["alias_to_canonical"])),
             "album_count": album_count,
             "artist_count": (
                 len(_selected_artist_visible_artist_names(primary_artist_groups, family_artist_groups))
@@ -5187,9 +5191,6 @@ class PostgresLibraryBrowseRepository:
                 {
                     "artists": [],
                     "artists_sidebar": [],
-                    "family_to_artists": {},
-                    "folder_related": {},
-                    "sidebar_families": [],
                 }
             )
         relation_projection = _row_json_mapping(payload.get("relation_projection"))
@@ -10490,8 +10491,7 @@ def load_keyed_alias_maps(connection: Any, query: str = "") -> dict[str, object]
     }
     if structure_complete:
         relation_views.update({
-            "artists": [], "artists_sidebar": [], "family_to_artists": {}, "folder_related": {},
-            "sidebar_families": [],
+            "artists": [], "artists_sidebar": [],
         })
     return {
         "alias_to_canonical": alias_to_canonical,
@@ -10791,6 +10791,7 @@ def _selected_artist_family_context_from_state(
         connect=connect,
         connection=connection,
         include_alias_maps=alias_to_canonical is None or canonical_to_aliases is None,
+        alias_names=tuple((canonical_to_aliases or {}).get(projection_artist, ())),
     )
     postgres_alias_to_canonical = {
         str(alias or "").strip(): str(canonical or "").strip()
@@ -10837,6 +10838,7 @@ def _selected_artist_family_context_from_state(
         "relation_views": {},
         "alias_to_canonical": effective_alias_to_canonical,
         "canonical_to_aliases": effective_canonical_to_aliases,
+        "family": postgres_family_projection.get("family"),
     }
 
 
@@ -10972,13 +10974,20 @@ def _selected_artist_family_groups_from_preview_rows(
     *,
     alias_to_canonical: dict[str, str],
     canonical_to_aliases: dict[str, list[str]],
+    album_lineups: Mapping[str, str] | None = None,
 ) -> list[dict[str, object]]:
     from music_app.services.selected_artist_membership import cached_album_matches_group_artist
 
     normalized_family_artists = [str(artist or "").strip() for artist in family_artists if str(artist or "").strip()]
     if not normalized_family_artists or not rows:
         return []
-    family_album_payloads = _root_album_browse_album_payloads(rows, "", include_artist_members=True)
+    # The album's own lineup decides whether a band's member is on it (0625): an album without them is no album
+    # of theirs. The band's card says how many are left out and how many nobody can tell.
+    lineups = album_lineups or {}
+    family_album_payloads = [
+        payload for payload in _root_album_browse_album_payloads(rows, "", include_artist_members=True)
+        if lineups.get(str(payload.get("key") or "")) != "not_on"
+    ]
     if not family_album_payloads:
         return []
     payloads_by_key = {
@@ -11197,16 +11206,6 @@ def _build_artist_page_seam(artist_ref: object, **kwargs: object) -> dict[str, o
     from music_app.services.page_resource_seams import build_artist_page_seam
 
     return build_artist_page_seam(artist_ref, **kwargs)
-
-
-def _get_related_for_artist(
-    selected_artist: str,
-    relation_views: Mapping[str, object],
-    config: dict[str, object],
-) -> tuple[list[str], object]:
-    from music_app.services.relations import get_related_for_artist
-
-    return get_related_for_artist(selected_artist, relation_views, config)
 
 
 def _membership_selected_artist_family_artists(
@@ -16266,7 +16265,7 @@ def _relation_alias_maps_cache_identity_sql() -> str:
 def _relation_alias_maps_sql(*, include_sections: bool = True) -> str:
     from music_app.services.relation_projection_builder import CURRENT_ALIAS_POLICY, LEGACY_ALIAS_POLICY
 
-    # Only the two alias sections, read straight from their projection entries: building all seven
+    # Only the two alias sections, read straight from their projection entries: building all
     # sections with library.local_relation_views cost 640 ms per cache miss on a 6k-artist library.
     # The case analysis is local_relation_views' own: a current projection serves its entries, a
     # projection that is not proven compatible serves nothing, and a library without one serves its
@@ -16290,11 +16289,8 @@ def _relation_alias_maps_sql(*, include_sections: bool = True) -> str:
         for section, kind in (
             ("alias_to_canonical", "object"),
             ("canonical_to_aliases", "object"),
-            ("family_to_artists", "object"),
-            ("folder_related", "object"),
             ("artists", "array"),
             ("artists_sidebar", "array"),
-            ("sidebar_families", "array"),
         )
     )
     return f"""

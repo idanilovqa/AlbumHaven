@@ -677,7 +677,7 @@ def main() -> None:
         # when the auth-only suite intentionally has no playable media.
         playback_inventory = {}
         if args.mobile_layout_media:
-            from mobileLayoutFixture import prepare_mobile_layout_media, seed_mobile_recent_history, seed_mobile_demo_loops, seed_mobile_demo_ratings, seed_mobile_d2_musicbrainz
+            from mobileLayoutFixture import link_mobile_artist_family, prepare_mobile_layout_media, seed_mobile_recent_history, seed_mobile_demo_loops, seed_mobile_demo_ratings, seed_mobile_d2_musicbrainz
             playback_inventory = prepare_mobile_layout_media(temp_root / "media", extended=args.extended_mobile_media)
         elif args.playback_media:
             playback_inventory = prepare_settings_playback_media(temp_root / "media")
@@ -699,6 +699,8 @@ def main() -> None:
                 include_missing_inventory=args.playback_media and not args.mobile_layout_media,
             )
             if args.mobile_layout_media:
+                if args.extended_mobile_media:
+                    link_mobile_artist_family(setup_database_url)
                 seed_mobile_demo_ratings(setup_database_url)
                 seed_mobile_d2_musicbrainz(setup_database_url)
                 if args.extended_mobile_media:

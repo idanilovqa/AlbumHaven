@@ -85,6 +85,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/series-tree"): "library.browse.read",
     ("GET", "/api/discogs/artists/relationships"): "library.browse.read",
     ("POST", "/api/discogs/albums/not-on-discogs"): "library.metadata_matches.review",
+    ("GET", "/api/artists/biography"): "library.browse.read",
     ("GET", "/api/live/library-events"): "library.browse.read",
     ("GET", "/library/loose-tracks"): "library.browse.read",
     ("GET", "/library/artist-tree"): "library.browse.read",

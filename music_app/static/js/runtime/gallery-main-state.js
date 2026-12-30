@@ -218,17 +218,13 @@ function buildGallerySourceHydrationView({ currentView = {}, hydrationCategories
   };
 }
 
-// Preview biography paraphrased from https://en.wikipedia.org/wiki/Neal_Morse (2026-09-08).
-const GALLERY_TRIAL_ARTIST_BIOGRAPHIES = Object.freeze({
-  'Neal Morse': "Neal Morse is an American singer, songwriter and multi-instrumentalist whose work spans progressive rock and Christian music. Raised in California, he began learning piano as a child and later took up guitar. He formed Spock's Beard with his brother Alan in 1992; their debut album, The Light, appeared in 1995.\n\nIn 1999, Morse joined Mike Portnoy, Roine Stolt and Pete Trewavas to form Transatlantic. After leaving Spock's Beard in 2002, he developed a solo career centred on ambitious concept albums, including Testimony, which explored his religious conversion.\n\nHis collaborations also include Flying Colors and the Neal Morse Band. Alongside lengthy progressive compositions, his recordings range from singer-songwriter material to cover albums and musical retellings of biblical stories. His Morsefest concerts bring musicians and listeners together for performances of complete albums and other substantial works.",
-});
-
-function resolveGalleryArtistInfo(group = {}, artist = '') {
+// biography: the artist's stored one, shown with its source, before any other text.
+function resolveGalleryArtistInfo(group = {}, artist = '', biography = '') {
   const artistName = String(artist || '').trim() || 'This artist';
   const albumCount = Array.isArray(group.albums) ? group.albums.length : 0;
-  const providedSummary = typeof group.artist_summary === 'string'
+  const providedSummary = biography ? biography : typeof group.artist_summary === 'string'
     ? group.artist_summary.trim()
-    : (typeof group.summary === 'string' ? group.summary.trim() : '') || GALLERY_TRIAL_ARTIST_BIOGRAPHIES[artistName] || '';
+    : (typeof group.summary === 'string' ? group.summary.trim() : '');
   const rawImageUrl = String(group.artist_image_url || group.image_url || GALLERY_TRIAL_ARTIST_IMAGES[artistName] || '').trim();
   const rawWikipediaUrl = String(group.wikipedia_url || '').trim();
   const imageUrl = (/^\/(?!\/)/.test(rawImageUrl) || /^https:\/\//i.test(rawImageUrl)) ? rawImageUrl : '';

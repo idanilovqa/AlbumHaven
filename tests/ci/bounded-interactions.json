@@ -11,11 +11,7 @@
   "libraryScaleOperations": [
     {
       "operation": "py:music_app/services/relations.py#build_relation_views",
-      "reason": "Builds artist alias, family, and related-artist views from every album in the library."
-    },
-    {
-      "operation": "py:music_app/services/family.py#build_family_index",
-      "reason": "Indexes folder families across every album and artist in the library."
+      "reason": "Builds the artist list and alias views from every album in the library."
     },
     {
       "operation": "py:music_app/services/edit_state.py#rebuild_relation_views",
@@ -2173,6 +2169,28 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/artist-biography.js#fetchArtistBiography",
+      "action": "Artist info: read one artist's stored biography when its panel opens",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/artist-biography.js#fetchArtistBiography:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/artist-biography.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/artists/biography"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/bootstrap-event-handlers.js#<top-level>",
@@ -18174,6 +18192,37 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/artist_biography_asgi.py#read_biography",
+      "action": "Artist info: one artist's stored biography, by its MusicBrainz or Discogs identity",
+      "entrypoints": [
+        "py:music_app/routes/artist_biography_asgi.py#read_biography:route:GET /biography"
+      ],
+      "owners": [
+        "music_app/routes/artist_biography_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 35
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
       "id": "py:routes/artist_sections_asgi.py#put_album_types",
       "action": "Serve PUT /album-types: keyed writes of the named albums' types",
       "entrypoints": [
@@ -26377,22 +26426,6 @@
         "BI-08"
       ],
       "workClass": "affected-set",
-      "proof": "static"
-    },
-    {
-      "id": "py:services/scoped_relation_projection.py#_refresh_low_value_family_references",
-      "action": "Run refresh _refresh_low_value_family_references",
-      "entrypoints": [
-        "py:music_app/services/scoped_relation_projection.py#_refresh_low_value_family_references:refresh:name"
-      ],
-      "owners": [
-        "music_app/services/scoped_relation_projection.py"
-      ],
-      "rules": [
-        "BI-07",
-        "BI-08"
-      ],
-      "workClass": "background-batch",
       "proof": "static"
     },
     {

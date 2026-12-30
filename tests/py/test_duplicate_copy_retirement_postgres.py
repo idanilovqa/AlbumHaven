@@ -109,13 +109,16 @@ def retirement_database():
             admin.execute(SCHEMA)
             admin.execute((Path(__file__).resolve().parents[2] / "migrations/postgres/0043_create_local_track_waveform_peaks.sql").read_text())
             admin.execute((Path(__file__).resolve().parents[2] / "migrations/postgres/0180_add_confirmed_copy_retirement.sql").read_text())
-            # The function as deployed: 0345's duplicate identity and 0356's cross-artist copies.
+            # The function as deployed: 0345's duplicate identity, 0356's cross-artist copies, 0623's Artist Family.
             migrations = Path(__file__).resolve().parents[2] / "migrations/postgres"
             admin.execute((migrations / "0117b_define_fold_search_accents.sql").read_text(encoding="utf-8"))
             identity = (migrations / "0118_fold_accents_in_duplicate_identity.sql").read_text(encoding="utf-8")
             admin.execute(identity[:identity.index("reindex index")])
             for name in ("0345_fold_accents_in_copy_retirement.sql", "0356_copy_retirement_across_album_artists.sql"):
                 admin.execute((migrations / name).read_text(encoding="utf-8"))
+            family = (migrations / "0623_follow_artist_family_in_duplicate_check.sql").read_text(encoding="utf-8")
+            start = family.index("create or replace function library.retire_confirmed_duplicate_copy_files(")
+            admin.execute(family[start:family.index("$$;", start) + 3])
             admin.execute("grant usage on schema app,library to album_haven_app,pytest_duplicate_retirement_denied")
             admin.execute("grant select on all tables in schema app to album_haven_app")
             admin.execute("grant select,insert,update on all tables in schema library to album_haven_app")
@@ -267,7 +270,7 @@ def test_actual_unsafe_confirmation_fails_without_inventory_change(inventory, fa
 def test_actual_delete_this_copy_works_across_album_artists_the_duplicate_rule_joins(inventory, relation):
     """Owner (2026-12-07): the survivor is filed under another album artist. Retirement accepts exactly the
     copies the duplicate rule accepts: the selected copy's every track names the survivor's album artist, or
-    the two album artists are linked in the stored Artist Family (either direction, current store). An
+    the two album artists are linked in the stored Artist Family (either direction, by hand or by MusicBrainz). An
     unrelated album artist still conflicts."""
     s = inventory()
     with s.connect() as db:
@@ -279,7 +282,7 @@ def test_actual_delete_this_copy_works_across_album_artists_the_duplicate_rule_j
         elif relation == "family-link":
             db.execute("insert into library.local_artist_family_links(library_id,artist_id,related_artist_id,source_family) values (1,1,2,'manual')")
         elif relation == "reverse-family-link":
-            db.execute("insert into library.local_artist_family_links_current(library_id,artist_id,related_artist_id,source_family) values (1,2,1,'folder_derived_current_v11')")
+            db.execute("insert into library.local_artist_family_links_current(library_id,artist_id,related_artist_id,source_family) values (1,2,1,'musicbrainz_family')")
     confirmation = s.confirmation()
     s.paths[1].unlink()
     before = s.state()
@@ -342,13 +345,17 @@ def test_one_release_accepts_exactly_the_duplicate_rules_artists(rows, linked, a
     assert connection.reads == reads
 
 
-def test_actual_a_legacy_folder_link_relates_no_album_artists(inventory):
+@pytest.mark.parametrize("table, source", [
+    ("local_artist_family_links", "folder_derived_runtime"),
+    ("local_artist_family_links_current", "folder_derived_current_v11"),
+])
+def test_actual_a_link_guessed_from_folders_relates_no_album_artists(inventory, table, source):
     s = inventory()
     with s.connect() as db:
         db.execute("insert into library.local_artists(id,library_id,artist_key,name,sort_name) values (2,1,'side','Side Project','Side Project')")
         db.execute("""update library.local_albums set artist_id=2, metadata='{"album_artist": "Side Project"}' where id=3""")
         db.execute("update library.local_track_files set metadata=jsonb_set(metadata,'{scan_cache,file_entry,artist}','\"Side Project\"') where id=103")
-        db.execute("insert into library.local_artist_family_links(library_id,artist_id,related_artist_id,source_family) values (1,1,2,'folder_derived_runtime')")
+        db.execute(f"insert into library.{table}(library_id,artist_id,related_artist_id,source_family) values (1,1,2,%s)", (source,))
     confirmation = s.confirmation()
     s.paths[1].unlink()
     with pytest.raises(retirement.DuplicateCopyRetirementConflict):

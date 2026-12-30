@@ -101,7 +101,7 @@ function buildLoaderStatusLines(data, options = {}) {
   }
   if (data.relations_in_progress && String(data.scan_phase || '').trim().toLowerCase() !== 'finalizing') {
     lines.push({
-      title: data.relations_phase || 'Building artist families',
+      title: data.relations_phase || 'Building artist names',
       detail: data.relations_source === 'setup'
         ? `${data.relations_phase} · ${relationsProgressDetail(data)}`
         : `${relationsProgressDetail(data)} (${data.relations_source || 'local'})`,
@@ -129,6 +129,14 @@ function buildLoaderStatusLines(data, options = {}) {
     lines.push({
       title: 'Recording cover file identities',
       detail: `${count(data.cover_identity_checked)} of ${count(data.cover_identity_total)}`,
+    });
+  }
+  // Migration 0625: the one-time pass over the albums' lineups, from stored facts.
+  if (data.album_lineup_fill_in_progress) {
+    const count = (value) => Number(value || 0).toLocaleString('en-US');
+    lines.push({
+      title: 'Working out album lineups',
+      detail: `${count(data.album_lineup_fill_checked)} of ${count(data.album_lineup_fill_total)} albums`,
     });
   }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {

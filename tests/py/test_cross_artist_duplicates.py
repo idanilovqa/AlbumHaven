@@ -167,7 +167,7 @@ def test_related_albums_are_found_by_family_link_lookups(statement):
     for table in ("library.local_artist_family_links_current", "library.local_artist_family_links"):
         assert f"from {table} links where links.artist_id = requested.artist_id" in links
         assert f"from {table} links where links.related_artist_id = requested.artist_id" in links
-    assert links.count("links.source_family <> 'folder_derived_runtime'") == 4
+    assert "source_family" not in links, "the links guessed from folders are gone (0624): nothing to leave out"
     sql = " ".join((_duplicate_candidate_album_ids_for_keys_sql() if statement == "candidates"
                     else problematic_index._SCOPE_SQL).split())
     assert links in sql

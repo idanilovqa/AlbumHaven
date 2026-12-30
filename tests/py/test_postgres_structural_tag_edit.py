@@ -354,7 +354,6 @@ def test_identity_edit_with_publication_never_round_trips_global_relations(
     monkeypatch.setattr(persistence, "_load_scan_snapshot_sql", unexpected_global_work)
     monkeypatch.setattr(persistence, "_save_scan_snapshot_sql", unexpected_global_work)
     monkeypatch.setattr(persistence, "load_relation_source_rows_sql", unexpected_global_work)
-    monkeypatch.setattr(persistence, "replace_artist_family_projection_in_transaction", unexpected_global_work)
     monkeypatch.setattr(persistence, "replace_artist_search_projection_in_transaction", unexpected_global_work)
     # The scoped publication runs this text through load_scoped_relation_source_rows; the full loader is forbidden.
     scoped_source_sql = relations._relation_source_rows_sql(scoped=True)
@@ -1636,7 +1635,6 @@ def test_live_postgres_structural_split_persists_projected_owner_without_rewriti
 
         for name in (
             "_load_scan_snapshot_sql", "_save_scan_snapshot_sql", "load_relation_source_rows_sql",
-            "replace_artist_family_projection_in_transaction",
             "replace_artist_search_projection_in_transaction",
         ):
             monkeypatch.setattr(persistence, name, unexpected_global_work)

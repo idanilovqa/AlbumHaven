@@ -844,7 +844,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
         return False, []
 
     with file_write_step("open_tags"):
-        audio = take_opened_tags(path)
+        audio, found = take_opened_tags(path)
         if audio is None:
             audio = open_tag_file(path, easy=True)
     if audio is None:
@@ -905,7 +905,7 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
     if standard_fields_changed:
         try:
             with file_write_step("save"):
-                clear_read_only_flag(path)
+                clear_read_only_flag(path, found)
                 audio.save()
         except Exception as exc:
             raise RuntimeError(f"Could not save tags for {path}: {exc}") from exc

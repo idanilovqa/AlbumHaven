@@ -1186,7 +1186,7 @@ def test_the_record_names_the_files_own_tags_before_the_first_write_and_the_put_
     own = {"album": ["Old", "Second name"]}
     put_back = []
 
-    def read_held_tags(jobs, _workers):
+    def read_held_tags(jobs, _workers, _looks):
         return edit_workflows_module.HeldTagsByPath(
             {path: HeldTags(own, dict(repairs)) for path, _entry, repairs in jobs})
 

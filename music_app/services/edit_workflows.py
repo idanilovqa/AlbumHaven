@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 import errno
 import logging
+import os
 from threading import local
 from time import perf_counter, sleep
 import uuid
@@ -24,7 +25,7 @@ from music_app.services.opened_tags import OpenedTagsOfOneSave
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
 from music_app.services.tag_edit_left_alone import (
-    ANOTHER_FILE_IN_ITS_PLACE, WRITE_BROKE_OFF, file_stamp, known_stamp, same_file_stamp,
+    ANOTHER_FILE_IN_ITS_PLACE, WRITE_BROKE_OFF, file_stamp, known_stamp, same_file_stamp, stamp_of,
 )
 from music_app.services.scan_cache_persistence import (
     StructuralTagEditDestinationConflict,
@@ -103,10 +104,13 @@ class HeldTagsByPath(dict[str, "HeldTags | Exception"]):
         self.opened = OpenedTagsOfOneSave()
 
 
-def read_held_tags(repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], workers: int) -> HeldTagsByPath:
+def read_held_tags(
+    repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], workers: int,
+    looks: Mapping[str, os.stat_result] = {},
+) -> HeldTagsByPath:
     """What each file holds of the tags its job writes, read on the save's own workers before the first write. Another
     program may hold a file for a moment, so the read waits as a write does. One that stays unreadable gives its
-    error: the save does not write it, as it could not put it back."""
+    error: the save does not write it, as it could not put it back. ``looks``: what `check_edited_songs` saw."""
     patience = HeldFilePatience()
     found = HeldTagsByPath()
 
@@ -114,7 +118,7 @@ def read_held_tags(repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], work
         path, _entry, repairs = job
         try:
             held = write_media_tags_retrying_transient_errors(
-                lambda raw_path, wanted: read_file_tags(raw_path, wanted, found.opened), path, repairs,
+                lambda raw_path, wanted: read_file_tags(raw_path, wanted, found.opened, looks.get(path)), path, repairs,
                 patience=patience,
             )
         except Exception as exc:
@@ -422,13 +426,13 @@ def _refuse_replaced_songs(
     album: JsonDict,
     tracks: Mapping[str, JsonDict],
     workers: int,
-    stamps: dict[str, list[float]] | None = None,
+    looks: dict[str, os.stat_result] | None = None,
     **failure_options,
 ) -> tuple[dict[str, tuple[int, int] | None], JsonDict | None]:
     """Before a save's first write: the checked files' numbers, and the logged refusal when any path holds another
     song than the one edited. Then nothing of the save is written: its values were made for the songs as they lay."""
     checked, replaced, stale = check_edited_songs(
-        entries, tracks, getattr(reservation, "stored_identity", None), workers=workers, stamps=stamps,
+        entries, tracks, getattr(reservation, "stored_identity", None), workers=workers, looks=looks,
     )
     read_again = getattr(reservation, "read_again", None)
     if read_again is not None:
@@ -447,18 +451,18 @@ def _refuse_replaced_songs(
 
 
 def _corrected_since_read(
-    repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], stamps: Mapping[str, list[float]], workers: int,
+    repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], looks: Mapping[str, os.stat_result], workers: int,
 ) -> set[str]:
     """The files whose text another program changed since the library read them, to something else than the repair
     would write: that correction stays. Only a file with another size or time than the library's, or whose size or
-    time the library does not hold, is read; `stamps` holds what the song check's one look at each file found,
+    time the library does not hold, is read; `looks` holds what the song check's one look at each file found,
     and no file is looked at again for this."""
     from music_app.services.metadata import read_metadata_for_file
 
     def corrected(job: tuple[str, JsonDict, dict[str, str]]) -> bool:
         path, entry, repairs = job
-        known, found = known_stamp(entry), stamps.get(path)
-        if found is None or same_file_stamp(known, found):
+        found = looks.get(path)
+        if found is None or same_file_stamp(known_stamp(entry), stamp_of(found)):
             return False
         try:
             current = read_metadata_for_file(Path(path))
@@ -865,15 +869,15 @@ def handle_repair_album_request(
     # its files, so a reservation without stored numbers has nothing to look at them for.
     knows_numbers = getattr(structural_tag_edit_reservation, "stored_identity", None) is not None
     entries_to_write = {path: entry for path, entry, _repairs in repair_jobs} if knows_numbers else {}
-    stamps: dict[str, list[float]] = {}
+    looks: dict[str, os.stat_result] = {}
     _checked, refusal = _refuse_replaced_songs(
         structural_tag_edit_reservation, entries_to_write, album=album, tracks={}, workers=edit_write_workers,
-        stamps=stamps,
+        looks=looks,
         config=config, logger=logger, append_log_history=append_log_history, log_app_event=log_app_event,
     )
     if refusal is not None:
         return refusal, 409
-    corrected = _corrected_since_read(repair_jobs, stamps, edit_write_workers)
+    corrected = _corrected_since_read(repair_jobs, looks, edit_write_workers)
     repair_jobs = [job for job in repair_jobs if job[0] not in corrected]
     read_again = getattr(structural_tag_edit_reservation, "read_again", None)
     for path in sorted(corrected):
@@ -881,7 +885,7 @@ def handle_repair_album_request(
         if read_again is not None:
             read_again(path)
 
-    held_tags = read_held_tags(repair_jobs, edit_write_workers)
+    held_tags = read_held_tags(repair_jobs, edit_write_workers, looks)
     changed_files, job_skipped_files, job_error = _run_edit_jobs(
         album=album,
         repair_jobs=repair_jobs,
@@ -1146,11 +1150,11 @@ def _handle_edit_tags_request_after_reservation(
     shown_tracks = {
         str(track.get("path") or ""): track for track in album.get("tracks") or [] if isinstance(track, dict)
     }
-    stamps: dict[str, list[float]] = {}
+    looks: dict[str, os.stat_result] = {}
     checked_songs, refusal = _refuse_replaced_songs(
         structural_tag_edit_reservation,
         {path: entry for path, entry, _values in (*repair_jobs, *exception_updates)},
-        album=album, tracks=shown_tracks, workers=edit_write_workers, stamps=stamps,
+        album=album, tracks=shown_tracks, workers=edit_write_workers, looks=looks,
         config=config, logger=logger, append_log_history=append_log_history, log_app_event=log_app_event,
     )
     if refusal is not None:
@@ -1176,8 +1180,8 @@ def _handle_edit_tags_request_after_reservation(
         prospective_changed_fields: set[str] = set()
         for raw_path, entry, repairs in repair_jobs:
             prospective_entries[raw_path] = entry_with_repairs(entry, repairs)
-            if raw_path in stamps:  # the song check's look at the file; none is spent on a file not yet written
-                prospective_entries[raw_path].update(zip(("size", "mtime"), stamps[raw_path]))
+            if raw_path in looks:  # the song check's look at the file; none is spent on a file not yet written
+                prospective_entries[raw_path].update(zip(("size", "mtime"), stamp_of(looks[raw_path])))
             prospective_changed_paths.add(raw_path)
             prospective_changed_fields.update(repairs)
         for raw_path, entry, overrides in exception_updates:
@@ -1251,7 +1255,7 @@ def _handle_edit_tags_request_after_reservation(
         except RatingChoiceRequired as exc:
             return {"ok": False, **exc.payload}, 409
     rating_question_ms = (perf_counter() - rating_question_started) * 1000.0
-    held_tags = read_held_tags(repair_jobs, edit_write_workers)
+    held_tags = read_held_tags(repair_jobs, edit_write_workers, looks)
     verified_media_write = getattr(structural_tag_edit_reservation, "verified_media_write", None)
     tag_edit_intent_id = ""
     intent_prepare_ms = 0.0

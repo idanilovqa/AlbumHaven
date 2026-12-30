@@ -147,7 +147,7 @@ def check_edited_songs(
     noted_identity: Callable[[str], FileIdentity | None] | None,
     *,
     workers: int,
-    stamps: dict[str, list[float]] | None = None,
+    looks: dict[str, os.stat_result] | None = None,
 ) -> tuple[dict[str, FileIdentity | None], list[str], list[str]]:
     """The checked files with their numbers, the paths that hold another song than the one edited, and the checked
     paths whose stored length is wrong: the library is to read those again.
@@ -158,8 +158,8 @@ def check_edited_songs(
     `entries`: the library's entry of each path to write; `tracks`: what the page showed there; `noted_identity`: the
     number stored for a path when the save joined the queue (None: only songs shown with a mark are compared). One
     look at each file; only a file with another number, or with none to compare, is read. A file that is not there,
-    or a folder in its place, is in neither answer: its write reports it. `stamps` receives the size and time that one
-    look found at each file.
+    or a folder in its place, is in neither answer: its write reports it. `looks` receives what that one look
+    found at each file.
     """
     from music_app.services.metadata import read_metadata_for_file
 
@@ -173,8 +173,8 @@ def check_edited_songs(
             return None
         if not stat.S_ISREG(found.st_mode):
             return None
-        if stamps is not None:
-            stamps[path] = [found.st_size, found.st_mtime]
+        if looks is not None:
+            looks[path] = found
         if not mark and noted_identity is None:
             return identity, True, False  # nothing to compare with; the save's record still names the file
         shown = _shown_song(track, entries[path])

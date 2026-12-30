@@ -188,7 +188,7 @@ def test_a_file_write_reports_its_open_its_tag_steps_and_the_wait_before_a_retry
     monkeypatch.setattr(edit_workflows, "windows_open_error", lambda _path, writing: 32)
     held_once = [PermissionError(13, "Permission denied", str(path))]
 
-    def clear_read_only_flag(_path):
+    def clear_read_only_flag(_path, _found=None):
         if held_once:
             raise held_once.pop()
 

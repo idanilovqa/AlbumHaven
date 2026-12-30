@@ -258,7 +258,7 @@ def test_a_file_that_is_free_when_asked_gets_one_more_try_at_once(
     path = _mp3(tmp_path / "01.mp3")
     left = [MutagenError(PermissionError(13, "Permission denied", str(path)))] * refusals
 
-    def refuse(_path):
+    def refuse(_path, _found=None):
         if left:
             raise left.pop()
 

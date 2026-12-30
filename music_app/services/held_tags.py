@@ -7,6 +7,7 @@ record is written. The record keeps them too: a start after a stop puts back the
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+import os
 from pathlib import Path
 from typing import NamedTuple
 
@@ -40,11 +41,13 @@ def _assign(audio, name: str, values: list[str]) -> None:
         pass
 
 
-def read_file_tags(path: str, repairs: Mapping[str, str], opened: OpenedTagsOfOneSave) -> HeldTags:
+def read_file_tags(
+    path: str, repairs: Mapping[str, str], opened: OpenedTagsOfOneSave, found: os.stat_result | None = None,
+) -> HeldTags:
     """The file's own values of the tags the repairs write. One open, which ``opened`` keeps for the write
-    unless `stamp_before_opening` finds that a later write could go unnoticed."""
+    unless `stamp_before_opening` finds that a later write could go unnoticed (``found`` as there)."""
     with file_write_step("open_tags"):
-        stamp = stamp_before_opening(path)
+        stamp = stamp_before_opening(path, found)
         audio = open_tag_file(Path(path), easy=True)
     opened.keep(path, audio, stamp)
     names = {EASY_TAG_NAMES[field] for field in repairs if field in EASY_TAG_NAMES}

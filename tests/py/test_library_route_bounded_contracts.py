@@ -10,6 +10,7 @@ use; the filesystem, media, and library-building work is real and counted.
 from __future__ import annotations
 
 import contextlib
+import os
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
@@ -1037,6 +1038,8 @@ def _correction_library(app, root: Path, track_count: int, pending_albums: int):
             artist = _MISDECODED_ARTIST if number == 1 else "Broadcast"
             if number == 1:
                 _write_tagged_mp3(path, title=f"Song {number}", artist=artist)
+                # A library's song, not one written this moment: a save opens such a file once more to be sure of it.
+                os.utime(path, (1_700_000_000, 1_700_000_000))
             else:
                 path.write_bytes(b"track")
             album_cache[str(path)] = {

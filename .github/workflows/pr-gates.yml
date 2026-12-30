@@ -1038,7 +1038,7 @@ jobs:
   # Shards run on their own runners and databases; tests/py/pytest_shards.py
   # assigns every test file to exactly one of them by measured time.
   test_python:
-    name: &python-name "Python Tests: ${{ matrix.shard }}/12"
+    name: &python-name "Python Tests: ${{ matrix.shard }}/14"
     needs:
       - review_scope
       - review_prerequisites
@@ -1049,11 +1049,11 @@ jobs:
     timeout-minutes: &python-timeout-minutes 30
     strategy:
       fail-fast: &python-fail-fast false
-      # Twelve shards of three pytest workers each: the heaviest has 18.7 minutes of tests at their usual speed (each
-      # test's median of recent full runs, 2026-12-30), so the job stays within its limit on a machine 1.6 times slower;
-      # with ten it had 22.5 and 1.3. A shard's three workers take its heavy units first. The shards are
-      # tests/ci/ci-waves.json's units of test_python, which the plan puts in this wave or in the copy's; the name
-      # and ALBUM_HAVEN_PYTEST_SHARD carry their total, 12, since a copy's job-total is only its own list's length.
+      # Fourteen shards of three pytest workers each: the heaviest has 17.9 minutes of tests (each file at its slowest
+      # measured run, 2026-12-30) and 20.4 with the 2.5 a job takes besides, so it stays within its limit on a machine
+      # 1.4 times slower still; with twelve it had 23.3 and 1.2. A shard's three workers take its heavy units first. The
+      # shards are tests/ci/ci-waves.json's units of test_python, which the plan puts in this wave or in the copy's; the name
+      # and ALBUM_HAVEN_PYTEST_SHARD carry their total, 14, since a copy's job-total is only its own list's length.
       matrix:
         shard: ${{ fromJSON(needs.review_scope.outputs.test_python_wave1_json != '[]' && needs.review_scope.outputs.test_python_wave1_json || '["none"]') }}
     env: &python-env
@@ -1303,7 +1303,7 @@ jobs:
       # the Cloud Verification Gate checks the evidence of every shard together.
       - name: Run Python tests
         env:
-          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/12
+          ALBUM_HAVEN_PYTEST_SHARD: ${{ matrix.shard }}/14
           BOUNDED_INTERACTION_EVIDENCE: ${{ runner.temp }}\bounded-interactions-evidence.jsonl
         run: |
           $env:PGPASSWORD = $null

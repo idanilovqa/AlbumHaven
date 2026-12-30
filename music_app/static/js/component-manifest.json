@@ -587,7 +587,8 @@
         "gallery-divider"
       ],
       "css": [
-        "css/gallery-main.css"
+        "css/gallery-main.css",
+        "css/gallery-section-editor.css"
       ],
       "reads": [
         "UnfoldingActionButton"

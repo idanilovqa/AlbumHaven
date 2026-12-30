@@ -1279,3 +1279,11 @@ names the other. Four triggers mark a pair when a Discogs page, a MusicBrainz pa
 marks lie in `library.problematic_dirty_cue_sources` (0376) with the source kind `artist_relationship`. The migration
 changes no stored row, and the app lists no pair until its own switch is on. Rollback: drop the four triggers and the
 six functions, and delete the marks of that source kind.
+
+## 0663: one refresh of an album's Contribute items
+
+Migration `0663_list_titles_and_read_albums_by_one_refresh.sql` gives `library.refresh_known_album_contributions` (0659)
+the rule of 0661, that "Track titles differ" is listed only with a title to propose, and makes
+`library.refresh_album_contributions` call it again, so every refresh of an album has that rule and 0659's few reads.
+Once, it removes the open rows of that kind with nothing to propose; a row any user has done something with stays.
+Rollback: create the two functions again as 0659 and 0661 have them.

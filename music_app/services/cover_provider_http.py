@@ -24,7 +24,7 @@ from music_app.services.cover_provider_deadline import (
     extend_automatic_cover_deadline,
     remaining_automatic_cover_seconds,
 )
-from music_app.services.public_http import open_public_url
+from music_app.services.public_http import open_public_url, public_ssl_context
 
 try:
     import certifi
@@ -87,10 +87,10 @@ def _http_ssl_context() -> ssl.SSLContext:
 def _build_http_ssl_context() -> ssl.SSLContext:
     if certifi is not None:
         try:
-            return ssl.create_default_context(cafile=certifi.where())
+            return public_ssl_context(certifi.where())
         except Exception:
             pass
-    return ssl.create_default_context()
+    return public_ssl_context()
 
 
 def _truncate_log_payload(value: bytes | str, limit: int = 400) -> str:

@@ -90,6 +90,14 @@ class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_guarded(http.client.HTTPSConnection), request, context=self._context)
 
 
+def public_ssl_context(cafile: str | None = None) -> ssl.SSLContext:
+    """The default verifying context, which also names the protocol spoken, as ``urlopen`` does without a context.
+    Some hosts (theprogmind.com) answer 403 to a connection that names none."""
+    context = ssl.create_default_context(cafile=cafile)
+    context.set_alpn_protocols(["http/1.1"])
+    return context
+
+
 def open_public_url(request: urllib.request.Request, *, timeout: float, context: ssl.SSLContext):
     """``urlopen`` for http and https on public hosts; anything else raises ``URLError``.
 

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import re
-import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -15,7 +14,7 @@ import urllib.request
 from collections.abc import Callable, Mapping
 from datetime import date
 
-from music_app.services.public_http import NonPublicAddressError, open_public_url
+from music_app.services.public_http import NonPublicAddressError, open_public_url, public_ssl_context
 from music_app.services.release_feeds import feed_entries, read_posts
 from music_app.services.release_mentions import plain_text
 from music_app.services.release_reviews import Review
@@ -64,7 +63,7 @@ def site_host(address: str) -> str:
 def fetch_public_text(url: str, *, user_agent: str, timeout: float = _FETCH_SECONDS) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "*/*"})
     try:
-        with open_public_url(request, timeout=timeout, context=ssl.create_default_context()) as response:
+        with open_public_url(request, timeout=timeout, context=public_ssl_context()) as response:
             return response.read(_RESPONSE_BYTES).decode("utf-8", "replace")
     except NonPublicAddressError:
         raise SiteUnreadable(NOT_PUBLIC) from None

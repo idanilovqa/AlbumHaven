@@ -307,8 +307,9 @@ def add_songs(connection: Any, saved: Mapping[str, Any], track_ids: Sequence[int
                join library.local_tracks tracks on tracks.id = sent.track_id and tracks.library_id = %(library)s
                left join library.local_albums albums on albums.id = tracks.album_id
                left join library.local_artists artists on artists.id = tracks.artist_id
-               cross join (select coalesce(max(position), 0) as position
-                           from app.saved_list_items where list_id = %(list)s) last
+               -- As a value of its own it is read once; as a joined row it could be read again for every song.
+               cross join (select (select coalesce(max(position), 0)
+                                   from app.saved_list_items where list_id = %(list)s) as position) last
                where tracks.id not in (select held.track_id from app.saved_list_items held
                                        where held.list_id = %(list)s and held.track_id = any(%(songs)s))"""
     # Each song once here, not in the query: the planner then knows how many songs a whole library's list has.

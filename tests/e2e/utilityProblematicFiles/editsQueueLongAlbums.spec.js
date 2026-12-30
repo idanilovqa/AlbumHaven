@@ -10,7 +10,7 @@ import {
 const USABLE_BUDGET = Object.freeze(performanceTimingBudget('edits-queue-long-albums.editsQueueUsableMs'));
 const REDO = 'editsQueueRedoMs';
 const REOPEN = 'settingsReopenMs';
-const INTERACTION_BUDGETS = Object.freeze(Object.fromEntries([REDO, longTaskKey(REDO)]
+const INTERACTION_BUDGETS = Object.freeze(Object.fromEntries([REDO, longTaskKey(REDO), REOPEN, longTaskKey(REOPEN)]
   .map((key) => [key, Object.freeze(performanceTimingBudget(`edits-queue-long-albums.${key}`))])));
 const QUEUE_PATHNAME = '/api/musicbrainz/corrections/edits';
 
@@ -147,16 +147,14 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         details: { longestTaskMs: measured.maxLongTaskMs, longTasks: measured.longTasks, longFrames: measured.longFrames },
       });
     }
-    // Of the two changes redone, the slower one and the longer task count. Opening Settings again is measured and printed,
-    // not judged yet: its one long task, older than this measurement, still passes the 200 ms limit in some runs. That is a
-    // fault to cure, and the judgement comes back with the cure.
-    const judged = [REDO].flatMap((key) => {
+    // Of the two changes redone, the slower one and the longer task count.
+    const judged = [REDO, REOPEN].flatMap((key) => {
       const own = interactions.filter(([name]) => name === key);
       const slowestOwn = own.reduce((worst, other) => (other[2].durationMs > worst[2].durationMs ? other : worst));
       const longestOwn = own.reduce((worst, other) => (other[2].maxLongTaskMs > worst[2].maxLongTaskMs ? other : worst));
       return [[key, slowestOwn], [longTaskKey(key), longestOwn]];
     });
-    editsQueueLongAlbumsLocalReport.setMetricsPayload({ editsQueueUsableMs: slowest.actualMs, [REOPEN]: reopened.durationMs, [longTaskKey(REOPEN)]: reopened.maxLongTaskMs,
+    editsQueueLongAlbumsLocalReport.setMetricsPayload({ editsQueueUsableMs: slowest.actualMs,
       ...Object.fromEntries(judged.map(([key, [name, , measured]]) => [key, key === name ? measured.durationMs : measured.maxLongTaskMs])) });
     for (const [key, [name, label, measured]] of judged) {
       const budget = INTERACTION_BUDGETS[key];

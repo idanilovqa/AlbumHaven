@@ -5,7 +5,7 @@ sheet, a loose track) to it, inside the statement that already records that writ
 gets a Log History entry of its own once it ended, whose ``undo_ref`` is "run:<number>". Its Undo is recorded by one
 conditional update, so a second press changes nothing, and made by the writer's own task: one write at a time, newest
 first, its place kept with each, so that a stop or a restart goes on where it was. How long the entry stays, and with
-it its Undo, is Log History's own rule.
+it its Undo, is Log History's own rule: a run and its writes are deleted once their entry is gone.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from datetime import datetime
 from typing import Any
 
 from music_app.services import musicbrainz_history as history
-from music_app.services.log_history_postgres import APPEND_CTE, append_params
+from music_app.services.log_history_postgres import APPEND_CTE, RETENTION, append_params
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 
 _LOGGER = logging.getLogger(__name__)
@@ -28,6 +28,8 @@ _LOOSE = re.compile(r"^loose:([0-9]{1,19})$")
 WITHOUT_UNDO = frozenset({"file_remove", "file_split", "files_convert"})
 # The notes of what stayed that an entry lists; the rest are counted.
 _NOTES = 20
+# One step of the clean-up: so many old runs, and so many of their writes.
+_DROPPED_RUNS, _DROPPED_WRITES = 20, 1000
 
 
 def run_of(undo_ref: object) -> int | None:
@@ -86,12 +88,35 @@ _OPEN_SQL = _active_library_cte() + """
       and (runs.finished_at is null or (runs.undo_started_at is not null and runs.undo_finished_at is null))
     order by runs.id
 """
-# A run of one write needs no entry of its own, so it is ended without one, all such in one statement.
-_END_SINGLE_SQL = _active_library_cte() + """
-    update library.musicbrainz_write_runs runs set finished_at = %(now)s
+# A run of one write needs no entry of its own: that write has one. Asked for between two runs only.
+_DROP_SINGLE_SQL = _active_library_cte() + """
+    delete from library.musicbrainz_write_runs runs
     where runs.library_id = (select library_id from active_library) and runs.finished_at is null
       and not exists (select 1 from library.musicbrainz_write_run_writes writes
                       where writes.run_id = runs.id and writes.position > 1)
+"""
+# Runs whose entry Log History has dropped: their writes first, then the runs with none left. An Undo that goes on
+# keeps its run.
+_OLD_CTE = _active_library_cte() + """
+    , old as (
+      select runs.id from library.musicbrainz_write_runs runs
+      where runs.library_id = (select library_id from active_library) and runs.finished_at < %(cutoff)s
+        and (runs.undo_started_at is null or runs.undo_finished_at is not null)
+      order by runs.finished_at limit %(runs)s
+    )
+"""
+_DROP_WRITES_SQL = _OLD_CTE + """
+    , gone as (
+      select writes.run_id, writes.position from old
+      join library.musicbrainz_write_run_writes writes on writes.run_id = old.id limit %(writes)s
+    )
+    delete from library.musicbrainz_write_run_writes writes using gone
+    where writes.run_id = gone.run_id and writes.position = gone.position
+"""
+_DROP_RUNS_SQL = _OLD_CTE + """
+    delete from library.musicbrainz_write_runs runs using old
+    where runs.id = old.id and not exists (
+      select 1 from library.musicbrainz_write_run_writes writes where writes.run_id = runs.id)
 """
 _WRITTEN_SQL = """
     select runs.library_id, runs.account_id, count(*) as writes, coalesce(sum(writes.changes), 0) as written,
@@ -258,13 +283,21 @@ class MusicBrainzWriteRuns:
 
     def resume(self, *, now: datetime) -> bool:
         """After a start: a run the app was stopped in ends with what it had written. Whether an Undo is to go on."""
-        with self._connect() as connection:
-            connection.execute(_END_SINGLE_SQL, {"now": now})
         runs = self._rows(_OPEN_SQL, {})
         for run in runs:
             if run["writing"]:
                 self.end(int(run["id"]), now=now)
         return any(not run["writing"] for run in runs)
+
+    def drop_old(self, *, now: datetime) -> bool:
+        """One step of the clean-up, between two runs: the runs of one write, and those whose entry Log History has
+        dropped. Whether more of them are left."""
+        step = {"cutoff": now - RETENTION, "runs": _DROPPED_RUNS, "writes": _DROPPED_WRITES}
+        with self._connect() as connection:
+            connection.execute(_DROP_SINGLE_SQL, {})
+            writes = connection.execute(_DROP_WRITES_SQL, step).rowcount
+            runs = connection.execute(_DROP_RUNS_SQL, step).rowcount
+        return writes == _DROPPED_WRITES or runs == _DROPPED_RUNS
 
     def shown(self, run_id: int) -> dict[str, object] | None:
         """The run's Undo as its entry shows it, or None for no such run."""

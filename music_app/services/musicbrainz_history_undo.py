@@ -579,7 +579,7 @@ class HistoryUndo:
                     missing.append(_name(row["path"]))
                 continue
             by_file.setdefault(str(current), []).append(row)
-        several = unasked or len(by_file) + len(missing) > 1
+        several = len(by_file) + len(missing) > 1
         updates: dict[str, dict[str, str]] = {}
         questions, changes = [], []
         for path, rows in by_file.items():
@@ -599,7 +599,8 @@ class HistoryUndo:
                     label = f"{_name(path)}: {label}"
                 if value != new and unasked:
                     kept.add((row["track_id"], row["field"]))
-                    stays.append(f"{label} was changed to '{value}' after this" if value else f"{label} was cleared after this")
+                    stays.append(f"{_name(path)}: the {_FIELD_LABELS[field].lower()} was "
+                                 + (f"changed to '{value}' afterwards" if value else "cleared afterwards"))
                     continue
                 if value != new:
                     questions.append({"label": label, "current": value, "old": old,
@@ -643,7 +644,7 @@ class HistoryUndo:
                     left.append((_name(target), None))
                     continue
                 if str(current) != target and record.get("unasked"):
-                    again.append(f"{_name(target)} was moved or renamed again after this")
+                    again.append(f"{_name(target)} was moved or renamed again afterwards")
                     continue
                 if str(current) != target:
                     questions.append({"label": _name(source), "current": str(current), "old": source,
@@ -668,7 +669,7 @@ class HistoryUndo:
                     if taken else f"{name} can no longer be found, so nothing was moved back."}
         if record.get("unasked"):
             return {"state": "ready", "questions": [], "stays": again + [
-                f"another file is already named {taken}, so {name} stays where it is" if taken
+                f"{name} stays where it is, as another file is already named {taken}" if taken
                 else f"{name} can no longer be found" for name, taken in left],
                 "work": {"moves": moves, "relocated": kinds == {_RELOCATED}}}
         questions = [{"label": name, "current": taken or "missing", "old": "",
@@ -696,7 +697,7 @@ class HistoryUndo:
             return {"state": "refused", "reason": f"{_name(path)} is no longer there, so it was not put back."}
         questions = [] if current == bytes(row["content"]) else [_edited(path, current)]
         if questions and record.get("unasked"):
-            return {"state": "refused", "reason": f"{_name(path)} was edited after this."}
+            return {"state": "refused", "reason": f"{_name(path)} was edited afterwards."}
         return {"state": "ready", "questions": questions, "work": {"sheets": [{**row, "expected": current}]}}
 
     def _plan_sheets(self, record) -> dict[str, object]:
@@ -715,8 +716,8 @@ class HistoryUndo:
             fields = _album_fields_back(row, now, asked, told)
             edited = current not in (bytes(row["previous"]), bytes(row["content"]))
             if record.get("unasked") and (edited or asked):
-                stays += [f"{_name(path)} was edited after this"] if edited else [
-                    f"{question['label']} of {_name(path)} was changed after this" for question in asked]
+                stays += [f"{_name(path)} was edited afterwards"] if edited else [
+                    f"{_name(path)}: the {question['label'].lower()} was changed afterwards" for question in asked]
                 continue
             if current != bytes(row["previous"]):  # Else already back.
                 if edited:

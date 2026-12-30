@@ -111,8 +111,8 @@ async def _inline(function, *args, **kwargs):
     return function(*args, **kwargs)
 
 
-def _run(undo, undo_ref, confirm=None):
-    return asyncio.run(undo.undo(undo_ref, actor_account_id=3, confirm=confirm, run=_inline))
+def _run(undo, undo_ref, confirm=None, unasked=False):
+    return asyncio.run(undo.undo(undo_ref, actor_account_id=3, confirm=confirm, unasked=unasked, run=_inline))
 
 
 # -- The write's reference -------------------------------------------------------------------------------------------
@@ -304,6 +304,20 @@ def test_a_field_changed_again_asks_first_naming_its_value_now_and_the_old_one(t
     # Cancel sends nothing; Undo sends the answer back.
     assert _run(undo, "tags:12", confirm=answer["ask"]["token"]) == {"undone": True}
     assert saved[0]["updates"] == {str(tmp_path / "01.flac"): {"title": "Lantern Sng"}}
+
+
+def test_as_part_of_a_whole_writes_undo_nothing_is_asked_and_each_tag_changed_since_stays_and_is_told(tmp_path):
+    read = _tags(tmp_path, {"01.flac": {"title": "Changed By Hand", "artist": "Fixture Band"}, "02.flac": {"title": ""}})
+    database = _Database("tags", [
+        _field(tmp_path, "01.flac", "title", "Old One", "New One"),
+        _field(tmp_path, "01.flac", "artist", "Fixture Bnd", "Fixture Band"),
+        _field(tmp_path, "02.flac", "title", "Old Two", "New Two", track_id=2)])
+    undo, saved = _undo(database, read=read)
+
+    answer = _run(undo, "tags:12", unasked=True)
+    assert answer["undone"] is True and answer["stays"] == [
+        "01.flac: the title was changed to 'Changed By Hand' afterwards", "02.flac: the title was cleared afterwards"]
+    assert saved[0]["updates"] == {str(tmp_path / "01.flac"): {"artist": "Fixture Bnd"}}
 
 
 def test_one_entry_over_several_changed_fields_asks_once_listing_each(tmp_path):

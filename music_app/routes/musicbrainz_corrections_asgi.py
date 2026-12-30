@@ -539,7 +539,8 @@ def _history_undo_refusal(request: Request, undo_ref: str, *, moves: bool = Fals
 async def get_history_undo(undo_ref: str, request: Request):
     """Undo of one Log History entry's write as its entry shows it on select ({"state": "ready", "questions"} |
     {"state": "undone"} | {"state": "refused", "reason"}), read from the write's record by its id; of a whole write
-    also {"state": "undoing", "done", "total"} while it goes back, and what it left as it was ("note")."""
+    also {"state": "undoing", "done", "total", "waits"?: why it stands still} while it goes back, and
+    what it left as it was ("note")."""
     await _require_current_library_owner(request)
     undo_ref = _history_undo_ref(undo_ref)
     if run_of(undo_ref) is not None:
@@ -558,6 +559,9 @@ async def _shown_run_undo(request: Request, undo_ref: str) -> dict[str, object]:
     moves = shown.pop("moves", False)
     if shown["state"] == "ready" and (refusal := _history_undo_refusal(request, undo_ref, moves=moves)):
         return {"state": "refused", "reason": refusal}
+    writer = corrections_writer(request.app)
+    if shown["state"] == "undoing" and writer is not None and (waits := writer.undo_waits()):
+        shown["waits"] = waits
     return shown
 
 
@@ -574,8 +578,8 @@ async def _undo_run(request: Request, undo_ref: str, actor_account_id: int | Non
         runs = MusicBrainzWriteRuns(request.app.state.config)
         await run_in_threadpool(runs.ask_undo, run_of(undo_ref), account_id=actor_account_id,
                                 now=datetime.now(timezone.utc))
-        shown = await run_in_threadpool(runs.shown, run_of(undo_ref))
         writer.request_run_undo()
+        shown = await _shown_run_undo(request, undo_ref)
     return shown
 
 

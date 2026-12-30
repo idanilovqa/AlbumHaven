@@ -29,7 +29,7 @@ async function mountEntry(page, { shown = tagWrite, assess, undo = { status: 200
       .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
     window.formatLogHistoryTimestamp = value => String(value || '');
     window.state = { utility: { activeTab: 'log-history', logHistory: [], allowedActions: { 'library.logs.read': true } } };
-    window.getUtilityModalElements = () => ({ overlay: { hidden: false } });
+    window.getUtilityModalElements = () => ({ overlay: { hidden: false }, detail: document.getElementById('detail') });
     window.showToast = () => {};
     window.queueRefreshes = 0;
     window.refreshEditsQueueAfterChange = () => { window.queueRefreshes += 1; };
@@ -40,7 +40,7 @@ async function mountEntry(page, { shown = tagWrite, assess, undo = { status: 200
         return reply({ status: 200, body: { ok: true, items: [entry], snapshot: 's', revision: '1', allowed_actions: { 'library.logs.read': true } } });
       }
       if (options.method === 'POST') { window.undoPosts.push(JSON.parse(options.body)); return reply(undo); }
-      return reply(assess);
+      return reply(undo.body.state === 'undoing' && window.undoPosts.length ? undo : assess);
     };
   }, { entry: shown, assess, undo });
   for (const file of ['alert-components.js', 'browser-dialog-helpers.js', 'utility-log-history-query.js', 'utility-log-history-ui.js']) {
@@ -96,9 +96,10 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
 
     test('a whole write counts what it puts back in its Undo, and says at the end what stayed', async ({ page }) => {
       const note = "340 changes put back. The Edits Queue lists them under the state Undone, where Redo brings them back."
-        + " Not put back: Harbor Lights: 01 - Lantern Song.flac: Title was changed to 'Lantern Song (Live)' after this.";
+        + " Not put back: Harbor Lights, 01 - Lantern Song.flac: the title was changed to 'Lantern Song (Live)' afterwards.";
+      const waits = 'Writing to files is turned off on this server. The Undo goes on by itself once it is on again.';
       await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'ready', questions: [] } },
-        undo: { status: 200, body: { state: 'undoing', done: 120, total: 345 } } });
+        undo: { status: 200, body: { state: 'undoing', done: 120, total: 345, waits } } });
       const undo = page.getByRole('button', { name: 'Undo this write', exact: true });
       const height = (await box(undo)).height;
       await undo.click();
@@ -107,6 +108,8 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
       const shown = await box(going);
       expect(shown.height, 'one line, as before').toBe(height);
       expect(shown.right).toBeLessThanOrEqual(shown.width);
+      const waiting = await box(page.locator('#detail .on-page-alert', { hasText: waits }));
+      expect(waiting.right, 'why it stands still, inside the page').toBeLessThanOrEqual(waiting.width);
       await expect(page.locator('#app-form-modal')).toBeHidden();
       expect(await page.evaluate(() => window.undoPosts)).toEqual([{ undo_ref: 'run:77' }]);
 

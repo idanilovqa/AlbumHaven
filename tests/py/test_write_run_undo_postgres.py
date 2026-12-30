@@ -85,11 +85,18 @@ def run(edit_route):  # noqa: F811
     def go_on(by=None):
         by = by or writer()
         by.request_run_undo()
-        asyncio.run(by.write_requested())
+        passes(by)
+        return by
+
+    def passes(by):
+        """The writer's task, as long as it is woken."""
+        while by._wake.is_set():
+            by._wake.clear()
+            asyncio.run(by.write_requested())
 
     runs = MusicBrainzWriteRuns(route.config)
     return SimpleNamespace(route=route, repository=repository, songs=songs, keys=keys, clock=clock, writer=writer, due=due,
-                           write=write, entries=entries, ask=ask, go_on=go_on, runs=runs, library=library,
+                           write=write, entries=entries, ask=ask, go_on=go_on, passes=passes, runs=runs, library=library,
                            titles=lambda: [_file_title(song) for song in songs])
 
 
@@ -148,7 +155,7 @@ def test_what_was_changed_since_stays_and_is_told_and_a_write_undone_alone_is_pa
     [ended] = run.entries("musicbrainz_write_run_undo")
     assert ended["message"] == (
         "1 change put back. The Edits Queue lists it under the state Undone, where Redo brings it back. Not put back: "
-        f"{ALBUM}: {Path(run.songs[0]).name}: Title was changed to 'A Name Of My Own' after this.")
+        f"{ALBUM}, {Path(run.songs[0]).name}: the title was changed to 'A Name Of My Own' afterwards.")
     assert ended["count"] == 1
     # What stayed keeps its own Undo, which asks about the later change.
     kept = next(entry["undo_ref"] for entry in run.entries("musicbrainz_correction") if entry["album"] == ALBUM)
@@ -165,7 +172,7 @@ def test_an_album_whose_every_file_changed_since_stays_written_as_a_whole(run):
     assert run.titles() == [TITLES[0], TITLES[1], "Another Name"]
     [ended] = run.entries("musicbrainz_write_run_undo")
     assert ended["count"] == 2 and ended["message"].endswith(
-        f"Not put back: {SECOND_ALBUM}: {Path(run.songs[2]).name}: Title was changed to 'Another Name' after this.")
+        f"Not put back: {SECOND_ALBUM}, {Path(run.songs[2]).name}: the title was changed to 'Another Name' afterwards.")
 
 
 def test_a_run_the_app_was_stopped_in_ends_at_the_next_start_and_its_undo_goes_on_after_one(run, monkeypatch):
@@ -208,12 +215,82 @@ def test_a_run_the_app_was_stopped_in_ends_at_the_next_start_and_its_undo_goes_o
     assert [entry["count"] for entry in run.entries("musicbrainz_write_run_undo")] == [3]
 
 
-def test_a_run_of_one_write_has_no_entry_of_its_own_and_is_closed_at_the_next_start(run):
-    run.write(run.due(SECOND_ALBUM))
+def test_an_undo_makes_way_for_a_write_asked_for_meanwhile_and_goes_on_after_it(run, monkeypatch):
+    by = run.write(run.due(ALBUM, SECOND_ALBUM))
+    [entry] = run.entries("musicbrainz_write_run")
+    settle, write, order = MusicBrainzWriteRuns.settle, by._write, []
+
+    def settled(self, put_back, **outcome):
+        settle(self, put_back, **outcome)
+        order.append("one write back")
+        if len(order) == 1:  # Write to files is pressed while the Undo goes on.
+            by.start_run(actor_account_id=run.library["owner_account_id"], rows=[], total_rows=1)
+            assert by.undo_waits() == "Files are being written. The Undo goes on by itself after that."
+
+    async def written(*asked):
+        order.append("the new write")
+        await write(*asked)
+
+    monkeypatch.setattr(MusicBrainzWriteRuns, "settle", settled)
+    monkeypatch.setattr(by, "_write", written)
+    run.ask(entry["undo_ref"])
+    run.go_on(by)
+    assert order == ["one write back", "the new write", "one write back"]
+    assert by.undo_waits() is None and by.progress()["running"] is False
+    assert tuple(run.titles()) == TITLES
+    assert [entry["count"] for entry in run.entries("musicbrainz_write_run_undo")] == [3]
+
+
+def test_an_undo_stopped_by_writing_turned_off_says_so_and_goes_on_by_itself_once_it_is_on(run, monkeypatch):
+    run.write(run.due(ALBUM, SECOND_ALBUM))
+    [entry] = run.entries("musicbrainz_write_run")
+    config, settle = run.route.app.state.config, MusicBrainzWriteRuns.settle
+
+    def settled_then_off(self, write, **outcome):
+        settle(self, write, **outcome)
+        config["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED"] = False
+
+    monkeypatch.setattr(MusicBrainzWriteRuns, "settle", settled_then_off)
+    run.ask(entry["undo_ref"])
+    by = run.go_on()
+    assert run.runs.shown(run_of(entry["undo_ref"])) == {"state": "undoing", "done": 1, "total": 3}
+    assert by.undo_waits() == ("Writing to files is turned off on this server. The Undo goes on by itself once it is on "
+                               "again.")
+    monkeypatch.setattr(MusicBrainzWriteRuns, "settle", settle)
+    asyncio.run(by.write_requested())
+    assert run.titles() == [*FIXED[:2], TITLES[2]], "nothing is written while it is off"
+
+    config["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED"] = True
+    assert by.undo_waits() is None
+    asyncio.run(by.write_requested())  # The writer's next pass, with no other press.
+    assert tuple(run.titles()) == TITLES
+    assert [entry["count"] for entry in run.entries("musicbrainz_write_run_undo")] == [3]
+
+
+def test_a_run_of_one_write_has_no_entry_of_its_own_and_leaves_with_the_next_clean_up(run):
+    by = run.write(run.due(SECOND_ALBUM))
     assert run.entries("musicbrainz_write_run") == []
-    asyncio.run(run.writer()._resume_runs())
-    assert run.entries("musicbrainz_write_run") == []
-    assert _rows(run.route.setup_url, "select 1 from library.musicbrainz_write_runs where finished_at is null") == []
+    asyncio.run(by._drop_old_runs_if_due())
+    assert _rows(run.route.setup_url, "select 1 from library.musicbrainz_write_runs") == []
+    assert _rows(run.route.setup_url, "select 1 from library.musicbrainz_write_run_writes") == []
+
+
+def test_runs_leave_in_small_steps_once_their_entry_is_gone_but_never_one_that_is_going_back(run):
+    number = _long_run(run, 2500)
+    going = _long_run(run, 3)
+    with isolatedPostgres._connect(run.route.setup_url) as connection:
+        connection.execute("update library.musicbrainz_write_runs set undo_started_at = null where id = %s", (number,))
+        connection.commit()
+    left = lambda: {row["run_id"]: row["n"] for row in _rows(  # noqa: E731
+        run.route.setup_url, "select run_id, count(*) as n from library.musicbrainz_write_run_writes group by run_id")}
+    assert run.runs.drop_old(now=NOW + timedelta(days=89)) is False
+    assert left() == {number: 2500, going: 3}, "Log History still has the entry"
+    past = NOW + timedelta(days=91)
+    assert run.runs.drop_old(now=past) is True and left() == {number: 1500, going: 3}
+    assert run.runs.drop_old(now=past) is True and run.runs.drop_old(now=past) is False
+    assert left() == {going: 3}
+    assert [row["id"] for row in _rows(run.route.setup_url, "select id from library.musicbrainz_write_runs")] == [going]
+    assert run.runs.shown(number) is None
 
 
 def test_a_run_of_loose_tracks_goes_back_with_one_undo_also_once_its_changes_left_the_queue(run):

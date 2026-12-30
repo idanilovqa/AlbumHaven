@@ -12457,7 +12457,7 @@
     },
     {
       "id": "js:runtime/utility-log-history-ui.js#followHistoryUndo",
-      "action": "One timer while a whole write goes back: its entry's next read, two seconds after the last",
+      "action": "While a whole write goes back, read how far it is every 2 s: one read, one timer, only the entry's Undo repainted; at its end the list and the queue are read again once",
       "entrypoints": [
         "js:music_app/static/js/runtime/utility-log-history-ui.js#followHistoryUndo:timer:setTimeout"
       ],
@@ -12468,7 +12468,27 @@
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 500
+      },
+      "budgets": {
+        "requests": 1,
+        "timers": 1,
+        "renderCommits": 0,
+        "domMutations": 1,
+        "domQueries": 1,
+        "markupBytes": 600
+      },
+      "growth": {
+        "metric": "markupBytes",
+        "largeMinusSmallMax": 8
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/log-history-undo.test.js",
+      "testIdentity": "bounded interaction: a read of a whole write going back is one request and one timer, and repaints only its Undo, however many entries are listed",
+      "performanceTargets": [],
+      "rollback": "Remove the progress reads (followHistoryUndo and pollHistoryUndo) and this entry; the entry then shows how far its Undo is when it is selected again. No server data change."
     },
     {
       "id": "js:runtime/utility-log-history-ui.js#getUtilityLogHistoryController",

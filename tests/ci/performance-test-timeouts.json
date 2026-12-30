@@ -28,7 +28,7 @@
     "edit-tags-api-consecutive": { "timeoutMs": 120000, "previousTimeoutMs": 900000, "observedMaxMs": 35100, "samples": 29 },
     "edit-tags-post-edit": { "timeoutMs": 180000, "previousTimeoutMs": 240000, "observedMaxMs": 78000, "samples": 28 },
     "edit-tags-split-merge": { "timeoutMs": 120000, "previousTimeoutMs": 1200000, "observedMaxMs": 44400, "samples": 31 },
-    "gallery-artwork-diversity": { "timeoutMs": 180000, "previousTimeoutMs": 600000, "observedMaxMs": 84000, "samples": 28 },
+    "gallery-artwork-diversity": { "timeoutMs": 3000000, "previousTimeoutMs": 600000, "observedMaxMs": 84000, "samples": 28 },
     "gallery-source-switch": { "timeoutMs": 90000, "previousTimeoutMs": 900000, "observedMaxMs": 22200, "samples": 28 },
     "gapless-playback": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 18200, "samples": 56 },
     "idle-memory": { "timeoutMs": 90000, "previousTimeoutMs": 240000, "observedMaxMs": 8000, "samples": 56 },

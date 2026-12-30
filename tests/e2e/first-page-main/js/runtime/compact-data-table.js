@@ -1,0 +1,120 @@
+// Columns, identity and cell markup shared by a whole table and by rows appended to it later.
+function compactDataTableShape(config = {}) {
+  const columns = Array.isArray(config.columnsConfig) ? config.columnsConfig : [];
+  const headerMode = ['visible', 'screen-reader', 'absent'].includes(config.headers)
+    ? config.headers
+    : 'visible';
+  const mobile = ['stack', 'grouped'].includes(config.mobile) ? config.mobile : 'preserve';
+  const ariaLabel = String(config.ariaLabel || '').trim();
+  const fallbackIdSeed = ariaLabel || columns.map((column) => column.key || '').filter(Boolean).join('-') || 'table';
+  const tableId = String(config.id || fallbackIdSeed)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'compact-data-table';
+
+  const buildCell = (column, cellValue, role) => {
+    const cell = role === 'cell' && cellValue && typeof cellValue === 'object'
+      ? cellValue
+      : { content: cellValue };
+    const content = cell?.content || '';
+    const actionAttribute = column.action ? ' data-cdt-action' : '';
+    const visibility = mobile === 'grouped' && ['desktop', 'mobile'].includes(column.visibility)
+      ? ` data-cdt-visibility="${column.visibility}"`
+      : '';
+    const effectiveHeaderMode = column.header || headerMode;
+    const headerClass = role === 'columnheader' && effectiveHeaderMode === 'screen-reader'
+      ? ' class="sr-only"'
+      : '';
+    const selected = role === 'cell' && cell.ariaSelected === true ? ' aria-selected="true"' : '';
+    const disabled = role === 'cell' && cell.ariaDisabled === true ? ' aria-disabled="true"' : '';
+    const ariaLabel = role === 'cell' && String(cell.ariaLabel || '').trim()
+      ? ` aria-label="${escapeHtml(cell.ariaLabel)}"`
+      : '';
+    const headerId = `${tableId}-header-${String(column.key || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-')}`;
+    const headerIdentity = role === 'columnheader'
+      ? ` id="${escapeHtml(headerId)}"`
+      : '';
+    const headerAssociation = role === 'cell' && effectiveHeaderMode !== 'absent' && headerMode !== 'absent'
+      ? ` aria-labelledby="${escapeHtml(headerId)}"`
+      : '';
+    return `<div role="${role}" data-cdt-column="${escapeHtml(column.key || '')}"${visibility}${headerIdentity}${actionAttribute}${headerClass}${selected}${disabled}${ariaLabel}${headerAssociation}>${content}</div>`;
+  };
+  return { columns, headerMode, mobile, ariaLabel, tableId, buildCell };
+}
+
+// The body rows of a table, as buildCompactDataTable writes them; a long table appends later rows with it.
+function buildCompactDataTableRowsHtml(config = {}) {
+  const { columns, buildCell } = compactDataTableShape(config);
+  const rows = Array.isArray(config.rows) ? config.rows : [];
+  return rows.map((row) => {
+    const rowClassName = String(row?.className || '')
+      .split(/\s+/)
+      .map((value) => value.trim())
+      .filter((value) => /^[a-zA-Z0-9_-]+$/.test(value))
+      .join(' ');
+    const selected = row?.ariaSelected === true ? ' aria-selected="true"' : '';
+    const disabled = row?.ariaDisabled === true ? ' aria-disabled="true"' : '';
+    const busy = row?.ariaBusy === true ? ' aria-busy="true"' : '';
+    const dataAttributes = Object.entries(row?.dataAttributes || {}).map(([name, value]) => {
+      const normalizedName = String(name || '').trim().toLowerCase();
+      return /^[a-z0-9-]+$/.test(normalizedName)
+        ? ` data-${normalizedName}="${escapeHtml(value || '')}"`
+        : '';
+    }).join('');
+    if (Object.prototype.hasOwnProperty.call(row || {}, 'fullSpanContent')) {
+      const fullSpanLabel = String(row?.ariaLabel || '').trim();
+      return `<div role="row" class="compact-data-table-row compact-data-table-row--full-span${rowClassName ? ` ${rowClassName}` : ''}" data-cdt-row-key="${escapeHtml(row?.key || '')}"${dataAttributes}${fullSpanLabel ? ` aria-label="${escapeHtml(fullSpanLabel)}"` : ''}><div role="cell" data-cdt-full-span>${row.fullSpanContent || ''}</div></div>`;
+    }
+    return `<div role="row" class="compact-data-table-row${rowClassName ? ` ${rowClassName}` : ''}" data-cdt-row-key="${escapeHtml(row?.key || '')}"${dataAttributes}${selected}${disabled}${busy}>${columns.map((column) => (
+      buildCell(column, row?.cells?.[column.key] || '', 'cell')
+    )).join('')}</div>`;
+  }).join('');
+}
+
+function buildCompactDataTable(config = {}) {
+  const { columns, headerMode, mobile, ariaLabel, tableId, buildCell } = compactDataTableShape(config);
+  const rows = Array.isArray(config.rows) ? config.rows : [];
+  const density = config.density === 'default' ? 'default' : 'compact';
+  const overflow = config.overflow === 'local' ? 'local' : 'none';
+  const frame = ['outline', 'inset', 'none'].includes(config.frame) ? config.frame : 'inset';
+  const gridColumns = String(config.columns || '').trim();
+  const actionTrack = String(config.actionTrackWidth || '').trim();
+  const styleParts = [];
+  if (gridColumns) styleParts.push(`--cdt-columns: ${gridColumns}`);
+  if (mobile === 'grouped' && config.mobileColumns) {
+    styleParts.push(`--cdt-mobile-columns: ${String(config.mobileColumns).trim()}`);
+  }
+  if (actionTrack) styleParts.push(`--cdt-action-track: ${actionTrack}`);
+  const style = styleParts.length ? ` style="${escapeHtml(styleParts.join('; '))}"` : '';
+  const selection = config.selection === 'single' ? 'single' : 'none';
+
+  const header = headerMode === 'absent'
+    ? ''
+    : `<div role="row" class="compact-data-table-header">${columns
+      .map((column) => (
+        column.header === 'absent'
+          ? `<div data-cdt-column="${escapeHtml(column.key || '')}"${column.action ? ' data-cdt-action' : ''}${mobile === 'grouped' && ['desktop', 'mobile'].includes(column.visibility) ? ` data-cdt-visibility="${column.visibility}"` : ''} aria-hidden="true"></div>`
+          : buildCell(column, escapeHtml(column.label || ''), 'columnheader')
+      ))
+      .join('')}</div>`;
+  const body = buildCompactDataTableRowsHtml(config);
+  const empty = !rows.length
+    ? `<div data-cdt-empty>${config.emptyHtml || ''}</div>`
+    : '';
+  const helper = config.helperHtml ? `<div data-cdt-helper>${config.helperHtml}</div>` : '';
+  return `<div class="compact-data-table" id="${escapeHtml(tableId)}" role="table"${ariaLabel ? ` aria-label="${escapeHtml(ariaLabel)}"` : ''} data-cdt-headers="${headerMode}" data-cdt-density="${density}" data-cdt-overflow="${overflow}" data-cdt-mobile="${mobile}" data-cdt-frame="${frame}" data-cdt-selection="${selection}"${style}>${header}<div role="rowgroup" class="compact-data-table-body">${body}</div>${empty}${helper}</div>`;
+}
+
+function buildCompactDataTableDisclosure(config = {}) {
+  const className = String(config.className || '').split(/\s+/).filter(value => /^[a-zA-Z0-9_-]+$/.test(value)).join(' ');
+  const summaryClassName = String(config.summaryClassName || '').split(/\s+/).filter(value => /^[a-zA-Z0-9_-]+$/.test(value)).join(' ');
+  const contentClassName = String(config.contentClassName || '').split(/\s+/).filter(value => /^[a-zA-Z0-9_-]+$/.test(value)).join(' ');
+  const attributes = Object.entries(config.attributes || {}).map(([name, value]) => (
+    /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(name) ? ` ${name}="${escapeHtml(value)}"` : ''
+  )).join('');
+  const summaryAttributes = Object.entries(config.summaryAttributes || {}).map(([name, value]) => (
+    /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(name) ? ` ${name}="${escapeHtml(value)}"` : ''
+  )).join('');
+  return `<details${className ? ` class="${className}"` : ''}${config.open ? ' open' : ''}${attributes}><summary class="utility-section-toggle${summaryClassName ? ` ${summaryClassName}` : ''}"${summaryAttributes}><svg class="utility-section-chevron" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="m5 4 6 4-6 4z"/></svg>${config.summaryHtml || ''}</summary><div${contentClassName ? ` class="${contentClassName}"` : ''}>${config.contentHtml || ''}</div></details>`;
+}

@@ -511,7 +511,9 @@ def test_track_preference_service_uses_account_identity_with_library_provenance(
     tmp_path,
     monkeypatch,
 ):
-    calls = []
+    calls, love_turns, love_sends = [], [], []
+    monkeypatch.setattr("music_app.services.lastfm_love_sync.request_love_send",
+                        lambda _config, account_id: love_sends.append(account_id))
 
     class FakePostgresStore:
         def __init__(self, config):
@@ -521,8 +523,10 @@ def test_track_preference_service_uses_account_identity_with_library_provenance(
             calls.append(("load", list(track_refs), account_id, library_id))
             return {"C:/Music/song.mp3": {"rating": 2, "love_tier": "loved"}}
 
-        def save_track_preference(self, track_ref, overlay, *, account_id, library_id):
+        def save_track_preference(self, track_ref, overlay, *, account_id, library_id, love_turned):
             calls.append(("save", track_ref, dict(overlay), account_id, library_id))
+            love_turns.append(love_turned)
+            return love_turned is not None
 
     monkeypatch.setattr(
         "music_app.services.track_preferences.PostgresTrackPreferencesStore",
@@ -548,6 +552,12 @@ def test_track_preference_service_uses_account_identity_with_library_provenance(
     ]
     assert result["track_preference"]["rating"] == 4
     assert result["track_preference"]["love_tier"] == "loved"
+    # A rating, and a move between Loved and Obsessed, turn no love on or off: nothing is sent to Last.fm.
+    save_track_preference(config, "C:/Music/song.mp3", {"love_tier": "obsessed"}, account_id=8, library_id=23)
+    assert love_turns == [None, None] and love_sends == []
+
+    save_track_preference(config, "C:/Music/song.mp3", {"love_tier": "off"}, account_id=8, library_id=23)
+    assert love_turns[-1] is False and love_sends == [8]
 
 
 def test_postgres_track_preferences_store_keeps_account_track_identity_across_libraries():

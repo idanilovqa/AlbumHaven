@@ -815,7 +815,7 @@ function loadLooseTracksPage(rowCount) {
 }
 
 function loadAlbumTrackTableContext() {
-  const context = { escapeHtml: value => String(value ?? ''), encodeURIComponent, ButtonComponent, window: {} };
+  const context = { escapeHtml: value => String(value ?? ''), encodeURIComponent, ButtonComponent, window: {}, getLocalStorageItem: () => null, usesMobilePageLayout: () => false };
   vm.createContext(context);
   for (const filename of ['compact-data-table.js', 'player-track-source.js', 'gallery-main-components.js', 'ratings-and-love.js', 'album-track-table.js']) {
     vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), filename), 'utf8'), context);
@@ -4767,6 +4767,8 @@ function createTrackModalCoverContext(options = {}) {
     refreshTrackModalPlaybackState() {},
   };
   vm.createContext(context);
+  // The track table reads the device's picked field through the page's storage helper.
+  Object.assign(context, { getLocalStorageItem: () => null, usesMobilePageLayout: () => false });
   albumUiComponentSources.forEach(({ filename, source }) => {
     vm.runInContext(source, context, { filename });
   });
@@ -6261,6 +6263,8 @@ test('Album Details labels duplicate sources as copies while preserving active s
   vm.createContext(context);
   vm.runInContext(helperSource, context, { filename: helperPath });
   album.total_duration_display = '1:20:01';
+  // The track table reads the device's picked field through the page's storage helper.
+  Object.assign(context, { getLocalStorageItem: () => null, usesMobilePageLayout: () => false });
   for (const component of albumUiComponentSources) vm.runInContext(component.source, context, { filename: component.filename });
 
   context.renderTrackModalRelease(album);
@@ -6362,6 +6366,8 @@ test('Album Details opens on the duplicate copy of the card it was opened from',
   };
   vm.createContext(context);
   vm.runInContext(helperSource, context, { filename: helperPath });
+  // The track table reads the device's picked field through the page's storage helper.
+  Object.assign(context, { getLocalStorageItem: () => null, usesMobilePageLayout: () => false });
   for (const component of albumUiComponentSources) vm.runInContext(component.source, context, { filename: component.filename });
   const activeIndex = () => duplicateTabs.innerHTML.match(
     /class="track-modal-duplicate-tab is-active"[^>]*data-track-duplicate-source-index="(\d+)"/,

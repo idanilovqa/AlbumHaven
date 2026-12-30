@@ -82,7 +82,7 @@ def effective_capability_keys(keys: Iterable[str]) -> tuple[str, ...]:
 _OWNER_ADDITIONAL_ACTIONS = frozenset({
     "catalogue.enrichment.request", "library.metadata_matches.review",
     "integration.settings.read", "integration.foobar.read",
-    "integration.lastfm.manage", "integration.lastfm.scrobbles.submit",
+    "integration.lastfm.manage", "integration.lastfm.scrobbles.submit", "integration.lastfm.history.import",
     "integration.local_playlists.analyze", "integration.local_playlists.import",
     "library.discovery.read", "library.discovery.lookup",
     "library.discovery.preferences.manage", "library.opinions.read",

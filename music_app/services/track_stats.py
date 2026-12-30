@@ -26,6 +26,18 @@ def track_scrobble_count_from_source(source: object) -> int:
     return max(0, safe_int(raw_value) or 0)
 
 
+def build_track_play_numbers(
+    config: dict[str, object],
+    track_refs: Iterable[object],
+) -> tuple[dict[str, int], dict[str, dict[str, object]]]:
+    """build_scrobbled_play_count_lookup, and from the same statement the tracks' Last.fm numbers once the
+    owner's history is imported (lastfm_track_numbers)."""
+    if not is_listen_history_postgres_available(config):
+        return build_scrobbled_play_count_lookup(config, track_refs), {}
+    return PostgresListenHistoryAdapter(config).load_track_play_numbers(
+        sorted({normalize_track_ref(track_ref) for track_ref in track_refs if normalize_track_ref(track_ref)}))
+
+
 def build_scrobbled_play_count_lookup(
     config: dict[str, object],
     track_refs: Iterable[object],

@@ -430,6 +430,18 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  const unloveRemoved = event.target.closest('input[data-lastfm-unlove-removed="1"]');
+  if (unloveRemoved) {
+    await loadLastfmHistoryImport({ unloveRemoved: unloveRemoved.checked });
+    return;
+  }
+
+  if (event.target.closest('[data-lastfm-history-import="1"]')) {
+    event.preventDefault();
+    await loadLastfmHistoryImport({ start: true });
+    return;
+  }
+
   const submitLastfmScrobblesButton = event.target.closest('[data-submit-lastfm-scrobbles="1"]');
   if (submitLastfmScrobblesButton) {
     event.preventDefault();

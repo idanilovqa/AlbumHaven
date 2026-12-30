@@ -8,6 +8,7 @@ import hashlib
 import json
 from typing import Any
 
+from music_app.services.lastfm_track_numbers import track_numbers_sql
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 
 try:  # pragma: no cover - exercised only when the optional runtime driver exists.
@@ -64,13 +65,21 @@ class PostgresListenHistoryAdapter:
         self,
         track_refs: list[str] | tuple[str, ...],
     ) -> dict[str, int]:
+        return self.load_track_play_numbers(track_refs)[0]
+
+    def load_track_play_numbers(
+        self,
+        track_refs: list[str] | tuple[str, ...],
+    ) -> tuple[dict[str, int], dict[str, dict[str, object]]]:
+        """The named tracks' scrobbled plays here and, once the owner's Last.fm history is imported, their
+        Last.fm numbers (lastfm_track_numbers), both by the requested name, in one statement."""
         normalized_track_refs = [
             normalize_track_ref(track_ref)
             for track_ref in track_refs
             if normalize_track_ref(track_ref)
         ]
         if not normalized_track_refs:
-            return {}
+            return {}, {}
         with self.connect() as connection:
             _ensure_bootstrap_context(connection)
             rows = list(
@@ -80,13 +89,17 @@ class PostgresListenHistoryAdapter:
                 ).fetchall()
             )
         lookup: dict[str, int] = {}
+        lastfm: dict[str, dict[str, object]] = {}
         for row in rows:
-            payload = _row_mapping(row, ("track_key", "scrobble_count"))
+            payload = _row_mapping(row, ("track_key", "scrobble_count", "track_lastfm"))
             track_key = normalize_track_ref(payload.get("track_key"))
             if not track_key:
                 continue
-            lookup[track_key] = int(payload.get("scrobble_count") or 0)
-        return lookup
+            if int(payload.get("scrobble_count") or 0):
+                lookup[track_key] = int(payload["scrobble_count"])
+            if isinstance(payload.get("track_lastfm"), dict):
+                lastfm[track_key] = payload["track_lastfm"]
+        return lookup, lastfm
 
     def save_items(self, items: list[dict[str, object]]) -> None:
         normalized_items = [dict(item) for item in items if isinstance(item, dict)]
@@ -513,6 +526,7 @@ def _load_scrobbled_play_count_lookup_sql() -> str:
             and h.scrobble_status='scrobbled' and h.measurement_version is null
             and h.track_key in (select track_ref from requested union select track_ref from historical_alias)
         )
+        , counted as (
         select requested.track_ref as track_key,count(distinct h.id)::int as scrobble_count
         from requested
         join accepted h on (h.measurement_version is null and h.track_key=requested.track_ref) or exists (
@@ -524,7 +538,15 @@ def _load_scrobbled_play_count_lookup_sql() -> str:
                 and historical_alias.track_ref=h.track_key
             )))
         )
-        group by requested.track_ref order by requested.track_ref;
+        group by requested.track_ref
+        )
+        -- The same statement carries the tracks' Last.fm numbers, so the rows need no read of their own.
+        select coalesce(counted.track_key, a.track_ref) as track_key, coalesce(counted.scrobble_count, 0) as scrobble_count,
+          case when a.track_id is not null then {track_numbers_sql("a.track_id", "b.account_id")} end as track_lastfm
+        from counted
+        full join requested_alias a on a.track_ref = counted.track_key
+        cross join bootstrap_context b
+        order by track_key;
     """
     )
 

@@ -68,6 +68,7 @@ function createContext({ getIntegrations, saveTimezone, draftTimezone = '' }) {
     getDetectedBrowserTimeZone() {
       return 'America/Denver';
     },
+    setTimeout, clearTimeout, document: { querySelector: () => null },
     renderUtilityModalContent() {},
     showToast(...args) {
       toasts.push(args);

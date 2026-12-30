@@ -9,7 +9,7 @@ const SCRIPTS = ['runtime/markup-format-helpers.js', 'runtime/response-state-hel
 const TABS = {
   // Owner (11-29): Move policy and Library data corrections are regular sections (Album ratings removed 2026-12-04).
   library: { headings: ['Library', 'Move policy', 'Library data corrections'], labels: ['Main Library', 'Hoard', 'New Arrivals'] },
-  lastfm: { headings: ['Scrobbling', 'Playback statistics'], labels: [] },
+  lastfm: { headings: ['Scrobbling', 'Playback statistics', 'Listening history and loved songs'], labels: [] },
   foobar: { headings: ['Foobar2000', 'Import playback history'], labels: [] },
   local_playlist_import: { headings: ['Import Local Playlist'], labels: [] },
 };

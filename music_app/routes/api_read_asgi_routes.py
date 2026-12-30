@@ -217,10 +217,79 @@ def _project_album_payload_for_request(
 ) -> object:
     payload = project_ordered_covers_for_request(request, payload)
     payload = _project_member_preferences_for_request(request, payload)
+    payload = _project_imported_plays_for_request(request, payload)
     payload = _project_non_album_tracks_for_request(request, payload)
     return _project_missing_album_actions_for_request(
         request, payload, include_duplicate_copy_review=include_duplicate_copy_review,
     )
+
+
+def _project_imported_plays_for_request(request: Request, payload: object) -> object:
+    """An album's and a playlist's rows carry the library owner's imported Last.fm plays from their own query.
+    Loose Tracks rows come from a stored list, so they get the reader's plays here; another member gets their own
+    on every row, and never the owner's estimate mark or love note. One read by the songs' keys; the payload may
+    be a shared cache entry, so changed rows are copied."""
+    actor = request.state.current_actor
+    track_list_keys = _LOOSE_TRACK_LIST_KEYS if is_current_library_owner(actor) \
+        else _LOOSE_TRACK_LIST_KEYS | {"track_rows"}
+    refs: set[str] = set()
+
+    def collect(value: object) -> None:
+        if isinstance(value, list):
+            for nested in value:
+                collect(nested)
+        elif isinstance(value, dict):
+            for key, nested in value.items():
+                if key in track_list_keys and isinstance(nested, list):
+                    refs.update(str(row.get("path") or "") for row in nested if isinstance(row, dict))
+                else:
+                    collect(nested)
+
+    collect(payload)
+    refs.discard("")
+    if not refs:
+        return payload
+    from music_app.services.lastfm_history_import import imported_track_plays
+
+    try:
+        plays = imported_track_plays(_app_config(request), actor.account_id, actor.current_library_id, sorted(refs))
+    except Exception:
+        # Missing plays never block a page.
+        logging.getLogger(__name__).exception("Could not load the imported plays.")
+        plays = {}
+
+    def for_member(row: object) -> object:
+        if not isinstance(row, dict):
+            return row
+        stats = dict(row.get("track_stats") or {})
+        owners = "estimated" in stats or "lastfm_love_removed_on" in row
+        if row.get("path") not in plays and not owners:
+            return row
+        stats.pop("estimated", None)
+        changed = {key: value for key, value in row.items() if key != "lastfm_love_removed_on"}
+        if row.get("path") in plays:
+            stats["scrobble_count"], stats["estimated"], removed_on = plays[row["path"]]
+            # The day a love of the song was found removed on Last.fm, while it is still loved here.
+            changed["lastfm_love_removed_on"] = removed_on and removed_on.isoformat()
+        return {**changed, "track_stats": stats}
+
+    def project(value: object) -> object:
+        if isinstance(value, list):
+            nested = [project(item) for item in value]
+            return nested if any(a is not b for a, b in zip(nested, value)) else value
+        if not isinstance(value, dict):
+            return value
+        changes: dict[str, object] = {}
+        for key, item in value.items():
+            if key in track_list_keys and isinstance(item, list):
+                rows = [for_member(row) for row in item]
+                if any(a is not b for a, b in zip(rows, item)):
+                    changes[key] = rows
+            elif isinstance(item, (dict, list)) and (projected := project(item)) is not item:
+                changes[key] = projected
+        return {**value, **changes} if changes else value
+
+    return project(payload)
 
 
 # Projected separately, with their references, by _project_non_album_tracks_for_request.

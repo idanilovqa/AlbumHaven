@@ -166,7 +166,8 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   ]));
   const preferenceCells = config.preferences ? {
     rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title }) },
-    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference) }) },
+    plays: { content: buildTrackPlaysHtml(track.trackStats) },
+    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference) }) },
   } : {};
   return {
     key: trackIdentity || `${index + 1}`,
@@ -186,6 +187,16 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
       duration: { content: `<span class="track-duration" data-track-duration-path="${escapeHtml(trackIdentity)}" data-original-duration="${escapeHtml(track.originalDuration || track.duration || '')}">${escapeHtml(track.duration || '')}</span>` },
     },
   };
+}
+
+// A song's plays. Plays of a title the artist used on several albums are divided between them, and say so.
+function buildTrackPlaysHtml(stats) {
+  const plays = Number(stats?.scrobble_count) || 0;
+  if (!plays) return '';
+  const estimate = stats.estimated
+    ? ' title="Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with."'
+    : '';
+  return `<span class="album-track-table__plays"${estimate}>${estimate ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
 }
 
 function matchesAlbumTrackSearch(query, ...values) {
@@ -271,6 +282,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
       { key: 'title', label: 'Track' },
       ...(config.preferences ? [
         { key: 'rating', label: 'Rating' },
+        { key: 'plays', label: 'Plays' },
         { key: 'love', label: 'Love' },
       ] : []),
       ...optionalColumns.map((column) => ({
@@ -394,7 +406,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
-  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}" data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackFieldButtonHtml() : ''}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
 }
 
 // Renders a track table into container without one long task: the first screen of rows paints at

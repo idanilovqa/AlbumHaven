@@ -3119,6 +3119,7 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
   },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.albumOpenMode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.trackTableField.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
   {
@@ -6858,7 +6859,7 @@ const LOVE_LABELS = {
   loved: 'Loved. Mark this song as obsessed',
   obsessed: 'Obsessed. Remove love from this song',
 };
-const LOVE_ICON_SVG = '<svg class="love-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><g class="love-icon__flame" transform="translate(-4 -10.666667) scale(1.333333)"><path d="M12 1c2 4 5 4 4 9 2-1 3-3 3-5 4 5 5 9 2 14-2 3-5 4-9 4S5 22 3 19C0 14 3 10 6 7c-1 3 0 5 2 6-1-5 4-6 4-12Z"/><path class="love-icon__flame-core" d="M12 5c1 4 5 5 3 10 2-1 3-3 3-5 4 6 1 11-6 11-6 0-9-5-5-10 0 3 1 4 3 5-1-4 2-6 2-11Z"/></g><path class="love-icon__heart" d="M20.8 4.8a5.5 5.5 0 0 0-7.8 0L12 5.9l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.4a5.5 5.5 0 0 0 0-7.8Z"/></svg>';
+const LOVE_ICON_SVG = '<svg class="love-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><g class="love-icon__flame" transform="translate(-4 -10.666667) scale(1.333333)"><path d="M12 1c2 4 5 4 4 9 2-1 3-3 3-5 4 5 5 9 2 14-2 3-5 4-9 4S5 22 3 19C0 14 3 10 6 7c-1 3 0 5 2 6-1-5 4-6 4-12Z"/><path class="love-icon__flame-core" d="M12 5c1 4 5 5 3 10 2-1 3-3 3-5 4 6 1 11-6 11-6 0-9-5-5-10 0 3 1 4 3 5-1-4 2-6 2-11Z"/></g><path class="love-icon__heart" d="M20.8 4.8a5.5 5.5 0 0 0-7.8 0L12 5.9l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.4a5.5 5.5 0 0 0 0-7.8Z"/><path class="love-icon__half" d="M12 5.9l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21Z"/></svg>';
 
 function canManagePreferences(kind) {
   return window.AlbumHavenCapabilities?.allows?.(`library.${kind}_preferences.manage`) === true;
@@ -6919,6 +6920,8 @@ function noteTrackPreference(identity, holder, mediaRef = '') {
   if (!key || !holder) return null;
   const preference = holder.track_preference || holder.track_preference_overlay || {};
   if (!holder.track_preference) holder.track_preference = preference;
+  // The day Last.fm was found to have dropped a love the song still has here.
+  if ('lastfm_love_removed_on' in holder) preference.lastfm_love_removed_on = holder.lastfm_love_removed_on;
   // A payload read before a save finished must not put the old value back.
   Object.assign(preference, preferenceSaves.get(`track:${key}`)?.next);
   trackPreferences.set(key, {
@@ -6930,6 +6933,16 @@ function noteTrackPreference(identity, holder, mediaRef = '') {
 
 function trackLoveTier(preference) {
   return LOVE_TIERS.includes(preference?.love_tier) ? preference.love_tier : 'off';
+}
+
+// A song loved here whose love was removed on Last.fm: the day that was found, else ''.
+function trackLoveDiffers(preference) {
+  return trackLoveTier(preference) === 'off' ? '' : String(preference?.lastfm_love_removed_on || '');
+}
+
+function loveDifferenceNote(tier, removedOn) {
+  const day = new Date(`${removedOn}T00:00:00`).toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
+  return `Love differs from Last.fm. You removed it there by ${day}. It is still ${tier === 'obsessed' ? 'Obsessed' : 'Loved'} here.`;
 }
 
 function trackRatingValue(preference) {
@@ -6947,13 +6960,15 @@ function canChangeTrackPreference(identity) {
   return canManagePreferences('track') && Boolean(identity && trackPreferenceTarget(identity));
 }
 
-function buildLoveButtonHtml({ identity, tier = 'off', className = '' }) {
+function buildLoveButtonHtml({ identity, tier = 'off', differs = '', className = '' }) {
   const classes = ['love-button', className].filter(Boolean).join(' ');
   if (!canChangeTrackPreference(identity)) {
     const label = { loved: 'Loved', obsessed: 'Obsessed' }[tier];
     return label ? `<span class="${classes}" role="img" aria-label="${label}" data-love-tier="${tier}">${LOVE_ICON_SVG}</span>` : '';
   }
-  return `<button class="${classes}" type="button" data-love-track="${escapeHtml(identity)}" data-love-tier="${tier}" aria-label="${LOVE_LABELS[tier]}" title="${LOVE_LABELS[tier]}">${LOVE_ICON_SVG}</button>`;
+  const label = differs ? `${loveDifferenceNote(tier, differs)} ${LOVE_LABELS[tier]}` : LOVE_LABELS[tier];
+  const mark = differs ? ` data-love-differs="${escapeHtml(differs)}"` : ` title="${label}"`;
+  return `<button class="${classes}" type="button" data-love-track="${escapeHtml(identity)}" data-love-tier="${tier}"${mark} aria-label="${label}">${LOVE_ICON_SVG}</button>`;
 }
 
 function buildTrackRatingHtml({ identity, value = 0, title = '' }) {
@@ -6969,9 +6984,15 @@ function buildTrackRatingHtml({ identity, value = 0, title = '' }) {
 
 function showTrackPreference(identity, chosen) {
   const known = trackPreferences.get(identity);
-  if (known) Object.assign(known.preference, chosen);
+  if (known) {
+    Object.assign(known.preference, chosen);
+    // Sent to Last.fm again, or turned off: the love no longer differs.
+    if (chosen.love_on_lastfm || trackLoveTier(chosen) === 'off') known.preference.lastfm_love_removed_on = null;
+    delete known.preference.love_on_lastfm;
+  }
+  const differs = trackLoveDiffers(known?.preference);
   document.querySelectorAll(preferenceSelector('data-love-track', identity))
-    .forEach((button) => paintLoveButton(button, trackLoveTier(chosen)));
+    .forEach((button) => paintLoveButton(button, trackLoveTier(chosen), differs));
   document.querySelectorAll(preferenceSelector('data-rating-track', identity))
     .forEach((row) => paintRating(row, trackRatingValue(chosen)));
 }
@@ -6991,11 +7012,89 @@ function saveTrackPreference(identity, change) {
   });
 }
 
-function paintLoveButton(button, tier) {
-  if (button.dataset.loveTier === tier && button.title) return;
+function paintLoveButton(button, tier, differs = '') {
+  if (button.dataset.loveTier === tier && (button.dataset.loveDiffers || '') === differs
+    && (button.title || differs)) return;
   button.dataset.loveTier = tier;
-  button.setAttribute('aria-label', LOVE_LABELS[tier]);
-  button.title = LOVE_LABELS[tier];
+  if (differs) {
+    // The note and its two choices replace the hover title.
+    button.dataset.loveDiffers = differs;
+    button.removeAttribute('title');
+    button.setAttribute('aria-label', `${loveDifferenceNote(tier, differs)} ${LOVE_LABELS[tier]}`);
+  } else {
+    delete button.dataset.loveDiffers;
+    button.setAttribute('aria-label', LOVE_LABELS[tier]);
+    button.title = LOVE_LABELS[tier];
+    if (loveDifferencePopup()?.anchor === button) hideLoveDifference();
+  }
+}
+
+// --- A love that differs from Last.fm ------------------------------------------------------------------------
+
+// One popup for the page, beside the half heart it explains: the note and the two ways to settle it.
+function loveDifferencePopup() {
+  return document.getElementById('love-difference');
+}
+
+function showLoveDifference(button) {
+  const popup = loveDifferencePopup();
+  popup.anchor = button;
+  popup.querySelector('.love-difference__note').textContent = loveDifferenceNote(button.dataset.loveTier, button.dataset.loveDiffers);
+  popup.hidden = false;
+  const heart = button.getBoundingClientRect();
+  const box = popup.getBoundingClientRect();
+  const left = Math.max(8, Math.min(heart.right - box.width, window.innerWidth - box.width - 8));
+  const below = heart.bottom + 6 + box.height <= window.innerHeight;
+  popup.style.left = `${left}px`;
+  popup.style.top = `${below ? heart.bottom + 6 : heart.top - 6 - box.height}px`;
+}
+
+function hideLoveDifference() {
+  const popup = loveDifferencePopup();
+  if (!popup || popup.hidden) return;
+  if (popup.contains(document.activeElement)) popup.anchor?.focus?.();
+  popup.hidden = true;
+  popup.anchor = null;
+}
+
+// The pointer or the focus went to the half heart or its popup, or left both.
+function handleLoveDifferenceReach(event) {
+  const popup = loveDifferencePopup();
+  const reached = event.type.endsWith('out') ? event.relatedTarget : event.target;
+  const heart = reached?.closest?.('button[data-love-differs]');
+  if (heart) showLoveDifference(heart);
+  else if (popup && !popup.hidden && !popup.contains(reached)) hideLoveDifference();
+}
+
+function chooseLoveDifference(choice) {
+  const button = loveDifferencePopup().anchor;
+  hideLoveDifference();
+  if (!button) return null;
+  return saveTrackPreference(button.dataset.loveTrack, choice === 'send'
+    ? { love_tier: button.dataset.loveTier, love_on_lastfm: true }
+    : { love_tier: 'off' });
+}
+
+// Tab goes from the half heart into its popup and back out, since the popup sits at the end of the page.
+function handleLoveDifferenceKeydown(event) {
+  const popup = loveDifferencePopup();
+  if (!popup || popup.hidden) return false;
+  if (event.key === 'Escape') {
+    hideLoveDifference();
+    return true;
+  }
+  if (event.key !== 'Tab') return false;
+  const buttons = [...popup.querySelectorAll('button')];
+  const from = document.activeElement;
+  if (!event.shiftKey && from === popup.anchor) buttons[0].focus();
+  else if (event.shiftKey ? from === buttons[0] : from === buttons[buttons.length - 1]) popup.anchor.focus();
+  else return false;
+  if (!event.shiftKey && from !== popup.anchor) {
+    // Past the last choice: the heart has the focus again and the popup stays closed until it is reached anew.
+    popup.hidden = true;
+    popup.anchor = null;
+  }
+  return true;
 }
 
 function cycleTrackLove(button) {
@@ -7014,8 +7113,8 @@ function applyTrackPreferences(root, trackRows) {
     const rating = element?.querySelector('[data-cdt-column="rating"]');
     if (!love || !rating) continue;
     const button = love.querySelector('[data-love-track]');
-    if (button) paintLoveButton(button, trackLoveTier(preference));
-    else love.innerHTML = buildLoveButtonHtml({ identity, tier: trackLoveTier(preference) });
+    if (button) paintLoveButton(button, trackLoveTier(preference), trackLoveDiffers(preference));
+    else love.innerHTML = buildLoveButtonHtml({ identity, tier: trackLoveTier(preference), differs: trackLoveDiffers(preference) });
     const stars = rating.querySelector('.rating-row.is-interactive');
     if (stars) paintRating(stars, trackRatingValue(preference));
     else rating.innerHTML = buildTrackRatingHtml({ identity, value: trackRatingValue(preference), title: row.title });
@@ -7030,7 +7129,7 @@ function syncPlayerLove(button, track) {
   if (button.hidden) return;
   if (!button.firstElementChild) button.innerHTML = LOVE_ICON_SVG;
   const preference = trackPreferences.get(identity)?.preference;
-  paintLoveButton(button, trackLoveTier(preference));
+  paintLoveButton(button, trackLoveTier(preference), trackLoveDiffers(preference));
   if (button.dataset.loveTrack === identity) return;
   button.dataset.loveTrack = identity;
   if (!preference?.love_tier) void loadTrackPreference(identity);
@@ -7151,34 +7250,80 @@ function handleRatingSheetPopState() {
   return true;
 }
 
-function handleRatingSheetClose() {
-  if (ratingSheetHistoryOpen) window.history.back();
+// The browser reports a closing late: by then the sheet may be open again, and that entry is not this one's.
+function handleRatingSheetClose(event) {
+  if (ratingSheetHistoryOpen && !event.target.open) window.history.back();
 }
 
 // Phones have no room for stars a finger can hit, so a rating opens large ones at the bottom of the screen.
-function openRatingSheet(row) {
+// The same sheet offers the narrow track table's one extra field.
+function showRatingSheet(title, bodyHtml, actions) {
   let sheet = document.getElementById('rating-sheet');
   if (!sheet) {
     document.body.insertAdjacentHTML('beforeend', '<dialog class="rating-sheet" id="rating-sheet" tabindex="-1" aria-labelledby="rating-sheet-title"><h2 class="rating-sheet__title" id="rating-sheet-title"></h2><div class="rating-sheet__stars"></div><div class="rating-sheet__actions"></div></dialog>');
     sheet = document.getElementById('rating-sheet');
     sheet.addEventListener('close', handleRatingSheetClose);
-    sheet.querySelector('.rating-sheet__actions').innerHTML = ButtonComponent.renderButton({
-      label: 'Clear rating', attributes: { 'data-clear-rating': '1' },
-    }) + ButtonComponent.renderButton({ label: 'Close', attributes: { 'data-close-rating-sheet': '1' } });
   }
+  sheet.querySelector('.rating-sheet__actions').innerHTML = [
+    ...actions, { label: 'Close', attributes: { 'data-close-rating-sheet': '1' } },
+  ].map((action) => ButtonComponent.renderButton(action)).join('');
+  sheet.querySelector('.rating-sheet__title').textContent = title;
+  sheet.querySelector('.rating-sheet__stars').innerHTML = bodyHtml;
+  sheet.showModal();
+  window.history.pushState({ ...window.history.state, ratingSheet: true }, '');
+  ratingSheetHistoryOpen = true;
+  sheet.focus();
+}
+
+function openRatingSheet(row) {
   const { ratingAlbum, ratingTrack, ratingTitle } = row.dataset;
-  sheet.querySelector('.rating-sheet__title').textContent = ratingTitle || (ratingAlbum ? 'Album rating' : 'Song rating');
-  sheet.querySelector('.rating-sheet__stars').innerHTML = buildGalleryRatingHtml({
+  showRatingSheet(ratingTitle || (ratingAlbum ? 'Album rating' : 'Song rating'), buildGalleryRatingHtml({
     value: Number(row.dataset.ratingValue) || 0,
     maximum: Number(row.dataset.ratingMaximum),
     label: ratingAlbum ? 'Album rating' : 'Song rating',
     interactive: true,
     dataAttributes: ratingAlbum ? { 'rating-album': ratingAlbum } : { 'rating-track': ratingTrack },
+  }), [{ label: 'Clear rating', attributes: { 'data-clear-rating': '1' } }]);
+}
+
+// A narrow track table has room for one field between the title and Love; each person picks which.
+// Until they do, a phone shows their plays and a desktop album keeps its stars.
+const TRACK_TABLE_FIELD_STORAGE_KEY = 'albumhaven.trackTableField.v1';
+const TRACK_TABLE_FIELDS = [['plays', 'My plays'], ['rating', 'Rating'], ['none', 'Nothing extra']];
+
+function trackTableField() {
+  const saved = getLocalStorageItem(TRACK_TABLE_FIELD_STORAGE_KEY);
+  if (TRACK_TABLE_FIELDS.some(([field]) => field === saved)) return saved;
+  return typeof usesMobilePageLayout === 'function' && usesMobilePageLayout() ? 'plays' : 'rating';
+}
+
+function trackTableFieldLabel() {
+  return `Show: ${TRACK_TABLE_FIELDS.find(([field]) => field === trackTableField())[1]}`;
+}
+
+function buildTrackFieldButtonHtml() {
+  return `<div class="album-track-table__tools">${ButtonComponent.renderButton({
+    label: trackTableFieldLabel(), attributes: { 'data-open-track-field-sheet': '1' },
+  })}</div>`;
+}
+
+function openTrackFieldSheet() {
+  const chosen = trackTableField();
+  showRatingSheet('Show in the track list', `<div class="rating-sheet__choices">${
+    TRACK_TABLE_FIELDS.map(([field, label]) => ButtonComponent.renderButton({
+      label: field === chosen ? `\u2713 ${label}` : label,
+      attributes: { 'data-track-field-choice': field, 'aria-pressed': String(field === chosen) },
+    })).join('')}</div>`, []);
+}
+
+function chooseTrackTableField(field) {
+  setLocalStorageItem(TRACK_TABLE_FIELD_STORAGE_KEY, field);
+  document.querySelectorAll('.album-track-table[data-track-field]').forEach((table) => {
+    table.dataset.trackField = field;
   });
-  sheet.showModal();
-  window.history.pushState({ ...window.history.state, ratingSheet: true }, '');
-  ratingSheetHistoryOpen = true;
-  sheet.focus();
+  document.querySelectorAll('[data-open-track-field-sheet]').forEach((button) => {
+    button.querySelector('.ui-button__content').textContent = trackTableFieldLabel();
+  });
 }
 
 // Capture phase: a pick must not also open the album, play the song or select its row.
@@ -7189,11 +7334,21 @@ function handlePreferenceClick(event) {
   const open = target.closest?.('[data-open-rating-sheet]');
   const sheet = target.closest?.('#rating-sheet');
   const row = (star || open)?.closest('.rating-row');
-  if (!love && !row && !sheet) return;
+  const fields = target.closest?.('[data-open-track-field-sheet]');
+  const difference = target.closest?.('[data-love-difference]');
+  if (!love && !difference) hideLoveDifference();
+  if (!love && !row && !sheet && !fields && !difference) return;
   event.preventDefault();
   event.stopPropagation();
-  if (love) {
+  if (difference) {
+    chooseLoveDifference(difference.dataset.loveDifference);
+  } else if (love) {
     cycleTrackLove(love);
+  } else if (fields) {
+    openTrackFieldSheet();
+  } else if (target.closest('[data-track-field-choice]')) {
+    chooseTrackTableField(target.closest('[data-track-field-choice]').dataset.trackFieldChoice);
+    sheet.close();
   } else if (open || (star && !sheet && usesMobilePageLayout())) {
     openRatingSheet(row);
   } else if (star) {
@@ -7214,6 +7369,11 @@ function handlePreferenceDoubleClick(event) {
 
 function handlePreferenceKeydown(event) {
   if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (handleLoveDifferenceKeydown(event)) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
   const row = event.target.closest?.('.stars[role="slider"]')?.closest('.rating-row');
   if (!row) return;
   const next = ratingFromKey(event.key, Number(row.dataset.ratingValue) || 0, Number(row.dataset.ratingMaximum));
@@ -7227,6 +7387,21 @@ function initRatingsAndLove() {
   document.addEventListener('click', handlePreferenceClick, true);
   document.addEventListener('dblclick', handlePreferenceDoubleClick, true);
   document.addEventListener('keydown', handlePreferenceKeydown, true);
+  // Hover and focus open the note of a love that differs from Last.fm; a long press does on a touch screen.
+  for (const type of ['mouseover', 'mouseout', 'focusin', 'focusout']) {
+    document.addEventListener(type, handleLoveDifferenceReach);
+  }
+  document.addEventListener('contextmenu', (event) => {
+    const heart = event.target.closest?.('button[data-love-differs]');
+    if (!heart) return;
+    event.preventDefault();
+    showLoveDifference(heart);
+  });
+  document.addEventListener('scroll', hideLoveDifference, true);
+  // Made once, so showing it on hover only fills and places it.
+  document.body.insertAdjacentHTML('beforeend', `<div class="love-difference" id="love-difference" role="group" aria-label="Love differs from Last.fm" hidden><p class="love-difference__note"></p><div class="love-difference__actions">${
+      ButtonComponent.renderButton({ label: 'Love back on Last.fm', size: 'small', attributes: { 'data-love-difference': 'send' } })
+    }${ButtonComponent.renderButton({ label: 'Unlove here', size: 'small', attributes: { 'data-love-difference': 'off' } })}</div></div>`);
 }
 
 // END js/runtime/ratings-and-love.js
@@ -34090,7 +34265,8 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   ]));
   const preferenceCells = config.preferences ? {
     rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title }) },
-    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference) }) },
+    plays: { content: buildTrackPlaysHtml(track.trackStats) },
+    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference) }) },
   } : {};
   return {
     key: trackIdentity || `${index + 1}`,
@@ -34110,6 +34286,16 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
       duration: { content: `<span class="track-duration" data-track-duration-path="${escapeHtml(trackIdentity)}" data-original-duration="${escapeHtml(track.originalDuration || track.duration || '')}">${escapeHtml(track.duration || '')}</span>` },
     },
   };
+}
+
+// A song's plays. Plays of a title the artist used on several albums are divided between them, and say so.
+function buildTrackPlaysHtml(stats) {
+  const plays = Number(stats?.scrobble_count) || 0;
+  if (!plays) return '';
+  const estimate = stats.estimated
+    ? ' title="Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with."'
+    : '';
+  return `<span class="album-track-table__plays"${estimate}>${estimate ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
 }
 
 function matchesAlbumTrackSearch(query, ...values) {
@@ -34195,6 +34381,7 @@ function albumTrackSectionTableConfig(config, groups, group, groupIndex) {
       { key: 'title', label: 'Track' },
       ...(config.preferences ? [
         { key: 'rating', label: 'Rating' },
+        { key: 'plays', label: 'Plays' },
         { key: 'love', label: 'Love' },
       ] : []),
       ...optionalColumns.map((column) => ({
@@ -34318,7 +34505,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
-  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+  return `<div class="album-track-table"${config.preferences ? ` data-track-preference-columns data-track-field="${trackTableField()}" data-track-mobile="${config.mobile === 'grouped' ? 'grouped' : 'preserve'}"` : ''}${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${config.preferences ? buildTrackFieldButtonHtml() : ''}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
 }
 
 // Renders a track table into container without one long task: the first screen of rows paints at
@@ -35145,6 +35332,28 @@ function describeLastfmNumbers(item) {
   };
 }
 
+// The import of Last.fm history and loved songs as its section shows it: one status line and one button.
+function buildLastfmHistoryImportSection() {
+  const owner = state.utility.lastfmHistory || {};
+  const status = owner.status;
+  const count = value => Number(value || 0).toLocaleString('en-US');
+  const running = status?.phase === 'reading' || status?.phase === 'matching';
+  const text = !status ? 'Checking the import...' : status.error || ({
+    not_started: 'Your Last.fm plays and loved songs have not been imported.',
+    reading: `Reading your history: ${count(status.plays_stored)} of ${count(status.plays_expected)} plays.`,
+    matching: `Matching ${count(status.plays_stored)} plays to your library.`,
+    ready: `${count(status.plays_stored)} plays imported. New plays are added about every 30 minutes.`,
+  })[status.phase] || '';
+  const label = status?.phase === 'ready' ? 'Match again' : running && !status.error ? 'Importing...' : 'Import from Last.fm';
+  return `<section class="library-settings-section" data-lastfm-history>${buildUtilitySectionHeading('Listening history and loved songs')}
+    <p data-lastfm-history-status>${escapeHtml(text)}</p>
+    <div class="settings-integration-actions">${window.ButtonComponent.renderButton({
+      label,
+      disabled: !status || Boolean(owner.starting) || (running && !status.error) || status.can_import !== true,
+      attributes: { 'data-lastfm-history-import': '1' },
+    })}</div>${status && status.phase !== 'not_started' ? `<label class="lastfm-history-choice"><input type="checkbox" data-lastfm-unlove-removed="1"${status.unlove_removed ? ' checked' : ''}${status.can_import === true ? '' : ' disabled'}> <span>Unlove tracks unloved on Last.fm</span></label>` : ''}</section>`;
+}
+
 function buildUtilityIntegrationDetail(item) {
   const button = options => window.ButtonComponent.renderButton(options);
   if (item?.key === 'library') return buildUtilityLibrarySettingsDetail(item);
@@ -35193,7 +35402,7 @@ function buildUtilityIntegrationDetail(item) {
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
       <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div></dl></section>
-      ${submitScrobbles}</div>`;
+      ${submitScrobbles}${item.connected ? buildLastfmHistoryImportSection() : ''}</div>`;
 }
 
 // The last known Last.fm total stays on screen while a fresher one is fetched.
@@ -45983,12 +46192,49 @@ function showListenStatistics(utility, owner, data) {
   if (submit && submit.disabled !== numbers.submitDisabled) window.ButtonComponent.setDisabled(submit, numbers.submitDisabled);
 }
 
+// The import's section, read from its state row. A first import runs for minutes, so the section follows it
+// while it is on screen; `start` begins the import, or from a finished one has every play matched again.
+// `start` begins the import or matches again; `unloveRemoved` saves that choice instead.
+async function loadLastfmHistoryImport({ start = false, unloveRemoved } = {}) {
+  const owner = state.utility.lastfmHistory = state.utility.lastfmHistory || {};
+  const section = () => document.querySelector('#utility-modal [data-lastfm-history]');
+  const show = () => {
+    if (section()) section().outerHTML = buildLastfmHistoryImportSection();
+  };
+  clearTimeout(owner.timer);
+  if (start) {
+    owner.starting = true;
+    show();
+  }
+  try {
+    const saving = typeof unloveRemoved === 'boolean';
+    const response = await fetch('/utilities/integrations/lastfm/history-import', start || saving ? {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: saving ? JSON.stringify({ unlove_removed: unloveRemoved }) : JSON.stringify({ rematch: owner.status?.phase === 'ready' }),
+    } : { headers: { Accept: 'application/json' } });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data.ok) throw new Error(data.error || 'Album Haven could not read the Last.fm import.');
+    owner.status = data;
+  } catch (error) {
+    console.warn('[AlbumHaven][Integrations] Failed to read the Last.fm import.', error);
+    owner.status = { ...(owner.status || { phase: 'not_started', can_import: true }), error: String(error.message || error) };
+  }
+  owner.starting = false;
+  show();
+  // A failed run is tried again by the server some minutes later, so its section is asked less often.
+  if (section()?.offsetParent && ['reading', 'matching'].includes(owner.status.phase)) {
+    owner.timer = setTimeout(loadLastfmHistoryImport, owner.status.error ? 30000 : 3000);
+  }
+}
+
 async function loadUtilityIntegrations(force = false) {
   if (state.utility.integrationsLoading) return state.utility.integrationsLoadPromise;
   if (state.utility.integrationsLoaded && !force) {
     renderUtilityModalContent();
     const lastfm = state.utility.integrations.find((item) => String(item?.key || '') === 'lastfm');
     void loadLastfmScrobbleSummary(lastfm, { replace: true, preserveOnError: true });
+    if (lastfm?.connected) void loadLastfmHistoryImport();
     return;
   }
   state.utility.integrationsLoading = true;
@@ -46007,6 +46253,7 @@ async function loadUtilityIntegrations(force = false) {
       state.utility.integrationsLoading = false;
       renderUtilityModalContent();
       void loadLastfmScrobbleSummary(lastfm);
+      if (lastfm?.connected) void loadLastfmHistoryImport();
     } catch (error) {
       console.error('[AlbumHaven][Integrations] Failed to load integrations.', error);
       state.utility.integrations = [];
@@ -46472,6 +46719,7 @@ async function saveLastfmIntegration() {
     };
     markLastfmTimeZoneDraftSaved(state.utility.integrationDrafts.lastfm.timezone);
     await loadLastfmScrobbleSummary(data.integration, { replace: true });
+    if (data.integration?.connected) void loadLastfmHistoryImport();
     showToast('Last.fm connected.', 'success', 2600);
   } catch (error) {
     console.error('[AlbumHaven][Integrations] Failed to connect Last.fm.', error);
@@ -46539,6 +46787,8 @@ async function disconnectLastfmIntegration() {
       timezone: String(data.integration?.user_timezone || state.utility.integrationDrafts?.lastfm?.timezone || getDetectedBrowserTimeZone() || 'UTC'),
     };
     markLastfmTimeZoneDraftSaved(state.utility.integrationDrafts.lastfm.timezone);
+    clearTimeout(state.utility.lastfmHistory?.timer);
+    state.utility.lastfmHistory = {};
     invalidateLastfmScrobbleSummary();
     renderUtilityModalContent();
     showToast('Last.fm disconnected.', 'success', 2600);
@@ -60211,6 +60461,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // so is every track of a CD whose name the search matched.
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
         trackPreference: noteTrackPreference(trackPath, trackRow || track, trackRow?.preference_ref),
+        trackStats: trackRow?.track_stats || {},
         sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });
@@ -70921,6 +71172,18 @@ async function handleUtilityBootstrapClick(event) {
   if (disconnectLastfmButton) {
     event.preventDefault();
     disconnectLastfmIntegration();
+    return;
+  }
+
+  const unloveRemoved = event.target.closest('input[data-lastfm-unlove-removed="1"]');
+  if (unloveRemoved) {
+    await loadLastfmHistoryImport({ unloveRemoved: unloveRemoved.checked });
+    return;
+  }
+
+  if (event.target.closest('[data-lastfm-history-import="1"]')) {
+    event.preventDefault();
+    await loadLastfmHistoryImport({ start: true });
     return;
   }
 

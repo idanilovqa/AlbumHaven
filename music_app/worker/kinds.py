@@ -13,6 +13,10 @@ from __future__ import annotations
 from music_app.services.folder_file_counts import BACKFILL_JOB_KIND as FOLDER_COUNT_JOB_KIND
 from music_app.services.folder_file_counts import run_backfill_job as run_folder_count_backfill_job
 from music_app.services.gallery_membership_catch_up import CATCH_UP_JOB_KIND, run_catch_up_job
+from music_app.services.lastfm_history_import import IMPORT_JOB_KIND as LASTFM_IMPORT_JOB_KIND
+from music_app.services.lastfm_history_import import run_import_job as run_lastfm_import_job
+from music_app.services.lastfm_love_sync import LOVE_SEND_JOB_KIND as LASTFM_LOVE_SEND_JOB_KIND
+from music_app.services.lastfm_love_sync import run_love_send_job as run_lastfm_love_send_job
 from music_app.services.lastfm_retry import CHECK_JOB_KIND as LASTFM_CHECK_JOB_KIND
 from music_app.services.lastfm_retry import SUBMIT_JOB_KIND as LASTFM_SUBMIT_JOB_KIND
 from music_app.services.lastfm_retry import run_check_job as run_lastfm_check_job
@@ -81,6 +85,11 @@ def register(registry: Registry) -> None:
     registry.add_service(HostedService("lastfm-retry", "integrations", _lastfm_retry_worker))
     registry.add_kind(JobKind(LASTFM_SUBMIT_JOB_KIND, "integrations", run_lastfm_submission_job))
     registry.add_kind(JobKind(LASTFM_CHECK_JOB_KIND, "integrations", run_lastfm_check_job))
+    # The import of an account's Last.fm history and loved songs: page by page from its state row, so a stopped or
+    # failed run continues; each finished run queues the next one half an hour later.
+    registry.add_kind(JobKind(LASTFM_IMPORT_JOB_KIND, "integrations", run_lastfm_import_job))
+    # Love turned on or off for a song, sent to Last.fm: the waiting rows of one account, the last state of each.
+    registry.add_kind(JobKind(LASTFM_LOVE_SEND_JOB_KIND, "integrations", run_lastfm_love_send_job))
     # The gallery membership catch-up after a restore (0344), batch by batch from its cursor row.
     registry.add_kind(JobKind(CATCH_UP_JOB_KIND, "projections", run_catch_up_job))
     # The Problematic Files pass: the backfill when no ready index exists, then every marked album.

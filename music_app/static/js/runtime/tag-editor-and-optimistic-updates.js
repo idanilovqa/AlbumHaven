@@ -3390,6 +3390,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // so is every track of a CD whose name the search matched.
         isSearchMatch: discMatchesSearch || rowMatchesSearch(displayTitle, secondaryArtist),
         trackPreference: noteTrackPreference(trackPath, trackRow || track, trackRow?.preference_ref),
+        trackStats: trackRow?.track_stats || {},
         sectionTitle: sectionTitleByFirstTrack.get(trackPath) || '',
       };
     });

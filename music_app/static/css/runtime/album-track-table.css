@@ -25,11 +25,12 @@
   .album-track-table[data-track-path-column][data-track-problem-column] .album-track-table__frame { --album-track-table-columns: 36px minmax(0, 1fr) 20px minmax(54px, auto); }
   .album-track-table [data-cdt-column="path"] { display: none; }
 }
-/* Tables with stars and Love. Love and Length always fit; a narrow table shows the stars as one number, and the
-   narrowest drops them. The pieces are resolved on each disc, so each query below changes only its piece. */
+/* Tables with stars, plays and Love. Love and Length always fit. Under 640px one of stars and plays shows, the
+   one its reader picked above the table (or neither); a narrower table shows the stars as one number, and the
+   narrowest drops both. The pieces are resolved on each disc, so each query below changes only its piece. */
 .album-track-table[data-track-preference-columns] .album-track-table__disc {
   --album-track-title-column: minmax(0, 1fr);
-  --album-track-preference-pair: 78px 30px;
+  --album-track-preference-pair: 78px 52px 30px;
   --album-track-path-column: ;
   --album-track-problem-column: ;
   --album-track-preference-columns: 36px var(--album-track-title-column) var(--album-track-preference-pair) var(--album-track-path-column) var(--album-track-problem-column) minmax(54px, auto);
@@ -43,14 +44,25 @@
   .album-track-table[data-track-preference-columns][data-track-path-column] .album-track-table__disc { --album-track-title-column: minmax(0, 1fr); --album-track-path-column: ; }
   .album-track-table[data-track-preference-columns] [data-cdt-column="path"] { display: none; }
 }
+.album-track-table__tools { display: none; justify-content: flex-end; margin-bottom: 4px; }
+@container (max-width: 639px) {
+  .album-track-table[data-track-field="plays"] .album-track-table__disc { --album-track-preference-pair: 52px 30px; }
+  .album-track-table[data-track-field="rating"] .album-track-table__disc { --album-track-preference-pair: 78px 30px; }
+  .album-track-table[data-track-field="none"] .album-track-table__disc { --album-track-preference-pair: 30px; }
+  .album-track-table:not([data-track-field="rating"]) [data-cdt-column="rating"],
+  .album-track-table:not([data-track-field="plays"]) [data-cdt-column="plays"] { display: none; }
+  .album-track-table__tools { display: flex; }
+}
 @container (max-width: 479px) {
-  .album-track-table[data-track-preference-columns] .album-track-table__disc { --album-track-preference-pair: 40px 30px; }
+  .album-track-table[data-track-field="rating"] .album-track-table__disc { --album-track-preference-pair: 40px 30px; }
   .album-track-table__track-rating .stars { display: none; }
   .album-track-table__track-rating .rating-sheet-open { display: block; margin: 0 auto; }
 }
 @container (max-width: 319px) {
   .album-track-table[data-track-preference-columns] .album-track-table__disc { --album-track-preference-pair: 30px; }
-  .album-track-table[data-track-preference-columns] [data-cdt-column="rating"] { display: none; }
+  .album-track-table[data-track-preference-columns] [data-cdt-column="rating"],
+  .album-track-table[data-track-preference-columns] [data-cdt-column="plays"],
+  .album-track-table__tools { display: none; }
 }
 .album-track-table__disc { min-width: 0; }
 .album-track-table__disc + .album-track-table__disc { margin-top: 14px; }
@@ -270,6 +282,8 @@
 .album-track-table__mobile-meta { display: none; }
 .album-track-table__metric { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .album-track-table__metric-empty { color: var(--appearance-muted, var(--muted)); }
+.album-track-table__plays { display: block; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.album-track-table [data-cdt-column="plays"] { text-align: right; }
 .album-track-table__track-rating { display: block; min-width: 0; }
 .album-track-table__track-rating::after, .album-track-table__track-rating .rating-text { display: none; }
 .album-track-table [data-cdt-column="rating"],

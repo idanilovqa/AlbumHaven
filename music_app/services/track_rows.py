@@ -19,6 +19,7 @@ from music_app.services.track_preferences import (
     track_preference_overlay_from_source,
 )
 from music_app.services.source_helpers import field_from_source
+from music_app.services.lastfm_track_numbers import lastfm_track_stats
 from music_app.services.track_stats import track_scrobble_count_from_source
 from music_app.services.utils import format_duration, safe_int
 
@@ -359,6 +360,7 @@ def build_track_row_payload(
         "track_stats": {
             "scrobble_count": scrobble_count,
         },
+        **lastfm_track_stats(track),
         "track_popularity": build_track_popularity_payload(
             track,
             viewer_opinion_preferences=resolved_viewer_opinion_preferences,

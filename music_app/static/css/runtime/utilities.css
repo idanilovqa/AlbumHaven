@@ -496,6 +496,7 @@
   margin-top: 16px;
   max-width: 520px;
 }
+.lastfm-history-choice { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .lastfm-inline-field {
   display: grid;
   grid-template-columns: 88px minmax(0, 240px);

@@ -94,7 +94,10 @@ class PostgresTrackPreferencesStore:
         *,
         account_id: int,
         library_id: int,
-    ) -> None:
+        love_turned: bool | None = None,
+    ) -> bool:
+        """Saves the song's rating and love. `love_turned` says the save turned Love on (True) or off (False);
+        the answer is whether that left a change waiting to be sent to Last.fm."""
         with self._connect_to_database() as connection:
             cursor = connection.execute(
                 _upsert_scoped_track_preference_sql(),
@@ -108,6 +111,11 @@ class PostgresTrackPreferencesStore:
             )
             if cursor.fetchone() is None:
                 raise RuntimeError("Postgres track preference write did not write the requested row.")
+            if love_turned is None:
+                return False
+            from music_app.services.lastfm_love_sync import note_love_change
+
+            return note_love_change(connection, account_id, track_ref, loved=love_turned)
 
     def save_store(self, raw_payload: object) -> dict[str, object]:
         from music_app.services.track_preferences import normalize_track_preferences_store

@@ -158,8 +158,6 @@ def _art_free_view(handle, path: Path, *, owns_handle: bool):
         if rebuilt is None:
             return None
         prefix, tail_start = rebuilt
-        if tail_start > real_size:
-            return None  # a skipped picture ends past the end of the file
         return io.BufferedReader(_ArtFreeView(handle, str(path), prefix, tail_start, real_size,
                                               owns_handle=owns_handle))
     except Exception:

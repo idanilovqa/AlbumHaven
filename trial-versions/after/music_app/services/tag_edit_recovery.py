@@ -5,7 +5,6 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 import uuid
 
-from music_app.services.held_tags import HeldTags, editable_values, put_back_held_tags
 from music_app.services.tag_edit_left_alone import (
     ANOTHER_FILE_IN_ITS_PLACE, MAYBE_ANOTHER_FILE, reason_left_alone, write_began,
 )
@@ -197,14 +196,9 @@ def _normalized_changes(raw_changes: object) -> list[dict[str, object]]:
             or set(old_values) != set(requested_values)
         ):
             raise ValueError("Tag edit recovery values are incomplete.")
-        # Records from before saves kept the files' own tags have only the library's reading of them.
-        held_tags = raw_change.get("held_tags")
-        if isinstance(held_tags, Mapping):
-            old_values = {**old_values, **editable_values(held_tags, old_values)}
         changes.append(
             {
                 "path": path,
-                "held_tags": held_tags,
                 "old_values": {str(key): _text(value) for key, value in old_values.items()},
                 "requested_values": {
                     str(key): _text(value)
@@ -450,28 +444,16 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
             # The other files are settled: kept in the record, a later save of theirs would be put back too.
             repository.leave_files_alone(_text(intent.get("id")), reasons)
 
-    # By path alone: this call settles one record, which names a file once. Another record of the same file is
-    # settled by a call of its own, and a tag that no longer has that record's value stays.
-    held_by_path = {
-        change["path"]: HeldTags(dict(change["held_tags"]), change["requested_values"])
-        for intent in recoverable_intents
-        for change in _normalized_changes(intent["changes"])
-        if isinstance(change["held_tags"], Mapping)
-    }
-
-    def restore_physical_values(path: str, values: dict[str, str]) -> None:
-        if path in held_by_path:
-            put_back_held_tags(resolved_recovery_paths[path], held_by_path[path])
-        else:
-            apply_text_repairs_to_file(resolved_recovery_paths[path], values)
-
     summary = reconcile_tag_edit_intents(
         recoverable_intents,
         read_physical_values=lambda path, fields: read_editable_tag_values(
             resolved_recovery_paths[path],
             fields,
         ),
-        restore_physical_values=restore_physical_values,
+        restore_physical_values=lambda path, values: apply_text_repairs_to_file(
+            resolved_recovery_paths[path],
+            values,
+        ),
         persist_resolution=persist_resolution,
         mark_recovery_failed=mark_recovery_failed,
         resolve_path=resolved_recovery_paths.__getitem__,

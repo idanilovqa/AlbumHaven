@@ -308,7 +308,6 @@ def _apply_cached_local_cover_metadata(
         tuple[int | None, int | None, str | None, int | None, int | None],
     ],
     record_file_error: Callable[..., None] | None = None,
-    before_opening: Callable[[], object] | None = None,
 ) -> None:
     cover_value = str(entry.get("cover_path") or "").strip()
     if not cover_value:
@@ -361,8 +360,6 @@ def _apply_cached_local_cover_metadata(
                     cover_size,
                 )
             else:
-                if before_opening is not None:
-                    before_opening()
                 try:
                     width, height = image_dimensions(cover_path, raise_errors=True)
                 except Exception as error:
@@ -433,10 +430,8 @@ def enrich_library_file_entry(
         tuple[int | None, int | None, str | None, int | None, int | None],
     ] | None = None,
     record_file_error: Callable[..., None] | None = None,
-    before_opening: Callable[[], object] | None = None,
 ) -> dict[str, object]:
-    """Apply the same root, exception, and cover enrichment as a full scan. ``before_opening`` is called before a
-    cover whose size is not known is opened."""
+    """Apply the same root, exception, and cover enrichment as a full scan."""
     enriched = dict(entry)
     enriched["path"] = str(path)
     enriched["library_root_id"] = str(root_definition.get("id") or "").strip() or None
@@ -456,7 +451,6 @@ def enrich_library_file_entry(
             cover_metadata_cache if cover_metadata_cache is not None else {}
         ),
         record_file_error=record_file_error,
-        before_opening=before_opening,
     )
     return enriched
 

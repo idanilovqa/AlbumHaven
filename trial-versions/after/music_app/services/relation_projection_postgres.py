@@ -1863,7 +1863,7 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
 INVENTORY_LOCK_CALLERS = (
     "unnamed", "album_move", "cover_write", "credit_repair", "cue", "duplicate_removal", "entry_update",
     "gallery_catch_up", "maintenance", "missing_album_removal", "missing_album_rescan", "missing_marks",
-    "moved_covers", "publication_wait", "quick_scan", "reconciliation", "relation_rebuild", "relation_replay", "relation_upgrade",
+    "publication_wait", "quick_scan", "reconciliation", "relation_rebuild", "relation_replay", "relation_upgrade",
     "rule_intents", "rule_save", "scan_batch", "snapshot_save", "tag_edit",
 )
 

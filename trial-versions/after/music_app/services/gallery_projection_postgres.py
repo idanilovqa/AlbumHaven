@@ -325,7 +325,7 @@ _MEMBERSHIP_PAGE_ROWS = 1000
 
 def _album_keys_that_differ(connection, library_id, scope_key, desired):
     """The albums whose stored memberships in the scope are not the ``desired`` ones. Handing every album to
-    patch_gallery_membership rewrote the whole scope for one changed row: 12 to 21 s with about 39,000 memberships."""
+    patch_gallery_membership rewrote the whole scope for one changed row: 12 to 21 s with 38,842 memberships."""
     wanted = {(row["artist_id"], row["album_key"]): row for row in foreground_requests.giving_way(desired)}
     differing = set()
     for page in pages_by_key(connection, "library.gallery_membership_entries",

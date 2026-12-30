@@ -49,10 +49,6 @@ class _CatchUpBatch:
         return min(self.root_ids, default="")
 
 
-# Timed retries a root lets pass after its first, second and every further failure in a row.
-_RETRIES_TO_PASS = (0, 1, 3)
-
-
 class TargetedReconciliationScheduler:
     """Run one reconciliation at a time and coalesce queued work by root."""
 
@@ -84,9 +80,6 @@ class TargetedReconciliationScheduler:
         self._pending: OrderedDict[str, TargetedReconciliationRequest] = OrderedDict()
         self._catch_up_roots: set[str] = set()
         self._failed_catch_up_roots: set[str] = set()
-        # Each failed root's failures in a row, and how many of the timed retries it still lets pass.
-        self._failures_in_a_row: dict[str, int] = {}
-        self._retries_to_pass: dict[str, int] = {}
         self._stopped = False
 
     def submit(self, request: TargetedReconciliationRequest) -> bool:
@@ -146,43 +139,14 @@ class TargetedReconciliationScheduler:
     ) -> frozenset[str]:
         """Queue again the root catch-ups that failed, except `exclude` (roots the watcher skipped) and those
         `readable` says cannot be read now (one check per failed root): a root that went away again waits, rather
-        than reserving every file of it on each retry. Called every 15 minutes: a root is tried again after 15
-        minutes, then after 30, then every hour, for one file that can never be read keeps failing it. Their ids."""
+        than reserving every file of it on each retry. Their ids."""
         with self._lock:
             roots = frozenset(self._failed_catch_up_roots - set(exclude))
         if readable is not None:
-            away = frozenset(root_id for root_id in sorted(roots) if not readable(root_id))
-            roots -= away
-            with self._lock:
-                self._forget_failures(away)
-        with self._lock:
-            passed = frozenset(root_id for root_id in roots if self._retries_to_pass.get(root_id, 0) > 0)
-            for root_id in passed:
-                self._retries_to_pass[root_id] -= 1
-        roots -= passed
+            roots = frozenset(root_id for root_id in sorted(roots) if readable(root_id))
         if roots:
             self.request_catch_up(roots)
         return roots
-
-    def remember_failed_catch_ups(self, root_ids: frozenset[str]) -> None:
-        """Root catch-ups that failed outside this lane (the supervisor's own at its start), for the next retry."""
-        with self._lock:
-            if not self._stopped:
-                self._failed_catch_up_roots.update(root_ids - self._catch_up_roots)
-                self._count_failures(root_ids)
-
-    def _count_failures(self, root_ids: frozenset[str]) -> bool:
-        """Notes another failure of these roots; whether it is the first in a row of any of them."""
-        for root_id in root_ids:
-            failures = self._failures_in_a_row.get(root_id, 0) + 1
-            self._failures_in_a_row[root_id] = failures
-            self._retries_to_pass[root_id] = _RETRIES_TO_PASS[min(failures, len(_RETRIES_TO_PASS)) - 1]
-        return any(self._failures_in_a_row[root_id] == 1 for root_id in root_ids)
-
-    def _forget_failures(self, root_ids: frozenset[str]) -> None:
-        for root_id in root_ids:
-            self._failures_in_a_row.pop(root_id, None)
-            self._retries_to_pass.pop(root_id, None)
 
     def wait_for_idle(self, *, timeout: float | None = None) -> bool:
         return self._idle.wait(timeout)
@@ -265,17 +229,16 @@ class TargetedReconciliationScheduler:
             completed.result()
         except LibraryCatchUpRootsFailedError as error:
             # Each root's own outcome: only the roots that failed stay marked (sandbox1, 2026-12-07).
+            self._logger.exception("Library watcher catch-up failed.")
             failed = error.failed & batch.root_ids
             unavailable = error.unavailable & batch.root_ids
-            self._log_failure(failed)
             with self._lock:
-                self._forget_failures(batch.root_ids - failed)
                 self._failed_catch_up_roots.update(failed | unavailable)
             self._record_problems("root_unavailable", unavailable)
             self._record_problems("reconciliation_failed", failed)
             self._clear_recovered_roots(batch.root_ids - failed - unavailable)
         except Exception as error:
-            self._log_failure(batch.root_ids)
+            self._logger.exception("Library watcher catch-up failed.")
             with self._lock:
                 self._failed_catch_up_roots.update(batch.root_ids)
             if isinstance(error, LibraryRootUnavailableError) and error.root_id in batch.root_ids:
@@ -283,19 +246,8 @@ class TargetedReconciliationScheduler:
             else:
                 self._record_problems("reconciliation_failed", batch.root_ids)
         else:
-            with self._lock:
-                self._forget_failures(batch.root_ids)
             self._clear_recovered_roots(batch.root_ids)
         self._advance()
-
-    def _log_failure(self, root_ids: frozenset[str]) -> None:
-        """The error with its stack for the first failure in a row, one line for each that follows."""
-        with self._lock:
-            first = self._count_failures(root_ids)
-        if first or not root_ids:
-            self._logger.exception("Library watcher catch-up failed.")
-        else:
-            self._logger.warning("Library watcher catch-up failed again for roots %s.", sorted(root_ids))
 
     def _clear_recovered_roots(self, root_ids: frozenset[str]) -> None:
         if not root_ids:

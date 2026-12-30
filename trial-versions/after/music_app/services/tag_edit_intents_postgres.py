@@ -469,8 +469,6 @@ def _validate_changes(changes: list[dict[str, object]]) -> list[dict[str, object
             change["file_before"] = list(raw_change["file_before"])
         if raw_change.get("file_number") is not None:
             change["file_number"] = str(raw_change["file_number"])
-        if isinstance(raw_change.get("held_tags"), Mapping):
-            change["held_tags"] = dict(raw_change["held_tags"])
         if isinstance(raw_change.get("text_correction_write"), Mapping):
             change["text_correction_write"] = dict(raw_change["text_correction_write"])
         normalized.append(change)

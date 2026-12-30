@@ -228,7 +228,7 @@ class RuleStatePostgresAdapter:
         for row in self._load_rows(_load_exception_overrides_with_intents_sql()):
             _fold_exception_override_intent(payloads, _row_mapping(row, ("id", "action", "overrides")))
         return {
-            track_key: exception_type_from_payload({"override_payload": payload})
+            track_key: _exception_type_from_payload({"override_payload": payload})
             for track_key, payload in payloads.items()
         }
 
@@ -677,7 +677,7 @@ def _normalize_manual_version_links(values: Mapping[object, object] | None) -> d
     return normalized
 
 
-def exception_type_from_payload(row_payload: Mapping[str, object]) -> str:
+def _exception_type_from_payload(row_payload: Mapping[str, object]) -> str:
     payload = row_payload.get("override_payload")
     if isinstance(payload, Mapping):
         exception_type = normalize_exception_value(payload.get("exception_type"))

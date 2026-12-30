@@ -358,9 +358,15 @@ def test_live_every_choice_goes_along_when_the_album_becomes_a_separate_release(
                 "select release_key from library.separate_releases").fetchall()] == [album["album_key"]]
 
 
-def test_live_a_picked_release_is_undone_on_the_album_its_songs_moved_to(watcher_repair_inventory):  # noqa: F811
+def test_live_a_picked_release_is_undone_on_the_album_its_songs_moved_to(
+        watcher_repair_inventory, monkeypatch):  # noqa: F811
+    """The choice, the move of its record and the Undo each run as the app's own database role, not as the one that
+    owns the table."""
     from datetime import datetime, timezone
 
+    from music_app.services import empty_local_album_retirement as retirement
+    from music_app.services.musicbrainz_album_filing import album_owners
+    from music_app.services.musicbrainz_album_info_postgres import _LOCK_SQL, _REVISION_SQL
     from music_app.services.musicbrainz_release_choice import record_choice, undo_choice
 
     fixture = watcher_repair_inventory
@@ -368,10 +374,24 @@ def test_live_a_picked_release_is_undone_on_the_album_its_songs_moved_to(watcher
     fixture.seed(*songs)
     album = _album_of(fixture, songs[0]["path"])
     _store(fixture, album, ["MusicBrainz lacks it"])
+    role = """select current_user as name, pg_has_role(current_user, relowner, 'member') as owns_the_table
+              from pg_class where oid = 'library.musicbrainz_release_choices'::regclass"""
+    moved_by, carry = [], retirement.carry_choices
+
+    def carried(connection, emptied):
+        moved_by.append(connection.execute(role).fetchone())
+        carry(connection, emptied)
+
+    monkeypatch.setattr(retirement, "carry_choices", carried)
     now = datetime.now(timezone.utc)
     ids = "select id, album_key from library.musicbrainz_release_choices"
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        record_choice(connection, {**album, "title": "Quiet Harbour", "local_artist_name": "Owner"},
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        app_role = connection.execute(role).fetchone()
+        assert app_role["owns_the_table"] is False
+        # The album and its state as the save reads them.
+        locked = connection.execute(_LOCK_SQL, {**album, "actor_account_id": album["account_id"]}).fetchone()
+        record_choice(connection, locked, state=connection.execute(_REVISION_SQL, locked).fetchone(),
+                      owners=album_owners(connection, locked["album_id"]),
                       release_group_mbid=GROUP_MBID, release_mbid=RELEASE_MBID, title="Quiet Harbour", year=2025,
                       actor_account_id=album["account_id"], now=now)
         connection.execute(f"delete from library.musicbrainz_contribution_flags where {_BY_KEY}", album)
@@ -384,7 +404,8 @@ def test_live_a_picked_release_is_undone_on_the_album_its_songs_moved_to(watcher
 
     successor = _album_of(fixture, songs[0]["path"])
     assert successor["album_key"] != album["album_key"]
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
+    assert moved_by == [app_role]
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
         assert connection.execute(ids).fetchall() == [{"id": chosen["id"], "album_key": successor["album_key"]}]
         assert undo_choice(connection, chosen["id"], actor_account_id=album["account_id"], now=now) is None
     assert _lost(fixture, successor, ["release picked by hand", "MusicBrainz lacks it"]) == ["release picked by hand"]

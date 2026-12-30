@@ -18,6 +18,7 @@ import stat
 import unicodedata
 
 from music_app.services.file_lock_keys import local_path_key
+from music_app.services.filename_evidence import is_placeholder
 from music_app.services.storage_devices import file_identity
 from music_app.services.utils import repair_display_text
 
@@ -104,6 +105,30 @@ def _shows_the_files_tags(shown: Mapping[str, object], current: Mapping[str, obj
         if all(sides) and sides[0] != sides[1]:
             return False
     return True
+
+
+def tags_changed(current: Mapping[str, object], read: Mapping[str, object], written: Mapping[str, object]) -> bool:
+    """Whether a file holds, in a field to be ``written``, another value than the library ``read`` there and than the
+    one to write: another program changed it, and the change was approved over the old one. Compared as written, letter
+    case included; a year also by its full date. A blank album is no change: the library names such a file by its folder;
+    nor is the reader's own word for a missing artist."""
+    def text(value: object) -> str:
+        return "; ".join(map(str, value)) if isinstance(value, (list, tuple)) else str(value or "").strip()
+
+    def artist(value: object) -> str:
+        return "" if is_placeholder("artist", value) else text(value)
+
+    for field in written.keys() & read.keys():
+        held, known, new = current.get(field), read[field], written[field]
+        if field in _SHOWN_NUMBERS:
+            changed = _number(held) not in (_number(known), _number(new))
+        else:
+            said = artist if field in ("artist", "album_artist") else text
+            changed = said(held) not in (said(known), said(new)) and not (field == "album" and not text(held))
+        if changed or (field == "year" and "release_date" in read
+                       and text(current.get("release_date")) not in (text(read["release_date"]), text(new))):
+            return True
+    return False
 
 
 def _shown_song(track: Mapping[str, object], entry: Mapping[str, object]) -> Mapping[str, object]:

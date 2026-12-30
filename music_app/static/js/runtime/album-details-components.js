@@ -1135,7 +1135,7 @@ function syncAlbumDetailsGenres(album, { host, mobile } = {}) {
   const blocks = [...document.querySelectorAll('#track-modal [data-album-details-genres]')];
   const values = (block) => block.querySelector('[data-metadata-pill-list]')?.dataset.metadataPillValues;
   const kept = blocks.find((block) => html && block.parentElement === host
-    && values(block) === JSON.stringify((album?.musicbrainz_genres || []).map((value) => String(value ?? '').trim()).filter(Boolean)));
+    && values(block) === JSON.stringify(genreLabelNames(album?.musicbrainz_genres)));
   blocks.filter((block) => block !== kept).forEach((block) => block.remove());
   if (html && !kept) host?.insertAdjacentHTML('beforeend', html);
 }

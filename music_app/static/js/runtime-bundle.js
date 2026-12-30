@@ -6895,10 +6895,15 @@ function galleryArtistCountryPillHtml(artistMusicBrainz) {
 
 
 
+function genreLabelNames(genres) {
+  return (Array.isArray(genres) ? genres : []).map((genre) => String(genre ?? '').trim().toLowerCase()).filter(Boolean);
+}
+
+
+
 function galleryArtistGenrePillsHtml(artistMusicBrainz) {
-  return (Array.isArray(artistMusicBrainz?.genres) ? artistMusicBrainz.genres : [])
-    .map((genre) => String(genre || '').trim())
-    .filter((genre) => genre && genre !== 'Genre unavailable')
+  return genreLabelNames(artistMusicBrainz?.genres)
+    .filter((genre) => genre !== 'genre unavailable')
     .map((genre) => `<span class="ui-metadata-pill ui-metadata-pill--gold ui-metadata-pill--genre">${escapeHtml(genre)}</span>`);
 }
 
@@ -6925,7 +6930,7 @@ function metadataPillHtml(value, tone, size, { rest = 0, opens = false, total = 
 }
 
 function buildMetadataPillListHtml(values, { className = '', countRest = false, reveal = false, size = 'compact' } = {}) {
-  const names = (Array.isArray(values) ? values : []).map((value) => String(value ?? '').trim()).filter(Boolean);
+  const names = genreLabelNames(values);
   if (!names.length) return '';
   const tone = 'gold';
   const listClass = `ui-metadata-pill-list${className ? ` ${escapeHtml(className)}` : ''}`;
@@ -9646,7 +9651,7 @@ function syncAlbumDetailsGenres(album, { host, mobile } = {}) {
   const blocks = [...document.querySelectorAll('#track-modal [data-album-details-genres]')];
   const values = (block) => block.querySelector('[data-metadata-pill-list]')?.dataset.metadataPillValues;
   const kept = blocks.find((block) => html && block.parentElement === host
-    && values(block) === JSON.stringify((album?.musicbrainz_genres || []).map((value) => String(value ?? '').trim()).filter(Boolean)));
+    && values(block) === JSON.stringify(genreLabelNames(album?.musicbrainz_genres)));
   blocks.filter((block) => block !== kept).forEach((block) => block.remove());
   if (html && !kept) host?.insertAdjacentHTML('beforeend', html);
 }
@@ -43276,7 +43281,9 @@ function buildMusicBrainzUnclearRecordingsHtml(unclear) {
       const lengths = remote && own && Math.abs(Number(track.seconds) - Number(track.release_seconds)) > 2
         ? `${escapeHtml(own)} ${musicBrainzDifferingHtml(remote)}` : escapeHtml(own || remote);
       const proposal = change ? escapeHtml(`${change.field === 'position' ? 'Position' : 'Track title'}: ${change.old ?? ''} \u2192 ${change.new ?? ''}`)
-        : escapeHtml(MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] || '');
+        : escapeHtml(track.artist && track.release_artist
+          ? `Artist on MusicBrainz: ${track.release_artist}; in your file: ${track.artist}`
+          : MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] || '');
       return {
         track: escapeHtml(track.position || ''),
         title: ButtonComponent.renderButton({ label: track.title || '—', className: 'ui-text-link', title: 'Song info',
@@ -64180,10 +64187,7 @@ function songInfoCorrectionHtml(page) {
     placeholder: 'Paste recording URL or MBID', attribute: 'data-song-info-recording' })}
     ${buildDetailSearchLinksHtml({ artist: track.artist, title: track.title, type: 'recording' })}
     <div class="song-info__actions">${ButtonComponent.renderButton({ label: 'Save recording', size: 'small', attributes: { 'data-song-info-save': '1' } })}${
-    page.decision_source === 'manual' ? ButtonComponent.renderButton({ label: 'Use automatic match', size: 'small', attributes: { 'data-song-info-clear': '1' } }) : ''}</div>
-    ${page.tags_proposable ? `${buildUtilitySectionHeading('Tags')}<div class="song-info__actions">${ButtonComponent.renderButton({
-    label: 'Propose album tags', size: 'small', title: 'Lists recording and work IDs, composers and lyricists in the Edits Queue for approval',
-    attributes: { 'data-song-info-propose': '1' } })}</div>` : ''}`;
+    page.decision_source === 'manual' ? ButtonComponent.renderButton({ label: 'Use automatic match', size: 'small', attributes: { 'data-song-info-clear': '1' } }) : ''}</div>`;
 }
 
 
@@ -64214,13 +64218,6 @@ async function requestSongInfoDetails(page) {
   if (!page.details_pending || !page.can_request) return;
   await fetch(`/api/songs/${encodeURIComponent(page.track.track_id)}/lookup${songInfoQuery(page.track.song)}`, { method: 'POST', headers: { Accept: 'application/json' } })
     .catch(() => {});
-}
-
-async function proposeSongInfoTags(trackId) {
-  const response = await fetch(`/api/songs/${encodeURIComponent(trackId)}/tag-proposals`, { method: 'POST', headers: { Accept: 'application/json' } })
-    .catch(() => null);
-  showToast(response?.ok ? 'The Edits Queue will list this album’s MusicBrainz tags for approval.'
-    : 'The tags were not requested. Try again shortly.', response?.ok ? 'success' : 'error', 3200);
 }
 
 let songInfoLoad = 0;
@@ -64266,7 +64263,6 @@ async function handleSongInfoClick(event, content, page) {
     return;
   }
   if (event.target.closest?.('[data-song-info-refresh]')) { await openSongInfo(trackId, page.track.song); return; }
-  if (event.target.closest?.('[data-song-info-propose]')) { await proposeSongInfoTags(trackId); return; }
   const clear = event.target.closest?.('[data-song-info-clear]');
   const save = event.target.closest?.('[data-song-info-save]');
 
@@ -64466,9 +64462,24 @@ function mountContributionList(detail) {
   const probes = [...body.children];
   const rowStride = probes[1]?.getBoundingClientRect().height || undefined;
   probes.forEach((node) => node.remove());
-  contributionList = api.create({ list: body, rowStride, renderRow,
-    onNearEnd: () => { void loadContributionPage({ more: true }); } });
-  contributionList.render(contributions.items.map((item) => ({ ...item, key: String(item.id) })), '');
+  contributionList = api.create({ list: body, rowStride, renderRow, rowVersion: (item) => JSON.stringify(item),
+
+    onNearEnd: () => { if (!contributions.failed) void loadContributionPage({ more: true }); } });
+  contributionList.body = body;
+  renderContributionRows();
+}
+
+function renderContributionRows() {
+  contributionList.render(contributions.items.map((item) => ({ ...item, key: String(item.id) })), '',
+    { footer: contributions.loading ? 'Loading…' : '' });
+}
+
+
+
+function updateContributionRows() {
+  if (!contributionList?.body.isConnected || contributions.review || contributions.about || contributions.failed || !contributions.items.length) return false;
+  renderContributionRows();
+  return true;
 }
 
 function buildContributionListHtml() {
@@ -64492,7 +64503,7 @@ function buildContributionListHtml() {
       ${failed ? buildOnPageAlertHtml({ severity: 'error', message: failed,
     actionsHtml: ButtonComponent.renderButton({ label: 'Try again', size: 'small', attributes: { 'data-contributions-retry': '1' } }) }) : ''}
       ${body}
-      ${next && loading && !failed ? '<div class="utility-detail-meta contributions__more" role="status">Loading…</div>' : ''}
+      ${next && loading && !failed && !paged ? '<div class="utility-detail-meta contributions__more" role="status">Loading…</div>' : ''}
     </div>
   </div>`;
 }
@@ -64555,7 +64566,7 @@ async function loadContributionPage({ more = false } = {}) {
   }
   contributions.loading = true;
   contributions.failed = '';
-  renderOpenContributions();
+  if (!more || !updateContributionRows()) renderOpenContributions();
   try {
     const page = await readContributions(`/api/contributions?${query}`);
 
@@ -64572,7 +64583,7 @@ async function loadContributionPage({ more = false } = {}) {
   }
   contributions.loading = false;
 
-  if (!contributions.review && !contributions.about) renderOpenContributions();
+  if (!contributions.review && !contributions.about && !(more && updateContributionRows())) renderOpenContributions();
 }
 
 function loadUtilityContributions() {
@@ -64600,7 +64611,8 @@ function applyContributionState(item) {
     const count = contributions.counts?.[item.kind];
     if (count && count <= contributions.mostCounted) contributions.counts[item.kind] = count - 1;
   }
-  renderOpenContributions();
+
+  if (!contributions.counts?.[item.kind] || !updateContributionRows()) renderOpenContributions();
 }
 
 async function changeContributionState(id, next, fields, returnKey) {
@@ -65851,6 +65863,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
             : row.kind === 'research_release' ? buildResearchReleaseChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
               : row.kind === 'sound_release' ? escapeHtml(row.sound?.title || '')
+              : row.kind === 'loose_track' ? withStayedReasonHtml(row, buildEditsQueueValuesHtml(row))
               : buildEditsQueueValuesHtml(row);
 
   const mark = row.save_id ? 'Manual edit' : row.sound ? soundLookupText('suggested', row.sound)
@@ -67114,6 +67127,11 @@ function getMusicBrainzWriteRuns() {
   return editsQueueWrite.run ? [editsQueueWrite.run] : [];
 }
 
+
+function musicBrainzWriteRunIsPartial(run) {
+  return Boolean(run.failed || run.broke_off);
+}
+
 function setEditsQueueWriteRun(run) {
   if (run?.running) scheduleEditsQueueWritePoll();
   if (JSON.stringify(run || null) === JSON.stringify(editsQueueWrite.run)) return;
@@ -67121,8 +67139,10 @@ function setEditsQueueWriteRun(run) {
   editsQueueWrite.run = run || null;
   if (wasRunning && editsQueueWrite.run && !editsQueueWrite.run.running) {
     const { written, rows, failed } = editsQueueWrite.run;
-    showToast(failed ? `Wrote ${written} of ${rows} changes to files. ${failed} album${failed === 1 ? '' : 's'} could not be written.`
-      : `Wrote ${written} change${written === 1 ? '' : 's'} to files.`, failed ? 'warning' : 'success', 4000);
+    const partly = musicBrainzWriteRunIsPartial(editsQueueWrite.run);
+    const left = failed ? ` ${failed} album${failed === 1 ? '' : 's'} could not be written.` : '';
+    showToast(partly ? `Wrote ${written} of ${rows} changes to files.${left}`
+      : `Wrote ${written} change${written === 1 ? '' : 's'} to files.`, partly ? 'warning' : 'success', 4000);
     if (state.utility.activeTab === 'edits-queue') void loadUtilityEditsQueue(true);
   }
   if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
@@ -67220,7 +67240,8 @@ async function startEditsQueueWrite() {
 
 function buildMusicBrainzWriteCardHtml(run) {
   const running = run.running === true;
-  const stateClass = running ? 'is-running' : run.failed ? 'is-failed' : 'is-completed';
+  const partly = musicBrainzWriteRunIsPartial(run);
+  const stateClass = running ? 'is-running' : partly ? 'is-failed' : 'is-completed';
 
   const byline = running ? `${run.written} of ${run.rows} changes`
     : run.failed ? `${run.failed} album${run.failed === 1 ? '' : 's'} not written, ${run.written} of ${run.rows} changes written`
@@ -67232,7 +67253,7 @@ function buildMusicBrainzWriteCardHtml(run) {
     kind: 'musicbrainz_write', stateClass,
     openAttributes: 'data-open-musicbrainz-write-run="1"', openLabel: `Open the Edits Queue: ${byline}`,
     coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
-    byline, statusLabel: running ? 'Writing' : run.failed ? 'Partly written' : 'Written',
+    byline, statusLabel: running ? 'Writing' : partly ? 'Partly written' : 'Written',
     elapsedHtml: elapsed ? `<span class="cover-lookup-task-elapsed ${running ? 'is-active' : stateClass}">${escapeHtml(elapsed)}</span>` : '',
     actionsHtml: running ? '' : ButtonComponent.renderActionButton({
       icon: 'delete', semantic: 'destructive', ariaLabel: 'Delete notification', title: 'Delete notification',
@@ -72366,6 +72387,10 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
 
       const displayTitle = String(track.display_title || trackRow?.title || track.title || '').trim();
 
+      const latinForm = displayTitle === String(trackRow?.title || '').trim()
+        ? { text: trackRow?.title_transliteration, language: trackRow?.title_transliteration_language }
+        : { text: track.display_title_transliteration, language: track.display_title_transliteration_language };
+
 
       const taggedSecondary = trackRow
         ? String(trackRow.secondary_artist || '').trim()
@@ -72395,11 +72420,9 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
 
         secondaryCredit: trackRow && secondaryArtist === String(trackRow.secondary_artist || '').trim() ? trackRow.secondary_credit || null : null,
 
-
-        titleTransliteration: displayTitle === String(trackRow?.title || '').trim()
-          && (typeof latinFormShown !== 'function' || latinFormShown(trackRow?.title_transliteration_language))
-          ? String(trackRow?.title_transliteration || '').trim() : '',
-        titleTransliterationLanguage: String(trackRow?.title_transliteration_language || ''),
+        titleTransliteration: typeof latinFormShown !== 'function' || latinFormShown(latinForm.language)
+          ? String(latinForm.text || '').trim() : '',
+        titleTransliterationLanguage: String(latinForm.language || ''),
 
         titleTranslation: displayTitle === String(trackRow?.title || '').trim()
           ? String(trackRow?.title_translation || '').trim() : '',
@@ -76241,7 +76264,7 @@ function albumCardHtml(album, options = {}) {
     artistCredit: album.artist_credit_links,
     year: displayYear,
     genres: album?.musicbrainz_genres,
-    artistRomanized: galleryRomanizedArtistName(album.album_artist),
+    artistRomanized: galleryRomanizedArtistName(album.display_artist || album.album_artist),
     ratingHtml: ratingMarkup,
     trackCount: summary.trackCount,
     lengthDisplay: summary.lengthDisplay,
@@ -76295,7 +76318,7 @@ function getAlbumCardRenderKey(album) {
     Array.isArray(album?.musicbrainz_genres) ? album.musicbrainz_genres : [],
     String(album?.card_edition || ''),
     String(album?.title_latin || ''),
-    galleryRomanizedArtistName(album?.album_artist),
+    galleryRomanizedArtistName(album?.display_artist || album?.album_artist),
     getAlbumCardRating(album),
     Number(summary.trackCount || 0),
     String(summary.lengthDisplay || ''),

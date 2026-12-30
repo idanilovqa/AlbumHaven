@@ -150,6 +150,28 @@ def without_named_credits(updates: Mapping[str, Mapping[str, object]],
     return {path: fields for path, fields in kept.items() if fields}
 
 
+def rows_written(album: Mapping[str, object], rows: Iterable[Mapping[str, object]],
+                 updates: Mapping[str, Mapping[str, object]]) -> list[Mapping[str, object]]:
+    """``rows`` without a composer or lyricist that ``without_named_credits`` left out of ``updates``: Log History and its
+    Undo name only what is written."""
+    return [row for row in rows if row["field"] not in ("composer", "lyricist") or any(
+        row["field"] in updates.get(path, {}) for path in album_updates(album, [row], cue={})[0])]
+
+
+def rows_left(album: Mapping[str, object], rows: Iterable[Mapping[str, object]],
+              unsaved: Mapping[str, str]) -> tuple[list[Mapping[str, object]], list[tuple[Mapping[str, object], str]]]:
+    """What a save that left the files ``unsaved`` (path to why) made of its tag ``rows``: those written into any file,
+    and those not written into every one of theirs, each with why. An album's row can be both."""
+    written, left = [], []
+    for row in rows:
+        targets = album_updates(album, [row], cue={})[0]
+        if len(why := [unsaved[path] for path in targets if path in unsaved]) < len(targets) or not targets:
+            written.append(row)
+        if why:
+            left.append((row, " ".join(dict.fromkeys(why))))
+    return written, left
+
+
 def _at(track: Mapping[str, object], row: Mapping[str, object], disc: int, number: int) -> bool:
     """Whether a track row writes ``track``: the track it names, else every track at its place."""
     if row.get("local_track_id"):

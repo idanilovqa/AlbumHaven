@@ -106,6 +106,9 @@ def _error_chain(exc: BaseException) -> Iterator[BaseException]:
         ]
 
 
+CHANGED_SINCE_READ = "{} is no longer the file the library read, so nothing of this album was written."
+
+
 def _is_missing_file(exc: BaseException) -> bool:
     """A file that is not on disk (cut or deleted outside the app), as the writer or mutagen reports it."""
     return any(
@@ -454,6 +457,41 @@ def _corrected_since_read(
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         return {job[0] for job, changed in zip(repair_jobs, pool.map(corrected, repair_jobs)) if changed}
+
+
+def _changed_since_approval(
+    repair_jobs: list[tuple[str, JsonDict, dict[str, str]]], approved_over: Mapping[str, Mapping[str, object]],
+    workers: int,
+) -> tuple[list[str], dict[str, list[float]]]:
+    """The files that no longer hold what their changes were approved over, by their tags: another program may keep a
+    file's size and time. And each read file's size and time at that reading."""
+    from music_app.services.edited_songs import tags_changed
+    from music_app.services.metadata import read_metadata_for_file
+
+    def look(job: tuple[str, JsonDict, dict[str, str]]) -> tuple[str, bool, list[float] | None]:
+        path, _entry, repairs = job
+        try:
+            current = read_metadata_for_file(Path(path))
+        except OSError:
+            return path, False, None  # its write reports it
+        return path, tags_changed(current, approved_over[path], repairs), known_stamp(current)
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        looked = list(pool.map(look, [job for job in repair_jobs if job[0] in approved_over]))
+    return ([path for path, changed, _stamp in looked if changed],
+            {path: stamp for path, _changed, stamp in looked if stamp})
+
+
+def _unchanged_since(stamps: Mapping[str, list[float]], verified_media_write):
+    """``verified_media_write`` for files whose tags were compared: one changed since then is left alone."""
+    @contextmanager
+    def write(path: str) -> Iterator[None]:
+        with nullcontext() if verified_media_write is None else verified_media_write(path):
+            if path in stamps and not same_file_stamp(file_stamp(path), stamps[path]):
+                raise MediaFileChanged(ANOTHER_FILE_IN_ITS_PLACE)
+            yield
+
+    return write
 
 
 def _write_media_tags(
@@ -975,6 +1013,7 @@ def _handle_edit_tags_request_after_reservation(
     settle_failed_tag_edit_intent: Callable[[str, dict[str, str]], None] | None = None,
     validate_proposals: Callable | None = None,
     all_or_nothing: bool = False,
+    approved_over: Mapping[str, Mapping[str, object]] | None = None,
     check_rating_choice: Callable[[JsonDict], object] | None = None,
     album_rating_writer: object | None = None,
     reservation_wait_ms: float = 0.0,
@@ -1096,6 +1135,21 @@ def _handle_edit_tags_request_after_reservation(
     )
     if refusal is not None:
         return refusal, 409
+
+    verified_media_write = getattr(structural_tag_edit_reservation, "verified_media_write", None)
+    if approved_over:
+        changed_paths, compared = _changed_since_approval(repair_jobs, approved_over, edit_write_workers)
+        if changed_paths:
+            read_again = getattr(structural_tag_edit_reservation, "read_again", None)
+            for path in changed_paths if read_again is not None else ():
+                read_again(path, by_its_tags=True)
+            refusal = _record_tag_edit_failure(
+                album=album, paths=changed_paths, error_text=CHANGED_SINCE_READ.format(
+                    PureWindowsPath(changed_paths[0]).name),
+                config=config, logger=logger, append_log_history=append_log_history, log_app_event=log_app_event,
+            )
+            return {**refusal, "code": "tags_changed", "changed_files": changed_paths}, 409
+        verified_media_write = _unchanged_since(compared, verified_media_write)
 
     if prevalidate_structural_tag_edit is not None and (repair_jobs or exception_updates):
         prospective_entries: FileCache = {}
@@ -1278,7 +1332,7 @@ def _handle_edit_tags_request_after_reservation(
             or any(ALBUM_IDENTITY_EDIT_FIELDS.intersection(repairs) for _path, _entry, repairs in repair_jobs)
             else lambda _failure: True
         ),
-        verified_media_write=getattr(structural_tag_edit_reservation, "verified_media_write", None),
+        verified_media_write=verified_media_write,
         file_stages=file_stages,
         left_alone=left_alone,
     )

@@ -20,7 +20,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for x in 3:c65f490314091b2909b661c5210d79d8d0e1b515 4:40a30082de49d838279dcbb47460b5fe5438632f 5:5e3e479a9b39ef261516ad59360f898e25c6ad53 6:d2869c958d42fbbf1c56eb06a828404cb855591e 7:ab9a2f7f407f5390011d3484d068d3615b1507a3 8:9e3885a5e67c41da40720ce8d7275855768ab9e9 9:1488be8920a30c25aa8b96edf9c3e6a18d89761c ; do
+          for x in 3:74f4e88af0976ec9b32ab45d0baaa74079164b05 4:5b3f984058ae54a872f94d722f93a3dd77404774 5:3d46f8460015dbffab69a8b609ef60ba36f6b415 6:c18c9b453455682e437520462cf47f729f30b850 7:8805d7f4b16185e6d22f20e87c39399c1a121574 8:0098998eb9216b7262043a3c0a1a5a205b77528d 9:b1077b88d640868212558068cae32b10ed753b6b ; do
             n="${x%%:*}"; git checkout -q -f "${x#*:}"
             [ -d node_modules/acorn ] || npm install --no-save --ignore-scripts acorn@8.15.0 >/dev/null
             node scripts/component-manifest.cjs --write

@@ -27,19 +27,26 @@ test('FTC-MBID-005 Album Details links the Discogs release an album lookup found
 });
 
 test('FTC-MBID-006 Album Details shows a Discogs-only album\'s release type and genres', { tag: '@area:gallery-search' }, async ({
-  galleryActions, searchToolbarActions, stepLogger, trackModalActions,
+  galleryActions, searchToolbarActions, stepLogger, tagEditorActions, trackModalActions,
 }) => {
-  const { genres, release, styles } = DISCOGS_STAND_IN.details;
+  const { file, fileGenre, genres, release, styles } = DISCOGS_STAND_IN.details;
   await openAlbumDetails({ galleryActions, searchToolbarActions, trackModalActions }, DISCOGS_STAND_IN.details);
   await stepLogger.step('The header shows the Discogs format\'s type and its styles, then genres, in lower case', async () => {
-    const shown = await trackModalActions.readReleaseTypeAndGenres();
-    expect(shown.releaseType.toLowerCase()).toBe('compilation');
-    expect(shown.genres).toEqual([...styles, ...genres].map((name) => name.toLowerCase()));
+    await expect.poll(async () => (await trackModalActions.readReleaseTypeAndGenres()).genres, { timeout: 30000 })
+      .toEqual([...styles, ...genres].map((name) => name.toLowerCase()));
+    expect((await trackModalActions.readReleaseTypeAndGenres()).releaseType.toLowerCase()).toBe('compilation');
   });
   await stepLogger.step('Its Discogs release is linked under the art', async () => {
     expect(await trackModalActions.readReleasePages()).toEqual([
       { label: 'Discogs', href: `https://www.discogs.com/release/${release}` },
     ]);
+  });
+  await stepLogger.step('Edit Tags shows the genre in its file with the file\'s own capitals', async () => {
+    await trackModalActions.openTagEditor();
+    await tagEditorActions.waitForOpen({ expectedTrackCount: 18 });
+    await tagEditorActions.selectTrackByFilename(file);
+    await tagEditorActions.expectGenreShownAs(fileGenre);
+    await tagEditorActions.close();
   });
 });
 
@@ -47,14 +54,15 @@ test('FTC-MBID-007 the Gallery header shows a Discogs-only artist\'s country, to
   galleryActions, searchToolbarActions, stepLogger,
 }) => {
   const { artist, discogsArtist, genres } = DISCOGS_STAND_IN.header;
+  const labels = genres.map((name) => name.toLowerCase());
   await galleryActions.goto('/?surface=albums');
   await galleryActions.waitForGalleryReady();
   await searchToolbarActions.search(artist, { submitWithEnter: true });
   await searchToolbarActions.waitForQuery(artist);
   await galleryActions.waitForContextName(artist);
-  await stepLogger.step('Line one has the Discogs country; line two only the highest-ranked genre', async () => {
+  await stepLogger.step('Line one has the Discogs country; line two only the highest-ranked genre, in lower case', async () => {
     await expect.poll(() => galleryActions.readArtistContextMetadata(), { timeout: 60000 }).toEqual({
-      countries: ['Sweden'], genres: [genres[0]],
+      countries: ['Sweden'], genres: [labels[0]],
     });
   });
   await stepLogger.step('Artist info lists the Discogs genres and links the Discogs artist page', async () => {
@@ -62,7 +70,7 @@ test('FTC-MBID-007 the Gallery header shows a Discogs-only artist\'s country, to
     await expect.poll(() => galleryActions.readArtistInfoSnapshot(), { timeout: 60000 }).toEqual(expect.objectContaining({
       heading: artist,
       countries: ['Sweden'],
-      genres,
+      genres: labels,
       links: [`https://www.discogs.com/artist/${discogsArtist}`],
     }));
     await galleryActions.closeArtistInfoPanel();

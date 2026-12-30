@@ -6,8 +6,10 @@ candidates, and an artist is accepted on album evidence.
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Iterable
 
 from music_app.services.musicbrainz_client import normalize_name
+from music_app.services.track_transliteration import latin_search_key
 
 
 JsonDict = dict[str, object]
@@ -64,14 +66,30 @@ def needs_romanized_name(name: str) -> bool:
     )
 
 
-def romanized_name(local_name: object, artist: JsonDict | None) -> str | None:
+def _is_latin_name_of(tag: str, artist: JsonDict) -> bool:
+    """Whether MusicBrainz knows the artist by ``tag``, in Latin letters: marks, case and spacing aside, and a sort
+    name read either way round."""
+    if not _letters_of(tag, "LATIN"):
+        return False
+    last, _comma, first = str(artist.get("sort_name") or "").partition(", ")
+    known = [artist.get("canonical_name"), f"{last} {first}", f"{first} {last}", *(
+        alias.get("name") for alias in _values(artist.get("aliases"))
+        if isinstance(alias, dict) and str(alias.get("kind") or "").strip().casefold() != "search hint")]
+    return latin_search_key(tag) in {latin_search_key(name) for name in known} - {""}
+
+
+def romanized_name(local_name: object, artist: JsonDict | None, *, tags: Iterable[str] = ()) -> str | None:
     """The Latin form of an original-script artist name, from the stored MusicBrainz artist
     (J3): a primary Latin alias (English first), else a Latin canonical
     name, else another Latin alias with a locale, else the Latin sort name read first name
-    first ("Hayase, Kenji" is "Kenji Hayase"). Search hints never count."""
+    first ("Hayase, Kenji" is "Kenji Hayase"). Search hints never count. ``tags`` are the names in the
+    files that the name is shown for: the first one MusicBrainz knows the artist by comes before all of these."""
     name = str(local_name or "").strip()
     if not artist or not needs_romanized_name(name):
         return None
+    for tag in tags:
+        if _is_latin_name_of(tag, artist) and tag.casefold() not in name.casefold():
+            return tag
     aliases = [
         alias for alias in _values(artist.get("aliases"))
         if isinstance(alias, dict) and _letters_of(str(alias.get("name") or ""), "LATIN")

@@ -147,6 +147,48 @@ def test_a_discogs_release_of_another_track_count_pairs_nothing_by_position():
         assert [(row["track_number"], row["kind"]) for row in rows] == [(1, "case")], len(remote)
 
 
+def _translated_row(**extra):
+    """An album matched by its lengths to a release under titles of another language, by another artist name."""
+    local = ["Harbour", "Window", "Lantern", "Winter", "Bridge", "Garden", "Mirror", "Thunder"]
+    remote = ["Puerto", "Ventana", "Farol", "Invierno", "Puente", "Jardin", "Espejo", "Trueno"]
+    row = _stored_discogs_row(local, remote, [200 + n for n in range(1, 9)])
+    return {**row, "discogs_title": "Puerto Ficticio (Deluxe Edition)", "state": "release_group", "proposals": [
+        {"field": "year", "disc_number": 0, "track_number": 0, "current_value": "2004", "proposed_value": "1998",
+         "kind": "original_year", "extra": False}],
+        "discogs_artists": [{"id": 11, "name": "Fixture Band Orchestra", "anv": None, "join": ""}],
+        "discogs_match_quality": "order_exact", "discogs_track_pairing": [
+            {"disc_number": 1, "track_number": n, "release_disc": 1, "release_position": n} for n in range(1, 9)], **extra}
+
+
+def test_a_match_under_translated_titles_proposes_no_title_and_every_other_value():
+    from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
+
+    marked = compare_stored_album(_translated_row(discogs_translated=True))
+    unmarked = compare_stored_album(_translated_row(discogs_translated=False))
+    titles = {"album", "edition", "title"}
+    assert titles <= {row["field"] for row in unmarked["rows"]}
+    assert not titles & {row["field"] for row in marked["rows"]}
+
+    def others(result):
+        return {(row["field"], row["track_number"], row["proposed_value"]) for row in result["rows"]
+                if row["field"] not in titles}
+
+    assert others(marked) == others(unmarked) == {
+        ("year", 0, "1998"), ("album_artist", 0, "Fixture Band Orchestra"),
+        *(("artist", n, "Fixture Band Orchestra") for n in range(1, 9))}
+    # Titles that say nothing do not send the album to review whole, and prove no other artist either.
+    assert marked["review_whole"] is False
+    assert {row["mode"] for row in marked["rows"] if row["field"] in ("artist", "album_artist")} == {"review"}
+
+
+def test_a_match_under_translated_titles_leaves_a_title_known_from_the_files_name_alone():
+    from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
+
+    row = _translated_row(discogs_translated=True)
+    row["tracks"][0]["from_names"] = ["title"]
+    assert not [change for change in compare_stored_album(row)["rows"] if change["field"] == "title"]
+
+
 def test_one_place_failing_both_title_and_length_pairs_no_track_by_position():
     """Every other place agrees, but one renamed track's length differs too: no position pairing at all, so a
     second renamed track whose length does agree is not proposed either."""
@@ -414,6 +456,11 @@ def test_an_edition_waits_with_the_title_it_leaves():
     # A title the user keeps keeps its words, so nothing moves.
     kept = {key: "confirmed_edit" for key in removed}
     assert compare_stored_album(row, kept)["rows"] == []
+
+
+def test_a_discogs_title_with_a_symbol_for_a_plain_word_waits_with_the_edition_it_leaves():
+    found = _edition_change("Omega Lamp (Deluxe Edition)", "\u03a9mega Lamp")
+    assert {field: mode for field, (_current, _proposed, mode) in found.items()} == {"album": "review", "edition": "review"}
 
 
 def test_an_edition_only_discogs_names_is_the_albums_on_a_certain_match_alone():

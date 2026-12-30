@@ -41,6 +41,10 @@ keeps its id when its key changes in place).
 - ``end`` (``album_changed``): an applied join that no longer stands (the main album's songs split over several
   albums, or gone, or no bonus song left). The songs the rule allows go back.
 - ``apart`` (``album_changed``): a join never applied whose main album is gone.
+- ``superseded`` (``album_changed``): an applied join all of whose songs a join of the same main album, applied later
+  or by this pass, names too. The songs were joined once more under another album title: the later join stands, and
+  this one ends without moving a song and without a Log History line. Its album's rating follows the songs. Undo of
+  its entry takes the later join apart (musicbrainz_history_undo).
 - ``back``: a join the user took apart (Undo) is no longer applied; the songs the rule allows go back, none when
   the bonus album's row is gone.
 
@@ -65,9 +69,9 @@ from music_app.services.musicbrainz_evidence import fold
 
 @dataclass(frozen=True)
 class Step:
-    """What the pass does with one record: ``kind`` (join, again, follow, end, apart or back), the record's bonus
-    album, the songs that move (to the main album for a join or again, to ``target_key`` for a follow, else back to
-    the bonus album) and the reason a join ends."""
+    """What the pass does with one record: ``kind`` (join, again, follow, superseded, end, apart or back), the
+    record's bonus album, the songs that move (to the main album for a join or again, to ``target_key`` for a follow,
+    else back to the bonus album) and the reason a join ends."""
 
     kind: str
     bonus_key: str
@@ -78,6 +82,7 @@ class Step:
 
 def bonus_join_steps(records: Iterable[Mapping[str, object]]) -> list[Step]:
     steps: list[Step] = []
+    records = list(records)
     followed: set[tuple[str, int]] = set()  # The discs these steps put on an album.
     for record in records:
         bonus_key, main_key = str(record["bonus_album_key"]), str(record.get("main_album_key") or "")
@@ -85,7 +90,9 @@ def bonus_join_steps(records: Iterable[Mapping[str, object]]) -> list[Step]:
         away = [song for song in songs if song.get("current_key") != bonus_key]
         row = record.get("joined_row_id")
         on_row = [song for song in away if row is not None and song.get("current_album_id") == row]
-        if record["state"] != "joined":
+        if record["state"] == "joined" and _later_join(record, records):
+            steps.append(Step("superseded", bonus_key, (), "album_changed"))
+        elif record["state"] != "joined":
             if record.get("applied"):
                 back = _ids(on_row)
                 steps.append(Step("back", bonus_key, back if record.get("bonus_exists") else ()))
@@ -111,9 +118,36 @@ def bonus_join_steps(records: Iterable[Mapping[str, object]]) -> list[Step]:
             steps.append(Step("end", bonus_key, back if record.get("bonus_exists") else (), "album_changed"))
         elif not record.get("main_exists"):
             steps.append(Step("apart", bonus_key, (), "album_changed"))
-        elif _as_decided(record, songs) and not away and not record.get("choices_differ"):
+        elif _joins_now(record):
             steps.append(Step("join", bonus_key, tuple(sorted(int(song["track_id"]) for song in songs))))
     return steps
+
+
+def _joins_now(record: Mapping[str, object]) -> bool:
+    """Whether the pass applies the decided join now."""
+    songs = list(record.get("bonus_songs") or [])
+    return bool(record["state"] == "joined" and not record.get("applied") and record.get("main_exists")
+                and _as_decided(record, songs) and not record.get("choices_differ")
+                and all(song.get("current_key") == record["bonus_album_key"] for song in songs))
+
+
+def _later_join(record: Mapping[str, object],
+                records: Iterable[Mapping[str, object]]) -> Mapping[str, object] | None:
+    """The join that took over all songs of the applied ``record``: of the same main album, applied after it (also
+    one the user takes apart now) or applied by this pass; the latest of several."""
+    if not record.get("applied"):
+        return None
+    songs = set(record.get("bonus_track_ids") or [])
+    later = [other for other in records
+             if other is not record and songs and other.get("main_album_key") == record.get("main_album_key")
+             and songs <= set(other.get("bonus_track_ids") or [])
+             and (_joins_now(other) or other.get("applied") and _applied_order(other) > _applied_order(record))]
+    return max(later, key=lambda other: (not other.get("applied"), _applied_order(other)), default=None)
+
+
+def _applied_order(record: Mapping[str, object]) -> tuple[float, int]:
+    applied_at = record.get("applied_at")
+    return (applied_at.timestamp() if applied_at else 0.0, int(record.get("id") or 0))
 
 
 def _on_a_part(song: Mapping[str, object], main_key: str) -> bool:
@@ -154,7 +188,8 @@ def _as_decided(record: Mapping[str, object], songs: list[Mapping[str, object]])
 # its own songs (without those of any join applied to it), whether one has a file, and whether the two albums hold
 # user choices that differ.
 # Keyed: the given albums by id, their records by the primary key and by album_bonus_joins_main_album_idx (one arm
-# each), then each record's albums and their tracks.
+# each), then each record's albums and their tracks. With a given bonus album's record come the applied joins of its
+# main album that name one of its songs: the same songs joined before, under another title.
 def _records_sql() -> str:
     from music_app.services.album_bonus_joins import disc_of_release_sql
     from music_app.services.album_part_carry_over import CHOICES_DIFFER_SQL
@@ -172,9 +207,17 @@ with given as materialized (
   select found.bonus_album_key from given cross join lateral (
     select joins.bonus_album_key from library.album_bonus_joins joins
     where joins.library_id = %(library_id)s and joins.main_album_key = given.album_key offset 0) found
+  union
+  select found.bonus_album_key from given cross join lateral (
+    select others.bonus_album_key
+    from library.album_bonus_joins joins
+    join library.album_bonus_joins others
+      on others.library_id = joins.library_id and others.main_album_key = joins.main_album_key
+     and others.applied_at is not null and others.bonus_track_ids && joins.bonus_track_ids
+    where joins.library_id = %(library_id)s and joins.bonus_album_key = given.album_key offset 0) found
 )
 select joins.id, joins.bonus_album_key, joins.main_album_key, joins.state, joins.reason, joins.bonus_track_ids,
-  joins.bonus_signature, joins.main_signature, joins.applied_at is not null as applied,
+  joins.bonus_signature, joins.main_signature, joins.applied_at is not null as applied, joins.applied_at,
   joins.bonus_disc, joins.main_track_ids, {disc_of_release_sql()} as disc_of_release,
   main.id as main_album_id, main.id is not null as main_exists, main.title as main_title,
   coalesce(joins.main_album_id, main.id) as joined_row_id,
@@ -423,6 +466,10 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         retire_vacated_local_albums(connection, [
             vacated for step in steps if step.kind in ("end", "back")
             for vacated in _left_empty(records[step.bonus_key], step)] + [
+            # The songs' album before they were joined under another title: its ratings follow them.
+            (int(records[step.bonus_key]["bonus_album_id"]), _songs_album(_later_join(
+                records[step.bonus_key], records.values())))
+            for step in steps if step.kind == "superseded" and records[step.bonus_key].get("bonus_album_id")] + [
             # A part album of the main album that gave a standing join its songs back.
             (int(song["current_album_id"]), int(records[step.bonus_key]["main_album_id"]))
             for step in steps if step.kind == "again" for song in records[step.bonus_key].get("bonus_songs") or []
@@ -500,6 +547,11 @@ def name_main_songs(connection: Any, library_id: int, after: int, last: int) -> 
     return len(own)
 
 
+def _songs_album(record: Mapping[str, object]) -> int:
+    """The album a join's songs are on after the pass: its main album, or its bonus album once taken apart."""
+    return int(record["main_album_id" if record["state"] == "joined" else "bonus_album_id"])
+
+
 def _left_empty(record: Mapping[str, object], step: Step) -> list[tuple[int, int | None]]:
     """The albums a join no longer applied may have left empty, each with the album its ratings follow: for the
     bonus album the one album all its songs are on (none when no song of it exists any more; the row is left out,
@@ -522,8 +574,8 @@ def songs_text(count: int, *, full_disc: bool = False) -> str:
 
 def _history_entry(step: Step, record: Mapping[str, object]) -> dict[str, object] | None:
     """The step's Log History line: a join, or an applied join the pass ended; None for a join never applied, one
-    whose songs are gone with their files, songs put on their main album again, and the user's Undo, which writes
-    its own. The files are named in the order of their songs."""
+    whose songs are gone with their files, songs put on their main album again or joined
+    once more since, and the user's Undo, which writes its own. The files are named in the order of their songs."""
     from music_app.services import musicbrainz_history as history
     from music_app.services.album_bonus_joins import is_full_disc
     from music_app.services.musicbrainz_history_undo import ref

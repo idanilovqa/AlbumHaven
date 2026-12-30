@@ -6,6 +6,7 @@
 //   labels' size, then a "…" pill for the others and none when all fit. The "…" opens the rest as an overlay: nothing on the page moves.
 // - On a desktop a card's genres sit on its tracks line, between the track count and the length, so a card with
 //   genres is as tall as one without.
+// - Every genre label reads in lower case, however the genre is stored ("Progressive Rock", "IDM").
 // - Genres are the release group's genres, then its tags that a stored, reviewed class calls a genre. Moods and tags
 //   never classified are not shown.
 // - On a phone grid the genres sit on the card's bottom line, left of the length, or for a whole row of cards on a line
@@ -13,7 +14,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { GenrePills } from '../poms/genrePills.js';
 import {
-  GENRE_PILLS_ARTIST, GENRE_TAG, MANY_GENRES, MOOD_TAG, ONE_GENRE, SIX_SHORT_GENRES, UNCLASSIFIED_TAG,
+  GENRE_PILLS_ARTIST, GENRE_TAG, MANY_GENRES, MOOD_TAG, ONE_GENRE, SIX_SHORT_GENRES, STORED_SIX_SHORT_GENRES, UNCLASSIFIED_TAG,
   removeGenrePillsFixture, seedGenrePillsFixture,
 } from '../helpers/genrePillsFixture.js';
 
@@ -161,12 +162,14 @@ test.describe('FTC-GENRE-PILLS-003 desktop genres that all fit', () => {
       test.setTimeout(300000);
       const pills = new GenrePills(page);
       try {
-        const { many: album } = await seedGenrePillsFixture({ firstGenres: SIX_SHORT_GENRES });
+        const { many: album } = await seedGenrePillsFixture({ firstGenres: STORED_SIX_SHORT_GENRES });
 
         await stepLogger.step('Open Album Details of an album with six short genres', async () => {
           await galleryActions.goto(ARTIST_URL);
           await galleryActions.waitForGalleryReady();
           await galleryActions.waitForAlbumVisible(album);
+          // The first genre is stored in capitals ("IDM"); its label reads in lower case.
+          expectCardLine(await pills.readList(pills.card(album)), SIX_SHORT_GENRES);
           await galleryActions.clickAlbumDetailsByAlbumName(album);
           await trackModalActions.waitForLoadedSummary();
           await expect(pills.albumDetailsHeaderGenres).toBeVisible();

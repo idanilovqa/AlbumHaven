@@ -52,6 +52,8 @@ export class GenrePills {
     return this.list(scope).evaluate((list) => {
       if (!list.isConnected) return null;
       const shown = (element) => !element.hidden && element.getBoundingClientRect().width > 0;
+      // The text as drawn: innerText follows a style's capitals, textContent does not.
+      const drawnText = (element) => element.innerText.replace(/\s+/g, ' ').trim();
       const pills = [...list.querySelectorAll(':scope > .ui-metadata-pill:not([data-metadata-pill-more])')].filter(shown);
       const more = list.querySelector(':scope > [data-metadata-pill-more]');
       const popover = list.querySelector(':scope > .ui-metadata-pill-popover');
@@ -60,7 +62,7 @@ export class GenrePills {
         return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, height: rect.height };
       };
       return {
-        pills: pills.map((pill) => pill.textContent.trim()),
+        pills: pills.map(drawnText),
         tops: pills.map((pill) => Math.round(pill.getBoundingClientRect().top)),
         compact: pills.every((pill) => pill.classList.contains('ui-metadata-pill--compact')),
         // Album Details: the size of the header's own labels.
@@ -71,7 +73,7 @@ export class GenrePills {
           && pill.getBoundingClientRect().right <= list.getBoundingClientRect().right + 0.5),
         hasMore: Boolean(more),
         more: more && shown(more) ? more.textContent.trim() : null,
-        popover: popover ? [...popover.querySelectorAll('.ui-metadata-pill')].map((pill) => pill.textContent.trim()) : null,
+        popover: popover ? [...popover.querySelectorAll('.ui-metadata-pill')].map(drawnText) : null,
         popoverBox: popover ? box(popover) : null,
         box: box(list),
       };

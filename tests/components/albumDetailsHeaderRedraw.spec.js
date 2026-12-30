@@ -1,5 +1,5 @@
 // Album Details opens from the gallery's copy and is drawn again when its details answer. An unchanged header keeps
-// its elements (Close stays under the pointer), and a "…" genre list the user opened stays open, in place.
+// its elements. A changed one is written again around its buttons (Close stays under the pointer), and a "…" genre list the user opened stays open, in place.
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
@@ -112,21 +112,24 @@ test('an unchanged header with genres keeps Close and an open genre list when th
 for (const [name, album, changes, title] of [
   // As wide as the old year: the genres follow the title on its line, so a longer title would move them.
   ['whose year changed', card, { year: '2003' }, '2003'],
-  // Its source badge is drawn in the header and moved onto the art, so its header is always rebuilt.
   // A card without its tracks opens on a loading header.
   ['after the loading header', { ...card, preview_only: true, tracks: [] }, {}, 'Sample Album'],
+  // Its source badge is drawn in the header and moved onto the art, so its header is always written again.
   ['of a Hoard album', { ...card, library_root_category: 'hoard' }, {}, 'Sample Album'],
 ]) {
   test(`the rebuilt header ${name} keeps the open genre list, its place and its focus`, async ({ page }) => {
     const details = await openFromCard(page, album);
     const close = await details.close.elementHandle();
+    const drawnTitle = await details.title.elementHandle();
     await details.more.click();
     const before = await boxes(details);
 
     await details.answer(changes);
 
     await expect(details.title).toContainText(title);
-    expect(await close.evaluate((element) => element.isConnected), 'the header was rebuilt').toBe(false);
+    expect(await drawnTitle.evaluate((element) => element.isConnected), 'the header was written again').toBe(false);
+    expect(await close.evaluate((element) => element.isConnected), 'Close keeps its element').toBe(true);
+    await expect(details.close).toHaveCount(1);
     await expect(details.popover).toBeVisible();
     expect(await details.popover.locator('.ui-metadata-pill').allTextContents()).toEqual(GENRES.slice(await shownGenres(details)));
     expect(await boxes(details)).toEqual(before);

@@ -454,6 +454,26 @@ test('a further page takes its place in the list on screen, and one that cannot 
   assert.equal(lists, 2, 'the pages went into the list on screen; only the message drew the tab again');
 });
 
+test('on a phone, where the page around Settings scrolls, a review opens at its top and Back returns to the list\'s place', async () => {
+  const context = loadContext({
+    'GET /api/contributions?view=open': { body: { items: [row(4), row(5)], next: null, counts: { add_release: 2 }, most_counted: 1000 } },
+    'GET /api/contributions/4': { body: { ...row(4), chosen_fields: null, draft: RELEASE_DRAFT } },
+  });
+  const { els } = context;
+  const outlet = { scrollTop: 0 };
+  els.overlay.classList = { contains: (name) => name === 'is-mobile-page' };
+  context.document.getElementById = (id) => (id === 'mobile-page-outlet' ? outlet : null);
+  await context.loadUtilityContributions();
+  outlet.scrollTop = 310;
+  context.handleContributionEvent(click({ 'data-contribution-review': '4' }));
+  await settle();
+  assert.equal(outlet.scrollTop, 0);
+  assert.match(els.detail.innerHTML, /value="Quiet Tide"/);
+  outlet.scrollTop = 120;
+  context.handleContributionEvent(click({ 'data-contribution-back': '1' }));
+  assert.equal(outlet.scrollTop, 310);
+});
+
 test('from Problematic Files the tab is on screen at the click, before the server has answered anything', async () => {
   const answers = {};
   const waits = (name) => () => new Promise((resolve) => { answers[name] = resolve; });

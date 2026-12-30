@@ -510,20 +510,166 @@ def test_every_kind_of_the_list_is_tried_here():
         ("holds_correction_decision", "approved change")}  # it has a case of its own
 
 
+# What a new album does not get when the songs went to several: each is matched again by itself, and the tags took the
+# album apart.
+_ENDS_WITH_A_SPLIT = {"release picked by hand", "MusicBrainz lacks it", "kept together"}
+# One of the new albums gets it: the one with the song, with the disc, or with the most songs.
+_OF_ONE_ALBUM = {"tag exception on a song", "folder named for a move", "disc rating", "another album is its version"}
+
+
 @sets
-def test_live_what_no_album_gets_is_named_kind_by_kind(watcher_repair_inventory, held):  # noqa: F811
-    """The songs go to two albums. Whatever neither of them holds afterwards is named in Log History, and nothing
-    else is. Not decided yet: whether each of the albums gets a copy of the choices about the whole album instead."""
+def test_live_each_of_two_albums_gets_the_choices_about_the_whole_album(watcher_repair_inventory, held):  # noqa: F811
     fixture = watcher_repair_inventory
     songs, album, kinds = _with_choices(fixture, held)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.execute(_SEPARATE, album)
     first, second = _retagged(songs, {})
 
-    fixture.seed({**first, "album": "Lantern Fields"}, {**second, "album": "Harbour Lights"})
+    fixture.seed({**first, "album": "Lantern Fields", "disc_number": 1},
+                 {**second, "album": "Harbour Lights", "disc_number": 2})
 
     one, other = _album_of(fixture, first["path"]), _album_of(fixture, second["path"])
-    lost = set(_lost(fixture, one, kinds)) & set(_lost(fixture, other, kinds))
+    assert one["album_id"] != other["album_id"]
+    ended = _ENDS_WITH_A_SPLIT & set(kinds)
+    assert set(_lost(fixture, one, kinds)) == ended | ({"another album is its version"} & set(kinds)), (
+        "both hold one song, so the other album is a version of the first by name")
+    assert set(_lost(fixture, other, kinds)) == ended | (_OF_ONE_ALBUM - {"another album is its version"}) & set(kinds)
+    assert sorted(_dropped(fixture)) == sorted([
+        '"missing from MusicBrainz" mark, "keep together" mark dropped: no single album took its files.',
+        "Separate release mark dropped: the album's name changed."])
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        jobs = connection.execute("""select state from ops.metadata_enrichment_jobs
+            where job_kind = 'musicbrainz_album_releases' and reason = 'album_split'""").fetchall()
+        assert connection.execute("""select 1 from ops.log_history_events
+            where payload ->> 'event_type' = 'album_rating_dropped'""").fetchall() == []
+    # An artist MusicBrainz knows is asked; here that is the artist picked by hand.
+    assert [job["state"] for job in jobs] == (["queued"] if held == "matched" else [])
+
+
+def test_live_a_new_albums_own_choices_stay_and_the_other_new_album_gets_the_old_ones(
+        watcher_repair_inventory):  # noqa: F811
+    """One song joins an album with a cover and a rating of its own, the other one goes to a new album."""
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    third = {**fixture.entry("Owner/Lantern Fields/03.flac", album="Lantern Fields"), "track_number": 3}
+    fixture.seed(*songs, third)
+    _store(fixture, _album_of(fixture, songs[0]["path"]), ["cover from the web", "album rating"])
+    joined = _album_of(fixture, third["path"])
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""update library.local_albums set metadata = metadata || jsonb_build_object(
+            'cover_selection_origin', 'user', 'cover_selection_provenance', 'explicit',
+            'remote_cover_url', 'https://covers.example/own.jpg')
+            where id = %(album_id)s""", joined)
+        connection.execute("""insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
+            values (%(account_id)s, %(library_id)s, %(album_key)s, 3, 'user')""", joined)
+    first, second = _retagged(songs, {})
+
+    fixture.seed({**first, "album": "Lantern Fields"}, {**second, "album": "Harbour Lights"}, third)
+
+    assert _album_of(fixture, first["path"])["album_id"] == joined["album_id"]
+    assert _lost(fixture, _album_of(fixture, second["path"]), ["cover from the web", "album rating"]) == []
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        own = connection.execute("""select albums.metadata ->> 'remote_cover_url' as cover, ratings.rating
+            from library.local_albums albums join app.album_ratings ratings
+              on ratings.library_id = albums.library_id and ratings.album_key = albums.album_key
+            where albums.id = %(album_id)s""", joined).fetchone()
+        ratings = [row["message"] for row in connection.execute(
+            """select payload ->> 'message' as message from ops.log_history_events
+               where payload ->> 'event_type' = 'album_rating_dropped'""").fetchall()]
+    assert (own["cover"], own["rating"]) == ("https://covers.example/own.jpg", 3)
+    assert _dropped(fixture) == ["Cover dropped: the album its files joined has its own."]
+    assert ratings == ["Rating 8 dropped: 3 stayed on the album its files joined."]
+
+
+@pytest.mark.parametrize(("folder", "holds"), [
+    ("Quiet Harbour", ["first"]),
+    ("Quiet Harbour/Scans", ["first"]),
+    ("Elsewhere/Pictures", ["first", "second"]),
+], ids=["beside_the_first_song", "in_a_folder_of_scans_beside_it", "beside_no_song"])
+def test_live_a_picture_file_picked_for_a_split_album_goes_to_the_album_whose_songs_lie_with_it(
+        watcher_repair_inventory, folder, holds):  # noqa: F811
+    """Two albums in two folders were one by their tags. The front cover and the further picture the user picked are files:
+    they are the choice of the album they lie with, and of both where they lie with neither. Neither is lost."""
+    fixture = watcher_repair_inventory
+    songs = [{**fixture.entry(f"Owner/{name}/0{number}.flac", album="Quiet Harbour"), "track_number": number}
+             for number, name in ((1, "Quiet Harbour"), (2, "Harbour Lights"))]
+    fixture.seed(*songs)
+    album = _album_of(fixture, songs[0]["path"])
+    assert _album_of(fixture, songs[1]["path"])["album_id"] == album["album_id"]
+    pictures = Path(songs[0]["path"]).parent.parent / folder
+    pictures.mkdir(parents=True, exist_ok=True)
+    front, back = pictures / "chosen.jpg", pictures / "back.jpg"
+    for picture in (front, back):
+        picture.write_bytes(b"picture fixture")
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_CHOICES["cover from the folder"][0], {**album, "picture": str(front)})
+        connection.execute("""insert into library.local_album_additional_artworks (album_id, slot, source_kind, cover_path,
+              selected_by_account_id) values (%(album_id)s, 1, 'local', %(back)s, %(account_id)s)""", {**album, "back": str(back)})
+    first, second = _retagged(songs, {})
+
+    fixture.seed({**first, "album": "Lantern Fields"}, {**second, "album": "Harbour Lights"})
+
+    parts = {"first": _album_of(fixture, first["path"]), "second": _album_of(fixture, second["path"])}
+    assert parts["first"]["album_id"] != parts["second"]["album_id"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        held = {name: connection.execute("""select library.cover_is_chosen(albums.metadata) as chosen,
+                  albums.cover_path is not distinct from %(front)s as front,
+                  exists (select 1 from library.local_album_additional_artworks art
+                          where art.album_id = albums.id and art.cover_path = %(back)s) as back
+                from library.local_albums albums where albums.id = %(album_id)s""",
+                                         {**part, "front": str(front), "back": str(back)}).fetchone()
+                for name, part in parts.items()}
+    assert {name: (row["chosen"], row["front"], row["back"]) for name, row in held.items()} == {
+        name: (name in holds,) * 3 for name in parts}
+    assert _dropped(fixture) == [], "what lies with one album is no choice the other lost"
+
+
+def test_live_a_picked_file_goes_to_the_other_album_when_the_one_it_lies_with_has_its_own_choice(
+        watcher_repair_inventory):  # noqa: F811
+    """The first song joins an album whose cover the user chose too. The file lies with it, but the choice is not lost: the
+    other new album shows it, and Log History names what the first one did not take."""
+    fixture = watcher_repair_inventory
+    songs = [{**fixture.entry(f"Owner/{name}/0{number}.flac", album="Quiet Harbour"), "track_number": number}
+             for number, name in ((1, "Quiet Harbour"), (2, "Harbour Lights"))]
+    third = {**fixture.entry("Owner/Lantern Fields/03.flac", album="Lantern Fields"), "track_number": 3}
+    front = Path(songs[0]["path"]).parent / "chosen.jpg"
+    front.write_bytes(b"picture fixture")
+    fixture.seed(*songs, third)
+    joined = _album_of(fixture, third["path"])
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_CHOICES["cover from the folder"][0], {**_album_of(fixture, songs[0]["path"]), "picture": str(front)})
+        connection.execute("update library.local_albums set metadata = metadata || %s where id = %s",
+                           (Jsonb(_web_cover("own", chosen=True)), joined["album_id"]))
+    first, second = _retagged(songs, {})
+
+    fixture.seed({**first, "album": "Lantern Fields"}, {**second, "album": "Harbour Lights"}, third)
+
+    assert _album_of(fixture, first["path"])["album_id"] == joined["album_id"]
+    other = _album_of(fixture, second["path"])
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        shown = {row["id"]: row for row in connection.execute(
+            """select id, cover_path, metadata ->> 'remote_cover_url' as url, library.cover_is_chosen(metadata) as chosen
+               from library.local_albums where id = any(%s)""", ([joined["album_id"], other["album_id"]],)).fetchall()}
+    assert (shown[joined["album_id"]]["url"], shown[joined["album_id"]]["chosen"]) == ("https://covers.example/own.jpg", True)
+    assert (shown[other["album_id"]]["cover_path"], shown[other["album_id"]]["chosen"]) == (str(front), True)
+    assert _dropped(fixture) == _COVER_DROPPED
+
+
+@sets
+def test_live_what_no_album_gets_is_named_kind_by_kind(watcher_repair_inventory, held):  # noqa: F811
+    """The songs lose their album title and are on no album. Whatever is gone is named in Log History, and nothing
+    else is."""
+    fixture = watcher_repair_inventory
+    songs, album, kinds = _with_choices(fixture, held)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(_SEPARATE, album)
+
+    fixture.seed(*_retagged(songs, {"album": ""}))
+
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select 1 from library.local_albums where id = %(album_id)s",
+                                  album).fetchall() == []
+    lost = set(_lost(fixture, album, kinds))
     said = " ".join(_dropped(fixture)).casefold()
     wrong = {name: "not named" if gone else "named, but not lost" for _holds, choices, name in _NAMED
              if choices and (gone := bool(lost & set(choices))) != (name.casefold() in said)}
@@ -788,7 +934,7 @@ def test_live_an_approval_that_does_not_name_its_song_waits_again(watcher_repair
         "Approved change not written: the album's tags changed. It waits for approval again."]
 
 
-def test_live_a_rename_costs_one_read_more_without_a_choice_and_is_timed(
+def test_live_a_rename_costs_two_statements_without_a_choice_and_is_timed(
         watcher_repair_inventory, monkeypatch):  # noqa: F811
     """Fifteen albums whose title changes outside the app, with and without a cover and a rating chosen: the
     statements the retirement sends, and its time, as a warning in the run's report."""
@@ -834,4 +980,4 @@ def test_live_a_rename_costs_one_read_more_without_a_choice_and_is_timed(
             times[chosen].append(sum(spent))
     warnings.warn("retirement of one renamed album, median ms: " + ", ".join(
         f"{chosen} {statistics.median(values):.2f}" for chosen, values in times.items()))
-    assert counts == {"nothing": {3}, "cover and rating": {7}}
+    assert counts == {"nothing": {2}, "cover and rating": {7}}

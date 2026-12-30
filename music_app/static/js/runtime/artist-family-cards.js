@@ -75,8 +75,11 @@ function buildGalleryFamilyOtherCardsHtml() {
     family.pending ? 'Some of this family is still being looked up.' : '',
     family.cut ? 'This family is larger than the list. The rest is on MusicBrainz.' : '',
   ].filter(Boolean).map((message) => buildOnPageAlertHtml({ severity: 'info', role: 'status', message })).join('');
+  // A band more members connect comes first; the sort keeps the server's order among equals.
+  const remote = others.filter((card) => !card.in_library)
+    .map((card) => ({ card, connections: (card.reasons || []).length }))
+    .sort((left, right) => right.connections - left.connections)
+    .map(({ card }) => card);
   return section('In your library, no albums in this view', others.filter((card) => card.in_library))
-    // A band more members connect comes first; the sort keeps the server's order among equals.
-    + section('Not in your library', others.filter((card) => !card.in_library)
-      .sort((left, right) => (right.reasons || []).length - (left.reasons || []).length)) + notes;
+    + section('Not in your library', remote) + notes;
 }

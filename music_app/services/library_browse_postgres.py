@@ -32,6 +32,7 @@ from music_app.routes.api_rules_helpers import (
 from music_app.services.album_bonus_joins import joined_disc_titles_sql
 from music_app.services.album_local_extras import BONUS_FROM_ANOTHER_EDITION_SECTION, LOCAL_EXTRAS_SECTION
 from music_app.services.album_ratings_postgres import PostgresAlbumRatingsService
+from music_app.services.album_types_postgres import ALBUM_TYPE_COLUMN, type_fields
 from music_app.services.artist_family_cards import artist_family_payload, family_with_all_albums
 from music_app.services.credited_guests import GUEST_CREDITS_CTE, GUEST_TARGET_ARTISTS_SQL, credited_guest_albums
 from music_app.services.artist_family_links import (
@@ -3022,6 +3023,9 @@ class PostgresLibraryBrowseRepository:
         # Every MusicBrainz and Discogs block below, read in one statement.
         musicbrainz = _album_musicbrainz_detail(connection, first_row_payload.get("album_id"),
                                                 credit_keys=_album_track_credit_keys(detail_album))
+        # The header's type is the stored one: a type the user chose is there the next time the album opens.
+        if album_type := musicbrainz.get("type"):
+            detail_album.update(type_fields(album_type))
         musicbrainz_artist = _album_musicbrainz_artist(connection, first_row_payload.get("album_id"),
                                                        detail=musicbrainz)
         if musicbrainz_artist:
@@ -12122,7 +12126,7 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
     """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
     {"artist", "release", "pages", "series", "shown", "credit_galleries", "discogs", "discogs_shown", "web_pages", "songs", "machine_title",
     "title_languages",
-    "problems"}, each None when the album has none.
+    "problems", "type"}, each None when the album has none.
     ``credit_galleries`` names the gallery of each name its tracks credit (``credit_keys``, and the matched
     release's one-artist track credits), by artist key, or by MusicBrainz artist for a corrected track's.
     Kept on one plan by the setting ``_load_album_detail_rows`` makes for the page's transaction."""
@@ -12138,7 +12142,7 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
                               " (select artist_id from library.local_albums where id = %(album_id)s)")
         + "," + _ALBUM_DECISION_CTE + "," + ALBUM_TRACKS_CTE + f"""
         select detail.* from (
-          select {_ALBUM_ARTIST_COLUMN} as artist, {_ALBUM_RELEASE_COLUMN} as release,
+          select {ALBUM_TYPE_COLUMN} as type, {_ALBUM_ARTIST_COLUMN} as artist, {_ALBUM_RELEASE_COLUMN} as release,
                  {_ALBUM_PAGES_COLUMN} as pages, {_ALBUM_SERIES_COLUMN} as series,
                  {shown_rows_column_sql()} as shown, {_ALBUM_CREDIT_GALLERIES_COLUMN} as credit_galleries,
                  {_ALBUM_DISCOGS_COLUMN} as discogs, {_ALBUM_DISCOGS_SHOWN_COLUMN} as discogs_shown,
@@ -12149,7 +12153,7 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
           from library.local_albums album
           where album.id = %(album_id)s
         ) detail
-        where coalesce(detail.artist, detail.release, detail.pages, detail.series, detail.shown,
+        where coalesce(detail.type, detail.artist, detail.release, detail.pages, detail.series, detail.shown,
                        detail.credit_galleries, detail.discogs, detail.discogs_shown, detail.web_pages,
                        detail.songs, detail.machine_title, detail.problems) is not null
         """,

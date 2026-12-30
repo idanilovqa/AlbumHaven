@@ -4624,24 +4624,10 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/gallery-lane-drag.js#autoScroll",
-      "action": "requestAnimationFrame timers installed by autoScroll",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/gallery-lane-drag.js#autoScroll:timer:requestAnimationFrame"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/gallery-lane-drag.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:runtime/gallery-lane-drag.js#bindGalleryLaneDrag",
       "action": "Drag a card between the section editor's lanes by mouse, pen or touch",
       "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#begin:timer:requestAnimationFrame",
         "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:abort",
         "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:click",
         "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:contextmenu",
@@ -4652,7 +4638,8 @@
         "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:pointermove",
         "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:pointerup",
         "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:touchmove",
-        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:timer:setTimeout"
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:timer:setTimeout",
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#frame:timer:requestAnimationFrame"
       ],
       "owners": [
         "music_app/static/js/runtime/gallery-lane-drag.js"
@@ -4669,9 +4656,9 @@
       },
       "budgets": {
         "domMutations": 237,
-        "domQueries": 51,
+        "domQueries": 2,
         "nodesCreated": 1,
-        "animationFrames": 1,
+        "animationFrames": 3,
         "timers": 0
       },
       "growth": {
@@ -4679,9 +4666,9 @@
         "largeMinusSmallMax": 0
       },
       "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-section-editor-bounded.test.js",
-      "testIdentity": "bounded interaction: a lane drag marks each lane once at its start and end, and a move reads one point",
+      "testIdentity": "bounded interaction: a lane drag marks each lane once at its start and end, and a frame reads one point however many moves it had",
       "performanceTargets": [],
-      "rollback": "Test-only contract; a drag marks its target lanes once when it starts and once when it ends, and each move reads the one point under the pointer. The lanes are at most an artist's 100 subsections and 16 fixed sections."
+      "rollback": "Test-only contract; a drag marks its target lanes once when it starts and once when it ends, and a frame reads the one point under the pointer, however many moves it had; the drop reads it once more. The lanes are at most an artist's 100 subsections and 16 fixed sections."
     },
     {
       "id": "js:runtime/gallery-main-components.js#bindMetadataPillListReveal",
@@ -10533,13 +10520,33 @@
         "js:music_app/static/js/runtime/song-info.js#openSongInfo:event:input"
       ],
       "owners": [
+        "music_app/static/js/runtime/problematic-detail-builders.js",
         "music_app/static/js/runtime/song-info.js"
       ],
       "rules": [
+        "BI-01",
         "BI-03"
       ],
       "workClass": "constant",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 0,
+        "domQueries": 7,
+        "domMutations": 2,
+        "nodesCreated": 1
+      },
+      "growth": {
+        "metric": "domQueries",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/song-info.test.js",
+      "testIdentity": "bounded interaction: typing in the link field redraws only its own badge, however many versions the song shows",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; an input already redraws one badge of the field it was typed into. Reverting returns this entry to static proof, which the guard rejects for its input listener."
     },
     {
       "id": "js:runtime/song-info.js#proposeSongInfoTags",

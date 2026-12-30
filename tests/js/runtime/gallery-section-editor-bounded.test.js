@@ -35,35 +35,44 @@ async function dragAcross(laneCount) {
   card.closest = () => card;
   let over = null;
   let dropped = null;
+  let nextFrame = null;
+  const runFrame = () => { const frame = nextFrame; nextFrame = null; frame(); };
   const context = vm.createContext({
     setTimeout: () => { counter.count('timers'); }, clearTimeout() {},
-    requestAnimationFrame: () => { counter.count('animationFrames'); }, cancelAnimationFrame() {},
+    requestAnimationFrame: (frame) => { counter.count('animationFrames'); nextFrame = frame; }, cancelAnimationFrame() { nextFrame = null; },
     document: { elementFromPoint: () => { counter.count('domQueries'); return { closest: () => over }; } },
   });
   load(context, 'gallery-lane-drag.js');
   const root = eventRoot({ append() { counter.count('nodesCreated'); }, scrollTop: 0, getBoundingClientRect: () => ({ top: 0, bottom: 600 }) });
   context.bindGalleryLaneDrag(root, { targets: () => lanes, drop: (_card, lane) => { dropped = lane; }, signal: { addEventListener() {} } });
   const pointer = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, buttons: 1, target: card, clientY: 300 };
-  let perMove;
+  let moves;
+  let frame;
+  let idleFrame;
   const result = await counter.measure(async () => {
     root.fire('pointerdown', { ...pointer, clientX: 0 });
     root.fire('pointermove', { ...pointer, clientX: 20 });
     over = lanes[1];
-    perMove = await counter.measure(() => {
+    moves = await counter.measure(() => {
       for (let step = 0; step < MOVES; step += 1) root.fire('pointermove', { ...pointer, clientX: 21 + step });
     });
+    frame = await counter.measure(runFrame);
+    idleFrame = await counter.measure(runFrame);
     root.fire('pointerup', pointer);
   });
   assert.equal(dropped, lanes[1]);
-  assert.equal(perMove.domMutations, 1, 'a move marks only the lane it enters');
+  assert.equal(nextFrame, null, 'the drop ends the frames');
+  assert.deepEqual([moves.domQueries, moves.domMutations, moves.animationFrames], [0, 0, 0], 'a move only notes where the pointer is');
+  assert.deepEqual([frame.domQueries, frame.domMutations], [1, 1], 'a frame reads one point and marks only the lane entered');
+  assert.deepEqual([idleFrame.domQueries, idleFrame.domMutations], [0, 0], 'a frame without a move reads and marks nothing');
   return result;
 }
 
-test('bounded interaction: a lane drag marks each lane once at its start and end, and a move reads one point', async () => {
+test('bounded interaction: a lane drag marks each lane once at its start and end, and a frame reads one point however many moves it had', async () => {
   await measureScalePair({
     id: 'js:runtime/gallery-lane-drag.js#bindGalleryLaneDrag',
     small: 5, large: 116,
-    budgets: { domMutations: 237, domQueries: 51, nodesCreated: 1, animationFrames: 1, timers: 0 },
+    budgets: { domMutations: 237, domQueries: 2, nodesCreated: 1, animationFrames: 3, timers: 0 },
     growth: { metric: 'domQueries', largeMinusSmallMax: 0 },
     run: dragAcross,
   });

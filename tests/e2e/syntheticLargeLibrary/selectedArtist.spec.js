@@ -60,6 +60,15 @@ const MAX_SELECTED_ARTIST_VIEW_DATA_RESPONSES = 1;
 const MAX_SELECTED_ARTIST_VIEW_DATA_BYTES = 2 * 1024 * 1024;
 const TAG_TYPING_PROBE = 'perf';
 const COLD_SELECTED_ARTIST = 'Neal Morse';
+// The fixture links these artists by hand. Such links do not come from the relation projection.
+const COLD_SELECTED_FAMILY = Object.freeze([
+  'Cosmic Cathedral',
+  "D'virgilio, Morse & Jennings",
+  'Morse Portnoy George',
+  'Neal Morse & The Resonance',
+  'The Neal Morse Band',
+  'The Prog World Orchestra',
+]);
 const COLD_SELECTED_GALLERY_BUDGET = Object.freeze(
   performanceTimingBudget('selected-artist.coldSelectedGalleryMs'),
 );
@@ -165,7 +174,8 @@ test.describe(`${CASE_ID} synthetic-large selected-artist browse`, () => {
     await stepLogger.step('Keep stale tree rows out of the selected startup view', async () => {
       // The page asks for the complete tree 350 ms after this view shows, so a later look may find it, rightly.
       expect(firstShown.projectionReady).toBe(false);
-      expect(firstShown.treeArtists).toEqual([COLD_SELECTED_ARTIST]);
+      // The family is stored apart from the stale projection, so it shows at once; no other artist does.
+      expect(firstShown.treeArtists?.toSorted()).toEqual([COLD_SELECTED_ARTIST, ...COLD_SELECTED_FAMILY].toSorted());
     });
 
     // Kept for an over-target Home only: its requests, long tasks and frames, and phase marks.

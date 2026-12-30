@@ -288,7 +288,7 @@ def test_a_correction_shown_while_the_albums_job_ends_gets_a_job_of_its_own(seed
         try:
             until = time.monotonic() + 20
             while not rows(url, "select 1 from pg_stat_activity where datname = current_database()"
-                                " and wait_event_type = 'Lock' and query like '%%told as%%'"):
+                                " and wait_event_type = 'Lock' and query like '%%asked as materialized%%'"):
                 assert not shown.done() and time.monotonic() < until, "the correction waits for the ending job's row"
                 time.sleep(0.05)
         finally:

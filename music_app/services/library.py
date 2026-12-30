@@ -566,7 +566,9 @@ def disc_folder_number(path_value: object) -> int | None:
     """The disc number the file's own folder names ("CD1", "Disc 2", "CD3 - Instrumental Tracks"), or None for a
     file in any other folder. Read from the path alone."""
     raw_path = str(path_value or "").strip()
-    match = _DISC_FOLDER_RE.search(Path(os.path.normpath(raw_path)).parent.name) if raw_path else None
+    # A save asks this of every song several times: the path stays text, as a Path object costs many times the search.
+    folder = os.path.basename(os.path.dirname(os.path.normpath(raw_path))) if raw_path else ""
+    match = _DISC_FOLDER_RE.search(folder)
     return int(match.group(1)) if match else None
 
 

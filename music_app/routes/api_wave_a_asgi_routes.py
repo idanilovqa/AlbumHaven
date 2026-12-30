@@ -75,7 +75,7 @@ from music_app.services.library_roots import (
 from music_app.services.library_settings import save_library_settings_and_start_refresh
 from music_app.services.log_history import append_log_history
 from music_app.services.manual_versions import load_manual_version_links, save_manual_version_links
-from music_app.services.metadata import build_text_repairs_for_entry, normalize_exception_value
+from music_app.services.metadata import FILE_ONLY_TAG_FIELDS, build_text_repairs_for_entry, normalize_exception_value
 from music_app.services.stray_fold_decision import decide_committed_folds, decide_stray_folds_for_save
 from music_app.services.tag_editor_folder import load_tag_editor_folder_files
 from music_app.services.move_executor import AlbumMoveError, execute_album_move
@@ -278,6 +278,7 @@ _MEDIA_TAG_EDIT_FIELDS = {
     "disc_subtitle",
     "edition",
     "album_type",
+    *FILE_ONLY_TAG_FIELDS,
 }
 _SELECTED_POSTGRES_MEDIA_WRITE_REFRESH_FIELDS = _STRUCTURAL_EDIT_FIELDS | _MEDIA_TAG_EDIT_FIELDS
 

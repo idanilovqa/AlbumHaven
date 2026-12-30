@@ -2,6 +2,7 @@ from __future__ import annotations
 from collections.abc import Iterator, Mapping, Set as AbstractSet
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import lru_cache
 from pathlib import Path
 import os
 from typing import TYPE_CHECKING
@@ -100,6 +101,8 @@ _OLDEST_UPGRADABLE_SCHEMA_VERSION = 2
 if EasyID3 is not None:
     EasyID3.RegisterTXXXKey("albumrating", "Album Rating")
     EasyID3.RegisterTXXXKey("albumedition", "Album Edition")
+# Tags a save can write that the inventory never reads: Edit Tags takes their old values from the file itself.
+FILE_ONLY_TAG_FIELDS = frozenset({"composer", "lyricist", "musicbrainz_recording_id", "musicbrainz_work_id"})
 _FULL_TAG_TEXT_ALIASES = {
     "talb": "album",
     "tpe2": "albumartist",
@@ -749,6 +752,16 @@ def build_text_repairs_for_entry(entry: dict[str, object]) -> dict[str, str]:
     return repairs
 
 
+@lru_cache(maxsize=1)
+def _register_mp4_keys() -> None:
+    """Before the first easy open, not at import: a start does not pay for mutagen's format modules."""
+    from mutagen.easymp4 import EasyMP4Tags
+
+    EasyMP4Tags.RegisterTextKey("composer", "\xa9wrt")
+    EasyMP4Tags.RegisterFreeformKey("lyricist", "LYRICIST")
+    EasyMP4Tags.RegisterFreeformKey("musicbrainz_workid", "MusicBrainz Work Id")
+
+
 def name_m4a_edition() -> None:
     """Give an M4A's "Album Edition" the easy name an MP3's has. Called before a file is opened with easy names, not
     on import: the format modules load with the first file or the start-up warm-up (preload_tag_formats)."""
@@ -764,6 +777,7 @@ def _open_tag_file(path: Path, *, easy: bool):
     from music_app.services.dsf_tag_file import DSF, EasyDsf
 
     if easy:
+        _register_mp4_keys()
         name_m4a_edition()
     audio = MutagenFile(path, easy=easy)
     if is_apev2_tagged(audio):
@@ -810,6 +824,9 @@ def apply_text_repairs_to_file(path: Path, repairs: dict[str, str]) -> tuple[boo
         "musicbrainz_release_id": "musicbrainz_albumid",
         "musicbrainz_release_group_id": "musicbrainz_releasegroupid",
         "composer": "composer",
+        "lyricist": "lyricist",
+        "musicbrainz_recording_id": "musicbrainz_trackid",
+        "musicbrainz_work_id": "musicbrainz_workid",
     }
 
     changed_fields: list[str] = []
@@ -988,6 +1005,10 @@ def read_editable_tag_values(path: Path, fields: set[str]) -> dict[str, str]:
         "musicbrainz_release_id": "musicbrainz_albumid",
         "musicbrainz_release_group_id": "musicbrainz_releasegroupid",
         "composer": "composer",
+        "lyricist": "lyricist",
+        "musicbrainz_recording_id": "musicbrainz_trackid",
+        "musicbrainz_work_id": "musicbrainz_workid",
+        "isrc": "isrc",
     }
     requested_fields = {str(field) for field in fields}
     unsupported = requested_fields.difference(tag_map).difference(

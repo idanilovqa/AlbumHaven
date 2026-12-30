@@ -1538,6 +1538,10 @@ test('a title in another script shows its translation as a dimmed line of its ow
   assert.match(html, /Mori no Uta<\/span><span class=\\"album-track-table__translation\\">Song of the Forest<\/span><span class=\\"album-track-table__secondary\\"/);
   assert.match(JSON.stringify(row({ titleTranslation: 'Song of the Forest' })), /album-track-table__row--translated/);
   assert.doesNotMatch(JSON.stringify(row({})), /album-track-table__translation|row--translated/);
+  // A machine's translation says that it is one; any other does not.
+  assert.match(JSON.stringify(row({ titleTranslation: 'Song of the Forest', titleTranslationByMachine: true })),
+    /data-machine-translation>Song of the Forest \(machine translation\)<\/span>/);
+  assert.doesNotMatch(html, /machine translation/);
 });
 
 test('a credit line is dimmed, its artist names and "feat." alike, and a featured artist is underlined, in every track table and at every width', () => {

@@ -200,6 +200,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   suite_part: 'Part of a suite',
   // One row per album of an artist the matcher confirmed under another name.
   artist_rename: 'Artist renamed',
+  // Asked for per album in Song info; always waits for approval.
+  track_identity: 'MusicBrainz recording, work and credits',
   // A file with no audio: its track is deleted once approved and written, never automatically.
   broken_file: 'Broken files',
   // A track whose file sits in another album's folder: moved to its release's own folder once the user names where.
@@ -352,7 +354,8 @@ const editsQueueRowId = (row) => `${row.state === 'finished' ? 'finished:' : ''}
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
   total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
-  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc', release: 'Release' };
+  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc', release: 'Release',
+  recording_id: 'Recording ID', work_id: 'Work ID', composer: 'Composer', lyricist: 'Lyricist' };
 // A field's name as rows show it; a field without a name of its own reads as words, never as its key.
 // A release found by research is told from one found by sound, which has the same field.
 const editsQueueFieldLabel = ({ field, kind }) => (kind === 'research_release' ? 'MusicBrainz release' : EDITS_QUEUE_FIELDS[field])

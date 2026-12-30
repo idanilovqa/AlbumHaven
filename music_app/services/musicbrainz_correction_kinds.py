@@ -45,7 +45,7 @@ KINDS = (
     "track_title", "album_title", "track_artist_renamed", "track_artist_joined", "album_artist_renamed",
     "album_artist_joined", "leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
     "original_year", "track_order", "part_number", "disc_track_number", "suite_part",
-    "artist_rename",
+    "artist_rename", "track_identity",
 )
 # An artist the release matcher confirmed under another name (0443): one row per album of the artist, decided or
 # not, renaming its album artist and the track artists under the old name. Always waits for approval.
@@ -1033,7 +1033,9 @@ def _gap_renumbers(album: Mapping[str, object], paired: set[tuple[int, int]]) ->
 # The fields each kind the matcher sends may name; a proposal whose kind does not fit is left out.
 _SENT_KIND_FIELDS = {"original_year": {"year"}, "sequence_title": {"title", "track_number"},
                      "disc_split": {"disc_number", "disc_total"}, "bonus_disc": {"disc_number", "disc_total"},
-                     "track_order": {"track_number", "disc_number"}}
+                     "track_order": {"track_number", "disc_number"},
+                     # A track's recording and work, for the albums the library owner asked for (0561): always waiting.
+                     "track_identity": {"recording_id", "work_id", "composer", "lyricist"}}
 _TAG_FIELDS = frozenset({"album", "album_artist", "title", "artist"})
 _SHOWN_FIELDS = ALBUM_OWN_FIELDS | {"title", "artist", "track_number", "disc_number"}
 # What one song says of the file it is in.

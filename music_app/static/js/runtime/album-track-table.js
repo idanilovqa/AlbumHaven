@@ -206,8 +206,10 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   // apart from the credit line.
   const translation = String(track.titleTranslation || '').trim();
   if (translation) classes.push('album-track-table__row--translated');
+  // A machine's translation (title_translations) says so; one from an edition or from MusicBrainz does not.
+  const byMachine = translation && track.titleTranslationByMachine === true;
   const translationHtml = translation
-    ? `<span class="album-track-table__translation">${escapeHtml(translation)}</span>` : '';
+    ? `<span class="album-track-table__translation"${byMachine ? ' data-machine-translation' : ''}>${escapeHtml(translation)}${byMachine ? ' (machine translation)' : ''}</span>` : '';
   const latinHtml = latin
     ? `<span class="album-track-table__transliteration" data-latin-language="${escapeHtml(track.titleTransliterationLanguage || '')}"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
     : '';

@@ -14,10 +14,10 @@ KEYS = {"ALBUM_HAVEN_CLAUDE_API_KEY_1": "claude-one", "ALBUM_HAVEN_CLAUDE_API_KE
 MODELS = {"claude": "claude-opus-5-6", "openai": "gpt-6.2-sol"}
 
 
-def reply(answer=None, *, outcome=ANSWERED, model="claude-opus-5-6", pages=None, unread=None, seen=(), continuation=None, conversation=None, uses=(), searches=0, queries=(), steps=()):
+def reply(answer=None, *, outcome=ANSWERED, model="claude-opus-5-6", pages=None, unread=None, seen=(), continuation=None, conversation=None, uses=(), searches=0, queries=(), steps=(), cut_text=None):
     pages = pages or {}
     return ResearchReply(outcome=outcome, model=model, answer=answer, pages=pages, unread=unread or {}, uses=tuple(uses), searches=searches, steps=(*(WebStep(query=query) for query in queries), *steps),
-                         seen_urls=frozenset(seen) | frozenset(pages), continuation=continuation, conversation=conversation)
+                         seen_urls=frozenset(seen) | frozenset(pages), continuation=continuation, conversation=conversation, cut_text=cut_text)
 
 
 class FakeProvider:

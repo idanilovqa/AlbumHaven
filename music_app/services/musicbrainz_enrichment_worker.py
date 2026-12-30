@@ -34,6 +34,8 @@ from music_app.services.musicbrainz_release_identity_postgres import (
 )
 from music_app.services.musicbrainz_series_wikipedia import SeriesWikipediaProcessor
 from music_app.services.musicbrainz_series_wikipedia_postgres import SeriesWikipediaPostgresRepository
+from music_app.services.track_identity_postgres import TrackIdentityPostgresRepository
+from music_app.services.track_identity_worker import TrackIdentityProcessor, track_identity_enabled
 
 
 class MusicBrainzEnrichmentWorker:
@@ -226,11 +228,12 @@ class MusicBrainzEnrichmentChain:
     repair while it runs, then the folders of untagged songs, each matched as one release (0952), then the
     loose tracks, each matched by itself (0761), then the Discogs fallback
     for artists MusicBrainz lacks, then the Discogs lookups of single albums (each queued once its
-    artist's albums are decided), then the Wikipedia introductions of the library's series, and last of
-    all every album's best Discogs edition (Delivery 4), in one enrichment queue. While Discogs asks for
-    a rest, its steps are skipped. The library owner's manual lookups (S5) go first: each step gives
-    waiting lookups their job and settles finished lookups, manual album jobs run before the artist
-    backlog, and manual artist jobs lead it by priority.
+    artist's albums are decided), then the Wikipedia introductions of the library's series, then the recordings
+    and works of the albums' tracks (Delivery 5), and last of all every album's best Discogs edition (Delivery
+    4), in one enrichment queue. While Discogs asks for a rest, its steps are skipped. What an open song page
+    asked for goes first, then the library owner's manual lookups (S5): each step gives waiting lookups their
+    job and settles finished lookups, manual album jobs run before the artist backlog, and manual artist jobs
+    lead it by priority.
 
     The Discogs lookups of single albums do not wait for MusicBrainz to go idle: the lane ``discogs_lane`` takes one
     first whenever their queue has entries, and a ``lone_lane`` takes one after each MusicBrainz step. No other
@@ -239,8 +242,9 @@ class MusicBrainzEnrichmentChain:
     def __init__(self, artist_processor, album_processor, fallback_processor=None, lookups=None,
                  now: Callable[[], datetime] | None = None, series_processor=None, decision_passes=None,
                  album_discogs_processor=None, discogs_identity_processor=None, discogs_editions_processor=None,
-                 discogs_rests: Callable[[], bool] | None = None, discogs_lane: str | None = None,
-                 lone_lane: bool = False, loose_tracks_processor=None, untagged_folders_processor=None) -> None:
+                 discogs_rests: Callable[[], bool] | None = None, track_identity_processor=None,
+                 discogs_lane: str | None = None, lone_lane: bool = False, loose_tracks_processor=None,
+                 untagged_folders_processor=None) -> None:
         self._untagged_folders = untagged_folders_processor
         self._loose_tracks = loose_tracks_processor
         self._discogs_lane, self._lone_lane, self._discogs_was_last = discogs_lane, lone_lane, False
@@ -254,11 +258,17 @@ class MusicBrainzEnrichmentChain:
                                 discogs_editions_processor)
         self._discogs_rests = discogs_rests or (lambda: False)
         self._series = series_processor
+        self._track_identity = track_identity_processor
         self._decision_passes = decision_passes
         self._lookups = lookups
         self._now = now or (lambda: datetime.now(timezone.utc))
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
+        if self._track_identity is not None:
+            # A song page somebody has open waits for this answer.
+            result = self._track_identity.process_asked()
+            if result is not None:
+                return result
         if self._lookups is not None:
             self._lookups.advance(observed_at=self._now())
             result = self._albums.process_next(worker_id=worker_id, min_priority=MANUAL_LOOKUP_PRIORITY)
@@ -292,7 +302,7 @@ class MusicBrainzEnrichmentChain:
         if result.get("processed"):
             return self._after_albums(result)
         for idle_step in (self._decision_passes, self._fallback, self._album_discogs, self._discogs_identity,
-                          self._untagged_folders, self._loose_tracks, self._series,
+                          self._untagged_folders, self._loose_tracks, self._series, self._track_identity,
                           self._discogs_editions):
             asks_discogs = idle_step in self._asking_discogs
             if idle_step is not None and not (asks_discogs and self._discogs_rests()):
@@ -354,7 +364,7 @@ class MusicBrainzEnrichmentChain:
         return result
 
 
-def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
+def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object], progress=None):
     repository = MusicBrainzEnrichmentPostgresRepository(config)
     client = MusicBrainzClient(
         base_url=str(config.get("MUSICBRAINZ_BASE_URL") or ""),
@@ -385,6 +395,9 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
         series_processor=SeriesWikipediaProcessor(repository=SeriesWikipediaPostgresRepository(config),
                                                   musicbrainz=client),
         decision_passes=OneTimeDecisionPasses(MusicBrainzReleaseIdentityPostgresRepository(config), client=client),
+        track_identity_processor=TrackIdentityProcessor(repository=TrackIdentityPostgresRepository(config),
+                                                        client=client, progress=progress)
+        if track_identity_enabled(config) else None,
         discogs_lane=lane_ids(worker_id, concurrency)[0], lone_lane=concurrency == 1,
     )
     return MusicBrainzEnrichmentWorker(
@@ -472,7 +485,9 @@ def start_musicbrainz_enrichment_worker(app):
         or not str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
     ):
         return None
-    worker = build_musicbrainz_enrichment_worker(config=config)
+    library_state = getattr(app.state, "library_state", None)
+    worker = build_musicbrainz_enrichment_worker(
+        config=config, **({"progress": library_state.update} if library_state is not None else {}))
     app.state.musicbrainz_enrichment_worker = worker
     worker.start()
     return worker

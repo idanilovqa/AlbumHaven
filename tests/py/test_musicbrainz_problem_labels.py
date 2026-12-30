@@ -44,6 +44,26 @@ def test_only_the_owner_sees_the_labels_and_the_opened_detail_keeps_its_rows():
     assert detail["musicbrainz_correction"]["review_count"] == 2 and detail["tracks"] == []
 
 
+def test_tracks_with_an_unclear_recording_list_the_album_with_each_track_and_why_for_the_owner_only():
+    label = labels.UNCLEAR_RECORDINGS_LABEL
+    tracks = [{"track_id": 31, "disc": 1, "position": 2, "title": "Paper Boats", "reason": "length_conflict"}]
+    release = "11111111-1111-4111-8111-111111111111"
+    [(_id, item)] = labels.labelled_items([], {1: {**_album(1, label), "unclear_tracks": tracks,
+                                                   "unclear_release_mbid": release}})
+
+    assert label in labels.LABELS and item["problem_reasons"] == [label]
+    assert item["musicbrainz_unclear_recordings"] == {
+        "album_key": "key-1", "release_mbid": release, "musicbrainz_url": f"https://musicbrainz.org/release/{release}",
+        "tracks": tracks}
+    assert "musicbrainz_unclear_recordings" not in labels.owner_view(
+        {"key": "key-1", "problem_reasons": ["Missing cover art", label], **item}, False)
+    # Only a real doubt lists an album: an undecided album or a file of several songs is another label's matter.
+    assert set(labels.UNCLEAR_RECORDING_REASONS) == {
+        "title_conflict", "length_conflict", "credit_conflict", "position_unclear", "recording_missing",
+        "provider_exhausted"}
+    assert labels.LABEL_PARAMETERS["unclear"] == label and "%(unclear)s" in labels._ALBUM_LABELS_ROW_SQL
+
+
 def test_missing_track_lengths_list_the_album_with_its_rows_for_the_owner_only():
     remote = labels.REMOTE_INFO_LABEL
     rows = [{"disc_number": 1, "track_number": 2, "title_here": "Two", "length_here": 120, "title_musicbrainz": "II"}]

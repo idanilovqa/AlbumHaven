@@ -22,7 +22,9 @@ from music_app.services.musicbrainz_one_file import FIELDS as ONE_FILE_FIELDS
 # A correction row's field as the Edit Tags field it writes.
 TAG_FIELDS = {"album": "album", "edition": "edition", "album_artist": "album_artist", "title": "title", "artist": "artist",
               "year": "year", "track_number": "track_number", "disc_number": "disc_number",
-              "disc_total": "total_discs", "disc_subtitle": "disc_subtitle"}
+              "disc_total": "total_discs", "disc_subtitle": "disc_subtitle",
+              "recording_id": "musicbrainz_recording_id", "work_id": "musicbrainz_work_id",
+              "composer": "composer", "lyricist": "lyricist"}
 # An edition leaves the title only for the edition tag.
 _TITLE_FIELDS = ("album", "edition")
 # An album's track order is one change, whichever fields its rows change: never written in part.

@@ -122,6 +122,7 @@ const expectedRuntimeOrder = [
   'discogs-information.js',
   'album-page-link.js',
   'musicbrainz-album-info.js',
+  'song-info.js',
   'musicbrainz-corrections.js',
   'edits-queue-filter.js',
   'musicbrainz-tag-warnings.js',

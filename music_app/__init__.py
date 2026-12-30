@@ -337,6 +337,7 @@ def _configure_asgi_app(app, runtime) -> None:
     from music_app.routes.discogs_albums_asgi import router as discogs_albums_asgi_router
     from music_app.routes.discogs_artist_asgi import router as discogs_artist_asgi_router
     from music_app.routes.musicbrainz_album_info_asgi import router as musicbrainz_album_info_asgi_router
+    from music_app.routes.song_pages_asgi import router as song_pages_asgi_router
     from music_app.routes.musicbrainz_new_album_asgi import router as musicbrainz_new_album_asgi_router
     from music_app.routes.musicbrainz_series_asgi import router as musicbrainz_series_asgi_router
     from music_app.routes.api_wave_a_asgi_routes import router as api_wave_a_asgi_router
@@ -512,6 +513,7 @@ def _configure_asgi_app(app, runtime) -> None:
     app.include_router(musicbrainz_album_info_asgi_router)
     app.include_router(discogs_artist_asgi_router)
     app.include_router(discogs_albums_asgi_router)
+    app.include_router(song_pages_asgi_router)
     app.include_router(musicbrainz_new_album_asgi_router)
     app.include_router(admin_asgi_router)
     app.include_router(web_asgi_router)
@@ -588,6 +590,7 @@ def create_asgi_app():
         stop_musicbrainz_enrichment_worker,
     )
     from music_app.services.one_file_levels_jobs import start_one_file_levels_worker, stop_one_file_levels_worker
+    from music_app.services.title_translations import start_title_translation_worker, stop_title_translation_worker
     from music_app.services.one_file_sheet_requests import request_sheets
     from music_app.services.sound_lookups import (
         start_sound_lookup_worker, stop_sound_lookup_worker, wake_sound_lookup_worker)
@@ -948,6 +951,7 @@ def create_asgi_app():
                     else None,
                 ),
                 ("album research worker", lambda: stop_album_research_worker(_app)),
+                ("title translation worker", lambda: stop_title_translation_worker(_app)),
                 (
                     "MusicBrainz artist attention backfill",
                     lambda: _app.state.musicbrainz_attention_backfill.stop()
@@ -1015,6 +1019,7 @@ def create_asgi_app():
                     runtime.logger.warning("MusicBrainz startup backfill could not be scheduled.")
             start_musicbrainz_enrichment_worker(_app)
             start_album_research_worker(_app)
+            start_title_translation_worker(_app)
             # A measured album's CUE sheet is written by the corrections writer (one_file_sheet_requests).
             start_one_file_levels_worker(_app, on_measured=lambda album_key: request_sheets([album_key]))
             start_sound_lookup_worker(_app)
@@ -1047,6 +1052,7 @@ def create_asgi_app():
                 else:
                     _app.state.musicbrainz_artist_sync_wake = ArtistSyncWake(runtime.config)
             start_album_research_worker(_app)
+            start_title_translation_worker(_app)
             if web_hosts_background:
                 start_lastfm_retry_worker(runtime)
             welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None

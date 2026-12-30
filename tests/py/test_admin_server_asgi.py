@@ -613,6 +613,72 @@ def test_album_research_reports_an_unavailable_database_plainly(tmp_path, monkey
     assert status == 503 and "private" not in json.dumps(body)
 
 
+def test_title_translations_start_only_as_approved_and_with_a_key(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from music_app.services import title_translations
+    from music_app.services.ai_runs import NotApproved
+
+    saved = []
+    waiting = {"enabled": False, "available": False, "waiting": 40, "expected_usd": 0.01, "approval": None,
+               "offer": {"albums": 40, "cost_limit_usd": 1}}
+
+    class Titles:
+        def __init__(self, _config):
+            pass
+
+        def state(self):
+            return waiting
+
+        def approve(self, **scope):
+            saved.append(scope)
+
+        def stop(self):
+            saved.append(None)
+
+        def exclude(self, languages):
+            if "xxx" in languages:
+                raise ValueError("Unknown language.")
+            saved.append(languages)
+
+    monkeypatch.setattr(title_translations, "TitleTranslations", Titles)
+    app, *_rest = _app(tmp_path)
+
+    @app.middleware("http")
+    async def as_admin(request, call_next):
+        request.state.current_actor = SimpleNamespace(account_id=7)
+        return await call_next(request)
+    path, scope = "/admin/server/title-translations", {"albums": 40, "cost_limit_usd": 1}
+
+    assert asyncio.run(_request_async(app, "GET", path)) == (200, waiting)
+    for payload in ({}, {"enabled": True}, {"enabled": True, "albums": 40}, {"enabled": True, **scope, "albums": 0},
+                    {"enabled": True, **scope, "albums": 10_001}, {"enabled": True, **scope, "cost_limit_usd": True},
+                    {"enabled": False, **scope}):
+        assert asyncio.run(_request_async(app, "PUT", path, payload))[0] == 400
+    # An approval stored without a key would start paid questions as soon as one is set.
+    assert asyncio.run(_request_async(app, "PUT", path, {"enabled": True, **scope}))[0] == 409 and saved == []
+    app.state.config = {**app.state.config, "ALBUM_HAVEN_CLAUDE_API_KEY_1": "fixture-secret"}
+    assert asyncio.run(_request_async(app, "PUT", path, {"enabled": True, **scope}))[0] == 200
+    assert saved == [{**scope, "account_id": 7}]
+    assert asyncio.run(_request_async(app, "PUT", path, {"enabled": False}))[0] == 200 and saved[-1] is None
+
+    # The languages left out are saved as a whole list, with or without a key.
+    for payload in ({}, {"excluded": "rus"}, {"excluded": [1]}, {"excluded": ["xxx"]}, {"excluded": [], "enabled": True}):
+        assert asyncio.run(_request_async(app, "PUT", f"{path}/languages", payload))[0] == 400
+    assert asyncio.run(_request_async(app, "PUT", f"{path}/languages", {"excluded": ["rus", "jpn"]})) == (200, waiting)
+    assert saved[-1] == ["rus", "jpn"]
+    assert asyncio.run(_request_async(app, "PUT", f"{path}/languages", {"excluded": []}))[0] == 200 and saved[-1] == []
+
+    def refused(self, **_scope):
+        raise NotApproved("AI is off.")
+    monkeypatch.setattr(Titles, "approve", refused)
+    assert asyncio.run(_request_async(app, "PUT", path, {"enabled": True, **scope})) == (
+        409, {"detail": "Nothing was started: AI is off, or no title waits."})
+    monkeypatch.setattr(Titles, "state", lambda self: 1 / 0)
+    assert asyncio.run(_request_async(app, "GET", path)) == (
+        503, {"detail": "The title translation setting is temporarily unavailable."})
+
+
 def test_start_now_names_one_group_and_is_refused_while_no_search_may_start_by_itself(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

@@ -2270,6 +2270,13 @@ details[open] > .utility-section-toggle--inline {
   overflow-wrap: anywhere;
 }
 
+.song-info { display: grid; gap: 8px; min-width: 0; }
+.song-info > *, .song-info__work > * { margin: 0; min-width: 0; }
+.song-info > .utility-section-heading:not(:first-child) { margin-top: 10px; }
+.song-info__work { display: grid; gap: 4px; }
+.song-info__line, .song-info__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+.song-info__label, .song-info__translation { color: var(--appearance-muted, var(--muted)); }
+
 .musicbrainz-info > .utility-section-heading:not(:first-child) {
   margin-top: 10px;
 }

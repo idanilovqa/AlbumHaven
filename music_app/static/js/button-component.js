@@ -121,10 +121,10 @@
   }
 
   // External services shown as an icon and plain text, like MusicBrainz's own links list.
-  // Each accepts only its own public page URL shape (a MusicBrainz artist, release group, release or series, a
-  // Discogs artist or release, any Wikipedia article).
+  // Each accepts only its own public page URL shape (a MusicBrainz artist, release group, release, series,
+  // recording or work, a Discogs artist or release, any Wikipedia article).
   const externalServices = Object.freeze({
-    musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/(?:artist|release-group|release|series)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
+    musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/(?:artist|release-group|release|series|recording|work)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
     discogs: { label: 'Discogs', href: /^https:\/\/www\.discogs\.com\/(?:artist|release|label)\/[1-9][0-9]{0,11}$/ },
     wikipedia: { label: 'Wikipedia', href: /^https:\/\/[a-z0-9-]+\.wikipedia\.org\/wiki\/[^\s"<>]+$/ },
   });

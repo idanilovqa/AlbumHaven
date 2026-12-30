@@ -846,6 +846,10 @@ def _build_status_payload_from_state(library_state: dict[str, object]) -> dict[s
         "file_identity_backfill_in_progress": bool(library_state.get("file_identity_backfill_in_progress")),
         "file_identity_backfill_checked": int(library_state.get("file_identity_backfill_checked") or 0),
         "file_identity_backfill_total": int(library_state.get("file_identity_backfill_total") or 0),
+        # Migration 0560: the one-time pass over the tracks' recordings (track_identity_worker).
+        "track_identity_backfill_in_progress": bool(library_state.get("track_identity_backfill_in_progress")),
+        "track_identity_backfill_checked": int(library_state.get("track_identity_backfill_checked") or 0),
+        "track_identity_backfill_total": int(library_state.get("track_identity_backfill_total") or 0),
         # Migration 0381: recording saved cover sources' identities (ordered_cover_sources.progress_fields).
         "cover_identity_in_progress": bool(library_state.get("cover_identity_in_progress")),
         "cover_identity_checked": int(library_state.get("cover_identity_checked") or 0),

@@ -92,7 +92,7 @@ from music_app.services.duplicate_copy_retirement import (
 )
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.library_roots import build_root_provenance_payload, summarize_root_provenance_payloads
-from music_app.services.metadata import normalize_exception_value
+from music_app.services.metadata import FILE_ONLY_TAG_FIELDS, normalize_exception_value
 from music_app.services.music_identity_matching import same_artist_credit_spelling
 from music_app.services.non_album_view_payloads import _album_container, infer_blank_album_membership
 from music_app.services.ordered_cover_references import (
@@ -211,7 +211,8 @@ class SaveTransactionHook:
 
 
 _TARGETED_INVENTORY_EDIT_FIELDS = frozenset(
-    {"title", "genre", "track_number", "disc_number", "total_discs", "disc_subtitle", "album_type", "album_rating"}
+    {"title", "genre", "track_number", "disc_number", "total_discs", "disc_subtitle", "album_type", "album_rating",
+     *FILE_ONLY_TAG_FIELDS}
 )
 _TARGETED_MEDIA_EDIT_FIELDS = _TARGETED_INVENTORY_EDIT_FIELDS | {
     "album", "artist", "album_artist", "year", "edition",
@@ -9453,7 +9454,8 @@ def _finalize_detached_album_restore_sql() -> str:
                     from jsonb_each(selected_track_files.file_entry)
                  where key = any(array['artist', 'artists', 'album_artist', 'title', 'genre', 'year',
                       'edition', 'track_number', 'disc_number', 'total_discs', 'disc_subtitle',
-                      'album_type', 'album_rating'])),
+                      'album_type', 'album_rating', 'composer', 'lyricist',
+                      'musicbrainz_recording_id', 'musicbrainz_work_id'])),
               last_seen_at = now()
           from selected_track_files
           cross join selection_scope
@@ -9639,7 +9641,8 @@ def _persist_targeted_inventory_tag_edit_sql() -> str:
                     from jsonb_each(selected_track_files.file_entry)
                  where key = any(array['artist', 'artists', 'album_artist', 'title', 'genre', 'year',
                       'edition', 'track_number', 'disc_number', 'total_discs', 'disc_subtitle',
-                      'album_type', 'album_rating'])),
+                      'album_type', 'album_rating', 'composer', 'lyricist',
+                      'musicbrainz_recording_id', 'musicbrainz_work_id'])),
               last_seen_at = now()
           from selected_track_files
           cross join selection_scope
@@ -10333,7 +10336,8 @@ def _persist_structural_album_tag_edit_sql(
                     from jsonb_each(selected_track_files.file_entry)
                  where key = any(array['artist', 'artists', 'album_artist', 'title', 'genre', 'year',
                       'edition', 'track_number', 'disc_number', 'total_discs', 'disc_subtitle',
-                      'album_type', 'album_rating'])),
+                      'album_type', 'album_rating', 'composer', 'lyricist',
+                      'musicbrainz_recording_id', 'musicbrainz_work_id'])),
               last_seen_at = now()
           from selected_track_files
           where library.local_tracks.id = selected_track_files.track_id

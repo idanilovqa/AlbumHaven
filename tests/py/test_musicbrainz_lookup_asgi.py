@@ -156,6 +156,31 @@ def test_each_lookup_route_denies_a_missing_capability_and_a_non_owner(path, met
         assert service.calls == []
 
 
+def test_musicbrainz_sync_asks_for_stale_track_identities_before_queueing_the_library():
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_enrichment_api import MusicBrainzEnrichmentApiService
+
+    calls = []
+    now = datetime(2026, 11, 16, 9, 0, tzinfo=timezone.utc)
+
+    class Repository:
+        def request_artist_sync(self, **kwargs):
+            calls.append(("request_artist_sync", kwargs))
+            return {"enqueued_count": 0, "completed": False}
+
+    class TrackIdentities:
+        def request_stale(self, **kwargs):
+            calls.append(("request_stale", kwargs))
+
+    service = MusicBrainzEnrichmentApiService(Repository(), None, lookups=None, now=lambda: now,
+                                              track_identities=TrackIdentities())
+
+    assert service.request_artist_sync(reason="library_menu_sync") == {"enqueued_count": 0, "completed": False}
+    assert calls == [("request_stale", {"now": now}),
+                     ("request_artist_sync", {"reason": "library_menu_sync", "observed_at": now})]
+
+
 def test_the_target_says_whether_musicbrainz_info_may_edit_the_album():
     reviewer = actor_with("catalogue.enrichment.request", "library.problems.read", "library.metadata_matches.review")
     status, payload = request(app_for(reviewer, Service()), "GET", "/api/musicbrainz/lookups/target?album_key=k1")

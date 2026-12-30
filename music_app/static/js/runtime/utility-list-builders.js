@@ -4654,7 +4654,7 @@ const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Match not confirmed', 'MBID: Remot
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
-  'Discogs: Missing the album', 'Discogs: Missing the edition'];
+  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -4699,6 +4699,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_research ? buildAlbumResearchNoteHtml(album.musicbrainz_research) : '',
     album?.musicbrainz_album_key ? buildAlbumLinkHtml(album) : '',
     album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
+    album?.musicbrainz_unclear_recordings ? buildMusicBrainzUnclearRecordingsHtml(album.musicbrainz_unclear_recordings) : '',
     reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
   ].join('');
 }
@@ -4810,15 +4811,40 @@ function musicBrainzEditionLength(seconds) {
 }
 
 // A table of an edition's tracks under its line, with the release page.
-function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, columns, columnsConfig, cells, note = '', phone = { mobile: 'stack' } }) {
+function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, columns, columnsConfig, cells, note = '', phone = { mobile: 'stack' }, rowKey = null }) {
   const tracks = Array.isArray(edition.tracks) ? edition.tracks : [];
   const table = buildUtilityCompactTable({
     id, ariaLabel, columns, columnsConfig, headers: 'visible', density: 'compact', overflow: 'local',
     ...phone, frame: 'outline',
-    rows: tracks.map((track) => ({ key: `${track.disc}.${track.position}`, cells: cells(track) })),
+    rows: tracks.map((track) => ({ key: rowKey ? rowKey(track) : `${track.disc}.${track.position}`, cells: cells(track) })),
   });
   return `<p class="utility-detail-meta">${escapeHtml(line)}</p>
     <div class="utility-detected-table">${table}</div>${note ? `<p class="utility-detail-meta">${escapeHtml(note)}</p>` : ''}`;
+}
+
+// "MBID: Recordings unclear": the tracks whose recording on the album's edition is in doubt, each with why. A track
+// opens its Song info, where a reviewer names its recording.
+const MUSICBRAINZ_UNCLEAR_RECORDING_REASONS = {
+  title_conflict: 'MusicBrainz has another title at this place',
+  length_conflict: 'MusicBrainz has another length at this place',
+  position_unclear: 'Its place on the edition is unclear',
+  credit_conflict: 'MusicBrainz has another artist at this place',
+  recording_missing: 'The edition has no recording at this place',
+  provider_exhausted: 'MusicBrainz did not answer in several attempts',
+};
+function buildMusicBrainzUnclearRecordingsHtml(unclear) {
+  return buildMusicBrainzEditionTracksHtml(unclear, {
+    id: 'problematic-musicbrainz-unclear-recordings', ariaLabel: 'Tracks with an unclear recording',
+    line: 'The recording of these tracks is not known. Open a track to see its song and name its recording:',
+    columns: '56px minmax(0,1.2fr) minmax(0,1.4fr)', rowKey: (track) => String(track.track_id),
+    columnsConfig: [{ key: 'track', label: 'Track' }, { key: 'title', label: 'Your track' }, { key: 'reason', label: 'Why' }],
+    cells: (track) => ({
+      track: escapeHtml(track.position || ''),
+      title: ButtonComponent.renderButton({ label: track.title || '—', className: 'ui-text-link', title: 'Song info',
+        attributes: { 'data-open-song-info': track.track_id } }),
+      reason: escapeHtml(MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] || ''),
+    }),
+  });
 }
 
 // An album no edition matches: the closest edition's tracks that several of its tracks add up to.

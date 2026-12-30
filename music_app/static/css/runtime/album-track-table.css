@@ -398,3 +398,31 @@
 .album-track-table [role="columnheader"][data-cdt-column="number"] { width: 28px; text-align: center; }
 
 .album-track-table .compact-data-table { color: var(--appearance-ink, var(--text)); }
+
+/* Song info: a column of its own wherever a pointer can reach it, a narrow window too. On a phone (touch, nothing to
+   hover with) the column is gone and a left swipe on the row uncovers its button on an accent field at the row's end. */
+.album-track-table [data-cdt-column="song-info"] { display: grid; place-items: center; }
+@media (max-width: 900px) and (any-hover: none) {
+  .album-track-table { --album-track-table-info-column: ; }
+  .album-track-table .compact-data-table-header > [data-cdt-column="song-info"] { display: none; }
+  .album-track-table__row { position: relative; }
+  .album-track-table__row > [role="cell"]:not([data-cdt-column="song-info"]) { transition: transform 180ms ease; }
+  .album-track-table__row > [data-cdt-column="song-info"] {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: 64px;
+    /* Covered, not removed: a screen reader still finds the button and can press it without a swipe. */
+    opacity: 0;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--album-track-accent) 30%, var(--panel, #101a29));
+  }
+  /* Uncovered by the swipe, or while a keyboard or switch has its focus on the button. */
+  .album-track-table__row:is([data-song-info-swiped], :has(> [data-cdt-column="song-info"] :focus-visible)) { overflow: hidden; }
+  .album-track-table__row:is([data-song-info-swiped], :has(> [data-cdt-column="song-info"] :focus-visible))
+    > [role="cell"]:not([data-cdt-column="song-info"]) { transform: translateX(-64px); }
+  .album-track-table__row:is([data-song-info-swiped], :has(> [data-cdt-column="song-info"] :focus-visible))
+    > [data-cdt-column="song-info"] { opacity: 1; pointer-events: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .album-track-table__row > [role="cell"]:not([data-cdt-column="song-info"]) { transition: none; }
+}

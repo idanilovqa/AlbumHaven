@@ -749,6 +749,26 @@ test('a partial album is listed as missing tracks: the partial-copy label is gon
     problem_reasons: ['MBID: Local album holds fewer tracks than every MusicBrainz edition'] }), '');
 });
 
+test('tracks with an unclear recording are listed with why, and each opens its Song info to name the recording', () => {
+  const { context } = loadContext();
+  const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Recordings unclear'], musicbrainz_unclear_recordings: {
+    album_key: 'k1', release_mbid: 'r1', musicbrainz_url: 'https://musicbrainz.org/release/r1',
+    tracks: [{ track_id: 31, disc: 1, position: 2, title: 'Paper <Boats>', reason: 'length_conflict' },
+      { track_id: 32, disc: 1, position: 2, title: 'Low Tide', reason: 'position_unclear' },
+      { track_id: 33, disc: 1, position: 3, title: 'Night Ferry', reason: 'credit_conflict' },
+      { track_id: 34, disc: 1, position: 4, title: 'Tin Roof', reason: 'recording_missing' },
+      { track_id: 35, disc: 1, position: 5, title: 'Salt Road', reason: 'provider_exhausted' }] } });
+  // The shared button, as a text link.
+  assert.match(html, /<button[^>]*class="[^"]*ui-button[^"]*ui-text-link[^"]*"[^>]*data-open-song-info="31"[^>]*>(<span[^>]*>)?Paper &lt;Boats&gt;</);
+  assert.match(html, /data-open-song-info="32"[^>]*>(<span[^>]*>)?Low Tide</);
+  assert.match(html, /MusicBrainz has another length at this place/);
+  assert.match(html, /Its place on the edition is unclear/);
+  assert.match(html, /MusicBrainz has another artist at this place/);
+  assert.match(html, /The edition has no recording at this place/);
+  assert.match(html, /MusicBrainz did not answer in several attempts/);
+  assert.match(html, /data-open-musicbrainz-url="https:\/\/musicbrainz\.org\/release\/r1"/);
+});
+
 test('MusicBrainz labels are red for a problem and yellow for a suggestion or a MusicBrainz-side gap, wherever they show', () => {
   const { context } = loadContext();
   const red = ['MBID: Missing tracks', 'MBID: Missing CD', 'MBID: Extra local tracks',
@@ -756,7 +776,8 @@ test('MusicBrainz labels are red for a problem and yellow for a suggestion or a 
   const yellow = ['MBID: Tracks need combining', 'MBID: Remote info update needed', 'MBID: Artist undecided',
     'MBID: Rare edition', 'File split suggested',
     "Track from a release you don't have", 'MBID: Bonus disc of another album', 'MBID: Edition split across albums',
-    'MBID: Lengths differ slightly', 'Discogs: Missing the album', 'Discogs: Missing the edition'];
+    'MBID: Lengths differ slightly', 'Discogs: Missing the album', 'Discogs: Missing the edition',
+    'MBID: Recordings unclear'];
   const colour = (html, text) => html.match(new RegExp(`alert-label--(\\w+)"[^>]*>${context.escapeHtml(text)}<`))?.[1];
   // In the album's MusicBrainz label row.
   const row = context.buildMusicBrainzLabelRowHtml({ problem_reasons: [...red, ...yellow],

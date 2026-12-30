@@ -272,6 +272,7 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
     from music_app.services.scan_cache_persistence import TARGETED_TAG_EDIT_FIELDS, select_scan_cache_adapter
     from music_app.services.library_roots import iter_library_root_paths, resolve_media_path_within_roots
     from music_app.services.metadata import (
+        FILE_ONLY_TAG_FIELDS,
         apply_text_repairs_to_file,
         read_editable_tag_values,
         read_metadata_for_file,
@@ -388,7 +389,8 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent):
                 refreshed_entry = read_metadata_for_file(
                     resolved_recovery_paths[path]
                 )
-                resolved_entry = {**baseline_entry, **refreshed_entry}
+                resolved_entry = {**baseline_entry, **refreshed_entry, **{
+                    field: value for field, value in physical_values.items() if field in FILE_ONLY_TAG_FIELDS}}
             else:
                 resolved_entry = dict(baseline_entry)
             if path in exception_updates:

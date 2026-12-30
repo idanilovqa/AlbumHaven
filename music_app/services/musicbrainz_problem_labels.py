@@ -77,12 +77,17 @@ RETIRED_LABELS = {"MBID: No matching edition": EDITION_MISSING_LABEL,
 RETIRED_REASONS = {**RETIRED_LABELS, "Album not found": FILES_MISSING_REASON}
 # Album research (0500) could not settle what the album is; found nowhere, it is "MBID: Album not found" too.
 MATCH_NOT_CONFIRMED_LABEL = "MBID: Match not confirmed"
+# Tracks whose recording on the album's edition is in doubt (Delivery 5's track identities, 0560): the edition has
+# another title or another length at the track's place, or the place is unclear. Song info names the recording.
+UNCLEAR_RECORDINGS_LABEL = "MBID: Recordings unclear"
+UNCLEAR_RECORDING_REASONS = ("title_conflict", "length_conflict", "credit_conflict", "position_unclear",
+                             "recording_missing", "provider_exhausted")
 LABELS = frozenset({MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
                     ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
                     BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL, LACKS_ALBUM_LABEL, LACKS_EDITION_LABEL,
-                    MATCH_NOT_CONFIRMED_LABEL})
+                    MATCH_NOT_CONFIRMED_LABEL, UNCLEAR_RECORDINGS_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
@@ -90,7 +95,7 @@ _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz
                  "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
                  "musicbrainz_one_file", "musicbrainz_edition_missing", "musicbrainz_edition_parts",
                  "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions", "discogs_lacks", "musicbrainz_research",
-                 "musicbrainz_web_facts", "musicbrainz_web_match", "musicbrainz_link")
+                 "musicbrainz_web_facts", "musicbrainz_web_match", "musicbrainz_link", "musicbrainz_unclear_recordings")
 # Whether a persisted index item (``item``) carries a label or a label's field, as ``label_item`` wrote them.
 ITEM_LABELLED_SQL = """(item ?| %(musicbrainz_label_fields)s::text[]
       or item -> 'problem_reasons' ?| %(musicbrainz_labels)s::text[])"""
@@ -326,12 +331,13 @@ _COPIED_LENGTHS_SQL = f"""
 
 # The automatic album flags a label lists: "album not found", "no matching edition", and "remote info update needed"
 # for every other reason (MusicBrainz's own data needs the update: missing track lengths, a release group without a
-# genre (0964), and the Edits Queue's credit naming one artist twice or suite parts numbered in another style). The flags of what
-# Discogs lacks ('missing_from_discogs', 'discogs_lacks_web_facts') give no label: its own edition check says that, once.
+# genre (0964), and the Edits Queue's credit naming one artist twice, suite parts numbered in another style, or a
+# recording without its work). The flags of what Discogs lacks ('missing_from_discogs', 'discogs_lacks_web_facts') give
+# no label: its own edition check says that, once.
 _LABEL_REASONS = ", ".join(f"'{reason}'" for reason in (
     "missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_incomplete",
     "musicbrainz_track_length_missing", "credit_repeats_artist", "part_number_style", GENRE_MISSING_FLAG,
-    "musicbrainz_lacks_web_facts"))
+    "musicbrainz_lacks_web_facts", "musicbrainz_work_link_missing"))
 
 # A split name's album left undecided with some evidence (0259's suggestions), by key: its tracks and candidates,
 # or null for an album with none, an artist no longer split, or an artist chosen (0177). 0425 and 0424 mark it.
@@ -553,6 +559,22 @@ _WEB_FACTS_SQL = """
                       and flags.reason in ('musicbrainz_lacks_web_facts', 'missing_from_discogs', 'discogs_lacks_web_facts'))
 """
 
+# The album's tracks with an unclear recording, by its tracks' key; no row for an album without one. Titles as shown.
+_UNCLEAR_RECORDINGS_SQL = f"""
+      select max(identity.release_mbid::text) as release_mbid,
+             jsonb_agg(jsonb_build_object(
+               'track_id', tracks.id, 'disc', coalesce(nullif(tracks.disc_number, 0), 1),
+               'position', coalesce(tracks.corrected_track_number, tracks.track_number),
+               'title', coalesce(tracks.corrected_title, tracks.title), 'reason', identity.reason)
+               order by tracks.disc_number, tracks.track_number, tracks.id) as tracks
+      from library.local_tracks tracks
+      join library.local_track_identities identity on identity.track_id = tracks.id
+      where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+        and identity.state = 'unresolved'
+        and identity.reason in ({", ".join(f"'{reason}'" for reason in UNCLEAR_RECORDING_REASONS)})
+      having count(*) > 0
+"""
+
 _ALBUM_LABELS_ROW_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
            albums.cover_path, artists.id as local_artist_id, artists.name as artist_name,
@@ -616,6 +638,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(match_not_confirmed)s::text, 1 where research.verdict in ('not_sure', 'not_same')
                union
+               select %(unclear)s::text, 1 where unclear.tracks is not null
+               union
                select %(remote)s::text, 2 where copied.tracks is not null
                union
                select %(lengths_differ)s::text, 2 where exists ({_LENGTHS_DIFFER_SQL})
@@ -641,6 +665,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
            web_match.url as web_match_url, web_match.site as web_match_site, web_match.match_kind as web_match_kind,
            to_jsonb(link) as link,
            web_match.match_note as web_match_note, web_match.tracks as web_match_tracks, web_match.cuts as web_match_cuts,
+           unclear.release_mbid as unclear_release_mbid, unclear.tracks as unclear_tracks,
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
@@ -680,6 +705,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_WEB_FACTS_SQL}) web_facts on true
     left join lateral ({_WEB_MATCH_SQL}) web_match on true
     left join lateral ({_LINK_ROW_SQL}) link on true
+    left join lateral ({_UNCLEAR_RECORDINGS_SQL}) unclear on true
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
 LABELLED_ALBUM_IDS_SQL = f"""
@@ -710,7 +736,8 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists ({_LENGTHS_DIFFER_SQL})
       or exists ({DISCOGS_LACKS_SQL})
       or exists ({_RESEARCH_SQL})
-      or exists ({_WEB_MATCH_SQL}))
+      or exists ({_WEB_MATCH_SQL})
+      or exists ({_UNCLEAR_RECORDINGS_SQL}))
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -731,7 +758,8 @@ LABEL_PARAMETERS = {"not_found": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, "extra": EXT
                     "edition_missing": EDITION_MISSING_LABEL, "edition_part": EDITION_PART_LABEL,
                     "bonus_disc": BONUS_DISC_LABEL, "lengths_differ": LENGTHS_DIFFER_LABEL,
                     "lacks_album": LACKS_ALBUM_LABEL, "lacks_edition": LACKS_EDITION_LABEL,
-                    "match_not_confirmed": MATCH_NOT_CONFIRMED_LABEL}
+                    "match_not_confirmed": MATCH_NOT_CONFIRMED_LABEL,
+                    "unclear": UNCLEAR_RECORDINGS_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
@@ -863,7 +891,8 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
     if gaps := edition_gaps(album):
         details["musicbrainz_edition_gaps"] = gaps
     for field, prefix in (("musicbrainz_edition_mapping", "mapping"), ("musicbrainz_copied_lengths", "copied"),
-                          ("musicbrainz_tracks_to_combine", "combined")):
+                          ("musicbrainz_tracks_to_combine", "combined"),
+                          ("musicbrainz_unclear_recordings", "unclear")):
         if tracks := album.get(f"{prefix}_tracks"):
             release = album.get(f"{prefix}_release_mbid")
             details[field] = {"album_key": str(album["album_key"]), "release_mbid": release,

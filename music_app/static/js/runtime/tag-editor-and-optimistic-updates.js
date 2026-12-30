@@ -2772,7 +2772,9 @@ function buildTrackModalHeaderHtml(album, { missing = false } = {}) {
     artistRomanized: albumDetailsRomanizedArtist(album),
     artistAlternatives: album.musicbrainz_release?.artist_alternative_names,
     album: album.display_title || album.display_name || album.name || 'Album',
-    alternativeTitles: album.musicbrainz_release?.alternative_titles,
+    // A machine's translation of the title (title_translations), where no release names another title.
+    alternativeTitles: album.musicbrainz_release?.alternative_titles?.length || !album.title_machine_translation
+      ? album.musicbrainz_release?.alternative_titles : [`${album.title_machine_translation} (machine translation)`],
     year: albumShownYear(album),
     releaseType: albumDetailsReleaseType(album),
     genres: album.musicbrainz_genres,
@@ -3617,6 +3619,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         path: trackPath,
         ...(cueSegmentRef ? { cueSegmentRef } : {}),
         trackId: String(track.track_id || ''),
+        localTrackId: String(track.local_track_id || ''),
         fileFormat: String(track.file_format || ''),
         sampleRate: Number(track.sample_rate) || 0,
         src,
@@ -3642,6 +3645,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // Its translation, from a Latin-titled edition of the same recordings; none beside a corrected title.
         titleTranslation: displayTitle === String(trackRow?.title || '').trim()
           ? String(trackRow?.title_translation || '').trim() : '',
+        titleTranslationByMachine: trackRow?.title_translation_machine === true,
         // The matched release's sub-section heading (S8); never a tag.
         section: track.display_local_only ? LOCAL_ONLY_SECTION
           : localOnly.has(track) ? '' : String(trackRow?.section || '').trim() || albumSection,
@@ -3696,6 +3700,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
   return buildAlbumTrackTableHtml({
     groups: componentGroups,
     albumRating: albumPreference.rating ?? null,
+    optionalColumns: typeof SONG_INFO_COLUMN === 'undefined' ? [] : [SONG_INFO_COLUMN],
 
     multiDisc: discGroups.length > 1,
     perDiscLengths: hasNamedLaterDisc,

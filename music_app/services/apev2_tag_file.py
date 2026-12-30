@@ -38,6 +38,9 @@ _ITEMS: dict[str, tuple[str, ...]] = {
     "musicbrainz_albumid": ("MUSICBRAINZ_ALBUMID",),
     "musicbrainz_releasegroupid": ("MUSICBRAINZ_RELEASEGROUPID",),
     "composer": ("Composer",),
+    "lyricist": ("Lyricist",),
+    "musicbrainz_trackid": ("MUSICBRAINZ_TRACKID",),
+    "musicbrainz_workid": ("MUSICBRAINZ_WORKID",),
 }
 
 

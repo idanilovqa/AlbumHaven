@@ -37,7 +37,8 @@ from music_app.services.musicbrainz_corrections_write import (
     file_renames, folder_moves, row_identity, rows_left, with_joined_rows, written_identity)
 from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.musicbrainz_file_steps import replaced_file
-from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record, scope
+from music_app.services.musicbrainz_history import (
+    change_text, conversion_text, entry as history_entry, file_names, move_text, record, scope)
 from music_app.services.musicbrainz_loose_track_edits import (
     held_tags, history_entries, part_picked, tag_updates, to_write)
 from music_app.services.musicbrainz_loose_track_edits_postgres import LooseTrackEdits
@@ -890,9 +891,7 @@ class MusicBrainzCorrectionsWriter:
             file_rows = [row for row in one_file if int(row.get("track_number") or 0) == part]
             if not any(row["kind"] == SPLIT_KIND for row in file_rows):
                 continue
-            written_sheets = []
-            needed, reason = await run_in_threadpool(self._sheet_before_split, album, album_key, file_rows,
-                                                     written_sheets)
+            reason = await run_in_threadpool(self._sheet_before_split, album, album_key, file_rows)
             if isinstance(reason, SheetWaits):
                 uncut.update(parts)  # Nothing is cut before every file has its sheet's songs.
                 waiting.update(parts)
@@ -900,19 +899,13 @@ class MusicBrainzCorrectionsWriter:
                 _LOGGER.warning("MusicBrainz corrections could not write the CUE sheet a split needs: %s", reason)
                 refused.append(reason)
                 uncut.update(parts)
-            elif needed:
-                row = file_rows[0]
-                await log("cue_sheet_replace" if needed == "replace" else "cue_sheet_write", files=[row["current_value"]],
-                    count=int(row["proposed_value"]), message=f"{row['current_value']} → {row['proposed_value']} tracks",
-                    undo_ref=ref("cue_sheet", written_sheets))
         for part in parts:
             file_rows = [row for row in one_file if int(row.get("track_number") or 0) == part]
             if part in waiting or (part in uncut and any(row["kind"] == SPLIT_KIND for row in file_rows)):
                 continue
-            written_sheets: list[int] = []
             # A split stays listed as finished, with what becomes of its old file.
             finished = next((_finished_row(row) for row in file_rows if row["kind"] == SPLIT_KIND), None)
-            reason = await run_in_threadpool(self._write_one_file, album, album_key, file_rows, written_sheets, finished)
+            reason = await run_in_threadpool(self._write_one_file, album, album_key, file_rows, finished)
             if isinstance(reason, SheetWaits):
                 waiting.add(part)  # Its levels are read again first: no failure, no entry, the row as it is.
             elif reason:
@@ -921,16 +914,12 @@ class MusicBrainzCorrectionsWriter:
                 no_sheet += [row for row in file_rows if finished is None]
             else:
                 removed += len(file_rows)
-                # A file's approved split stands for its sheet row too: one entry, the split's.
-                row = next((row for row in file_rows if row["kind"] == SPLIT_KIND), file_rows[0])
-                event = ("file_split" if row["kind"] == SPLIT_KIND
-                         else "cue_sheet_replace" if row["field"] == CUE_REPLACE_FIELD else "cue_sheet_write")
-                # A split's original is gone: it has no Undo.
-                await log(event, files=[row["current_value"]], count=int(row["proposed_value"]),
-                    message=f"{row['current_value']} → {row['proposed_value']} "
-                            f"{'files' if row['kind'] == SPLIT_KIND else 'tracks'}",
-                    undo_ref=None if row["kind"] == SPLIT_KIND else ref("cue_sheet", written_sheets),
-                    queue_row=finished)
+                # A written sheet's entry was committed with it. A file's approved split stands for its sheet row
+                # too, and has no Undo: its original is gone.
+                row = next((row for row in file_rows if row["kind"] == SPLIT_KIND), None)
+                if row is not None:
+                    await log("file_split", files=[row["current_value"]], count=int(row["proposed_value"]),
+                              message=f"{row['current_value']} → {row['proposed_value']} files", queue_row=finished)
         # An album's files in a rare lossless format: each converted to its own new file, all or none. The originals
         # are on their way to the Recycle Bin, so it has no Undo.
         if converting:
@@ -984,10 +973,10 @@ class MusicBrainzCorrectionsWriter:
             return str(refused.detail)
         return None
 
-    def _sheet_before_split(self, album, album_key: str, rows, recorded: list[int]) -> tuple[str | None, str | None]:
+    def _sheet_before_split(self, album, album_key: str, rows) -> str | None:
         """The CUE sheet a file to split lacks (OneFileSteps.sheet_needed: "write", or "replace" for a broken sheet or
-        another file's), written, indexed and published as its own step before any cut: (what it needed, the readable
-        reason it was not written), (None, None) when the file has its sheet's songs."""
+        another file's), written, indexed and published as its own step before any cut: the readable reason it was
+        not written, or None."""
         from music_app.services.musicbrainz_one_file import CUE_STEP
         from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
@@ -995,15 +984,24 @@ class MusicBrainzCorrectionsWriter:
         plan = repository.one_file_plan(library_id=int(album["library_id"]), album_key=album_key,
                                         part=int(rows[0].get("track_number") or 0))
         if plan is None:
-            return None, "The album's file is no longer in the library."
+            return "The album's file is no longer in the library."
         steps = OneFileSteps(self._config)
         needed = steps.sheet_needed(plan)
         if needed is None:
-            return None, None
-        reason = steps.outdated(plan, CUE_STEP) or steps.write_cue(plan, replace=needed == "replace",
-                                                                    recorded=recorded)
+            return None
+        replace = needed == "replace"
+        reason = steps.outdated(plan, CUE_STEP) or steps.write_cue(
+            plan, replace=replace, log=self._sheet_entry(album, rows[0], replace))
         self._outdated_approval(repository, album_key, rows, reason)
-        return needed, reason
+        return reason
+
+    @staticmethod
+    def _sheet_entry(album, row, replace: bool):
+        """The Log History entry of a row's CUE sheet, by the id of the written sheet's record."""
+        return lambda sheet_id: history_entry(
+            "cue_sheet_replace" if replace else "cue_sheet_write", album=album, files=[row["current_value"]],
+            count=int(row["proposed_value"]), message=f"{row['current_value']} → {row['proposed_value']} tracks",
+            undo_ref=ref("cue_sheet", [sheet_id]))
 
     def _outdated_approval(self, repository, album_key: str, rows, reason) -> None:
         """The file differs from the one the dialog showed, before the step or during it: its approval goes, and the
@@ -1035,8 +1033,7 @@ class MusicBrainzCorrectionsWriter:
                         files=[new_file_name(file_name(source), chosen) for source in sources])
         return reason
 
-    def _write_one_file(self, album, album_key: str, rows, recorded: list[int] | None = None,
-                        finished=None) -> str | None:
+    def _write_one_file(self, album, album_key: str, rows, finished=None) -> str | None:
         from music_app.services.musicbrainz_one_file import CUE_STEP, SPLIT_STEP
         from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
@@ -1047,10 +1044,10 @@ class MusicBrainzCorrectionsWriter:
             return "The album's file is no longer in the library."
         steps = OneFileSteps(self._config)
         splitting = any(row["kind"] == SPLIT_KIND for row in rows)
+        replace = any(row["field"] == CUE_REPLACE_FIELD for row in rows)
         reason = (steps.outdated(plan, SPLIT_STEP if splitting else CUE_STEP)
                   or (steps.split({**plan, "queue_row": finished}) if splitting
-                      else steps.write_cue(plan, replace=any(row["field"] == CUE_REPLACE_FIELD for row in rows),
-                                           recorded=recorded)))
+                      else steps.write_cue(plan, replace=replace, log=self._sheet_entry(album, rows[0], replace))))
         self._outdated_approval(repository, album_key, rows, reason)
         return reason
 

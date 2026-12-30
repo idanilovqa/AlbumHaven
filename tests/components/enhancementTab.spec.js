@@ -3,7 +3,8 @@ const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { applyFixtureAppearance } = require('./appearanceFixture');
 
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
-const STYLES = ['admin-members.css', 'account.css', 'button-component.css', 'admin-server.css', 'runtime/compact-data-table.css', 'gallery-main.css', 'mobile-layout.css'];
+// settings-navigation.css also takes the browser's own margin off the page, as on every Settings page.
+const STYLES = ['settings-navigation.css', 'admin-members.css', 'account.css', 'button-component.css', 'admin-server.css', 'runtime/compact-data-table.css', 'gallery-main.css', 'mobile-layout.css'];
 
 // What partials/section-heading.html, compact-data-table.html, switch.html, usage-tile.html and step-flow.html render.
 const chevron = '<svg class="utility-section-fold__chevron" viewBox="0 0 16 16"><path d="m5 4 6 4-6 4z"/></svg>';

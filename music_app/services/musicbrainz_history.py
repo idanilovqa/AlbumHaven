@@ -4,7 +4,8 @@ Each entry names its type (``event_type``, and as ``action`` the label the Log H
 and artist, the files by name only (never a folder), and for tag changes each field's old and new value in its
 message, so the type filter, the date range and a text search for a value all find it. A failed write is an entry of
 its own with its reason. A write that can be undone names its record (``undo_ref``, musicbrainz_history_undo). Entries
-go through the shared Log History append; recording one never fails a write.
+go through the shared Log History append; recording one never fails a write. A CUE sheet's entry commits with the sheet
+(musicbrainz_one_file_steps).
 """
 from __future__ import annotations
 

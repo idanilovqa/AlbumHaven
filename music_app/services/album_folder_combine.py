@@ -571,12 +571,11 @@ def album_combine_service(config, auth_policy_config, history_scope=None) -> Alb
     request's ``history_scope``."""
     from music_app.services.cache import persist_moved_album_inventory_for_config
     from music_app.services.duplicate_copy_review import DuplicateCopyReferenceService
-    from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
     from music_app.services.library_roots import get_library_roots, root_definition_for_path
     from music_app.services.move_executor import _refresh_cache_after_move
     from music_app.services.log_history import append_log_history
-    from music_app.services.musicbrainz_file_steps import FileStepsPostgres
+    from music_app.services.musicbrainz_file_steps import FileStepsPostgres, follow_file_step
     from music_app.services.postgres_connections import leased_connection
     from music_app.services.rating_choice import AlbumRatingChoice
 
@@ -622,7 +621,7 @@ def album_combine_service(config, auth_policy_config, history_scope=None) -> Alb
         root_for_path=root_for_path,
         roots=roots,
         relocate=partial(FileStepsPostgres(config, roots=roots).relocate_many, publish=False),
-        queue_drain=lambda: queue_journaled_relation_drain(config),
+        queue_drain=partial(follow_file_step, config),
         track_ids=track_ids,
         read_edition=read_edition,
         append_history=lambda entry: append_log_history(config, entry, scope=history_scope),

@@ -209,6 +209,15 @@ def test_the_catch_up_walks_the_sheet_rows_a_page_at_a_time_and_goes_on_from_whe
     assert repository.pages == ["b", "d"] and repository.saved == ["d", None]
 
 
+@pytest.mark.parametrize("keys", ["", "a"])
+def test_a_catch_up_that_ends_on_its_first_page_changes_no_kept_place(monkeypatch, placed, written, keys):
+    repository = SheetRepository({key: _album(album_id) for album_id, key in enumerate(keys, start=1)})
+    writer = _writer(monkeypatch, repository)
+    asyncio.run(writer.write_requested())
+    assert writer._catching_up is False and repository.saved == []
+    assert [key for key, _fields, _actor in written] == list(keys)
+
+
 def test_a_failed_catch_up_goes_on_from_its_kept_place_an_hour_later_once_each_hour(monkeypatch, placed, written,
                                                                                    caplog):
     from datetime import datetime, timedelta, timezone

@@ -221,8 +221,8 @@ def test_musicbrainz_corrections_writer_contract_writes_one_album_alike_at_produ
     """One pass writes one album's approved correction with the same work at 20 and 160,000 tracks: every
     counter equal.
 
-    First measurement (stand-in repository calls, not SQL): 23 at either size, 7 for the pass (the hourly
-    setting and its row count, unfinished renames, the page of albums, the CUE sheet catch-up's three) and 16
+    Measured in stand-in repository calls, not SQL: 22 at either size, 6 for the pass (the hourly setting and
+    its row count, unfinished renames, the page of albums, the CUE sheet catch-up's two) and 16
     for the album (its rows, the Edit Tags save, its Undo records, Log History, its comparison).
     """
     measured = []
@@ -242,7 +242,7 @@ def test_musicbrainz_corrections_writer_contract_grows_only_with_the_albums_to_w
     library_app, tmp_path, monkeypatch, albums_to_write,  # noqa: F811
 ):
     counts = _measure_writer(library_app, tmp_path, monkeypatch, 2000, albums_to_write)
-    assert counts.sql_statements == 7 + 16 * albums_to_write
+    assert counts.sql_statements == 6 + 16 * albums_to_write
     assert counts.membership_rows == 0
 
 
@@ -287,4 +287,4 @@ def test_musicbrainz_corrections_writer_contract_idle_retry_pass_costs_one_state
     start, between, retry = small
     assert retry - between == 1, "the retry is one statement"
     # One of each is the read of the failed writes that are due, by their index (0972).
-    assert (start, between, retry) == (6, 2, 3)
+    assert (start, between, retry) == (5, 2, 3)

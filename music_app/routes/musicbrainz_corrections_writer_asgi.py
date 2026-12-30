@@ -306,8 +306,9 @@ class MusicBrainzCorrectionsWriter:
             for album_key in page:
                 await self._write_sheet(album_key)
             done = len(page) < _SHEET_PAGE
-            await run_in_threadpool(repository.save_sheet_catch_up, after=None if done else page[-1],
-                                    observed_at=self._now())
+            if after or not done:  # A pass that starts and ends with this page keeps no place, and none is kept.
+                await run_in_threadpool(repository.save_sheet_catch_up, after=None if done else page[-1],
+                                        observed_at=self._now())
             return not done
         except asyncio.CancelledError:
             raise

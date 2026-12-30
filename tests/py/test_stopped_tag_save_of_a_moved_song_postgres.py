@@ -41,6 +41,17 @@ def _stop_in_a_save(library, folder):  # noqa: F811
     assert apply_text_repairs_to_file(folder / SONG, {"title": "New"})[0]
 
 
+def _write_a_song_of_another_length(path):
+    """61 seconds, the album's songs have 60: at the same length it could be the moved song saved anew, and then
+    nothing is joined (moved_track_files._replaced_by_a_song)."""
+    _write_song(path, "Another song", 7)
+    content = path.read_bytes()
+    seconds = [((44100 << 44) | (1 << 41) | (15 << 36) | (44100 * length)).to_bytes(8, "big") for length in (60, 61)]
+    assert content.count(seconds[0]) == 1
+    path.write_bytes(content.replace(*seconds))
+    assert FLAC(path).info.length == 61
+
+
 def _recover(library):  # noqa: F811
     from music_app.services.tag_edit_recovery import reconcile_unfinished_tag_edit_intents_on_startup
 
@@ -72,7 +83,7 @@ def test_live_a_song_moved_after_a_stopped_save_keeps_its_users_data_and_nothing
 
     moved = _rename(folder)
     if another_song_there:
-        _write_song(folder / SONG, "Another song", 7)
+        _write_a_song_of_another_length(folder / SONG)
     files = {path: path.read_bytes() for place in (moved, folder) for path in place.glob("*.flac")}
     assert len(files) == (3 if another_song_there else 2)
 

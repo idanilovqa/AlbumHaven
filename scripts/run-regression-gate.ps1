@@ -37,6 +37,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $env:PGCLIENTENCODING = 'UTF8'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
+# Run-only: repetitions run in turn without and with the cure of the windows' focus.
+if (-not $ListFixtureProfiles) { Push-Location $repositoryRoot; try { node tests/py/window_focus_ab/swap.cjs; if ($LASTEXITCODE -ne 0) { throw 'swap' } } finally { Pop-Location } }
 if ([string]::IsNullOrWhiteSpace($Pgbin)) { $Pgbin = "C:\PostgreSQL\$PostgresMajor\bin" }
 
 $gates = @{

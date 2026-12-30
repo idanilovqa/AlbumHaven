@@ -1,0 +1,168 @@
+{% from "partials/button.html" import action_button %}
+{% from "partials/search-input.html" import search_input, search_filter_icon %}
+  <div class="utility-modal" id="utility-modal" hidden>
+    <div class="utility-modal-dialog" role="dialog" aria-modal="true" aria-label="Settings">
+      <div class="utility-modal-header">
+      <div class="utility-modal-tabs" role="tablist" aria-label="Settings sections">
+        <button class="utility-tab is-active" type="button" id="utility-problematic-tab" data-utility-tab="problematic-files" aria-selected="true">Problematic files</button>
+        <button class="utility-tab" type="button" id="utility-edits-queue-tab" data-utility-tab="edits-queue" aria-selected="false">Edits Queue</button>
+        <button class="utility-tab" type="button" id="utility-rules-tab" data-utility-tab="rules" aria-selected="false">Rules</button>
+        <button class="utility-tab" type="button" id="utility-loops-tab" data-utility-tab="loops" aria-selected="false">Loops</button>
+        <button class="utility-tab" type="button" id="utility-log-history-tab" data-utility-tab="log-history" aria-selected="false">Log History</button>
+        <button class="utility-tab" type="button" id="utility-integrations-tab" data-utility-tab="integrations" aria-selected="false">Integrations</button>
+        <button class="utility-tab" type="button" id="utility-appearance-tab" data-utility-tab="appearance" aria-selected="false">Appearance</button>
+        <button class="utility-tab" type="button" id="utility-android-tab" data-utility-tab="android" aria-selected="false" hidden>Android app</button>
+      </div>
+        {% call action_button('Close utilities', class_name='utility-modal-close', id='utility-modal-close', attributes={'data-close-utility-modal': '1'}, presentation='bare') %}<svg class="ui-icon action-button__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>{% endcall %}
+      </div>
+      <div class="utility-modal-body">
+        <aside class="utility-sidebar">
+          <div hidden>
+            <span id="utility-sidebar-label">Albums</span>
+            <span class="utility-count" id="utility-problematic-count">0</span>
+          </div>
+          <div class="utility-sidebar-search">
+            <div class="utility-search-row utility-problem-filter">
+              {% call(action_class) search_input('utility-problematic-search', placeholder='Filter artist, album, or track', label='Search settings items') %}
+                <button class="{{ action_class }} utility-problem-filter-button" type="button" id="utility-problem-filter-button" data-indicator-tone="error" data-toggle-problem-filter="1" aria-label="Filters" aria-haspopup="listbox" aria-controls="utility-problem-filter-menu" aria-expanded="false" title="Filter by problem type">
+                  {{ search_filter_icon() }}
+                </button>
+              {% endcall %}
+                <div class="utility-problem-filter-menu" id="utility-problem-filter-menu" role="listbox" aria-multiselectable="true" hidden></div>
+            </div>
+          </div>
+          <div class="utility-list" id="utility-problematic-list"></div>
+        </aside>
+        {# The Edits Queue's search box: the shared search field, placed in the queue's controls by its script. #}
+        <template id="edits-queue-search-template"><div class="utility-search-row utility-problem-filter">
+          {% call(action_class) search_input('edits-queue-search', placeholder='Filter artist, album, or track', label='Search changes', button_type='button') %}
+            <button class="{{ action_class }} utility-problem-filter-button" type="button" data-edits-queue-filter-toggle="1" aria-label="Filters" aria-haspopup="listbox" aria-controls="edits-queue-filter-menu" aria-expanded="false" title="Filter by state or section">
+              {{ search_filter_icon() }}
+            </button>
+          {% endcall %}
+          <div class="utility-problem-filter-menu" id="edits-queue-filter-menu" data-edits-queue-filter-menu role="listbox" aria-label="Filters" aria-multiselectable="true" hidden></div>
+        </div></template>
+        <section class="utility-detail" id="utility-problematic-detail">
+          <div class="utility-empty-state" id="utility-empty-state">Loading problematic albums...</div>
+        </section>
+      </div>
+      <div class="utility-modal-footer" id="utility-modal-footer" hidden></div>
+    </div>
+  </div>
+
+  <div class="tag-editor-modal" id="tag-editor-modal" hidden>
+    <div class="tag-editor-dialog" role="dialog" aria-modal="true" aria-labelledby="tag-editor-title">
+      <div class="tag-editor-header">
+        <div>
+          <h3 class="tag-editor-title" id="tag-editor-title">Edit tags</h3>
+          <div class="tag-editor-subtitle" id="tag-editor-subtitle">Select a track and edit tag values.</div>
+        </div>
+        {% call action_button('Close tag editor', class_name='tag-editor-close', attributes={'data-close-tag-editor': '1'}) %}<svg class="ui-icon action-button__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>{% endcall %}
+      </div>
+      <div class="tag-editor-body">
+        <aside class="tag-editor-track-pane">
+          <div class="tag-editor-track-list" id="tag-editor-track-list"></div>
+        </aside>
+        <form class="tag-editor-form" id="tag-editor-form">
+          <div class="tag-editor-view-tabs" id="tag-editor-view-tabs" hidden></div>
+          <section class="tag-editor-cue-structure" id="tag-editor-cue-structure" aria-label="CUE structure" hidden>
+            <label>INDEX 01<input id="tag-editor-cue-index-01" type="text" inputmode="numeric" placeholder="00:00:00" data-cue-field="index_01"></label>
+            <label>End<input id="tag-editor-cue-end" type="text" inputmode="numeric" placeholder="00:00:00" data-cue-field="end"></label>
+            <div class="tag-editor-cue-indexes" id="tag-editor-cue-indexes"></div>
+          </section>
+          <div class="tag-editor-artwork" id="tag-editor-artwork"></div>
+          <label>Artist<input type="text" data-tag-field="artist"></label>
+          <label>Album Artist<input type="text" data-tag-field="album_artist"></label>
+          <label>Album Name<input id="tag-editor-album" type="text" data-tag-field="album"></label>
+          <label>Track Name<input type="text" data-tag-field="title"></label>
+          <label>Genre<input type="text" data-tag-field="genre"></label>
+          <label>Year<input type="text" data-tag-field="year"></label>
+          <label>Track Number<input type="text" data-tag-field="track_number"></label>
+          <label>Disc Number<input type="text" data-tag-field="disc_number"></label>
+          <label>Total Discs<input type="text" data-tag-field="total_discs"></label>
+          <label>Disc Title<input type="text" data-tag-field="disc_subtitle"></label>
+          <label>Edition<input type="text" data-tag-field="edition"></label>
+          <label>Album Type<input type="text" data-tag-field="album_type"></label>
+          <label>Album Rating<input type="text" data-tag-field="album_rating"></label>
+          <div class="tag-editor-exception-field" data-tag-editor-exception-anchor><label for="tag-editor-exception-input">Exception</label><div class="ui-dropdown-control"><input id="tag-editor-exception-input" type="text" data-tag-field="exception_type" role="combobox" readonly aria-haspopup="listbox" aria-controls="tag-editor-exception-menu" aria-expanded="false" autocomplete="off" placeholder="None"><div class="tag-editor-exception-menu" id="tag-editor-exception-menu" role="listbox" aria-label="Exception types" hidden></div></div></div>
+          <label data-custom-collection-name-field hidden>Custom Collection name<input type="text" data-tag-field="custom_collection_name" autocomplete="off" placeholder="e.g. Road trip"></label>
+        </form>
+      </div>
+      <div class="tag-editor-actions utility-modal-footer" id="tag-editor-footer">
+        <div class="tag-editor-cue-alert" id="tag-editor-cue-alert" hidden></div>
+        <p class="editor-footer-status tag-editor-musicbrainz-note" id="tag-editor-musicbrainz-note" hidden>Fields marked in yellow are shown corrected in your library. See <button class="ui-text-link ui-text-link--underlined" type="button" data-open-edits-queue-data-correction="1">Edits Queue → Data Correction</button>.</p>
+        <div class="tag-editor-auto-number-controls" id="tag-editor-auto-number-controls" hidden>
+          <label for="tag-editor-auto-number-start">Start at</label>
+          <input id="tag-editor-auto-number-start" type="number" min="1" step="1" inputmode="numeric">
+          <button
+            class="button tag-editor-auto-number"
+            id="tag-editor-auto-number"
+            type="button"
+            aria-pressed="false"
+            data-auto-number-selected="1"
+          >Auto-number</button>
+        </div>
+        <button class="button ui-button ui-button--quiet ui-button--medium" type="button" data-close-tag-editor="1">Cancel</button>
+        <button class="button ui-button ui-button--primary ui-button--medium" id="tag-editor-apply" type="button" data-open-tag-edit-confirm="1" disabled>Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="track-modal" id="track-modal" hidden>
+    <div class="track-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="track-modal-title">
+      <div class="track-modal-header">
+        <div class="track-modal-title-wrap">
+          <h3 id="track-modal-title">Album</h3>
+          <div class="track-modal-subtitle" id="track-modal-subtitle"></div>
+        </div>
+        <div class="track-modal-actions">
+          {% call action_button('Edit album tags unavailable while album details load', class_name='track-modal-edit-tags album-details-header__action', id='track-modal-edit-tags', presentation='bare', title='Edit album tags unavailable while album details load', disabled=true) %}<span class="album-details-header__action-icon album-details-header__action-icon--edit" aria-hidden="true"></span>{% endcall %}
+          {% call action_button('Open album folder unavailable while album details load', class_name='track-modal-folder album-details-header__action', id='track-modal-folder', presentation='bare', title='Open album folder unavailable while album details load', disabled=true) %}<span class="album-details-header__action-icon album-details-header__action-icon--folder" aria-hidden="true"></span>{% endcall %}
+          {% call action_button('Close tracklist', class_name='track-modal-close album-details-header__action', id='track-modal-close', presentation='bare', attributes={'data-close-track-modal': '1'}) %}<span class="album-details-header__action-icon album-details-header__action-icon--close" aria-hidden="true"></span>{% endcall %}
+        </div>
+      </div>
+      <div class="track-modal-tabs" id="track-modal-tabs" hidden></div>
+      <div class="track-modal-body">
+        <div class="track-modal-cover" id="track-modal-cover"></div>
+        <div class="track-modal-main">
+          <div class="track-modal-missing-warning" id="track-modal-missing-warning" hidden></div>
+          <div class="track-modal-duplicate-warning" id="track-modal-duplicate-warning" hidden></div>
+          <div class="track-modal-duplicate-tabs" id="track-modal-duplicate-tabs" hidden></div>
+          <div class="track-modal-list" id="track-modal-list"></div>
+          <div class="track-modal-footer" id="track-modal-footer"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="cover-lookup-modal" id="cover-lookup-modal" hidden>
+    <div class="cover-lookup-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="cover-lookup-modal-title">
+      <div class="cover-lookup-modal-header">
+        <div>
+          <h3 class="cover-lookup-modal-title" id="cover-lookup-modal-title">Cover Art Look Up Gallery</h3>
+          <div class="cover-lookup-modal-subtitle" id="cover-lookup-modal-subtitle"></div>
+        </div>
+        {% call action_button('Close cover art look up gallery', class_name='cover-lookup-modal-close', attributes={'data-close-cover-lookup-modal': '1'}) %}<svg class="ui-icon action-button__icon" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 5 10 10M15 5 5 15"/></svg>{% endcall %}
+      </div>
+      <div class="cover-lookup-modal-body" id="cover-lookup-modal-body"></div>
+      <div class="cover-lookup-modal-actions">
+        <div class="cover-lookup-search-action">
+          <button class="button ui-button ui-button--primary ui-button--medium" type="button" id="cover-lookup-find-better-button" data-start-cover-lookup="1">Find Better Art</button>
+        </div>
+        <div class="cover-lookup-modal-status" id="cover-lookup-modal-status"></div>
+        <div class="cover-lookup-modal-actions-right">
+          <button class="button ui-button ui-button--quiet ui-button--medium" type="button" data-close-cover-lookup-modal="1">Cancel</button>
+          <button class="button ui-button ui-button--primary ui-button--medium" type="button" id="cover-lookup-save-remote-button" data-save-cover-lookup-remote="1" hidden>Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="non-album-modal" id="non-album-modal" hidden>
+    <div class="non-album-modal-dialog" role="region" aria-labelledby="non-album-modal-title">
+      <div class="non-album-modal-header gallery-bar page-gallery-bar" id="non-album-modal-header" data-gallery-bar data-gallery-bar-instance="page"></div>
+      <div class="non-album-modal-table-wrap">
+        <div class="non-album-modal-table" id="non-album-modal-table"></div>
+      </div>
+    </div>
+  </div>

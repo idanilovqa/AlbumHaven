@@ -1,0 +1,58 @@
+/* Shared Dialog primitive (confirm and app-form dialogs). Consumers own only their stacking order. */
+.confirm-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(3, 7, 18, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  z-index: 96;
+}
+.confirm-modal[hidden] {
+  display: none;
+}
+.confirm-modal-dialog {
+  width: min(440px, calc(100vw - 32px));
+  background: var(--panel, var(--appearance-panel-background, #101a29));
+  border: 1px solid var(--border, var(--line));
+  border-radius: 16px;
+  box-shadow: 0 24px 64px rgba(0,0,0,0.36);
+  padding: 20px;
+}
+.confirm-modal-title {
+  margin: 0 0 10px;
+  font-size: 1.05rem;
+}
+.confirm-modal-text {
+  color: var(--muted, var(--appearance-muted));
+  line-height: 1.45;
+}
+.confirm-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+/* The wide size: a reading form, and a form whose content needs the room (options.width 'wide'). */
+#app-form-modal:is(.app-form-reading, .app-form-wide) .confirm-modal-dialog { width: min(1000px, calc(100vw - 32px)); }
+#app-form-modal.app-form-reading [hidden] { display: none !important; }
+.app-form-anchored { background: transparent; pointer-events: none; }
+.app-form-anchored .confirm-modal-dialog { pointer-events: auto; }
+#app-form-modal .confirm-modal-dialog { box-sizing: border-box; display: flex; flex-direction: column; max-height: 100%; overflow: visible; }
+#app-form-content { min-height: 0; padding: 4px; overflow-y: auto; overscroll-behavior: contain; }
+#app-form-modal .confirm-modal-title, #app-form-modal .confirm-modal-actions, #app-form-error { flex: 0 0 auto; }
+#app-form-error:empty { display: none; }
+/* Every app-form dialog closes from the shared X at the end of its title row. */
+#app-form-modal .app-form-header { display: flex; align-items: flex-start; gap: 10px; flex: 0 0 auto; }
+#app-form-modal .app-form-header > .confirm-modal-title { flex: 1 1 auto; min-width: 0; }
+#app-form-modal .app-form-close { flex: 0 0 auto; margin: -6px -6px 0 0; }
+/* Phone sheet (showAppFormDialog's phoneSheet): on a phone the form is a bottom sheet that slides up, as the
+   Artist info and Cover Look Up sheets do; the motion is the shared bottom-sheet keyframes (mobile-layout.css). */
+#app-form-modal.app-form-sheet { align-items: flex-end; padding: 0; animation: bottom-sheet-backdrop-enter 320ms ease-out; }
+#app-form-modal.app-form-sheet .confirm-modal-dialog { position: fixed; bottom: 0; left: 0; right: 0; width: 100%; max-width: none; max-height: 88dvh; padding-bottom: max(16px, env(safe-area-inset-bottom, 0px)); border-radius: 18px 18px 0 0; animation: bottom-sheet-enter 320ms cubic-bezier(.22, .9, .3, 1); }
+#app-form-modal.app-form-sheet.is-sheet-closing .confirm-modal-dialog { animation: bottom-sheet-exit 260ms cubic-bezier(.5, 0, .75, .2) forwards; }
+#app-form-modal.app-form-sheet.is-sheet-closing { animation: bottom-sheet-backdrop-exit 260ms ease-in forwards; }
+@media (prefers-reduced-motion: reduce) {
+  #app-form-modal.app-form-sheet, #app-form-modal.app-form-sheet .confirm-modal-dialog { animation: none; }
+}

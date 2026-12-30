@@ -323,17 +323,19 @@
       if (forcedOffset !== null) return { offset: forcedOffset, viewport: Number(global.innerHeight) };
       // Not drawn (its window is closed), a list has no place: read as the top of the screen, every list of the page
       // would mount a whole screen of rows, to drop them one list after another when the window opens again, and one
-      // scrolled down would open without the rows it stands at. What opens the window calls `moved`.
-      if (seenPlace && list.getClientRects?.().length === 0) return seenPlace;
-      if (scrollsItself) {
-        seenPlace = horizontal
-          ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
-          : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
+      // scrolled down would open without the rows it stands at. What opens the window calls `moved`. It is told by the
+      // sizes read here anyway: a list that is drawn is measured no more than before.
+      const known = (width, height, place) => {
+        if (!seenPlace || width !== 0 || height !== 0) seenPlace = place;
         return seenPlace;
+      };
+      if (scrollsItself) {
+        const width = Number(list.clientWidth), height = Number(list.clientHeight);
+        return known(width, height, horizontal ? { offset: Number(list.scrollLeft), viewport: width }
+          : { offset: Number(list.scrollTop), viewport: height });
       }
-      const { top } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
-      seenPlace = { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
-      return seenPlace;
+      const { top, width, height } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
+      return known(width, height, { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) });
     };
     const mountedRange = ({ offset, viewport, reach = viewport }) => (
       calculateRange({ count: items.length, offset, viewport: reach, stride: getStride(), overscan }));

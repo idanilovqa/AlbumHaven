@@ -11,7 +11,8 @@ when the ones before it found nothing:
 3. the artist with a song's exact title, for an album titled otherwise;
 4. the artist's discography, the releases nearest the album's year first;
 5. the one release read of the artist's that is titled otherwise and has every song's title, each file longer, or each
-   shorter, by a few seconds.
+   shorter, by a few seconds;
+6. the one release read of the artist's that has the files' lengths under translated titles (``translated``).
 """
 from __future__ import annotations
 
@@ -32,10 +33,11 @@ from music_app.services.musicbrainz_discogs_fallback import (
     discogs_search_title,
 )
 from music_app.services.musicbrainz_enrichment import album_level
-from music_app.services.musicbrainz_evidence import RELEASE_IN_SEVERAL_FILES, fold, name_keys, year_of
+from music_app.services.musicbrainz_evidence import (
+    RELEASE_IN_SEVERAL_FILES, alternate_version, fold, name_keys, year_of)
 from music_app.services.musicbrainz_release_identity import sampled_titles
 from music_app.services.musicbrainz_track_order import file_runs, release_signals
-from music_app.services.release_versions import whole_performance
+from music_app.services.release_versions import marked_files, mostly_other_recordings, whole_performance
 
 # All the requests one album may cost here, and of them: the editions compared of one master, the masters asked for
 # them, the songs searched by title and the releases read for each. A discography is read while requests are left.
@@ -46,6 +48,11 @@ _MAX_SONGS = 2
 _MAX_SONG_RELEASES = 3
 # A release titled otherwise is the album from this many songs.
 _FEWEST_SONGS = 3
+# Lengths alone name a release from this many songs, each this close in seconds, as for a MusicBrainz release group
+# (musicbrainz_enrichment._translated).
+_FEWEST_LENGTHS = 8
+_TRANSLATED_SECONDS = 2
+TRANSLATED_TITLES = "translated_titles"
 NOT_AUDIO = ("dvd", "blu-ray", "vhs", "video")
 _SONGS_AGREE = frozenset({"track_list", "track_count"})
 _ALL_AGREES = _SONGS_AGREE | {"durations"}
@@ -77,6 +84,7 @@ def further_release(album: dict[str, object], fetched: list, *, discogs, artist_
     if artist_known:
         steps["discography"] = lambda: search.discography({} if artists is None else artists)
         steps["length_offset"] = search.at_an_offset
+        steps[TRANSLATED_TITLES] = search.translated
     try:
         for name, step in steps.items():
             if found := step():
@@ -124,6 +132,8 @@ class _Search:
         self.masters: set[int] = set()
         # The releases titled otherwise that are the album but for one offset of its lengths, one of each master.
         self.offset: dict[int, dict[str, object]] = {}
+        # The releases of the discography within a year of the album's.
+        self.of_its_year: list[int] = []
 
     # What counts ------------------------------------------------------------------------------------
 
@@ -258,7 +268,10 @@ class _Search:
             return (not _agreement(self.title, item["title"], self.names), bool(year) and not theirs,
                     abs(theirs - year) if year and theirs else 0)
 
-        for item in sorted(self.listing(artists), key=far):
+        items = sorted(self.listing(artists), key=far)
+        self.of_its_year = [item["main_release"] or item["id"] for item in items
+                            if year and year_of(item.get("year")) and abs(year_of(item["year"]) - year) <= 1]
+        for item in items:
             if self.budget.remaining <= 0:
                 break
             release = self.read(item["main_release"] or item["id"])
@@ -279,6 +292,36 @@ class _Search:
             return None
         (master, found), = self.offset.items()
         return master > 0 and self.edition_of(master) or found
+
+    def translated(self) -> dict[str, object] | None:
+        """The artist's release of the album's year, give or take one, under titles in another language. Only where every
+        release of those years was read and no second one read, of any year, has the files' lengths. Marked
+        ``TRANSLATED_TITLES``: which language the files' titles belong to is not known."""
+        if any(release_id not in self.releases for release_id in self.of_its_year):
+            return None
+        fitting = {release.get("master_id") or -release["id"]: release
+                   for release in self.releases.values() if release and self.has_the_lengths(release)}
+        if len(fitting) != 1:
+            return None
+        (release,) = fitting.values()
+        if release["id"] not in self.of_its_year:
+            return None
+        return _found_album(self.readings[-1], release, release["tracks"], None,
+                            {"track_count", "durations", "year", TRANSLATED_TITLES}, titled=False)
+
+    def has_the_lengths(self, release: dict[str, object]) -> bool:
+        """Whether a release credited to the artist has as many tracks as the files, eight or more, each length in place,
+        and is no other version or part."""
+        files, tracks = marked_files(self.readings[-1]["tracks"], self.title), release["tracks"]
+        return len(tracks) == len(files) >= _FEWEST_LENGTHS \
+            and all(file.get("duration_seconds") and track.get("length") and abs(
+                float(file["duration_seconds"]) - float(track["length"]) / 1000) <= _TRANSLATED_SECONDS
+                for file, track in zip(files, tracks)) \
+            and any(_credits(name, release) for name in self.names) \
+            and not _another_part(self.album, release, ()) and not mostly_other_recordings(files, tracks) \
+            and whole_performance(files, self.title) == whole_performance(tracks, release["title"]) \
+            and not alternate_version(release["title"], [track["title"] for track in tracks], self.title,
+                                      local_titles=[file.get("title") for file in files])
 
     def listing(self, artists: dict) -> list[dict[str, object]]:
         # An answer cut short by the budget is never kept for the artist's other albums.

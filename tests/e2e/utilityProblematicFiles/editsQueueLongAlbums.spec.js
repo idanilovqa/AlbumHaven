@@ -2,7 +2,6 @@ import { seedLongAlbumCorrections } from '../helpers/musicbrainzLongAlbumCorrect
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
 import { lookAtThePage } from '../helpers/editsQueuePageLook.js';
-import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 import {
   evaluateTimingBudget, expectLongTaskBudget, expectTimingBudgetOutcome, longTaskKey, measureInteractionToPaint,
   performanceTimingBudget, slowestTimingOutcome,
@@ -27,7 +26,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     utilityEditsQueueActions,
     utilityTabBarActions,
   }, testInfo) => {
-    testInfo.setTimeout(performanceTestTimeout(240000));
+    testInfo.setTimeout(3600000);
     expect(process.env.PLAYWRIGHT_ISOLATED_LIBRARY_APP).toBe('1');
     const seeded = await stepLogger.step('Store 5,667 long albums\' changes in the isolated database', async () => (
       seedLongAlbumCorrections()

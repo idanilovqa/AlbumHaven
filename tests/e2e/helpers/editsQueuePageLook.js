@@ -40,7 +40,9 @@ export async function lookAtThePage({ page, open, tab, settings, tabs, queue, ga
   }, {});
   // One action, from the click to its result; then what the page still does in the next `after` ms.
   const step = async (label, action, ready, after = 1000) => {
-    await taken(); sent.length = 0;
+    const between = await taken();
+    if (between.tasks || sent.length) say(`${label}: left over from between the steps`, { ...between, requests: counted(sent) });
+    sent.length = 0;
     const from = Date.now();
     await action();
     await ready();
@@ -51,6 +53,8 @@ export async function lookAtThePage({ page, open, tab, settings, tabs, queue, ga
     return ms;
   };
   const button = (id, name) => tab.rowById(id).getByRole('button', { name, exact: true });
+  // Waits look at every frame; an expectation asks again only after 100, 250 and 500 ms, too coarse for a time.
+  const shows = (id, name) => tab.rowById(id).getByRole('button', { name, exact: true, disabled: false }).waitFor({ timeout: 60000 });
   const firstIds = async (kind, count) => {
     await tab.kindSummary(kind).scrollIntoViewIfNeeded();
     await expect.poll(() => tab.kindRows(kind).count()).toBeGreaterThanOrEqual(count);
@@ -61,12 +65,12 @@ export async function lookAtThePage({ page, open, tab, settings, tabs, queue, ga
   const input = page.locator(searchInput);
   const nextClicks = async (label, after = 1000) => {
     await step(`${label}: gallery, album details open`, () => gallery.clickFirstAlbumDetailsInView(),
-      async () => { await expect(details).toBeVisible(); await expect(page.locator('#track-modal-list > *').first()).toBeVisible(); }, after);
-    await step(`${label}: album details close`, () => page.keyboard.press('Escape'), () => expect(details).toBeHidden(), 300);
+      async () => { await details.waitFor(); await page.locator('#track-modal-list > *').first().waitFor(); }, after);
+    await step(`${label}: album details close`, () => page.keyboard.press('Escape'), () => details.waitFor({ state: 'hidden' }), 300);
     await step(`${label}: search`, async () => { await input.fill('Long Fixture Album 00042'); await input.press('Enter'); },
-      () => expect(cards.first()).toContainText('00042'), after);
+      () => cards.first().filter({ hasText: '00042' }).waitFor(), after);
     await step(`${label}: search cleared`, async () => { await input.fill(''); await input.press('Enter'); },
-      () => expect.poll(() => cards.count(), { intervals: [20] }).toBeGreaterThan(5), after);
+      () => cards.nth(5).waitFor(), after);
   };
   const session = await page.context().newCDPSession(page);
   const own = fs.readFileSync(BUNDLE);
@@ -90,28 +94,30 @@ export async function lookAtThePage({ page, open, tab, settings, tabs, queue, ga
         () => queue.waitForFirstChanges(), 3000);
       await openQueue('Settings open on the queue');
       const [one] = await firstIds('case', 1);
-      await step(`${name}: one Undo`, () => button(one, 'Undo').click(), () => expect(button(one, 'Redo')).toBeEnabled(), 4000);
-      await step(`${name}: one Redo`, () => button(one, 'Redo').click(), () => expect(button(one, 'Undo')).toBeEnabled(), 4000);
+      await step(`${name}: one Undo`, () => button(one, 'Undo').click(), () => shows(one, 'Redo'), 4000);
+      await step(`${name}: one Redo`, () => button(one, 'Redo').click(), () => shows(one, 'Undo'), 4000);
       const [waiting] = await firstIds('track_title', 1);
-      await step(`${name}: one Approve`, () => button(waiting, 'Approve').click(), () => expect(button(waiting, 'Approve')).toHaveCount(0), 4000);
+      await step(`${name}: one Approve`, () => button(waiting, 'Approve').click(), () => button(waiting, 'Approve').waitFor({ state: 'hidden' }), 4000);
 
       // Many rows right after one another, each clicked as soon as the one before shows its new state.
       const ids = await firstIds('case', BURST);
-      const burst = async (from, to) => {
+      const burst = async (from, to, after) => {
         const each = [];
         await step(`${name}: ${BURST} ${from}s in a row`, async () => {
           for (const id of ids) {
             const started = Date.now();
             await button(id, from).click();
-            await expect(button(id, to)).toBeEnabled();
+            await shows(id, to);
             each.push(Date.now() - started);
           }
-        }, async () => {}, 0);
+        }, async () => {}, after);
         say(`${name}: each ${from}`, each);
       };
-      await burst('Undo', 'Redo');
-      await page.waitForTimeout(4000);
-      await burst('Redo', 'Undo');
+      // Three times with 4 s after the last click, to see what piles up; then the Redos followed by the next click at once.
+      await burst('Undo', 'Redo', 4000);
+      await burst('Redo', 'Undo', 4000);
+      await burst('Undo', 'Redo', 4000);
+      await burst('Redo', 'Undo', 0);
       await step(`${name}: right after them, Settings close`, () => settings.closeSettings(), async () => {}, 0);
       await nextClicks(`${name}, right after ${BURST} Redos`, 300);
       await openQueue('Settings open on the queue again');

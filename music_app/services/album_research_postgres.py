@@ -26,10 +26,9 @@ from music_app.services.library_watch_recovery_postgres import _BOOTSTRAP_LIBRAR
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.album_research_links import site_of
 from music_app.services.music_sites import site_badge
-from music_app.services.musicbrainz_album_discogs_lookup_postgres import SEARCH_VERSION
+from music_app.services.musicbrainz_album_discogs_lookup_postgres import SEARCH_VERSION, _asked_again_sql
 from music_app.services.musicbrainz_enrichment_postgres import MATCHER_VERSION
-from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
-from music_app.services.musicbrainz_release_identity_postgres import _OLDER_MATCHER_SQL, COMPARED_TRACK_SQL
+from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, last_scoped, older_matcher_sql
 from music_app.services.postgres_connections import pooled_connection
 from music_app.services.waited_connections import once_more, write_kept
 
@@ -509,6 +508,8 @@ _RELEASE_SQL = """
 # One album as it is asked about, by key. ``priority`` is null when nothing is to be asked: matched well, chosen or
 # unlinked by the library owner, only loose tracks, or a copy of another album, whose pages it shows; and 0 when Discogs
 # has it, so that its release is checked instead. ``extra``: the tracks its matched release and every other one lack.
+_OLDER_DECISION_SQL = older_matcher_sql("albums", "decision", all_before=str(last_scoped("all")),
+                                        uncertain_before=str(last_scoped("uncertain")), parts_before=str(last_scoped("parts")))
 # The year is no part of the signature: one in the files' tags may be wrong, and a corrected one is no new question. Nor are the
 # corrected names: ``album_asked_names.compared`` says where they are compared, and ``corrected_from`` what they came from.
 # No artist, so it has no genre to look for, and most of a library's files may be its.
@@ -560,16 +561,16 @@ _ALBUM_SQL = f"""
                      where settings.library_id = albums.library_id), false) as second_search,
            coalesce(extra.tracks, '[]'::jsonb) as extra, coalesce(refused.urls, '{{}}') as rejected,
            coalesce(refused.still_proven, false) as still_proven,
-           -- The free step that has not answered: a decision the newest rules have not made, Discogs asked by older rules, or
-           -- still to be asked, or not at all without a key. Matches are not asked about there.
-           case when decision.decision_source = 'automatic' and {_OLDER_MATCHER_SQL.replace("releases.", "decision.")}
+           -- The free step that has not answered: a decision the newest rules have not made, Discogs asked by older rules where
+           -- it is asked again, or still to be asked, or not at all without a key. Matches are not asked about there.
+           case when decision.decision_source = 'automatic' and {_OLDER_DECISION_SQL}
                   or decision.album_key is null and matches.decision_source = 'automatic' and matches.matcher_version < %(artist_matcher)s
                   then 'matching'
                 when coalesce(decision.state, 'unresolved') <> 'unresolved' then null
                 when not %(discogs)s
                   or exists (select 1 from library.local_album_discogs_lookups lookups
                              where lookups.library_id = albums.library_id and lookups.album_key = albums.album_key
-                               and lookups.state = 'not_found' and lookups.search_version < %(search_version)s
+                               and lookups.state = 'not_found' and {_asked_again_sql("lookups", "albums")}
                                -- Delivery 2's lookup never asks again about these.
                                and lookups.reason is distinct from 'no_artist_found')
                   or exists (select 1 from ops.metadata_enrichment_jobs jobs
@@ -665,10 +666,10 @@ _INSERT_ANSWER_SQL = """
     insert into library.research_answers (
       library_id, subject_kind, album_key, local_artist_id, evidence_signature, second_opinion_due, asked_state, asked_release_mbid,
       asked_release_group_mbid, verdict, reason, check_note, sources, replacements, proposed_release_mbid,
-      proposed_release_title, provider, model, answered_at, round, rounds, tried, searched, about, lacks_lengths, later_looked_at, evidence, cover_hint)
+      proposed_release_group_mbid, proposed_release_title, provider, model, answered_at, round, rounds, tried, searched, about, lacks_lengths, later_looked_at, evidence, cover_hint)
     values (%(library_id)s, %(subject_kind)s, %(album_key)s, %(local_artist_id)s, %(signature)s, %(second_opinion_due)s, %(asked_state)s,
             %(asked_release_mbid)s, %(asked_release_group_mbid)s, %(verdict)s, %(reason)s, %(note)s, %(sources)s::jsonb,
-            %(replacements)s::jsonb, %(proposed_release_mbid)s, %(proposed_release_title)s, %(provider)s, %(model)s, %(now)s,
+            %(replacements)s::jsonb, %(proposed_release_mbid)s, %(proposed_release_group_mbid)s, %(proposed_release_title)s, %(provider)s, %(model)s, %(now)s,
             %(round)s, %(rounds)s::jsonb, %(tried)s::jsonb, %(searched)s::jsonb, %(about)s, %(lacks_lengths)s, %(later_looked_at)s, %(evidence)s::jsonb, %(cover_hint)s::jsonb)
 """
 _INSERT_STEPS_SQL = """
@@ -1118,8 +1119,7 @@ class AlbumResearchPostgresRepository:
         from music_app.services.problematic_index import parked_backfill  # Its labels read this module.
 
         params = {"library_id": library_id, "album_key": album_key, "discogs": self._discogs,
-                  "search_version": SEARCH_VERSION, "artist_matcher": MATCHER_VERSION, "matcher_version": RELEASE_MATCHER_VERSION,
-                  "recheck_all_before": max(version for version, scope in RELEASE_MATCHER_SCOPES.items() if scope == "all")}
+                  "search_version": SEARCH_VERSION, "artist_matcher": MATCHER_VERSION}
         rows = self._rows(_ALBUM_SQL, params)
         if not rows:
             return None
@@ -1186,6 +1186,7 @@ class AlbumResearchPostgresRepository:
                   "asked_release_group_mbid": asked.get("release_group_mbid"), "verdict": checked.verdict,
                   "reason": checked.reason, "note": checked.note, "sources": json.dumps(checked.sources),
                   "replacements": json.dumps(checked.replacements), "proposed_release_mbid": release.get("mbid"),
+                  "proposed_release_group_mbid": release.get("group"),
                   "proposed_release_title": release.get("title"), "provider": provider, "model": model[:128], "now": now,
                   "lacks_lengths": checked.lacks_lengths, "origin": None, "evidence": evidence and json.dumps(evidence),
                   "cover_hint": json.dumps(history["cover_hint"]) if history.get("cover_hint") else None,

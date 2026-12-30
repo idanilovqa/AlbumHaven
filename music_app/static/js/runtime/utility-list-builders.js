@@ -4822,8 +4822,10 @@ function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, colum
     <div class="utility-detected-table">${table}</div>${note ? `<p class="utility-detail-meta">${escapeHtml(note)}</p>` : ''}`;
 }
 
-// "MBID: Recordings unclear": the tracks whose recording on the album's edition is in doubt, each with why. A track
-// opens its Song info, where a reviewer names its recording.
+// "MBID: Recordings unclear": the album's tracks whose recording on its edition is in doubt, compared with what the
+// edition has at their place. Each row says what is proposed, as the Edits Queue words a change; two findings are
+// never mixed (the server decides): "rename" (lengths agree in place, titles differ) and "reorder" (the lengths show
+// the files stand in another order). A track opens its Song info, where a reviewer names its recording.
 const MUSICBRAINZ_UNCLEAR_RECORDING_REASONS = {
   title_conflict: 'MusicBrainz has another title at this place',
   length_conflict: 'MusicBrainz has another length at this place',
@@ -4832,18 +4834,44 @@ const MUSICBRAINZ_UNCLEAR_RECORDING_REASONS = {
   recording_missing: 'The edition has no recording at this place',
   provider_exhausted: 'MusicBrainz did not answer in several attempts',
 };
+const MUSICBRAINZ_UNCLEAR_RECORDING_FINDINGS = {
+  rename: 'Same lengths in place; MusicBrainz has other titles for these tracks.',
+  reorder: 'The lengths show these files stand in another order than the release.',
+};
+// A value that differs from the other side's, marked as differing values are everywhere in these tables.
+function musicBrainzDifferingHtml(text) {
+  return buildAlertLabelHtml({ severity: 'warning', message: text, wrap: true });
+}
 function buildMusicBrainzUnclearRecordingsHtml(unclear) {
+  const same = (left, right) => String(left || '').trim().toLowerCase() === String(right || '').trim().toLowerCase();
+  const length = (seconds) => (Number(seconds) > 0 ? musicBrainzEditionLength(seconds) : '');
   return buildMusicBrainzEditionTracksHtml(unclear, {
-    id: 'problematic-musicbrainz-unclear-recordings', ariaLabel: 'Tracks with an unclear recording',
-    line: 'The recording of these tracks is not known. Open a track to see its song and name its recording:',
-    columns: '56px minmax(0,1.2fr) minmax(0,1.4fr)', rowKey: (track) => String(track.track_id),
-    columnsConfig: [{ key: 'track', label: 'Track' }, { key: 'title', label: 'Your track' }, { key: 'reason', label: 'Why' }],
-    cells: (track) => ({
-      track: escapeHtml(track.position || ''),
-      title: ButtonComponent.renderButton({ label: track.title || '—', className: 'ui-text-link', title: 'Song info',
-        attributes: { 'data-open-song-info': track.track_id } }),
-      reason: escapeHtml(MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] || ''),
-    }),
+    id: 'problematic-musicbrainz-unclear-recordings', ariaLabel: 'Your tracks and MusicBrainz',
+    line: MUSICBRAINZ_UNCLEAR_RECORDING_FINDINGS[unclear.finding] || 'The recording of these tracks is not known.',
+    columns: '40px minmax(0,1fr) minmax(0,1fr) 96px minmax(0,1.2fr)', rowKey: (track) => String(track.track_id),
+    // A phone keeps the table and its header: the MusicBrainz side, the length and the proposal share one cell.
+    phone: { mobile: 'grouped', mobileColumns: '28px minmax(0,1fr) minmax(0,1.3fr)' },
+    columnsConfig: [{ key: 'track', label: '#' }, { key: 'title', label: 'Your track' },
+      { key: 'remote', label: 'On MusicBrainz', visibility: 'desktop' }, { key: 'length', label: 'Length', visibility: 'desktop' },
+      { key: 'proposed', label: 'Proposed', visibility: 'desktop' }, { key: 'compared', label: 'On MusicBrainz', visibility: 'mobile' }],
+    cells: (track) => {
+      const [own, remote] = [length(track.seconds), length(track.release_seconds)];
+      const change = track.proposed;
+      const theirs = !track.release_title ? '' : same(track.title, track.release_title) ? escapeHtml(track.release_title)
+        : musicBrainzDifferingHtml(track.release_title);
+      // One length where both agree (within two seconds, as the server judges); both, marked, where they differ.
+      const lengths = remote && own && Math.abs(Number(track.seconds) - Number(track.release_seconds)) > 2
+        ? `${escapeHtml(own)} ${musicBrainzDifferingHtml(remote)}` : escapeHtml(own || remote);
+      const proposal = change ? escapeHtml(`${change.field === 'position' ? 'Position' : 'Track title'}: ${change.old ?? ''} \u2192 ${change.new ?? ''}`)
+        : escapeHtml(MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] || '');
+      return {
+        track: escapeHtml(track.position || ''),
+        title: ButtonComponent.renderButton({ label: track.title || '—', className: 'ui-text-link', title: 'Song info',
+          attributes: { 'data-open-song-info': track.track_id } }),
+        remote: theirs, length: lengths, proposed: proposal,
+        compared: `<span class="utility-detail-stack">${[theirs, lengths, proposal].filter(Boolean).map((part) => `<span>${part}</span>`).join('')}</span>`,
+      };
+    },
   });
 }
 

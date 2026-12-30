@@ -688,12 +688,14 @@ _STORE_LINKS_SQL = """
       on conflict (work_mbid, artist_mbid, role) do update set artist_name = excluded.artist_name
     )
     insert into integration.musicbrainz_recording_relations (
-      recording_mbid, related_mbid, relation, direction, title, artist_credit)
-    select recording_mbid, related_mbid, relation, direction, title, artist_credit
+      recording_mbid, related_mbid, relation, direction, title, artist_credit, first_release_date, video)
+    select recording_mbid, related_mbid, relation, direction, title, artist_credit, first_release_date, video
     from jsonb_to_recordset(%(recording_relations)s::jsonb) as rows(
-      recording_mbid uuid, related_mbid uuid, relation text, direction text, title text, artist_credit text)
+      recording_mbid uuid, related_mbid uuid, relation text, direction text, title text, artist_credit text,
+      first_release_date text, video boolean)
     on conflict (recording_mbid, relation, direction, related_mbid) do update
-    set title = excluded.title, artist_credit = excluded.artist_credit
+    set title = excluded.title, artist_credit = excluded.artist_credit,
+        first_release_date = excluded.first_release_date, video = excluded.video
 """
 
 _STORE_RELEASE_TRACKS_SQL = """

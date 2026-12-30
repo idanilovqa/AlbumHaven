@@ -524,6 +524,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/songInfo.spec.js",
+    "case": "a track row has no Song info button; Problematic Files opens the song as a widget that grows to the whole screen and back",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-track-row-has-no-song-info-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/songInfo.spec.js",
+    "case": "on a phone › a left swipe on a track row uncovers nothing; Problematic Files opens the song as a bottom sheet",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-a-left-swipe-on-a"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/songInfo.spec.js",
+    "case": "on PC a long album title in the versions list stays inside its own row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-pc-a-long-album-title-in-the"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/songInfo.spec.js",
+    "case": "on a phone a long album title in the versions list stays inside its own row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-a-long-album-title-in"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/startupProgress.spec.js",
     "case": "startup progress glides with player-colored glow at 390px",
     "profile": null,
@@ -56992,6 +57052,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "the album cover keeps its size when a second artbox is added (with service links)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/trackRowHoverLabel.spec.js",
+    "case": "a cut title or second line of a track row shows its whole text in the HoverLabel; a line that fits shows none",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-cut-title-or-second-line-of-a"
     ],
     "ownerApproval": "approved"
   },

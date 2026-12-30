@@ -1,0 +1,109 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const root = path.join(__dirname, '../../../music_app/static/js');
+const RECORDING = '11111111-1111-4111-8111-111111111111';
+const GROUP = '22222222-2222-4222-8222-222222222222';
+
+function loadContext() {
+  const context = vm.createContext({
+    console, module: { exports: {} },
+    escapeHtml: (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
+  });
+  context.window = context;
+  for (const file of ['button-component.js', 'runtime/alert-components.js', 'runtime/compact-data-table.js', 'runtime/problematic-detail-builders.js']) {
+    vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context);
+    if (file === 'button-component.js') context.ButtonComponent ||= context.module.exports;
+  }
+  return context;
+}
+
+const text = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/&#10003;/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+
+test('evidence chips stand under the label Evidence, and nothing is drawn without a chip', () => {
+  const context = loadContext();
+  const html = context.buildDetailEvidenceHtml(['All 9 lengths', ' ', 'Artist <A>', null]);
+  assert.equal(text(html), 'Evidence All 9 lengths Artist &lt;A&gt;');
+  assert.match(html, /^<span class="utility-detail-evidence"><span class="utility-detail-evidence__label">Evidence<\/span><span class="ui-status-badge ui-status-badge--neutral ui-status-badge--compact">All 9 lengths<\/span>/);
+  assert.equal(context.buildDetailEvidenceHtml([]), '');
+  assert.equal(context.buildDetailEvidenceHtml(undefined), '');
+});
+
+test('suggested links are rows to pick from, each with its evidence and its service badge, never a generic button', () => {
+  const context = loadContext();
+  const html = context.buildDetailSuggestedLinksHtml({ id: 'suggested', ariaLabel: 'Suggested releases', inputName: 'release', selected: GROUP, rows: [
+    { value: GROUP, name: 'On <Stage>', facts: 'Harbourline · 2001', evidence: ['All 9 lengths', 'Year'], url: `https://musicbrainz.org/release-group/${GROUP}` },
+    { value: '77', name: 'On Stage (reissue)', evidence: [], service: 'discogs', url: 'https://www.discogs.com/release/77' },
+    { value: 'x', name: 'Elsewhere', url: 'https://example.com/release/1' }] });
+  assert.match(text(html), /Suggested Evidence Actions On &lt;Stage&gt; Harbourline · 2001 Evidence All 9 lengths Year On Stage \(reissue\) Elsewhere/);
+  assert.match(html, new RegExp(`<label class="compact-data-table-choice"><input class="compact-data-table-choice__input" type="radio" name="release" value="${GROUP}" checked data-detail-suggestion="${GROUP}">`));
+  assert.equal((html.match(/ checked /g) || []).length, 1);
+  assert.match(html, new RegExp(`ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/release-group/${GROUP}"[^>]*aria-label="Open On &lt;Stage&gt; on MusicBrainz"`));
+  assert.match(html, /ui-external-link--discogs ui-external-link--icon-only" href="https:\/\/www\.discogs\.com\/release\/77"/);
+  // An address that is not the service's own page is never linked, and there is no button in the list.
+  assert.doesNotMatch(html, /example\.com|<button|Use this/);
+  assert.equal(context.buildDetailSuggestedLinksHtml({ id: 'none', ariaLabel: 'None', inputName: 'none', rows: [] }), '');
+});
+
+test('a link field names the page a pasted value opens, by kind, and shows its badge only then', () => {
+  const context = loadContext();
+  const url = context.detailLinkUrl;
+  assert.equal(url('musicbrainz-recording', ` ${RECORDING.toUpperCase()} `), `https://musicbrainz.org/recording/${RECORDING}`);
+  assert.equal(url('musicbrainz-recording', `https://beta.musicbrainz.org/recording/${RECORDING}/edit?x=1`), `https://musicbrainz.org/recording/${RECORDING}`);
+  assert.equal(url('musicbrainz-recording', `https://musicbrainz.org/work/${RECORDING}`), '');
+  assert.equal(url('musicbrainz-album', `https://musicbrainz.org/release/${GROUP}`), `https://musicbrainz.org/release/${GROUP}`);
+  assert.equal(url('musicbrainz-album', `https://musicbrainz.org/release-group/${GROUP}#top`), `https://musicbrainz.org/release-group/${GROUP}`);
+  // A bare ID does not say whether it is a release or a release group.
+  assert.equal(url('musicbrainz-album', GROUP), '');
+  assert.equal(url('discogs-release', 'https://www.discogs.com/ru/release/1234-On-Stage'), 'https://www.discogs.com/release/1234');
+  assert.equal(url('discogs-release', 'https://www.discogs.com/artist/1234'), '');
+  for (const bad of ['', 'harbour', `https://musicbrainz.org.example.com/recording/${RECORDING}`, `javascript:alert(1)//musicbrainz.org/recording/${RECORDING}`]) {
+    assert.equal(url('musicbrainz-recording', bad), '', bad);
+  }
+  assert.equal(url('elsewhere', RECORDING), '');
+
+  const empty = context.buildDetailLinkFieldHtml({ id: 'f', kind: 'musicbrainz-recording', label: 'Recording <URL>', attribute: 'data-my-field', helper: 'Not found', error: true });
+  assert.match(empty, /<label class="musicbrainz-manual-field-label" for="f">Recording &lt;URL&gt;<\/label>/);
+  assert.match(empty, /<input id="f" type="search"[^>]*placeholder="Paste an ID or a link" value="" data-my-field="1">\s*<span class="search-field-action" data-detail-link-open><\/span>/);
+  assert.match(empty, /class="musicbrainz-manual-helper is-error" role="status" aria-live="polite" data-detail-link-helper>Not found</);
+  const filled = context.buildDetailLinkFieldHtml({ id: 'f', kind: 'musicbrainz-recording', label: 'Recording', attribute: 'data-my-field', value: RECORDING, disabled: true });
+  assert.match(filled, new RegExp(`data-my-field="1" disabled>\\s*<span class="search-field-action" data-detail-link-open><a class="ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/recording/${RECORDING}" target="_blank"`));
+  assert.throws(() => context.buildDetailLinkFieldHtml({ id: 'f', kind: 'elsewhere', label: 'x', attribute: 'data-x' }), /Unknown link kind/);
+  assert.throws(() => context.buildDetailLinkFieldHtml({ id: 'f', kind: 'discogs-release', label: 'x', attribute: 'onclick' }), /Invalid link field attribute/);
+
+  // After a paste the badge appears at the field's right; after the value stops naming a page it goes.
+  const open = { innerHTML: '' };
+  const field = { getAttribute: () => 'discogs-release', querySelector: () => open };
+  const input = { value: 'https://www.discogs.com/release/1234', closest: () => field };
+  assert.equal(context.syncDetailLinkField(input), true);
+  assert.match(open.innerHTML, /^<a class="ui-external-link ui-external-link--discogs ui-external-link--icon-only" href="https:\/\/www\.discogs\.com\/release\/1234"/);
+  input.value = 'https://www.discogs.com/release/';
+  context.syncDetailLinkField(input);
+  assert.equal(open.innerHTML, '');
+  assert.equal(context.syncDetailLinkField({ value: 'x', closest: () => null }), false);
+});
+
+test('the search line offers every service one query of artist and title, in the large size', () => {
+  const context = loadContext();
+  const html = context.buildDetailSearchLinksHtml({ artist: ' Harbourline ', title: 'On <Stage>' });
+  assert.equal(text(html), 'Search for it: MusicBrainz Discogs Google Yandex');
+  assert.equal((html.match(/ui-external-link--search ui-external-link--large/g) || []).length, 4);
+  assert.match(html, /href="https:\/\/musicbrainz\.org\/search\?query=Harbourline%20On%20%3CStage%3E&amp;type=release_group&amp;method=indexed"/);
+  assert.match(html, /href="https:\/\/www\.google\.com\/search\?q=Harbourline%20On%20%3CStage%3E"/);
+  assert.equal(text(context.buildDetailSearchLinksHtml({ title: 'Solo', services: ['discogs'] })), 'Search for it: Discogs');
+  assert.equal(context.buildDetailSearchLinksHtml({ artist: ' ', title: '' }), '');
+});
+
+test('what was looked at is folded until asked for, and can be drawn open', () => {
+  const context = loadContext();
+  const items = [{ label: 'The release <on> MusicBrainz', detail: '9 tracks', url: `https://musicbrainz.org/release/${GROUP}` }, { label: 'Your files' }, { label: ' ' }];
+  const folded = context.buildDetailLookedAtHtml(items);
+  assert.match(folded, /^<details class="musicbrainz-info__more utility-detail-looked-at"><summary class="utility-section-toggle"><svg[\s\S]*?<\/svg>What was looked at \(2\)<\/summary>/);
+  assert.equal(text(folded), 'What was looked at (2) The release &lt;on&gt; MusicBrainz 9 tracks Your files');
+  assert.match(folded, new RegExp(`href="https://musicbrainz.org/release/${GROUP}"`));
+  assert.match(context.buildDetailLookedAtHtml(items, { open: true }), /^<details class="musicbrainz-info__more utility-detail-looked-at" open>/);
+  assert.equal(context.buildDetailLookedAtHtml([]), '');
+});

@@ -106,6 +106,10 @@ ALBUM_CHILD_TABLES = frozenset(
         # to while that one has no certain match. Each song's own sound (library.track_sounds) hangs on its track
         # and moves with it, so no song is asked again.
         "library.sound_lookups",
+        # When an album's recordings are next worked out (Delivery 5, 0560): moved tracks make their new album due.
+        "library.track_identity_albums",
+        # The library owner's wish for an album's identity tags as proposals (Delivery 5, 0561), carried by a move.
+        "library.track_identity_tag_requests",
     }
 )
 
@@ -284,6 +288,9 @@ CARRIED_TABLES = (
                  when=f"(held.state <> 'waiting' or held.free_signature is not null) and (not vacated.joined or {_most_files_asked('album_asked_at')})"),
     CarriedTable("library.genre_gaps", copied=("lacks", "found_at", "asked_at"), gives_way="own.asked_at is null",
                  when=f"held.asked_at is not null and (not vacated.joined or {_most_files_asked('genre_asked_at')})"),
+    # Without it the album's identity tags would leave the Edits Queue unsaid. The album alone is this table's key.
+    CarriedTable("library.track_identity_tag_requests", album="album_id",
+                 copied=("library_id", "requested_by_account_id", "requested_at")),
 )
 
 

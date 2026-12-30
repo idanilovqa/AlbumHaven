@@ -73,6 +73,7 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
 )
 from music_app.services.artist_labels import attach_artist_labels
 from music_app.services.musicbrainz_correction_display import project_correction_display
+from music_app.services.musicbrainz_problem_labels import owner_reasons
 from music_app.routes.musicbrainz_corrections_asgi import (
     project_correction_into_problematic_detail,
     project_correction_problems_into_problematic_files,
@@ -1667,6 +1668,10 @@ def album_details(request: Request) -> JSONResponse:
     _repair_album_detail_cover_identity(_app_config(request), payload)
     if _positive_album_id(payload.get("album_id")):
         _attach_additional_artworks(request, payload)
+    # The MusicBrainz labels are the library owner's alone, here as in Problematic Files.
+    if labels := owner_reasons(payload.pop("problem_labels", ()),
+                               _is_current_library_owner(getattr(request.state, "current_actor", None))):
+        payload["problem_labels"] = labels
     # A session revoked during the reads above gets no album.
     reauthorize_action(request, "library.browse.read")
     payload = _project_album_payload_for_request(request, payload, include_duplicate_copy_review=True)

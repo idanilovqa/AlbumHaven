@@ -10,7 +10,6 @@ import pytest
 from music_app.services import cover_reference_boundary
 from music_app.services.cover_reference_boundary import CoverReferenceBoundary
 from music_app.services.current_actor import ActorState, CurrentActor, LibraryRelationship
-from music_app.services.track_songs_postgres import name_local_tracks
 from tests.py.asgi_testing import InMemoryCoverReferences, InMemoryTrackReferences
 
 TRACK = r"N:\Music\Invented Band\First Record\01 Opening.flac"
@@ -107,23 +106,6 @@ def test_album_payloads_carry_no_location_for_an_actor_who_may_not_read_paths(ma
     for route in ("/", "/bootstrap-data", "/view-data", "/album-details"):
         _status, payload = request(middleware, app, route)
         assert payload["tracks"][0]["path"] == store.reference(TRACK) and "display_path" not in payload["tracks"][0]
-
-
-def test_album_details_name_each_track_by_number_beside_its_reference_and_carry_no_location(may_read_paths):
-    """The number opens the track's Song info; ``track_id`` stays the file's reference."""
-    album = {"tracks": [{"path": TRACK}, {"path": None, "cue_segment_ref": "cue-2"}, {"path": UNSCANNED}, {"path": ""}]}
-    name_local_tracks(album, [{"file_private_path": TRACK, "cue_segment_ref": None, "track_id": 41},
-                              {"file_private_path": None, "cue_segment_ref": "cue-2", "track_id": 42},
-                              {"file_private_path": None, "cue_segment_ref": None, "track_id": 43}])
-    middleware, app, store = boundary(album)
-
-    _status, payload = request(middleware, app, "/album-details")
-
-    file, cue, unknown, nowhere = payload["tracks"]
-    assert (file["local_track_id"], file["track_id"], file["path"]) == (41, store.reference(TRACK), store.reference(TRACK))
-    assert cue["local_track_id"] == 42
-    assert "local_track_id" not in unknown and "local_track_id" not in nowhere
-    assert "Invented Band" not in json.dumps(payload)
 
 
 def test_references_in_a_request_reach_the_route_as_paths(may_read_paths):

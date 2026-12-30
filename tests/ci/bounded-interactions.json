@@ -10386,27 +10386,11 @@
       "proof": "static"
     },
     {
-      "id": "js:runtime/song-info.js#bindSongInfoSwipe",
-      "action": "Song info: a left swipe on one track row uncovers its button",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/song-info.js#bindSongInfoSwipe:event:touchcancel",
-        "js:music_app/static/js/runtime/song-info.js#bindSongInfoSwipe:event:touchend",
-        "js:music_app/static/js/runtime/song-info.js#bindSongInfoSwipe:event:touchstart"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/song-info.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
-    },
-    {
       "id": "js:runtime/song-info.js#openSongInfo",
-      "action": "Song info: clicks inside the open dialog",
+      "action": "Song info: clicks and the pasted link inside the open dialog",
       "entrypoints": [
-        "js:music_app/static/js/runtime/song-info.js#openSongInfo:event:click"
+        "js:music_app/static/js/runtime/song-info.js#openSongInfo:event:click",
+        "js:music_app/static/js/runtime/song-info.js#openSongInfo:event:input"
       ],
       "owners": [
         "music_app/static/js/runtime/song-info.js"
@@ -10482,21 +10466,6 @@
         ],
         "forbidden": []
       }
-    },
-    {
-      "id": "js:runtime/song-info.js#revealSongInfoTrack",
-      "action": "Song info: bring the chosen version's row into view after its album drew",
-      "entrypoints": [
-        "js:music_app/static/js/runtime/song-info.js#revealSongInfoTrack:timer:scheduleBrowserAnimationFrame"
-      ],
-      "owners": [
-        "music_app/static/js/runtime/song-info.js"
-      ],
-      "rules": [
-        "BI-03"
-      ],
-      "workClass": "constant",
-      "proof": "static"
     },
     {
       "id": "js:runtime/song-info.js#saveSongInfoRecording",

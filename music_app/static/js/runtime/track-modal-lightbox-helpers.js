@@ -1425,7 +1425,6 @@ function openTrackModal(album, options = {}) {
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(albumWithPlaybackContext);
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(albumWithPlaybackContext);
   revealTrackModalSearchDisc(getAlbumRequestKey(albumWithPlaybackContext));
-  if (typeof revealSongInfoTrack === 'function') revealSongInfoTrack(els.list, getAlbumRequestKey(albumWithPlaybackContext));
   attachSharedPlayer();
   completeOpenTrackModalAlbumDetails(albumWithPlaybackContext);
 }

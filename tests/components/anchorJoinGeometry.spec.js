@@ -79,8 +79,7 @@ async function mountApp(page, width) {
     <div id="tag-editor-modal"><form class="tag-editor-form" data-edit-tags-host></form></div>
     <div class="confirm-modal" id="app-form-modal" hidden>
       <div class="confirm-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="app-form-title">
-        <div class="app-form-header"><h3 class="confirm-modal-title" id="app-form-title"></h3><span data-app-form-close-host></span></div>
-        <div class="confirm-modal-text" id="app-form-description" hidden></div>
+        <div class="app-form-header"><div class="app-form-heading"><h3 class="confirm-modal-title" id="app-form-title"></h3><div class="confirm-modal-text" id="app-form-description" hidden></div></div><span data-app-form-close-host></span></div>
         <div id="app-form-content"></div>
         <p id="app-form-error" role="alert"></p>
         <div class="confirm-modal-actions">

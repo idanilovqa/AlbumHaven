@@ -116,7 +116,6 @@ from music_app.services.track_songs_postgres import (
     TITLE_LANGUAGES_COLUMN,
     ALBUM_SONGS_COLUMN,
     apply_english_titles,
-    name_local_tracks,
     with_work_sections,
 )
 from music_app.services.track_transliteration import latin_search_key
@@ -3008,7 +3007,6 @@ class PostgresLibraryBrowseRepository:
             stored = (results, settled) if results is not None else None
         self._attach_duplicate_sources([detail_album], connection=connection, stored=stored)
         detail_album["album_id"] = first_row_payload.get("album_id")
-        name_local_tracks(detail_album, map(_row_mapping, rows))
         detail_album["cover_candidate_snapshot"] = _cover_candidate_snapshot_summary(
             first_row_payload.get("cover_candidate_snapshot")
         )
@@ -3035,6 +3033,8 @@ class PostgresLibraryBrowseRepository:
             detail_album["external_links"] = release_links
         if discogs_labels := edition_labels(musicbrainz.get("discogs_shown") or {}):
             detail_album["discogs_labels"] = discogs_labels
+        if problem_labels := _album_problem_labels(musicbrainz.get("problems")):
+            detail_album["problem_labels"] = problem_labels
         musicbrainz_series = _album_musicbrainz_series(connection, first_row_payload.get("album_id"),
                                                        detail=musicbrainz)
         if musicbrainz_series:
@@ -12091,6 +12091,17 @@ _ALBUM_DISCOGS_COLUMN = f"""(
       from integration.discogs_releases discogs_release
       where discogs_release.id = {_album_discogs_release_id_sql("album", decisions="album_decision")})"""
 _ALBUM_DISCOGS_SHOWN_COLUMN = shown_release_sql("album")
+# The labels Problematic Files lists the album under: its stored index items, read by the album's id (0188's album
+# index), in the list's order; none while no index of this builder is ready. Nothing is evaluated here, and pending
+# ignores are not laid over: the list does both when it opens.
+_ALBUM_PROBLEMS_COLUMN = """(
+      select jsonb_agg(coalesce(items.item -> 'problem_reasons', '[]'::jsonb)
+                       order by items.sort_name, items.sort_artist, items.sort_year, items.sort_key)
+      from library.problematic_index_items items
+      where items.library_id = album.library_id and items.album_id = album.id
+        and exists (select 1 from library.problematic_index_state ready
+                    where ready.library_id = album.library_id and ready.status = 'ready'
+                      and ready.builder_version = %(problem_index_version)s))"""
 _ALBUM_SERIES_COLUMN = """(
       select jsonb_agg(jsonb_build_object(
                'series_mbid', membership.series_mbid::text, 'series_name', membership.series_name,
@@ -12107,7 +12118,8 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
                               credit_keys: Iterable[str] = ()) -> dict[str, object]:
     """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
     {"artist", "release", "pages", "series", "shown", "credit_galleries", "discogs", "discogs_shown", "web_pages", "songs", "machine_title",
-    "title_languages"}, each None when the album has none.
+    "title_languages",
+    "problems"}, each None when the album has none.
     ``credit_galleries`` names the gallery of each name its tracks credit (``credit_keys``, and the matched
     release's one-artist track credits), by artist key, or by MusicBrainz artist for a corrected track's.
     Kept on one plan by the setting ``_load_album_detail_rows`` makes for the page's transaction."""
@@ -12129,18 +12141,28 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
                  {_ALBUM_DISCOGS_COLUMN} as discogs, {_ALBUM_DISCOGS_SHOWN_COLUMN} as discogs_shown,
                  {ALBUM_WEB_PAGES_COLUMN} as web_pages, {ALBUM_SONGS_COLUMN} as songs,
                  {ALBUM_MACHINE_TITLE_COLUMN} as machine_title,
-                 {TITLE_LANGUAGES_COLUMN} as title_languages
+                 {TITLE_LANGUAGES_COLUMN} as title_languages,
+                 {_ALBUM_PROBLEMS_COLUMN} as problems
           from library.local_albums album
           where album.id = %(album_id)s
         ) detail
         where coalesce(detail.artist, detail.release, detail.pages, detail.series, detail.shown,
                        detail.credit_galleries, detail.discogs, detail.discogs_shown, detail.web_pages,
-                       detail.songs, detail.machine_title) is not null
+                       detail.songs, detail.machine_title, detail.problems) is not null
         """,
-        {"album_id": album_id, "credit_keys": sorted(set(credit_keys) - {""})},
+        {"album_id": album_id, "credit_keys": sorted(set(credit_keys) - {""}),
+         "problem_index_version": problematic_index.BUILDER_VERSION},
         prepare=True,
     ).fetchall()
     return {key: _json_value(value) for key, value in _row_mapping(rows[0]).items()} if rows else {}
+
+
+def _album_problem_labels(items: object) -> list[str]:
+    """Each label of the album's Problematic Files items once, in the list's order."""
+    labels: list[str] = []
+    for reasons in items if isinstance(items, list) else ():
+        labels.extend(str(reason) for reason in reasons or () if reason and str(reason) not in labels)
+    return labels
 
 
 def _json_value(value: object) -> object:

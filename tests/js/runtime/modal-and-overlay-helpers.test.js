@@ -1799,10 +1799,10 @@ test('non-album artist scope expands only aliases of the displayed family', () =
 test('a loose track shows its Latin form on the title\'s line, its translation under it and "Main feat. Guest • year" below', () => {
   const { context } = loadHelper();
   const title = (item) => context.buildNonAlbumTrackSectionsMarkup([{ path: 'C:/Music/Loose/One.mp3', duration_seconds: 200,
-    exception_type: 'Non-album rarity', ...item }]).match(/<span class="album-track-table__title">[\s\S]*?<\/span><\/span><\/span><\/div>/)[0];
+    exception_type: 'Non-album rarity', ...item }]).match(/<span class="album-track-table__title" data-hover-label="[^"]*">[\s\S]*?<\/span><\/span><\/span><\/div>/)[0];
   const all = title({ title: '星の港', title_transliteration: 'Hoshi no Minato', title_transliteration_language: 'jpn',
     title_translation: 'Harbor of Stars', artist: 'Aoyama Mio feat. Rin Takamori', year_label: '2004' });
-  assert.match(all, /^<span class="album-track-table__title">星の港<span class="album-track-table__transliteration" data-latin-language="jpn"><span aria-hidden="true">•<\/span>Hoshi no Minato<\/span><span class="album-track-table__translation">Harbor of Stars<\/span><span class="album-track-table__secondary" title="Aoyama Mio feat\. Rin Takamori • 2004"><span>Aoyama Mio feat\. <span class="album-track-table__credit-guest">Rin Takamori<\/span> • 2004<\/span><\/span>/);
+  assert.match(all, /^<span class="album-track-table__title" data-hover-label="[^"]*">星の港<span class="album-track-table__transliteration" data-latin-language="jpn"><span aria-hidden="true">•<\/span>Hoshi no Minato<\/span><span class="album-track-table__translation" data-hover-label>Harbor of Stars<\/span><span class="album-track-table__secondary" data-hover-label="Aoyama Mio feat\. Rin Takamori • 2004"><span>Aoyama Mio feat\. <span class="album-track-table__credit-guest">Rin Takamori<\/span> • 2004<\/span><\/span>/);
   // Today's row: no Latin form, no translation, the dimmed artist and year.
   const plain = title({ title: 'Morning Static', artist: 'Velvet Harbor', year_label: '2001' });
   assert.doesNotMatch(plain, /transliteration|translation|credit-guest/);
@@ -1850,7 +1850,7 @@ test('non-album modal adapts ordered exception groups into one shared AlbumTrack
     markup,
     /compact-data-table-header"><div role="columnheader" data-cdt-column="number"[^>]*>#<\/div><div role="columnheader" data-cdt-column="title"[^>]*>Track<\/div><div role="columnheader" data-cdt-column="path"[^>]*>File path<\/div><div role="columnheader" data-cdt-column="duration"[^>]*>Length<\/div>/,
   );
-  assert.match(markup, /class="album-track-table__title">Rare Song<span class="album-track-table__secondary" title="Main Artist feat\. Guest"><span>Main Artist feat\. <span class="album-track-table__credit-guest">Guest<\/span><\/span>/);
+  assert.match(markup, /class="album-track-table__title" data-hover-label="[^"]*">Rare Song<span class="album-track-table__secondary" data-hover-label="Main Artist feat\. Guest"><span>Main Artist feat\. <span class="album-track-table__credit-guest">Guest<\/span><\/span>/);
   // Owner (11-29): the section header carries no length; the totals below the table already give it.
   assert.match(markup, /album-track-table__disc-title">Non-album rarity<\/span><span class="album-track-table__disc-count">1 track<\/span><\/summary>/);
   assert.doesNotMatch(markup, /album-track-table__disc-length/);
@@ -1871,7 +1871,7 @@ test('non-album modal adapts ordered exception groups into one shared AlbumTrack
   assert.match(rarityOnly, />Non-album rarity</);
   assert.doesNotMatch(rarityOnly, /data-track-path-column/, 'without a display path the File path column is absent');
   const withYear = context.buildNonAlbumTrackSectionsMarkup([{ path: 'C:/Music/A.mp3', title: 'Song', artist: 'Band', year_label: '2024', exception_type: 'Interview' }]);
-  assert.match(withYear, /class="album-track-table__title">Song<span class="album-track-table__secondary" title="Band • 2024"><span>Band • 2024</);
+  assert.match(withYear, /class="album-track-table__title" data-hover-label="[^"]*">Song<span class="album-track-table__secondary" data-hover-label="Band • 2024"><span>Band • 2024</);
   assert.doesNotMatch(rarityOnly, />Interviews</);
 
   const otherOnly = context.buildNonAlbumTrackSectionsMarkup([{
@@ -1893,7 +1893,7 @@ test('non-album modal adapts ordered exception groups into one shared AlbumTrack
     artist: '',
     exception_type: '',
   }]);
-  assert.match(missingMetadata, /class="album-track-table__title">Artist - Possible Song\.flac/);
+  assert.match(missingMetadata, /class="album-track-table__title" data-hover-label="[^"]*">Artist - Possible Song\.flac/);
   assert.doesNotMatch(missingMetadata, /Unknown track|Unknown Artist/);
 });
 

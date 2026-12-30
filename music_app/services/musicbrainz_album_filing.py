@@ -37,13 +37,15 @@ def album_artist_sql(albums: str) -> str:
               limit 1), {albums}.artist_id)"""
 
 
-def file_album(connection: Any, album: Any, artist_mbid: str, artist_name: str, *, another_band: bool) -> None:
+def file_album(connection: Any, album: Any, artist_mbid: str, artist_name: str, *, another_band: bool,
+               owners: list[dict[str, Any]] | None = None) -> None:
     """In the transaction that saves the choice, with the album's row locked: its owner is ``artist_name``, or
-    the tags' own where ``another_band`` is false or an owner credit names that artist already."""
-    owners = _owners(connection, album["album_id"])
+    the tags' own where ``another_band`` is false or an owner credit names that artist already. ``owners``:
+    ``album_owners``, where the transaction has read them."""
+    owners = album_owners(connection, album["album_id"]) if owners is None else owners
     if any(owner["filed"] for owner in owners):
         unfile_album(connection, album["library_id"], album["album_key"])
-        owners = _owners(connection, album["album_id"])
+        owners = album_owners(connection, album["album_id"])
     if not another_band:
         return
     params = {"library_id": album["library_id"], "album_id": album["album_id"], "artist_mbid": artist_mbid,
@@ -61,7 +63,8 @@ def file_album(connection: Any, album: Any, artist_mbid: str, artist_name: str, 
     connection.execute(_RENAME_OWNER_SQL if owners else _INSERT_OWNER_SQL, params)
 
 
-def _owners(connection: Any, album_id: int) -> list[dict[str, Any]]:
+def album_owners(connection: Any, album_id: int) -> list[dict[str, Any]]:
+    """The album's owner credits: ``id``, the ``artist`` each names and whether a saved choice ``filed`` it."""
     return [_row_mapping(row) for row in connection.execute(_OWNERS_SQL, {"album_id": album_id}).fetchall()]
 
 

@@ -18,6 +18,7 @@ from music_app.services.loose_track_states import (
 from music_app.services.musicbrainz_corrections_postgres import LOOSE_WRITTEN_NOW_SQL, leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_track_edits import KIND, album_written
+from music_app.services.musicbrainz_write_runs import LINK_CTES, WriteRun, loose_ref
 from music_app.services.postgres_connections import leased_connection
 
 # A row's state as the queue shows it. A written change reads "applied" like one shown only: its Undo is the same
@@ -148,6 +149,9 @@ def _picked_writes(sets: str, *, only: str = "true") -> tuple[str, str, str]:
 
 
 _DECIDE_ONE_SQL, _DECIDE_PICKED_SQL, _DECIDE_FOLDERS_SQL = _picked_writes(_DECIDE, only="changes.leaves_at > %(now)s")
+# The Undo of a whole write reaches its changes also once they left the queue.
+_UNDO_WRITE_ONE_SQL, _UNDO_WRITE_PICKED_SQL, _UNDO_WRITE_FOLDERS_SQL = _picked_writes(
+    _DECIDE, only="changes.written_at is not null")
 # Redo of the picked ones: a certain change is applied again and one that waited is approved, whenever it had left the
 # queue. Where the old value is already back in the file, the write starts anew; where it is still owed, it no longer is.
 _REDO_ONE_SQL, _REDO_PICKED_SQL, _REDO_FOLDERS_SQL = _picked_writes(f"""
@@ -270,6 +274,8 @@ _WRITTEN_SQL = f"""{HOLD_TRACK_SQL}
            or {_REDONE_MEANWHILE})
       and changes.proposed_value = done.proposed_value and {HELD_SQL}
 """
+# The same of a write run's track, linked to the run (0976).
+_WRITTEN_IN_RUN_SQL = _WRITTEN_SQL.replace(HOLD_TRACK_SQL, f"{HOLD_TRACK_SQL}, {LINK_CTES}", 1)
 # A file that could not be saved: the changes it is still owed.
 _FAILED_SQL = f"""{HOLD_TRACK_SQL}
     update {_CHANGES} changes set write_failed_at = %(now)s, write_failure = %(reason)s
@@ -339,9 +345,9 @@ class LooseTrackEdits:
         return rows[:int(limit)], len(rows) > int(limit)
 
     def decide(self, *, decision: str | None, from_states: tuple[str, ...], picked: list[Mapping[str, object]],
-               actor_account_id: int | None, now: datetime) -> int:
+               actor_account_id: int | None, now: datetime, written: bool = False) -> int:
         """Record ``decision`` ("approved", "undone", "redo" to take an undone one back, or None to withdraw an
-        approval) for the picked changes in one of ``from_states``; how many were decided. The album or artist of one
+        approval; ``written``: of written changes, also those that left the queue) for the picked changes in one of ``from_states``; how many were decided. The album or artist of one
         song of an untagged folder is decided for all its songs: they are one release or none."""
         of_folders = self._changes_of_their_folders(picked)
         picked = list({(int(row["track_id"]), row["field"]): row for row in (*picked, *of_folders)}.values())
@@ -352,6 +358,7 @@ class LooseTrackEdits:
             "current_values": [str(row["current_value"]) for row in picked],
             "proposed_values": [str(row["proposed_value"]) for row in picked]}
         one, many, with_folders = ((_REDO_ONE_SQL, _REDO_PICKED_SQL, _REDO_FOLDERS_SQL) if decision == "redo"
+                                   else (_UNDO_WRITE_ONE_SQL, _UNDO_WRITE_PICKED_SQL, _UNDO_WRITE_FOLDERS_SQL) if written
                                    else (_DECIDE_ONE_SQL, _DECIDE_PICKED_SQL, _DECIDE_FOLDERS_SQL))
         with self._connect(self._database_url) as connection:
             if of_folders:
@@ -400,14 +407,19 @@ class LooseTrackEdits:
                 "library_id": int(due["library_id"]), "track_id": int(due["track_id"]), "now": now,
                 "reason": reason[:1024], "fields": [change["field"] for change in due["changes"]]})
 
-    def written(self, due: Mapping[str, object], *, now: datetime) -> None:
-        """The file has the tags it was owed: one keyed update of the changes as they were listed."""
+    def written(self, due: Mapping[str, object], *, now: datetime, run: WriteRun | None = None) -> None:
+        """The file has the tags it was owed: one keyed update of the changes as they were listed, linked to the
+        write ``run`` that wrote new values."""
         changes = due["changes"]
+        new = sum(not change["put_back"] for change in changes)
+        linked = run.params(int(due["library_id"]), [run.write(
+            loose_ref(due["track_id"]), changes=new, written_at=now)]) if run is not None and new else {}
         with self._connect(self._database_url) as connection:
             # The file first: it marks its folder (0952), which a decision takes before the changes.
             if album_written(due, put_back=True) is not None:
                 connection.execute(_KEEP_LOOSE_NO_MORE_SQL, {"file_id": int(due["file_id"])})
-            connection.execute(_WRITTEN_SQL, {
+            connection.execute(_WRITTEN_IN_RUN_SQL if linked else _WRITTEN_SQL, {
+                **linked,
                 "library_id": int(due["library_id"]), "track_id": int(due["track_id"]), "now": now,
                 "fields": [change["field"] for change in changes],
                 "proposed_values": [change["proposed_value"] for change in changes],

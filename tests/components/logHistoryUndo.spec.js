@@ -15,7 +15,10 @@ const reason = 'Another file is already named 01 - Glass Stairwell.flac, so noth
 const questions = [{ label: '01 - Lantern Song.flac',
   message: "01 - Lantern Song.flac: Title was changed to 'Lantern Song (Live)' after this. Put back 'Lantern Sng'?" }];
 
-async function mountEntry(page, { assess, undo = { status: 200, body: { undone: true } } }) {
+const wholeWrite = { id: 'e50', action: 'MusicBrainz changes written', source: 'musicbrainz', undo_ref: 'run:77',
+  message: '345 changes written to 40 albums and 12 loose tracks.', timestamp: '2026-12-21T10:22:00Z' };
+
+async function mountEntry(page, { shown = tagWrite, assess, undo = { status: 200, body: { undone: true } } }) {
   await page.setContent(`<!doctype html><html><body><section class="utility-detail" id="detail"></section>${dialogMarkup}</body></html>`);
   for (const file of ['button-component.css', 'runtime/alert-components.css', 'dialog-component.css']) {
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
@@ -39,7 +42,7 @@ async function mountEntry(page, { assess, undo = { status: 200, body: { undone: 
       if (options.method === 'POST') { window.undoPosts.push(JSON.parse(options.body)); return reply(undo); }
       return reply(assess);
     };
-  }, { entry: tagWrite, assess, undo });
+  }, { entry: shown, assess, undo });
   for (const file of ['alert-components.js', 'browser-dialog-helpers.js', 'utility-log-history-query.js', 'utility-log-history-ui.js']) {
     await page.addScriptTag({ path: runtime(file) });
   }
@@ -52,7 +55,7 @@ async function mountEntry(page, { assess, undo = { status: 200, body: { undone: 
       if (action === 'undo-write') handleUtilityLogHistoryAction(action);
     });
     await selectUtilityLogHistoryEvent(id);
-  }, tagWrite.id);
+  }, shown.id);
 }
 
 const box = locator => locator.evaluate(node => {
@@ -89,6 +92,29 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
       expect(await page.evaluate(() => window.undoPosts)).toEqual([{ undo_ref: 'tags:41' }]);
       expect(await page.evaluate(() => window.queueRefreshes)).toBe(1);
       expect(errors).toEqual([]);
+    });
+
+    test('a whole write counts what it puts back in its Undo, and says at the end what stayed', async ({ page }) => {
+      const note = "340 changes put back. The Edits Queue lists them under the state Undone, where Redo brings them back."
+        + " Not put back: Harbor Lights: 01 - Lantern Song.flac: Title was changed to 'Lantern Song (Live)' after this.";
+      await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'ready', questions: [] } },
+        undo: { status: 200, body: { state: 'undoing', done: 120, total: 345 } } });
+      const undo = page.getByRole('button', { name: 'Undo this write', exact: true });
+      const height = (await box(undo)).height;
+      await undo.click();
+      const going = page.getByRole('button', { name: 'Undoing… 120 of 345', exact: true });
+      await expect(going).toBeDisabled();
+      const shown = await box(going);
+      expect(shown.height, 'one line, as before').toBe(height);
+      expect(shown.right).toBeLessThanOrEqual(shown.width);
+      await expect(page.locator('#app-form-modal')).toBeHidden();
+      expect(await page.evaluate(() => window.undoPosts)).toEqual([{ undo_ref: 'run:77' }]);
+
+      await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'undone', note } } });
+      await expect(page.locator('#detail .ui-status-badge', { hasText: 'Undone' })).toBeVisible();
+      const told = page.locator('#detail .on-page-alert', { hasText: '340 changes put back.' });
+      await expect(told).toContainText('01 - Lantern Song.flac');
+      expect((await box(told)).right).toBeLessThanOrEqual(shown.width);
     });
 
     test('changed since: the question lists the change, its buttons are small, and Undo goes ahead on its answer', async ({ page }) => {

@@ -33,6 +33,9 @@ EVENTS = {
     "musicbrainz_correction_undo": "MusicBrainz tags put back",
     "file_rename_undo": "MusicBrainz file names put back",
     "file_move_undo": "MusicBrainz files moved back",
+    # A whole Write to files, and its Undo (musicbrainz_write_runs).
+    "musicbrainz_write_run": "MusicBrainz changes written",
+    "musicbrainz_write_run_undo": "MusicBrainz changes undone",
     "album_bonus_join": "Bonus songs joined to album",
     "album_bonus_join_ended": "Bonus songs no longer joined",
     "album_bonus_join_undo": "Bonus songs put back on their album",

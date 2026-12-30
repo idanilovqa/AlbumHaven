@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from collections.abc import Mapping
 
 from fastapi import APIRouter, HTTPException, Request
@@ -34,7 +34,8 @@ from music_app.services.musicbrainz_corrections import (
 )
 from music_app.services.musicbrainz_correction_kinds import SOUND_FIELD
 from music_app.services.musicbrainz_corrections_search import QUERY_MAX_LENGTH, search_patterns
-from music_app.services.musicbrainz_history_undo import HistoryUndo, parse_ref
+from music_app.services.musicbrainz_history_undo import NOT_RECORDED, HistoryUndo, parse_ref
+from music_app.services.musicbrainz_write_runs import MusicBrainzWriteRuns, run_of
 from music_app.services.musicbrainz_loose_track_edits import KEY_PREFIX as LOOSE_KEY_PREFIX
 from music_app.services.musicbrainz_file_conversion import CONVERT_FIELD
 from music_app.services.musicbrainz_one_file import CUE_FIELD, CUE_REPLACE_FIELD, SPLIT_FIELD
@@ -512,21 +513,24 @@ async def undo_written_cue(request: Request):
 
 
 def _history_undo_ref(value: object) -> str:
-    if not isinstance(value, str) or parse_ref(value) is None:
+    if not isinstance(value, str) or (parse_ref(value) is None and run_of(value) is None):
         raise HTTPException(400, "Invalid data correction request.")
     return value
 
 
-def _history_undo_refusal(request: Request, undo_ref: str) -> str | None:
-    """Why this server or account cannot undo the write at all: moved files need Move, the rest Edit Tags. A
-    bonus-only join's Undo writes no file: the library owner's own check is enough."""
-    kind, _ids = parse_ref(undo_ref)
+def _history_undo_refusal(request: Request, undo_ref: str, *, moves: bool = False) -> str | None:
+    """Why this server or account cannot undo the write at all: moved files need Move, the rest Edit Tags, a whole
+    write both when it moved or renamed files (``moves``). A bonus-only join's Undo writes no file: the library
+    owner's own check is enough."""
+    kind = "run" if run_of(undo_ref) is not None else parse_ref(undo_ref)[0]
     if kind == "bonus_join":
         return None
     if not file_writes_enabled(request.app.state.config):
         return WRITES_OFF
+    if (kind == "steps" or moves) and not allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE):
+        return "Moving files is not allowed here."
     if kind == "steps":
-        return None if allowed_actions_for_request(request, (_MOVE,)).allows(_MOVE) else "Moving files is not allowed here."
+        return None
     return None if allowed_actions_for_request(request, (_WRITE_FILES,)).allows(_WRITE_FILES) \
         else "Writing files is not allowed here."
 
@@ -534,13 +538,44 @@ def _history_undo_refusal(request: Request, undo_ref: str) -> str | None:
 @router.get("/history/undo")
 async def get_history_undo(undo_ref: str, request: Request):
     """Undo of one Log History entry's write as its entry shows it on select ({"state": "ready", "questions"} |
-    {"state": "undone"} | {"state": "refused", "reason"}), read from the write's record by its id."""
+    {"state": "undone"} | {"state": "refused", "reason"}), read from the write's record by its id; of a whole write
+    also {"state": "undoing", "done", "total"} while it goes back, and what it left as it was ("note")."""
     await _require_current_library_owner(request)
     undo_ref = _history_undo_ref(undo_ref)
+    if run_of(undo_ref) is not None:
+        return await _shown_run_undo(request, undo_ref)
     shown = await run_in_threadpool(HistoryUndo(request.app.state.config).assess, undo_ref)
     refusal = _history_undo_refusal(request, undo_ref)
     if shown.get("state") == "ready" and refusal:
         return {"state": "refused", "reason": refusal}
+    return shown
+
+
+async def _shown_run_undo(request: Request, undo_ref: str) -> dict[str, object]:
+    shown = await run_in_threadpool(MusicBrainzWriteRuns(request.app.state.config).shown, run_of(undo_ref))
+    if shown is None:
+        return {"state": "refused", "reason": NOT_RECORDED}
+    moves = shown.pop("moves", False)
+    if shown["state"] == "ready" and (refusal := _history_undo_refusal(request, undo_ref, moves=moves)):
+        return {"state": "refused", "reason": refusal}
+    return shown
+
+
+async def _undo_run(request: Request, undo_ref: str, actor_account_id: int | None) -> dict[str, object]:
+    """Ask for the Undo of a whole write: the corrections writer makes it, and the answer is how far it is. Asked for
+    twice, or from two devices, it is one Undo."""
+    shown = await _shown_run_undo(request, undo_ref)
+    if shown["state"] == "refused":
+        raise HTTPException(409, shown["reason"])
+    writer = corrections_writer(request.app)
+    if writer is None:
+        raise HTTPException(409, WRITES_OFF)
+    if shown["state"] == "ready":
+        runs = MusicBrainzWriteRuns(request.app.state.config)
+        await run_in_threadpool(runs.ask_undo, run_of(undo_ref), account_id=actor_account_id,
+                                now=datetime.now(timezone.utc))
+        shown = await run_in_threadpool(runs.shown, run_of(undo_ref))
+        writer.request_run_undo()
     return shown
 
 
@@ -549,7 +584,7 @@ async def undo_history_write(request: Request):
     """Undo one Log History entry's write ({undo_ref, confirm?}): {"undone": true}; {"ask": {questions, token}}
     while a later change needs the user's answer (sent again as ``confirm``); 409 with the reason it cannot be done.
     Of an album's tag write also only the Edits Queue's ``rows`` it wrote; with ``held`` their files alone go back, and
-    they wait for approval again."""
+    they wait for approval again. A whole write goes back in the background: the answer is its state, as GET gives it."""
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)
     rows = _picked_rows(body["rows"]) if isinstance(body, Mapping) and "rows" in body else None
@@ -560,6 +595,10 @@ async def undo_history_write(request: Request):
                                                     and len(body["confirm"]) == 64)):
         raise HTTPException(400, "Invalid data correction request.")
     undo_ref = _history_undo_ref(body["undo_ref"])
+    if run_of(undo_ref) is not None:
+        if set(body) != {"undo_ref"}:
+            raise HTTPException(400, "Invalid data correction request.")
+        return await _undo_run(request, undo_ref, actor.account_id)
     if rows is not None and parse_ref(undo_ref)[0] != "tags":
         raise HTTPException(400, "Invalid data correction request.")
     refusal = _history_undo_refusal(request, undo_ref)

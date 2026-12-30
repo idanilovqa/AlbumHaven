@@ -1158,6 +1158,64 @@ def test_an_undo_of_picked_rows_that_names_none_or_another_kind_of_write_is_refu
     assert status == 400 and _HistoryUndo.calls == []
 
 
+class _WriteRuns:
+    """Stands in for the stored write runs: a run is ready, then going back once asked for."""
+
+    asked: list = []
+    shown_as: dict = {}
+
+    def __init__(self, config):
+        pass
+
+    def shown(self, run_id):
+        if run_id != 77:
+            return None
+        return {"state": "undoing", "done": 0, "total": 345} if self.asked else dict(self.shown_as)
+
+    def ask_undo(self, run_id, *, account_id, now):
+        self.asked.append((run_id, account_id))
+
+
+def _run_app(monkeypatch, *actions, moves=False, enabled=True):
+    built = _history_app(monkeypatch, *actions, enabled=enabled)
+    monkeypatch.setattr("music_app.routes.musicbrainz_corrections_asgi.MusicBrainzWriteRuns", _WriteRuns)
+    monkeypatch.setattr(_WriteRuns, "asked", [])
+    monkeypatch.setattr(_WriteRuns, "shown_as", {"state": "ready", "questions": [], "moves": moves})
+    woken = []
+    built.state.musicbrainz_corrections_writer = SimpleNamespace(request_run_undo=lambda: woken.append(True))
+    return built, woken
+
+
+def test_a_whole_write_is_asked_to_go_back_once_and_the_writer_does_it(monkeypatch):
+    built, woken = _run_app(monkeypatch, "library.files.edit_tags", "capability.admin")
+    path = "/api/musicbrainz/corrections/history/undo"
+    assert request(built, "GET", f"{path}?undo_ref=run:77") == (200, {"state": "ready", "questions": []})
+    going = {"state": "undoing", "done": 0, "total": 345}
+    assert request(built, "POST", path, json_body={"undo_ref": "run:77"}) == (200, going)
+    assert request(built, "POST", path, json_body={"undo_ref": "run:77"}) == (200, going), "a second press"
+    assert _WriteRuns.asked == [(77, 7)] and woken == [True]
+    assert _HistoryUndo.calls == [], "nothing is undone in the request"
+
+
+def test_a_whole_write_is_not_undone_without_its_rights_or_its_record(monkeypatch):
+    from music_app.routes.musicbrainz_corrections_writer_asgi import WRITES_OFF
+
+    path = "/api/musicbrainz/corrections/history/undo"
+    for actions, options, run, reason in (
+            (("library.files.edit_tags", "capability.admin"), {"moves": True}, 77, "Moving files is not allowed here."),
+            (("library.files.edit_tags", "capability.admin"), {"enabled": False}, 77, WRITES_OFF),
+            (("library.files.edit_tags", "capability.admin"), {}, 78,
+             "This write is no longer recorded, so it cannot be undone.")):
+        built, woken = _run_app(monkeypatch, *actions, **options)
+        assert request(built, "GET", f"{path}?undo_ref=run:{run}") == (200, {"state": "refused", "reason": reason})
+        status, payload = request(built, "POST", path, json_body={"undo_ref": f"run:{run}"})
+        assert (status, payload["detail"]) == (409, reason)
+        assert _WriteRuns.asked == [] and woken == []
+    for body in ({"undo_ref": "run:77", "held": True}, {"undo_ref": "run:77", "rows": [PICKED]},
+                 {"undo_ref": "run:77", "confirm": "a" * 64}, {"undo_ref": "run:x"}):
+        assert request(built, "POST", path, json_body=body)[0] == 400
+
+
 def test_undo_from_log_history_asks_and_refuses_with_its_reason(monkeypatch):
     ask = {"ask": {"questions": [{"label": "Title", "message": "Title was changed to 'X' after this. Put back 'Y'?"}],
                    "token": "b" * 64}}

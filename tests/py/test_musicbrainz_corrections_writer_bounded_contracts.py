@@ -9,6 +9,7 @@ same at both sizes for one album, and growing only with the albums to write. No 
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import contextmanager
 from datetime import timedelta
 from types import SimpleNamespace
@@ -131,6 +132,18 @@ def _undo_store(database):
     return connect, recorded
 
 
+class _CountedRuns:
+    """The write run's end (0976): its writes read, then its entry and its end in one statement."""
+
+    def __init__(self, database):
+        self.database, self.ended = database, []
+
+    def end(self, run_id, *, now):
+        self.database.statement(read=1)
+        self.database.statement(written=1)
+        self.ended.append(run_id)
+
+
 def _approved_albums(database) -> dict[str, dict[str, object]]:
     """Each album of the library with one approved correction: its first track's title."""
     return {
@@ -172,6 +185,8 @@ def _measure_writer(library_app, tmp_path, monkeypatch, track_count: int, albums
     monkeypatch.setattr(writer_module, "_file_steps", lambda _config: _CountedSteps(database))
     tries = _CountedTries(repository, database)
     monkeypatch.setattr(writer_module, "_write_tries", lambda _config: tries)
+    runs = _CountedRuns(database)
+    monkeypatch.setattr(writer_module, "_write_runs", lambda _config: runs)
     connect, recorded = _undo_store(database)
     for name in ("record_tag_write", "record_write_rows"):
         real = getattr(writer_module, name)
@@ -205,6 +220,10 @@ def _measure_writer(library_app, tmp_path, monkeypatch, track_count: int, albums
     assert [read_editable_tag_values(path, {"title"})["title"] for path in first_tracks] == (
         [WRITTEN_TITLE] * albums_to_write)
     assert len(recorded) == 2 * albums_to_write
+    # Each write is linked to its run inside the statement that records its rows.
+    assert [json.loads(params["run_writes"])[0]["position"] for params in recorded if "run_writes" in params] == list(
+        range(1, albums_to_write + 1))
+    assert len(runs.ended) == int(albums_to_write > 1), "a run of one write has no entry of its own"
     # What was written goes off the tries with the read a minute later, so in no statement of this pass.
     assert tries.left == [] and len(writer._done) == albums_to_write
     assert sorted(repository.refreshed) == [[album_id] for album_id in range(1, albums_to_write + 1)]
@@ -242,7 +261,8 @@ def test_musicbrainz_corrections_writer_contract_grows_only_with_the_albums_to_w
     library_app, tmp_path, monkeypatch, albums_to_write,  # noqa: F811
 ):
     counts = _measure_writer(library_app, tmp_path, monkeypatch, 2000, albums_to_write)
-    assert counts.sql_statements == 6 + 16 * albums_to_write
+    # A run of more than one write ends with its own entry: two statements more, however many albums it wrote.
+    assert counts.sql_statements == 6 + 16 * albums_to_write + (2 if albums_to_write > 1 else 0)
     assert counts.membership_rows == 0
 
 

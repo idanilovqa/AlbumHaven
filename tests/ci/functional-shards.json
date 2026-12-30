@@ -3796,6 +3796,19 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/editsQueueUndoRun.spec.js",
+      "case": "FTC-MBID-080 a whole Write to files is one entry in Log History, and its one Undo puts every file's old tag and every old title back",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "appEnvironment": {
+        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1",
+        "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0"
+      },
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/editsQueueFailedKind.spec.js",
       "case": "FTC-MBID-063 a kind of the Edits Queue whose read fails once fills in by itself without a message, and one that keeps failing says so in its place with Try again, which brings its changes once they can be read",
       "area": "tag-edit",

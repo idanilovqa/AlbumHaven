@@ -140,15 +140,57 @@ async function assessHistoryUndo(item) {
   else if (known) delete known.checking;
   else delete historyUndoStates(owner)[ref];
   renderUtilityLogHistory();
+  if (shown?.state === 'undoing') followHistoryUndo(ref);
+}
+
+// The Undo of a whole write runs in the background: its entry counts it while it is the one on screen, one read at a
+// time. Left, it is read again when it is next selected.
+const HISTORY_UNDO_POLL_MS = 2000;
+
+function selectedHistoryUndoRef() {
+  const value = getUtilityLogHistoryController().getState();
+  return value.items.find(item => String(item.id) === value.selectedEventId)?.undo_ref;
+}
+
+function followHistoryUndo(ref) {
+  const owner = state.utility;
+  clearTimeout(owner.historyUndoTimer);
+  owner.historyUndoTimer = setTimeout(() => pollHistoryUndo(owner, ref), HISTORY_UNDO_POLL_MS);
+}
+
+async function pollHistoryUndo(owner, ref) {
+  const undo = historyUndoStates(owner);
+  if (state.utility !== owner || undo[ref]?.state !== 'undoing') return;
+  if (owner.activeTab !== 'log-history' || getUtilityModalElements().overlay?.hidden || selectedHistoryUndoRef() !== ref) {
+    delete undo[ref];
+    return;
+  }
+  let shown = null;
+  try {
+    const response = await fetch(`/api/musicbrainz/corrections/history/undo?undo_ref=${encodeURIComponent(ref)}`, { headers: { Accept: 'application/json' } });
+    if (response.ok) shown = await response.json();
+  } catch { /* Read again after the same pause. */ }
+  if (state.utility !== owner) return;
+  if (shown) undo[ref] = shown;
+  if (undo[ref]?.state === 'undoing') followHistoryUndo(ref);
+  else {
+    // The undo's own entries join the list, and the queue shows the changes it put back.
+    refreshEditsQueueAfterChange();
+    void getUtilityLogHistoryController().refreshNavigation();
+  }
+  renderUtilityLogHistory();
 }
 
 function buildHistoryUndo(item) {
   const shown = item?.undo_ref ? state.utility.historyUndo?.[item.undo_ref] : null;
   // Nothing until the write is assessed, and nothing for a write with no Undo.
   if (!shown || shown.state === 'none' || shown.state === 'assessing') return '';
-  if (shown.state === 'undone') return `<div class="utility-log-toolbar">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}</div>`;
+  if (shown.state === 'undone') return `<div class="utility-log-toolbar">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}</div>${shown.note
+    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: shown.note })}</div>` : ''}`;
   const refused = shown.state === 'refused';
-  return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({ label: 'Undo', ariaLabel: 'Undo this write',
+  // A whole write counts what it has put back, in the words of the queue's own "Writing… n of N".
+  const label = shown.state === 'undoing' && shown.total ? `Undoing… ${shown.done} of ${shown.total}` : 'Undo';
+  return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({ label, ariaLabel: label === 'Undo' ? 'Undo this write' : label,
     quiet: true, size: 'small', disabled: shown.state !== 'ready', attributes: { 'data-log-history-action': 'undo-write' } })}</div>${refused
     ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: shown.reason })}</div>` : ''}`;
 }
@@ -181,8 +223,13 @@ async function undoHistoryWrite() {
     } catch { response = null; }
     if (state.utility !== owner) return;
     if (response?.ok && payload.ask) { shown = { state: 'ready', ...payload.ask }; undo[ref] = shown; continue; }
-    if (response?.ok && payload.undone) {
-      undo[ref] = { state: 'undone' };
+    if (response?.ok && payload.state === 'undoing') {
+      undo[ref] = payload;
+      renderUtilityLogHistory();
+      return followHistoryUndo(ref);
+    }
+    if (response?.ok && (payload.undone || payload.state === 'undone')) {
+      undo[ref] = { state: 'undone', ...(payload.note ? { note: payload.note } : {}) };
       renderUtilityLogHistory();
       // The undo's own entry joins the list, and the queue shows the changes it put back.
       refreshEditsQueueAfterChange();

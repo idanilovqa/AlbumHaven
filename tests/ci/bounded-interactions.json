@@ -12456,6 +12456,21 @@
       }
     },
     {
+      "id": "js:runtime/utility-log-history-ui.js#followHistoryUndo",
+      "action": "One timer while a whole write goes back: its entry's next read, two seconds after the last",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-log-history-ui.js#followHistoryUndo:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-log-history-ui.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/utility-log-history-ui.js#getUtilityLogHistoryController",
       "action": "fetch requests installed by getUtilityLogHistoryController",
       "entrypoints": [
@@ -12492,6 +12507,28 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/utility-log-history-ui.js#pollHistoryUndo",
+      "action": "How far the Undo of the whole write on screen is: one row of its run",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-log-history-ui.js#pollHistoryUndo:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-log-history-ui.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/history/undo"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/utility-log-history-ui.js#retryRelationCatchUp",

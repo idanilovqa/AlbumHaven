@@ -11,12 +11,16 @@ const tagWrite = { id: 'e41', action: 'MusicBrainz tags written', source: 'music
 const moveWrite = { id: 'e39', action: 'MusicBrainz files moved', source: 'musicbrainz', undo_ref: 'steps:7,8', timestamp: '2026-12-21T10:19:00Z' };
 const split = { id: 'e38', action: 'MusicBrainz file split', source: 'musicbrainz', timestamp: '2026-12-21T10:18:00Z' };
 
+const wholeWrite = { id: 'e50', action: 'MusicBrainz changes written', source: 'musicbrainz', undo_ref: 'run:77', timestamp: '2026-12-21T10:22:00Z' };
+
 function setup({ assess = {}, undo = [] } = {}) {
+  const timers = [];
   const calls = [], dialogs = [], toasts = [], queueRefreshes = [];
   let html = '';
   const answers = [...undo];
   const reply = (status, body) => ({ ok: status < 400, status, json: async () => body });
-  const context = vm.createContext({ Date, Intl, URLSearchParams, console, encodeURIComponent,
+  const context = vm.createContext({ setTimeout: (run, pause) => { timers.push({ run, pause }); return timers.length; },
+    clearTimeout: id => { if (timers[id - 1]) timers[id - 1].run = null; }, Date, Intl, URLSearchParams, console, encodeURIComponent,
     state: { utility: { activeTab: 'log-history', logHistory: [] } },
     escapeHtml: value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;'),
     formatLogHistoryTimestamp: value => String(value || ''),
@@ -25,12 +29,13 @@ function setup({ assess = {}, undo = [] } = {}) {
       calls.push({ url, method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : null });
       if (url.startsWith('/utilities/log-history')) {
         const id = new URLSearchParams(url.split('?')[1]).get('event_ids');
-        const items = [tagWrite, moveWrite, split].filter(item => !id || item.id === id);
+        const items = [tagWrite, moveWrite, split, wholeWrite].filter(item => !id || item.id === id);
         return reply(200, { ok: true, items, snapshot: 's', revision: '1', allowed_actions: { 'library.logs.read': true } });
       }
       if (options.method === 'POST') { const [status, body] = answers.shift(); return reply(status, body); }
       const ref = new URLSearchParams(url.split('?')[1]).get('undo_ref');
-      const [status, body] = assess[ref] || [200, null];
+      const queued = assess[ref];
+      const [status, body] = (Array.isArray(queued?.[0]) ? queued.shift() : queued) || [200, null];
       return reply(status, body);
     },
     showAppFormDialog: async options => { dialogs.push(options); return context.answerDialog; },
@@ -45,7 +50,7 @@ function setup({ assess = {}, undo = [] } = {}) {
   }
   context.renderUtilityLogHistory = () => { html = context.buildUtilityLogHistoryConsole(context.getUtilityLogHistoryController().getState()); };
   const undoCalls = () => calls.filter(call => call.url.startsWith('/api/musicbrainz/corrections/history/undo'));
-  return { context, calls, undoCalls, dialogs, toasts, queueRefreshes, html: () => html,
+  return { context, calls, timers, undoCalls, dialogs, toasts, queueRefreshes, html: () => html,
     select: async id => { await context.selectUtilityLogHistoryEvent(id); await new Promise(done => setImmediate(done)); },
     click: () => context.handleUtilityLogHistoryAction('undo-write') };
 }
@@ -202,4 +207,44 @@ test('Cancel on a question asked again leaves Undo ready, as before the click', 
   assert.equal(h.dialogs.length, 1);
   assert.equal(h.undoCalls().filter(call => call.method === 'POST').length, 1);
   assert.doesNotMatch(undoButton(h.html()), /disabled/);
+});
+
+test('a whole write: Undo counts what went back, one read at a time, and ends as Undone with what stayed', async () => {
+  const note = "339 changes put back. Not put back: Harbor Lights: 01.flac: Title was changed to 'Lantern' after this.";
+  const h = setup({ assess: { 'run:77': [[200, { state: 'ready', questions: [] }], [200, { state: 'undoing', done: 120, total: 345 }],
+    [200, { state: 'undone', note }]] }, undo: [[200, { state: 'undoing', done: 0, total: 345 }]] });
+  await h.select('e50');
+  assert.doesNotMatch(undoButton(h.html()), /disabled/);
+  await h.click();
+  assert.equal(h.dialogs.length, 0, 'nothing is asked first');
+  assert.deepEqual(h.undoCalls().at(-1).body, { undo_ref: 'run:77' });
+  assert.match(h.html(), /Undoing… 0 of 345/);
+  assert.match(undoButton(h.html()), /disabled/);
+
+  assert.deepEqual(h.timers.map(timer => timer.pause), [2000]);
+  await h.timers[0].run();
+  assert.match(h.html(), /Undoing… 120 of 345/);
+  assert.equal(h.timers.length, 2, 'the next read waits for this one');
+  assert.deepEqual(h.queueRefreshes, []);
+  await h.timers[1].run();
+  assert.match(h.html(), /ui-status-badge--small">Undone</);
+  assert.match(h.html(), /339 changes put back\. Not put back: Harbor Lights/);
+  assert.equal(undoButton(h.html()), '');
+  assert.equal(h.timers.length, 2, 'it is read no more');
+  assert.deepEqual(h.queueRefreshes, ['queue']);
+});
+
+test('a whole write that is going back is followed only while its entry is on screen, and read again when it is selected', async () => {
+  const going = [200, { state: 'undoing', done: 12, total: 40 }];
+  const h = setup({ assess: { 'run:77': [going, going] } });
+  await h.select('e50');
+  assert.match(h.html(), /Undoing… 12 of 40/);
+  await h.select('e39');
+  const before = h.undoCalls().length;
+  await h.timers[0].run();
+  assert.equal(h.undoCalls().length, before, 'another entry is on screen: no read');
+  assert.equal(h.timers.length, 1);
+  await h.select('e50');
+  assert.match(h.html(), /Undoing… 12 of 40/);
+  assert.equal(h.timers.length, 2);
 });

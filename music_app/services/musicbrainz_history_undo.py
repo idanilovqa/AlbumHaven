@@ -51,6 +51,7 @@ from music_app.services.log_history_postgres import APPEND_CTE, append_params
 from music_app.services.musicbrainz_correction_kinds import comparable, plain_letters
 from music_app.services.musicbrainz_corrections_search import search_text
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
+from music_app.services.musicbrainz_write_runs import LINK_CTES
 from music_app.services.storage_devices import own_new_name
 
 _LOGGER = logging.getLogger(__name__)
@@ -257,10 +258,12 @@ _ROW_KEYS = ("album_key", "field", "disc_number", "track_number", "current_value
 
 def record_write_rows(config: Mapping[str, object], *, library_id: int, undo_ref: str | None,
                       rows, album_key: str, album: Mapping[str, object] | None = None,
-                      files: Mapping[int, tuple[list[int], list[str]]] | None = None, connect=None) -> None:
+                      files: Mapping[int, tuple[list[int], list[str]]] | None = None,
+                      linked: Mapping[str, object] | None = None, connect=None) -> None:
     """Record the Edits Queue rows a write wrote (each named by its change), under its entry's reference, so its
     undo records them undone; one statement, never raises. ``files``: by a row's place, the tracks and the tags it was
-    written into; such a row stays in the queue as written, and can be undone alone."""
+    written into; such a row stays in the queue as written, and can be undone alone. ``linked``: the write run they
+    belong to (WriteRun.params), stored with them."""
     rows = [{**{key: row.get(key) for key in _ROW_KEYS}, "album_key": str(row.get("album_key") or album_key),
              "disc_number": int(row.get("disc_number") or 0), "track_number": int(row.get("track_number") or 0),
              "kind": row.get("kind"), "mode": row.get("mode"), "local_track_id": row.get("local_track_id"),
@@ -273,10 +276,13 @@ def record_write_rows(config: Mapping[str, object], *, library_id: int, undo_ref
     from music_app.services.musicbrainz_corrections_postgres import leaving_hour_sql
     from music_app.services.postgres_connections import leased_connection
 
+    statement = _RECORD_WRITE_ROWS_SQL.replace("LEAVING_HOUR", leaving_hour_sql("now()"))
+    if linked:
+        statement = statement.replace("with written as", f"with {LINK_CTES}, written as", 1)
     try:
         with (connect or leased_connection)(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
-            connection.execute(_RECORD_WRITE_ROWS_SQL.replace("LEAVING_HOUR", leaving_hour_sql("now()")), {
-                "library_id": int(library_id), "undo_ref": undo_ref, "rows": json.dumps(rows)})
+            connection.execute(statement, {"library_id": int(library_id), "undo_ref": undo_ref,
+                                           "rows": json.dumps(rows), **(linked or {})})
     except Exception:
         _LOGGER.exception("The rows of a MusicBrainz write were not recorded for its Undo.")
 
@@ -563,14 +569,17 @@ class HistoryUndo:
         read = self._read or read_editable_tag_values
         by_file: dict[str, list[Mapping[str, object]]] = {}
         missing: list[str] = []
+        # Of a whole write's Undo, which asks nothing: the tags left as they are, and why.
+        unasked, kept, stays = bool(record.get("unasked")), set(), []
         for row in record["rows"]:
             current = row.get("current_path")
             if not current or not self._exists(str(current)):
+                kept.add((row["track_id"], row["field"]))
                 if _name(row["path"]) not in missing:
                     missing.append(_name(row["path"]))
                 continue
             by_file.setdefault(str(current), []).append(row)
-        several = len(by_file) + len(missing) > 1
+        several = unasked or len(by_file) + len(missing) > 1
         updates: dict[str, dict[str, str]] = {}
         questions, changes = [], []
         for path, rows in by_file.items():
@@ -578,6 +587,7 @@ class HistoryUndo:
                 now = read(Path(path), {str(row["field"]) for row in rows})
             except Exception:
                 missing.append(_name(path))
+                kept.update((row["track_id"], row["field"]) for row in rows)
                 continue
             for row in rows:
                 field, old, new = str(row["field"]), str(row["old_value"]), str(row["new_value"])
@@ -587,6 +597,10 @@ class HistoryUndo:
                 label = _FIELD_LABELS[field]
                 if several:
                     label = f"{_name(path)}: {label}"
+                if value != new and unasked:
+                    kept.add((row["track_id"], row["field"]))
+                    stays.append(f"{label} was changed to '{value}' after this" if value else f"{label} was cleared after this")
+                    continue
                 if value != new:
                     questions.append({"label": label, "current": value, "old": old,
                                       "message": _changed_again(label, value, old)})
@@ -594,6 +608,12 @@ class HistoryUndo:
                 changes.append(f"{label}: {_shown_value(value)} → {_shown_value(old)}")
         if missing and not by_file:
             return {"state": "refused", "reason": _none_left(missing, "no tags were put back")}
+        if unasked:
+            stays += [f"{name} is no longer in the library" for name in missing]
+            if kept and trades_places(record["rows"]):  # Put back in part, two files would hold one place.
+                updates, changes, kept = {}, [], {(row["track_id"], row["field"]) for row in record["rows"]}
+            return {"state": "ready", "questions": [], "stays": stays, "kept": kept,
+                    "work": {"updates": updates, "changes": changes}}
         questions = [_left_out(name, "its tags stay as they are", "Put back the other files' tags?")
                      for name in missing] + questions
         return {"state": "ready", "questions": questions,
@@ -605,7 +625,7 @@ class HistoryUndo:
                 or any(row["state"] != "done" for row in record["rows"]):
             return {"state": "refused", "reason": "These files were not moved by a finished step, so they cannot be "
                                                   "moved back."}
-        moves, questions, left = [], [], []
+        moves, questions, left, again = [], [], [], []
         for row in record["rows"]:
             for move in row["moves"]:
                 source, target = str(move["source"]), str(move["target"])
@@ -622,6 +642,9 @@ class HistoryUndo:
                 if not current or not self._exists(str(current)) or self._replaced(str(current), move):
                     left.append((_name(target), None))
                     continue
+                if str(current) != target and record.get("unasked"):
+                    again.append(f"{_name(target)} was moved or renamed again after this")
+                    continue
                 if str(current) != target:
                     questions.append({"label": _name(source), "current": str(current), "old": source,
                                       "message": f"{_name(source)} was moved or renamed again after this, to "
@@ -637,10 +660,17 @@ class HistoryUndo:
             for move in blocked:
                 moves.remove(move)
                 left.append((_name(move["source"]), _name(move["target"])))
+        if again and not moves and not left:
+            return {"state": "refused", "reason": f"{'; '.join(again)}."}
         if left and not moves:
             name, taken = left[0]
             return {"state": "refused", "reason": f"Another file is already named {taken}, so nothing was moved back."
                     if taken else f"{name} can no longer be found, so nothing was moved back."}
+        if record.get("unasked"):
+            return {"state": "ready", "questions": [], "stays": again + [
+                f"another file is already named {taken}, so {name} stays where it is" if taken
+                else f"{name} can no longer be found" for name, taken in left],
+                "work": {"moves": moves, "relocated": kinds == {_RELOCATED}}}
         questions = [{"label": name, "current": taken or "missing", "old": "",
                       "message": f"{name} stays where it is, as another file is already named {taken}. Move the "
                                  "other files back?" if taken else
@@ -665,12 +695,14 @@ class HistoryUndo:
         if current is None:
             return {"state": "refused", "reason": f"{_name(path)} is no longer there, so it was not put back."}
         questions = [] if current == bytes(row["content"]) else [_edited(path, current)]
+        if questions and record.get("unasked"):
+            return {"state": "refused", "reason": f"{_name(path)} was edited after this."}
         return {"state": "ready", "questions": questions, "work": {"sheets": [{**row, "expected": current}]}}
 
     def _plan_sheets(self, record) -> dict[str, object]:
         """The CUE sheets corrections were written into: each back to its bytes from before, and the album fields the
         write saved to its images' album back to their old values."""
-        sheets, albums, questions, missing, changes = [], [], [], [], []
+        sheets, albums, questions, missing, changes, stays = [], [], [], [], [], []
         images = sorted({str(image) for row in record["rows"] for image in row.get("images") or []})
         now = self._cue().image_sheet_fields(images) if images else {}
         for row in record["rows"]:
@@ -679,17 +711,31 @@ class HistoryUndo:
             if current is None:
                 missing.append(_name(path))
                 continue
+            asked, told = [], []
+            fields = _album_fields_back(row, now, asked, told)
+            edited = current not in (bytes(row["previous"]), bytes(row["content"]))
+            if record.get("unasked") and (edited or asked):
+                stays += [f"{_name(path)} was edited after this"] if edited else [
+                    f"{question['label']} of {_name(path)} was changed after this" for question in asked]
+                continue
             if current != bytes(row["previous"]):  # Else already back.
-                if current != bytes(row["content"]):
+                if edited:
                     questions.append(_edited(path, current))
                 sheets.append({**row, "expected": current})
-            fields = _album_fields_back(row, now, questions, changes)
+            questions += asked
+            changes += told
             if fields:
                 albums.append({"images": list(row.get("images") or []), "fields": fields})
         if missing and not sheets and not albums:
             return {"state": "refused", "reason": f"{', '.join(missing)} {'is' if len(missing) == 1 else 'are'} no "
                                                   f"longer there, so {'it was' if len(missing) == 1 else 'they were'} "
                                                   "not put back."}
+        if record.get("unasked"):
+            stays += [f"{name} is no longer there" for name in missing]
+            if stays and not sheets and not albums:
+                return {"state": "refused", "reason": f"{'; '.join(stays)}."}
+            return {"state": "ready", "questions": [], "stays": stays,
+                    "work": {"sheets": sheets, "albums": albums, "changes": changes}}
         questions = [{"label": name, "current": "missing", "old": "",
                       "message": f"{name} is no longer there. Put back the other CUE sheets?"}
                      for name in missing] + questions
@@ -714,10 +760,12 @@ class HistoryUndo:
 
     async def undo(self, undo_ref: str, *, actor_account_id: int | None, confirm: str | None = None,
                    rows: Sequence[Mapping[str, object]] | None = None, held: bool = False,
-                   run=None) -> dict[str, object]:
+                   unasked: bool = False, run=None) -> dict[str, object]:
         """Undo the write: {"undone": True}, {"ask": {questions, token}} while it needs the user's answer (or the
         answer was to values that changed since), or {"refused": reason}. ``rows``: only these of its queue rows;
-        ``held``: they wait for approval again, and the app goes on showing them."""
+        ``held``: they wait for approval again, and the app goes on showing them. ``unasked``: a whole write goes back,
+        and this is one of its writes: what changed since stays as it is, and the answer tells it ({"undone": True,
+        "back": the changes undone, "stays": [why], "album"}; "passed" where it was undone before)."""
         from starlette.concurrency import run_in_threadpool
 
         run = run or run_in_threadpool
@@ -728,11 +776,17 @@ class HistoryUndo:
             record = await run(self.load, undo_ref)
             if rows is not None:
                 record = self._part(record, rows)
-            plan = await run(self.plan, record)
+            title = str((record.get("album") or {}).get("album_title") or "")
+            plan = await run(self.plan, {**record, "unasked": True} if unasked else record)
             if plan["state"] == "undone":
-                return {"undone": True}
+                return {"undone": True, "passed": True} if unasked else {"undone": True}
             if plan["state"] == "refused":
-                return {"refused": plan["reason"]}
+                return {"refused": plan["reason"], "album": title} if unasked else {"refused": plan["reason"]}
+            told = {"stays": plan.get("stays") or [], "album": title} if unasked else {}
+            if plan.get("kept"):
+                record = _without_kept(record, plan["kept"])
+                if not plan["work"]["updates"] and not record["written_rows"]:
+                    return {"undone": True, "back": 0, **told}
             if plan["questions"] and confirm != plan["token"]:
                 return {"ask": _shown(plan)}
             kind = record["kind"]
@@ -752,7 +806,7 @@ class HistoryUndo:
             await run(self._settle, record, actor_account_id, held)
             if kind != "cue_sheet":
                 await run(self._mark, record, actor_account_id, *_entry(kind, record, plan["work"]))
-        return {"undone": True}
+        return {"undone": True, "back": len(record.get("written_rows") or []), **told} if unasked else {"undone": True}
 
     def _settle(self, record, actor_account_id, held: bool = False) -> None:
         rows = record.get("written_rows") or []
@@ -890,6 +944,14 @@ class HistoryUndo:
                 _LOGGER.exception("Undo %s: the album fields were not put back.", record["undo_ref"])
                 return "The CUE sheet was put back, but its album fields could not be."
         return None
+
+
+def _without_kept(record: Mapping[str, object], kept: set[tuple[object, object]]) -> dict[str, object]:
+    """The record without the queue rows whose every written tag is ``kept`` in the files: they stay written, and so
+    does the write, whose own Undo still asks about them."""
+    recorded = {(row["track_id"], row["field"]) for row in record["rows"]}
+    rows = [row for row in record["written_rows"] if not (tags := _tags_of([row]) & recorded) or not tags <= kept]
+    return {**record, "written_rows": rows, "part": len(rows) < len(record["written_rows"])}
 
 
 def _tags_of(rows) -> set[tuple[object, object]]:

@@ -359,7 +359,7 @@ class LooseEdits:
         self.steps.append(("failed", due["track_id"]))
         self.reasons.append(reason)
 
-    def written(self, due, *, now):
+    def written(self, due, *, now, run=None):
         self.steps.append(("written", due["track_id"]))
         self.marked.append((due["track_id"], due["changes"][0]["put_back"]))
 

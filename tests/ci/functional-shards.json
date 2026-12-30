@@ -3783,6 +3783,19 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/editsQueueUndoWrite.spec.js",
+      "case": "FTC-MBID-077 a written change stays in the Edits Queue as Written: Undo write puts the old tag back in the file while the app keeps the new title, and Undo takes both back",
+      "area": "tag-edit",
+      "suite": "metadata-mutations",
+      "appEnvironment": {
+        "ALBUM_HAVEN_MB_FILE_WRITES_ENABLED": "1",
+        "ALBUM_HAVEN_RECYCLE_BIN_ENABLED": "0"
+      },
+      "runnerExclusive": true
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/editsQueueFailedKind.spec.js",
       "case": "FTC-MBID-063 a kind of the Edits Queue whose read fails once fills in by itself without a message, and one that keeps failing says so in its place with Try again, which brings its changes once they can be read",
       "area": "tag-edit",

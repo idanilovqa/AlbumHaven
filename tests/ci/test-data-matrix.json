@@ -90468,6 +90468,33 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/editsQueueUndoWrite.spec.js",
+    "case": "FTC-MBID-077 a written change stays in the Edits Queue as Written: Undo write puts the old tag back in the file while the app keeps the new title, and Undo takes both back",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-undo-write",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-undo-write"
+    ],
+    "filesystemScenarios": [
+      "media-copy:edits-queue-undo-write"
+    ],
+    "expectedContracts": [
+      "written-changes-stay-listed-as-written",
+      "undo-write-puts-old-tag-back-in-file-app-keeps-title",
+      "undo-of-a-written-change-takes-file-and-app-back"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-undo-write",
+      "filesystemCopy": "media/cases/edits-queue-undo-write"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/editsQueueRedo.spec.js",
     "case": "FTC-MBID-051 an undone change is redone from the Edits Queue and, once cleared from there, from Problematic Files: the album shows its corrected titles again, Problematic Files loses the entry, and a rescan keeps them",
     "profile": "functional-core",

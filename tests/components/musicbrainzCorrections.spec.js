@@ -448,7 +448,10 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     const detail = page.locator('#utility-problematic-detail');
     const change = queueRow(detail, 'quiet water');
     await expect(change).toHaveCount(1);
-    await expect(change.getByText('Applied', { exact: true })).toBeVisible();
+    // A phone's row has no room for the word: what the app shows and the file holds tells it.
+    const stateShown = (word, where) => expect(viewport.phone ? change.getByText(where).filter({ visible: true })
+      : change.getByText(word, { exact: true })).toBeVisible();
+    await stateShown('Applied', /App: new · File: old/);
 
     const clear = detail.getByRole('button', { name: 'Clear applied', exact: true });
     await expect(clear).toBeEnabled();
@@ -471,7 +474,7 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     // Opened again, the queue reads once more by itself and lists the change as Undone.
     await page.evaluate(async () => { showTab('edits-queue'); await loadUtilityEditsQueue(); });
     await expect(change).toHaveCount(1);
-    await expect(change.getByText('Undone', { exact: true })).toBeVisible();
+    await stateShown('Undone', /App: old · File: old/);
     await expect(change.getByText('Applied', { exact: true })).toHaveCount(0);
     expect(await page.evaluate(() => window.server.requests)).toEqual([
       'GET /api/musicbrainz/corrections/edits', 'POST /api/musicbrainz/corrections/clear-applied',
@@ -628,7 +631,7 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect(rows).toHaveCount(7);
     expect(await shown(), 'Flat lists the changes Grouped lists').toEqual(grouped);
     // Each row keeps its own state and buttons in Flat.
-    await expect(queueRow(detail, 'Café Lune').getByText('Undone', { exact: true })).toBeVisible();
+    await expect(queueRow(detail, 'Café Lune').getByText(viewport.phone ? /App: old · File: old/ : /^Undone$/).filter({ visible: true })).toBeVisible();
     await expect(queueRow(detail, 'Quay Choir').getByRole('button', { name: 'Approve', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
     await controls.getByRole('button', { name: 'Grouped', exact: true }).click();
@@ -683,9 +686,9 @@ test('R4: one page lists every kind, waiting first, each row with its own state'
   const undone = queueRow(detail, 'Café Lune');
   await expect(undone.locator('.ui-status-badge')).toHaveText('Undone');
   await expect(undone.getByRole('button')).toHaveText(['Redo']);
-  // A change waiting for approval shows its Approve.
+  // A change waiting for approval says so and shows its Approve.
   await expect(queueRow(detail, 'Copper Hills').getByRole('button')).toHaveText(['Approve', 'Undo']);
-  await expect(queueRow(detail, 'Copper Hills').locator('.ui-status-badge')).toHaveCount(0);
+  await expect(queueRow(detail, 'Copper Hills').locator('.ui-status-badge')).toHaveText('Waiting');
 
   await detail.locator('[data-edits-queue-top]').getByRole('button', { name: 'Undo all' }).click();
   await expect.poll(() => page.evaluate(() => window.sentDecisions)).toEqual([
@@ -2490,6 +2493,75 @@ async function showHeldQueue(page, view) {
   });
   if (view === 'Flat') await page.getByRole('button', { name: 'Flat', exact: true }).click();
   await expect(page.locator('[data-edits-queue-row]')).toHaveCount(9);
+}
+
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }],
+  ['a small window (1024 px)', { width: 1024, height: 800 }], ['desktop (1440 px)', { width: 1440, height: 900 }]]) {
+  test(`EQ-WRITTEN: every state's row keeps its word and buttons on one line, and App and File give way first, on ${name}`, async ({ page }, testInfo) => {
+    await mount(page, viewport);
+    await page.evaluate(() => {
+      Object.assign(document.documentElement.dataset, { appearanceMode: 'dark', appearancePalette: 'solid-black' });
+      window.AlbumHavenCapabilities = { ...window.AlbumHavenCapabilities, allows: () => true };
+      const row = (number, from, to, given) => {
+        const made = { section: 'applied', album_key: 'ferry', album_title: 'Night Ferry', artist_name: 'Harbor Lights', field: 'title',
+          disc_number: 1, track_number: number, track_title: from, current_value: from, proposed_value: to, kind: 'case',
+          release_mbid: '00000000-0000-4000-8000-0000000000c2', ...given };
+        return { ...made, id: editsQueueRowId(made) };
+      };
+      const applied = [row(1, 'lantern song', 'Lantern Song', { state: 'applied' }),
+        row(5, 'low tide', 'Low Tide', { state: 'written', undo_ref: 'tags:12' }),
+        row(6, 'ferry bell', 'Ferry Bell', { state: 'undone' }),
+        row(7, 'the long way over the copper hills', 'The Long Way Over the Copper Hills', { state: 'written', undo_ref: 'tags:12' })];
+      const review = [row(2, 'quiet watr', 'Quiet Water', { section: 'review', state: 'pending', shown: true }),
+        row(3, 'the window', 'Only at First Light', { section: 'review', state: 'pending', shown: false }),
+        row(4, 'copper hils', 'Copper Hills', { section: 'review', state: 'approved' })];
+      const kinds = (rows) => [{ kind: 'case', albums: 1, rows: rows.length }];
+      Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 2, selected: new Set(),
+        sections: { review: kinds(review), applied: kinds(applied) }, kinds: [{ kind: 'case', albums: 1, rows: 7, sections: ['review', 'applied'] }],
+        pages: { 'review:case': { rows: review, nextAfter: null }, 'applied:case': { rows: applied, nextAfter: null } } });
+      renderUtilityEditsQueue();
+    });
+    const detail = page.locator('#utility-problematic-detail');
+    const rows = detail.locator('[data-edits-queue-row]');
+    await expect(rows).toHaveCount(7);
+    const middle = (locator) => locator.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect())
+      .map((box) => box.top + box.height / 2));
+    for (const [song, word, buttons, where] of [['Lantern Song', 'Applied', ['Undo'], 'App: new · File: old'],
+      ['Quiet Water', 'Waiting', ['Approve', 'Undo'], 'App: new · File: old'],
+      ['Only at First Light', 'Waiting', ['Approve', 'Undo'], 'App: old · File: old'],
+      ['Copper Hills', 'Approved', ['Approve', 'Undo'], 'App: new · File: at the next write'],
+      ['Low Tide', 'Written', ['Undo write', 'Undo'], 'App: new · File: new'],
+      ['Ferry Bell', 'Undone', ['Redo'], 'App: old · File: old'],
+      ['The Long Way Over', 'Written', ['Undo write', 'Undo'], 'App: new · File: new']]) {
+      const row = rows.filter({ hasText: song }).first();
+      const actions = row.locator('[data-cdt-column="actions"]');
+      await expect(actions.getByRole('button')).toHaveText(buttons);
+      await expect(actions.locator('.ui-status-badge')).toHaveText(word);
+      if (viewport.phone) {
+        await expect(actions.locator('.ui-status-badge')).toBeHidden();
+        const field = row.locator('.edits-queue-row-field').filter({ visible: true });
+        await expect(field).toHaveText(`Title · ${where}`);
+        expect(await field.evaluate((node) => node.getClientRects().length), 'on the field\'s one line').toBe(1);
+        continue;
+      }
+      const parts = [...await middle(actions.locator('.ui-status-badge')), ...await middle(actions.getByRole('button'))];
+      expect(Math.max(...parts) - Math.min(...parts), `${song}: word and buttons on one line`).toBeLessThanOrEqual(1);
+      const change = row.locator('[data-cdt-column="change"]');
+      await expect(change.locator('.edits-queue-where')).toHaveText(where);
+      // Whole beside the change, or not at all: never cut, never a line of its own.
+      const room = await change.locator('.edits-queue-where').evaluate((node) => {
+        const own = node.getBoundingClientRect(), words = node.firstElementChild.getBoundingClientRect();
+        return { shown: words.top < own.bottom - 1, whole: words.right <= own.right + 1, height: own.height };
+      });
+      expect(room.shown ? room.whole : true, `${song}: shown whole or not at all`).toBe(true);
+      expect(room.height).toBeLessThan(24);
+      if (viewport.width === 1440 && song === 'Low Tide') expect(room.shown).toBe(true);
+    }
+    const drawn = await detail.evaluate((node) => ({ wide: node.scrollWidth, own: node.clientWidth }));
+    expect(drawn.wide, 'nothing scrolls sideways').toBeLessThanOrEqual(drawn.own + 1);
+    if (viewport.phone) await insideScreen(page, detail);
+    await page.screenshot({ path: testInfo.outputPath(`written-rows-${viewport.width}.png`) });
+  });
 }
 
 const listedRow = (page, ...texts) => texts.reduce((rows, hasText) => rows.filter({ hasText }), page.locator('[data-edits-queue-row]'));

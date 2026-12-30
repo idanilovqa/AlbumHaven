@@ -56,7 +56,8 @@ _FINISHED_ROW_FIELDS = ("made", "old_file")
 # Only on some rows: a change stored since the queue was read; one change of the album artist and its tracks' artists;
 # why its last write left it as it was; the folder an album's outside files leave, and the path of the one they move to;
 # what the songs' sound found: "sound" is an album's release and how many songs are on it, "found_by" a loose track's.
-_OPTIONAL_ROW_FIELDS = (*_FINISHED_ROW_FIELDS, "late", "artists_joined", "reason", "move_from", "move_home", "sound", "found_by")
+# "undo_ref": the write that wrote it, for its Undo; "shown": a waiting change the app shows already.
+_OPTIONAL_ROW_FIELDS = (*_FINISHED_ROW_FIELDS, "undo_ref", "shown", "late", "artists_joined", "reason", "move_from", "move_home", "sound", "found_by")
 # A picked row is named by its change; a decision names at most a page of them.
 _PICKED_TEXT = ("album_key", "field", "current_value", "proposed_value")
 _PICKED_NUMBERS = ("disc_number", "track_number")
@@ -546,21 +547,29 @@ async def get_history_undo(undo_ref: str, request: Request):
 @router.post("/history/undo")
 async def undo_history_write(request: Request):
     """Undo one Log History entry's write ({undo_ref, confirm?}): {"undone": true}; {"ask": {questions, token}}
-    while a later change needs the user's answer (sent again as ``confirm``); 409 with the reason it cannot be done."""
+    while a later change needs the user's answer (sent again as ``confirm``); 409 with the reason it cannot be done.
+    Of an album's tag write also only the Edits Queue's ``rows`` it wrote; with ``held`` their files alone go back, and
+    they wait for approval again."""
     actor = await _require_current_library_owner(request)
     body = await _request_object(request)
-    if not isinstance(body, Mapping) or not {"undo_ref"} <= set(body) <= {"undo_ref", "confirm"} \
+    rows = _picked_rows(body["rows"]) if isinstance(body, Mapping) and "rows" in body else None
+    if not isinstance(body, Mapping) or not {"undo_ref"} <= set(body) <= {"undo_ref", "confirm", "rows", "held"} \
+            or ("rows" in body) is not (rows is not None) or not isinstance(body.get("held", False), bool) \
+            or (body.get("held") and rows is None) \
             or not (body.get("confirm") is None or (isinstance(body["confirm"], str)
                                                     and len(body["confirm"]) == 64)):
         raise HTTPException(400, "Invalid data correction request.")
     undo_ref = _history_undo_ref(body["undo_ref"])
+    if rows is not None and parse_ref(undo_ref)[0] != "tags":
+        raise HTTPException(400, "Invalid data correction request.")
     refusal = _history_undo_refusal(request, undo_ref)
     if refusal:
         raise HTTPException(409, refusal)
     writer = corrections_writer(request.app)
     result = await HistoryUndo(request.app.state.config,
                                write_tags=writer.put_back_tags if writer is not None else None).undo(
-        undo_ref, actor_account_id=actor.account_id, confirm=body.get("confirm"))
+        undo_ref, actor_account_id=actor.account_id, confirm=body.get("confirm"), rows=rows,
+        held=body.get("held", False))
     if "refused" in result:
         raise HTTPException(409, result["refused"])
     return result

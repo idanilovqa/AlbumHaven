@@ -32,7 +32,8 @@ from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
 from music_app.services.musicbrainz_one_file import CUE_KIND, CUE_REPLACE_FIELD, SPLIT_KIND
 from music_app.services.musicbrainz_corrections_write import (
     BONUS_DISC_FIELD, TAG_FIELDS, TRACK_ORDER_KIND, AlbumNotWritable, album_folder_moves, album_updates, broken_files,
-    file_renames, folder_moves, row_identity, rows_left, with_joined_rows, written_identity)
+    file_renames, folder_moves, row_identity, rows_left, with_joined_rows, written_identity,
+    written_into)
 from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.musicbrainz_file_steps import replaced_file
 from music_app.services.musicbrainz_history import change_text, conversion_text, file_names, move_text, record, scope
@@ -747,13 +748,15 @@ class MusicBrainzCorrectionsWriter:
             _LOGGER.warning("MusicBrainz corrections for one album were not written: %s", error)
             return await failed(str(error))
 
-        async def log(event: str, *, rows=(), **entry) -> None:
-            """The write's Log History entry, and the rows it wrote under its reference (for its Undo)."""
+        async def log(event: str, *, rows=(), written=None, **entry) -> None:
+            """The write's Log History entry, and the rows it wrote under its reference (for its Undo); those
+            ``written`` into files of their own stay in the queue."""
             await run_in_threadpool(record, self._config, event, library_id=int(album["library_id"]),
                                     account_id=actor_account_id, album=album, album_key=album_key, **entry)
             if rows and entry.get("undo_ref"):
                 await run_in_threadpool(record_write_rows, self._config, library_id=int(album["library_id"]),
-                                        undo_ref=entry["undo_ref"], rows=rows, album_key=album_key)
+                                        undo_ref=entry["undo_ref"], rows=rows, album_key=album_key, album=album,
+                                        files=written)
 
         broken = broken_files(album, picked)
         stays: list[tuple[dict[str, object], str]] = []
@@ -814,7 +817,8 @@ class MusicBrainzCorrectionsWriter:
                 fields=tag_write_fields({renamed.get(path, path): values for path, values in before.items()}, after,
                                         track_ids))
             await log("musicbrainz_correction", files=updates, message=change_text(tag_rows), count=len(tag_rows),
-                undo_ref=tag_ref, rows=tag_rows)
+                undo_ref=tag_ref, rows=tag_rows,
+                written=await run_in_threadpool(written_into, album, tag_rows, [row for row, _reason in left]))
             if renames:
                 await log("file_rename", files=[target for _source, target in renames], count=len(renames),
                     message="; ".join(" → ".join(file_names(pair)) for pair in renames),

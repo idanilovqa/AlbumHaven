@@ -7627,6 +7627,28 @@
       }
     },
     {
+      "id": "js:runtime/musicbrainz-corrections.js#undoEditsQueueWrites",
+      "action": "Undo or Undo write of the picked written rows: one request per album write, in batches of 500 rows, then the queue's page read once",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-corrections.js#undoEditsQueueWrites:request:sendEditsQueueChange"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-corrections.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "affected-set",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/corrections/history/undo"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-corrections.js#undoEditsQueueWrittenCue",
       "action": "Undo of a CUE sheet the app wrote: one request naming its album, then the queue reread",
       "entrypoints": [

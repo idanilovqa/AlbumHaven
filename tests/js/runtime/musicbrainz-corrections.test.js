@@ -1746,6 +1746,86 @@ test('Redo is off without the review capability, and for a CUE sheet where files
   assert.doesNotMatch(button(loadContext({ allowed: ['library.files.edit_tags'] }).context, cue), / disabled/);
 });
 
+const WRITTEN_ROW = { ...titleRow(5, 'quay dusk', 'Quay Dusk'), section: 'applied', state: 'written', undo_ref: 'tags:12', id: 'w' };
+
+test('each state of a tag row says its word, its buttons, and what the app shows and the file holds', () => {
+  const { context } = loadContext({ allowed: ['library.files.edit_tags'] });
+  const row = (changes) => ({ ...WRITTEN_ROW, undo_ref: undefined, ...changes });
+  const shown = (given) => [text(context.buildEditsQueueRowActionsHtml(given)).trim(), context.editsQueueWhereText(given)];
+  assert.deepEqual(shown(row({ state: 'applied' })), ['Applied Undo', 'App: new · File: old']);
+  assert.deepEqual(shown(row({ state: 'pending', section: 'review', shown: true })), ['Waiting Approve Undo', 'App: new · File: old']);
+  assert.deepEqual(shown(row({ state: 'pending', section: 'review', shown: false })), ['Waiting Approve Undo', 'App: old · File: old']);
+  assert.deepEqual(shown(row({ state: 'approved', section: 'review' })), ['Approved Approve Undo', 'App: new · File: at the next write']);
+  assert.deepEqual(shown(WRITTEN_ROW), ['Written Undo write Undo', 'App: new · File: new']);
+  assert.deepEqual(shown(row({ state: 'undone' })), ['Undone Redo', 'App: old · File: old']);
+  // A change of files, a loose track and a save on its way say nothing of the two.
+  for (const other of [{ field: 'folder' }, { kind: 'broken_file' }, { kind: 'track_order' }, { kind: 'loose_track' }, { save_id: 's' }]) {
+    assert.equal(context.editsQueueWhereText(row({ state: 'applied', ...other })), '');
+  }
+  const off = loadContext().context.buildEditsQueueRowActionsHtml(WRITTEN_ROW);
+  assert.equal((off.match(/<button[^>]* disabled/g) || []).length, 2, 'both write files: off where that is not allowed');
+});
+
+const HISTORY_UNDO = 'POST /api/musicbrainz/corrections/history/undo';
+function writtenQueue(answer) {
+  const written = (track, ref) => ({ ...titleRow(track, `quay ${track}`, `Quay ${track}`), state: 'written', undo_ref: ref });
+  const queue = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED, kinds: [{ kind: 'case', albums: 2, rows: 4 }] } },
+    'GET /api/musicbrainz/corrections/edits/case?section=applied&limit=50': { status: 200, body: { albums: [
+      { ...ALBUM, album_key: 'night', rows: [written(1, 'tags:12'), written(2, 'tags:12'), titleRow(3, 'quay 3', 'Quay 3')] },
+      { ...ALBUM, album_key: 'day', rows: [written(1, 'tags:13')] }], next_after: null } },
+    [HISTORY_UNDO]: answer }, { allowed: ['library.files.edit_tags'] });
+  queue.context.historyUndoStates = () => ({});
+  queue.sent = () => queue.requests.filter(([method, path]) => `${method} ${path}` === HISTORY_UNDO).map(([, , body]) => body);
+  queue.settle = async () => { for (let turn = 0; turn < 12; turn += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  return queue;
+}
+
+test('Undo write and Undo of a written row send that row alone to its write\'s undo, and the queue is read again', async () => {
+  for (const [action, held] of [['undo-write', true], ['undo', undefined]]) {
+    const { context, requests, sent, settle } = writtenQueue({ status: 200, body: { undone: true } });
+    await context.loadUtilityEditsQueue(true);
+    const row = context.editsQueueShownListedRows().find((entry) => entry.undo_ref === 'tags:12' && entry.track_number === 2);
+    const reads = () => requests.filter(([method]) => method === 'GET').length;
+    const before = reads();
+    context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': action,
+      'data-edits-queue-row-id': row.id }), preventDefault() {} });
+    await settle();
+    const [body] = sent();
+    assert.equal(sent().length, 1);
+    assert.deepEqual([body.undo_ref, body.held, body.rows.map((entry) => entry.track_number)], ['tags:12', held, [2]]);
+    assert.ok(reads() > before, 'the list shows the row\'s new state');
+  }
+});
+
+test('a tag changed again since is put back only on the answer to its question', async () => {
+  for (const agreed of [true, false]) {
+    const { context, sent, settle } = writtenQueue({ status: 200, body: { ask: { questions: [{ label: 'Title', message: 'Changed since.' }], token: 'a'.repeat(64) } } });
+    const asked = [];
+    context.askHistoryUndo = async (ref, questions) => { asked.push([ref, questions.length]); return agreed && asked.length < 2; };
+    await context.loadUtilityEditsQueue(true);
+    const row = context.editsQueueShownListedRows().find((entry) => entry.undo_ref === 'tags:13');
+    context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-row-action': 'undo-write',
+      'data-edits-queue-row-id': row.id }), preventDefault() {} });
+    await settle();
+    assert.deepEqual(sent().map((body) => body.confirm), agreed ? [undefined, 'a'.repeat(64)] : [undefined]);
+    assert.deepEqual(asked[0], ['tags:13', 1]);
+  }
+});
+
+test('a selection\'s Undo write takes its written rows alone, one request for each write', async () => {
+  const { context, sent, settle } = writtenQueue({ status: 200, body: { undone: true } });
+  await context.loadUtilityEditsQueue(true);
+  assert.doesNotMatch(text(context.buildEditsQueueTopActionsHtml()), /Undo write/, 'only a selection has it');
+  const rows = context.editsQueueShownListedRows();
+  assert.equal(rows.length, 4);
+  vm.runInContext('editsQueue', context).selected = new Set(rows.map((row) => row.id));
+  assert.match(text(context.buildEditsQueueTopActionsHtml()), /Undo selected \(4\) Undo write \(3\)/);
+  context.handleMusicBrainzCorrectionEvent({ target: closest({ 'data-edits-queue-top-action': 'undo-write' }), preventDefault() {} });
+  await settle();
+  assert.deepEqual(sent().map((body) => [body.undo_ref, body.held, body.rows.length]), [['tags:12', true, 2], ['tags:13', true, 1]]);
+});
+
 test('the Source column links each release by its service icon alone, and no row names its source in text', async () => {
   const { context, detail } = reviewFiveContext();
   await context.loadUtilityEditsQueue(true);
@@ -2203,7 +2283,7 @@ test('an album in one file lists its written CUE sheet as applied with Undo, and
   assert.match(text(html), /Album in one file: split suggested 1 album, 1 change/);
   const cue = oneFileRow(html, 'tracks');
   assert.match(text(cue), /One file → 3 tracks/);
-  assert.match(cue, /ui-status-badge[^>]*>Applied</);
+  assert.match(cue, /ui-status-badge[^>]*>Written</);
   assert.match(cue, /data-edits-queue-row-action="undo"/);
   const split = oneFileRow(html, 'files');
   assert.ok(split, 'the split row');

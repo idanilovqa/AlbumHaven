@@ -1113,9 +1113,10 @@ class _HistoryUndo:
         _HistoryUndo.calls.append(("assess", undo_ref))
         return {"state": "ready", "questions": [], "token": "0" * 64}
 
-    async def undo(self, undo_ref, *, actor_account_id, confirm=None):
+    async def undo(self, undo_ref, *, actor_account_id, confirm=None, rows=None, held=False):
         _HistoryUndo.calls.append(("undo", undo_ref, actor_account_id, confirm,
-                                   "write_tags" in self.options and self.options["write_tags"] is not None))
+                                   "write_tags" in self.options and self.options["write_tags"] is not None,
+                                   *([rows, held] if rows is not None else [])))
         return _HistoryUndo.answer
 
 
@@ -1135,6 +1136,26 @@ def test_undo_from_log_history_runs_for_the_session_actor_with_its_answer_to_a_q
                               json_body={"undo_ref": "tags:12", "confirm": token})
     assert (status, payload) == (200, {"undone": True})
     assert _HistoryUndo.calls == [("undo", "tags:12", 7, token, False)]
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_the_queue_undoes_only_the_picked_rows_of_a_tag_write(monkeypatch, held):
+    built = _history_app(monkeypatch, "library.files.edit_tags", "capability.admin")
+    assert request(built, "POST", "/api/musicbrainz/corrections/history/undo",
+                   json_body={"undo_ref": "tags:12", "rows": [PICKED], "held": held}) == (200, {"undone": True})
+    assert _HistoryUndo.calls == [("undo", "tags:12", 7, None, False, [PICKED], held)]
+
+
+@pytest.mark.parametrize("body", [
+    {"undo_ref": "tags:12", "held": True},  # A whole write has the plain Undo alone.
+    {"undo_ref": "tags:12", "rows": []},
+    {"undo_ref": "tags:12", "rows": [PICKED], "held": "yes"},
+    {"undo_ref": "steps:4", "rows": [PICKED]},
+])
+def test_an_undo_of_picked_rows_that_names_none_or_another_kind_of_write_is_refused(monkeypatch, body):
+    built = _history_app(monkeypatch, "library.files.edit_tags", "library.files.move", "capability.admin")
+    status, _payload = request(built, "POST", "/api/musicbrainz/corrections/history/undo", json_body=body)
+    assert status == 400 and _HistoryUndo.calls == []
 
 
 def test_undo_from_log_history_asks_and_refuses_with_its_reason(monkeypatch):

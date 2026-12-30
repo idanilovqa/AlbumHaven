@@ -187,18 +187,21 @@ function countedFrom(metricId, rules) {
   return rules.frameClock?.ids.includes(metricId) ? rules.frameClock : rules.speedUps?.[metricId];
 }
 
-// Keeps the values from before that commit apart from the ones that count.
-function valueSplitter(rules, contains) {
+// Keeps the values from before that commit apart from the ones that count. `everyMeasure` is a commit that every
+// measure is counted from besides its own.
+function valueSplitter(rules, contains, everyMeasure) {
   const before = {};
   return {
     // Where a run's value belongs when its head does not contain the measure's commit; null when it counts.
     valuesBefore(metricId, run) {
-      const from = countedFrom(metricId, rules);
-      return from && !contains(run, from.commit) ? (before[metricId] ||= {}) : null;
+      const commits = [countedFrom(metricId, rules), everyMeasure].filter(Boolean).map((from) => from.commit);
+      return commits.every((commit) => contains(run, commit)) ? null : (before[metricId] ||= {});
     },
     metricIds: () => Object.keys(before),
-    fields: (metricId) => (countedFrom(metricId, rules)
-      ? { countedFrom: countedFrom(metricId, rules).commit, ...(before[metricId] ? { valuesBefore: before[metricId] } : {}) } : {}),
+    fields: (metricId) => ({
+      ...(countedFrom(metricId, rules) ? { countedFrom: countedFrom(metricId, rules).commit } : {}),
+      ...(before[metricId] ? { valuesBefore: before[metricId] } : {}),
+    }),
   };
 }
 
@@ -209,11 +212,12 @@ function valueSplitter(rules, contains) {
 // a new history and has no maximum until such a run records one. A rule's speedUps names the commit that made a measure
 // faster, and frameClock the commit whose clock ends at the page's frame, for the measures whose clock could end late
 // before it: a value counts only when its run's head contains the commit (contains(run, commit)), the others are kept
-// beside the measure (valuesBefore).
+// beside the measure (valuesBefore). timeValuesFrom does the same for every time measure at once: the commit from which
+// all of them are taken under other conditions. Byte measures do not depend on it.
 function maximaFromRuns(resultsByRun, rules, contains) {
   const measures = {};
   const before = {};
-  const speedUps = valueSplitter(rules, contains);
+  const speedUps = valueSplitter(rules, contains, rules.timeValuesFrom);
   const recordedOnly = new Set();
   for (const [run, results] of Object.entries(resultsByRun)) {
     for (const { metricId, actual, newMethod, recordedOnly: unjudgedInItsRun } of results) {
@@ -304,7 +308,7 @@ function unjudged(metricId, measure, rules) {
   }
   const runs = Object.keys(measure.values).length;
   if (runs >= rules.minimumRuns) return null;
-  const from = countedFrom(metricId, rules);
+  const from = countedFrom(metricId, rules) || (measure.valuesBefore && rules.timeValuesFrom);
   if (from) {
     const missing = rules.minimumRuns - runs;
     return `waiting for ${missing} more run${missing === 1 ? '' : 's'} that contain${missing === 1 ? 's' : ''} ${from.commit.slice(0, 12)}: ${from.reason}`;
@@ -538,6 +542,10 @@ function recordedRunErrors(maxima, rules) {
     }
     for (const metricId of held) seen.add(metricId);
   }
+  // A file recorded before the rule was made says nothing of it, and holds only runs from before it.
+  if (maxima.timeValuesFrom && maxima.timeValuesFrom !== rules.timeValuesFrom?.commit) {
+    errors.push(`the recorded file separates the time values at ${maxima.timeValuesFrom}, not where the rules do: record the runs again`);
+  }
   for (const metricId of new Set([...Object.keys(rules.speedUps || {}), ...(rules.frameClock?.ids || [])])) {
     const { commit } = countedFrom(metricId, rules);
     const measure = maxima.measures[metricId] || maxima.byteMeasures[metricId];
@@ -596,6 +604,7 @@ function record({ runs: given, artifacts }) {
     purpose: 'The slowest passing value of every measured "ci" time budget, and the largest of every benchmark byte measure, in the recorded full runs. Generated; do not edit.',
     command: COMMAND,
     contract: CONTRACT_NAME,
+    ...(rules.timeValuesFrom && { timeValuesFrom: rules.timeValuesFrom.commit }),
     runs,
     runFacts,
     failedAttempts: failedAttempts(rowsByRun),

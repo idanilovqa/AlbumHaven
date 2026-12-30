@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.241 - 2026-12-30
+
+- Tests only, no change to the app: on GitHub's Windows machines, a test's browser keeps its temporary profile on the work drive.
+
 ## 0.12.240 - 2026-12-30
 
 - Player: the Space key now always pauses and resumes the song, also after a button was clicked. In a text field it still types a space. The album art no longer stays highlighted after a click.

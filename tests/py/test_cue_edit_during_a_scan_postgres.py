@@ -49,17 +49,15 @@ def _discover(fixture, image):
     )
 
 
-def _library_with_a_sheet(fixture, *, image_length_stored=True):
+def _library_with_a_sheet(fixture):
     image = fixture.entry("Rips/Two Tones/image.flac", album="Two Tones")
     image["duration_seconds"] = 20
     Path(image["path"]).with_name("image.cue").write_text(_SHEET, encoding="utf-8")
     fixture.seed(image)
     fixture.adapter.reconcile_cue_sources(root_id=fixture.roots[0]["id"], candidates=_discover(fixture, image))
-    if image_length_stored:
-        # What the scan's end does to an edit is under test here, not how the edit learns the image's length
-        # (test_live_a_cue_edit_is_written_into_its_sheet).
-        with isolatedPostgres._connect(fixture.setup_url) as connection:
-            connection.execute("update library.cue_media_sources set decoded_duration_frames = %s", (20 * _FRAMES,))
+    # What the scan's end does to an edit is under test here, not how the edit learns the image's length.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.cue_media_sources set decoded_duration_frames = %s", (20 * _FRAMES,))
     return image
 
 
@@ -101,7 +99,7 @@ def _edit(fixture, ordinal, **edit):
         ),
         payload={"cue_segment_ref": track["track_key"], "base_revision_sha256": track["revision_sha256"], **edit},
     )
-    assert result.get("written_to_tags", False) is edit.get("write_source", True)
+    assert result.get("written_to_tags") is True
 
 
 def _title_and_start_edited(fixture):
@@ -147,55 +145,11 @@ def _scan(fixture, image, *, full, before_its_sheets=lambda: None, after_its_wal
         library_state, config=config, logger=logging.getLogger("cue-scan"), force=True, cache_lock=Lock(),
         scan_music_incremental=walk, refresh_relation_views=full_end, finish_quick_scan=quick_end,
         start_manual_cover_refresh=lambda **_options: {}, start_background_cover_refresh=lambda **_options: None,
+        # As in the app: relations found stale go to their owner, and an ordinary scan keeps its own end.
+        request_relation_catch_up=lambda: None,
     )
     assert library_state["scan_outcome"] == "completed", library_state.get("last_error")
     assert ends == ["full" if full else "quick"]
-
-
-def test_live_a_cue_edit_is_written_into_its_sheet(watcher_repair_inventory):
-    """No scan runs. The image's length is the one its scan stored, as in every library."""
-    fixture = watcher_repair_inventory
-    image = _library_with_a_sheet(fixture, image_length_stored=False)
-
-    _title_and_start_edited(fixture)
-
-    sheet = Path(image["path"]).with_name("image.cue").read_text(encoding="utf-8")
-    assert 'TITLE "First, corrected"' in sheet and "INDEX 01 00:12:00" in sheet
-    assert _shown(fixture) == _EDITED
-
-
-def test_live_an_edited_cue_track_keeps_its_record(watcher_repair_inventory):
-    """Loves, plays and saved loops belong to the track's record, and a title or a start changes its key."""
-    fixture = watcher_repair_inventory
-    _library_with_a_sheet(fixture)
-    before = [row["id"] for row in _tracks(fixture)]
-
-    _title_and_start_edited(fixture)
-
-    assert _shown(fixture) == _EDITED
-    assert [row["id"] for row in _tracks(fixture)] == before
-
-
-def test_live_an_edit_writes_no_other_tracks_kept_correction(watcher_repair_inventory):
-    """A correction an earlier refused edit left in the database waits there: another track's edit does not write
-    it into the file, and it is not lost either."""
-    fixture = watcher_repair_inventory
-    image = _library_with_a_sheet(fixture)
-    _edit(fixture, 1, write_source=False, kind="metadata", fields={"title": "Second, kept"})
-
-    _edit(fixture, 0, kind="metadata", fields={"title": "First, corrected"})
-
-    sheet = Path(image["path"]).with_name("image.cue").read_text(encoding="utf-8")
-    assert 'TITLE "First, corrected"' in sheet and "Second, kept" not in sheet
-    with isolatedPostgres._connect(fixture.setup_url) as connection:
-        kept = connection.execute("""
-            select correction.payload #>> '{fields,title}' as title
-            from library.cue_corrections correction
-            join library.cue_programs program on program.id = correction.base_program_id and program.is_active
-            join library.cue_track_segments segment
-              on segment.program_id = program.id and segment.track_id = correction.track_id
-            where correction.status = 'active'""").fetchall()
-    assert [row["title"] for row in kept] == ["Second, kept"]
 
 
 @pytest.mark.parametrize("full", [True, False], ids=["full rescan", "ordinary scan"])

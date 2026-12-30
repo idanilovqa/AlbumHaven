@@ -478,6 +478,7 @@ def _carry_params(moved: list[Mapping[str, Any]]) -> dict[str, object]:
     return {
         "moved": json.dumps([
             {key: row[key] for key in ("track_id", "library_id", "old_path", "new_path")} for row in moved]),
+        "old_paths": [row["old_path"] for row in moved],
         "new_paths": [row["new_path"] for row in moved],
         "track_ids": [row["track_id"] for row in moved],
     }

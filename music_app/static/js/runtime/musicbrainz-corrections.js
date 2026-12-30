@@ -2669,8 +2669,9 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   chosen.forEach((id) => editsQueue.selected.delete(id));
   if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
   const place = await placed;
-  // Read again: a change that is no longer suggested, redone ones of several albums that wait again, one undone while the filter shows "Undone", which lists it among
-  // the applied ones, and an untagged folder's album or artist: decided for one song, it is decided for all of them.
+  // Read again: a change that is no longer suggested, a redone one whose place is not known, one undone while the filter
+  // shows "Undone", which lists it among the applied ones, and an untagged folder's album or artist: decided for one
+  // song, it is decided for all of them.
   const moved = (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
     || (action === 'redo' && (decided < rows.length || place === null))
     || (action === 'undo' && editsQueue.filter.states.includes('undone') && rows.some((row) => row.section === 'review'));

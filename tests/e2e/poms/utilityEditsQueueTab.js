@@ -53,6 +53,7 @@ export class UtilityEditsQueueTab extends BasePage {
     this.startupCover = new StartupProgress(page).overlay;
     // For read-only measurements in the page: a row, and the cells every row fills in.
     this.selectors = {
+      shownTab: '#utility-modal[data-active-tab="edits-queue"]',
       row: ROW,
       kindGroup: KIND_GROUP,
       kindLoading: KIND_LOADING,

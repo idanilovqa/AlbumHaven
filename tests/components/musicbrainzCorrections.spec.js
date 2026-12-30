@@ -2520,6 +2520,8 @@ for (const modifier of ['Shift', 'ControlOrMeta']) {
 
 test('a solid button keeps its colour under the pointer and glows', async ({ page }) => {
   await mount(page);
+  // The app loads the buttons' style sheet after the page's own ones (appearance-bootstrap.html); `mount` loads it first.
+  await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
   await showQueue(page);
   const solid = page.locator('#utility-problematic-detail .ui-button--primary:not(:disabled)').filter({ visible: true });
   const count = await solid.count();

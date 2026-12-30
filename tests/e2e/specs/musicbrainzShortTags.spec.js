@@ -117,6 +117,7 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('appearance');
     await utilityAppearanceActions.choosePalette('black');
+    await utilityAppearanceActions.save();
     await utilityTabBarActions.openTab('problematic-files');
     await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
     await utilityProblematicFilesActions.applySingleProblemFilter(NOT_FOUND);

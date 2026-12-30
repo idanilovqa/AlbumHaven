@@ -659,13 +659,14 @@ LABEL_PARAMETERS = {"not_found": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, "extra": EXT
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
-    """A column of an index batch's own statement: the album's labels as one JSON object, null when it has none.
+    """A column of an index batch's own statement: the album's labels as one JSON object, null when it has none and no
+    suggested releases either: those also show on an album listed without a label.
     The batch adds no statement for them (the bounded maintenance contract). The caller's row must not be named
     ``albums``: the statement names its own albums so, and would then compare each album with itself."""
     return f"""(
       select to_jsonb(labelled) from ({_ALBUM_LABELS_ROW_SQL}
         where albums.library_id = {library_id} and albums.id = {album_id}) labelled
-      where cardinality(labelled.labels) > 0 or labelled.needs_correction)"""
+      where cardinality(labelled.labels) > 0 or labelled.needs_correction or labelled.release_candidate_count > 0)"""
 
 
 def labels_by_album(rows: Iterable[Mapping[str, object]], column: str = "musicbrainz_labels",

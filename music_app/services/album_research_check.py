@@ -855,7 +855,7 @@ def check_album(task: str, reply: ResearchReply, album: Mapping[str, object], *,
     fits_of = {} if verdict == SAME else _an_extra(lambda: _fits_of(raw, album, pages, read, {_same_address(address) for address in reply.seen_urls})) or {}
     return Checked(verdict=verdict, note=note, reason=_line(raw["reason"], 2000) or "No reason was given.", slip=wrong,
                    sources=_sources(named, reply, evidence), pages=tuple(pages), replacements=replacements,
-                   release={"mbid": another["mbid"], "title": release_line(another)}
+                   release={"mbid": another["mbid"], "group": another.get("group"), "title": release_line(another)}
                    if another and verdict in (SAME, NOT_SAME) else None,
                    lacks_lengths=verdict == SAME and not proving and bool(release) and not any(track["length"] for track in release["tracks"]),
                    names_provider=raw["musicbrainz_release"] is not None, facts=(*album_facts(pages, album), *told),

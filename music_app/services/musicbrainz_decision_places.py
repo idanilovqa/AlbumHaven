@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
+from music_app.services.musicbrainz_correction_kinds import RESEARCH_RELEASE_FIELD, RESEARCH_RELEASE_KIND
 from music_app.services.tracklist_sections import local_disc_number, untagged_disc
 
 # A song's own tags whose value names it beside its place; a number is the place itself.
@@ -77,6 +78,20 @@ def followed(decisions: Iterable[Mapping[str, object]],
                 "to_disc": target[0], "to_track": target[1], "track_id": named})
         now.append({**decision, "disc_number": target[0], "track_number": target[1], "local_track_id": named})
     return now, moved
+
+
+def followed_release(rows: Iterable[Mapping[str, object]],
+                     decisions: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    """The decisions about the very release research proposes (``rows``) that were made beside another current one, each
+    as ``followed`` gives a changed one, with ``to_current``: a decision is about the release proposed."""
+    proposed = next((row for row in rows if row["kind"] == RESEARCH_RELEASE_KIND), None)
+    return [{**{field: decision[field] for field in (
+                "album_key", "field", "disc_number", "track_number", "current_value", "proposed_value")},
+             "to_disc": decision["disc_number"], "to_track": decision["track_number"],
+             "track_id": decision.get("local_track_id"), "to_current": proposed["current_value"]}
+            for decision in decisions if proposed and decision["field"] == RESEARCH_RELEASE_FIELD
+            and decision["proposed_value"] == proposed["proposed_value"]
+            and decision["current_value"] != proposed["current_value"]]
 
 
 def wait_after_undo(rows: Iterable[dict[str, object]], decisions: Iterable[Mapping[str, object]]) -> None:

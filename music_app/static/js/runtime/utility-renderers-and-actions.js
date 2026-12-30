@@ -307,6 +307,10 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     }
     return;
   }
+  if (selectedEntityKind === 'musicbrainz_relationship') {
+    showProblematicDetail(els.detail, selectedAlbum.key, buildMissingRelationshipProblemDetail(selectedAlbum));
+    return;
+  }
   if (selectedEntityKind === 'cue_sheet') {
     showProblematicDetail(els.detail, selectedAlbum.key, buildCueSheetProblemDetail(selectedAlbum));
     return;

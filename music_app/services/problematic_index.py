@@ -25,7 +25,7 @@ from contextlib import contextmanager
 from threading import Lock
 from typing import Any, NoReturn
 
-from music_app.services import musicbrainz_problem_labels
+from music_app.services import missing_relationships, musicbrainz_problem_labels
 from music_app.services.album_local_membership import physical_album_folder_sql
 from music_app.services.artist_family_links import AlbumArtistFamily, family_related_albums_sql, load_library_artist_family
 from music_app.services.library_inventory_postgres import read_without_sequential_scans
@@ -782,7 +782,8 @@ def _drain(repository: Any, connection: Any, library_id: int, marks: list[object
 
 
 # The marked items that are not albums, in key order: loose groups (0294; a folder) and CUE sources (0376; a
-# source identity), each a lookup by key.
+# source identity), each a lookup by key. 0635 marks a membership MusicBrainz lacks among the CUE sources, with a
+# source kind of its own.
 _MARKED_GROUPS_SQL = """
     select item_key, root_id, folder, source_kind, source_identity, marked_xid from (
       (select item_key, root_id, folder, null::text as source_kind, null::text as source_identity,
@@ -875,20 +876,27 @@ def _cue_sheet_rows(connection: Any, library_id: int, sources: list[object] | No
         "kinds": [str(_value(row, "source_kind")) for row in sources],
         "identities": [str(_value(row, "source_identity")) for row in sources],
     }).fetchall()
-    rows = []
-    for row in listed:
-        item = _cue_sheet_item(str(_value(row, "item_key")), str(_value(row, "source_kind")),
-                               str(_value(row, "source_identity")), _value(row, "source_bytes"),
-                               CUE_AUDIO_WITHOUT_ALBUM, str(_value(row, "root_path")))
-        sort_name, sort_artist, sort_year, sort_key = _browse()._problematic_summary_sort_key(item)
-        rows.append({
-            "library_id": library_id, "item_key": item["key"], "album_id": None,
-            "root_id": int(_value(row, "root_id")),
-            "sort_name": sort_name, "sort_artist": sort_artist, "sort_year": sort_year, "sort_key": sort_key,
-            "search_text": search_text(item), "duplicate_identities": [],
-            "item": json.dumps(item),
-        })
-    return rows
+    return [_entry_row(library_id, _cue_sheet_item(
+        str(_value(row, "item_key")), str(_value(row, "source_kind")), str(_value(row, "source_identity")),
+        _value(row, "source_bytes"), CUE_AUDIO_WITHOUT_ALBUM, str(_value(row, "root_path")),
+    ), root_id=int(_value(row, "root_id"))) for row in listed]
+
+
+def _entry_row(library_id: int, item: dict[str, object], *, root_id: int | None) -> dict[str, object]:
+    """The index row of an entry that is no album."""
+    sort_name, sort_artist, sort_year, sort_key = _browse()._problematic_summary_sort_key(item)
+    return {
+        "library_id": library_id, "item_key": item["key"], "album_id": None, "root_id": root_id,
+        "sort_name": sort_name, "sort_artist": sort_artist, "sort_year": sort_year, "sort_key": sort_key,
+        "search_text": search_text(item), "duplicate_identities": [], "item": json.dumps(item),
+    }
+
+
+def _relationship_rows(connection: Any, library_id: int, marks: list[object] | None = None) -> list[dict[str, object]]:
+    """The index rows of the memberships MusicBrainz lacks: of the marked ones (0635), or of all (the backfill)."""
+    identities = None if marks is None else [str(_value(row, "source_identity")) for row in marks]
+    return [_entry_row(library_id, item, root_id=None)
+            for item in missing_relationships.relationship_items(connection, library_id, identities)]
 
 
 def _drain_groups(repository: Any, connection: Any, library_id: int, groups: list[object], *,
@@ -915,7 +923,10 @@ def _drain_groups(repository: Any, connection: Any, library_id: int, groups: lis
             repository, connection, library_id, album_ids, False, duplicates=bool(album_ids), loose_folders=folders,
             tell_neighbours=True,
         ) if loose else ([], [], [])
-        index_rows = [*index_rows, *_cue_sheet_rows(connection, library_id, cue)]
+        pairs = [row for row in cue if _value(row, "source_kind") == missing_relationships.SOURCE_KIND]
+        sheets = [row for row in cue if _value(row, "source_kind") != missing_relationships.SOURCE_KIND]
+        index_rows = [*index_rows, *_cue_sheet_rows(connection, library_id, sheets),
+                      *_relationship_rows(connection, library_id, pairs)]
         _write(connection, library_id, index_rows, duplicate_rows, replaced, replace_loose=False, item_keys=keys)
     cleared = connection.execute(
         """with free as (
@@ -981,6 +992,7 @@ def _backfill(repository: Any, connection: Any, library_id: int,
             if report:
                 report(_INDEX_PHASE, done, len(album_ids))
         index_rows.extend(_cue_sheet_rows(connection, library_id))
+        index_rows.extend(_relationship_rows(connection, library_id))
         connection.execute("delete from library.problematic_index_items where library_id = %s", (library_id,))
         connection.cursor().executemany(_UPSERT_SQL, list({row["item_key"]: row for row in index_rows}.values()))
         connection.execute(

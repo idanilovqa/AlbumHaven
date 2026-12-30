@@ -38,8 +38,10 @@ ALBUM_FACTS_COLUMN = f"""(
                                         order by tracks.disc_number nulls first, tracks.track_number, tracks.id)
                        from library.local_tracks tracks where tracks.album_id = album.id and {COMPARED_TRACK_SQL})) end
       from (select (
-          select jsonb_build_object('release_date', release.release_date, 'country', release.country,
-                   'formats', (select jsonb_agg(medium -> 'format') from jsonb_array_elements(release.media) medium),
+          -- When the album first came out, where that is known; one pressing's date else.
+          select jsonb_build_object('release_date', coalesce((
+                     select first.first_release_date from integration.musicbrainz_release_groups first
+                     where first.mbid = decision.release_group_mbid), release.release_date),
                    'track_pairing', decision.track_pairing, 'disc_position', decision.disc_position, 'labels', facts.labels,
                    'rights', facts.rights, 'places', facts.places, 'credits', facts.credits, 'media_tracks', facts.media_tracks)
           from album_decision decision
@@ -49,15 +51,15 @@ ALBUM_FACTS_COLUMN = f"""(
           -- as the album's. One the library owner chose is theirs, whatever was thought of it before.
           where decision.state = 'release' and (decision.decision_source <> 'automatic' or decision.certainty_tier is null)
             and not decision.out_of_scope) as musicbrainz, (
-          select jsonb_build_object('labels', release.labels, 'country', release.country, 'released', release.released,
-                   'formats', release.formats, 'extraartists', release.extraartists, 'tracks', release.tracks)
+          select jsonb_build_object('labels', release.labels, 'released', release.released,
+                   'extraartists', release.extraartists, 'tracks', release.tracks)
           from integration.discogs_releases release where release.id = {shown_release_id_sql("album")}) as discogs, (
           select jsonb_agg(jsonb_build_object('field', facts.field, 'value', facts.value, 'role', facts.role, 'written', facts.written, 'url', facts.url,
                    'site', facts.site, 'confidence', facts.confidence, 'disc_number', facts.disc_number,
                    'track_number', facts.track_number) order by facts.id)
           from library.web_facts facts
           where facts.library_id = album.library_id and facts.album_key = album.album_key
-            and facts.field in ('date', 'label', 'catalogue_number', 'country', 'person', 'note')
+            and facts.field in ('date', 'label', 'catalogue_number', 'person', 'note')
             and not exists (select 1 from library.web_release_pages refused
                             where refused.library_id = facts.library_id and refused.album_key = facts.album_key
                               and md5(refused.url) = md5(facts.url) and refused.rejected_at is not null)) as web, (

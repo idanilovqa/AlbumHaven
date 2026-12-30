@@ -129,16 +129,12 @@ test('the review shows each value with its evidence, and what rests on one page 
   assert.deepEqual([...kept], ['title'], 'a saved review keeps what was left on, but what one page says starts off again');
 });
 
-// No explaining paragraphs: the album's labels and one line.
-test('the review opens with the album\'s Problematic Files labels and one line, and no other prose', () => {
+// No explaining paragraphs: one line.
+test('the review opens with one line saying what the button does, and no other prose', () => {
   const context = loadContext();
-  context.musicBrainzLabelSeverity = (label) => (label === 'MBID: Album not found' ? 'error' : 'warning');
-  const review = (draft) => `${context.contributionLabelsHtml(draft.labels)}${context.buildContributionReviewHtml(draft, new Set())}`;
-  const added = review({ ...RELEASE_DRAFT, labels: ['MBID: Unknown album type', 'MBID: Album not found'], notes: ['A note nobody is shown.'] });
-  assert.match(added, /class="alert-label alert-label--warning" data-alert-label="warning">MBID: Unknown album type</);
-  assert.match(added, /class="alert-label alert-label--error" data-alert-label="error">MBID: Album not found</);
-  assert.equal(added.match(/<p /g).length, 1);
+  const added = context.buildContributionReviewHtml({ ...RELEASE_DRAFT, notes: ['A note nobody is shown.'] }, new Set());
   const shown = (html) => text(html).replaceAll('&#39;', '\'');
+  assert.equal(added.match(/<p /g).length, 1);
   assert.match(shown(added), /Opens MusicBrainz's Add Release page, filled in\./);
   assert.doesNotMatch(shown(added), /nobody is shown|has no info on this album|app's address/);
   const lines = {
@@ -148,13 +144,51 @@ test('the review opens with the album\'s Problematic Files labels and one line, 
     'Opens this artist on MusicBrainz for editing. Copy these changes in there.': { mode: 'copy', page: `https://musicbrainz.org/artist/${ARTIST}/add-alias` },
     'Opens Discogs. Nothing is filled in.': { mode: 'link', page: 'https://www.discogs.com/release/4501' },
   };
-  for (const [line, draft] of Object.entries(lines)) {
-    const html = review({ ...draft, labels: [], notes: ['A note nobody is shown.'], fields: [] });
-    assert.equal(shown(html), line);
-    assert.doesNotMatch(html, /alert-label/);
-  }
-  const copies = context.buildContributionCopiesHtml([]);
-  assert.doesNotMatch(copies, /<p |nobody is shown/);
+  for (const [line, draft] of Object.entries(lines)) assert.equal(context.contributionOpensText(draft), line);
+  assert.doesNotMatch(context.buildContributionCopiesHtml([]), /<p |nobody is shown/);
+});
+
+test('the review names the album, its artist and year, with the problem as a red label under them', async () => {
+  const context = loadContext({ 'GET /api/contributions/4': { body: { ...row(4), year: 1994, chosen_fields: null, draft: RELEASE_DRAFT } } });
+  assert.equal(context.contributionReviewHeader(), null);
+  await context.openContributionReview(4, row(4));
+  assert.deepEqual(plain(context.contributionReviewHeader()), { title: 'Tide 4', summary: 'Lantern Choir \u00b7 1994' });
+  const html = context.els.detail.innerHTML;
+  assert.match(text(html), /Tide 4 Lantern Choir \u00b7 1994 Album missing Add to MusicBrainz /);
+  assert.match(html, /class="alert-label alert-label--error" data-alert-label="error">Album missing</);
+});
+
+test('a change nothing proves says so, and MusicBrainz is not opened for it', async () => {
+  const why = 'Nothing outside the files confirms their titles, so no change is proposed.';
+  const context = loadContext({ 'GET /api/contributions/7': { body: { ...row(7, { kind: 'tracklist' }), chosen_fields: null,
+    draft: { mode: 'copy', page: `https://musicbrainz.org/release/${ARTIST}/edit`, fields: [], notes: ['How the page works.', why] } } } });
+  await context.openContributionReview(7, row(7, { kind: 'tracklist' }));
+  assert.equal(context.log.footer.canSave, false);
+  assert.ok(text(context.els.detail.innerHTML).endsWith(why));
+  assert.doesNotMatch(context.els.detail.innerHTML, /<textarea/);
+});
+
+test('on a phone every way back is a step in the page\u2019s history, which then closes the review', async () => {
+  const context = loadContext({ 'GET /api/contributions/4': { body: { ...row(4), chosen_fields: null, draft: RELEASE_DRAFT } },
+    'GET /api/contributions?view=open': { body: { items: [row(4)], next: null, counts: { add_release: 1 }, most_counted: 1000 } } });
+  const steps = [];
+  context.openMobileUtilityDetail = (key) => steps.push(key);
+  context.leaveMobileUtilityDetail = () => { steps.push('back'); return true; };
+  await context.loadUtilityContributions();
+  await context.openContributionReview(4, row(4));
+  context.handleContributionEvent(click({ 'data-contribution-back': '1' }));
+  context.log.footer.secondary.action();
+  assert.deepEqual(steps, ['4', 'back', 'back']);
+  assert.ok(context.contributionReviewHeader(), 'the review stays until the step is made');
+  // What the step then does.
+  context.showContributionReview('');
+  assert.equal(context.contributionReviewHeader(), null);
+  const read = context.log.requests.length;
+  context.showContributionReview('4');
+  context.showContributionReview('4');
+  await settle();
+  assert.equal(context.log.requests.length, read + 1, 'Forward reads the row once');
+  assert.equal(context.contributionReviewHeader().title, 'Tide 4');
 });
 
 test('confirming opens the filled form in the click, then follows with the user’s word', async () => {
@@ -263,7 +297,9 @@ test('a submitted row says whether MusicBrainz made the release, and opens it', 
   const rows = [row(1, { view: 'submitted', state: 'submitted', returned_mbid: made }), row(2, { view: 'submitted', state: 'submitted', returned_mbid: null })];
   const html = context.buildContributionTableHtml('contributions', rows);
   assert.match(text(html), /Tide 1 Created on MusicBrainz .*Open release.*Tide 2 Waiting for MusicBrainz/);
-  assert.equal(text(html).split('The album is matched to it here once this library\u2019s MusicBrainz source has the new release').length, 2);
+  assert.doesNotMatch(html, /MusicBrainz source has it/, 'a cell holds its label alone');
+  vm.runInContext(`contributions.view = 'submitted'; contributions.items = ${JSON.stringify(rows)}`, context);
+  assert.equal(text(context.buildContributionListHtml()).split('An album is matched to its new release here').length, 2, 'said once, under the rows');
   assert.equal(html.match(/data-contribution-release=/g).length, 1);
   assert.equal(context.handleContributionEvent(click({ 'data-contribution-release': '1' }), rows), true);
   assert.deepEqual(plain(context.log.opened), [[`https://musicbrainz.org/release/${made}`, '_blank', 'noopener,noreferrer']]);
@@ -312,7 +348,7 @@ test('the search box narrows the list on the server, once per different search, 
   const context = loadContext({
     'GET /api/contributions?view=open': page([row(1, 'Tide'), row(2, 'Kelp')], { add_release: 2 }),
     'GET /api/contributions?view=open&q=%D0%A2%D0%B8%D1%85': page([row(3, 'Тихий Прилив')], { add_release: 1 }),
-    'GET /api/contributions?view=open&q=MISSING+AR&q_kinds=add_artist': page([], {}),
+    'GET /api/contributions?view=open&q=ARTIST+MIS&q_kinds=add_artist': page([], {}),
   });
   const { log, els } = context;
   await context.loadUtilityContributions();
@@ -323,11 +359,11 @@ test('the search box narrows the list on the server, once per different search, 
   await context.searchContributions();
   assert.match(text(els.detail.innerHTML), /Тихий Прилив/);
   assert.doesNotMatch(text(els.detail.innerHTML), /Kelp/);
-  assert.deepEqual([...context.contributionKindFilter().options], ['Missing album'], 'the kinds offered are of what was found');
+  assert.deepEqual([...context.contributionKindFilter().options], ['Album missing'], 'the kinds offered are of what was found');
   assert.equal(context.searchContributions(), null, 'the same search is not read again');
   assert.equal(log.requests.length, 2);
   // A kind's name is matched here, where the names are, in any letter case.
-  context.state.utility.contributionsSearchQuery = 'MISSING  AR';
+  context.state.utility.contributionsSearchQuery = 'ARTIST  MIS';
   await context.searchContributions();
   assert.match(text(els.detail.innerHTML), /Nothing here matches the search\./);
   context.state.utility.contributionsSearchQuery = '';
@@ -345,7 +381,7 @@ test('the list reads one page at a time and names its kinds with their counts', 
   const { els, log } = context;
   await context.loadUtilityContributions();
   // The kinds are the search box's filter, by name; none is picked at the start.
-  assert.deepEqual(JSON.parse(JSON.stringify(context.contributionKindFilter())), { options: ['Missing album', 'Aliases'], selected: [], title: 'Filter by kind of problem' });
+  assert.deepEqual(JSON.parse(JSON.stringify(context.contributionKindFilter())), { options: ['Album missing', 'Aliases missing'], selected: [], title: 'Filter by kind of problem' });
   assert.equal(els.list.innerHTML, '');
   assert.match(els.detail.innerHTML, /aria-label="Add to MusicBrainz"[^>]*>\s*(<[^>]+>\s*)*Add\s*</, 'the row button is short, named in full');
   assert.match(text(els.detail.innerHTML), /Tide 2 Opened .*I submitted it/);
@@ -359,11 +395,11 @@ test('the list reads one page at a time and names its kinds with their counts', 
   assert.doesNotMatch(text(els.detail.innerHTML), /Loading…|Show more/);
   await context.loadContributionPage({ more: true });
   assert.equal(log.requests.length, 2, 'one request for the next page, none after the last');
-  void context.toggleContributionKind('Aliases');
+  void context.toggleContributionKind('Aliases missing');
   assert.equal(context.chooseContributionList({ kinds: ['aliases'] }), null, 'the kinds already shown are not read again');
   await settle();
   assert.equal(log.requests.length, 3);
-  assert.deepEqual([...context.contributionKindFilter().selected], ['Aliases']);
+  assert.deepEqual([...context.contributionKindFilter().selected], ['Aliases missing']);
   assert.doesNotMatch(text(els.detail.innerHTML), /Tide 1 /);
 });
 
@@ -554,7 +590,7 @@ test('the review opens in the tab at once from its row, fills in place, and Back
   assert.match(els.detail.innerHTML, /data-contribution-back="1"/);
   assert.match(els.detail.innerHTML, /page-gallery-bar__back[^>]*data-contribution-back="1"/, 'the page header with its back arrow');
   assert.doesNotMatch(els.detail.innerHTML, /data-close-utility-modal/, 'the one X is the Settings window\'s own');
-  assert.match(text(els.detail.innerHTML), /Tide 4 Lantern Choir .*Missing album.* Add to MusicBrainz Loading…/);
+  assert.match(text(els.detail.innerHTML), /Tide 4 Lantern Choir .*Album missing.* Add to MusicBrainz Loading…/);
   assert.deepEqual([log.footer.tab, log.footer.secondary.label, log.footer.primary.label, log.footer.canSave, log.footer.actions],
     ['contributions', 'Back', 'Add to MusicBrainz', false, undefined]);
   assert.deepEqual(log.dialogs, []);
@@ -599,7 +635,7 @@ test('from Problematic Files one thing opens its review in the tab, and several 
   assert.match(els.detail.innerHTML, /value="Quiet Tide"/);
   context.handleContributionEvent(click({ 'data-contribution-back': '1' }));
   await context.openContributionsAbout('album_key', 'more');
-  assert.match(text(els.detail.innerHTML), /Show everything .*Tide 4.*Missing album.*Tide 5.*Aliases/);
+  assert.match(text(els.detail.innerHTML), /Show everything .*Tide 4.*Album missing.*Tide 5.*Aliases/);
   assert.doesNotMatch(text(els.detail.innerHTML), /Tide 1/);
   context.handleContributionEvent(click({ 'data-contributions-all': '1' }));
   assert.match(text(els.detail.innerHTML), /Tide 1.*Tide 2/);

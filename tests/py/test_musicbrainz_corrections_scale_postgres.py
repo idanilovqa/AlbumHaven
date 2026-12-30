@@ -12,6 +12,7 @@ from pathlib import Path
 
 from music_app.routes.musicbrainz_corrections_asgi import _problematic_correction_item
 from music_app.services.library_browse_postgres import _problematic_summary_search_text
+from music_app.services.musicbrainz_correction_kinds import IDENTITY_PAGES
 from music_app.services.musicbrainz_corrections_postgres import REFRESH_BATCH_MARKS, MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
 from tests.py.edits_queue_runs_testing import decision_runs
@@ -461,6 +462,20 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
     assert [album["album_key"] for album in single["case"]["albums"]] == ["scale::8"], "the first album always fits"
     last = repository.kind_pages(section="applied", kinds=["case"], after=("album 8", "scale::8"), limit=50, rows=50)
     assert ([album["album_key"] for album in last["case"]["albums"]], last["case"]["more"]) == (["scale::9"], False)
+
+
+def test_a_page_of_recording_work_and_credit_tags_holds_several_pages_changes(monkeypatch):
+    """They are one shown row an album: ending a page after the usual number of changes would show an album or two."""
+    setup_url, _identity, _ids, _albums = _seed(monkeypatch)
+    _add_albums(setup_url, 1, 15)
+    repository = _corrections_of(setup_url)
+    assert len(_kind_page(repository, section="applied", kind="case", after=None, limit=50)) == 12
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_album_musicbrainz_correction_rows set kind = 'track_identity' where kind = 'case'")
+        connection.execute("update library.local_album_musicbrainz_correction_groups set grouping = 'track_identity'"
+                           " where grouping = 'case'")
+    page = repository.kind_pages(section="applied", kinds=["track_identity"], after=None, limit=50, rows=1)["track_identity"]
+    assert (len(page["albums"]), page["more"]) == (IDENTITY_PAGES, True)
 
 
 def test_new_compare_rules_reach_a_large_librarys_waiting_albums_once_in_small_batches(monkeypatch, capsys):

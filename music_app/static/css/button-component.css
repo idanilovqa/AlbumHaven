@@ -724,6 +724,9 @@ color: var(--appearance-primary-button-ink, #fff);
 }
 /* Underlined (Delivery 2 tag warnings): a link inside running text, such as "Use this". */
 .ui-text-link--underlined { text-decoration-line: underline; text-underline-offset: .18em; }
+/* Accent: a link that stands alone among text and changes what is shown, such as "more" and "less" of a list. */
+.ui-text-link--accent,
+.ui-text-link--accent:is(:hover, :active, :focus-visible):not(:disabled) { color: var(--appearance-accent, var(--appearance-player-accent, #55c7ff)); }
 .ui-text-link:focus-visible:not(:disabled) {
   outline: 2px solid var(--appearance-interaction-outline, var(--appearance-accent, #72baff));
   outline-offset: 2px;

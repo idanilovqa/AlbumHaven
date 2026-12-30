@@ -172,6 +172,12 @@
     "integration.discogs_artists": {
       "kind": "global"
     },
+    "integration.discogs_family_people": {
+      "kind": "global"
+    },
+    "integration.discogs_family_people_fill": {
+      "kind": "global"
+    },
     "integration.discogs_masters": {
       "kind": "global"
     },

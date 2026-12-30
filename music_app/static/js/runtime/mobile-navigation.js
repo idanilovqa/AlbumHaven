@@ -451,15 +451,32 @@ function dismissMobilePage(kind) {
   if (focus?.isConnected) focus.blur();
   return true;
 }
+// One step back from a Settings detail to its list. False where no detail is open.
+function leaveMobileUtilityDetail() {
+  const page = mobilePageState.pages.at(-1);
+  const editor = page?.kind === 'utilities' && page.tab === 'contributions';
+  if (!page?.utilityDetail && !(editor && contributionReviewHeader())) return false;
+  const delta = page.utilityDetail
+    ? mobileParentHistoryDelta(page.utilityListPosition, window.history.state?.albumHavenNavigationPosition) : null;
+  if (delta !== null) window.history.go(delta);
+  else {
+    page.utilityDetail = '';
+    if (editor) closeContributionReview(); else renderUtilityModalContent();
+  }
+  return true;
+}
+// The MusicBrainz editor keeps its list behind a review, so a history step between the two changes the tab in place.
+function showMobileContributionDetail(descriptor) {
+  const page = mobilePageState.pages.at(-1);
+  if (page?.kind !== 'utilities' || page.tab !== 'contributions' || descriptor?.kind !== 'utilities') return;
+  page.utilityDetail = String(descriptor.utilityDetail || '');
+  page.utilityListPosition = descriptor.utilityListPosition ?? null;
+  showContributionReview(page.utilityDetail);
+}
 function navigateMobileBack() {
   const active = mobilePageState.pages.at(-1);
   if (!active) return;
-  if (active.utilityDetail) {
-    const delta = mobileParentHistoryDelta(active.utilityListPosition, window.history.state?.albumHavenNavigationPosition);
-    if (delta !== null) window.history.go(delta);
-    else { active.utilityDetail = ''; renderUtilityModalContent(); }
-    return;
-  }
+  if (leaveMobileUtilityDetail()) return;
   if (getMobileLoopPage()?.loopSongId) { returnMobileLoopList(); return; }
   // Keep the Appearance editor's unsaved-changes guard on both its close button and Back.
   if (active.kind === 'utilities') closeUtilityModal();
@@ -506,6 +523,7 @@ function restoreMobilePage(descriptor) {
       if (page.utilityDetail && state.utility.activeTab === 'log-history') void selectUtilityLogHistoryEvent(page.utilityDetail).catch(error => showToast(error.message || 'Unable to load log history.', 'error', 3200));
       renderUtilityModalContent();
     }
+    showMobileContributionDetail(descriptor);
     if (page && state.utility.activeTab === 'loops') {
       Object.assign(page, { loopSongId: String(descriptor.loopSongId || ''), loopFilter: String(descriptor.loopFilter || ''),
         loopListPosition: descriptor.loopListPosition ?? null, loopListScroll: Number(descriptor.loopListScroll) || 0,
@@ -554,7 +572,7 @@ function isSameMobilePage(requested, current) {
   if (requested.kind !== current.kind || requested.albumKey !== current.albumKey) return false;
   if (requested.kind === 'utilities') {
     return requested.tab === current.tab
-      && String(requested.utilityDetail || '') === String(current.utilityDetail || '')
+      && (requested.tab === 'contributions' || String(requested.utilityDetail || '') === String(current.utilityDetail || ''))
       && String(requested.loopSongId || '') === String(current.loopSongId || '');
   }
   if (requested.kind === 'non-album') {
@@ -577,6 +595,7 @@ function handleMobilePagePopState() {
   try {
     while (mobilePageState.pages.length > common) focus = cleanupMobilePage(mobilePageState.pages.pop());
     requested.slice(common).forEach(restoreMobilePage);
+    showMobileContributionDetail(requested.at(-1));
   } finally { mobilePageState.restoring = false; }
   if (typeof syncLibraryNavigationAfterPageChange === 'function') syncLibraryNavigationAfterPageChange();
   if (mobilePageState.pages.length < requested.length) writeMobilePageHistory('replace');
@@ -608,10 +627,11 @@ function syncMobileUtilityContext() {
   descriptor.tab = state.utility.activeTab;
   const group = resolveMobileLoopSongGroup(descriptor, state.utility.loops || []);
   const song = group?.representativeLoop || group?.loops[0];
+  const review = descriptor.tab === 'contributions' && typeof contributionReviewHeader === 'function' ? contributionReviewHeader() : null;
   descriptor.title = song ? song.title || song.name || 'Saved loops'
-    : mobileUtilityPageTitle();
+    : review?.title || mobileUtilityPageTitle();
   descriptor.subtitle = song ? [song.artist || 'Unknown artist', song.album, song.year,
-    `${group.loops.length} saved loop${group.loops.length === 1 ? '' : 's'}`].filter(Boolean).join(' · ') : '';
+    `${group.loops.length} saved loop${group.loops.length === 1 ? '' : 's'}`].filter(Boolean).join(' · ') : review?.summary || '';
   if (descriptor.tab === 'loops') descriptor.loopFilter = String(state.utility.loopsSearchQuery || '');
   syncMobilePageShell();
   syncMobileUtilityNavigation();
@@ -1311,7 +1331,7 @@ function showMobileGalleryPinchHint() {
 // Mobile index/detail composition retains the same utility data and action owners.
 function openMobileUtilityDetail(key) {
   const page = mobilePageState.pages.at(-1);
-  if (!usesMobilePageLayout() || page?.kind !== 'utilities' || !['log-history', 'problematic-files'].includes(page.tab)) return;
+  if (!usesMobilePageLayout() || page?.kind !== 'utilities' || !['log-history', 'problematic-files', 'contributions'].includes(page.tab)) return;
   if (!page.utilityDetail) {
     page.utilityListPosition = window.history.state?.albumHavenNavigationPosition ?? null;
     writeMobilePageHistory('replace');

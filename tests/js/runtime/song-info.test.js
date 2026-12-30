@@ -78,7 +78,7 @@ test('a song shows its credits and every local version with its kind, and names 
   assert.match(html, /data-art-key="k2"/, 'each version shows its album\'s art');
   assert.doesNotMatch(html, /song-info-versions/, 'no table of versions is left');
   assert.match(html, new RegExp(`href="https://musicbrainz.org/work/${WORK}"`));
-  assert.doesNotMatch(html, /data-song-info-save/, 'only a reviewer corrects a recording');
+  assert.doesNotMatch(html, /Correct the recording/, 'only a reviewer corrects a recording');
 });
 
 // Contribute is offered in Problematic Files only.
@@ -145,7 +145,7 @@ test('a file of several songs lists them with their starts instead of a problem,
   const shown = context.dialogs[0].contentHtml;
   assert.match(text(shown), /Low &lt;Tide&gt; This song/);
   assert.match(text(shown), /Lights Harbourline \u2022 1998 This track At 3:05/);
-  assert.doesNotMatch(shown, /data-song-info-save/, 'a recording is corrected on the file, not on a song inside it');
+  assert.doesNotMatch(shown, /Correct the recording/, 'a recording is corrected on the file, not on a song inside it');
 });
 
 test('opening a song reads it once and asks for missing details once, never polling', async () => {
@@ -282,63 +282,74 @@ test('a reviewer picks one of the recordings the release has, or pastes one, and
   assert.match(html, /data-detail-link-field="musicbrainz-recording"[\s\S]*id="song-info-recording"[\s\S]*data-song-info-recording="1"[\s\S]*<span class="search-field-action" data-detail-link-open><\/span>/);
   assert.match(text(html), /Search for it: MusicBrainz Discogs Google Yandex/);
   assert.match(html, /href="https:\/\/musicbrainz\.org\/search\?query=Harbourline%20Harbour&amp;type=recording&amp;method=indexed"/);
-  assert.doesNotMatch(context.buildSongInfoHtml(unresolved), /Save recording|data-detail-suggestion|Search for it/);
+  assert.doesNotMatch(context.buildSongInfoHtml(unresolved), /Correct the recording|data-detail-suggestion|Search for it/);
 
-  const press = async (pasted, picked) => {
-    const helper = { textContent: '' };
-    const button = { isConnected: false, dataset: {}, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, removeAttribute() {}, querySelector: () => null };
-    const content = { querySelector: (selector) => (selector === '[data-detail-link-helper]' ? helper
-      : selector === '[data-song-info-recording]' ? { value: pasted } : picked ? { value: picked } : null) };
-    const click = { target: { closest: (selector) => (selector === '[data-song-info-save]' ? button : null) }, stopPropagation() {} };
-    await context.handleSongInfoClick(click, content, { ...unresolved, can_review: true });
-    return helper.textContent;
-  };
-  // Nothing named: nothing is sent, and the field says what to do.
-  assert.equal(await press('  ', ''), 'Pick a recording above or paste one.');
+  assert.doesNotMatch(html, /<button[^>]*>(?:(?!<\/button>)[\s\S])*Save/, 'the dialog\u2019s footer saves, not a button among the facts');
+
+  // Nothing named: nothing is sent, and the dialog says what to do.
+  const save = (value, picked) => context.saveSongInfoCorrection(correction(value, picked).content, unresolved);
+  await assert.rejects(save('  ', ''), /^Error: Pick a recording above or paste one\.$/);
   assert.equal(context.calls.filter(([key]) => key.startsWith('PUT')).length, 0);
-  await press('', OTHER);
+  await save('', OTHER);
   // A pasted recording wins over a picked one.
-  await press(` ${RECORDING} `, OTHER);
+  await save(` ${RECORDING} `, OTHER);
   assert.deepEqual(context.calls.filter(([key]) => key.startsWith('PUT')), [
     ['PUT /api/songs/7/recording', JSON.stringify({ recording: OTHER })], ['PUT /api/songs/7/recording', JSON.stringify({ recording: RECORDING })]]);
 });
 
-test('a save whose page cannot be read again says it was saved and frees its button', async () => {
-  const context = loadContext({ 'PUT /api/songs/7/recording': { status: 200, body: { status: 'saved' } }, 'GET /api/songs/7': { status: 503, body: { detail: 'Song info is unavailable.' } } });
+// What the open dialog holds of the correction: the link field, the pick, and the field's helper line.
+function correction(pasted, picked = '') {
   const helper = { textContent: '' };
-  const button = { isConnected: true, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, removeAttribute() {}, dataset: {}, querySelector: () => null };
-  const content = { querySelector: (selector) => (selector === '[data-detail-link-helper]' ? helper : { value: RECORDING }) };
-  const click = { target: { closest: (selector) => (selector === '[data-song-info-save]' ? button : null) }, stopPropagation() {} };
-  await context.handleSongInfoClick(click, content, page());
-  assert.match(helper.textContent, /^Saved\./);
-  assert.notEqual(button.disabled, true);
+  return { helper, content: { querySelector: (selector) => (selector === '[data-detail-link-helper]' ? helper
+    : selector === '[data-song-info-recording]' ? { value: pasted } : picked ? { value: picked } : null) } };
+}
+
+test('Song info is saved from its dialog\u2019s footer by a reviewer, and is a window to read for anyone else', async () => {
+  const shown = { can_review: true, decision_source: 'manual' };
+  const responses = { 'GET /api/songs/7': { status: 200, body: page(shown) }, 'PUT /api/songs/7/recording': { status: 200, body: { status: 'saved' } } };
+  const context = loadContext(responses);
+  await context.openSongInfo(7);
+  const [dialog] = context.dialogs;
+  assert.equal(dialog.mode, undefined);
+  assert.equal(dialog.submitLabel, 'Save');
+  assert.equal(dialog.alternateLabel, 'Use automatic match');
+  await dialog.onAlternate(correction('').content);
+  assert.deepEqual(context.calls.filter(([key]) => key.startsWith('PUT')), [['PUT /api/songs/7/recording', JSON.stringify({ clear: true })]]);
+  assert.equal(context.dialogs.length, 2, 'the song is shown again as it is now');
+  // An automatic match has nothing to go back to.
+  responses['GET /api/songs/7'].body = page({ can_review: true });
+  await context.openSongInfo(7);
+  assert.equal(context.dialogs.at(-1).submitLabel, 'Save');
+  assert.equal(context.dialogs.at(-1).alternateLabel, undefined);
+  for (const reading of [{}, { can_review: true, track: { ...page().track, song: 2 } }]) {
+    responses['GET /api/songs/7'].body = page(reading);
+    await context.openSongInfo(7);
+    assert.equal(context.dialogs.at(-1).mode, 'reading');
+    assert.equal(context.dialogs.at(-1).submitLabel, undefined);
+  }
 });
 
-function saveClick(context, overrides = {}) {
-  const helper = { textContent: '' };
-  const button = { isConnected: true, dataset: {}, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, removeAttribute() {}, querySelector: () => null, ...overrides };
-  const content = { querySelector: (selector) => (selector === '[data-detail-link-helper]' ? helper : { value: RECORDING }) };
-  const click = { target: { closest: (selector) => (selector === '[data-song-info-save]' ? button : null) }, stopPropagation() {} };
-  return { helper, button, run: () => context.handleSongInfoClick(click, content, page()) };
-}
+test('a save that fails, or whose page cannot be read again, says so in the dialog', async () => {
+  const responses = { 'PUT /api/songs/7/recording': { status: 200, body: { status: 'saved' } }, 'GET /api/songs/7': { status: 503, body: {} } };
+  const context = loadContext(responses);
+  const { helper, content } = correction(RECORDING);
+  await assert.rejects(context.saveSongInfoCorrection(content, page()), /^Error: Saved\./);
+  assert.equal(helper.textContent, '');
+  responses['PUT /api/songs/7/recording'] = { status: 422, body: { detail: 'MusicBrainz has no such recording.' } };
+  await assert.rejects(context.saveSongInfoCorrection(content, page()), /^Error: MusicBrainz has no such recording\.$/);
+  assert.equal(helper.textContent, '', 'it is not still checking');
+});
 
 test('a dialog closed while its save is on its way stays closed', async () => {
   const context = loadContext({ 'PUT /api/songs/7/recording': { status: 200, body: { status: 'saved' } }, 'GET /api/songs/7': { status: 200, body: page() } });
-  // Closing the dialog takes its content, and the button with it, off the page.
-  await saveClick(context, { isConnected: false }).run();
+  vm.runInContext('activeAppFormDialog = { close() {} }', context);
+  const { helper, content } = correction(RECORDING);
+  const saving = context.saveSongInfoCorrection(content, page());
+  assert.equal(helper.textContent, 'Checking with MusicBrainz\u2026');
+  vm.runInContext('activeAppFormDialog = null', context);
+  await saving;
   assert.deepEqual(context.calls.map(([key]) => key), ['PUT /api/songs/7/recording']);
   assert.equal(context.dialogs.length, 0);
-});
-
-test('a second click while a save is on its way saves nothing more', async () => {
-  const context = loadContext({ 'PUT /api/songs/7/recording': { status: 200, body: { status: 'saved' } }, 'GET /api/songs/7': { status: 200, body: page() } });
-  const first = saveClick(context);
-  const second = saveClick(context);
-  await Promise.all([first.run(), second.run()]);
-  assert.equal(context.calls.filter(([key]) => key.startsWith('PUT')).length, 1);
-  // The next click after it is a save again.
-  await saveClick(context).run();
-  assert.equal(context.calls.filter(([key]) => key.startsWith('PUT')).length, 2);
 });
 
 test('a server with song pages turned off says so instead of asking to try again', async () => {
@@ -427,7 +438,7 @@ test('a press on a version plays it from its start; its album name, or a row tha
   const press = (row, onTitle) => {
     const target = { closest: (selector) => (selector === '[data-song-info-album]' ? { dataset: data(row) }
       : selector === '.utility-list-item-title' && onTitle ? {} : null) };
-    return context.handleSongInfoClick({ target, stopPropagation() {} }, null, page());
+    return context.handleSongInfoClick({ target, stopPropagation() {} }, page());
   };
   await press(rows[0], false);
   await press(rows[1], false);

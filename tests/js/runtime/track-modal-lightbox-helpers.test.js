@@ -3888,17 +3888,20 @@ async function run() {
     // Discogs data is drawn again for it: the gallery copy lists its bonus disc among the album's own songs.
     const galleryCopy = { key: 'alpha', album_id: 41, name: 'Album Alpha', album_artist: 'Artist Alpha',
       tracks: [{ path: 'C:/Music/Alpha/01.flac', title: 'One' }, { path: 'C:/Music/Bonus/01.flac', title: 'Idle' }] };
-    for (const [label, mark, draws] of [
+    for (const [label, mark, draws, beside = {}] of [
       ['a bonus disc', { joined_bonus: true, joined_position: 1, edition_disc: { number: 2, title: 'Bonus EP' } }, 2],
       ['a loose bonus song without a heading', { joined_bonus: true, joined_position: 1, section: '', release_set: true }, 2],
       ["another edition's disc", { edition_disc: { number: 2, title: '' } }, 2],
       ['no place apart', {}, 1],
+      ['facts below the tracks alone', {}, 2, { facts: { lineup: [{ name: 'Ada Birk', roles: 'vocals', on: '' }] } }],
+      ['a release page alone', {}, 2, { external_links: [{ provider: 'web', url: 'https://pages.example/a', name: 'Pages' }] }],
+      ['neither facts nor a page', {}, 1, { facts: {}, external_links: [] }],
     ]) {
       const trackRows = [{ path: galleryCopy.tracks[0].path, title: 'One' }, { path: galleryCopy.tracks[1].path, title: 'Idle', ...mark }];
       const { context } = loadHelper({
         initialAlbums: [galleryCopy],
         onFetchAlbumDetails: () => ({ ok: true, status: 200, json: () => Promise.resolve({ ok: true,
-          album: { ...galleryCopy, album_details_loaded: true, track_rows: trackRows } }) }),
+          album: { ...galleryCopy, ...beside, album_details_loaded: true, track_rows: trackRows } }) }),
       });
       context.applyAlbumTrackRows = () => {};
       const button = new FakeHtmlElement('bonus-disc-open-button');
@@ -3908,8 +3911,9 @@ async function run() {
       context.openTrackModalForButton(button);
       await flushMicrotasks();
       assert.equal(context.renderTrackModalReleaseCalls.length, draws, label);
-      assert.deepEqual(JSON.parse(JSON.stringify(context.state.modalReleases[context.state.modalReleaseIndex].track_rows)),
-        trackRows, label);
+      const open = JSON.parse(JSON.stringify(context.state.modalReleases[context.state.modalReleaseIndex]));
+      assert.deepEqual(open.track_rows, trackRows, label);
+      if (draws === 2) assert.deepEqual([open.facts, open.external_links], [beside.facts, beside.external_links], label);
     }
   }
 

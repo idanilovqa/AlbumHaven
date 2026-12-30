@@ -392,6 +392,11 @@ function editsQueueTrackRange(numbers) {
   return runs.map(([from, to]) => (from === to ? `${from}` : `${from}–${to}`)).join(', ');
 }
 
+const editsQueueTrackPlaces = (rows) => new Set(rows.map((row) => `${row.disc_number}:${row.track_number}`)).size;
+
+// The tags that name a track's recording and work, and the work's composer and lyricist.
+const EDITS_QUEUE_IDENTITY_KIND = 'track_identity';
+
 function editsQueueShownRows(rows) {
   const shown = [];
   const groups = new Map();
@@ -421,8 +426,10 @@ function editsQueueShownRows(rows) {
       shown.push({ ...row, members: [row] });
       continue;
     }
-    // An album's track order is one change: all its moves are one row.
+    // An album's track order is one change: all its moves are one row. So are the recording, work and credit tags of
+    // all its tracks, while they stand alike.
     const key = row.kind === 'track_order' ? JSON.stringify([row.album_key, row.kind])
+      : row.kind === EDITS_QUEUE_IDENTITY_KIND ? JSON.stringify([row.album_key, row.kind, row.state, row.section, row.save_id])
       : joined(row) ? change(row)
       : JSON.stringify([row.album_key, row.kind, row.field, row.disc_number, row.current_value, row.proposed_value, row.state,
         row.section, row.save_id]);
@@ -442,7 +449,13 @@ function editsQueueShownRows(rows) {
         tracksLabel: tracks === 1 ? '1 track' : `all ${tracks} tracks` };
     }
     const numbers = [...new Set(row.members.map((member) => Number(member.track_number)))].sort((a, b) => a - b);
-    const tracks = Number(row.track_count) === numbers.length ? `all ${numbers.length} tracks` : `tracks ${editsQueueTrackRange(numbers)}`;
+    const places = editsQueueTrackPlaces(row.members);
+    // Numbers of several discs name no run of tracks: they are counted.
+    const tracks = Number(row.track_count) === places ? `all ${places} tracks`
+      : new Set(row.members.map((member) => member.disc_number)).size > 1 ? `${places} tracks`
+        : numbers.length === 1 ? `track ${numbers[0]}` : `tracks ${editsQueueTrackRange(numbers)}`;
+    // Hundreds of changes: named by the first, which stands in no other row.
+    if (row.kind === EDITS_QUEUE_IDENTITY_KIND) return { ...row, id: `set:${row.members[0].id}`, fieldLabel: 'Recording, work and credits', tracksLabel: tracks };
     return { ...row, id: `tracks:${row.members.map((member) => member.id).join('|')}`, tracksLabel: tracks };
   });
 }
@@ -620,19 +633,35 @@ function buildEditsQueueSourceHtml(row) {
   return links.length ? `<span class="ui-external-link-list">${links.join('')}</span>` : '';
 }
 
-// What a row's tag holds now: an empty disc number and a loose track's empty tag read "none".
-const editsQueueCurrentText = (row) => (((row.kind === 'loose_track' || row.field === 'edition') && !row.current_value)
+// What a row's tag holds now: an empty disc number, a loose track's empty tag and an empty recording, work or credit
+// tag read "none".
+const editsQueueCurrentText = (row) => (((['loose_track', EDITS_QUEUE_IDENTITY_KIND].includes(row.kind) || row.field === 'edition') && !row.current_value)
   || (row.field === 'disc_number' && !Number(row.current_value || 0)) ? 'none' : row.current_value);
 
 // An album's proposed order: how many tracks move, opening to each move from old to new (collapsed at first).
 function buildEditsQueueOrderHtml(row) {
-  const moved = new Set(row.members.map((member) => `${member.disc_number}:${member.track_number}`)).size;
+  const moved = editsQueueTrackPlaces(row.members);
+  return buildEditsQueueMembersHtml(row, `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`, row.album_key);
+}
+
+// The recording, work and credit tags of an album: which of them change, and on how many tracks where not on all of the
+// row's.
+function buildEditsQueueIdentityHtml(row) {
+  const tracks = editsQueueTrackPlaces(row.members);
+  const fields = new Map();
+  row.members.forEach(({ field }) => fields.set(field, (fields.get(field) || 0) + 1));
+  const named = Object.keys(EDITS_QUEUE_FIELDS).filter((field) => fields.has(field)).map((field) => (
+    `${EDITS_QUEUE_FIELDS[field]}${fields.get(field) < tracks ? ` (${fields.get(field)} track${fields.get(field) === 1 ? '' : 's'})` : ''}`));
+  return buildEditsQueueMembersHtml(row, escapeHtml(named.join(', ')), row.id);
+}
+
+// A row of several changes: its summary, opening to each change from old to new. `key` keeps it open over redraws.
+function buildEditsQueueMembersHtml(row, summaryHtml, key) {
   const moves = row.members.map((member) => `<li>${escapeHtml([member.track_number, member.track_title].filter(Boolean).join(' · '))} `
     + `${escapeHtml(editsQueueFieldLabel(member))} `
     + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: editsQueueCurrentText(member), to: member.proposed_value })}</li>`).join('');
-  return buildCompactDataTableDisclosure({ className: 'edits-queue-order', open: editsQueue.openOrders.has(row.album_key),
-    attributes: { 'data-edits-queue-order': row.album_key },
-    summaryHtml: `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`,
+  return buildCompactDataTableDisclosure({ className: 'edits-queue-order', open: editsQueue.openOrders.has(key),
+    attributes: { 'data-edits-queue-order': key }, summaryHtml,
     contentHtml: `<ul class="edits-queue-order__moves">${moves}</ul>` });
 }
 
@@ -828,6 +857,7 @@ function buildEditsQueueValuesHtml(row) {
 
 function editsQueueTableRow(row, { moves = false } = {}) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
+    : row.kind === EDITS_QUEUE_IDENTITY_KIND && row.members.length > 1 ? buildEditsQueueIdentityHtml(row)
     : row.kind === 'broken_file' ? withStayedReasonHtml(row, escapeHtml('track will be deleted'))
       : row.kind === 'release_folder' ? buildFolderChangeHtml(row, 'In a shared folder')
         : row.kind === 'album_folder' ? buildFolderChangeHtml(row, row.move_from || row.current_value)
@@ -898,7 +928,10 @@ function editsQueueKindRoom(group) {
     if (!albums || !rows) return sum;
     // A page ends with the album that brings it to EDITS_QUEUE_PAGE_ROWS changes, or after EDITS_QUEUE_PAGE_SIZE albums.
     const each = rows / albums;
-    return sum + Math.min(albums, EDITS_QUEUE_PAGE_SIZE, Math.ceil(EDITS_QUEUE_PAGE_ROWS / each)) * each;
+    // Recording, work and credit tags are one row an album, on pages of more changes.
+    const identity = group.kind === EDITS_QUEUE_IDENTITY_KIND;
+    const pageRows = EDITS_QUEUE_PAGE_ROWS * (identity ? EDITS_QUEUE_IDENTITY_PAGES : 1);
+    return sum + Math.min(albums, EDITS_QUEUE_PAGE_SIZE, Math.ceil(pageRows / each)) * (identity ? 1 : each);
   }, 0);
   return read ? Math.round(read * editsQueueRowStride + editsQueueTableRoom) : 0;
 }
@@ -2386,6 +2419,8 @@ async function dismissMusicBrainzMatcherNotice() {
 const EDITS_QUEUE_PAGE_SIZE = 50;
 // Where the server ends a page (EDITS_QUEUE_PAGE_ROWS in musicbrainz_corrections.py).
 const EDITS_QUEUE_PAGE_ROWS = 50;
+// As many pages' changes stand on one page of recording, work and credit tags (IDENTITY_PAGES in musicbrainz_correction_kinds.py).
+const EDITS_QUEUE_IDENTITY_PAGES = 8;
 
 // `asked`: by the user, so read first. No other read asks again for a page that failed: that waits for Try again.
 function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahead = false, asked = Boolean(through) } = {}) {

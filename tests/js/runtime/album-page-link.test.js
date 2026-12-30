@@ -16,7 +16,7 @@ const RELEASE = '22222222-2222-4222-8222-222222222222';
 const FIT = { title: 'Amber Cedar', artist: 'The Lantern Choir', files: 4, listed: 4, same: 1, by_title: 0, apart: [], apart_count: 0, has_lengths: true, from_search: false };
 const NONE = { state: null, url: null, message: null, fit: null, connected: null };
 const resource = (change = {}) => ({ source: 'web', reference: URL_GIVEN, url: URL_GIVEN, site: 'lanterns.example', icon: null, title: 'Amber Cedar',
-  how: 'chosen by you', removable: true, tag_source: false, tag_source_by: null, has_tracks: true, note: null, ...change });
+  how: 'added by you', removable: true, tag_source: false, tag_source_by: null, has_tracks: true, note: null, ...change });
 const CONNECTED = { ...NONE, connected: { url: URL_GIVEN, site: 'lanterns.example' }, resources: [resource()] };
 const THREE = [
   resource({ source: 'musicbrainz', reference: RELEASE, url: `https://musicbrainz.org/release/${RELEASE}`, site: 'MusicBrainz', how: 'found by the app',
@@ -163,11 +163,12 @@ test('a page our own reader connects shows its link with the button that takes i
   assert.equal(await pressed, true);
 
   assert.deepEqual(panel.requests, [[`PUT ${PAGE}`, { album_key: 'k1', url: URL_GIVEN }], [`GET ${PAGE}`, 'album_key=k1']]);
-  assert.match(panel.shown(), /^Connected Resources Resource How it got here Actions Amber Cedar lanterns\.example chosen by you/);
+  assert.match(panel.shown(), /^Connected Resources Resource How it got here Actions Amber Cedar lanterns\.example Added by you/);
   assert.match(panel.page.html, /aria-label="Remove Amber Cedar"[^>]*data-album-resource-remove="0"|data-album-resource-remove="0"[^>]*aria-label="Remove Amber Cedar"/);
   assert.doesNotMatch(panel.shown(), /Two songs are missing/);
   assert.match(panel.toasts[0][1], /^Connected to lanterns\.example\. What it corrects follows in the Edits Queue\.$/);
   await panel.press('album-resource-remove');
+  assert.deepEqual([panel.dialogs[0].options.title, panel.dialogs[0].options.acceptLabel], ['Remove this page?', 'Remove']);
   assert.deepEqual(panel.requests[2], [`PUT ${PAGE}`, { album_key: 'k1', refuse: URL_GIVEN }]);
   assert.match(panel.shown(), /No connected resources yet\./);
 });
@@ -181,7 +182,7 @@ test('fewer than half of the songs are shown with what fits, and connect only on
   assert.match(panel.shown(), /Your page What fits What does not fit The Lantern Choir - Amber Cedar .*1 of 4 songs with your length .*3 titles not on it .*Connect anyway/);
   await panel.press('album-link-confirm');
   assert.deepEqual(panel.requests[2], [`PUT ${PAGE}`, { album_key: 'k1', url: URL_GIVEN, confirmed: true }]);
-  assert.match(panel.shown(), /chosen by you/);
+  assert.match(panel.shown(), /Added by you/);
 
   // Another address typed since is another question.
   const stored = open(few);
@@ -259,11 +260,13 @@ test('a refused request says why and leaves the field usable', async () => {
 
 test('every connected source has a row with its badge, how it got there and, for the tag source, the checkmark', () => {
   const panel = open(NONE, { item: { musicbrainz_resources: THREE } });
-  assert.match(panel.shown(), /Amber Cedar MusicBrainz found by the app .*Amber Cedar Discogs found by the app .*Amber Cedar lanterns\.example pasted by you/);
+  assert.match(panel.shown(), /Amber Cedar MusicBrainz Found by the app .*Amber Cedar Discogs Found by the app .*Amber Cedar lanterns\.example Pasted by you/);
   assert.equal(panel.page.html.match(/ui-icon--chosen/g).length, 1, 'one tag source');
   assert.match(panel.page.html, /data-album-resource="0"[^>]*aria-selected="true"/);
   assert.match(panel.page.html, /aria-label="Tags come from this resource" title="Tags come from this resource, chosen by the app"/);
-  assert.equal(panel.page.html.match(/<a class="album-details-service-link/g).length, 3, 'the badges of Album Details');
+  assert.equal(panel.page.html.match(/class="album-resource__icon"/g).length, 3, 'the badge of each site');
+  assert.equal(panel.page.html.match(/data-album-resource-open="\d"/g).length, 3, 'one button opens each page');
+  assert.doesNotMatch(panel.page.html, /<a [^>]*href="https:\/\/www\.discogs\.com/, 'and nothing else in the row does');
   assert.deepEqual(panel.page.html.match(/data-album-resource-remove="\d"/g), ['data-album-resource-remove="2"'], 'only what the owner added');
   assert.deepEqual(panel.page.html.match(/data-album-resource-use="\d"/g), ['data-album-resource-use="1"', 'data-album-resource-use="2"']);
   assert.equal(panel.requests.length, 0);
@@ -275,7 +278,7 @@ test('the resources of an opened album are read once, and an album that cannot b
   panel.context.renderProblematicFiles();
   await panel.settled();
   assert.deepEqual(panel.requests, [[`GET ${PAGE}`, 'album_key=k1']]);
-  assert.match(panel.shown(), /Amber Cedar Discogs found by the app/);
+  assert.match(panel.shown(), /Amber Cedar Discogs Found by the app/);
 
   const lost = open(undefined, { item: { musicbrainz_resources: undefined }, answers: { [`GET ${PAGE}`]: new Error('gone') } });
   await lost.settled();
@@ -313,7 +316,7 @@ test('"Paste raw info" needs the page the text is from, and connects what was pa
   await form.apply();
 
   assert.deepEqual(panel.requests, [[`POST ${PAGE}/paste`, { album_key: 'k1', url: URL_GIVEN, text: '1. Amber 3:10' }], [`GET ${PAGE}`, 'album_key=k1']]);
-  assert.match(panel.shown(), /Amber Cedar lanterns\.example pasted by you/);
+  assert.match(panel.shown(), /Amber Cedar lanterns\.example Pasted by you/);
   assert.match(panel.toasts[0][1], /^Connected to lanterns\.example\./);
 });
 
@@ -322,7 +325,7 @@ test('a paste without a track list says what was taken, and one the server refus
     [`GET ${PAGE}`]: { ...NONE, resources: [resource({ how: 'pasted by you', has_tracks: false })] } } });
   await kept.press('album-link-paste');
   await kept.form({ url: URL_GIVEN, text: 'Label: Cedar Works' }).apply();
-  assert.match(kept.shown(), /pasted by you .*Lineup and label saved\./);
+  assert.match(kept.shown(), /Pasted by you .*Lineup and label saved\./);
   assert.equal(kept.toasts.length, 0);
 
   const none = open(NONE, { answers: { [`POST ${PAGE}/paste`]: { status: 'failed', message: 'No track list found in this text.' } } });

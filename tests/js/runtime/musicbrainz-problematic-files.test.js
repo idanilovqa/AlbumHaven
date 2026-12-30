@@ -43,6 +43,7 @@ function loadContext({ item, responses = {} } = {}) {
     'music_app/static/js/runtime/album-page-link.js',
     'music_app/static/js/runtime/musicbrainz-album-info.js',
     'music_app/static/js/runtime/utility-list-builders.js',
+    'music_app/static/js/runtime/problematic-detail-builders.js',
     'music_app/static/js/runtime/player-and-waveform.js',
   ]) {
     vm.runInContext(read(file), context, { filename: file });
@@ -790,11 +791,11 @@ test('tracks with an unclear recording are listed with why, and each opens its S
 
 test('the unclear-recordings table says what is proposed per row: a title where lengths agree in place, a place where they show another order', () => {
   const { context } = loadContext();
-  // As a PC shows it: the cell a phone shows in place of three is left out.
-  const cells = (html) => html.replace(/<div role="cell" data-cdt-column="compared"[\s\S]*?<\/span><\/span><\/div>/g, '').match(/<div role="row" class="compact-data-table-row[\s\S]*?(?=<div role="row"|$)/g)
+  const cells = (html) => html.split('utility-detail-evidence')[0].split('<details')[0].match(/<div role="row" class="compact-data-table-row[\s\S]*?(?=<div role="row"|$)/g)
     .map((row) => row.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
   const detail = (finding, tracks) => context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Recordings unclear'],
-    musicbrainz_unclear_recordings: { album_key: 'k1', release_mbid: 'r1', musicbrainz_url: '', finding, tracks } });
+    musicbrainz_unclear_recordings: { album_key: 'k1', release_mbid: 'r1', musicbrainz_url: 'https://musicbrainz.org/release/r1', finding, tracks } });
+  const words = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   const renamed = detail('rename', [
     { track_id: 31, disc: 1, position: 1, title: 'Paper Boats', reason: 'title_conflict', seconds: 200, release_title: 'Low <Tide>', release_seconds: 201,
       proposed: { field: 'title', old: 'Paper Boats', new: 'Low <Tide>' } },
@@ -805,10 +806,12 @@ test('the unclear-recordings table says what is proposed per row: a title where 
   assert.match(first, /^1 Paper Boats Low &lt;Tide&gt; 3:20 Track title: Paper Boats \u2192 Low &lt;Tide&gt;$/);
   // Titles that agree are not marked, and a row with nothing proposed says why it is listed.
   assert.match(second, /^2 night ferry Night Ferry 4:10 MusicBrainz has another title at this place$/);
-  assert.equal((renamed.match(/alert-label--warning/g) || []).length, 2, 'only the differing title, in its own cell and in the phone\'s; lengths within two seconds agree');
-  // A phone keeps the table: the MusicBrainz side, the length and the proposal stand in one cell.
-  assert.match(renamed, /data-cdt-mobile="grouped"/);
-  assert.match(renamed, /data-cdt-column="compared" data-cdt-visibility="mobile"[\s\S]*?Low &lt;Tide&gt;[\s\S]*?3:20[\s\S]*?Track title: Paper Boats/);
+  assert.equal((renamed.match(/alert-label--warning/g) || []).length, 1, 'only the differing title; lengths within two seconds agree');
+  // A phone stacks it as it does every other table.
+  assert.match(renamed, /data-cdt-mobile="stack"/);
+  // What the finding rests on, and what the tracks were compared with.
+  assert.match(words(renamed), /Evidence All 2 lengths What was looked at \(1\) .*The album\u2019s MusicBrainz release 2 tracks compared$/);
+  assert.match(renamed, /href="https:\/\/musicbrainz\.org\/release\/r1"/);
   const reordered = detail('reorder', [
     { track_id: 31, disc: 1, position: 3, title: 'Paper Boats', reason: 'length_conflict', seconds: 300, release_title: 'Paper Boats', release_seconds: 200,
       proposed: { field: 'position', old: 3, new: 5 } }]);
@@ -822,6 +825,7 @@ test('the unclear-recordings table says what is proposed per row: a title where 
     { track_id: 32, disc: 1, position: 2, title: 'Track 02', reason: 'credit_conflict', seconds: 250, release_title: 'Night Ferry', release_seconds: 250,
       artist: 'Paper Kites <Club>', release_artist: 'Amberline' }]));
   assert.match(length, /^1 Paper Boats Paper Boats 5:00 3:20 MusicBrainz has another length at this place$/);
+  assert.doesNotMatch(detail(null, [{ track_id: 31, disc: 1, position: 1, title: 'Paper Boats', reason: 'title_conflict' }]), /Evidence/, 'nothing found, nothing it rests on');
   assert.match(artist, /^2 Track 02 Night Ferry 4:10 Artist on MusicBrainz: Amberline; in your file: Paper Kites &lt;Club&gt;$/);
 });
 

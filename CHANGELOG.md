@@ -3,7 +3,7 @@
 ## 0.12.243 - 2026-12-30
 
 - Removing a folder with thousands of songs while the app is running no longer holds up the library for many seconds.
-- Edit Tags: a save after the app stood idle for a while is quicker, as it no longer waits for database connections to open.
+- Edit Tags: a save after the app stood idle for a while is quicker.
 - Titles, performers and start times of CUE tracks saved while a library scan runs are no longer undone in the app by that scan. A CUE sheet removed while a scan runs no longer comes back.
 - Tests: on GitHub's Windows machines, a test's browser keeps its temporary profile on the work drive, and the artist-family measurement also records when the found gallery is on screen.
 

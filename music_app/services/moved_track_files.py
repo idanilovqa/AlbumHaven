@@ -790,8 +790,9 @@ def _renamed_folder(old_path: str, new_path: str) -> tuple[PurePath, PurePath] |
 
 
 def _places_after_the_move(path: str, folders: Iterable[tuple[PurePath, PurePath]]) -> list[str]:
-    """Where a picture may have gone with its folder: the files of its name there, when it is no longer at its place."""
-    if not path or os.path.lexists(path):
+    """Where a picture may have gone with its folder: the files of its name there. What lies at its old place says
+    nothing: another album's picture may be there by now, or a copy that stayed behind."""
+    if not path:
         return []
     places = [new / PurePath(path).relative_to(old) for old, new in folders if PurePath(path).is_relative_to(old)]
     return [str(place) for place in places if os.path.isfile(place)]

@@ -435,6 +435,30 @@ export class GalleryPage extends BasePage {
     }
   }
 
+  async readAlbumCardKeyAt(index) {
+    // parity-check: allow-read-only-measurement-evaluate -- the identity of the card that holds one details button
+    return this.albumDetailsButtons.nth(index).evaluate(button => button.closest('[data-gallery-card-key]').getAttribute('data-gallery-card-key'));
+  }
+
+  // Where the keyboard focus is: in which window, in the player, in the gallery or elsewhere; whether on the window's own
+  // body or on a control of it, whether anything is drawn around it, how far what has the focus is scrolled.
+  async readKeyboardFocus() {
+    // parity-check: allow-read-only-measurement-evaluate -- which element has the focus, its outline and its scroll place
+    return this.page.evaluate(() => {
+      const node = document.activeElement;
+      const overlay = node?.closest('#track-modal, #utility-modal, #tag-editor-modal, #tag-edit-confirm-modal, #cover-lookup-modal, #image-lightbox, #non-album-modal');
+      const style = node ? getComputedStyle(node) : null;
+      return {
+        area: overlay?.id || (node?.closest('.global-player') ? 'player' : node?.closest('#albums-scroll') ? 'gallery' : 'elsewhere'),
+        onWindow: Boolean(overlay) && node.tabIndex < 0,
+        outline: style && style.outlineStyle !== 'none' ? style.outline : 'none',
+        card: node?.closest('[data-gallery-card-key]')?.getAttribute('data-gallery-card-key') || '',
+        scrolled: node ? node.scrollTop : 0,
+        scrollable: node ? node.scrollHeight - node.clientHeight : 0,
+      };
+    });
+  }
+
   // The gallery's place, the width its grid has, the width of its scroll bar's room, the first drawn card's box; whether
   // the overlay covers the gallery's scroll bar; and a point of the dark area beside the overlay's window, if it has one.
   async readGalleryBehind(overlay = null) {

@@ -56,26 +56,27 @@ _LOCAL_TITLES_SQL = """array(
 
 
 # The titles that artist has albums of which the member who wanted this one is finished with (owner, 2026-12-29):
-# rated, and at least half of the songs played since it was added. Ratings are the library owner's alone, so an album
-# another member added stays until it is removed. An app rating row decides, also an empty one; else the files' tag.
+# rated, and at least half of the songs played since it was added. Plays and ratings are each member's own: only those
+# of the member who added the album count. The files' rating tag is the library owner's, where the app has no rating row.
 _FINISHED_TITLES_SQL = f"""array(
   select albums.title from library.local_albums albums
-  join library.libraries home on home.id = albums.library_id and home.owner_account_id = added.added_by_account_id
+  join library.libraries home on home.id = albums.library_id
   where albums.artist_id = any(same_artist.ids)
     and coalesce(
       (select ratings.rating is not null from app.album_ratings ratings
-       where ratings.account_id = home.owner_account_id and ratings.library_id = home.id
+       where ratings.account_id = added.added_by_account_id and ratings.library_id = home.id
          and ratings.album_key = albums.album_key),
-      ({valid_tag_rating_sql("albums.metadata -> 'tag_album_rating'")}) is not null)
+      home.owner_account_id = added.added_by_account_id
+        and ({valid_tag_rating_sql("albums.metadata -> 'tag_album_rating'")}) is not null)
     and (
       select count(*) > 0 and 2 * count(*) filter (where exists (
           select 1 from integration.listen_history heard
-          where heard.track_id = tracks.id and heard.account_id = home.owner_account_id
+          where heard.track_id = tracks.id and heard.account_id = added.added_by_account_id
             and heard.played_at >= added.added_at
             and (heard.measured_listened_seconds is null or heard.measured_listened_seconds > 0)
         ) or exists (
           select 1 from integration.recent_lastfm_plays heard
-          where heard.track_id = tracks.id and heard.account_id = home.owner_account_id
+          where heard.track_id = tracks.id and heard.account_id = added.added_by_account_id
             and heard.played_at >= extract(epoch from added.added_at)
         )) >= count(*)
       from library.local_tracks tracks where tracks.album_id = albums.id))"""

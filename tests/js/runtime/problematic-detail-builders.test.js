@@ -11,6 +11,7 @@ const GROUP = '22222222-2222-4222-8222-222222222222';
 function loadContext() {
   const context = vm.createContext({
     console, module: { exports: {} },
+    musicBrainzEditionLength: (seconds) => `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`,
     escapeHtml: (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
   });
   context.window = context;
@@ -106,4 +107,62 @@ test('what was looked at is folded until asked for, and can be drawn open', () =
   assert.match(folded, new RegExp(`href="https://musicbrainz.org/release/${GROUP}"`));
   assert.match(context.buildDetailLookedAtHtml(items, { open: true }), /^<details class="musicbrainz-info__more utility-detail-looked-at" open>/);
   assert.equal(context.buildDetailLookedAtHtml([]), '');
+});
+
+const rowTexts = (html) => html.match(/<div role="row" class="compact-data-table-row[\s\S]*?(?=<div role="row"|$)/g).map(text);
+const marks = (html) => (html.match(/alert-label--warning/g) || []).length;
+
+test('a compare table says each row\u2019s change in the words of the Edits Queue, and marks what differs', () => {
+  const context = loadContext();
+  const html = context.buildDetailCompareTableHtml({ id: 'compare', ariaLabel: 'Your tracks and MusicBrainz', finding: 'rename', rows: [
+    { key: 1, position: 1, title: 'Paper Boats', remoteTitle: 'Low <Tide>', seconds: 200, remoteSeconds: 201, change: { field: 'title', old: 'Paper Boats', new: 'Low <Tide>' } },
+    { key: 2, position: 2, title: 'night ferry', remoteTitle: 'Night Ferry', seconds: 250, remoteSeconds: 250, note: 'Nothing to change',
+      titleAttributes: { 'data-open-thing': 2 }, titleHint: 'Song info' }] });
+  assert.match(text(html), /^Same lengths in place; MusicBrainz has other titles for these tracks\. # Your track On MusicBrainz Length Proposed/);
+  const [first, second] = rowTexts(html);
+  assert.match(first, /1 Paper Boats Low &lt;Tide&gt; 3:20 Track title: Paper Boats \u2192 Low &lt;Tide&gt;$/);
+  assert.match(second, /2 night ferry Night Ferry 4:10 Nothing to change$/);
+  assert.equal(marks(html), 1, 'the title alone: lengths within two seconds agree, and so do titles that differ in case');
+  assert.match(html, /data-open-thing="2"/);
+  assert.match(html, /data-cdt-mobile="stack"/, 'a phone stacks it as every other table');
+  assert.equal(context.buildDetailCompareTableHtml({ id: 'none', ariaLabel: 'None', rows: [] }), '');
+});
+
+test('a reorder and a rename are never mixed in one compare table', () => {
+  const context = loadContext();
+  const rows = [
+    { key: 1, position: 3, title: 'Paper Boats', remoteTitle: 'Low Tide', seconds: 300, remoteSeconds: 200, change: { field: 'position', old: 3, new: 5 } },
+    { key: 2, position: 5, title: 'Low Tide', remoteTitle: 'Paper Boats', seconds: 200, remoteSeconds: 300, change: { field: 'title', old: 'Low Tide', new: 'Paper Boats' }, note: 'Its place is unclear' }];
+  const table = (finding, line) => context.buildDetailCompareTableHtml({ id: 'compare', ariaLabel: 'Tracks', finding, line, rows });
+  const reorder = table('reorder');
+  assert.match(text(reorder), /^The lengths show these files stand in another order than the release\./);
+  assert.match(rowTexts(reorder)[0], /5:00 3:20 Position: 3 \u2192 5$/);
+  assert.match(rowTexts(reorder)[1], /Its place is unclear$/);
+  assert.doesNotMatch(reorder, /Track title:/);
+  assert.equal(marks(reorder), 2, 'the lengths alone');
+  const rename = table('rename');
+  assert.match(rename, /Track title: Low Tide/);
+  assert.doesNotMatch(rename, /Position:/);
+  // Without a finding neither is proposed; both sides are still compared.
+  const neither = table(null, 'The recording of these tracks is <not> known.');
+  assert.match(text(neither), /^The recording of these tracks is &lt;not&gt; known\./);
+  assert.doesNotMatch(neither, /Track title:|Position:/);
+  assert.equal(marks(neither), 4);
+  // Any other field names itself.
+  assert.equal(context.detailChangeText({ field: 'year', label: 'Year', old: 1995, new: 1993 }), 'Year: 1995 \u2192 1993');
+  assert.equal(context.detailChangeText({ field: 'year', old: 1995, new: 1993 }), '');
+  assert.equal(context.detailChangeText(null, 'rename'), '');
+});
+
+test('a detail\u2019s footer keeps its quiet buttons hollow and its one solid button rightmost', () => {
+  const context = loadContext();
+  const html = context.buildDetailFooterHtml({ apply: { attributes: { 'data-apply': '1' } }, quiet: { label: 'Keep my titles', attributes: { 'data-keep': '1' } },
+    others: [{ label: 'Go to Edits Queue', variant: 'primary' }] });
+  assert.match(html, /^<div class="utility-detected-actions">/);
+  assert.equal(text(html), 'Keep my titles Go to Edits Queue Apply');
+  assert.equal((html.match(/ui-button--primary/g) || []).length, 1);
+  assert.match(html, /ui-button--quiet[^>]*data-keep="1"/);
+  assert.match(html, /<button[^>]*ui-button--primary[^>]*utility-detail-apply[^>]*data-apply="1"[^>]*>(?:(?!<button)[\s\S])*Apply/);
+  assert.equal(text(context.buildDetailFooterHtml({ apply: { label: 'Add to MusicBrainz' } })), 'Add to MusicBrainz');
+  assert.equal(context.buildDetailFooterHtml(), '');
 });

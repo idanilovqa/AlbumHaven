@@ -14,9 +14,15 @@ export class MusicBrainzInfoDialog extends BasePage {
     this.result = this.dialog.locator('[data-musicbrainz-info-result]');
     this.headings = this.dialog.locator('.utility-section-heading');
     this.lines = this.dialog.locator('.musicbrainz-info__line');
+    this.factRows = this.dialog.locator('.fact-sheet .compact-data-table-row');
     this.alerts = this.dialog.locator('.on-page-alert');
     this.candidateRows = this.dialog.locator('#musicbrainz-info-candidates .compact-data-table-row');
     this.savedToast = page.locator('#toast-layer .toast').filter({ hasText: 'MusicBrainz Info saved.' });
+  }
+
+  // One row of a release's sheet: what it tells, and its value.
+  factParts(row) {
+    return { name: row.locator('.fact-sheet__name'), value: row.locator('.fact-sheet__value') };
   }
 
   // A line's words and links, each its own element.

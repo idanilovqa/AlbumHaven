@@ -89,6 +89,9 @@
 .gallery-switch__input:checked + .gallery-switch__track .gallery-switch__knob { transform: translateX(16px); }
 .gallery-switch[hidden], .gallery-menu-action[hidden] { display: none; }
 .gallery-switch--inline { width: auto; }
+/* The track alone in a table's column: it starts where the column's header does. */
+.gallery-switch--bare { width: auto; min-height: 28px; padding: 0; }
+.gallery-switch--bare .gallery-switch__control { margin-left: 0; }
 /* Three-position variant: 0 (left, off), 1 (middle, palette accent), 2 (right, on). */
 .gallery-switch--tri .gallery-switch__track { width: 54px; flex-basis: 54px; }
 .gallery-switch--tri[data-switch-position="0"] { color: var(--appearance-muted, var(--muted)); }
@@ -149,6 +152,16 @@
 .utility-section-heading { display: flex; align-items: center; gap: 10px; margin: 0; }
 /* Settings pages name their divider colour --line; the gallery and Settings dialog use --border. */
 .utility-section-heading > .gallery-divider__line { flex: 1 1 auto; min-width: 24px; background: var(--border, var(--line)); }
+/* A section that folds: the same heading, its chevron left of the name. */
+.utility-section-fold { min-width: 0; }
+.utility-section-fold > summary { gap: 8px; min-height: 32px; cursor: pointer; list-style: none; }
+.utility-section-fold > summary::-webkit-details-marker { display: none; }
+.utility-section-fold > summary:focus-visible { outline: 2px solid var(--appearance-focus-outline, var(--accent, #60a5fa)); outline-offset: 2px; border-radius: 4px; }
+.utility-section-fold > summary > .utility-detail-section-title { margin: 0; }
+.utility-section-fold__chevron { flex: none; width: 14px; height: 14px; fill: var(--muted); transition: transform 180ms ease; }
+.utility-section-fold[open] > summary > .utility-section-fold__chevron { transform: rotate(90deg); }
+.utility-section-fold__body { display: grid; gap: 12px; min-width: 0; padding: 10px 0 18px; }
+@media (prefers-reduced-motion: reduce) { .utility-section-fold__chevron { transition: none; } }
 .artist-family-panel__primary-divider { width: 100%; margin: 2px 0 12px; }
 .family-artist-header { grid-template-columns: minmax(0, auto) auto minmax(0, 1fr) auto; height: 32px; box-sizing: border-box; padding-top: 2px; margin: 0 0 10px; }
 .family-artist-header:has(.artist-musicbrainz-status:not(:empty)) { grid-template-columns: minmax(0, auto) auto auto minmax(0, 1fr) auto; }

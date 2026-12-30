@@ -94,37 +94,30 @@
 
   const RESEARCH_PAUSES = { capped: 'monthly limit reached', provider_limit: 'the provider\'s own limit reached', out_of_credit: 'out of credit', key_refused: 'key refused' };
 
-  // What costs nothing and comes before any question, by the step that has not answered yet.
-  const FREE_STEPS = {
-    copies: 'telling the album\'s copies apart',
-    matching: 'MusicBrainz matching with the newest rules', discogs: 'Discogs', linked_pages: 'a page the artist links to did not answer',
-    page_lists: 'a site that lists them rests, or its list is loading', deezer: 'Deezer did not answer', youtube: 'YouTube', in_line: 'not looked at yet',
-  };
   const ALBUM_RESEARCH_URL = '/admin/server/album-research';
   const counted = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 
   const LIST_AGAIN_URL = `${ALBUM_RESEARCH_URL}/page-lists/try-again`;
   const FREE_STEPS_URL = `${ALBUM_RESEARCH_URL}/free-steps`;
   const AI_RUNS_URL = '/admin/server/ai-runs';
-  // Why a control of this tab cannot be used, said in a line under it: a locked control without a reason reads as broken.
+  // Why a control of this tab cannot be used, and what makes it usable: a locked control without a reason reads as broken.
   const AI_OFF_WHY = 'Turn on "AI enhancement of search results" first.';
   const AUTOMATIC_OFF_WHY = 'Searches that start by themselves are turned off on this server. Whoever runs the server turns them on in its settings and restarts it.';
   const NO_KEY_WHY = 'Add an API key to the server first.';
-  const NOTHING_AGAIN_WHY = 'Search again: nothing to search again yet.';
+  const GROUP_OFF_WHY = 'Switch Search on for this group first.';
   const AI_FIRST_RUNS_URL = '/admin/server/ai-first-runs';
   const AI_RUNS = {
-    albums: { label: 'Research albums', one: 'album', many: 'albums', about: 'Looks each album up on the web, twice where the first look does not settle it.' },
+    albums: { label: 'Search albums', one: 'album', many: 'albums', about: 'Looks each album up on the web, twice where the first look does not settle it.' },
     deep_search: { label: 'Deep search', one: 'album', many: 'albums', about: 'A longer search for albums the first two looks left open.' },
     independent_look: { label: 'Independent look', one: 'album', many: 'albums', about: 'The other provider looks for albums the deep search left open.' },
     tags: { label: 'Look up tags', one: 'tag', many: 'tags', about: 'Finds out what unknown tags mean.' },
     genres: { label: 'Look up genres', one: 'album', many: 'albums', about: 'Finds a genre for albums and artists that have none.' },
     given_page: { label: 'Read pages given for albums', one: 'page', many: 'pages', about: 'Reads a page somebody connects an album to, when our own reader cannot.' },
     ...Object.fromEntries([
-      ['unmatched', 'albums not found'], ['extra_tracks', 'albums with extra tracks'], ['doubtful_matches', 'doubtful matches'], ['genres', 'albums and artists without a genre'],
-    ].map(([group, name]) => [`again_${group}`, { label: `Search again, ${name}`, button: 'Search again', one: 'album', many: 'albums',
-      waits: ['album can be searched again', 'albums can be searched again'],
+      ['unmatched', 'albums not found'], ['extra_tracks', 'albums with extra tracks'], ['doubtful_matches', 'albums not surely matched'], ['genres', 'albums and artists without a genre'],
+    ].map(([group, name]) => [`again_${group}`, { label: `Search again, ${name}`, one: 'album', many: 'albums',
       about: 'Asks once more about albums that were searched before without a proven result, or that changed since. What you settled yourself is left alone.' }])),
-    new_albums: { label: 'Research new albums', one: 'album', many: 'albums', about: 'Each album added from now on that nothing matched is searched once, until one of these limits is reached.' },
+    new_albums: { label: 'Search new albums', one: 'album', many: 'albums', about: 'Each album added from now on that nothing matched is searched once, until one of these limits is reached.' },
   };
   const dollars = value => `$${value > 0 && value < 0.01 ? value : value.toFixed(2)}`;
   const costRange = (low, high) => low === high ? dollars(low) : `${dollars(low)} to ${dollars(high)}`;
@@ -137,37 +130,68 @@
     const ended = { done: ' Finished.', stopped: ' Stopped.', limit_reached: ' Stopped at its limit.' }[state] || '';
     return `${label}: ${finished} of ${counted(kind === 'new_albums' ? limit : items, one, many)} done, ${dollars(used)} of ${dollars(most)} used.${held ? ` The question being asked can cost up to ${dollars(held)} more.` : ''}${ended}${unasked}${later}`;
   }
-  function aiPlanText({ kind, waiting, low_usd: low, high_usd: high, measured }) {
-    const { label, one, many, waits = [`${one} waits`, `${many} wait`] } = AI_RUNS[kind];
-    const each = costRange(low, high);
-    return `${label}: ${counted(waiting, ...waits)}, about ${each} each${measured ? '' : ' (a guess until it has run)'}.`;
+  // A cost of so many: a dash where there is nothing to pay for, and a first guess is called one.
+  const costOf = (count, plan) => (!count || !plan ? '\u2013'
+    : `about ${costRange(count * plan.low_usd, count * plan.high_usd)}${plan.measured ? '' : ' (a first guess)'}`);
+
+  // Where every album stands, in numbers that add up: ``total`` = still in the free searches + ready for the paid one +
+  // searched. An album that changed since it was searched counts as searched. ``steps``: how many wait at each free step.
+  function albumPlaces({ groups, free_waiting: held = {} }) {
+    const sum = pick => ['unmatched', 'doubtful_matches', 'extra_tracks'].reduce((all, name) => all + pick(groups[name]), 0);
+    const total = sum(({ albums }) => albums);
+    const free = sum(({ free: albums = 0 }) => albums);
+    const paid = sum(({ albums_waiting: albums }) => albums);
+    const steps = Object.fromEntries(['matching', 'discogs', 'linked_pages', 'page_lists', 'deezer'].map(step => [step, held[step] || 0]));
+    const inLine = Math.max(0, free - Object.values(steps).reduce((all, albums) => all + albums, 0));
+    return { total, free, paid, searched: total - free - paid, steps: { in_line: inLine, ...steps, paid } };
+  }
+  function albumPlacesText({ total, free, paid, searched }, groups) {
+    if (!total) return 'Every album is matched. Nothing is left to search.';
+    return `${counted(total, 'album is', 'albums are')} not settled: ${groups.unmatched.albums} not found, ${groups.doubtful_matches.albums} not surely matched, ${groups.extra_tracks.albums} with extra tracks. `
+      + `Of these, ${free} ${free === 1 ? 'is' : 'are'} still in the free searches, ${paid} ${paid === 1 ? 'is' : 'are'} ready for the paid search and ${searched} ${searched === 1 ? 'was' : 'were'} already searched.`;
   }
 
-  // What a switch covers, in numbers: how many albums and artists, how many of them were searched, and what is left.
-  function aiGroupText({ albums, albums_searched: searched, albums_waiting: waiting, free = 0, changed, artists, artists_searched: known, artists_waiting: unknown }) {
-    const parts = [`${searched} searched`, `${waiting} waiting`, ...(changed ? [`${changed} changed since searched`] : []), ...(free ? [`${free} in a free step first`] : [])];
-    return `${counted(albums, 'album', 'albums')}: ${parts.join(', ')}.${artists ? ` ${counted(artists, 'artist', 'artists')}: ${known} searched, ${unknown} waiting.` : ''}`;
+  // The free list a step needs, in plain words, only while something is wrong with it: '' otherwise.
+  function pageListText({ site, state, files_total: total, files_read: read, rests_until: rests }, hour) {
+    const what = `${site} is a free music site. The app looks an album up in the site's own list of albums.`;
+    if (state === 'not_loaded') return `${what} That list is not on this server yet, so this step is skipped. Whoever runs the server loads it with scripts/load_album_page_list.py.`;
+    if (state === 'loading') return `${what} That list is being loaded: ${read} of ${counted(total, 'file', 'files')}. Albums wait for it.`;
+    if (state === 'refused') return `${what} The site turned the app away, so this step is skipped.${total > 0 && read >= total ? ' Try again asks it for one page to see whether it lets the app in now.' : ''}`;
+    return rests ? `${what} The site did not let the app in. The app asks again after ${hour(rests)}, and the albums on its list wait until then.` : '';
   }
 
-  // What a switch's first search will do or did, and what is left of it costs. ``left``: the albums nobody was asked about yet;
-  // ``plan``: what one of them costs; ``pausedUntil``: while no key can pay.
-  function aiFirstRunText({ state, starts_at: startsAt, items, finished, used_usd: used }, { left, plan, isOn, enabled, automatic, pausedUntil }) {
+  // The two searches of one group: which can be started, and why not. ``rest``: what nobody was asked about yet; ``again``:
+  // what was, without a proven result, or changed since. ``ready``: how many it can ask about now; ``first``: the search that starts by itself; ``plan``: what one costs.
+  function aiGroupSearches(name, { enabled, automatic, isOn, first, numbers, ready, plan, running }) {
+    const { free = 0, albums_searched: searched, changed = 0, again } = numbers;
+    const locked = !enabled ? AI_OFF_WHY : !isOn ? GROUP_OFF_WHY : (plan?.least_limit_usd ?? null) === null ? NO_KEY_WHY : '';
+    const starts = automatic && !locked && first.state === 'scheduled';
+    const rest = locked || (first.state === 'running' ? 'its first search goes on.' : starts ? ''
+      : running.has(name === 'genres' ? 'genres' : 'albums') ? 'a search is running. The next one can start when it ends.'
+        : ready ? '' : free ? `the ${counted(free, 'album', 'albums')} left ${free === 1 ? 'is' : 'are'} still in the free searches.` : 'nothing is left.');
+    const more = locked || (running.has(`again_${name}`) ? 'they are being searched again now.'
+      : again ? '' : searched + changed ? 'every searched album has a proven result.' : 'nothing was searched yet.');
+    const why = locked || [rest && `Search the rest: ${rest}`, more && `Search again: ${more}`].filter(Boolean).join(' ');
+    return { rest: !rest, again: !more, starts, why };
+  }
+
+  // What goes on in a group besides its numbers. ``hour``: a time in the reader's words; ``pausedUntil``: while no key can pay.
+  function aiGroupNews({ enabled, automatic, isOn, first, numbers, pausedUntil, checked }, hour) {
+    const { free = 0, changed = 0, albums_waiting: waiting } = numbers;
     const paused = pausedUntil ? ` Paused until ${pausedUntil}.` : '';
-    if (state === 'running') return `First search: ${finished} of ${counted(items, 'album', 'albums')} done, ${dollars(used)} used.${paused}`;
-    if (state === 'finished') return 'First search finished.';
-    const cost = `${counted(left, 'album', 'albums')}, about ${costRange(left * plan.low_usd, left * plan.high_usd)}`;
-    if (state === 'scheduled') {
-      const start = new Date(startsAt);
-      return `First search starts ${start > new Date() ? `at ${start.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}` : 'once matching is done, usually within a minute'}: ${cost}.${paused}`;
-    }
-    if (!left) return '';
-    if (!automatic) return `Searching what is left: ${cost}.`;
-    if (!isOn || !enabled) return `Its first search starts an hour after ${isOn ? 'AI' : 'this'} is turned on: ${cost}.`;
-    return `First search ${state === 'stopped' ? 'stopped' : 'not started'}: ${cost}.`;
+    const soon = new Date(first.starts_at) > new Date();
+    return [
+      first.state === 'running' ? `Searching now: ${first.finished} of ${counted(first.items, 'album', 'albums')}, ${dollars(first.used_usd)} spent. Switch Search off to stop it.${paused}` : '',
+      first.state === 'scheduled' && enabled && isOn ? `Starts by itself ${soon ? hour(first.starts_at) : 'within a minute'}.${paused}` : '',
+      automatic && enabled && !isOn && waiting + free && first.state !== 'finished' ? 'Switched on, its search starts by itself an hour later.' : '',
+      free && waiting ? `${free} of the rest ${free === 1 ? 'is' : 'are'} still in the free searches.` : '',
+      changed ? `${changed} changed since ${changed === 1 ? 'it was' : 'they were'} searched.` : '',
+      checked === null ? '' : `Still looking for them: ${counted(checked, 'album', 'albums')} checked so far.`,
+    ].filter(Boolean).join(' ');
   }
 
   // The number and the money a run may use, asked for before it starts; null when it is not approved.
-  function askForLimits({ kind, waiting, low_usd: low, high_usd: high, least_limit_usd: least }, openDialog) {
+  function askForLimits({ kind, waiting, low_usd: low, high_usd: high, least_limit_usd: least, title }, openDialog) {
     const { label, about, many } = AI_RUNS[kind];
     const most = waiting || 20;
     // The last question starts only while all it could cost still fits.
@@ -178,7 +202,7 @@
       return value;
     };
     return openDialog({
-      title: label,
+      title: title || label,
       description: `${about} ${waiting ? `${waiting} wait: about ${costRange(waiting * low, waiting * high)} for all.` : ''} One question can cost up to $${least}, though it rarely does, and none starts unless that much is left. So the limit cannot be lower.`,
       contentHtml: `<label class="app-form-field"><span>At most this many ${many}</span><input type="number" name="item_limit" min="1"${waiting ? ` max="${waiting}"` : ''} step="1" inputmode="numeric" value="${most}"></label>
         <label class="app-form-field"><span>Cost limit in US dollars</span><input type="number" name="cost_limit_usd" min="${least}" step="1" inputmode="numeric" value="${suggested}"></label>`,
@@ -191,201 +215,232 @@
     });
   }
 
-  // The Enhancement tab: whether AI is on, what each key spent this month, what waits, and the approved runs.
+  // The Enhancement tab: whether AI is on, what each key spent this month, where the albums stand, and the approved searches.
   function mountAlbumResearch(root, form, request, openDialog) {
     const section = root.querySelector('[data-album-research]');
-    const list = section?.querySelector('[data-album-research-keys]');
-    if (!list) return () => {};
+    const runList = section?.querySelector('[data-ai-runs]');
+    if (!runList) return () => {};
     let disposed = false;
     let plans = {};
-    let waitingFree = 0;  // Albums of the switched groups that a free step holds: no run takes them yet.
-    let shown = { enabled: false, automatic: false, runs: [], known: false };
     let running = new Set();
+    let ready = {};  // By group: how many albums its next search can ask about.
+    let startsByItself = new Set();  // Groups whose search is due: Start now sends it off at once.
     const error = section.querySelector('[data-album-research-error]');
-    const runList = section.querySelector('[data-ai-runs]');
     const csrfToken = String(form.dataset.csrfToken || '');
-    const serverSwitch = (name, selector, onSaved) => mountServerSwitch(section.querySelector(selector), error,
-      { url: ALBUM_RESEARCH_URL, name, csrfToken, request, onSaved });
+    const find = (name, value) => section.querySelector(value === undefined ? `[data-${name}]` : `[data-${name}="${value}"]`);
+    const serverSwitch = (name, attribute) => mountServerSwitch(find(attribute), error,
+      { url: ALBUM_RESEARCH_URL, name, csrfToken, request, onSaved: () => load() });
     const groups = [
-      ['unmatched', '[data-album-research-unmatched]'],
-      ['extra_tracks', '[data-album-research-extra]'],
-      ['doubtful_matches', '[data-album-research-doubtful]'],
-      ['genres', '[data-album-research-genres]'],
-    ].map(([name, selector]) => {
-      const toggle = section.querySelector(selector);
-      const note = toggle.closest('.gallery-switch')?.querySelector('small');
-      return { name, toggle, note, about: note?.textContent || '', startNow: section.querySelector(`[data-ai-first-run="${name}"]`), setting: serverSwitch(name, selector, () => load()) };
-    });
-    const secondSearch = section.querySelector('[data-album-research-second-search]');
-    const secondSearchSetting = serverSwitch('second_search', '[data-album-research-second-search]', () => load());
-    const line = text => {
-      const element = document.createElement('p');
-      element.textContent = text;
-      return element;
-    };
-    const buttons = [...section.querySelectorAll('[data-ai-run]')];
-    const automaticNote = section.querySelector('[data-ai-automatic]');
-    const moreInfo = section.querySelector('[data-ai-more-info]');
-    const newAlbums = section.querySelector('[data-ai-new-albums]');
-    const listAgain = section.querySelector('[data-page-list-again]');
-    const freeAgain = section.querySelector('[data-free-search-again]');
+      ['unmatched', 'album-research-unmatched', 'albums not found'],
+      ['extra_tracks', 'album-research-extra', 'albums with extra tracks'],
+      ['doubtful_matches', 'album-research-doubtful', 'albums not surely matched'],
+      ['genres', 'album-research-genres', 'albums and artists without a genre'],
+    ].map(([name, attribute, title]) => ({ name, title, toggle: find(attribute), setting: serverSwitch(name, attribute) }));
+    const secondSearch = find('album-research-second-search');
+    const secondSearchSetting = serverSwitch('second_search', 'album-research-second-search');
+    const newAlbums = find('ai-new-albums');
+    const listNotice = find('page-list-notice');
+    const listAgain = find('page-list-again');
+    const freeAgain = find('free-search-again');
+    const automaticNote = find('ai-automatic');
     const day = value => new Date(value).toLocaleDateString(undefined, { day: 'numeric', month: 'long' });
     const hour = value => new Date(value).toLocaleString(undefined, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
     const setDisabled = (button, disabled) => window.ButtonComponent.setDisabled(button, disabled);
-    const say = (name, text) => {
-      const why = section.querySelector(`[data-ai-why="${name}"]`);
-      why.textContent = text;
-      why.hidden = !text;
+    const setLabel = (button, text) => { button.querySelector('.ui-button__content').textContent = text; };
+    const canPay = kind => (plans[kind]?.least_limit_usd ?? null) !== null;
+    // A line that has nothing to say is not there.
+    const say = (element, text) => {
+      element.textContent = text;
+      element.hidden = !text;
+    };
+    const setNumbers = (name, numbers) => {
+      for (const [column, text] of Object.entries(numbers)) find('ai-number', `${name}:${column}`).textContent = text;
     };
 
-    // ``known``: the server answered. Until then everything is locked and the error above says why.
-    const showRuns = ({ enabled, automatic, runs, known = true }) => {
-      const aiOff = known ? AI_OFF_WHY : '';
-      const canPay = kind => (plans[kind]?.least_limit_usd ?? null) !== null;
-      const [noKey, nothing] = [[], []];
-      running = new Set(runs.filter(run => run.state === 'running').map(run => run.kind));
-      const waiting = Object.values(plans).filter(plan => plan.waiting > 0 && !running.has(plan.kind));
-      const newest = runs.find(run => run.kind === 'albums' && run.state !== 'stopped');
-      runList.replaceChildren(...[...runs.map(run => aiRunText(run === newest ? { ...run, waiting_free: waitingFree } : run)), ...waiting.map(aiPlanText)].map(line));
-      for (const button of buttons) {
-        const plan = plans[button.dataset.aiRun];
-        const isRunning = running.has(button.dataset.aiRun);
-        const { label, button: short = label } = AI_RUNS[button.dataset.aiRun];
-        button.textContent = `${isRunning ? 'Stop: ' : ''}${short}`;
-        if (short !== label) button.setAttribute('aria-label', `${isRunning ? 'Stop: ' : ''}${label}`);
-        const off = !enabled || !(isRunning || (plan?.waiting > 0 && plan.least_limit_usd !== null));
-        setDisabled(button, off);
-        if (off && enabled) (plan && !canPay(plan.kind) ? noKey : nothing).push(button.dataset.aiRun);
+    const showKeys = (keys, cap) => {
+      for (const tile of section.querySelectorAll('[data-ai-key]')) {
+        const key = keys.find(({ name }) => name === tile.dataset.aiKey);
+        tile.dataset.usageState = !key ? 'absent' : key.paused_reason ? 'paused' : 'open';
+        tile.querySelector('[data-usage-amount]').textContent = key ? dollars(key.spent_usd) : '';
+        tile.style.setProperty('--usage-share', `${key ? Math.min(100, Math.round(100 * key.spent_usd / cap)) : 0}%`);
+        tile.querySelector('[data-usage-note]').textContent = !key ? 'Not on this server.'
+          : `spent of the $${cap} a month${key.paused_reason ? `. Rests until ${day(key.paused_until)}: ${RESEARCH_PAUSES[key.paused_reason] || 'unavailable'}.` : ''}`;
       }
-      for (const { name } of groups) {
-        const again = `again_${name}`;
-        say(name, !enabled ? aiOff : noKey.includes(again) ? `Search again: ${NO_KEY_WHY}` : nothing.includes(again) ? NOTHING_AGAIN_WHY : '');
-      }
-      const named = (start, kinds) => {
-        const labels = kinds.filter(kind => !kind.startsWith('again_')).map(kind => AI_RUNS[kind].label);
-        return labels.length ? `${start}${labels.join(', ')}.` : '';
-      };
-      say('runs', !enabled ? aiOff : [named('No API key on the server for: ', noKey), named('Nothing waits for: ', nothing)].filter(Boolean).join(' '));
-      say('second_search', enabled ? '' : aiOff);
-      newAlbums.checked = running.has('new_albums');
-      newAlbums.disabled = !enabled || !automatic || !canPay('new_albums');
-      say('new_albums', !enabled ? aiOff : !automatic ? AUTOMATIC_OFF_WHY : canPay('new_albums') ? '' : NO_KEY_WHY);
     };
+
+    const showSteps = (research) => {
+      const places = albumPlaces(research);
+      for (const [step, albums] of Object.entries(places.steps)) {
+        const shown = find('step-flow', step);
+        shown.querySelector('[data-step-flow-count]').textContent = String(albums);
+        shown.toggleAttribute('data-step-flow-empty', !albums);
+      }
+      say(find('ai-sum'), albumPlacesText(places, research.groups));
+      const { discogs_matched: onDiscogs = 0, discogs_open: unproven = 0, without_lengths: bare = 0 } = research;
+      say(find('ai-free-found'), [
+        onDiscogs || unproven ? `Discogs settled ${counted(onDiscogs, 'album', 'albums')} and has ${unproven} more that ${unproven === 1 ? 'is' : 'are'} not proven to be the same.` : '',
+        bare ? `${counted(bare, 'album was', 'albums were')} confirmed by a release without track lengths.` : '',
+      ].filter(Boolean).join(' '));
+      const lists = (research.page_lists || []).map(list => ({ list, text: pageListText(list, hour) })).filter(({ text }) => text);
+      showAlert(listNotice, lists.map(({ text }) => text).join(' '));
+      const leftOut = lists.find(({ list }) => list.state === 'refused' && list.files_total > 0 && list.files_read >= list.files_total)?.list;
+      listAgain.hidden = !leftOut;
+      setDisabled(listAgain, false);
+      if (leftOut) {
+        listAgain.dataset.site = leftOut.site;
+        setLabel(listAgain, `Try ${leftOut.site} again`);
+      }
+      setDisabled(freeAgain, !research.groups.unmatched.albums);
+      say(find('ai-why', 'free'), research.groups.unmatched.albums ? 'Asks every free site once more about the albums not found. Costs nothing.'
+        : 'Repeat free searches: every album is found.');
+    };
+
+    const showGroups = (research, { enabled, automatic, first, pausedUntil }) => {
+      startsByItself = new Set();
+      ready = {};
+      for (const { name, title, toggle, setting } of groups) {
+        const isOn = research[name] === true;
+        const numbers = research.groups[name];
+        const { albums, albums_waiting: waiting, free = 0, artists = 0, artists_waiting: unknown = 0 } = numbers;
+        const plan = plans[name === 'genres' ? 'genres' : 'albums'];
+        setting.show(isOn);
+        toggle.disabled = !enabled;
+        const left = waiting + free;
+        ready[name] = name === 'genres' ? plan?.waiting || 0 : waiting;  // Also those whose artist alone has none.
+        const cost = costOf(left, plan);
+        setNumbers(name, { albums, searched: albums - left, left, cost,
+          numbers: `${counted(albums, 'album', 'albums')}: ${albums - left} searched, ${left} not yet. To search the rest: ${cost}.` });
+        say(find('ai-artists', name), !artists ? '' : name === 'genres' ? `Also ${counted(artists, 'artist', 'artists')}, ${unknown} not asked about yet.`
+          : `The same question also asks about ${counted(unknown, 'artist', 'artists')} MusicBrainz does not have, at no extra cost.`);
+        const state = { enabled, automatic, isOn, first: first[name], numbers, ready: ready[name], plan, running, pausedUntil,
+          // The look for albums without a genre goes a batch at a time: how far it is, until it is through.
+          checked: name === 'genres' && research.genres_checking ? research.genres_checked || 0 : null };
+        const { rest, again, starts, why } = aiGroupSearches(name, state);
+        if (starts) startsByItself.add(name);
+        say(find('ai-why', name), [aiGroupNews(state, hour), why].filter(Boolean).join(' '));
+        const restButton = find('ai-rest', name);
+        const label = starts ? 'Start now' : 'Search the rest';
+        setLabel(restButton, label);
+        restButton.setAttribute('aria-label', `${label}, ${title}`);
+        setDisabled(restButton, !rest);
+        setDisabled(find('ai-run', `again_${name}`), !again);
+      }
+    };
+
+    // Each started search with how far it is; one that goes on has the button that stops it beside it.
+    const showRuns = (runs, waitingFree) => {
+      const newest = runs.find(run => run.kind === 'albums' && run.state !== 'stopped');
+      runList.replaceChildren(...runs.map((run) => {
+        const row = document.createElement('div');
+        row.className = 'ai-run';
+        const text = document.createElement('p');
+        text.textContent = aiRunText(run === newest ? { ...run, waiting_free: waitingFree } : run);
+        row.append(text);
+        if (run.state === 'running') {
+          row.insertAdjacentHTML('beforeend', window.ButtonComponent.renderButton({
+            label: 'Stop', size: 'small', ariaLabel: `Stop: ${aiRun(run.kind).label}`, attributes: { 'data-ai-stop': run.kind } }));
+        }
+        return row;
+      }));
+      if (!runs.length) runList.textContent = 'None yet.';
+    };
+
+    const showMore = (enabled) => {
+      for (const kind of ['deep_search', 'independent_look', 'tags']) {
+        const plan = plans[kind];
+        const waiting = plan?.waiting || 0;
+        const cost = costOf(waiting, plan);
+        setNumbers(kind, { waiting, cost, numbers: `${waiting} waiting. For all: ${cost}.` });
+        const why = !enabled ? AI_OFF_WHY : !canPay(kind) ? NO_KEY_WHY : running.has(kind) ? 'It is running now.' : waiting ? '' : 'Nothing waits for it.';
+        say(find('ai-why', kind), why);
+        setDisabled(find('ai-run', kind), Boolean(why));
+      }
+    };
+
     const load = () => request(ALBUM_RESEARCH_URL, { headers: { Accept: 'application/json' } })
       .then(readJson)
       .then(({ keys, enabled, automatic, first_runs: first, plans: found = [], runs = [], notices = [], cap_usd: cap, ...research }) => {
         if (disposed) return;
-        const lines = keys.map(key => `${key.name}: ${dollars(key.spent_usd)} of $${cap} this month${
-          key.paused_reason ? `. Paused until ${day(key.paused_until)}: ${RESEARCH_PAUSES[key.paused_reason] || 'unavailable'}` : ''}.`);
-        if (!keys.length) lines.push('No API key is set.');
-        else if (notices.length) lines.push(...notices.map(showLocalTimes));
-        else if (enabled && keys.every(key => key.paused_reason)) lines.push('Research is paused: no key can be used now.');
-        const { albums: unmatched, free: notLooked = 0 } = research.groups.unmatched;
-        if (unmatched) lines.push(`Free searches: ${unmatched - notLooked} of ${counted(unmatched, 'album', 'albums')} not found by matching ${unmatched - notLooked === 1 ? 'is' : 'are'} done.`);
-        setDisabled(freeAgain, !unmatched);
-        for (const [step, about] of Object.entries(FREE_STEPS)) {
-          const albums = research.free_waiting?.[step];
-          if (albums) lines.push(`${counted(albums, 'album waits', 'albums wait')} for a free step first: ${about}.`);
-        }
-        const leftOut = (research.page_lists || []).find(({ state, files_total: total, files_read: read }) => state === 'refused' && total > 0 && read >= total);
-        listAgain.hidden = !leftOut;
-        setDisabled(listAgain, false);
-        if (leftOut) {
-          listAgain.dataset.site = leftOut.site;
-          listAgain.textContent = `Try ${leftOut.site} again`;
-        }
-        for (const { site, state, files_total: total, files_read: read, rests_until: rests } of research.page_lists || []) {
-          if (state === 'not_loaded') lines.push(`The list of album pages of ${site} is not loaded, so no album is looked up in it. scripts/load_album_page_list.py loads it.`);
-          else if (state === 'loading') lines.push(`The list of album pages of ${site} is loading: ${read} of ${counted(total, 'file', 'files')}.`);
-          else if (state === 'refused') lines.push(`${site} turns this program away, so albums are not looked up there.`);
-          else if (rests) lines.push(`${site} did not let this program in. It is left alone and tried again after ${hour(rests)}; the albums it lists wait for it.`);
-        }
-        if (research.without_lengths) lines.push(`Confirmed by a release without track lengths: ${counted(research.without_lengths, 'album', 'albums')}.`);
-        if (research.discogs_matched || research.discogs_open) {
-          lines.push(`Found on Discogs instead: ${counted(research.discogs_matched, 'album', 'albums')}. Found there but not proven: ${research.discogs_open}.`);
-        }
-        list.replaceChildren(...lines.map(line));
         plans = Object.fromEntries(found.map(plan => [plan.kind, plan]));
-        waitingFree = groups.reduce((sum, { name }) => sum + (name !== 'genres' && research[name] === true ? research.groups[name].free || 0 : 0), 0);
+        // Albums of the switched groups that a free step holds: no run takes them yet.
+        const waitingFree = groups.reduce((sum, { name }) => sum + (name !== 'genres' && research[name] === true ? research.groups[name].free || 0 : 0), 0);
         main.show(enabled === true);
         automaticNote.textContent = automatic
-          ? 'Turning a switch on starts its first search an hour later. It asks about each album once, and only your keys\' monthly limit ends it early.'
-          : 'Searches that start by themselves are turned off on this server. A switch only chooses what a run you approve covers.';
-        moreInfo.textContent = automatic ? `First searches finished: ${groups.filter(({ name }) => name !== 'unmatched' && first[name].state === 'finished').length} of 3.` : '';
-        moreInfo.hidden = !automatic;
-        const pausedUntil = keys.length && keys.every(key => key.paused_reason) ? day(keys.map(key => key.paused_until).sort()[0]) : '';
-        for (const { name, toggle, note, about, startNow, setting } of groups) {
-          setting.show(research[name] === true);
-          toggle.disabled = !enabled;
-          // The look for albums without a genre goes a batch at a time: how far it is, until it is through.
-          const looking = name === 'genres' && research.genres_checking ? ` Still looking: ${counted(research.genres_checked || 0, 'album', 'albums')} checked so far.` : '';
-          const numbers = research.groups[name];
-          const plan = plans[name === 'genres' ? 'genres' : 'albums'];
-          const left = numbers.albums_waiting + numbers.free;
-          const canPay = (plan?.least_limit_usd ?? null) !== null;
-          const firstRun = canPay ? aiFirstRunText(first[name], { left, plan, isOn: research[name], enabled, automatic, pausedUntil }) : '';
-          if (note) note.textContent = [about, aiGroupText(numbers) + looking, firstRun].filter(Boolean).join(' ');
-          const { state } = first[name];
-          startNow.hidden = !(automatic && enabled && research[name] && canPay && (state === 'scheduled' || left > 0 && ['none', 'stopped'].includes(state)));
-          setDisabled(startNow, false);
-        }
+          ? 'A group switched on starts its first search by itself an hour later. It asks about each album once, and only your keys\' monthly limit ends it early.'
+          : 'Nothing starts by itself on this server. A switch says what may be searched; you start each search and approve its limit.';
+        running = new Set(runs.filter(run => run.state === 'running').map(run => run.kind));
+        const allRest = keys.length > 0 && keys.every(key => key.paused_reason);
+        showKeys(keys, cap);
+        say(find('ai-notices'), notices.length ? notices.map(showLocalTimes).join(' ')
+          : enabled && allRest ? 'Paid searches are paused: no key can be used now.' : '');
+        showSteps(research);
+        showGroups(research, { enabled: enabled === true, automatic: automatic === true, first, pausedUntil: allRest ? day(keys.map(key => key.paused_until).sort()[0]) : '' });
+        showRuns(runs, waitingFree);
+        showMore(enabled === true);
         secondSearchSetting.show(research.second_search === true);
         secondSearch.disabled = !enabled;
-        shown = { enabled: enabled === true, automatic: automatic === true, runs };
-        showRuns(shown);
+        say(find('ai-why', 'second_search'), enabled ? '' : AI_OFF_WHY);
+        newAlbums.checked = running.has('new_albums');
+        newAlbums.disabled = !enabled || !automatic || !canPay('new_albums');
+        say(find('ai-why', 'new_albums'), !enabled ? AI_OFF_WHY : !automatic ? AUTOMATIC_OFF_WHY : canPay('new_albums') ? '' : NO_KEY_WHY);
       })
-      .catch(failure => {
-        if (disposed) return;
-        showAlert(error, failure.message);
-        showRuns(shown);
-      });
-    const main = serverSwitch('enabled', '[data-ai-enabled]', () => load());
+      .catch(failure => { if (!disposed) showFailure(failure); });
+    const main = serverSwitch('enabled', 'ai-enabled');
 
+    // The error stands at the top of a long tab: it comes into view.
+    const showFailure = (failure) => {
+      showAlert(error, failure.message);
+      error.scrollIntoView({ block: 'nearest' });
+    };
     const post = async (url, body) => readJson(await request(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Album-Haven-CSRF': csrfToken },
       body: JSON.stringify(body),
     }));
+    // A failure stays shown while the tab is read anew.
     const thenLoad = async work => {
       showAlert(error);
       try {
         await work();
       } catch (failure) {
-        if (!disposed) showAlert(error, failure.message);
+        if (!disposed) showFailure(failure);
       }
       if (!disposed) await load();
     };
-    const startOrStop = kind => thenLoad(async () => {
-      const stopping = running.has(kind);
-      const body = stopping ? { kind } : await askForLimits(plans[kind], openDialog);
-      if (body) await post(`${AI_RUNS_URL}${stopping ? '/stop' : ''}`, body);
+    // Nothing is asked before its number and its money are approved.
+    const start = (plan, scope = {}) => thenLoad(async () => {
+      const limits = await askForLimits(plan, openDialog);
+      if (limits) await post(AI_RUNS_URL, { ...limits, ...scope });
     });
-    const onRun = ({ currentTarget: button }) => { setDisabled(button, true); return startOrStop(button.dataset.aiRun); };
-    const onNewAlbums = () => { newAlbums.disabled = true; return startOrStop('new_albums'); };
-    const onStartNow = ({ currentTarget: button }) => {
+    const startRest = (name) => {
+      if (startsByItself.has(name)) return thenLoad(() => post(AI_FIRST_RUNS_URL, { group: name }));
+      const plan = { ...plans[name === 'genres' ? 'genres' : 'albums'], waiting: ready[name], title: `Search the rest: ${groups.find(group => group.name === name).title}` };
+      return name === 'genres' ? start(plan) : start(plan, { group: name });
+    };
+    const onClick = ({ target }) => {
+      const button = target.closest('button');
+      if (!button || button.disabled) return undefined;
+      const { aiRest, aiRun: kind, aiStop, site } = button.dataset;
+      const work = aiRest ? () => startRest(aiRest)
+        : kind ? () => start(plans[kind])
+          : aiStop ? () => thenLoad(() => post(`${AI_RUNS_URL}/stop`, { kind: aiStop }))
+            : button === freeAgain ? () => thenLoad(() => post(FREE_STEPS_URL, {}))
+              : button === listAgain ? () => thenLoad(() => post(LIST_AGAIN_URL, { site }))
+                : null;
+      if (!work) return undefined;
       setDisabled(button, true);
-      return thenLoad(() => post(AI_FIRST_RUNS_URL, { group: button.dataset.aiFirstRun }));
+      return work();
     };
-    const onFreeAgain = () => {
-      setDisabled(freeAgain, true);
-      return thenLoad(() => post(FREE_STEPS_URL, {}));
+    const onNewAlbums = () => {
+      newAlbums.disabled = true;
+      return running.has('new_albums') ? thenLoad(() => post(`${AI_RUNS_URL}/stop`, { kind: 'new_albums' })) : start(plans.new_albums);
     };
-    const onListAgain = () => {
-      setDisabled(listAgain, true);
-      return thenLoad(() => post(LIST_AGAIN_URL, { site: listAgain.dataset.site }));
-    };
-    listAgain.addEventListener('click', onListAgain);
-    freeAgain.addEventListener('click', onFreeAgain);
-    buttons.forEach(button => button.addEventListener('click', onRun));
-    groups.forEach(({ startNow }) => startNow.addEventListener('click', onStartNow));
+    section.addEventListener('click', onClick);
     newAlbums.addEventListener('change', onNewAlbums);
     void load();
     return () => {
       disposed = true;
-      listAgain.removeEventListener('click', onListAgain);
-      freeAgain.removeEventListener('click', onFreeAgain);
-      buttons.forEach(button => button.removeEventListener('click', onRun));
-      groups.forEach(({ startNow }) => startNow.removeEventListener('click', onStartNow));
+      section.removeEventListener('click', onClick);
       newAlbums.removeEventListener('change', onNewAlbums);
       main.dispose();
       groups.forEach(({ setting }) => setting.dispose());

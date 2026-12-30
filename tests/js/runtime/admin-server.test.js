@@ -504,37 +504,58 @@ test('the requested option is marked not finished until the move switches to it'
 });
 
 const ok = body => ({ ok: true, status: 200, json: async () => body });
-const RUN_PLAN = { kind: 'albums', waiting: 30, low_usd: 0.15, high_usd: 0.5, measured: false, least_limit_usd: 17 };
+const RUN_PLAN = { kind: 'albums', waiting: 30, low_usd: 0.15, high_usd: 0.5, measured: true, least_limit_usd: 17 };
+const planned = (kind, waiting, changes = {}) => ({ ...RUN_PLAN, kind, waiting, ...changes });
+const PLANS = [RUN_PLAN, planned('new_albums', 0), planned('deep_search', 0), planned('independent_look', 0), planned('tags', 0), planned('genres', 0),
+  ...['unmatched', 'doubtful_matches', 'extra_tracks', 'genres'].map(name => planned(`again_${name}`, 0))];
 const group = (waiting, changes = {}) => ({ albums: waiting, albums_searched: 0, albums_waiting: waiting, free: 0, changed: 0, again: 0, artists: 0, artists_searched: 0, artists_waiting: 0, ...changes });
-const AGAIN = ['again_unmatched', 'again_doubtful_matches', 'again_extra_tracks', 'again_genres'];
 const NOT_RUN = { state: 'none', starts_at: null, items: 0, finished: 0, used_usd: 0 };
 const firstRuns = changes => ({ unmatched: NOT_RUN, extra_tracks: NOT_RUN, doubtful_matches: NOT_RUN, genres: NOT_RUN, ...changes });
-const research = changes => ({ enabled: true, automatic: true, first_runs: firstRuns(), cap_usd: 200, keys: [], notices: [], unmatched: true, doubtful_matches: false, extra_tracks: false, second_search: false, genres: false, genres_checking: false, genres_checked: 0, genres_waiting: 0,
-  groups: { unmatched: group(30), doubtful_matches: group(12), extra_tracks: group(1), genres: group(0) }, plans: [RUN_PLAN], runs: [], ...changes });
+const GROUPS = { unmatched: group(30), doubtful_matches: group(12), extra_tracks: group(1), genres: group(0) };
+const research = changes => ({ enabled: true, automatic: false, first_runs: firstRuns(), cap_usd: 200, keys: [], notices: [], unmatched: true, doubtful_matches: false, extra_tracks: false, second_search: false, genres: false, genres_checking: false, genres_checked: 0, genres_waiting: 0,
+  groups: GROUPS, plans: PLANS, runs: [], ...changes });
+
+// An element of the tab as the script uses it: its parts are made when they are first asked for.
+function tabElement(initial = {}) {
+  const parts = new Map();
+  const made = element({ hidden: false, attributes: {}, style: { setProperty(name, value) { this[name] = value; } },
+    querySelector(selector) {
+      if (selector === '.on-page-alert__message') return null;
+      if (selector === '.ui-button__content') return made;
+      if (!parts.has(selector)) parts.set(selector, tabElement());
+      return parts.get(selector);
+    },
+    toggleAttribute(name, on) { made.attributes[name] = on; },
+    scrollIntoView() { made.wasShown = true; },
+    ...initial });
+  return made;
+}
 
 // The Enhancement tab as the page mounts it. ``answers``: what GET says, in turn; ``dialog``: what the owner does in it.
 async function enhancementTab(answers, { saved = ok({}), dialog = async () => null } = {}) {
-  const lines = () => ({ lines: [], replaceChildren(...children) { this.lines = children.map(child => child.textContent); } });
-  const [error, list, runs] = [element(), lines(), lines()];
-  error.hidden = true;
-  const toggle = about => element({ checked: false, disabled: true, note: { textContent: about },
-    closest() { return { querySelector: () => this.note }; } });
-  const toggles = { enabled: toggle('Costs money.'), unmatched: toggle('No match.'), extra: toggle('Extra.'), doubtful: toggle('Not certain.'), newAlbums: toggle('New.'), secondSearch: toggle('Again.'), genres: toggle('No genre.') };
-  const buttons = ['albums', 'deep_search', 'independent_look', 'tags', 'genres', ...AGAIN].map(aiRun => element({ dataset: { aiRun }, disabled: true }));
-  const startNow = Object.fromEntries(['unmatched', 'extra_tracks', 'doubtful_matches', 'genres'].map(aiFirstRun => [`[data-ai-first-run="${aiFirstRun}"]`, element({ dataset: { aiFirstRun }, hidden: true })]));
-  const [automatic, moreInfo, freeAgain, listAgain] = [element(), element(), element({ disabled: true }), element({ hidden: true, dataset: {} })];
-  const why = Object.fromEntries(['unmatched', 'extra_tracks', 'doubtful_matches', 'genres', 'new_albums', 'second_search', 'runs'].map(name => [name, element({ hidden: true, textContent: '' })]));
-  const section = { querySelector: selector => /data-ai-why="(\w+)"/.test(selector) ? why[/data-ai-why="(\w+)"/.exec(selector)[1]] : ({ ...startNow, '[data-ai-automatic]': automatic, '[data-ai-more-info]': moreInfo, '[data-free-search-again]': freeAgain, '[data-page-list-again]': listAgain, '[data-album-research-keys]': list, '[data-album-research-error]': error, '[data-ai-runs]': runs,
-    '[data-ai-enabled]': toggles.enabled, '[data-album-research-unmatched]': toggles.unmatched, '[data-album-research-extra]': toggles.extra,
-    '[data-album-research-doubtful]': toggles.doubtful, '[data-album-research-genres]': toggles.genres, '[data-ai-new-albums]': toggles.newAlbums,
-    '[data-album-research-second-search]': toggles.secondSearch })[selector],
-  querySelectorAll: () => buttons };
+  const found = new Map();
+  const tiles = ['Claude key 1', 'Claude key 2', 'OpenAI key 1'].map(aiKey => tabElement({ dataset: { aiKey } }));
+  const runs = tabElement({ rows: [], replaceChildren(...rows) { this.rows = rows; this.textContent = ''; } });
+  const section = tabElement({
+    querySelector(selector) {
+      if (selector === '[data-ai-runs]') return runs;
+      if (!found.has(selector)) {
+        const [, name, value] = /^\[data-([a-z-]+)(?:="(.+)")?\]$/.exec(selector);
+        const key = name.replace(/-(\w)/g, (_match, letter) => letter.toUpperCase());
+        found.set(selector, tabElement({ dataset: value ? { [key]: value } : {}, hidden: /error|notice|again/.test(name) }));
+      }
+      return found.get(selector);
+    },
+    querySelectorAll: () => tiles,
+  });
+  const at = (name, value) => section.querySelector(value === undefined ? `[data-${name}]` : `[data-${name}="${value}"]`);
   const form = element({ dataset: { csrfToken: 'csrf-1' } });
   form.querySelector = () => element();
   form.querySelectorAll = () => [element(), element()];
   const context = vm.createContext({
     console,
-    document: { readyState: 'loading', addEventListener() {}, querySelector: () => null, createElement: () => ({}) },
+    document: { readyState: 'loading', addEventListener() {}, querySelector: () => null,
+      createElement: () => ({ children: [], html: '', append(child) { this.children.push(child); }, insertAdjacentHTML(_place, html) { this.html += html; } }) },
     window: { confirm: () => true, ButtonComponent: require('../../../music_app/static/js/button-component.js') },
     setTimeout() { return 1; },
     clearTimeout() {},
@@ -547,280 +568,252 @@ async function enhancementTab(answers, { saved = ok({}), dialog = async () => nu
     if (options.method) { sent.push({ url, method: options.method, csrf: options.headers['X-Album-Haven-CSRF'], body: JSON.parse(options.body) }); return saved; }
     return url === '/admin/server/album-research' ? (queue.length > 1 ? queue.shift() : queue[0]) : ok({ revision: 1, mode: 'album_folders' });
   };
-  context.window.AlbumHavenMountAdminServer({ querySelector: selector => (
+  const dispose = context.window.AlbumHavenMountAdminServer({ querySelector: selector => (
     { '[data-admin-server]': form, '[data-album-research]': section })[selector] || null }, { request, openDialog: dialog });
   await settleController();
-  return { error, list, runs, toggles, buttons, sent, automatic, moreInfo, freeAgain, listAgain, why: name => (why[name].hidden ? null : why[name].textContent), startNow: name => startNow[`[data-ai-first-run="${name}"]`] };
-}
-
-test('the free searches show how far they are and are repeated without AI or a key', async () => {
-  const groups = { ...research().groups, unmatched: group(10, { albums: 30, free: 20 }) };
-  const page = await enhancementTab([ok(research({ enabled: false, groups }))]);
-  assert.ok(page.list.lines.includes('Free searches: 10 of 30 albums not found by matching are done.'), page.list.lines.join('|'));
-  assert.equal(page.freeAgain.disabled, false);
-  page.freeAgain.listeners.get('click')();
-  await settleController();
-  assert.deepEqual(page.sent, [{ url: '/admin/server/album-research/free-steps', method: 'POST', csrf: 'csrf-1', body: {} }]);
-  const none = await enhancementTab([ok(research({ groups: { ...groups, unmatched: group(0) } }))]);
-  assert.equal(none.freeAgain.disabled, true);
-  assert.ok(!none.list.lines.some(line => line.startsWith('Free searches')));
-});
-
-test('a site that rests is said with its time, and one that stays left out is tried again by its owner', async () => {
-  const site = { site: 'lists.example', files_total: 3, files_read: 3 };
-  const resting = await enhancementTab([ok(research({ page_lists: [{ ...site, state: 'loaded', rests_until: '2027-01-15T12:00:00+00:00' }] }))]);
-  assert.match(resting.list.lines.at(-1), /^lists\.example did not let this program in\. It is left alone and tried again after .*15.*; the albums it lists wait for it\.$/);
-  assert.equal(resting.listAgain.hidden, true);
-
-  const page = await enhancementTab([ok(research({ page_lists: [{ ...site, state: 'refused', rests_until: null }] })), ok(research({ page_lists: [{ ...site, state: 'loaded', rests_until: null }] }))]);
-  assert.equal(page.list.lines.at(-1), 'lists.example turns this program away, so albums are not looked up there.');
-  assert.deepEqual([page.listAgain.hidden, page.listAgain.disabled, page.listAgain.textContent], [false, false, 'Try lists.example again']);
-  page.listAgain.listeners.get('click')();
-  await settleController();
-  assert.deepEqual(page.sent, [{ url: '/admin/server/album-research/page-lists/try-again', method: 'POST', csrf: 'csrf-1', body: { site: 'lists.example' } }]);
-  assert.equal(page.listAgain.hidden, true);
-});
-
-test('while AI is off everything but the main switch is shown and disabled', async () => {
-  const page = await enhancementTab([ok(research({ enabled: false }))]);
-  assert.deepEqual([page.toggles.enabled.checked, page.toggles.enabled.disabled], [false, false]);
-  for (const name of ['unmatched', 'extra', 'doubtful', 'newAlbums', 'secondSearch']) assert.equal(page.toggles[name].disabled, true, name);
-  assert.deepEqual(page.buttons.map(button => button.disabled), Array(9).fill(true));
-  assert.equal(page.toggles.unmatched.checked, true);
-  assert.equal(page.toggles.doubtful.note.textContent, 'Not certain. 12 albums: 0 searched, 12 waiting. Its first search starts an hour after this is turned on: 12 albums, about $1.80 to $6.00.');
-  assert.equal(page.toggles.extra.note.textContent, 'Extra. 1 album: 0 searched, 1 waiting. Its first search starts an hour after this is turned on: 1 album, about $0.15 to $0.50.');
-});
-
-const AI_OFF = 'Turn on "AI enhancement of search results" first.';
-const NEW_ALBUMS_PLAN = { kind: 'new_albums', waiting: 0, low_usd: 0.15, high_usd: 0.5, measured: false, least_limit_usd: 17 };
-
-test('a locked control says why in a line under it: AI is off', async () => {
-  const page = await enhancementTab([ok(research({ enabled: false, plans: [RUN_PLAN, NEW_ALBUMS_PLAN] }))]);
-  assert.equal(page.toggles.newAlbums.disabled, true);
-  for (const name of ['new_albums', 'unmatched', 'extra_tracks', 'doubtful_matches', 'genres', 'second_search', 'runs']) assert.equal(page.why(name), AI_OFF, name);
-});
-
-test('the switch for new albums says that searches by themselves are off on this server, and names no setting', async () => {
-  const page = await enhancementTab([ok(research({ automatic: false, plans: [RUN_PLAN, NEW_ALBUMS_PLAN] }))]);
-  assert.equal(page.toggles.newAlbums.disabled, true);
-  assert.equal(page.why('new_albums'), 'Searches that start by themselves are turned off on this server. Whoever runs the server turns them on in its settings and restarts it.');
-  assert.doesNotMatch(page.why('new_albums'), /ALBUM_HAVEN|_ENABLED/);
-});
-
-test('the switch for new albums says that a key is missing when none can be asked', async () => {
-  const page = await enhancementTab([ok(research({ plans: [RUN_PLAN, { ...NEW_ALBUMS_PLAN, least_limit_usd: null }] }))]);
-  assert.equal(page.toggles.newAlbums.disabled, true);
-  assert.equal(page.why('new_albums'), 'Add an API key to the server first.');
-});
-
-test('a control that can be used has no reason line', async () => {
-  const again = { kind: 'again_unmatched', waiting: 4, low_usd: 0.15, high_usd: 0.5, measured: false, least_limit_usd: 17 };
-  const page = await enhancementTab([ok(research({ plans: [RUN_PLAN, NEW_ALBUMS_PLAN, again] }))]);
-  assert.equal(page.toggles.newAlbums.disabled, false);
-  assert.equal(page.why('new_albums'), null);
-  assert.equal(page.why('second_search'), null);
-  assert.equal(page.buttons.find(button => button.dataset.aiRun === 'again_unmatched').disabled, false);
-  assert.equal(page.why('unmatched'), null);
-});
-
-test('a locked Search again and locked run buttons say why', async () => {
-  const noKey = kind => ({ kind, waiting: 3, low_usd: 0.15, high_usd: 0.5, measured: false, least_limit_usd: null });
-  const page = await enhancementTab([ok(research({ plans: [RUN_PLAN, noKey('again_unmatched'), noKey('tags')] }))]);
-  assert.equal(page.why('unmatched'), 'Search again: Add an API key to the server first.');
-  assert.equal(page.why('doubtful_matches'), 'Search again: nothing to search again yet.');
-  assert.equal(page.why('runs'), 'No API key on the server for: Look up tags. Nothing waits for: Deep search, Independent look, Look up genres.');
-});
-
-test('before the server has answered no reason is shown: the error says what failed', async () => {
-  const page = await enhancementTab([{ ok: false, status: 500, json: async () => ({ error: 'It failed.' }) }]);
-  assert.equal(page.toggles.newAlbums.disabled, true);
-  for (const name of ['new_albums', 'unmatched', 'runs', 'second_search']) assert.equal(page.why(name), null, name);
-});
-
-test('switching AI on sends only that, and the runs can be approved', async () => {
-  const page = await enhancementTab([ok(research({ enabled: false })), ok(research())], { saved: ok({ enabled: true }) });
-  page.toggles.enabled.checked = true;
-  await page.toggles.enabled.listeners.get('change')();
-  await settleController();
-  assert.deepEqual(page.sent, [{ url: '/admin/server/album-research', method: 'PUT', csrf: 'csrf-1', body: { enabled: true } }]);
-  assert.deepEqual(page.buttons.map(button => button.disabled), [false, ...Array(8).fill(true)]);
-  assert.equal(page.toggles.unmatched.disabled, false);
-});
-
-test('a run starts with the limits approved in its dialog, and not at all when that is cancelled', async () => {
-  let asked = null;
-  const values = { item_limit: '12', cost_limit_usd: '20' };
-  const content = { querySelector: selector => ({ value: values[/name="(\w+)"/.exec(selector)[1]] }) };
-  const page = await enhancementTab([ok(research())], { dialog: async options => { asked = options; return options.onSubmit(content); } });
-  assert.deepEqual(page.runs.lines, ['Research albums: 30 albums wait, about $0.15 to $0.50 each (a guess until it has run).']);
-
-  await page.buttons[0].listeners.get('click')({ currentTarget: page.buttons[0] });
-  assert.match(asked.description, /30 wait: about \$4\.50 to \$15\.00 for all/);
-  assert.match(asked.contentHtml, /name="item_limit" min="1" max="30"[^>]*value="30"/);
-  assert.match(asked.contentHtml, /name="cost_limit_usd" min="17"[^>]*value="32"/);
-  assert.deepEqual(page.sent, [{ url: '/admin/server/ai-runs', method: 'POST', csrf: 'csrf-1', body: { kind: 'albums', item_limit: 12, cost_limit_usd: 20 } }]);
-  for (const [name, wrong] of [['item_limit', '0'], ['item_limit', '1.5'], ['cost_limit_usd', '16'], ['cost_limit_usd', '']]) {
-    const before = values[name];
-    values[name] = wrong;
-    assert.throws(() => asked.onSubmit(content), undefined, `${name} ${wrong}`);
-    values[name] = before;
-  }
-
-  const cancelled = await enhancementTab([ok(research())]);
-  await cancelled.buttons[0].listeners.get('click')({ currentTarget: cancelled.buttons[0] });
-  assert.equal(cancelled.sent.length, 0);
-  assert.equal(cancelled.buttons[0].disabled, false);
-});
-
-test('a running run shows its progress and money, and its button stops it', async () => {
-  const run = (kind, state, changes = {}) => ({ kind, state, item_limit: 12, items: 12, finished: 3, cost_limit_usd: 20, used_usd: 1.5, ...changes });
-  const page = await enhancementTab([ok(research({ runs: [run('albums', 'running'), run('new_albums', 'running', { items: 1, finished: 1 }), run('tags', 'limit_reached')] }))]);
-  assert.deepEqual(page.runs.lines, ['Research albums: 3 of 12 albums done, $1.50 of $20.00 used.',
-    'Research new albums: 1 of 12 albums done, $1.50 of $20.00 used.', 'Look up tags: 3 of 12 tags done, $1.50 of $20.00 used. Stopped at its limit. 9 not asked about.']);
-  const others = await enhancementTab([ok(research({ runs: [run('albums', 'running', { held_usd: 6.2 }), run('cover_check', 'done')] }))]);
-  assert.deepEqual(others.runs.lines.slice(0, 2), ['Research albums: 3 of 12 albums done, $1.50 of $20.00 used. The question being asked can cost up to $6.20 more.',
-    'cover check: 3 of 12 items done, $1.50 of $20.00 used. Finished.']);
-  assert.equal(page.buttons[0].textContent, 'Stop: Research albums');
-  assert.equal(page.toggles.newAlbums.checked, true);
-  await page.buttons[0].listeners.get('click')({ currentTarget: page.buttons[0] });
-  await page.toggles.newAlbums.listeners.get('change')();
-  assert.deepEqual(page.sent.map(({ url, body }) => [url, body]), [['/admin/server/ai-runs/stop', { kind: 'albums' }], ['/admin/server/ai-runs/stop', { kind: 'new_albums' }]]);
-});
-
-test('a run says how many albums it left unasked and how many still wait for a free step', async () => {
-  const run = (state, changes = {}) => ({ kind: 'albums', state, item_limit: 25, items: 23, finished: 23, cost_limit_usd: 9, used_usd: 6.5, ...changes });
-  const settings = research();
-  const groups = { ...settings.groups, unmatched: { ...settings.groups.unmatched, free: 2 }, doubtful_matches: { ...settings.groups.doubtful_matches, free: 4 } };
-  const shown = async (runs, changes = {}) => (await enhancementTab([ok(research({ runs, groups, unmatched: true, doubtful_matches: false, ...changes }))])).runs.lines;
-
-  const [newest, older] = await shown([run('done'), run('limit_reached', { finished: 19 })]);
-  assert.equal(newest, 'Research albums: 23 of 23 albums done, $6.50 of $9.00 used. Finished. 2 more albums wait for a free step first and are not in this run.');
-  assert.equal(older, 'Research albums: 19 of 23 albums done, $6.50 of $9.00 used. Stopped at its limit. 4 not asked about.');
-  const one = { ...groups, unmatched: { ...groups.unmatched, free: 1 } };
-  assert.match((await shown([run('running')], { groups: one }))[0], / 1 more album waits for a free step first and is not in this run\.$/);
-  assert.doesNotMatch((await shown([run('done')], { unmatched: false }))[0], /free step/);
-});
-
-test('each key\'s spending this month and why it rests are shown, and a failure is said', async () => {
-  const key = (name, spent, reason = null) => ({ name, spent_usd: spent, call_count: 3, paused_reason: reason, paused_until: reason && '2027-01-15T12:00:00+00:00' });
-  const some = await enhancementTab([ok(research({ keys: [key('Claude key 1', 199.5, 'capped'), key('OpenAI key 1', 1.234)], free_waiting: { discogs: 1, matching: 2 }, without_lengths: 1, discogs_matched: 1, discogs_open: 7 }))]);
-  assert.match(some.list.lines[0], /^Claude key 1: \$199\.50 of \$200 this month\. Paused until .*15.*: monthly limit reached\.$/);
-  assert.deepEqual(some.list.lines.slice(1), ['OpenAI key 1: $1.23 of $200 this month.', 'Free searches: 30 of 30 albums not found by matching are done.', '2 albums wait for a free step first: MusicBrainz matching with the newest rules.',
-    '1 album waits for a free step first: Discogs.', 'Confirmed by a release without track lengths: 1 album.',
-    'Found on Discogs instead: 1 album. Found there but not proven: 7.']);
-
-  const told = await enhancementTab([ok(research({ keys: [key('Claude key 1', 200, 'capped')], notices: ['Claude has reached this month\'s limit. It resets on 2027-01-01 12:00 UTC.'] }))]);
-  assert.match(told.list.lines.at(-2), /^Claude has reached this month's limit\. It resets on .+ at .+\.$/);
-  assert.doesNotMatch(told.list.lines.at(-2), /UTC|2027-01-01/);
-  const lists = await enhancementTab([ok(research({ page_lists: [
-    { site: 'one.example', state: 'not_loaded', files_total: 0, files_read: 0 }, { site: 'two.example', state: 'loading', files_total: 38, files_read: 4 },
-    { site: 'three.example', state: 'refused', files_total: 0, files_read: 0 }, { site: 'four.example', state: 'loaded', files_total: 38, files_read: 38 }] }))]);
-  assert.deepEqual(lists.list.lines.slice(1), ['Free searches: 30 of 30 albums not found by matching are done.', 'The list of album pages of one.example is not loaded, so no album is looked up in it. scripts/load_album_page_list.py loads it.',
-    'The list of album pages of two.example is loading: 4 of 38 files.', 'three.example turns this program away, so albums are not looked up there.']);
-  const paused = await enhancementTab([ok(research({ keys: [key('Claude key 1', 5, 'out_of_credit')] }))]);
-  assert.equal(paused.list.lines.at(-2), 'Research is paused: no key can be used now.');
-  assert.deepEqual((await enhancementTab([ok(research())])).list.lines, ['No API key is set.', 'Free searches: 30 of 30 albums not found by matching are done.']);
-
-  const failed = await enhancementTab([{ ok: false, status: 503, json: async () => ({ detail: 'Unavailable now.' }) }]);
-  assert.deepEqual([failed.error.hidden, failed.error.textContent], [false, 'Unavailable now.']);
-});
-
-test('a group is covered once its switch is saved, and a failed save shows the stored setting', async () => {
-  const page = await enhancementTab([ok(research()), ok(research({ extra_tracks: true }))], { saved: ok({ extra_tracks: true }) });
-  page.toggles.extra.checked = true;
-  await page.toggles.extra.listeners.get('change')();
-  await settleController();
-  assert.deepEqual(page.sent[0].body, { extra_tracks: true });
-  assert.equal(page.toggles.extra.checked, true);
-
-  const again = await enhancementTab([ok(research()), ok(research({ second_search: true }))], { saved: ok({ second_search: true }) });
-  assert.deepEqual([again.toggles.secondSearch.checked, again.toggles.secondSearch.disabled], [false, false]);
-  again.toggles.secondSearch.checked = true;
-  await again.toggles.secondSearch.listeners.get('change')();
-  await settleController();
-  assert.deepEqual([again.sent[0].body, again.toggles.secondSearch.checked], [{ second_search: true }, true]);
-
-  const failing = await enhancementTab([ok(research())], { saved: { ok: false, status: 503, json: async () => ({ detail: 'Not saved.' }) } });
-  failing.toggles.doubtful.checked = true;
-  await failing.toggles.doubtful.listeners.get('change')();
-  assert.equal(failing.toggles.doubtful.checked, false);
-  assert.equal(failing.error.textContent, 'Not saved.');
-});
-
-test('the genre switch says how many albums wait and how far the look for them is', async () => {
-  const page = await enhancementTab([ok(research({ genres: true, genres_checking: true, genres_checked: 400, groups: { ...research().groups, genres: group(7, { albums: 9, albums_searched: 2, artists: 4, artists_searched: 1, artists_waiting: 3 }) } }))]);
-  assert.equal(page.toggles.genres.checked, true);
-  assert.equal(page.toggles.genres.note.textContent, 'No genre. 9 albums: 2 searched, 7 waiting. 4 artists: 1 searched, 3 waiting. Still looking: 400 albums checked so far.');
-  const done = await enhancementTab([ok(research({ genres: true }))]);
-  assert.equal(done.toggles.genres.note.textContent, 'No genre. 0 albums: 0 searched, 0 waiting.');
-});
-
-test('each switch says how many albums and artists it covers, were searched, wait and changed since', async () => {
-  const groups = { ...research().groups, unmatched: group(200, { albums: 1097, albums_searched: 800, free: 57, changed: 40, again: 700, artists: 640, artists_searched: 500, artists_waiting: 140 }) };
-  const page = await enhancementTab([ok(research({ groups }))]);
-  assert.equal(page.toggles.unmatched.note.textContent,
-    'No match. 1097 albums: 800 searched, 200 waiting, 40 changed since searched, 57 in a free step first. 640 artists: 500 searched, 140 waiting. First search not started: 257 albums, about $38.55 to $128.50.');
-});
-
-const ON = { enabled: true, unmatched: true, doubtful_matches: true };
-const SOON = new Date(Date.now() + 3_600_000).toISOString();
-
-test('a switch says when its first search starts and what it costs, how far it is, and that it finished', async () => {
-  const said = async (first, changes = {}) => {
-    const page = await enhancementTab([ok(research({ ...ON, first_runs: firstRuns({ doubtful_matches: { ...NOT_RUN, ...first } }), ...changes }))]);
-    return [page.toggles.doubtful.note.textContent.replace('Not certain. 12 albums: 0 searched, 12 waiting. ', ''), page.startNow('doubtful_matches').hidden];
+  return {
+    at, sent, tiles, section, dispose,
+    text: (name, value) => (at(name, value).hidden ? null : at(name, value).textContent),
+    numbers: name => ['albums', 'searched', 'left', 'cost'].map(column => String(at('ai-number', `${name}:${column}`).textContent)),
+    runs: () => runs.rows.map(row => row.children[0].textContent), runRows: () => runs.rows, runText: () => runs.textContent,
+    async click(button) { await section.listeners.get('click')({ target: { closest: () => button } }); await settleController(); },
+    async change(toggle, checked) { toggle.checked = checked; await toggle.listeners.get('change')(); await settleController(); },
   };
-  const [scheduled, hidden] = await said({ state: 'scheduled', starts_at: SOON });
-  assert.match(scheduled, /^First search starts at \d.*: 12 albums, about \$1\.80 to \$6\.00\.$/);
-  assert.equal(hidden, false);
-  assert.match((await said({ state: 'scheduled', starts_at: '2026-01-01T00:00:00+00:00' }))[0], /^First search starts once matching is done, usually within a minute: /);
-  assert.deepEqual(await said({ state: 'running', items: 412, finished: 120, used_usd: 18.4 }), ['First search: 120 of 412 albums done, $18.40 used.', true]);
-  const capped = { name: 'Claude key 1', spent_usd: 200, call_count: 3, paused_reason: 'capped', paused_until: '2027-01-15T12:00:00+00:00' };
-  assert.match((await said({ state: 'running', items: 412, finished: 120, used_usd: 18.4 }, { keys: [capped] }))[0], /used\. Paused until .*15.*\.$/);
-  assert.deepEqual(await said({ state: 'finished', items: 12, finished: 12, used_usd: 3 }), ['First search finished.', true]);
-  assert.deepEqual(await said({ state: 'stopped', items: 12, finished: 3, used_usd: 3 }), ['First search stopped: 12 albums, about $1.80 to $6.00.', false]);
-  assert.deepEqual(await said({}), ['First search not started: 12 albums, about $1.80 to $6.00.', false]);
-  assert.deepEqual(await said({}, { enabled: false }), ['Its first search starts an hour after AI is turned on: 12 albums, about $1.80 to $6.00.', true]);
-  assert.deepEqual(await said({}, { plans: [{ ...RUN_PLAN, least_limit_usd: null }] }), ['Not certain. 12 albums: 0 searched, 12 waiting.', true], 'no key can pay');
-});
-
-test('switching a group on asks nothing in a dialog, and Start now sends its group alone', async () => {
-  const dialogs = [];
-  const on = research({ ...ON, first_runs: firstRuns({ doubtful_matches: { ...NOT_RUN, state: 'scheduled', starts_at: SOON } }) });
-  const page = await enhancementTab([ok(research()), ok(on)], { dialog: async options => { dialogs.push(options); return null; } });
-  page.toggles.doubtful.checked = true;
-  await page.toggles.doubtful.listeners.get('change')();
-  await settleController();
-  await page.startNow('doubtful_matches').listeners.get('click')({ currentTarget: page.startNow('doubtful_matches') });
-  assert.equal(dialogs.length, 0);
-  assert.deepEqual(page.sent.map(({ url, method, body }) => [url, method, body]), [['/admin/server/album-research', 'PUT', { doubtful_matches: true }],
-    ['/admin/server/ai-first-runs', 'POST', { group: 'doubtful_matches' }]]);
-});
-
-test('while the server lets no search start by itself the tab says so, and only approved runs are offered', async () => {
-  const page = await enhancementTab([ok(research({ ...ON, automatic: false, plans: [RUN_PLAN, { ...RUN_PLAN, kind: 'new_albums', waiting: 0 }] }))]);
-  assert.equal(page.automatic.textContent, 'Searches that start by themselves are turned off on this server. A switch only chooses what a run you approve covers.');
-  assert.deepEqual([page.toggles.newAlbums.disabled, page.startNow('unmatched').hidden, page.moreInfo.hidden, page.buttons[0].disabled], [true, true, true, false]);
-  assert.match(page.toggles.unmatched.note.textContent, /Searching what is left: 30 albums, about \$4\.50 to \$15\.00\.$/);
-  const open = await enhancementTab([ok(research({ plans: [{ ...RUN_PLAN, kind: 'new_albums', waiting: 0 }],
-    first_runs: firstRuns({ unmatched: { ...NOT_RUN, state: 'finished' }, extra_tracks: { ...NOT_RUN, state: 'finished' } }) }))]);
-  assert.equal(open.toggles.newAlbums.disabled, false);
-  assert.equal(open.moreInfo.textContent, 'First searches finished: 1 of 3.');
-});
-
+}
 // The dialog the owner sees and approves as it is suggested.
 const approving = seen => async options => {
   seen.push(options);
   return options.onSubmit({ querySelector: selector => ({ value: new RegExp(`${selector.slice(1, -1)}[^>]*value="(\\d+)"`).exec(options.contentHtml)[1] }) });
 };
-test('search again is a run of its own for one group, with its own count, cost and approval', async () => {
+const AI_OFF = 'Turn on "AI enhancement of search results" first.';
+const GROUP_OFF = 'Switch Search on for this group first.';
+const NO_KEY = 'Add an API key to the server first.';
+
+test('every key the server can have has its tile: what it spent, why it rests, or that it is not there', async () => {
+  const key = (name, spent, reason = null) => ({ name, spent_usd: spent, call_count: 3, paused_reason: reason, paused_until: reason && '2027-01-15T12:00:00+00:00' });
+  const page = await enhancementTab([ok(research({ keys: [key('Claude key 1', 150, 'capped'), key('OpenAI key 1', 1.234)] }))]);
+  const shown = page.tiles.map(tile => [tile.dataset.usageState, tile.querySelector('[data-usage-amount]').textContent, tile.style['--usage-share']]);
+  assert.deepEqual(shown, [['paused', '$150.00', '75%'], ['absent', '', '0%'], ['open', '$1.23', '1%']]);
+  const notes = page.tiles.map(tile => tile.querySelector('[data-usage-note]').textContent);
+  assert.match(notes[0], /^spent of the \$200 a month\. Rests until .*15.*: monthly limit reached\.$/);
+  assert.deepEqual(notes.slice(1), ['Not on this server.', 'spent of the $200 a month']);
+  assert.equal(page.text('ai-notices'), null);
+
+  const paused = await enhancementTab([ok(research({ keys: [key('Claude key 1', 5, 'out_of_credit')] }))]);
+  assert.equal(paused.text('ai-notices'), 'Paid searches are paused: no key can be used now.');
+  const told = await enhancementTab([ok(research({ keys: [key('Claude key 1', 200, 'capped')], notices: ['Claude has reached this month\'s limit. It resets on 2027-01-01 12:00 UTC.'] }))]);
+  assert.match(told.text('ai-notices'), /^Claude has reached this month's limit\. It resets on .+ at .+\.$/);
+  assert.doesNotMatch(told.text('ai-notices'), /UTC|2027-01-01/);
+});
+
+test('the steps count every album once, and one sentence says how the numbers belong together', async () => {
+  const groups = { ...GROUPS, unmatched: group(200, { albums: 279, free: 50, albums_searched: 29 }), doubtful_matches: group(20, { albums: 900, free: 836, albums_searched: 40, changed: 4 }), extra_tracks: group(5) };
+  const page = await enhancementTab([ok(research({ groups, free_waiting: { in_line: 870, copies: 4, matching: 1, discogs: 7, deezer: 4 } }))]);
+  const steps = Object.fromEntries(['in_line', 'matching', 'discogs', 'linked_pages', 'page_lists', 'deezer', 'paid'].map(step => [step, Number(page.at('step-flow', step).querySelector('[data-step-flow-count]').textContent)]));
+  assert.deepEqual(steps, { in_line: 874, matching: 1, discogs: 7, linked_pages: 0, page_lists: 0, deezer: 4, paid: 225 });
+  assert.equal(page.at('step-flow', 'linked_pages').attributes['data-step-flow-empty'], true);
+  assert.equal(page.at('step-flow', 'paid').attributes['data-step-flow-empty'], false);
+  assert.equal(page.text('ai-sum'), '1184 albums are not settled: 279 not found, 900 not surely matched, 5 with extra tracks. '
+    + 'Of these, 886 are still in the free searches, 225 are ready for the paid search and 73 were already searched.');
+  assert.equal(886 + 225 + 73, 1184);
+  const none = await enhancementTab([ok(research({ groups: { ...GROUPS, unmatched: group(0), doubtful_matches: group(0), extra_tracks: group(0) } }))]);
+  assert.equal(none.text('ai-sum'), 'Every album is matched. Nothing is left to search.');
+});
+
+test('the free searches are repeated without AI or a key, and say why they cannot be', async () => {
+  const page = await enhancementTab([ok(research({ enabled: false, discogs_matched: 1, discogs_open: 7, without_lengths: 2 }))]);
+  const again = page.at('free-search-again');
+  assert.equal(again.disabled, false);
+  assert.equal(page.text('ai-why', 'free'), 'Asks every free site once more about the albums not found. Costs nothing.');
+  assert.equal(page.text('ai-free-found'), 'Discogs settled 1 album and has 7 more that are not proven to be the same. 2 albums were confirmed by a release without track lengths.');
+  await page.click(again);
+  assert.deepEqual(page.sent, [{ url: '/admin/server/album-research/free-steps', method: 'POST', csrf: 'csrf-1', body: {} }]);
+  const none = await enhancementTab([ok(research({ groups: { ...GROUPS, unmatched: group(0) } }))]);
+  assert.equal(none.at('free-search-again').disabled, true);
+  assert.equal(none.text('ai-why', 'free'), 'Repeat free searches: every album is found.');
+});
+
+test('a site\'s list is explained in plain words, and only while something is wrong with it', async () => {
+  const site = { site: 'lists.example', files_total: 3, files_read: 3, rests_until: null };
+  const notice = async (changes) => {
+    const page = await enhancementTab([ok(research({ page_lists: [{ ...site, ...changes }] }))]);
+    return [page.text('page-list-notice'), page.at('page-list-again').hidden];
+  };
+  const what = 'lists.example is a free music site. The app looks an album up in the site\'s own list of albums. ';
+  assert.deepEqual(await notice({ state: 'loaded' }), [null, true]);
+  assert.deepEqual(await notice({ state: 'not_loaded', files_total: 0, files_read: 0 }), [`${what}That list is not on this server yet, so this step is skipped. Whoever runs the server loads it with scripts/load_album_page_list.py.`, true]);
+  assert.deepEqual(await notice({ state: 'loading', files_read: 1 }), [`${what}That list is being loaded: 1 of 3 files. Albums wait for it.`, true]);
+  assert.deepEqual(await notice({ state: 'refused', files_total: 0, files_read: 0 }), [`${what}The site turned the app away, so this step is skipped.`, true]);
+  assert.match((await notice({ state: 'loaded', rests_until: '2027-01-15T12:00:00+00:00' }))[0], /The app asks again after .*15.*, and the albums on its list wait until then\.$/);
+
+  const page = await enhancementTab([ok(research({ page_lists: [{ ...site, state: 'refused' }] })), ok(research({ page_lists: [{ ...site, state: 'loaded' }] }))]);
+  assert.match(page.text('page-list-notice'), / Try again asks it for one page to see whether it lets the app in now\.$/);
+  const again = page.at('page-list-again');
+  assert.deepEqual([again.hidden, again.disabled, again.textContent], [false, false, 'Try lists.example again']);
+  await page.click(again);
+  assert.deepEqual(page.sent, [{ url: '/admin/server/album-research/page-lists/try-again', method: 'POST', csrf: 'csrf-1', body: { site: 'lists.example' } }]);
+  assert.deepEqual([again.hidden, page.text('page-list-notice')], [true, null]);
+});
+
+test('a group\'s numbers add up, and its cost is for those not searched yet', async () => {
+  const groups = { ...GROUPS, unmatched: group(200, { albums: 1097, albums_searched: 800, free: 57, changed: 40, again: 700, artists: 640, artists_searched: 500, artists_waiting: 140 }),
+    genres: group(7, { albums: 9, albums_searched: 2, artists: 4, artists_searched: 1, artists_waiting: 3 }) };
+  const page = await enhancementTab([ok(research({ groups, genres: true, genres_checking: true, genres_checked: 400, plans: [...PLANS.filter(plan => plan.kind !== 'genres'), planned('genres', 8, { low_usd: 0.06, high_usd: 0.06, measured: false })] }))]);
+  assert.deepEqual(page.numbers('unmatched'), ['1097', '840', '257', 'about $38.55 to $128.50']);
+  assert.equal(page.at('ai-number', 'unmatched:numbers').textContent, '1097 albums: 840 searched, 257 not yet. To search the rest: about $38.55 to $128.50.');
+  assert.equal(page.text('ai-artists', 'unmatched'), 'The same question also asks about 140 artists MusicBrainz does not have, at no extra cost.');
+  assert.equal(page.text('ai-why', 'unmatched'), '57 of the rest are still in the free searches. 40 changed since they were searched.');
+  assert.deepEqual(page.numbers('genres'), ['9', '2', '7', 'about $0.42 (a first guess)']);
+  assert.equal(page.text('ai-artists', 'genres'), 'Also 4 artists, 3 not asked about yet.');
+  assert.match(page.text('ai-why', 'genres'), /^Still looking for them: 400 albums checked so far\./);
+  assert.equal(page.text('ai-artists', 'extra_tracks'), null);
+});
+
+test('a locked control says why and what unlocks it', async () => {
+  const locks = page => ['unmatched', 'extra_tracks', 'doubtful_matches', 'genres'].map(name => page.text('ai-why', name));
+  const buttons = (page, name) => [page.at('ai-rest', name).disabled, page.at('ai-run', `again_${name}`).disabled];
+  const off = await enhancementTab([ok(research({ enabled: false }))]);
+  assert.deepEqual(locks(off), Array(4).fill(AI_OFF));
+  for (const name of ['new_albums', 'second_search', 'deep_search', 'independent_look', 'tags']) assert.equal(off.text('ai-why', name), AI_OFF, name);
+  for (const name of ['album-research-unmatched', 'album-research-extra', 'album-research-doubtful', 'album-research-genres', 'ai-new-albums', 'album-research-second-search']) assert.equal(off.at(name).disabled, true, name);
+  assert.deepEqual([off.at('ai-enabled').checked, off.at('ai-enabled').disabled, off.at('album-research-unmatched').checked], [false, false, true]);
+  assert.deepEqual(buttons(off, 'unmatched'), [true, true]);
+
+  const on = await enhancementTab([ok(research())]);
+  assert.deepEqual(locks(on), ['Search again: nothing was searched yet.', GROUP_OFF, GROUP_OFF, GROUP_OFF]);
+  assert.deepEqual([buttons(on, 'unmatched'), buttons(on, 'doubtful_matches')], [[false, true], [true, true]]);
+  assert.equal(on.text('ai-why', 'deep_search'), 'Nothing waits for it.');
+  assert.match(on.text('ai-why', 'new_albums'), /^Searches that start by themselves are turned off on this server\./);
+  assert.doesNotMatch(on.text('ai-why', 'new_albums'), /ALBUM_HAVEN|_ENABLED/);
+
+  const noKey = await enhancementTab([ok(research({ automatic: true, plans: PLANS.map(plan => ({ ...plan, least_limit_usd: null })) }))]);
+  assert.deepEqual([noKey.text('ai-why', 'unmatched'), noKey.text('ai-why', 'new_albums'), noKey.text('ai-why', 'tags')], [NO_KEY, NO_KEY, NO_KEY]);
+
+  const why = async (numbers, changes = {}) => (await enhancementTab([ok(research({ groups: { ...GROUPS, unmatched: group(0, numbers) }, ...changes }))])).text('ai-why', 'unmatched');
+  assert.equal(await why({ albums: 5, albums_searched: 5 }), 'Search the rest: nothing is left. Search again: every searched album has a proven result.');
+  assert.equal(await why({ albums: 7, albums_searched: 5, again: 2, free: 2 }), 'Search the rest: the 2 albums left are still in the free searches.');
+  const running = { kind: 'albums', state: 'running', item_limit: 12, items: 12, finished: 3, cost_limit_usd: 20, used_usd: 1.5 };
+  assert.match(await why({ albums: 9, albums_waiting: 9, again: 1 }, { runs: [running] }), /^Search the rest: a search is running\. The next one can start when it ends\.$/);
+});
+
+test('searching the rest of a group asks for its limits first and covers that group alone', async () => {
   const seen = [];
-  const again = { ...RUN_PLAN, kind: 'again_unmatched', waiting: 7 };
-  const page = await enhancementTab([ok(research({ plans: [RUN_PLAN, again] }))], { dialog: approving(seen) });
-  const button = page.buttons.find(found => found.dataset.aiRun === 'again_unmatched');
-  assert.deepEqual([button.textContent, button.disabled, page.buttons.at(-1).disabled], ['Search again', false, true]);
-  assert.equal(page.runs.lines.at(-1), 'Search again, albums not found: 7 albums can be searched again, about $0.15 to $0.50 each (a guess until it has run).');
-  await button.listeners.get('click')({ currentTarget: button });
+  const page = await enhancementTab([ok(research({ doubtful_matches: true }))], { dialog: approving(seen) });
+  await page.click(page.at('ai-rest', 'doubtful_matches'));
+  assert.equal(seen[0].title, 'Search the rest: albums not surely matched');
+  assert.match(seen[0].description, /12 wait: about \$1\.80 to \$6\.00 for all/);
+  assert.match(seen[0].contentHtml, /name="item_limit" min="1" max="12"[^>]*value="12"/);
+  assert.match(seen[0].contentHtml, /name="cost_limit_usd" min="17"[^>]*value="23"/);
+  assert.deepEqual(page.sent, [{ url: '/admin/server/ai-runs', method: 'POST', csrf: 'csrf-1', body: { kind: 'albums', item_limit: 12, cost_limit_usd: 23, group: 'doubtful_matches' } }]);
+
+  const values = { item_limit: '0', cost_limit_usd: '23' };
+  const content = { querySelector: selector => ({ value: values[/name="(\w+)"/.exec(selector)[1]] }) };
+  for (const [items, cost] of [['0', '23'], ['1.5', '23'], ['3', '16'], ['3', '']]) {
+    Object.assign(values, { item_limit: items, cost_limit_usd: cost });
+    assert.throws(() => seen[0].onSubmit(content), undefined, `${items} ${cost}`);
+  }
+
+  const cancelled = await enhancementTab([ok(research())]);
+  await cancelled.click(cancelled.at('ai-rest', 'unmatched'));
+  assert.deepEqual([cancelled.sent.length, cancelled.at('ai-rest', 'unmatched').disabled], [0, false]);
+  await cancelled.click(cancelled.at('ai-rest', 'extra_tracks'));
+  assert.equal(cancelled.sent.length, 0, 'a disabled button does nothing');
+
+  const genres = await enhancementTab([ok(research({ genres: true, plans: [...PLANS.filter(plan => plan.kind !== 'genres'), planned('genres', 3)] }))], { dialog: approving([]) });
+  await genres.click(genres.at('ai-rest', 'genres'));
+  assert.deepEqual(genres.sent.map(({ body }) => body), [{ kind: 'genres', item_limit: 3, cost_limit_usd: 19 }]);
+});
+
+test('searching again is a run of its own, and never part of searching the rest', async () => {
+  const seen = [];
+  const groups = { ...GROUPS, unmatched: group(0, { albums: 9, albums_searched: 9, again: 7 }) };
+  const page = await enhancementTab([ok(research({ groups, plans: [...PLANS.filter(plan => plan.kind !== 'again_unmatched'), planned('again_unmatched', 7)] }))], { dialog: approving(seen) });
+  assert.deepEqual([page.at('ai-rest', 'unmatched').disabled, page.at('ai-run', 'again_unmatched').disabled], [true, false]);
+  await page.click(page.at('ai-run', 'again_unmatched'));
   assert.match(seen[0].description, /^Asks once more about albums that were searched before/);
   assert.deepEqual(page.sent.map(({ body }) => body), [{ kind: 'again_unmatched', item_limit: 7, cost_limit_usd: 21 }]);
+});
+
+test('a started search shows its progress and money, and has the button that stops it', async () => {
+  const run = (kind, state, changes = {}) => ({ kind, state, item_limit: 12, items: 12, finished: 3, cost_limit_usd: 20, used_usd: 1.5, ...changes });
+  const page = await enhancementTab([ok(research({ runs: [run('albums', 'running', { held_usd: 6.2 }), run('new_albums', 'running', { items: 1, finished: 1 }), run('tags', 'limit_reached'), run('cover_check', 'done')] }))]);
+  assert.deepEqual(page.runs(), ['Search albums: 3 of 12 albums done, $1.50 of $20.00 used. The question being asked can cost up to $6.20 more.',
+    'Search new albums: 1 of 12 albums done, $1.50 of $20.00 used.', 'Look up tags: 3 of 12 tags done, $1.50 of $20.00 used. Stopped at its limit. 9 not asked about.',
+    'cover check: 3 of 12 items done, $1.50 of $20.00 used. Finished.']);
+  assert.deepEqual(page.runRows().map(row => /data-ai-stop="(\w+)"/.exec(row.html)?.[1]), ['albums', 'new_albums', undefined, undefined]);
+  assert.equal(page.at('ai-new-albums').checked, true);
+  await page.click(tabElement({ dataset: { aiStop: 'albums' } }));
+  await page.change(page.at('ai-new-albums'), false);
+  assert.deepEqual(page.sent.map(({ url, body }) => [url, body]), [['/admin/server/ai-runs/stop', { kind: 'albums' }], ['/admin/server/ai-runs/stop', { kind: 'new_albums' }]]);
+  assert.equal((await enhancementTab([ok(research())])).runText(), 'None yet.');
+});
+
+test('a search says how many albums it left unasked and how many still wait for a free step', async () => {
+  const run = (state, changes = {}) => ({ kind: 'albums', state, item_limit: 25, items: 23, finished: 23, cost_limit_usd: 9, used_usd: 6.5, ...changes });
+  const groups = { ...GROUPS, unmatched: { ...GROUPS.unmatched, free: 2 }, doubtful_matches: { ...GROUPS.doubtful_matches, free: 4 } };
+  const shown = async (runs, changes = {}) => (await enhancementTab([ok(research({ runs, groups, ...changes }))])).runs();
+  const [newest, older] = await shown([run('done'), run('limit_reached', { finished: 19 })]);
+  assert.equal(newest, 'Search albums: 23 of 23 albums done, $6.50 of $9.00 used. Finished. 2 more albums wait for a free step first and are not in this run.');
+  assert.equal(older, 'Search albums: 19 of 23 albums done, $6.50 of $9.00 used. Stopped at its limit. 4 not asked about.');
+  assert.doesNotMatch((await shown([run('done')], { unmatched: false }))[0], /free step/);
+});
+
+const ON = { automatic: true, doubtful_matches: true };
+const SOON = new Date(Date.now() + 3_600_000).toISOString();
+
+test('a group says when its search starts by itself and how far it is, and Start now sends it off', async () => {
+  const shown = first => enhancementTab([ok(research({ ...ON, first_runs: firstRuns({ doubtful_matches: { ...NOT_RUN, ...first } }) }))]);
+  const page = await shown({ state: 'scheduled', starts_at: SOON });
+  assert.match(page.text('ai-why', 'doubtful_matches'), /^Starts by itself .*\d.*\. Search again: nothing was searched yet\.$/);
+  const start = page.at('ai-rest', 'doubtful_matches');
+  assert.deepEqual([start.textContent, start['aria-label'], start.disabled], ['Start now', 'Start now, albums not surely matched', false]);
+  await page.click(start);
+  assert.deepEqual(page.sent.map(({ url, body }) => [url, body]), [['/admin/server/ai-first-runs', { group: 'doubtful_matches' }]]);
+  assert.match((await shown({ state: 'scheduled', starts_at: '2026-01-01T00:00:00+00:00' })).text('ai-why', 'doubtful_matches'), /^Starts by itself within a minute\./);
+
+  const running = await shown({ state: 'running', items: 412, finished: 120, used_usd: 18.4 });
+  assert.match(running.text('ai-why', 'doubtful_matches'), /^Searching now: 120 of 412 albums, \$18\.40 spent\. Switch Search off to stop it\./);
+  assert.equal(running.at('ai-rest', 'doubtful_matches').disabled, true);
+  const stopped = await shown({ state: 'stopped', items: 12, finished: 3, used_usd: 3 });
+  assert.deepEqual([stopped.at('ai-rest', 'doubtful_matches').textContent, stopped.at('ai-rest', 'doubtful_matches').disabled], ['Search the rest', false]);
+  assert.match(stopped.text('ai-why', 'extra_tracks'), /^Switched on, its search starts by itself an hour later\. /);
+  assert.match(page.text('ai-automatic'), /^A group switched on starts its first search by itself an hour later\./);
+  assert.match((await enhancementTab([ok(research())])).text('ai-automatic'), /^Nothing starts by itself on this server\./);
+});
+
+test('a switch saves only itself, and a failed save shows the stored setting and says so', async () => {
+  const page = await enhancementTab([ok(research({ enabled: false })), ok(research())], { saved: ok({ enabled: true }) });
+  await page.change(page.at('ai-enabled'), true);
+  assert.deepEqual(page.sent, [{ url: '/admin/server/album-research', method: 'PUT', csrf: 'csrf-1', body: { enabled: true } }]);
+  assert.equal(page.at('album-research-unmatched').disabled, false);
+  assert.equal(page.at('ai-rest', 'unmatched').disabled, false);
+
+  for (const [name, attribute] of [['extra_tracks', 'album-research-extra'], ['second_search', 'album-research-second-search']]) {
+    const one = await enhancementTab([ok(research()), ok(research({ [name]: true }))], { saved: ok({ [name]: true }) });
+    await one.change(one.at(attribute), true);
+    assert.deepEqual([one.sent.map(({ body }) => body), one.at(attribute).checked], [[{ [name]: true }], true]);
+  }
+  const failing = await enhancementTab([ok(research())], { saved: { ok: false, status: 503, json: async () => ({ detail: 'Not saved.' }) } });
+  await failing.change(failing.at('album-research-doubtful'), true);
+  assert.deepEqual([failing.at('album-research-doubtful').checked, failing.text('album-research-error')], [false, 'Not saved.']);
+});
+
+test('a failure is said, brought into view and kept while the tab is read anew', async () => {
+  const failed = await enhancementTab([{ ok: false, status: 503, json: async () => ({ detail: 'Unavailable now.' }) }]);
+  assert.equal(failed.text('album-research-error'), 'Unavailable now.');
+  const page = await enhancementTab([ok(research())], { saved: { ok: false, status: 409, json: async () => ({ detail: 'Nothing was started.' }) }, dialog: approving([]) });
+  await page.click(page.at('ai-rest', 'unmatched'));
+  assert.deepEqual([page.text('album-research-error'), page.at('album-research-error').wasShown, page.at('ai-rest', 'unmatched').disabled], ['Nothing was started.', true, false]);
+});
+
+test('switching new albums on asks for limits, and nothing is sent when that is cancelled', async () => {
+  const seen = [];
+  const on = research({ automatic: true });
+  const page = await enhancementTab([ok(on)], { dialog: approving(seen) });
+  assert.deepEqual([page.at('ai-new-albums').disabled, page.text('ai-why', 'new_albums')], [false, null]);
+  await page.change(page.at('ai-new-albums'), true);
+  assert.deepEqual(page.sent.map(({ body }) => body), [{ kind: 'new_albums', item_limit: 20, cost_limit_usd: 27 }]);
+  const cancelled = await enhancementTab([ok(on)]);
+  await cancelled.change(cancelled.at('ai-new-albums'), true);
+  assert.deepEqual([cancelled.sent.length, cancelled.at('ai-new-albums').checked], [0, false]);
 });

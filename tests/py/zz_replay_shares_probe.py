@@ -139,7 +139,13 @@ def test_saves_beside_the_pass(monkeypatch):
         by_artist[row["artist_id"]].append(row)
     pairs = [rows[:2] for rows in by_artist.values() if len(rows) >= 3][:21]
     assert len(pairs) >= 12, len(pairs)
-    taken = {row["id"] for pair in pairs for row in pair}
+    # Five more pairs for each turn of ten albums that all change.
+    used = {row["id"] for pair in pairs for row in pair}
+    more = [rows[place:place + 2] for rows in ([row for row in found if row["id"] not in used] for found in by_artist.values())
+            for place in range(0, len(rows) - 1, 2)][:45]
+    assert len(more) == 45, len(more)
+    pairs_of_ten = [more[place:place + 5] for place in range(0, 45, 5)]
+    taken = used | {row["id"] for pair in more for row in pair}
     others = [row for row in albums if row["id"] not in taken]
     ordinary, unchanged = others[0], [row["id"] for row in others[1:1501]]
     turn = [0]
@@ -191,9 +197,18 @@ def test_saves_beside_the_pass(monkeypatch):
             _record(db, main["library_id"], main, bonus)
             mark(db, [main["id"], bonus["id"]])
         beside("pass after a join" if n else None, one_join)
+    for n, five in enumerate(pairs_of_ten):
+        at_once = (10, 4, 2)[n % 3]
+        monkeypatch.setattr(album_separation_drain, "LOCKED_ALBUMS", at_once, raising=False)
+
+        def five_joins(db):
+            for main, bonus in five:
+                _record(db, main["library_id"], main, bonus)
+            mark(db, [row["id"] for pair in five for row in pair])
+        beside(f"pass over ten changing albums, {at_once} at once", five_joins)
     for n in range(6):
         beside("pass with nothing to change" if n else None, lambda db: mark(db, unchanged))
     with isolatedPostgres._connect(SETUP) as db:
         applied = db.execute("select count(*) as n from library.album_bonus_joins where applied_at is not null").fetchone()["n"]
-    out.write(f"{TREE} round {ROUND}: joins applied {applied} of {len(pairs)}\n")
-    assert applied >= len(pairs), applied
+    out.write(f"{TREE} round {ROUND}: joins applied {applied} of {len(pairs) + len(more)}\n")
+    assert applied >= len(pairs) + len(more), applied

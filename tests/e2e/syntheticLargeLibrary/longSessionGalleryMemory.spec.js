@@ -17,22 +17,17 @@ const LIVE = {
 const BUNDLE = 'runtime-bundle.js';
 const TREE = 'navigation-tree.js';
 const BEFORE_FIX = path.join(ROOT, 'tests', 'e2e', 'first-page-before-fix', TREE);
-// Which parts are main's; [bundle] is part of [js].
+// Which parts are main's; [bundle] is part of [js], [scripts] is every other script the two have in common.
 const VERSIONS = {
   a_main: { css: true, js: true, bundle: true, templates: true },
   b_d2: {},
   // The control: Delivery 2 as it was before its text segmenter waited for the first path that is cut.
   b_before_fix: { beforeFix: true },
-  c_main_css: { css: true },
-  d_main_html: { templates: true },
-  e_main_bundle: { bundle: true },
+  f_main_scripts: { scripts: true },
+  g_main_scripts_and_bundle: { scripts: true, bundle: true },
+  h_main_css_and_html: { css: true, templates: true },
 };
-const ROUNDS = 20;
-const TRACED = 6;
-const PAGE_CATEGORIES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink', 'loading', 'v8',
-  'disabled-by-default-v8.compile', 'blink.user_timing'];
-const SPANS = ['ParseHTML', 'ParseAuthorStyleSheet', 'UpdateLayoutTree', 'Layout', 'PrePaint', 'Paint', 'EvaluateScript',
-  'v8.compile', 'v8.run', 'FunctionCall', 'MajorGC', 'MinorGC', 'RunTask'];
+const ROUNDS = 25;
 
 function filesUnder(directory) {
   return new Map(fs.readdirSync(directory, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
@@ -48,31 +43,6 @@ function median(values) {
   return !sorted.length ? null : sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-function events(buffer) {
-  const parsed = JSON.parse(buffer.toString('utf8'));
-  return parsed.traceEvents || parsed;
-}
-
-// The page's main thread up to its DOMContentLoaded: how long each kind of work took, in ms.
-function pageWork(all) {
-  const parsing = new Map();
-  for (const event of all) {
-    if (event.name === 'ParseHTML' && event.ph === 'X') {
-      const thread = `${event.pid}:${event.tid}`;
-      parsing.set(thread, (parsing.get(thread) || 0) + event.dur);
-    }
-  }
-  const [thread] = [...parsing].sort((left, right) => right[1] - left[1])[0] || [];
-  const mine = all.filter((event) => `${event.pid}:${event.tid}` === thread);
-  const loaded = Math.max(...mine.filter((event) => event.name === 'domContentLoadedEventEnd').map((event) => event.ts));
-  const work = {};
-  for (const name of SPANS) {
-    const spans = mine.filter((event) => event.ph === 'X' && event.name === name && event.ts <= loaded);
-    work[name] = [Math.round(spans.reduce((sum, event) => sum + event.dur, 0) / 100) / 10, spans.length];
-  }
-  return work;
-}
-
 test.use({ longTaskEvidence: false, readsCoverBytes: false });
 
 test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounded cover objects', async ({
@@ -84,6 +54,9 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
   const show = (parts) => {
     for (const [part, directory] of Object.entries(LIVE)) {
       const wanted = new Map(parts[part] ? main[part] : own[part]);
+      if (part === 'js' && parts.scripts) {
+        for (const [file, content] of main.js) if (file !== BUNDLE && wanted.has(file)) wanted.set(file, content);
+      }
       if (part === 'js' && !parts.js) wanted.set(BUNDLE, (parts.bundle ? main : own).js.get(BUNDLE));
       // A style file only Delivery 2 has stays as an empty one while its page still asks for it.
       if (part === 'css' && parts.css && !parts.templates) {
@@ -100,46 +73,49 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
     }
   };
   // Every load is the first one of a browser process just started, as a visit's first page is.
-  const load = async (categories = null) => {
+  const load = async () => {
     const browser = await playwright[browserName].launch({ ...launchOptions, channel, headless });
     try {
       const session = await freshBrowserSession.create({ browser });
-      if (categories) await browser.startTracing(undefined, { categories });
-      let marks;
-      try {
-        await session.page.goto('/?surface=albums');
-        await session.galleryActions.galleryPage.waitForFirstDecodedVisibleCover({ timeout: 30000 });
-        const covers = await session.galleryActions.galleryPage.readDecodedVisibleCovers();
-        const paint = await session.galleryActions.galleryPage.readFirstGalleryCoverPaint(covers.sources);
-        // parity-check: allow-read-only-measurement-evaluate -- reads the browser's own timings
-        marks = await session.page.evaluate(async () => {
-          const buffered = (type) => new Promise((resolve) => {
-            const found = [];
-            new PerformanceObserver((list) => found.push(...list.getEntries())).observe({ type, buffered: true });
-            setTimeout(() => resolve(found), 60);
-          });
-          const frames = await buffered('long-animation-frame');
-          const nav = performance.getEntriesByType('navigation')[0];
-          const files = performance.getEntriesByType('resource').filter((entry) => entry.name.includes('/static/'));
-          const css = files.filter((entry) => entry.name.includes('.css'));
-          const bundle = files.find((entry) => entry.name.includes('/runtime-bundle.js'));
-          const end = (rows) => Math.max(0, ...rows.map((entry) => entry.responseEnd));
-          return {
-            version: new URL(bundle.name).search, htmlBytes: nav.decodedBodySize,
-            cssBytes: css.reduce((sum, entry) => sum + entry.decodedBodySize, 0), bundleBytes: bundle.decodedBodySize,
-            requests: files.length, firstByte: nav.responseStart, htmlEnd: nav.responseEnd, cssEnd: end(css),
-            bundleEnd: bundle.responseEnd, domInteractive: nav.domInteractive,
-            domContentLoaded: nav.domContentLoadedEventEnd,
-            firstPaint: performance.getEntriesByName('first-paint')[0]?.startTime ?? null,
-            firstLayoutStart: frames[0]?.styleAndLayoutStart || null,
-            firstLayoutMs: frames[0]?.styleAndLayoutStart
-              ? frames[0].startTime + frames[0].duration - frames[0].styleAndLayoutStart : null,
-          };
+      const devtools = await session.context.newCDPSession(session.page);
+      // A system without a clock of processor time gives the tasks' plain duration instead, and each load says so.
+      const clock = await devtools.send('Performance.enable', { timeDomain: 'threadTicks' }).then(() => 'processor',
+        () => devtools.send('Performance.enable').then(() => 'plain'));
+      await session.page.goto('/?surface=albums', { waitUntil: 'domcontentloaded' });
+      // The work of the page's main thread up to here, in ms: by the processor's clock, waiting for a busy machine is not in it.
+      const { metrics } = await devtools.send('Performance.getMetrics');
+      const spent = Object.fromEntries(metrics.map(({ name, value }) => [name, value * 1000]));
+      await session.galleryActions.galleryPage.waitForFirstDecodedVisibleCover({ timeout: 30000 });
+      const covers = await session.galleryActions.galleryPage.readDecodedVisibleCovers();
+      const paint = await session.galleryActions.galleryPage.readFirstGalleryCoverPaint(covers.sources);
+      // parity-check: allow-read-only-measurement-evaluate -- reads the browser's own timings
+      const marks = await session.page.evaluate(async () => {
+        const buffered = (type) => new Promise((resolve) => {
+          const found = [];
+          new PerformanceObserver((list) => found.push(...list.getEntries())).observe({ type, buffered: true });
+          setTimeout(() => resolve(found), 60);
         });
-        marks.cover = paint?.renderTime ?? null;
-      } finally {
-        if (categories) marks = { marks, trace: events(await browser.stopTracing()) };
-      }
+        const frames = await buffered('long-animation-frame');
+        const nav = performance.getEntriesByType('navigation')[0];
+        const files = performance.getEntriesByType('resource').filter((entry) => entry.name.includes('/static/'));
+        const css = files.filter((entry) => entry.name.includes('.css'));
+        const bundle = files.find((entry) => entry.name.includes('/runtime-bundle.js'));
+        const end = (rows) => Math.max(0, ...rows.map((entry) => entry.responseEnd));
+        return {
+          version: new URL(bundle.name).search, htmlBytes: nav.decodedBodySize,
+          cssBytes: css.reduce((sum, entry) => sum + entry.decodedBodySize, 0), bundleBytes: bundle.decodedBodySize,
+          requests: files.length, firstByte: nav.responseStart, htmlEnd: nav.responseEnd, cssEnd: end(css),
+          bundleEnd: bundle.responseEnd, domInteractive: nav.domInteractive,
+          domContentLoaded: nav.domContentLoadedEventEnd,
+          firstPaint: performance.getEntriesByName('first-paint')[0]?.startTime ?? null,
+          firstLayoutStart: frames[0]?.styleAndLayoutStart || null,
+          firstLayoutMs: frames[0]?.styleAndLayoutStart
+            ? frames[0].startTime + frames[0].duration - frames[0].styleAndLayoutStart : null,
+        };
+      });
+      marks.cover = paint?.renderTime ?? null;
+      marks.clock = clock;
+      for (const name of ['TaskDuration', 'ScriptDuration', 'LayoutDuration', 'RecalcStyleDuration']) marks[name] = spent[name];
       return marks;
     } finally {
       await browser.close();
@@ -178,18 +154,9 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       }
     }
     for (const name of names) {
-      const keys = Object.keys(measured[name][0] || {}).filter((key) => key !== 'version');
+      const keys = Object.keys(measured[name][0] || {}).filter((key) => !['version', 'clock'].includes(key));
       print(`median ${name}`, { loads: measured[name].length, versions: new Set(measured[name].map((row) => row.version)).size,
         ...Object.fromEntries(keys.map((key) => [key, Math.round(median(measured[name].map((row) => row[key])) * 10) / 10])) });
-    }
-    const traced = ['a_main', 'b_d2'];
-    for (let round = 0; round < TRACED; round += 1) {
-      for (const name of round % 2 ? [...traced].reverse() : traced) {
-        await attempt(`trace ${name} ${round}`, async () => {
-          await settle(name);
-          print(`work ${name} ${round}`, pageWork((await load(PAGE_CATEGORIES)).trace));
-        });
-      }
     }
   } finally {
     show(VERSIONS.b_d2);

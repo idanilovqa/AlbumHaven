@@ -306,9 +306,14 @@
     let knownPlace = null;
     // Where the list last stood while it was drawn.
     let seenPlace = null;
-    const getStride = () => (
-      horizontal ? Math.min(240, Math.max(1, Number(list.clientWidth) * 0.78)) + 8 : rowStride
-    );
+    // A strip's stride follows its width, which is 0 while it is not drawn: then it keeps the last one, as its place.
+    let stripStride = 9;
+    const getStride = () => {
+      if (!horizontal) return rowStride;
+      const width = Number(list.clientWidth);
+      if (width) stripStride = Math.min(240, Math.max(1, width * 0.78)) + 8;
+      return stripStride;
+    };
     // The list's scroll offset and visible extent along its axis. `reach`: how much of that extent the list mounts.
     // One a page scrolls mounts its whole first screen of rows until it lies a screen below what is seen, then less
     // of it, and past two screens only the overscan: the lists of a long page do not add up, and the rows of one

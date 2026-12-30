@@ -29,6 +29,7 @@ from music_app.services.musicbrainz_one_file import one_file_rows
 from music_app.services.musicbrainz_release_identity import credit_text, names_no_artist
 from music_app.services.musicbrainz_track_order import lengths_agree_in_place, same_track_title, track_length_agrees
 from music_app.services.musicbrainz_waiting_values import shows_waiting
+from music_app.services.placeholder_names import names_nothing
 from music_app.services.release_versions import (
     album_loses_part, is_instrumental, song_loses_part, with_version_words, without_added_marker)
 from music_app.services.shared_songs import duplicate_card_text
@@ -65,6 +66,13 @@ BONUS_DISC_KIND = "bonus_disc_of_album"
 # The release group an album's songs are on by their sound (0955): always waits for approval and writes no file. Its
 # value is the group's id; the queue shows the title.
 SOUND_KIND, SOUND_FIELD = "sound_release", "release"
+
+# A MusicBrainz release album research proposes for the album (0500): its value ends with the release's page.
+# Approved and written, it becomes the album's release as one saved in MusicBrainz Info does.
+# It shares its field with a release found by sound (stored rows and decisions of both name it): the two are told
+# apart by kind alone, never by the field.
+RESEARCH_RELEASE_KIND = "research_release"
+RESEARCH_RELEASE_FIELD = SOUND_FIELD
 
 
 def bonus_disc_value(release_mbid: object, disc_position: object) -> str:
@@ -136,15 +144,15 @@ def is_proposable(field: str, current: object, proposed: object) -> bool:
     if _SPECIAL_PURPOSE.match(proposed):
         return False
     if not _latin_only(current):
-        return not _latin_only(proposed)
+        return not _latin_only(proposed) or _placeholder(field, current)
     own = _letters(unaccented(comparable(current)))
     return (_latin_only(proposed) or not own or _placeholder(field, current)
             or own not in _letters(unaccented(comparable(proposed))))
 
 
 def _placeholder(field: str, value: str) -> bool:
-    """An empty tag, or the placeholders the matcher reads past ("[unknown]", "Unknown Album", "Track 01")."""
-    return is_placeholder("artist" if field in ("artist", "album_artist") else field, value)
+    """An empty tag, or the placeholders the matcher reads past ("[unknown]", "Unknown Album", "Track 01"), in any language."""
+    return is_placeholder("artist" if field in ("artist", "album_artist") else field, value) or names_nothing(field, value)
 
 
 # Marks of another script drawn like a Latin one, by the Latin mark each looks like.
@@ -1263,7 +1271,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     rewritten = set()
 
     def add(field, disc, track, current, proposed, kind=None, remote=None, local=None, extra=False, track_id=None, suite=False,
-            trusted=source != "discogs", read=None):
+            trusted=source == "musicbrainz", read=None):
         # ``read``: the tag as it is compared, where that is not the whole of it (an album title without its edition).
         if (field, disc, track, track_id) in unnamed:
             current = read = ""
@@ -1302,7 +1310,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                          "current_value": str(current or ""), "proposed_value": str(proposed).strip(),
                          "kind": kind or classify(field, current, proposed), "kept": change in exceptions,
                          "source": source, "extra": extra,
-                         "marker": field == "title" and kind is None and source == "musicbrainz"
+                         "marker": field == "title" and kind is None and source != "discogs"
                          and _only_adds_marker(
                              current, str(proposed).strip(), local, remote, listed),
                          # Two tracks at one place: the row names its own.
@@ -1359,7 +1367,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             pairs.append((copy[0], copy[1], local, remote))
     compared_titles = len(pairs)
     local_tracks = list(album.get("tracks") or ())
-    suite_parts = dict(zip(map(id, local_tracks), album_suites(track.get("title") for track in local_tracks)))
+    # "Pista 1" and "Pista 2" are no parts of a suite "Pista".
+    suite_parts = dict(zip(map(id, local_tracks), album_suites(
+        "" if names_nothing("title", track.get("title")) else track.get("title") for track in local_tracks)))
     remote_tracks = [track for medium in album.get("media") or () for track in medium.get("tracks") or ()]
     suite_parts |= dict(zip(map(id, remote_tracks), album_suites(track.get("title") for track in remote_tracks)))
     # A song added to a local part follows the separator its suite's other parts use.
@@ -1397,7 +1407,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         else:
             richer = _richer_discogs_title(album, local, remote)
             add("title", disc, number, local.get("title"), richer or proposed,
-                remote=remote, local=local, track_id=own(local), trusted=source != "discogs" and not richer)
+                remote=remote, local=local, track_id=own(local), trusted=source == "musicbrainz" and not richer)
         credit = _track_credit(remote, album.get("release_credit_parts"))
         if credit != list(remote.get("artist_credit") or []):
             recorded_elsewhere.add((disc, number))
@@ -1508,7 +1518,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         place = (int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0))
         add(proposal["field"], place[0], place[1],
             proposal.get("current_value"), proposal.get("proposed_value"), kind, extra=bool(proposal.get("extra")),
-            track_id=None if tagged.get(place) or not place[1] else files.get(place))
+            track_id=proposal.get("local_track_id") or (None if tagged.get(place) or not place[1] else files.get(place)))
     rewritten |= {(row["disc_number"], row["track_number"], row["current_value"])
                   for row in rows if row["field"] == "title" and row["kind"] == "track_title"}
     review_whole = quality == "ambiguous" or (compared_titles > 0 and len(rewritten) / compared_titles > GUARD_SHARE)

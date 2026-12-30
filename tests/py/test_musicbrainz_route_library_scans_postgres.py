@@ -481,6 +481,93 @@ def _new_album(library) -> None:
     assert answer["new_album"] is True and answer["checked"] in {"stored", "musicbrainz"}
 
 
+# The page of an album, and the source of its tags ----------------------------------------------------------------------
+
+_PAGE, _TAG_SOURCE = f"{_INFO}/web-page", f"{_INFO}/web-page/tag-source"
+_PAGE_URL = "https://www.example.org/releases/info-album"
+# The second title in capitals alone: the page proves the album, and that one change of a tag waits for approval.
+_PAGE_TEXT = ("Info Artist - Info Album\n1. Harbour Lights 3:21\n2. TIDEWATER 3:22\n3. Cold Front 3:23\n"
+              "Label: Lantern Records\n")
+
+
+def _settle_albums(library) -> None:
+    """``settle_maintenance`` for the tables these setups write alone: those with rows of albums, and the counts of corrections.
+    A setup runs twice for each route and library size, and the whole database takes seconds each time."""
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.autocommit = True
+        tables = [row["name"] for row in connection.execute(
+            "select distinct tables.oid::regclass::text as name from pg_class tables"
+            " join pg_namespace schemas on schemas.oid = tables.relnamespace and schemas.nspname = 'library'"
+            " left join pg_attribute columns on columns.attrelid = tables.oid and columns.attname in ('album_key', 'album_id')"
+            " where tables.relkind = 'r' and (columns.attname is not null or tables.relname like 'musicbrainz_correction%')"
+            " order by 1").fetchall()]
+        connection.execute(f"vacuum (analyze) {', '.join(tables)}")
+
+
+def _no_page(library) -> None:
+    """The album has no release, no page, no source of its tags and nothing decided; its page opens from a double."""
+    _unlinked(library)
+    for table in ("web_release_pages", "album_page_requests", "album_tag_sources", "local_album_musicbrainz_correction_decisions"):
+        library.execute(f"delete from library.{table} where album_key = %s", library.info_key)
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        album = connection.execute("select id from library.local_albums where album_key = %s", (library.info_key,)).fetchone()
+    library.corrections().refresh(album_ids=[album["id"]], observed_at=NOW)  # Nothing of an earlier page is left.
+    library.app.state.album_web_page_reader = lambda _url: (_PAGE_TEXT, None)
+
+
+def _without_page(library) -> None:
+    _no_page(library)
+    _settle_albums(library)
+
+
+def _connect_page(library) -> None:
+    assert library.json("PUT", _PAGE, json_body={"album_key": library.info_key, "url": _PAGE_URL}) == {"status": "saved"}
+
+
+def _with_page(library) -> None:
+    _no_page(library)
+    _connect_page(library)
+    _settle_albums(library)
+
+
+def _read_identity(library) -> None:
+    answer = library.json("GET", _INFO, query={"album_key": library.info_key})
+    assert [resource["url"] for resource in answer["resources"]] == [_PAGE_URL], answer
+
+
+def _read_page(library) -> None:
+    answer = library.json("GET", _PAGE, query={"album_key": library.info_key})
+    assert (answer["connected"]["url"], [resource["url"] for resource in answer["resources"]]) == (_PAGE_URL, [_PAGE_URL]), answer
+
+
+def _verify_page(library) -> None:
+    answer = library.json("POST", f"{_PAGE}/verify", json_body={"album_key": library.info_key, "url": _PAGE_URL})
+    assert (answer["outcome"], answer["proves_album"]) == ("fits", True), answer
+
+
+def _paste_page(library) -> None:
+    answer = library.json("POST", f"{_PAGE}/paste", json_body={
+        "album_key": library.info_key, "url": _PAGE_URL, "text": _PAGE_TEXT})
+    assert answer == {"status": "saved", "message": None}
+
+
+def _connect_and_take_off(library) -> None:
+    """Both things the route does: the page is connected, and then taken off, which queues the album for a new look."""
+    _connect_page(library)
+    assert library.json("PUT", _PAGE, json_body={"album_key": library.info_key, "refuse": _PAGE_URL}) == {"status": "saved"}
+
+
+def _read_tag_source(library) -> None:
+    answer = library.json("GET", _TAG_SOURCE, query={"album_key": library.info_key, "source": "web", "reference": _PAGE_URL})
+    assert answer["can"] is True and answer["fit"]["files"] == len(INFO_TRACKS), answer
+
+
+def _save_tag_source(library) -> None:
+    answer = library.json("PUT", _TAG_SOURCE, json_body={
+        "album_key": library.info_key, "source": "web", "reference": _PAGE_URL})
+    assert answer["status"] == "saved" and answer["approved"] >= 1, answer
+
+
 # Files ---------------------------------------------------------------------------------------------------------------
 
 def _history_undo(library) -> None:
@@ -600,6 +687,15 @@ GROUPS = {
         "py:routes/musicbrainz_corrections_asgi.py#get_convert_plan": (_nothing, _convert_plan),
         "py:routes/musicbrainz_corrections_asgi.py#undo_written_cue": (_written_cue, _undo_cue),
         "py:routes/api_wave_a_asgi_routes.py#utilities_combine_album_folders": (_combinable, _combine),
+    },
+    "album_page": {
+        "py:routes/musicbrainz_album_info_asgi.py#read_album_identity": (_with_page, _read_identity),
+        "py:routes/musicbrainz_album_info_asgi.py#read_album_web_page": (_with_page, _read_page),
+        "py:routes/musicbrainz_album_info_asgi.py#verify_album_web_page": (_without_page, _verify_page),
+        "py:routes/musicbrainz_album_info_asgi.py#paste_album_web_page": (_without_page, _paste_page),
+        "py:routes/musicbrainz_album_info_asgi.py#save_album_web_page": (_without_page, _connect_and_take_off),
+        "py:routes/musicbrainz_album_info_asgi.py#read_album_tag_source": (_with_page, _read_tag_source),
+        "py:routes/musicbrainz_album_info_asgi.py#save_album_tag_source": (_with_page, _save_tag_source),
     },
     "series": {"py:routes/api_read_asgi_routes.py#series_tree": (_nothing, _series_tree)},
 }
@@ -744,6 +840,7 @@ def test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_productio
                 counts = _measure(library, setup, request)
             except Exception:  # the other routes of the group are still measured
                 failures.append(f"{interaction_id} at {album_count} albums:\n{traceback.format_exc()}")
+                print(failures[-1], flush=True)  # Also told when the run is cut short.
                 continue
             results[album_count][interaction_id] = counts
             print(f"{interaction_id} at {album_count} albums: scanned_rows={counts.scanned_rows} "

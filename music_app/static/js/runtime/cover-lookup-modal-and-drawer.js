@@ -3215,12 +3215,14 @@ function renderCoverLookupDrawer({
     ? Math.max(Number(counts.finished_count || 0), loadedTerminalCount)
     : loadedTerminalCount) + musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length
     - musicBrainzActiveCount;
-  // A preview move that needs the server owner counts as one more notification (owner, 11-10).
-  const attentionCount = typeof getPreviewMoveAttentionCount === 'function' ? getPreviewMoveAttentionCount() : 0;
+  // A preview move that needs the server owner counts as one more notification (owner, 11-10); so does an AI key.
+  const attentionCount = (typeof getPreviewMoveAttentionCount === 'function' ? getPreviewMoveAttentionCount() : 0)
+    + (typeof getAiNoticeCount === 'function' ? getAiNoticeCount() : 0);
   const badgeCount = (hasAuthoritativeCounts
     ? Math.max(Number(counts.total_count || 0), tasks.length)
     : tasks.length) + attentionCount + musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length;
   const musicBrainzCards = document.getElementById('musicbrainz-lookup-cards');
+  const aiNoticeCards = typeof getAiNoticeCardsHtml === 'function' ? getAiNoticeCardsHtml() : '';
   if (summary) {
     summary.textContent = [
       attentionCount ? 'Needs your attention' : '',
@@ -3244,9 +3246,9 @@ function renderCoverLookupDrawer({
   }
   if (musicBrainzCards) {
     musicBrainzCards.hidden = !state.coverLookup.drawerOpen
-      || !(musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length);
+      || !(musicBrainzBatches.length + musicBrainzWrites.length + matcherNotices.length || aiNoticeCards);
     // Repainted only when a card changed, so a pressed or focused card survives cover polling.
-    const markup = musicBrainzCards.hidden ? '' : matcherNotices.map(buildMusicBrainzMatcherNoticeCardHtml).join('')
+    const markup = musicBrainzCards.hidden ? '' : aiNoticeCards + matcherNotices.map(buildMusicBrainzMatcherNoticeCardHtml).join('')
       + musicBrainzWrites.map(buildMusicBrainzWriteCardHtml).join('')
       + musicBrainzBatches.map(buildMusicBrainzLookupCardHtml).join('');
     if (renderedMusicBrainzCardMarkup !== markup) {
@@ -3286,7 +3288,7 @@ function renderCoverLookupDrawer({
                 <span class="cover-lookup-task-loading-line"></span>
               </span>
             </div>`
-          : musicBrainzBatches.length
+          : musicBrainzBatches.length || aiNoticeCards
             ? ''
             : '<div class="cover-lookup-drawer-empty">You\'re not looking for anything at the moment. Search for specific album art to see notifications.</div>';
       state.coverLookup.drawerRenderedTerminalSignatures = {};

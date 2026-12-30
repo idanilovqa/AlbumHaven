@@ -15,7 +15,7 @@ function loadContext({ item, responses = {} } = {}) {
   const requests = [];
   const renders = [];
   const context = {
-    console,
+    console, URL,
     ButtonComponent,
     state: { utility: { problematicFiles: item ? [item] : [], selectedProblematicKey: item?.key || '' } },
     document: { querySelector: () => null },
@@ -38,6 +38,10 @@ function loadContext({ item, responses = {} } = {}) {
     'music_app/static/js/runtime/markup-format-helpers.js',
     'music_app/static/js/runtime/alert-components.js',
     'music_app/static/js/runtime/compact-data-table.js',
+    'music_app/static/js/runtime/album-details-components.js',
+    'music_app/static/js/runtime/album-research.js',
+    'music_app/static/js/runtime/album-page-link.js',
+    'music_app/static/js/runtime/musicbrainz-album-info.js',
     'music_app/static/js/runtime/utility-list-builders.js',
     'music_app/static/js/runtime/player-and-waveform.js',
   ]) {
@@ -393,7 +397,7 @@ function loadGalleryStatus({ owner = true, artists = [] } = {}) {
   const requests = [];
   let renders = 0;
   const context = {
-    console,
+    console, URL,
     ButtonComponent: require('../../../music_app/static/js/button-component.js'),
     state: { status: { allowed_actions: owner ? { 'catalogue.enrichment.request': true } : {} } },
     virtualGrid: { render: () => { renders += 1; } },
@@ -529,7 +533,7 @@ test('a changed artist status reloads the Gallery view so its links and pills up
   const shown = ['Aina'];
   const reloads = [];
   const context = {
-    console,
+    console, URL,
     state: { status: { allowed_actions: { 'catalogue.enrichment.request': true } } },
     virtualGrid: { render: () => {} },
     refreshCurrentViewAfterBackgroundCompletion: async () => { reloads.push('view'); return true; },
@@ -806,6 +810,18 @@ test('an album of one file holding a whole release suggests splitting it', () =>
   assert.doesNotMatch(html, /utility-detected-actions|musicbrainz\.org/, 'the release page is the header\'s to link');
 });
 
+test('a web page that is the album with a difference says so, and shows where each track begins in joined files', () => {
+  const { context } = loadContext();
+  const page = { url: 'https://pages.example/amber', site: 'pages.example', kind: 'missing', note: '2 tracks of 9 missing.', tracks: [] };
+  const missing = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Missing tracks'], musicbrainz_web_match: page });
+  assert.match(missing, /MusicBrainz lacks this album; .*https:\/\/pages\.example\/amber.* has it\. 2 tracks of 9 missing\.<\/p>/);
+  assert.doesNotMatch(missing, /utility-detected-table/);
+  const track = (title, file, start_s) => ({ title, file, file_disc: 1, start_s, length_s: 200 });
+  const joined = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['File split suggested'], musicbrainz_web_match: { ...page,
+    kind: 'joined', note: '3 tracks in 2 files.', tracks: [track('Dawn <1>', 1, 0), track('Harbor', 1, 200), track('Engine', 2, 0)] } });
+  assert.ok(joined.includes('Dawn &lt;1&gt;') && joined.includes('3:20') && joined.includes('3 tracks in 2 files.'));
+});
+
 test('an edition MusicBrainz lacks says where it is known', () => {
   const { context } = loadContext();
   const reasons = ['MBID: Edition missing on MusicBrainz'];
@@ -902,6 +918,57 @@ test('two halves of one disc say the album holds part of it and name the rest', 
     disc_number: 1, total_discs: 1, others: [{ album_key: 'a::b', title: 'B', disc_number: 1 },
                                              { album_key: 'a::c', title: 'C', disc_number: 1 }] } });
   assert.match(three, /the rest of it is your albums &quot;B&quot; and &quot;C&quot;\. No album/);
+});
+
+test('an album research could not settle shows its label, what was found and what could replace it', () => {
+  const { context } = loadContext();
+  const research = { asked_state: null, verdict: 'not_found', searches: 1, reason: 'No page lists it.', check_note: null, pages: [], related: [],
+    replacements: [{ url: 'https://example.org/box', artist: 'Amberline', title: 'Box', year: 2001 }] };
+  const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Album not found'], musicbrainz_research: research });
+
+  assert.match(html, /Not found on the web after 1 web search\. No page with its songs was found\..*No page lists it\..*Could replace it: .*Amberline - Box \(2001\)/s);
+  assert.doesNotMatch(html, /role="table"|Related pages/);
+  assert.equal(context.musicBrainzLabelSeverity('MBID: Album not found'), 'error');
+  assert.equal(context.musicBrainzLabelSeverity('MBID: Match not confirmed'), 'warning');
+  assert.match(context.buildMusicBrainzLabelRowHtml({ problem_reasons: ['MBID: Match not confirmed'] }), /MBID: Match not confirmed/);
+});
+
+const fit = (extra = {}) => ({ title: 'Infancy', artist: 'Amberline', files: 7, listed: 11, same: 3, by_title: 0,
+  apart: [{ title: 'Paper Lanterns', seconds: 73 }], apart_count: 1, has_lengths: true, from_search: false, ...extra });
+const note = (extra = {}) => ({ asked_state: null, verdict: 'not_sure', searches: 16, provider: 'claude', reason: 'A review names several demos.', check_note: null,
+  pages: [], related: [], replacements: [], ...extra });
+
+test('pages with part of an unproven album are rows with what fits and what does not', () => {
+  const { context } = loadContext();
+  const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Match not confirmed'], musicbrainz_research: note({ pages: [
+    { url: 'https://amberline.bandcamp.com/album/infancy', site: 'Bandcamp', icon: '/static/images/icons/bandcamp-button-circle-aqua-64.png', fit: fit() },
+    { url: 'http://wiki.example/a', site: 'wiki.example', fit: fit({ title: null, artist: null, same: 0, by_title: 6, apart: [], apart_count: 0, listed: 6, has_lengths: false }) },
+    { url: 'https://uploads.example/a', site: 'uploads.example', fit: fit({ title: null, artist: null, listed: null, same: 5, by_title: 1, apart: [], apart_count: 0, from_search: true }) },
+  ], related: [{ url: 'https://band.example/', site: 'band.example' }, { url: 'https://b.example/', site: 'b.example' }] }) });
+  const text = html.replace(/<\/(?:p|span|strong|small|div|a)>/g, '\n').replace(/<[^>]+>/g, '').replace(/\s*\n\s*/g, '\n');
+
+  assert.match(text, /No certain match after 16 web searches\. The pages below have part of the album\.\nClaude: A review names several demos\./);
+  assert.match(text, /Amberline - Infancy\nBandcamp\n3 of 7 songs with your lengths\n“Paper Lanterns” differs by 1:13\n3 titles not on it\n7 other titles on it/);
+  assert.match(text, /on it\nTrack list\nwiki\.example\n6 of 7 songs by title\nIt gives no lengths\n1 title not on it\n/);
+  assert.match(text, /Single songs\nuploads\.example\n5 of 7 songs with your lengths\n1 more by title\nIt has single songs, not the album\nSeen only in a search result/);
+  assert.match(text, /Related pages:\nband\.example\nb\.example/);
+  assert.equal(html.match(/<span class="utility-detail-meta-value"><a /g).length, 2, 'each page is an indented line of its own');
+  assert.doesNotMatch(text, /did not open|Looked at/i);
+  assert.match(html, /<a class="ui-text-link[^>]*href="https:\/\/amberline\.bandcamp\.com\/album\/infancy"/);
+  assert.match(html, /<a class="album-details-service-link album-details-service-link--web"[^>]*title="Bandcamp"><img [^>]*bandcamp-button/);
+  assert.match(html, /<a class="ui-text-link[^>]*href="https:\/\/uploads\.example\/a"[^>]*>Single songs</);
+  // It informs only.
+  assert.doesNotMatch(html, /<button|<input|data-apply/);
+});
+
+test('text of a page in the note is never markup, and a doubted match says so', () => {
+  const { context } = loadContext();
+  const html = context.buildAlbumResearchNoteHtml(note({ asked_state: 'release', searches: 0, reason: '<img src=x>', pages: [
+    { url: 'javascript:alert(1)', site: '<b>x</b>', fit: fit({ title: '<i>t</i>', apart: [{ title: '<u>s</u>', seconds: 5 }] }) }] }));
+
+  assert.match(html, /It is not certain that the match is right\. The page below has part of the album\./);
+  assert.doesNotMatch(html, /<img|<b>|<i>|<u>|javascript:/);
+  assert.equal(context.buildAlbumResearchNoteHtml(null), '');
 });
 
 test('an album MusicBrainz has no release of says so in one line, with Discogs when it has the album', () => {

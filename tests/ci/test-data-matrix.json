@@ -78703,6 +78703,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a release found by research shows why and its pages under the change, inside its cell",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a release found by research shows why and its pages under the change, inside its cell"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "R4: holding a row selects it, a click adds another, the top pair relabels in place and × resets it",
     "profile": null,
     "setupScope": "suite",
@@ -89301,6 +89316,66 @@
       "a second artbox with three covers shows its own stack beside the album cover stack"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumAdditionalArtbox.spec.js",
+    "case": "badges of other sites stay inside a 288px cover column, a long name cut short, and the cover square",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "badges of other sites stay inside a 288px cover column, a long name cut short, and the cover square"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumAdditionalArtbox.spec.js",
+    "case": "badges of other sites stay inside a 140px cover column, a long name cut short, and the cover square",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "badges of other sites stay inside a 140px cover column, a long name cut short, and the cover square"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumAdditionalArtbox.spec.js",
+    "case": "release link icons are 16px whatever their picture's size, and the covers fill their artboxes on the web",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "release-link-icons-16px-and-covers-fill-artboxes-web"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumAdditionalArtbox.spec.js",
+    "case": "release link icons are 16px whatever their picture's size, and the covers fill their artboxes on the phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "release-link-icons-16px-and-covers-fill-artboxes-phone"
+    ],
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",

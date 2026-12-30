@@ -84,6 +84,8 @@
       "js/runtime/save-fold-decisions.js",
       "js/runtime/optimistic-artist-tree.js",
       "js/runtime/musicbrainz-lookups.js",
+      "js/runtime/album-research.js",
+      "js/runtime/album-page-link.js",
       "js/runtime/musicbrainz-album-info.js",
       "js/runtime/musicbrainz-corrections.js",
       "js/runtime/edits-queue-filter.js",
@@ -321,6 +323,7 @@
       ],
       "css": [
         "css/admin-members.css",
+        "css/admin-server.css",
         "css/appearance-backgrounds.css",
         "css/gallery-main.css",
         "css/runtime/trigger-anchor.css",
@@ -770,6 +773,7 @@
         "js/runtime/alert-components.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/library-warning-ui.js",
         "js/runtime/session-csrf-fetch.js",
@@ -1336,6 +1340,8 @@
         "js/runtime/album-artbox.js",
         "js/runtime/album-details-cache.js",
         "js/runtime/album-details-components.js",
+        "js/runtime/album-page-link.js",
+        "js/runtime/album-research.js",
         "js/runtime/alert-components.js",
         "js/runtime/android-bridge-client.js",
         "js/runtime/browser-navigation-helpers.js",
@@ -1452,6 +1458,7 @@
       "requires": [
         "js/editor-page.js",
         "js/navigation-tree.js",
+        "js/runtime/album-page-link.js",
         "js/runtime/alert-components.js",
         "js/runtime/android-settings.js",
         "js/runtime/appearance-backgrounds-bridge.js",
@@ -1648,9 +1655,36 @@
       ],
       "hostReads": []
     },
+    "js/runtime/album-research.js": {
+      "requires": [
+        "js/runtime/album-details-components.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/utility-list-builders.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/album-page-link.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/album-details-components.js",
+        "js/runtime/album-research.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/musicbrainz-album-info.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-renderers-and-actions.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/musicbrainz-album-info.js": {
       "requires": [
         "js/button-component.js",
+        "js/runtime/album-page-link.js",
+        "js/runtime/album-research.js",
         "js/runtime/alert-components.js",
         "js/runtime/browser-dialog-helpers.js",
         "js/runtime/markup-format-helpers.js",
@@ -1666,6 +1700,7 @@
         "js/button-component.js",
         "js/path-input.js",
         "js/runtime/album-artbox.js",
+        "js/runtime/album-research.js",
         "js/runtime/album-track-table.js",
         "js/runtime/alert-components.js",
         "js/runtime/browser-dialog-helpers.js",

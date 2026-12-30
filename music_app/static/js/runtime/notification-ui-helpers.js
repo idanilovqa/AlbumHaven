@@ -345,6 +345,71 @@ function syncLibraryWatcherWarning(data = {}) {
   registerFloatingNotification(libraryWatcherWarning, { lane: 'bottom-right' });
 }
 
+// What an admin of the server is told about its AI keys, in the notification panel while it holds and once as a pop-up.
+let aiNotices = [];
+// Each notice shown as a pop-up on this page, and how to take it away while it stands.
+const shownAiNotices = new Map();
+
+function buildAiNoticeHtml(notice, actionsHtml = '') {
+  return buildOnPageAlertHtml({
+    severity: 'info', role: 'status', title: notice.title, message: showLocalTimes(notice.message), actionsHtml,
+  });
+}
+
+function getAiNoticeCardsHtml() {
+  return aiNotices.map(notice => buildAiNoticeHtml(notice)).join('');
+}
+
+function getAiNoticeCount() {
+  return aiNotices.length;
+}
+
+// The same trouble raised again is a new one: its time differs.
+function aiNoticeEvent(notice) {
+  return `${notice.key} ${notice.raised_at}`;
+}
+
+function syncAiNotices(data = {}) {
+  if (!Array.isArray(data.ai_notices)) return;
+  const changed = JSON.stringify(aiNotices) !== JSON.stringify(data.ai_notices);
+  aiNotices = data.ai_notices;
+  if (changed && typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
+  const open = new Set(aiNotices.map(aiNoticeEvent));
+  shownAiNotices.forEach((discard, event) => { if (!open.has(event)) discard(); });
+  aiNotices.filter(notice => !notice.seen).forEach(showAiNotice);
+}
+
+function showAiNotice(notice) {
+  const event = aiNoticeEvent(notice);
+  const layer = document.getElementById('toast-layer');
+  if (!layer || shownAiNotices.has(event)) return;
+  const popUp = document.createElement('div');
+  popUp.className = 'system-warning-notification';
+  popUp.innerHTML = buildAiNoticeHtml(notice, window.ButtonComponent.renderButton({
+    label: 'Dismiss', className: 'on-page-alert__dismiss', attributes: { 'data-ai-notice-dismiss': '1' },
+  }));
+  const discard = () => {
+    unregisterFloatingNotification(popUp);
+    popUp.remove();
+  };
+  shownAiNotices.set(event, discard);
+  popUp.addEventListener('click', clicked => { if (clicked.target.closest('[data-ai-notice-dismiss]')) discard(); });
+  layer.appendChild(popUp);
+  registerFloatingNotification(popUp, {
+    lane: 'bottom-right', onPlaced() { void markAiNoticeSeen(notice.key); },
+  });
+}
+
+async function markAiNoticeSeen(key) {
+  try {
+    await fetch('/admin/server/ai-notices/seen', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key }),
+    });
+  } catch {
+    // Shown once more on a later page then.
+  }
+}
+
 function floatingNotificationSeverity(variant) {
   return variant === 'success' ? 'info' : normalizeAlertSeverity(variant);
 }

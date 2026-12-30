@@ -263,7 +263,8 @@
         "app-form-header",
         "app-form-close",
         "app-form-reading",
-        "app-form-anchored"
+        "app-form-anchored",
+        "app-form-field"
       ],
       "hostClasses": [
         "musicbrainz-lookup-results-dialog",

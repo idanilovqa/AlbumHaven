@@ -205,6 +205,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   // A track whose file sits in another album's folder: moved to its release's own folder once the user names where.
   release_folder: 'Track from a release you don\'t have', album_folder: 'Album in multiple folders',
   // An album held as one file of its whole release, approved from its Split: a split (MP3, disc image), else a CUE sheet.
+  research_release: 'Release found by research',
   one_file_cue: 'Album in one file: CUE sheet', one_file_split: 'Album in one file: split suggested',
   // An album whose songs are separate files in a rare lossless format, approved from its Convert dialog.
   files_convert: 'Album in a rare lossless format: conversion suggested',
@@ -219,15 +220,20 @@ const MUSICBRAINZ_ROW_STATES = Object.freeze({
   applied: 'Applied', written: 'Applied', finished: 'Applied', undone: 'Undone', approved: 'Approved',
   pending: 'Waiting for approval' });
 
-// Where an album's proposals came from: MusicBrainz, or Discogs where MusicBrainz has no release.
+// Where an album's proposals came from: MusicBrainz, Discogs where MusicBrainz has no release, or a web page where
+// neither has one.
 function musicBrainzCorrectionSource(rows) {
-  return rows.some((row) => row.source === 'discogs') ? 'Discogs' : 'MusicBrainz';
+  const named = { web: 'Web page', discogs: 'Discogs' };
+  return rows.map((row) => named[row.source]).find(Boolean) || 'MusicBrainz';
 }
 
 function describeMusicBrainzCorrection(correction, source = 'MusicBrainz') {
   const auto = Number(correction.auto_count || 0);
   const review = Number(correction.review_count || 0);
   const approved = Number(correction.approved_count || 0);
+  if (correction.review_whole && source === 'Web page') {
+    return 'Nothing was applied automatically: review the whole album in Settings → Edits Queue.';
+  }
   if (correction.review_whole) {
     return `Many titles differ from ${source}, so nothing was applied automatically: review the whole album in Settings → Edits Queue.`;
   }
@@ -348,7 +354,8 @@ const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist',
   total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
   cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc', release: 'Release' };
 // A field's name as rows show it; a field without a name of its own reads as words, never as its key.
-const editsQueueFieldLabel = (field) => EDITS_QUEUE_FIELDS[field]
+// A release found by research is told from one found by sound, which has the same field.
+const editsQueueFieldLabel = ({ field, kind }) => (kind === 'research_release' ? 'MusicBrainz release' : EDITS_QUEUE_FIELDS[field])
   || String(field || '').replace(/_/g, ' ').replace(/^./, (first) => first.toUpperCase());
 
 // A kind's pages, waiting for approval first, and their rows.
@@ -605,6 +612,7 @@ function buildEditsQueueSourceHtml(row) {
         href: `https://musicbrainz.org/release/${row.release_mbid}` }),
     row.discogs_release_id && ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon', subject: 'this release',
       href: `https://www.discogs.com/release/${row.discogs_release_id}` }),
+    row.web_page_url && albumResearchLinkHtml(row.web_page_url, row.web_page_url.replace(/^https:\/\/(www\.)?|\/.*$/g, '')),
   ].filter(Boolean);
   return links.length ? `<span class="ui-external-link-list">${links.join('')}</span>` : '';
 }
@@ -617,7 +625,7 @@ const editsQueueCurrentText = (row) => (((row.kind === 'loose_track' || row.fiel
 function buildEditsQueueOrderHtml(row) {
   const moved = new Set(row.members.map((member) => `${member.disc_number}:${member.track_number}`)).size;
   const moves = row.members.map((member) => `<li>${escapeHtml([member.track_number, member.track_title].filter(Boolean).join(' · '))} `
-    + `${escapeHtml(editsQueueFieldLabel(member.field))} `
+    + `${escapeHtml(editsQueueFieldLabel(member))} `
     + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: editsQueueCurrentText(member), to: member.proposed_value })}</li>`).join('');
   return buildCompactDataTableDisclosure({ className: 'edits-queue-order', open: editsQueue.openOrders.has(row.album_key),
     attributes: { 'data-edits-queue-order': row.album_key },
@@ -656,6 +664,13 @@ function buildOneFileChangeHtml(row) {
   const change = window.AlertComponent.buildAlertLabelChangeHtml({ from: 'One file',
     to: `${count} ${row.kind === 'one_file_split' ? 'files' : 'tracks'}` });
   return failed ? `<span class="edits-queue-change">${change}${failed}</span>` : change;
+}
+
+// A release research proposes ("Title (Year) · its page"): the change, why, and the pages that show it.
+function buildResearchReleaseChangeHtml(row) {
+  const title = String(row.proposed_value).replace(/ · https:\S+$/, '');
+  return `${window.AlertComponent.buildAlertLabelChangeHtml({ from: row.current_value || 'No release', to: title })}${
+    buildAlbumResearchEvidenceHtml(row.research || {})}`;
 }
 
 // The format a conversion makes, as its row and dialog name it: the library's "Convert rare lossless formats to".
@@ -814,6 +829,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
       : row.kind === 'release_folder' ? buildFolderChangeHtml(row, 'In a shared folder')
         : row.kind === 'album_folder' ? buildFolderChangeHtml(row, row.move_from || row.current_value)
           : row.kind === 'one_file_cue' || row.kind === 'one_file_split' ? buildOneFileChangeHtml(row)
+            : row.kind === 'research_release' ? buildResearchReleaseChangeHtml(row)
             : row.kind === EDITS_QUEUE_CONVERT_KIND ? buildConvertChangeHtml(row)
               : row.kind === 'sound_release' ? escapeHtml(row.sound?.title || '')
               : buildEditsQueueValuesHtml(row);
@@ -828,7 +844,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
     : row.kind === 'loose_track' ? row.track_title || '' : '');
   // A broken file's row names its track; its change says the rest.
   const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
-    : row.fieldLabel || editsQueueFieldLabel(row.field);
+    : row.fieldLabel || editsQueueFieldLabel(row);
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     busyLabel: editsQueueRowSaving(row) ? 'Saving' : '',
@@ -1997,6 +2013,7 @@ function editsQueuePageRows(page, section) {
   return (page.albums || []).flatMap((album) => (album.rows || []).map((row) => {
     const listed = { ...row, section, album_key: album.album_key, album_title: album.album_title, artist_name: album.artist_name,
       source: album.source, release_mbid: album.release_mbid, discogs_release_id: album.discogs_release_id,
+      web_page_url: album.web_page_url,
       track_count: album.track_count, folder_name: album.folder_name };
     return { ...listed, id: editsQueueRowId(listed) };
   }));

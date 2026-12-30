@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from music_app.services.discogs_metadata import credited_name
-from music_app.services.musicbrainz_correction_kinds import credited_album_artist
+from music_app.services.musicbrainz_correction_kinds import credited_album_artist, paired_tracks, perfect_match
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
 
 SOURCE = "discogs"
@@ -67,3 +67,13 @@ def discogs_pairing(tracks: list[Mapping[str, object]], media: list[Mapping[str,
                 or track_length_agrees(dict(local), dict(remote[place]))):
             return None
     return {"match_quality": "order_exact", "pairing": {}}
+
+
+def is_certain(tracks: list[Mapping[str, object]], release_tracks: object) -> bool:
+    """Whether a Discogs release is certainly the album. Its match stores no certainty, so it is what the comparison takes
+    for certain: exactly the album's tracks at their places, each with its title and its length."""
+    media = discogs_remote({"tracks": release_tracks})["media"]
+    if (pairing := discogs_pairing(tracks, media)) is None:
+        return False
+    album = {"tracks": tracks, "media": media, "pairing": pairing}
+    return perfect_match(album, pairing["match_quality"], paired_tracks(album))

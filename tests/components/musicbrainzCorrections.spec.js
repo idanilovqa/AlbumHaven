@@ -99,6 +99,8 @@ async function mount(page, { width = 1440, height = 900, phone = false } = {}) {
     'music_app/static/js/runtime/problematic-files-virtual-list.js',
     'music_app/static/js/runtime/gallery-main-components.js',
     'music_app/static/js/runtime/album-details-components.js',
+    'music_app/static/js/runtime/album-research.js',
+    'music_app/static/js/runtime/album-page-link.js',
     'music_app/static/js/runtime/musicbrainz-corrections.js',
     'music_app/static/js/runtime/edits-queue-filter.js',
     'music_app/static/js/runtime/trigger-anchor.js',
@@ -257,6 +259,38 @@ test('R4: changes waiting for approval are a table per kind with full album cont
   const lefts = await detail.locator('[data-cdt-column="change"]').filter({ visible: true }).evaluateAll((nodes) =>
     [...new Set(nodes.map((node) => Math.round(node.getBoundingClientRect().left)))]);
   expect(lefts).toHaveLength(1);
+});
+
+test('a release found by research shows why and its pages under the change, inside its cell', async ({ page }, testInfo) => {
+  await mount(page);
+  await showQueue(page, { sections: ['review'], lookups: false });
+  const detail = page.locator('#utility-problematic-detail');
+  await page.evaluate(() => {
+    const proposed = 'Copper Hills (1998) · https://musicbrainz.org/release/00000000-0000-4000-8000-0000000000c9';
+    const row = { section: 'review', album_key: 'copper hills', album_title: 'Copper Hills', artist_name: 'Glass Orchard',
+      field: 'release', disc_number: 0, track_number: 0, current_value: '', proposed_value: proposed, kind: 'research_release',
+      state: 'pending', research: { reason: 'The page lists the same twelve tracks, and every length agrees within two seconds.',
+        sources: [{ url: 'https://pages.example/copper-hills', site: 'pages.example' },
+          { url: 'https://musicbrainz.org/release/00000000-0000-4000-8000-0000000000c9', site: 'musicbrainz.org' }] } };
+    const kind = { kind: 'research_release', albums: 1, rows: 1 };
+    editsQueue.pages['review:research_release'] = { rows: [{ ...row, id: editsQueueRowId(row) }], nextAfter: null };
+    editsQueue.sections.review.push(kind);
+    editsQueue.kinds.push({ ...kind, sections: ['review'] });
+    renderUtilityEditsQueue();
+  });
+  const shown = queueRow(detail, 'every length agrees');
+
+  await expect(shown.locator('[data-cdt-column="field"]')).toHaveText('MusicBrainz release');
+  await expect(shown.locator('[data-cdt-column="change"] .alert-label')).toHaveText('Copper Hills (1998)');
+  await expect(shown.getByRole('link', { name: 'pages.example' })).toBeVisible();
+  await expect(shown.getByRole('button', { name: 'Approve', exact: true })).toBeVisible();
+  // The reason wraps in its own column: nothing runs over the next one.
+  const cell = await shown.locator('[data-cdt-column="change"]').boundingBox();
+  const reason = await shown.locator('[data-cdt-column="change"]').getByText('every length agrees').boundingBox();
+  expect(reason.x + reason.width).toBeLessThanOrEqual(cell.x + cell.width + 1);
+  expect(await shown.locator('[data-cdt-column="change"]').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await shown.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath('research-release.png') });
 });
 
 test('R4: holding a row selects it, a click adds another, the top pair relabels in place and × resets it', async ({ page }) => {

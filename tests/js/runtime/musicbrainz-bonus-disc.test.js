@@ -18,7 +18,8 @@ function loadContext() {
     buildUtilityAlbumArtbox: (_album, { label }) => `<span class="album-artbox" aria-label="${label}"></span>`,
   };
   vm.createContext(context);
-  for (const name of ['markup-format-helpers', 'alert-components', 'compact-data-table', 'utility-list-builders',
+  for (const name of ['markup-format-helpers', 'alert-components', 'compact-data-table', 'album-details-components',
+    'album-research', 'album-page-link', 'musicbrainz-album-info', 'utility-list-builders',
     'musicbrainz-corrections']) {
     vm.runInContext(read(`music_app/static/js/runtime/${name}.js`), context);
   }

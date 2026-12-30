@@ -3711,6 +3711,11 @@ def test_semantic_album_reconciliation_merges_the_selected_candidates_as_paramet
     # No duplicate identity (every ordinary save): the lock and the candidate select, nothing else.
     assert [params for _sql, params in run([])] == [None, {"target_album_ids": [41]}]
     executed = run([candidate])
+    # What the merged row still holds is carried last, before the row goes.
+    carried = executed.pop(-2)
+    assert "carried_0" in carried[0]
+    assert carried[1] == {"album_ids": [candidate["redundant_album_id"]], "successor_ids": [candidate["canonical_album_id"]]}
+    assert "delete from library.local_albums" in executed[-1][0]
     merge_parameters = [params for _sql, params in executed[2:]]
     assert len(executed) == len(scan_cache_persistence._reconcile_semantic_local_albums_sql())
     assert merge_parameters == [

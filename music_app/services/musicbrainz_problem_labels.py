@@ -15,6 +15,10 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
+from music_app.services.album_page_requests_postgres import LINK_SQL, album_link
+from music_app.services.album_research_note import research_note
+from music_app.services.album_research_postgres import SHOWN_PAGE_SQL
+from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.musicbrainz_client import VIDEO_FORMATS, artist_url, release_group_url, release_url
 from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
 from music_app.services.musicbrainz_corrections_postgres import NEEDED_SECTION
@@ -64,18 +68,21 @@ RETIRED_LABELS = {"MBID: No matching edition": EDITION_MISSING_LABEL,
                   "MusicBrainz has no info": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL,
                   "MusicBrainz: artist undecided": MUSICBRAINZ_ARTIST_UNDECIDED_LABEL}
 RETIRED_REASONS = {**RETIRED_LABELS, "Album not found": FILES_MISSING_REASON}
+# Album research (0500) could not settle what the album is; found nowhere, it is "MBID: Album not found" too.
+MATCH_NOT_CONFIRMED_LABEL = "MBID: Match not confirmed"
 LABELS = frozenset({MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
                     ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
-                    BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL})
+                    BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL, MATCH_NOT_CONFIRMED_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
                  "musicbrainz_artist_undecided", "musicbrainz_unlinked", "musicbrainz_edition_gaps",
                  "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
                  "musicbrainz_one_file", "musicbrainz_edition_missing", "musicbrainz_edition_parts",
-                 "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions")
+                 "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions", "musicbrainz_research",
+                 "musicbrainz_web_facts", "musicbrainz_web_match", "musicbrainz_link")
 # Whether a persisted index item (``item``) carries a label or a label's field, as ``label_item`` wrote them.
 ITEM_LABELLED_SQL = """(item ?| %(musicbrainz_label_fields)s::text[]
       or item -> 'problem_reasons' ?| %(musicbrainz_labels)s::text[])"""
@@ -311,10 +318,12 @@ _COPIED_LENGTHS_SQL = f"""
 
 # The automatic album flags a label lists: "album not found", "no matching edition", and "remote info update needed"
 # for every other reason (MusicBrainz's own data needs the update: missing track lengths, a release group without a
-# genre (0964), and the Edits Queue's credit naming one artist twice or suite parts numbered in another style).
+# genre (0964), and the Edits Queue's credit naming one artist twice or suite parts numbered in another style). The flags of what
+# Discogs lacks ('missing_from_discogs', 'discogs_lacks_web_facts') give no label: its own edition check says that, once.
 _LABEL_REASONS = ", ".join(f"'{reason}'" for reason in (
     "missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_incomplete",
-    "musicbrainz_track_length_missing", "credit_repeats_artist", "part_number_style", GENRE_MISSING_FLAG))
+    "musicbrainz_track_length_missing", "credit_repeats_artist", "part_number_style", GENRE_MISSING_FLAG,
+    "musicbrainz_lacks_web_facts"))
 
 # A split name's album left undecided with some evidence (0259's suggestions), by key: its tracks and candidates,
 # or null for an album with none, an artist no longer split, or an artist chosen (0177). 0425 and 0424 mark it.
@@ -477,6 +486,65 @@ _LENGTHS_DIFFER_SQL = f"""
         and decided.signals && array[{", ".join(f"'{signal}'" for signal in LENGTHS_DIFFER_SIGNALS)}]::text[]
 """
 
+# The album's current research answer when it leaves the album open: found nowhere, not settled, or a wrong match with
+# no MusicBrainz release to propose instead. By 0500's index on current answers; 0501 marks it.
+_RESEARCH_SQL = """
+      select answers.verdict, jsonb_build_object(
+               'asked_state', answers.asked_state, 'verdict', answers.verdict, 'reason', answers.reason, 'check_note', answers.check_note,
+               'sources', answers.sources, 'replacements', answers.replacements, 'tried', answers.tried,
+               'searches', jsonb_array_length(answers.searched), 'provider', answers.provider,
+               'visited', (select coalesce(jsonb_agg(jsonb_build_object('url', visited.url, 'opened', visited.opened) order by visited.id), '[]'::jsonb)
+                           from (select steps.id, steps.url, steps.opened from library.research_steps steps
+                                 where steps.library_id = answers.library_id and steps.album_key = answers.album_key and steps.url is not null
+                                 order by steps.id desc limit 40) visited),
+               -- The titles shown now, corrected ones first, of the songs its pages have in another length: three a page at most.
+               'song_titles', (select jsonb_object_agg(tracks.id, coalesce(tracks.corrected_title, tracks.title)) from library.local_tracks tracks
+                               where tracks.library_id = answers.library_id and tracks.id in (
+                                 select (song ->> 'id')::bigint from jsonb_array_elements(answers.tried) page
+                                 cross join lateral jsonb_array_elements(coalesce(page -> 'fit' -> 'apart', '[]'::jsonb)) song))) as answer
+      from library.research_answers answers
+      where answers.library_id = albums.library_id and answers.album_key = albums.album_key
+        and answers.subject_kind = 'album' and answers.is_current
+        and answers.about = 'album'
+        and (answers.verdict in ('not_sure', 'not_found')
+             or answers.verdict = 'not_same' and answers.proposed_release_mbid is null)
+"""
+# A web page that proves an album MusicBrainz lacks and differs from the files in a way it can name (0506).
+_WEB_MATCH_SQL = f"""
+      select shown.* from ({SHOWN_PAGE_SQL}) shown
+      where shown.match_kind <> 'exact' and not exists (
+        select 1 from library.local_album_musicbrainz_releases decided
+        where decided.library_id = albums.library_id and decided.album_key = albums.album_key
+          and decided.state in ('release', 'release_group'))
+"""
+
+# Whether the owner may connect the album to a page of their own, and how that stands: an album without a MusicBrainz release,
+# a Discogs release and a page that proves it, one whose match is in doubt, and one with such a page already.
+_LINK_ROW_SQL = f"""
+      select link.* from ({LINK_SQL}) link
+      where link.state is not null or link.connected_url is not null or research.verdict is not null
+         or not exists (select 1 from library.local_album_musicbrainz_releases decided
+                        where decided.library_id = albums.library_id and decided.album_key = albums.album_key and decided.state = 'release')
+            and {discogs_release_id_sql("albums")} is null and not exists (select 1 from ({SHOWN_PAGE_SQL}) shown)
+"""
+
+# What web pages say of the album that a flagged provider lacks: each field once, with how often and one page. The
+# facts' unique index by album; only for an album with such a flag.
+_WEB_FACTS_SQL = """
+      select jsonb_agg(jsonb_build_object('field', found.field, 'count', found.places, 'url', found.url, 'site', found.site)
+                       order by found.field) as facts
+      from (select facts.field, count(distinct (facts.disc_number, facts.track_number, facts.value))::integer as places,
+                   min(facts.url) as url, (array_agg(facts.site order by facts.url))[1] as site
+            from library.web_facts facts
+            where facts.library_id = albums.library_id and facts.album_key = albums.album_key
+              and facts.musicbrainz_has_at is null and facts.field not in ('note', 'genre')
+            group by facts.field) found
+      where exists (select 1 from library.musicbrainz_contribution_flags flags
+                    where flags.library_id = albums.library_id and flags.album_key = albums.album_key
+                      and flags.target_kind = 'album' and flags.source = 'automatic'
+                      and flags.reason in ('musicbrainz_lacks_web_facts', 'missing_from_discogs', 'discogs_lacks_web_facts'))
+"""
+
 _ALBUM_LABELS_ROW_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
            albums.cover_path, artists.id as local_artist_id, artists.name as artist_name,
@@ -515,7 +583,11 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(rare)s::text, 1 where rare.rare
                union
-               select %(one_file)s::text, 1 where one_file.release_mbid is not null
+               select %(one_file)s::text, 1 where one_file.release_mbid is not null or web_match.match_kind = 'joined'
+               union
+               select %(missing_tracks)s::text, 1 where web_match.match_kind in ('missing', 'longer')
+               union
+               select %(extra)s::text, 1 where web_match.match_kind = 'extra'
                union
                select %(edition_missing)s::text, 1 where edition_missing.album_known
                union
@@ -524,6 +596,10 @@ _ALBUM_LABELS_ROW_SQL = f"""
                  and undecided.evidence is null and unlinked.suggestions is null
                union
                select %(edition_part)s::text, 1 where edition_parts.others is not null
+               union
+               select %(not_found)s::text, 1 where research.verdict = 'not_found'
+               union
+               select %(match_not_confirmed)s::text, 1 where research.verdict in ('not_sure', 'not_same')
                union
                select %(remote)s::text, 2 where copied.tracks is not null
                union
@@ -544,6 +620,10 @@ _ALBUM_LABELS_ROW_SQL = f"""
            edition_missing.discogs_release_id as edition_missing_discogs_release_id,
            edition_parts.disc_number as edition_part_disc, edition_parts.total_discs as edition_part_total_discs,
            edition_parts.others as edition_part_others, rare.suggestions as rare_suggestions,
+           research.answer as research_answer, web_facts.facts as web_facts,
+           web_match.url as web_match_url, web_match.site as web_match_site, web_match.match_kind as web_match_kind,
+           to_jsonb(link) as link,
+           web_match.match_note as web_match_note, web_match.tracks as web_match_tracks, web_match.cuts as web_match_cuts,
            exists (select 1 from library.local_album_musicbrainz_correction_groups groups
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
@@ -578,6 +658,10 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_ONE_FILE_SQL}) one_file on true
     left join lateral ({_EDITION_MISSING_SQL}) edition_missing on true
     left join lateral ({_EDITION_PARTS_SQL}) edition_parts on true
+    left join lateral ({_RESEARCH_SQL}) research on true
+    left join lateral ({_WEB_FACTS_SQL}) web_facts on true
+    left join lateral ({_WEB_MATCH_SQL}) web_match on true
+    left join lateral ({_LINK_ROW_SQL}) link on true
 """
 # For the index backfill (once, with its progress): the albums listed by a label alone.
 LABELLED_ALBUM_IDS_SQL = f"""
@@ -605,7 +689,9 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists ({_ONE_FILE_SQL})
       or exists ({_EDITION_MISSING_SQL})
       or exists ({_EDITION_PARTS_SQL})
-      or exists ({_LENGTHS_DIFFER_SQL}))
+      or exists ({_LENGTHS_DIFFER_SQL})
+      or exists ({_RESEARCH_SQL})
+      or exists ({_WEB_MATCH_SQL}))
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -624,17 +710,19 @@ LABEL_PARAMETERS = {"not_found": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, "extra": EXT
                     "missing_tracks": MISSING_TRACKS_LABEL, "missing_cd": MISSING_CD_LABEL,
                     "combine": TRACKS_NEED_COMBINING_LABEL, "rare": RARE_EDITION_LABEL, "one_file": ONE_FILE_LABEL,
                     "edition_missing": EDITION_MISSING_LABEL, "edition_part": EDITION_PART_LABEL,
-                    "bonus_disc": BONUS_DISC_LABEL, "lengths_differ": LENGTHS_DIFFER_LABEL}
+                    "bonus_disc": BONUS_DISC_LABEL, "lengths_differ": LENGTHS_DIFFER_LABEL,
+                    "match_not_confirmed": MATCH_NOT_CONFIRMED_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
-    """A column of an index batch's own statement: the album's labels as one JSON object, null when it has none.
+    """A column of an index batch's own statement: the album's labels as one JSON object, null when it has none and the
+    owner has no page to give for it.
     The batch adds no statement for them (the bounded maintenance contract). The caller's row must not be named
     ``albums``: the statement names its own albums so, and would then compare each album with itself."""
     return f"""(
       select to_jsonb(labelled) from ({_ALBUM_LABELS_ROW_SQL}
         where albums.library_id = {library_id} and albums.id = {album_id}) labelled
-      where cardinality(labelled.labels) > 0 or labelled.needs_correction)"""
+      where cardinality(labelled.labels) > 0 or labelled.needs_correction or labelled.link is not null)"""
 
 
 def labels_by_album(rows: Iterable[Mapping[str, object]], column: str = "musicbrainz_labels",
@@ -654,7 +742,7 @@ def label_item(item: dict[str, object], album: Mapping[str, object]) -> dict[str
     reasons = list(item.get("problem_reasons") or [])
     added = [*(album.get("labels") or ()), *((DATA_CORRECTION_LABEL,) if album.get("needs_correction") else ())]
     labelled = {**item, "problem_reasons": list(dict.fromkeys([*reasons, *added]))}
-    if album.get("labels"):
+    if album.get("labels") or album.get("link"):
         labelled["musicbrainz_album_key"] = str(album["album_key"])
     if remote := remote_lengths(album):
         labelled["musicbrainz_remote_lengths"] = remote
@@ -749,7 +837,8 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
     """What the decided edition says about the album's tracklist: its gaps, the tracks a best fit sums local tracks
     into, its tracks repeating one title and one length, and its tracks several files hold as parts; each with the
     release's MusicBrainz page; the album whose edition holds it as a bonus disc; and the releases suggested in place
-    of a rare edition."""
+    of a rare edition; what album research said when it could not settle the album; and the web page that proves it with
+    a difference; and how the album stands with a page its owner gives."""
     details: dict[str, object] = {}
     if gaps := edition_gaps(album):
         details["musicbrainz_edition_gaps"] = gaps
@@ -775,6 +864,20 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
                                                  "others": list(others)}
     if suggestions := album.get("rare_suggestions"):
         details["musicbrainz_rare_suggestions"] = suggested_releases(suggestions)
+    if answer := album.get("research_answer"):
+        details["musicbrainz_research"] = research_note(answer)
+    if kind := album.get("web_match_kind"):
+        # A file that holds several of the page's tracks: where each begins in it. A split is only proposed, and the
+        # one-file split above works from a MusicBrainz release, not yet from these.
+        starts = zip(album.get("web_match_tracks") or [], album.get("web_match_cuts") or [])
+        details["musicbrainz_web_match"] = {
+            "url": album.get("web_match_url"), "site": album.get("web_match_site"), "kind": kind, "note": album.get("web_match_note"),
+            "tracks": [{"title": track.get("title"), "file": cut["number"], "file_disc": cut["disc"], "start_s": cut["start"] / 1000,
+                        "length_s": (track.get("length") or 0) / 1000} for track, cut in starts]}
+    if link := album.get("link"):
+        details["musicbrainz_link"] = album_link(link)
+    if facts := album.get("web_facts"):
+        details["musicbrainz_web_facts"] = list(facts)
     return details
 
 

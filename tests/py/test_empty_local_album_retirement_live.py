@@ -315,6 +315,118 @@ def test_live_move_carries_the_album_s_musicbrainz_artist_identity(watcher_repai
     assert [(row["album_key"], row["mbid"]) for row in carried] == [(_successor_key(fixture, source), artist_mbid)]
 
 
+# Album research on one album: what the user chose or gave, and what was paid for.
+_RELEASE = "00000000-0000-4000-8000-0000000000e1"
+_RESEARCH = """
+    insert into library.album_page_requests (library_id, album_key, url, state, message, requested_at, next_attempt_at)
+      values (%(library_id)s, %(key)s, 'https://given.example/1', 'failed', 'It did not open.', now(), now());
+    insert into library.web_release_pages (library_id, album_key, url, site, observed_at, chosen_at, added_by, added_at)
+      values (%(library_id)s, %(key)s, 'https://shop.example/1', 'shop.example', now(), now(), 'chosen', now());
+    insert into library.web_release_pages (library_id, album_key, url, site, observed_at, rejected_at)
+      values (%(library_id)s, %(key)s, 'https://wrong.example/1', 'wrong.example', now(), now());
+    insert into library.album_tag_sources (library_id, album_key, source, reference, chosen_at)
+      values (%(library_id)s, %(key)s, 'web', 'https://shop.example/1', now());
+    insert into library.web_facts (library_id, subject_kind, album_key, disc_number, track_number, field, value, role, url, site, read_at,
+                                   confidence, provider, model)
+      values (%(library_id)s, 'release', %(key)s, null, null, 'label', 'Tin Roof', null, 'https://shop.example/1', 'shop.example', now(), 'high',
+              'claude', 'm'),
+             (%(library_id)s, 'track', %(key)s, 1, 1, 'person', 'Ada Lind', 'composer', 'https://shop.example/1', 'shop.example', now(), 'high',
+              'claude', 'm');
+    insert into library.research_answers (library_id, subject_kind, album_key, evidence_signature, is_current, asked_state, round, verdict,
+                                          reason, provider, model, answered_at)
+      values (%(library_id)s, 'album', %(key)s, repeat('a', 32), true, 'unresolved', 2, 'not_sure', 'r', 'claude', 'm', now()),
+             (%(library_id)s, 'album', %(key)s, repeat('b', 32), false, 'unresolved', 1, 'not_found', 'r', 'claude', 'm', now());
+    insert into library.research_steps (library_id, album_key, asked_at, round, provider, url, opened)
+      values (%(library_id)s, %(key)s, now(), 1, 'claude', 'https://shop.example/1', true);
+    insert into library.album_page_copies (library_id, album_key, url, page_hash, answer, model, asked_at)
+      values (%(library_id)s, %(key)s, 'https://shop.example/1', repeat('c', 64), '{}', 'm', now());
+    insert into library.genre_gaps (library_id, album_key, lacks, asked_at) values (%(library_id)s, %(key)s, array['album'], now());
+    insert into library.research_asked_tracks (track_id, genre_asked_at)
+      select tracks.id, now() from library.local_albums albums join library.local_tracks tracks on tracks.album_id = albums.id
+      where albums.library_id = %(library_id)s and albums.album_key = %(key)s
+      on conflict (track_id) do update set genre_asked_at = excluded.genre_asked_at
+"""
+_RESEARCH_ROWS = {
+    "request": "select album_key, url as value from library.album_page_requests",
+    "page": "select album_key, url || case when chosen_at is not null then ' chosen' when rejected_at is not null then ' refused' else '' end"
+            " as value from library.web_release_pages",
+    "tag source": "select album_key, reference as value from library.album_tag_sources",
+    "fact": "select album_key, value from library.web_facts",
+    "answer": "select album_key, id || case when is_current then ' current' else '' end as value from library.research_answers",
+    "step": "select album_key, url as value from library.research_steps",
+    "copy": "select album_key, url as value from library.album_page_copies",
+    "state": "select album_key, state as value from library.album_research_states",
+    "genre": "select album_key, (asked_at is not null)::text as value from library.genre_gaps",
+}
+
+
+def _give_research(connection, library_id, album_key):
+    for statement in _RESEARCH.split(";"):
+        connection.execute(statement, {"library_id": library_id, "key": album_key})
+
+
+def _research_of(connection, album_key):
+    return {name: sorted(row["value"] for row in connection.execute(sql).fetchall() if row["album_key"] == album_key)
+            for name, sql in _RESEARCH_ROWS.items()}
+
+
+def _research(fixture, album_key, give=False):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        if give:
+            library_id = connection.execute("select library_id from library.local_albums where album_key = %s", (album_key,)).fetchone()["library_id"]
+            _give_research(connection, library_id, album_key)
+        return _research_of(connection, album_key)
+
+
+def test_live_move_carries_the_tag_source_the_given_page_and_every_paid_answer(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    source = _seed_edition_album(fixture)
+    held = _research(fixture, source["album_key"], give=True)
+    assert all(held.values()) and held["state"] == ["searched"], held
+
+    fixture.seed(*_edition_entries(fixture, ""))
+
+    _assert_moved_to_new_row(fixture, source, source_kept=False)
+    assert _research(fixture, _successor_key(fixture, source)) == held
+
+
+def test_live_an_album_joined_to_another_keeps_the_others_own_and_gives_no_song_another_song_s_facts(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    source = _seed_edition_album(fixture)
+    first, second = _edition_entries(fixture, "")
+    others = [{**fixture.entry(f"Owner/Silent Running/1{number}.flac", album="Silent Running"), "track_number": 10 + number, "edition": ""}
+              for number in range(5)]
+    fixture.seed(*_edition_entries(fixture, "Bonus EP"), *others)
+    successor_key = _successor_key(fixture, source)
+    held = _research(fixture, source["album_key"], give=True)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        library_id = connection.execute("select library_id from library.local_albums where album_key = %s", (successor_key,)).fetchone()["library_id"]
+        connection.execute("insert into library.web_release_pages (library_id, album_key, url, site, observed_at, chosen_at)"
+                           " values (%s, %s, 'https://own.example/1', 'own.example', now(), now())", (library_id, successor_key))
+        connection.execute("insert into library.album_research_states (library_id, album_key, state) values (%s, %s, 'waiting')"
+                           " on conflict (library_id, album_key) do update set state = 'waiting'", (library_id, successor_key))
+
+    fixture.seed(first, second, *others)
+
+    assert source["id"] not in {album["id"] for album in _albums(fixture)}
+    joined = _research(fixture, successor_key)
+    assert joined["page"] == ["https://own.example/1 chosen", "https://shop.example/1", "https://wrong.example/1 refused"]
+    assert joined["fact"] == ["Tin Roof"], "the other album's first song is no song of this fact"
+    assert joined["state"] == ["waiting"] and joined["genre"] == [], "most of its files were never asked about"
+    assert (joined["answer"], joined["tag source"], joined["request"]) == (held["answer"], held["tag source"], held["request"])
+
+
+def test_live_an_album_whose_files_went_to_several_gives_its_research_to_none(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    source = _seed_edition_album(fixture)
+    _research(fixture, source["album_key"], give=True)
+    first, second = _edition_entries(fixture, "")
+
+    fixture.seed(first, {**second, "edition": "Live"})
+
+    assert not any(rows for album in _albums(fixture) for rows in _research(fixture, album["album_key"]).values())
+
+
 def test_live_split_move_retires_a_disc_rated_emptied_album(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     source = _seed_edition_album(fixture)

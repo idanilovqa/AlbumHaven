@@ -13,6 +13,8 @@ MIGRATION_OWNED_TABLES = frozenset(
         ("app", "e2e_problematic_file_fixture_seeds"),
         ("app", "generated_preview_storage"),
         # 0412 seeds the genre catalog's singleton, its reviewed word map and its reviewed tag classes.
+        # 0510 seeds the page lists the app knows, one row a site; a test that changes one puts it back.
+        ("integration", "album_page_lists"),
         ("integration", "musicbrainz_genre_catalog_state"),
         ("integration", "musicbrainz_tag_classes"),
         ("integration", "musicbrainz_tag_words"),

@@ -90,6 +90,30 @@ def test_only_the_release_matcher_writes_the_partial_album_reason():
                        "services/musicbrainz_release_identity_postgres.py"]
 
 
+def test_an_album_says_how_it_stands_with_the_page_its_owner_gives_and_is_not_listed_for_that_alone():
+    waiting = {"state": "failed", "url": "https://shop.example/amber", "message": "No list.", "fit": None, "connected_url": None}
+    connected = {"state": None, "url": None, "message": None, "fit": None, "connected_url": "https://amberline.bandcamp.com/album/amber"}
+    items = [(1, {"key": "key-1", "problem_reasons": ["Missing cover art"]})]
+    result = dict((item["key"], item) for _id, item in labels.labelled_items(items, {
+        1: {**_album(1), "link": waiting}, 2: {**_album(2, NO_INFO), "link": connected}, 3: {**_album(3), "link": waiting}, 4: _album(4, NO_INFO)}))
+
+    assert set(result) == {"key-1", "musicbrainz-album:key-2", "musicbrainz-album:key-4"}
+    first = result["key-1"]
+    assert (first["musicbrainz_album_key"], first["problem_reasons"]) == ("key-1", ["Missing cover art"])
+    assert first["musicbrainz_link"] == {"state": "failed", "url": "https://shop.example/amber", "site": "shop.example", "message": "No list.",
+                                         "fit": None, "pasted": False, "connected": None}
+    assert result["musicbrainz-album:key-2"]["musicbrainz_link"]["connected"]["site"] == "Bandcamp"
+    assert "musicbrainz_link" not in result["musicbrainz-album:key-4"]
+    assert "musicbrainz_link" not in labels.owner_view(first, False) and "musicbrainz_album_key" not in labels.owner_view(first, False)
+
+
+def test_the_index_is_filled_again_without_the_retired_discogs_label():
+    from music_app.services import problematic_index
+
+    assert not any(label.startswith("Discogs: Remote") for label in labels.LABELS)
+    assert int(problematic_index.BUILDER_VERSION) >= 19, "stored items still name the retired label"
+
+
 def test_no_matching_edition_and_an_edition_musicbrainz_lacks_are_one_label():
     """Either reason, or both, lists "MBID: Edition missing on MusicBrainz"; the old name is no label."""
     assert labels.LABEL_PARAMETERS["edition_missing"] == "MBID: Edition missing on MusicBrainz"

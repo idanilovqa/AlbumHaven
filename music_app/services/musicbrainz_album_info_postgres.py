@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any
 
+from music_app.services.album_research_postgres import current_answer, current_artist_answer, shown_page, web_facts, web_genres
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.musicbrainz_album_identity_postgres import ALBUM_REVIEWER_SQL
 from music_app.services.musicbrainz_album_filing import file_album
@@ -53,8 +54,9 @@ class MusicBrainzAlbumInfoPostgresRepository:
         self._connect = connect or pooled_connection
 
     def read(self, *, album_key: str, actor_account_id: int) -> dict[str, object] | None:
-        """The album's stored identity, release, suggestions and Discogs release with a ``revision``;
-        None for no such album or permission. Two keyed queries, no provider."""
+        """The album's stored identity, release, suggestions and Discogs release with a ``revision``, and what album
+        research says about it and its artist, with what web pages tell and MusicBrainz lacks; and ``web_page``, the web
+        page that stands for it. None for no such album or permission. Seven keyed queries, no provider."""
         params = {"album_key": album_key, "actor_account_id": _positive_id(actor_account_id)}
         with self._connect(self._database_url) as connection:
             row = _row_mapping(connection.execute(_READ_SQL, params).fetchone())
@@ -62,7 +64,12 @@ class MusicBrainzAlbumInfoPostgresRepository:
                 return None
             suggestions = [_row_mapping(item) for item in connection.execute(
                 _SUGGESTIONS_SQL, {**params, "library_id": row["library_id"]}).fetchall()]
-        return _info(row, suggestions)
+            research = {"web_page": shown_page(connection, row["library_id"], album_key),
+                        "research": current_answer(connection, row["library_id"], album_key),
+                        "artist_research": current_artist_answer(connection, row["library_id"], album_key),
+                        "web_facts": web_facts(connection, row["library_id"], album_key),
+                        "web_genres": web_genres(connection, row["library_id"], album_key)}
+        return {**_info(row, suggestions), **research}
 
     def verify_context(self, *, album_key: str, actor_account_id: int,
                        with_band: bool = True) -> dict[str, object] | None:
@@ -75,7 +82,7 @@ class MusicBrainzAlbumInfoPostgresRepository:
         current = ({"artist_mbid": str(row["artist_mbid"]), "name": row["artist_name"]}
                    if row.get("artist_mbid") else None)
         return {"album": {"title": row["title"], "year": row["year"], "tracks": row["tracks"] or []},
-                "current": current}
+                "current": current, "library_id": row["library_id"], "local_artist": row["local_artist_name"]}
 
     def known_artist(self, artist_mbid: str) -> bool:
         with self._connect(self._database_url) as connection:
@@ -297,7 +304,8 @@ _SUGGESTIONS_SQL = """
 
 def _context_sql(band_columns: str = "", band_joins: str = "") -> str:
     return _active_library_cte(owner=True) + f"""
-    select albums.title, albums.release_year as year, {band_columns}
+    select albums.library_id, coalesce(artists.name, albums.metadata ->> 'album_artist') as local_artist_name,
+           albums.title, albums.release_year as year, {band_columns}
            (select jsonb_agg(jsonb_build_object(
                      'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
                      'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number)
@@ -306,6 +314,7 @@ def _context_sql(band_columns: str = "", band_joins: str = "") -> str:
     from active_library
     join library.local_albums albums
       on albums.library_id = active_library.library_id and albums.album_key = %(album_key)s
+    left join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
     {band_joins}
 """ + ALBUM_REVIEWER_SQL + ";"
 

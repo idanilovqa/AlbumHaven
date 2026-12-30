@@ -4,6 +4,7 @@ import asyncio
 from importlib import import_module
 import inspect
 import re
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -400,6 +401,35 @@ def test_concurrency_must_be_positive():
     api = worker_api()
     with pytest.raises(ValueError):
         api.MusicBrainzEnrichmentWorker(processor=Processor([]), worker_id="w", concurrency=0)
+
+
+def test_a_woken_worker_looks_at_once_and_goes_on_polling():
+    api = worker_api()
+    looked = []
+
+    class Processor:
+        def process_next(self, *, worker_id):
+            looked.append(worker_id)
+            return {"processed": False, "state": "idle"}
+
+    async def until(count):
+        while len(looked) < count:
+            await asyncio.sleep(0.01)
+
+    async def scenario():
+        worker = api.MusicBrainzEnrichmentWorker(processor=Processor(), worker_id="w", poll_seconds=600)
+        worker.wake()  # Before it runs: nothing to wake.
+        worker.start()
+        for count in (1, 2, 3):
+            await asyncio.wait_for(until(count), 5)
+            await asyncio.sleep(0.05)
+            assert len(looked) == count
+            thread = threading.Thread(target=worker.wake)
+            thread.start()
+            thread.join()
+        await asyncio.wait_for(worker.stop(), 5)
+
+    asyncio.run(scenario())
 
 
 def test_a_pass_that_processed_work_compares_the_albums_it_marked(monkeypatch):

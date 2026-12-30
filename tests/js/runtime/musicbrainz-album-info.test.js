@@ -22,6 +22,7 @@ function loadContext({ responses = {} } = {}) {
     document: { getElementById: () => null, querySelector: () => null },
     AlbumHavenCapabilities: { allows: (action) => action === 'library.album_identity.edit' },
     showToast: (message, severity) => toasts.push([severity, message]),
+    buildAlbumServiceLinkHtml: ({ url, name }) => `<a class="album-details-service-link" href="${url}">${name}</a>`,
     showAppFormDialog: (options) => { dialogs.push(options); return Promise.resolve(context.dialogAnswer ?? null); },
     fetch: async (url, options = {}) => {
       const method = options.method || 'GET';
@@ -38,6 +39,8 @@ function loadContext({ responses = {} } = {}) {
     'music_app/static/js/runtime/compact-data-table.js',
     'music_app/static/js/runtime/utility-list-builders.js',
     'music_app/static/js/runtime/musicbrainz-lookups.js',
+    'music_app/static/js/runtime/album-research.js',
+    'music_app/static/js/runtime/album-page-link.js',
     'music_app/static/js/runtime/musicbrainz-album-info.js',
   ]) {
     vm.runInContext(read(file), context, { filename: file });
@@ -50,7 +53,7 @@ const RELEASE_ROW = { state: 'release', release_group_mbid: GROUP, release_mbid:
   year: 1998, decision_source: 'automatic' };
 const info = (extra = {}) => ({ album: { album_key: 'k1', title: 'Harbour Lights', artist: 'Harbourline' },
   identity: null, release: null, unlinked: false, discogs_release: null, suggestions: [], revision: 'r1', ...extra });
-const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
 
 // MusicBrainz Info verifies with its own client, so it is offered while no lookup can run (enrichment off)
 // and the Search items, which start one, are not.
@@ -329,6 +332,136 @@ test('bounded: a keystroke in MusicBrainz Info costs the same for one credited a
     growth: { metric: 'markupBytes', largeMinusSmallMax: 0 },
   });
   assert.deepEqual(large, small);
+});
+
+test('what album research found about the album and its artist shows with its sources', () => {
+  const { context } = loadContext();
+  const research = { asked_state: null, verdict: 'same', reason: 'Listed there.', sources: [{ url: 'https://example.org/a', site: 'example.org' }],
+    replacements: [], provider: 'openai', model: 'm' };
+
+  const html = context.buildMusicBrainzAlbumInfoHtml(info({ research, artist_research: { ...research, reason: 'A band of that name.' } }));
+
+  assert.match(text(html), /Album research Found on the web\. Listed there\. Sources: example\.org Answered by OpenAI \(m\) Artist research/);
+  assert.doesNotMatch(text(context.buildMusicBrainzAlbumInfoHtml(info())), /research/i);
+});
+
+const PAGE_PATH = '/api/musicbrainz/albums/identity/web-page';
+
+// Types `value` into the open form and waits for its check; `submit` saves it.
+async function typeReference(extra, value, page, saved = { status: 'saved' }, link = null) {
+  const { context, requests, dialogs } = loadContext({ responses: {
+    'GET /api/musicbrainz/albums/identity?album_key=k1': { status: 200, body: info(extra) },
+    [`POST ${PAGE_PATH}/verify`]: { status: 200, body: page }, [`PUT ${PAGE_PATH}`]: { status: 200, body: saved },
+    [`GET ${PAGE_PATH}?album_key=k1`]: { status: 200, body: link } } });
+  await context.openMusicBrainzAlbumInfo('k1');
+  const handlers = {};
+  const node = () => ({ innerHTML: '', textContent: '', classList: { toggle: () => {} } });
+  const input = { value: '' };
+  const nodes = { '[data-musicbrainz-info-reference]': input, '[data-musicbrainz-info-helper]': node(),
+    '[data-musicbrainz-info-result]': node(), '[data-musicbrainz-info-action]': node() };
+  let enabled = false;
+  const delays = [];
+  context.setTimeout = (run, delay) => { delays.push(delay); run(); return 1; };
+  dialogs[0].onMount({ querySelector: (selector) => nodes[selector], addEventListener: (name, handler) => { handlers[name] = handler; } },
+    { setSubmitEnabled: (value) => { enabled = value; } });
+  input.value = value;
+  handlers.input({ target: input });
+  await new Promise((resolve) => { setImmediate(resolve); });
+  return { requests, dialogs, delays, shown: text(nodes['[data-musicbrainz-info-result]'].innerHTML),
+    helper: nodes['[data-musicbrainz-info-helper]'].textContent, helperNow: () => nodes['[data-musicbrainz-info-helper]'].textContent,
+    press: (attribute) => handlers.click({ target: { closest: (selector) => (selector === `[${attribute}]` ? {} : null) }, preventDefault() {} }),
+    enabled: () => enabled, submit: () => dialogs[0].onSubmit({ querySelector: (selector) => nodes[selector] }) };
+}
+
+test('a pasted web page is checked by the app, says what differs, and is saved as the owner\'s own choice', async () => {
+  const url = 'https://shop.example/lights';
+  const form = await typeReference({}, url, { status: 'ok', url, site: 'shop.example', proves_album: false,
+    problem: 'It lists 9 tracks; there are 8 files.', outcome: 'fits' });
+  assert.match(form.shown, /Web page: shop\.example .*Most of this album's songs are on it\. It lists 9 tracks; there are 8 files\./);
+  assert.equal(form.helper, '');
+  assert.equal(form.enabled(), true);
+  assert.deepEqual(form.delays, [1500], 'the server opens a page once the address is written, not at each pause in typing it');
+  assert.equal(await form.submit(), 'saved');
+  assert.deepEqual(form.requests.slice(1), [['POST', `${PAGE_PATH}/verify`, { album_key: 'k1', url }],
+    ['PUT', PAGE_PATH, { album_key: 'k1', url }]]);
+});
+
+test('a chosen web page is shown when the form opens, and an empty field removes it', async () => {
+  const web_page = { url: 'https://shop.example/lights', site: 'shop.example', proves_album: true };
+  const form = await typeReference({ web_page }, '', {});
+  assert.match(form.dialogs[0].contentHtml, /value="https:\/\/shop\.example\/lights"/);
+  assert.doesNotMatch(text(form.dialogs[0].contentHtml), /No release group matched/);
+  assert.match(form.helper, /removes this web page from the album\. It will not be proposed again/);
+  assert.equal(form.enabled(), true);
+  await form.submit();
+  assert.deepEqual(form.requests.at(-1), ['PUT', PAGE_PATH, { album_key: 'k1', refuse: web_page.url }]);
+});
+
+test('a page beside a release has its own button, and removing it leaves the release alone', async () => {
+  const web_page = { url: 'https://shop.example/lights', site: 'shop.example', proves_album: true, match_note: 'The page lists 1 more track.' };
+  const form = await typeReference({ web_page, ...RELEASE_ROW }, RELEASE, {});
+  assert.match(text(form.dialogs[0].contentHtml), /This is the album, with a difference: The page lists 1 more track\..*Remove web page/);
+  assert.equal(form.enabled(), false);
+  form.press('data-musicbrainz-info-remove-page');
+  assert.match(form.helperNow(), /removes this web page/);
+  assert.equal(form.enabled(), true);
+  await form.submit();
+  assert.deepEqual(form.requests.at(-1), ['PUT', PAGE_PATH, { album_key: 'k1', refuse: web_page.url }]);
+});
+
+test('a page that could not be read is not blamed on MusicBrainz', async () => {
+  const form = await typeReference({}, 'https://shop.example/lights', { status: 'unavailable' });
+  assert.equal(form.helper, 'The page could not be checked. Try again shortly.');
+});
+
+const FIT = { title: 'Lights', artist: 'Harbourline', files: 4, listed: 4, same: 1, by_title: 0, apart: [], apart_count: 0, has_lengths: true, from_search: false };
+
+test('a page the app finds no list on is read by Claude while the form stays open', async () => {
+  const url = 'https://shop.example/lights';
+  const unread = { status: 'ok', url, site: 'shop.example', proves_album: false, problem: 'The app found no track list with lengths on this page.', outcome: 'unread' };
+  const done = await typeReference({}, url, unread, { status: 'asking' }, { state: null, connected: { url, site: 'shop.example' } });
+  assert.match(done.shown, /found no track list with lengths on this page\. On Save, Claude reads it\./);
+  assert.equal(await done.submit(), 'saved');
+  assert.deepEqual(done.requests.slice(-2), [['PUT', PAGE_PATH, { album_key: 'k1', url }], ['GET', `${PAGE_PATH}?album_key=k1`, undefined]]);
+  assert.equal(done.helperNow(), 'Claude is reading this page…');
+});
+
+test('a page that does not connect says why, and only a second save keeps it', async () => {
+  const url = 'https://shop.example/lights';
+  const few = await typeReference({}, url, { status: 'ok', url, site: 'shop.example', problem: 'x', outcome: 'few_fit', fit: FIT }, { status: 'few_fit', fit: FIT });
+  assert.match(few.shown, /Fewer than half of this album's songs are on this page: 1 of 4 songs with your length\./);
+  await assert.rejects(few.submit(), /1 of 4 songs with your length\. Save again to connect it anyway\./);
+  await few.submit().catch(() => {});
+  assert.deepEqual(few.requests.slice(-2).map((request) => request[2]), [{ album_key: 'k1', url }, { album_key: 'k1', url, confirmed: true }]);
+
+  const failed = await typeReference({}, url, { status: 'ok', url, site: 'shop.example', problem: 'x', outcome: 'unread' }, { status: 'failed', message: 'AI is off.' });
+  await assert.rejects(failed.submit(), /^Error: AI is off\. Save again to keep it as a link\.$/);
+});
+
+test('the form lists every connected resource as the Problematic Files panel does, without its actions', async () => {
+  const web_page = { url: 'https://shop.example/lights', site: 'shop.example', proves_album: true };
+  const resources = [
+    { source: 'discogs', reference: '4411', url: 'https://www.discogs.com/release/4411', site: 'discogs.com', title: 'Harbour Lights',
+      how: 'found by the app', removable: false, tag_source: true, tag_source_by: 'app', has_tracks: true },
+    { source: 'web', reference: web_page.url, url: web_page.url, site: 'shop.example', title: 'Harbour Lights at the shop',
+      how: 'chosen by you', removable: true, tag_source: false, has_tracks: true }];
+  const form = await typeReference({ web_page, resources, discogs_release: { id: 4411, title: 'Harbour Lights', year: 2011 } }, '', {});
+  const html = form.dialogs[0].contentHtml;
+  assert.match(text(html), /Connected Resources.*Harbour Lights.*found by the app.*Harbour Lights at the shop.*chosen by you/);
+  assert.match(html, /aria-label="Tags come from this resource"/);
+  assert.doesNotMatch(html, /data-album-resource-(use|remove)/, 'what the form changes is its own field and button');
+  assert.doesNotMatch(text(html), /Web page:/, 'the page is named once, in the list');
+  assert.equal((text(html).match(/Discogs/g) || []).length <= 1, true, 'and Discogs has no second section');
+  assert.match(html, /data-musicbrainz-info-remove-page/);
+});
+
+test('genres found on the web are shown with their page and how the page tells them', async () => {
+  const genre = (subject_kind, value, basis) => ({ subject_kind, field: 'genre', value, basis, confidence: 'low', url: 'https://reviews.example/lights',
+    site: 'reviews.example', read_at: '2026-12-20T10:00:00Z' });
+  const form = await typeReference({ web_genres: [genre('release', 'folk rock', 'stated'), genre('artist', 'art rock', 'judged')] }, '', {});
+  const shown = text(form.dialogs[0].contentHtml);
+  assert.match(shown, /Also found on the web.*Genre: folk rock \( ?reviews\.example ?, read 2026-12-20, named there\)/);
+  assert.match(shown, /Artist's genre: art rock \( ?reviews\.example ?, read 2026-12-20, concluded from the page\)/);
 });
 
 test('the field\'s open action shows the MusicBrainz badge, dimmed in place while the field names no page', () => {

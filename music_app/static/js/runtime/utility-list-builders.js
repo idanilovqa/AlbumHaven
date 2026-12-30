@@ -4650,7 +4650,7 @@ const MUSICBRAINZ_EDITION_WORDING = {
 const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', MUSICBRAINZ_EDITION_MISSING_LABEL,
   MUSICBRAINZ_EDITION_WORDING.missingTracks,
   MUSICBRAINZ_EDITION_WORDING.missingCd, MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'File may be cut off'];
-const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Remote info update needed',
+const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Match not confirmed', 'MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly'];
@@ -4691,8 +4691,12 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_bonus_disc_of ? buildMusicBrainzBonusDiscHtml(album.musicbrainz_bonus_disc_of) : '',
     album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
     album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
+    album?.musicbrainz_web_match ? buildMusicBrainzWebMatchHtml(album.musicbrainz_web_match) : '',
     album?.musicbrainz_edition_missing && reasons.includes(MUSICBRAINZ_EDITION_MISSING_LABEL) ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
     album?.musicbrainz_edition_parts ? buildMusicBrainzEditionPartsHtml(album.musicbrainz_edition_parts) : '',
+    album?.musicbrainz_research ? buildAlbumResearchNoteHtml(album.musicbrainz_research) : '',
+    album?.musicbrainz_album_key ? buildAlbumLinkHtml(album) : '',
+    album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
     reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
   ].join('');
 }
@@ -4772,6 +4776,26 @@ function buildMusicBrainzEditionMissingHtml(missing) {
 // An album of one file holding a whole release by length: split it into the release's tracks.
 function buildMusicBrainzOneFileHtml(oneFile) {
   return `<p class="utility-detail-meta">${escapeHtml(`This file is the whole release by length (${musicBrainzEditionLength(oneFile.total_seconds)}). Split it into its ${oneFile.track_count} tracks?`)}</p>`;
+}
+
+// A web page that is the album with a difference; and, for files that each hold several of its tracks, where those
+// begin: a proposal, nothing is split.
+function buildMusicBrainzWebMatchHtml(match) {
+  const tracks = Array.isArray(match.tracks) ? match.tracks : [];
+  const severalDiscs = new Set(tracks.map((track) => track.file_disc)).size > 1;
+  const table = tracks.length ? `<div class="utility-detected-table">${buildUtilityCompactTable({
+    id: 'problematic-musicbrainz-web-match', ariaLabel: 'Tracks in your files', headers: 'visible', density: 'compact',
+    overflow: 'local', mobile: 'stack', frame: 'outline', columns: 'minmax(0,1fr) 80px 80px 80px',
+    columnsConfig: [{ key: 'title', label: 'Title' }, { key: 'file', label: 'File' }, { key: 'start', label: 'Starts at' },
+      { key: 'length', label: 'Length' }],
+    rows: tracks.map((track, index) => ({ key: String(index), cells: {
+      title: escapeHtml(track.title || '—'), file: escapeHtml(`${severalDiscs ? `${track.file_disc}-` : ''}${track.file}`),
+      start: escapeHtml(track.start_s > 0 ? musicBrainzEditionLength(track.start_s) : '0:00'),
+      length: escapeHtml(musicBrainzEditionLength(track.length_s)),
+    } })),
+  })}</div>` : '';
+  return `<p class="utility-detail-meta">MusicBrainz lacks this album; ${albumResearchLinkHtml(match.url, match.site)} has it. ${
+    escapeHtml(match.note || '')}</p>${table}`;
 }
 
 // A length in seconds as m:ss, or h:mm:ss from an hour; a dash for none.
@@ -5313,6 +5337,7 @@ function handleMusicBrainzArtistProblemEvent(event) {
     return true;
   }
   if (handleMusicBrainzArtistUndecidedEvent(event)) return true;
+  if (typeof handleAlbumLinkEvent === 'function' && handleAlbumLinkEvent(event)) return true;
   const pickMatch = event.type === 'click' && target?.closest?.('[data-musicbrainz-info-album]');
   if (pickMatch) {
     event.preventDefault();

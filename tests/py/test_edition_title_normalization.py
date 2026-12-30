@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from music_app.services.edition_title_normalization import (
+    split_edition,
     match_official_edition_title,
     parse_edition_title,
     reviewable_edition_title,
@@ -213,3 +214,13 @@ def test_an_edition_tag_is_added_to_and_never_replaced():
     assert with_edition("Remastered", "2011 Remaster") == "Remastered, 2011 Remaster"
     # A shorter word inside a longer one is no word of its own.
     assert with_edition("Unlimited", "Limited") == "Unlimited, Limited"
+
+
+@pytest.mark.parametrize("title, plain, edition", [
+    ("Harbour (Live, 2011 Remaster)", "Harbour (Live)", "2011 Remaster"), ("Harbour (Live Deluxe Edition)", "Harbour (Live)", "Deluxe Edition"),
+    ("Harbour (Part 2, Deluxe)", "Harbour (Part 2)", "Deluxe"), ("Harbour (Disc 1, Remastered)", "Harbour (Disc 1)", "Remastered"),
+    ("Harbour (Expanded Edition) [Disc 2]", "Harbour [Disc 2]", "Expanded Edition"), ("Harbour (1995 Limited, Japan)", "Harbour", "1995 Limited, Japan"),
+    ("Harbour (Deluxe Live Edition)", "Harbour (Deluxe Live Edition)", ""), ("(Deluxe)", "(Deluxe)", ""), ("Happy Anniversary", "Happy Anniversary", ""),
+    ("Harbour (Live)", "Harbour (Live)", ""), (None, "", "")])
+def test_an_edition_is_told_apart_from_the_rest_of_a_title(title, plain, edition):
+    assert split_edition(title) == (plain, edition)

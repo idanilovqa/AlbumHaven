@@ -484,7 +484,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-370:] == [
+    assert migration_names[-408:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -800,6 +800,40 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0495_mark_series_only_for_albums_that_can_have_one.sql",
         "0496_keep_musicbrainz_written_cue_sheet_root.sql",
         "0498_count_only_an_artists_own_lookup_as_pending.sql",
+        "0500_create_album_research.sql",
+        "0501_show_album_research_answers.sql",
+        "0502_create_web_facts.sql",
+        "0503_set_album_research_scope.sql",
+        "0504_create_ai_notices.sql",
+        "0505_create_album_research_rounds.sql",
+        "0506_group_albums_for_research.sql",
+        "0507_approve_ai_runs.sql",
+        "0508_keep_research_steps.sql",
+        "0509_finish_free_steps_before_research.sql",
+        "0510_add_page_lists_and_later_steps.sql",
+        "0511_research_one_copy_of_an_album.sql",
+        "0512_correct_tags_from_web_pages.sql",
+        "0513_put_the_artists_own_pages_first.sql",
+        "0514_learn_which_sites_help.sql",
+        "0515_keep_genres_and_told_facts.sql",
+        "0516_keep_the_words_of_a_web_fact.sql",
+        "0517_decide_from_the_first_looks_evidence.sql",
+        "0518_name_songs_of_a_note_as_shown.sql",
+        "0519_connect_an_album_to_a_given_page.sql",
+        "0520_keep_copied_track_lists.sql",
+        "0521_list_connected_resources.sql",
+        "0522_fill_missing_genres.sql",
+        "0523_wait_for_deezer.sql",
+        "0524_keep_every_musicbrainz_label_input.sql",
+        "0525_compare_certain_pages_beside_uncertain_releases.sql",
+        "0526_ask_about_each_album_once.sql",
+        "0527_key_research_rows_for_deletes.sql",
+        "0528_take_run_items_before_asking.sql",
+        "0529_research_albums_that_lack_release_tracks.sql",
+        "0726_look_further_for_albums_discogs_cannot_prove.sql",
+        "0727_compare_a_discogs_release_read_again.sql",
+        "0728_keep_a_cover_hint_with_an_answer.sql",
+        "0729_compare_reordered_matches_beside_proven_pages.sql",
         "0760_move_album_title_editions_to_the_edition_tag.sql",
         "0761_match_loose_tracks_with_musicbrainz.sql",
         "0762_store_musicbrainz_cover_credits.sql",
@@ -819,6 +853,9 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0777_place_and_join_editions_known_only_from_discogs.sql",
         "0778_mark_problematic_rows_written_for_a_folder_neighbour.sql",
         "0779_look_for_other_editions_once_per_album_of_new_files.sql",
+        "0792_make_each_free_album_search_once.sql",
+        "0793_let_a_refusing_site_rest.sql",
+        "0794_ask_who_settled_an_album_only_for_a_group.sql",
         "0930_add_musicbrainz_correction_decision_runs.sql",
         "0931_keep_the_track_of_a_correction_decision.sql",
         "0932_index_albums_filed_by_choice.sql",
@@ -855,6 +892,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0969_ask_for_a_songs_discogs_match_by_its_album.sql",
         "0970_store_crossed_titles_of_an_album_in_order.sql",
         "0971_keep_every_song_set_of_a_folder.sql",
+        "0980_keep_both_parts_of_the_label_and_correction_functions.sql",
     ]
 
 
@@ -4759,3 +4797,25 @@ def test_richer_discogs_titles_migration_watches_the_match_pairing_and_the_artis
     assert "when (old.artist_mbid is distinct from new.artist_mbid)" in sql
     for forbidden in ("update library.", "delete from"):
         assert forbidden not in sql, forbidden
+
+
+def test_a_rebuilt_musicbrainz_label_input_keeps_every_input_an_earlier_migration_watched() -> None:
+    inputs: set[tuple[str, str]] = set()
+    definitions = 0
+    for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
+        body = re.search(
+            r"create or replace function library\.musicbrainz_label_input\(.*?as \$\$(.*?)\$\$;",
+            path.read_text(encoding="utf-8"), re.DOTALL)
+        if body is None:
+            continue
+        definitions += 1
+        found = {(watched, column)
+                 for watched, reads in re.findall(r"when '(\w+)' then(.*?)(?=\n    when '|\Z)", body[1], re.DOTALL)
+                 for column in re.findall(r"row_value ->>? '(\w+)'", reads) or [""]}
+        lost = inputs - found
+        # 0450 and 0454 were rebuilt without 0439's inputs and are applied already; 0501 watches them again.
+        # 0958 was written without 0524's two tables; 0980 watches them again.
+        if path.name[:4] not in {"0450", "0454", "0958"}:
+            assert not lost, f"{path.name} no longer watches {sorted(lost)}"
+        inputs |= found
+    assert definitions >= 8

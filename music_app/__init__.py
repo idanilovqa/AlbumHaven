@@ -578,6 +578,7 @@ def create_asgi_app():
         schedule_after_targeted_commit,
         schedule_startup_backfill,
     )
+    from music_app.services.album_research_worker import start_album_research_worker, stop_album_research_worker
     from music_app.services.musicbrainz_enrichment_worker import (
         start_musicbrainz_enrichment_worker,
         stop_musicbrainz_enrichment_worker,
@@ -815,6 +816,7 @@ def create_asgi_app():
         watch_host = None
         _app.state.library_watch_supervisor = None
         _app.state.musicbrainz_enrichment_worker = None
+        _app.state.album_research_worker = None
         _app.state.musicbrainz_enrichment_api_service = None
         _app.state.musicbrainz_corrections_writer = None
         _app.state.edits_queue_decision_runner = None
@@ -941,6 +943,7 @@ def create_asgi_app():
                     if lastfm_started
                     else None,
                 ),
+                ("album research worker", lambda: stop_album_research_worker(_app)),
                 (
                     "MusicBrainz artist attention backfill",
                     lambda: _app.state.musicbrainz_attention_backfill.stop()
@@ -1038,6 +1041,7 @@ def create_asgi_app():
                     _app.state.musicbrainz_artist_sync.start()
                 else:
                     _app.state.musicbrainz_artist_sync_wake = ArtistSyncWake(runtime.config)
+            start_album_research_worker(_app)
             if web_hosts_background:
                 start_lastfm_retry_worker(runtime)
             welcome_worker = start_welcome_retry_worker(_app) if web_hosts_background else None

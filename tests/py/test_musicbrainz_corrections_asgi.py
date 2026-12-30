@@ -464,6 +464,29 @@ def test_the_edits_queue_lists_kinds_and_pages_albums_without_private_fields():
     assert request(app(), "GET", "/api/musicbrainz/corrections/edits?section=every")[0] == 400
 
 
+def test_every_read_of_the_queue_names_the_web_page_an_albums_changes_came_from():
+    """The Source column links the page: in both sections as the queue opens, on a kind's page and in the Flat view."""
+    page_url = "https://pages.example/amber/cedar"
+
+    class FromAPage(Corrections):
+        @staticmethod
+        def _page(after, limit):
+            return {"albums": [{**ALBUM, "sort_title": "cedar", "section": "review", "web_page_url": page_url,
+                                "rows": [CORRECTION]}], "more": False}
+
+        def edits_queue_flat_page(self, **_asked):
+            return {**self._page(None, 1), "next": None}
+
+    built, base = app(corrections=FromAPage()), "/api/musicbrainz/corrections"
+    _status, opened = request(built, "GET", f"{base}/edits?section=all")
+    pages = [page for section in ("review", "applied") for page in opened["sections"][section]["pages"].values()]
+    pages += [request(built, "GET", f"{base}/{read}")[1] for read in (
+        "edits/case?section=review", "edits/case?section=applied", "flat")]
+
+    assert len(pages) == 7
+    assert [album["web_page_url"] for page in pages for album in page["albums"]] == [page_url] * 7
+
+
 def test_a_page_read_through_an_album_says_whether_it_reached_it_and_a_plain_page_says_nothing():
     corrections = Corrections()
 
@@ -915,7 +938,7 @@ def test_a_found_tracks_folder_row_carries_its_track_and_saved_folder_and_its_al
                   "proposed_value": "1:7", "kind": "release_folder", "mode": "review", "state": "pending",
                   "source": "musicbrainz", "track_title": "Lantern Song", "local_track_id": 41,
                   "move_parent": "X:\\Library\\Soundtracks", "move_folder": "2019 - Various Artists - Northern Tales",
-                  "move_folder_custom": False, "move_home": "X:\\Library\\Northern Tales", "private": "x"}
+                  "move_folder_custom": False, "research": None, "move_home": "X:\\Library\\Northern Tales", "private": "x"}
 
     class Found(Corrections):
         @staticmethod

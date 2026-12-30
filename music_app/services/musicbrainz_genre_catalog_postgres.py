@@ -161,18 +161,23 @@ _STORED_TAGS_SQL = """
     union select tag_normalized from integration.musicbrainz_artist_tags
 """
 _TAG_COUNT_SQL = f"select count(*) as total from ({_STORED_TAGS_SQL}) tags"
+# A class research found (0500) holds while the rules still leave its tag unclassified.
+_RESEARCHED_SQL = "(tag_classes.rule = 'research' and excluded.computed_class = 'unclassified')"
 _RECLASSIFY_BATCH_SQL = f"""
     with batch as (
       select tag_normalized from ({_STORED_TAGS_SQL}) tags
       where tag_normalized > %(after)s
       order by tag_normalized limit %(limit)s
     )
-    insert into integration.musicbrainz_tag_classes (
+    insert into integration.musicbrainz_tag_classes as tag_classes (
       tag_normalized, computed_class, computed_genre_name, rule, classified_at)
     select batch.tag_normalized, classified.tag_class, classified.genre_name, classified.rule, %(now)s
     from batch cross join lateral integration.classify_musicbrainz_tag(batch.tag_normalized) classified
     on conflict (tag_normalized) do update
-      set computed_class = excluded.computed_class, computed_genre_name = excluded.computed_genre_name,
-          rule = excluded.rule, classified_at = excluded.classified_at
+      set computed_class = case when {_RESEARCHED_SQL} then tag_classes.computed_class else excluded.computed_class end,
+          computed_genre_name = case when {_RESEARCHED_SQL} then tag_classes.computed_genre_name
+                                     else excluded.computed_genre_name end,
+          rule = case when {_RESEARCHED_SQL} then tag_classes.rule else excluded.rule end,
+          classified_at = excluded.classified_at
     returning tag_normalized
 """

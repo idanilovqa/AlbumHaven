@@ -8,25 +8,25 @@ same transaction as the move.
 
 A row with no track of any state is retired whatever it holds: the rows that hang on it go with it, by foreign key
 or, for rows keyed by its album key, by library.delete_retired_album_key_rows
-(migration 0431). Before that, a move carries the album's ratings (album and
-disc), its MusicBrainz artist identity and what a person decided about it
-(emptied_album_choices) to the one successor row every moved track went to,
-unless the successor already holds its own. A row that still
-holds a track, such as an album whose files are all missing ("Album not
+(migration 0431). Before that, a move carries what a person decided about the album (emptied_album_choices) and what
+``CARRIED_TABLES`` lists (ratings, the artist identity and paid results) to the one successor row every moved track went
+to; what the successor holds itself stays. A row that still holds a track, such as an album whose files are all missing ("Album not
 found"), is never touched here.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
+from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.edit_tag_timings import persistence_stage
 from music_app.services.emptied_album_choices import HOLDS_SQL, UNUSED_MARKS_SQL, carry_choices
 
 # Every table whose foreign key to library.local_albums cascades with the row. Retiring an empty album deletes
-# them all, the choices a person made on it included; a move carries those to the
-# successor first (below and emptied_album_choices). The live contract test checks that no foreign key is missing here.
+# them all, the choices a person made on it included; a move carries those (emptied_album_choices) and CARRIED_TABLES to
+# the successor first (below). The live contract test checks that no foreign key is missing here.
 ALBUM_CHILD_TABLES = frozenset(
     {
         "library.local_tracks",
@@ -85,6 +85,21 @@ ALBUM_CHILD_TABLES = frozenset(
         "library.album_keep_together",
         # The join album separation remembers for the family (0464), remade by the pass.
         "library.album_separation_joins",
+        # Album research (Delivery 3), carried by a move: the source the user corrects the tags from (0521), the page
+        # they gave (0519), the web pages found or given (0500), the facts read there (0502), the paid answers (0500),
+        # what each question did on the web (0508) and the track lists copied from a page (0520).
+        "library.album_tag_sources",
+        "library.album_page_requests",
+        "library.web_release_pages",
+        "library.web_facts",
+        "library.research_answers",
+        "library.research_steps",
+        "library.album_page_copies",
+        # Whether the album was asked about (0526) and about its genre (0506): carried once it was, else made anew.
+        "library.album_research_states",
+        "library.genre_gaps",
+        # Work, not a result: the album's next free look, queued anew for the row its files are in.
+        "library.research_queue",
         # The album's look-up by sound (0955): what its songs are together, remade for the album the songs went
         # to while that one has no certain match. Each song's own sound (library.track_sounds) hangs on its track
         # and moves with it, so no song is asked again.
@@ -118,15 +133,6 @@ RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL = f"""{_NO_TRACK_SQL}
 HOLDS_ALBUM_IDENTITY_SQL = f"not ({_NO_TRACK_SQL})"
 
 
-# State a move carries to the successor row: its table, the name that says an album holds some, the columns that
-# identify one row beside the album, the value, and the columns copied.
-_RATING_COPY = ("provenance", "created_at", "updated_at", "metadata")
-_CARRIED_TABLES = (
-    ("app.album_ratings", "holds_album_rating", ("account_id",), "rating", _RATING_COPY),
-    ("app.album_disc_ratings", "holds_disc_rating", ("account_id", "disc_key"), "rating", _RATING_COPY),
-    ("library.local_album_artist_identities", "holds_artist_identity", (), "artist_mbid",
-     ("decision_source", "evidence", "tag_differs", "matcher_version", "created_at", "updated_at")),
-)
 # Vacated rows (alias `album`) with no track left, with their single successor row (alias `successor`),
 # when there is one.
 _VACATED_ALBUMS_SQL = f"""
@@ -138,12 +144,164 @@ _VACATED_ALBUMS_SQL = f"""
 """
 
 
-# The albums a move emptied, and which state each holds: one read, all that a move which left tracks behind costs.
-_EMPTIED_ALBUMS_SQL = "select " + ", ".join(
+# The emptied rows that have a successor, as `vacated`. ``joined``: the successor holds other files too, as it was there
+# before this transaction or takes several emptied rows; else it is the same album under another key.
+_MOVED_ALBUMS_SQL = f"""
+    select album.id as album_id, album.library_id, album.album_key,
+           successor.id as successor_id, successor.album_key as successor_key,
+           successor.first_seen_at <> now() or count(*) over (partition by successor.id) > 1 as joined
+    {_VACATED_ALBUMS_SQL} and successor.library_id = album.library_id
+"""
+
+
+@dataclass(frozen=True)
+class CarriedTable:
+    """A table whose rows a move carries from an emptied album to its successor.
+
+    In SQL, ``held`` is the emptied album's row and ``vacated`` the move (``_MOVED_ALBUMS_SQL``: album_id, library_id,
+    album_key, successor_id, successor_key, joined).
+
+    ``keys``: what identifies a row beside its album, as the table's unique index has it: a column, or an expression with
+    ``{}`` before its column. Where the successor has a row with the same keys, its own stays.
+    ``copied``: the other columns, for a table without rows that others point at. The old row goes with its album, so the
+    table's insert and delete triggers see both albums.
+    ``moves``: the row itself goes over and keeps its ``id``; ``copied`` is then empty. Only update triggers fire.
+    ``album``: the column that names the album: its key (beside library_id), or ``album_id``. A table with both an
+    ``album_id`` and a ``library_id`` lists ``library_id`` in ``keys``.
+    ``when``: a condition a row must meet to be carried.
+    ``gives_way``: when the successor's own row (``own``) is no result and takes the carried columns instead.
+    ``only_one``: a condition only one row of an album may meet (with ``{}`` as in ``keys``), and what the columns that
+    make it true become where the successor has its own such row.
+    """
+
+    table: str
+    keys: tuple[str, ...] = ()
+    copied: tuple[str, ...] = ()
+    moves: bool = False
+    album: str = "album_key"
+    when: str = "true"
+    gives_way: str = "false"
+    only_one: tuple[str, Mapping[str, str]] | None = None
+
+    def statement(self) -> str:
+        def of(expression: str, row: str) -> str:
+            return (expression if "{}" in expression else "{}" + expression).replace("{}", row)
+
+        by_id = self.album == "album_id"
+        old, new = ("vacated.album_id", "vacated.successor_id") if by_id else ("vacated.album_key", "vacated.successor_key")
+        library = "" if by_id else "library_id, "
+        # The successor's rows and the emptied album's, each by the index that starts with the album. The successor's as a
+        # value: for an EXISTS test the planner may read the whole table once instead.
+        at_successor = ("" if by_id else "own.library_id = vacated.library_id and ") + f"own.{self.album} = {new}"
+        at_emptied = ("" if by_id else "held.library_id = vacated.library_id and ") + f"held.{self.album} = {old}"
+        values = {column: f"held.{column}" for column in (*(key for key in self.keys if "{}" not in key), *self.copied)}
+        kept = ""
+        if self.only_one:
+            one, otherwise = self.only_one
+            kept = (f""", coalesce((select false from {self.table} own where {at_successor} and {of(one, "own.")} limit 1), true)
+                     and row_number() over (partition by vacated.successor_id, {of(one, "held.")} order by vacated.album_id) = 1 as is_one""")
+            values |= {column: f"case when held.is_one then held.{column} else {value} end" for column, value in otherwise.items()}
+        same_keys = "".join(f", {of(key, 'held.')}" for key in self.keys)
+        # One of several emptied albums' rows with the same keys: the oldest album's.
+        rows = f"""(select distinct on (vacated.successor_id{same_keys}) held.*, {new} as new_album{kept}
+                    from vacated join {self.table} held on {at_emptied}
+                    where {self.when} order by vacated.successor_id{same_keys}, vacated.album_id) held"""
+        if self.moves:
+            taken = "".join(f" and {of(key, 'own.')} = {of(key, 'held.')}" for key in self.keys)
+            changed = "".join(f", {column} = {values[column]}" for column in (self.only_one[1] if self.only_one else ()))
+            own = f"own.{self.album} = held.new_album" + ("" if by_id else " and own.library_id = held.library_id")
+            return f"""update {self.table} carried set {self.album} = held.new_album{changed}
+                from {rows} where carried.id = held.id
+                  and coalesce((select false from {self.table} own where {own}{taken} limit 1), true)"""
+        columns = ", ".join(values)
+        settled = "nothing" if self.gives_way == "false" else (
+            "update set " + ", ".join(f"{column} = excluded.{column}" for column in self.copied) + f" where {self.gives_way}")
+        return f"""insert into {self.table} as own ({library}{self.album}, {columns})
+                select {"" if by_id else "held.library_id, "}held.new_album, {", ".join(values.values())} from {rows}
+                on conflict ({library}{self.album}{"".join(f", {of(key, '')}" for key in self.keys)}) do {settled}"""
+
+
+_RATING_COPY = ("rating", "provenance", "created_at", "updated_at", "metadata")
+
+
+def _most_files_asked(asked_at: str) -> str:
+    """Whether most of the successor's files were asked about (0526)."""
+    return f"""(select 2 * count(asked.{asked_at}) > count(*) from library.local_tracks tracks
+                left join library.research_asked_tracks asked on asked.track_id = tracks.id
+                where tracks.album_id = vacated.successor_id)"""
+
+
+# A source counts only while the album has that release or page.
+_HAS_ITS_TAG_SOURCE = f"""exists (
+    select 1 from library.local_albums albums where albums.id = vacated.album_id and case held.source
+      when 'web' then exists (
+        select 1 from library.web_release_pages pages
+        where pages.library_id = albums.library_id and pages.album_key = albums.album_key and pages.url = held.reference
+          and pages.rejected_at is null)
+      when 'discogs' then {discogs_release_id_sql("albums")}::text = held.reference
+      else exists (
+        select 1 from library.local_album_musicbrainz_releases decision
+        where decision.library_id = albums.library_id and decision.album_key = albums.album_key
+          and decision.release_mbid::text = held.reference) end)"""
+# Everything a move carries, one entry a table. A new table keyed by the album is added here when losing it would lose a
+# choice of the user or a paid result; every such table is in ALBUM_CHILD_TABLES too.
+CARRIED_TABLES = (
+    CarriedTable("app.album_ratings", keys=("account_id",), copied=_RATING_COPY),
+    CarriedTable("app.album_disc_ratings", keys=("account_id", "disc_key"), copied=_RATING_COPY),
+    CarriedTable("library.local_album_artist_identities", copied=(
+        "artist_mbid", "decision_source", "evidence", "tag_differs", "matcher_version", "created_at", "updated_at",
+        "decided_by_account_id", "decided_at")),
+    # Album research. An album that was asked about stays so under its new key: nothing asks again by itself. Joined to
+    # files nobody asked about, the album is as asked as most of its files are.
+    CarriedTable("library.album_tag_sources", copied=("source", "reference", "chosen_by_account_id", "chosen_at"),
+                 when=_HAS_ITS_TAG_SOURCE),
+    CarriedTable("library.album_page_requests", copied=(
+        "url", "state", "message", "page", "requested_by_account_id", "requested_at", "run_id", "attempt_count",
+        "next_attempt_at", "pasted")),
+    CarriedTable("library.web_release_pages", keys=("md5({}url)",), copied=(
+        "url", "site", "title", "artist", "release_year", "label", "lineup", "tracks", "proves_album", "observed_at",
+        "names_tracks", "match_kind", "difference", "match_note", "cuts", "file_count", "rejected_at", "origin",
+        "lacks_lengths", "from_search", "titles_cleaned", "file_pairs", "decided_by", "pairs_wait", "artists_own", "added_by",
+        "added_at", "added_by_account_id", "catalogue_number"),
+        only_one=("({}chosen_at is not null)", {"chosen_at": "null", "chosen_by_account_id": "null"})),
+    # A fact of one song names it by its number, which is another song's in an album with other files.
+    CarriedTable("library.web_facts", moves=True, keys=(
+        "coalesce({}disc_number, 0)", "coalesce({}track_number, 0)", "field", "md5({}value)", "md5(coalesce({}role, ''))",
+        "md5({}url)"), when="(held.track_number is null or not vacated.joined)"),
+    # What the album's pages say about its artist.
+    CarriedTable("library.web_facts", moves=True, album="told_by_album_key", keys=(
+        "local_artist_id", "field", "md5({}value)", "md5(coalesce({}role, ''))", "md5({}url)")),
+    # Moved, as an inserted answer says that the album was asked about just now. Its signature stays that of the question
+    # it answers: where the new title makes another question, the album's next look marks it as changed.
+    CarriedTable("library.research_answers", moves=True, keys=("evidence_signature",),
+                 only_one=("{}is_current", {"is_current": "false"})),
+    CarriedTable("library.research_steps", moves=True, keys=("id",)),
+    CarriedTable("library.album_page_copies", keys=("md5({}url)",), copied=("url", "page_hash", "answer", "model", "asked_at")),
+    # Not its research group: the successor's own match sorts it into one.
+    CarriedTable("library.album_research_states", copied=("state", "free_signature", "free_steps"), gives_way="own.state = 'waiting'",
+                 when=f"(held.state <> 'waiting' or held.free_signature is not null) and (not vacated.joined or {_most_files_asked('album_asked_at')})"),
+    CarriedTable("library.genre_gaps", copied=("lacks", "found_at", "asked_at"), gives_way="own.asked_at is null",
+                 when=f"held.asked_at is not null and (not vacated.joined or {_most_files_asked('genre_asked_at')})"),
+)
+
+
+def carry_statement(tables: Iterable[CarriedTable] = CARRIED_TABLES) -> str:
+    """All of it as one statement, so the moved albums are looked up once. The successors' tags are compared again, with
+    the pages and answers they have now."""
+    carried = "".join(f",\n carried_{place} as ({table.statement()})" for place, table in enumerate(tables))
+    return f"""with vacated as materialized ({_MOVED_ALBUMS_SQL}){carried}
+        insert into library.musicbrainz_correction_refresh_marks (album_id) select distinct successor_id from vacated"""
+
+
+_CARRY_SQL = carry_statement()
+
+
+# The albums a move emptied, with whether each holds a rating and whether its tracks went to one album: one read, all
+# that a move which left tracks behind costs.
+_EMPTIED_ALBUMS_SQL = "select " + " or ".join(
     f"exists (select 1 from {table} as state where state.library_id = album.library_id"
-    f" and state.album_key = album.album_key) as {holds}"
-    for table, holds, *_carried in _CARRIED_TABLES
-) + _VACATED_ALBUMS_SQL
+    f" and state.album_key = album.album_key)" for table in ("app.album_ratings", "app.album_disc_ratings")
+) + " as holds_rating, successor.id is not null as has_successor" + _VACATED_ALBUMS_SQL
 # Then, only when there is one: which of the other choices each holds.
 _EMPTIED_CHOICES_SQL = f"select album.id, successor.album_key as successor_key, {HOLDS_SQL}" + _VACATED_ALBUMS_SQL
 
@@ -198,66 +356,56 @@ def _log_dropped_ratings(connection: Any, parameters: Mapping[str, object]) -> N
         append_many(connection, library_id, logged)
 
 
+def _single_successors(moves: Iterable[tuple[int, int | None]]) -> dict[str, list]:
+    """Each vacated album with the one album its tracks went to; None where they went to several, or to none."""
+    successors: dict[int, set[int | None]] = {}
+    for album_id, successor_id in moves:
+        successors.setdefault(int(album_id), set()).add(successor_id)
+    return {"album_ids": sorted(successors),
+            "successor_ids": [next(iter(successors[album_id])) if len(successors[album_id]) == 1 else None
+                              for album_id in sorted(successors)]}
+
+
+def carry_vacated_local_albums(connection: Any, moves: Iterable[tuple[int, int | None]]) -> None:
+    """Carry ``CARRIED_TABLES`` from each album row that ``moves`` left without a track to its single successor. For a
+    caller that deletes the emptied row itself, in the same transaction."""
+    _carry(connection, _single_successors(moves))
+
+
+def _carry(connection: Any, parameters: Mapping[str, list]) -> None:
+    if any(successor_id is not None for successor_id in parameters["successor_ids"]):
+        connection.execute(_CARRY_SQL, parameters)
+
+
 @persistence_stage("vacated_albums")
 def retire_vacated_local_albums(
     connection: Any,
     moves: Iterable[tuple[int, int | None]],
 ) -> None:
-    """Retire album rows that tracks moved out of and left empty, after carrying their ratings, artist identity
-    and what a person decided about them to a single successor.
+    """Retire album rows that tracks moved out of and left empty, after carrying what a person decided about them
+    (``KINDS``) and what else they hold (``CARRIED_TABLES``) to a single successor.
 
     `moves` pairs each vacated album id with the album id a track moved to
     (None when it left the album without a new one). Call inside the
     publication transaction that made those moves.
 
-    One statement when no album was emptied; for an emptied one three, and one more for each kind of state it holds,
-    with one for its ratings to be logged and one that finds the other choices dropped (carry_choices).
+    One statement when no album was emptied; for an emptied one three, one more for each kind of choice it holds with
+    one that finds the choices dropped (carry_choices), one that carries everything else when its tracks went to one
+    album, and one for its ratings to be logged.
     """
-    successors: dict[int, set[int | None]] = {}
-    for album_id, successor_id in moves:
-        successors.setdefault(int(album_id), set()).add(successor_id)
-    if not successors:
+    parameters = _single_successors(moves)
+    if not parameters["album_ids"]:
         return
-    album_ids = sorted(successors)
-    parameters = {
-        "album_ids": album_ids,
-        "successor_ids": [
-            next(iter(targets)) if len(targets) == 1 else None
-            for targets in (successors[album_id] for album_id in album_ids)
-        ],
-    }
     emptied = connection.execute(_EMPTIED_ALBUMS_SQL, parameters).fetchall()
     if not emptied:
         return
     choices = connection.execute(_EMPTIED_CHOICES_SQL, parameters).fetchall()
     carry_choices(connection, choices, [
         (row["id"], row["successor_key"]) for row in choices if row["successor_key"]])
-    if any(row["holds_album_rating"] or row["holds_disc_rating"] for row in emptied):
+    if any(row["holds_rating"] for row in emptied):
         _log_dropped_ratings(connection, parameters)
-    for table, holds, keys, value, copied in _CARRIED_TABLES:
-        held = sum(row[holds] for row in emptied)
-        if holds == "holds_artist_identity":  # one picked by hand went along with the choices above
-            held -= sum(row["holds_manual_artist"] for row in choices)
-        if not held:
-            continue
-        columns = ", ".join((*keys, value, *copied))
-        source_columns = ", ".join(f"state.{column}" for column in (*keys, value, *copied))
-        conflict_columns = "".join(f", {key}" for key in keys)
-        connection.execute(
-            f"""
-            insert into {table} (library_id, album_key, {columns})
-            select state.library_id, vacated.successor_key, {source_columns}
-            from (select album.library_id, album.album_key,
-                         successor.album_key as successor_key
-                  {_VACATED_ALBUMS_SQL}) as vacated
-            join {table} as state
-              on state.library_id = vacated.library_id
-             and state.album_key = vacated.album_key
-            where vacated.successor_key is not null
-            on conflict (library_id, album_key{conflict_columns}) do nothing
-            """,
-            parameters,
-        )
+    if any(row["has_successor"] for row in emptied):
+        connection.execute(_CARRY_SQL, parameters)
     marks = ""
     if any(row["holds_separate_release"] for row in choices):
         marks = (f"with vacated as (select album.id, album.library_id, album.album_key {_VACATED_ALBUMS_SQL}),"

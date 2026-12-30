@@ -136,6 +136,8 @@
   "edits-queue-long-albums.editsQueueUsableMs": { "local": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 }, "ci": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 } },
   "edits-queue-long-albums.editsQueueRedoMs": { "local": { "targetMs": 300, "graceMs": 200, "hardCeilingMs": 500 }, "ci": { "targetMs": 300, "graceMs": 200, "hardCeilingMs": 500 } },
   "edits-queue-long-albums.editsQueueRedoLongTaskMs": { "local": { "targetMs": 0, "graceMs": 200, "hardCeilingMs": 200 }, "ci": { "targetMs": 0, "graceMs": 200, "hardCeilingMs": 200 } },
+  "edits-queue-long-albums.settingsReopenMs": { "local": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 }, "ci": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 } },
+  "edits-queue-long-albums.settingsReopenLongTaskMs": { "local": { "targetMs": 0, "graceMs": 200, "hardCeilingMs": 200 }, "ci": { "targetMs": 0, "graceMs": 200, "hardCeilingMs": 200 } },
   "problematic-files-focused.editsQueueUsableMs": { "local": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 }, "ci": { "targetMs": 500, "graceMs": 200, "hardCeilingMs": 700 } },
   "problematic-files-focused.readyMs": { "local": { "targetMs": 1000, "graceMs": 200, "hardCeilingMs": 1200 }, "ci": { "targetMs": 470, "graceMs": 226, "hardCeilingMs": 696 } },
   "all-artists.startupPreviewSidebarMs": { "local": { "targetMs": 800, "graceMs": 400, "hardCeilingMs": 1200 }, "ci": { "targetMs": 680, "graceMs": 327, "hardCeilingMs": 1007 } },

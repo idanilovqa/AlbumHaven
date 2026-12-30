@@ -1863,7 +1863,7 @@ def _relation_source_rows_sql(*, scoped: bool) -> str:
 INVENTORY_LOCK_CALLERS = (
     "unnamed", "album_move", "album_separation", "copy_label_pass", "cover_write", "credit_repair", "cue",
     "duplicate_removal", "entry_update", "gallery_catch_up", "maintenance", "missing_album_removal",
-    "missing_album_rescan", "missing_marks", "musicbrainz_file", "musicbrainz_one_file", "musicbrainz_undo",
+    "missing_album_rescan", "missing_marks", "moved_covers", "musicbrainz_file", "musicbrainz_one_file", "musicbrainz_undo",
     "part_carry_over", "publication_wait", "quick_scan", "reconciliation", "regroup_backfill", "relation_rebuild", "relation_replay",
     "relation_upgrade", "rule_intents", "rule_save", "scan_batch", "snapshot_save", "tag_edit",
 )

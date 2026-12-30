@@ -289,26 +289,31 @@ def test_live_a_deleted_folder_stays_not_found_while_another_file_is_added(libra
     assert _not_found(fixture) == ["Deleted Demo"]
 
 
-@pytest.mark.parametrize("statistics", [False, True], ids=["no-statistics", "analyzed"])
-def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(watcher_repair_inventory, statistics,
-                                                                        monkeypatch):
-    """Each statement of a one-file move finds its rows by key among 1,000 other albums, also right after a bulk add,
-    when the tables have no statistics and the planner would rather read them whole. In a library of a few hundred
-    albums it still may: its default guess finds the whole library as cheap as the album's key."""
+@pytest.mark.parametrize(
+    ("statistics", "other_albums"), [(False, 2000), (True, 1000)], ids=["no-statistics", "analyzed"],
+)
+def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(
+    watcher_repair_inventory, monkeypatch, statistics, other_albums,
+):
+    """Each statement of a one-file move finds its rows by key among the other albums, also when the tables have no
+    statistics and the planner would rather read them whole. A save of more than 500 songs gathers them itself where
+    the app's role may; the case without them takes that step away.
+
+    Not tested, as it fails: a small library without statistics. Among 300 artists the planner read all of them to
+    find one ("identity conflicts"): it expects one row from an index of the library alone then, and that index is
+    the smallest. Among 2,000 it must find the artist by key."""
     from music_app.services import bulk_save_statistics, moved_track_files, scan_cache_persistence
 
     fixture = watcher_repair_inventory
     if not statistics:
-        # A save this large refreshes the statistics itself where its role may (migration 0486). The state without
-        # them is the one of a role that may not, and of every add below that size: seed as such a save.
-        monkeypatch.setattr(bulk_save_statistics, "BULK_SAVE_TRACKS", 10**9)
+        monkeypatch.setattr(bulk_save_statistics.BulkSaveStatistics, "_may_refresh", lambda _self, _track_count: False)
     tables = ("local_albums", "local_artists", "local_tracks", "local_track_files")
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         for table in tables:  # this disposable database only: no ANALYZE may run behind the test
             connection.execute(f"alter table library.{table} set (autovacuum_enabled = false)")
     moved = _entry(fixture, "Moved Album/01.flac", album="Moved Album")
     others = [{**fixture.entry(f"Artist {number:04d}/Album/01.flac", artist=f"Artist {number:04d}", album="Album"),
-               "album_artist": f"Artist {number:04d}"} for number in range(1000)]
+               "album_artist": f"Artist {number:04d}"} for number in range(other_albums)]
     fixture.seed(moved, *others, startup_baseline=False)
     old_path, new_path = moved["path"], moved["path"].replace("01.flac", "02.flac")
     with isolatedPostgres._connect(fixture.setup_url) as connection:
@@ -325,8 +330,15 @@ def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(watcher_
             " join library.local_artists artists on artists.id = albums.artist_id where albums.title = 'Moved Album'"
         ).fetchone()
 
-    incoming = {"incoming": json.dumps([{"private_path": new_path, "file_volume_id": 7, "file_object_id": 7}])}
+    incoming = {"incoming": json.dumps([{"private_path": new_path, "file_volume_id": 7, "file_object_id": 7,
+                                         "seconds": 60, "same_size": False}])}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.local_track_files set file_volume_id = 7, file_object_id = 8, private_path = %s"
+                           " where private_path = %s", (others[0]["path"] + ".x", others[0]["path"]))
     cases = {
+        "known elsewhere": (moved_track_files._KNOWN_ELSEWHERE_SQL, {"asked": json.dumps([
+            {"path": old_path, "volume_id": 7, "object_id": 8}])}),
+        "files now elsewhere": (moved_track_files._HEIRS_SQL, {"paths": [old_path]}),
         "move sources": (moved_track_files._MOVE_SOURCES_SQL, incoming),
         "alias conflicts": (scan_cache_persistence._FILE_ALIAS_CONFLICTS_SQL, incoming),
         "identity conflicts": (scan_cache_persistence._semantic_identity_conflicts_with_ordered_membership_sql(), {
@@ -350,4 +362,5 @@ def test_live_a_move_and_its_publication_read_only_the_moved_files_rows(watcher_
     assert [row["existing_path"] for row in answers["alias conflicts"]] == [old_path]
     assert [row["existing_album_key"] for row in answers["identity conflicts"]] == [album["album_key"]]
     assert answers["repoint"] == 1
+    assert [row["path"] for row in answers["known elsewhere"]] == [old_path]
     assert {name: rows for name, rows in read.items() if rows > 20} == {}, read

@@ -1883,11 +1883,13 @@ for (const [name, viewport] of VIEWPORTS) {
       const overlay = document.getElementById('utility-modal');
       const isRow = (node) => node.nodeType === 1 && node.matches('[data-edits-queue-row]');
       const moved = { closed: 0, opened: 0 };
-      const watch = new MutationObserver(() => {});
+      let records = [];
+      const watch = new MutationObserver((seen) => { records.push(...seen); });
       watch.observe(document.querySelector('.edits-queue-tables'), { childList: true, subtree: true });
       const settle = async (when) => {
         for (let frame = 0; frame < 4; frame += 1) await new Promise((resolve) => { requestAnimationFrame(resolve); });
-        moved[when] = watch.takeRecords().flatMap((record) => [...record.addedNodes, ...record.removedNodes]).filter(isRow).length;
+        moved[when] = [...records, ...watch.takeRecords()].flatMap((record) => [...record.addedNodes, ...record.removedNodes]).filter(isRow).length;
+        records = [];
       };
       overlay.hidden = true;
       const drawn = document.querySelector('.edits-queue-tables').getClientRects().length;

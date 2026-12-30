@@ -1,3 +1,4 @@
+const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
@@ -53,8 +54,29 @@ test('native Tab and ShiftTab traverse past the initial window and leave at the 
 });
 
 test('the list closed while scrolled down opens at its place, with its rows in the first painted frame', async ({ page }) => {
+  // The app's own opening of Settings, around this list.
+  const between = (file, from, to) => {
+    const text = fs.readFileSync(path.resolve(__dirname, '../../music_app/static/js/runtime', file), 'utf8');
+    const start = text.indexOf(from);
+    const end = text.indexOf(to, start);
+    expect(start >= 0 && end > start, `${from} is in the app's script`).toBe(true);
+    return text.slice(start, end);
+  };
+  await page.addScriptTag({ content: `
+    var problematicFilesVirtualList = window.virtualList;
+    window.state = { utility: { activeTab: 'problematic-files' } };
+    window.getUtilityModalElements = () => ({ overlay: document.getElementById('settings') });
+    window.setUtilityActiveTab = () => {};
+    window.deferActiveStartupViewForUtilityModal = () => {};
+    window.renderUtilityModalContent = () => {};
+    ${between('utility-renderers-and-actions.js', 'function placeUtilityListsOnOpening()', 'function renderProblematicFiles(')}
+    ${between('utility-loaders-and-cover-lookup.js', 'let utilityCoverLoadSuspensionToken', 'function openUtilityLogHistoryTab(')}` });
   const seen = await page.evaluate(async () => {
     const list = document.getElementById('list');
+    const settings = document.createElement('div');
+    settings.id = 'settings';
+    list.before(settings);
+    settings.append(list);
     const painted = () => new Promise(resolve => requestAnimationFrame(() => {
       const { port1, port2 } = new MessageChannel();
       port1.onmessage = resolve;
@@ -69,8 +91,7 @@ test('the list closed while scrolled down opens at its place, with its rows in t
       }).map(row => row.getAttribute('data-problematic-album-key'));
     };
     const open = async () => {
-      list.style.display = '';
-      window.virtualList.moved();
+      openUtilityModal({ forceLoad: false });
       const frames = [];
       for (let frame = 0; frame < 4; frame += 1) {
         await painted();
@@ -81,11 +102,11 @@ test('the list closed while scrolled down opens at its place, with its rows in t
     list.scrollTop = 20 * 68;
     await settle();
     const stood = { top: list.scrollTop, rows: rowsOnScreen() };
-    list.style.display = 'none';
+    settings.hidden = true;
     await settle();
     const opened = await open();
     // Most albums leave the list while it is closed.
-    list.style.display = 'none';
+    settings.hidden = true;
     await settle();
     window.virtualList.render(Array.from({ length: 12 }, (_, index) => ({ key: `album-${index}` })), '');
     await settle();
@@ -128,12 +149,15 @@ test('a strip that scrolls sideways, closed while scrolled on, keeps its rows an
     strip.scrollLeft = 3000;
     await settle();
     const stood = look();
-    const watch = new MutationObserver(() => {});
+    let records = 0;
+    const watch = new MutationObserver((seenRecords) => { records += seenRecords.length; });
     watch.observe(strip, { childList: true });
     strip.style.display = 'none';
     await settle();
     virtualList.sync();
-    const closed = { mounted: keys(), changes: watch.takeRecords().length };
+    await settle();
+    const closed = { mounted: keys(), changes: records + watch.takeRecords().length };
+    records = 0;
     strip.style.display = '';
     virtualList.moved();
     const opened = [];
@@ -141,7 +165,7 @@ test('a strip that scrolls sideways, closed while scrolled on, keeps its rows an
       await painted();
       opened.push(look());
     }
-    return { axis: strip.dataset.problematicVirtualAxis, stood, closed, opened, changes: watch.takeRecords().length };
+    return { axis: strip.dataset.problematicVirtualAxis, stood, closed, opened, changes: records + watch.takeRecords().length };
   });
   expect(seen.axis).toBe('horizontal');
   expect(seen.stood.left).toBe(3000);

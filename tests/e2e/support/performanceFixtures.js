@@ -1753,8 +1753,6 @@ export const test = base.extend({
         'edits-queue-long-albums.editsQueueUsableMs',
         'edits-queue-long-albums.editsQueueRedoMs',
         'edits-queue-long-albums.editsQueueRedoLongTaskMs',
-        'edits-queue-long-albums.settingsReopenMs',
-        'edits-queue-long-albums.settingsReopenLongTaskMs',
       ],
     });
   },

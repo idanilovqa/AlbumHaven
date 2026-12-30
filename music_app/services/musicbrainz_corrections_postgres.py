@@ -193,10 +193,11 @@ _STATE_SQL = f"""
       when exists (select 1 from library.local_album_musicbrainz_correction_decisions decision
                    where {_DECISION_MATCH} and decision.decision = 'approved') then 'applied'
       when {KEPT_SQL} then 'kept'
-      when exists (select 1 from library.local_album_musicbrainz_correction_decisions decision
-                   where {_DECISION_MATCH} and decision.decision in ('undone', 'skipped')) then 'undone'
-      when correction.mode = 'auto' then 'applied'
-      else 'pending'
+      -- A held change waits whatever its mode: its write was taken back.
+      else coalesce((select case when decision.decision = 'held' then 'pending' else 'undone' end
+                     from library.local_album_musicbrainz_correction_decisions decision
+                     where {_DECISION_MATCH} and decision.decision <> 'approved'),
+                    case when correction.mode = 'auto' then 'applied' else 'pending' end)
     end
 """
 
@@ -213,15 +214,22 @@ _MATCH_VALUE_FIELDS_SQL = f"{_ALBUM_OWN_FIELDS_SQL}, 'title', 'artist', 'track_n
 # something else, shows_waiting), any other at once; none where the user undid another value
 # (``after_undo``), nor a title of an album's track order: it is another song's of the same album until approved.
 # Approval is for writing to files alone. The decision is read by its key, for such a value alone.
+def _shown_waiting_sql(row: str) -> str:
+    return f"""(not {row}.after_undo and not ({row}.field = 'title' and {row}.kind = 'track_order')
+        and ({row}.field not in ({_MATCH_VALUE_FIELDS_SQL}) or {row}.pair_proven
+          -- As a value, by its key: as an EXISTS test the planner may read every decision once instead.
+          or coalesce((select true from library.local_album_musicbrainz_releases certain
+                       where certain.library_id = {row}.library_id and certain.album_key = {row}.album_key
+                         and certain.state = 'release' and certain.certainty_tier is null), false)))"""
+
+
+# A change whose write was taken back is shown as before it: "Undo write" is about the file alone.
 _SHOWN_SQL = f"""
     case ({_STATE_SQL})
       when 'applied' then true
-      when 'pending' then not correction.after_undo and not (correction.field = 'title' and correction.kind = 'track_order')
-        and (correction.field not in ({_MATCH_VALUE_FIELDS_SQL}) or correction.pair_proven
-          -- As a value, by its key: as an EXISTS test the planner may read every decision once instead.
-          or coalesce((select true from library.local_album_musicbrainz_releases certain
-                       where certain.library_id = correction.library_id and certain.album_key = correction.album_key
-                         and certain.state = 'release' and certain.certainty_tier is null), false))
+      when 'pending' then {_shown_waiting_sql("correction")}
+        or coalesce((select decision.decision = 'held' from library.local_album_musicbrainz_correction_decisions decision
+                     where {_DECISION_MATCH}), false)
       else false
     end
 """
@@ -1194,9 +1202,10 @@ def _listed_sql(*, named: bool = False, states: bool = False) -> str:
                   when decision.decision = 'approved' then 'applied'
                   when {KEPT_SQL} then 'kept'
                   when decision.decision in ('undone', 'skipped') then 'undone'
-                  when correction.mode = 'auto' then 'applied'
+                  when correction.mode = 'auto' and decision.decision is distinct from 'held' then 'applied'
                   else 'pending'
-             end as state, null::text as made, null::jsonb as old_files{names}{failed}
+             end as state, null::text as made, null::jsonb as old_files,
+             coalesce(decision.decision = 'held', false) as held, null::text as undo_ref{names}{failed}
       from keys
       cross join lateral ({summary}
       ) stored
@@ -1225,9 +1234,14 @@ def _listed_sql(*, named: bool = False, states: bool = False) -> str:
       where state in ('pending', 'approved', 'applied', 'written') or (state = 'undone'{"" if states else " and mode = 'auto'"})
       union all
       -- The finished splits and conversions: their rows left with the files they replaced, and nothing writes or
-      -- undoes them again ('finished'). In the row's own columns, so this list follows them.
-      select 'applied', finished.kind, finished.leaves_at, correction.*, false, true,
-             finished.cleared_at is not null, null::timestamptz, 'finished', finished.made, finished.old_files{names}{", false" if states else ""}, false
+      -- undoes them again ('finished'). And the tags a write wrote (0960), under the kind they had: their Undo is that
+      -- write's. In the row's own columns, so this list follows them.
+      select 'applied', case when correction.joined_kind is not null then correction.joined_kind
+                             when correction.kind = 'disc_split' and correction.{_DISC_MISSING_SQL.replace(" and ", " and correction.")}
+                               then '{DISC_MISSING_GROUP}' else finished.kind end,
+             finished.leaves_at, correction.*, false, true, finished.cleared_at is not null, null::timestamptz,
+             case when finished.undo_ref is null then 'finished' else 'written' end, finished.made, finished.old_files,
+             false, finished.undo_ref{names}{", false" if states else ""}, correction.joined_kind is not null
       from keys
       cross join lateral (
         select * from library.replaced_file_changes
@@ -1430,9 +1444,17 @@ _MARK_LEFT_LOOSE_SQL = many_changes_sql(
     # One redone meanwhile is in the queue again.
     where="""changes.library_id = left_queue.library_id and changes.track_id = left_queue.track_id
       and changes.field = left_queue.field and changes.leaves_at > '-infinity' and changes.leaves_at <= %(now)s""")
+# The written changes that left the queue go; the write's own record (0459) stays for Log History.
+_REMOVE_LEFT_WRITTEN_SQL = """
+    delete from library.replaced_file_changes
+    where ctid = any(array(select ctid from library.replaced_file_changes
+                           where undo_ref is not null and leaves_at <= %(now)s order by leaves_at limit %(limit)s));
+"""
 _UPKEEP_DUE_SQL = _active_library_cte() + f"""
     select exists (select 1 from library.local_album_musicbrainz_correction_groups
                    where leaves_at > '-infinity' and leaves_at <= %(now)s and leaves_at < 'infinity') as left_groups,
+           exists (select 1 from library.replaced_file_changes
+                   where undo_ref is not null and leaves_at <= %(now)s) as left_written,
            exists ({_LEFT_LOOSE_SQL} limit 1) as left_loose,
            {_fill_due_sql(_ALL_LIBRARIES_SQL, SEARCH_FILL_REASON)} as search_texts,
            {_fill_due_sql(_ALL_LIBRARIES_SQL, edits_queue_flat_order.FILL_REASON)} as flat_order,
@@ -1910,7 +1932,10 @@ def _kind_page_sql(*, filtered: bool = False) -> str:
                                       'proposed_value', listed.proposed_value, 'kind', listed.kind,
                                       'mode', listed.mode, 'state', listed.state, 'made', listed.made,
                                       -- A finished change is a row of another table.
-                                      'row_id', case when listed.state <> 'finished' then listed.id end,
+                                      'row_id', case when listed.old_files is null then listed.id end,
+                                      'undo_ref', listed.undo_ref,
+                                      -- Whether the app shows a waiting change already.
+                                      'shown', listed.state = 'pending' and (listed.held or {_shown_waiting_sql("listed")}),
                                       'old_files', listed.old_files, 'extra', listed.extra,
                                       'reason', case when listed.state in ('approved', 'applied')
                                                 then coalesce(removal.reason, {_failure_sql("listed")})
@@ -1930,7 +1955,7 @@ def _kind_page_sql(*, filtered: bool = False) -> str:
     -- album's CUE sheet was not written, its file not split or its files not converted. The album's steps index
     -- answers it.
     left join lateral ({_LATEST_STEP_SQL}
-    ) removal on listed.state <> 'finished'
+    ) removal on listed.old_files is null
     -- The folder a user named for a found track, by its key.
     left join library.local_album_musicbrainz_move_targets target
       on listed.field = 'folder' and target.library_id = listed.library_id and target.album_key = listed.album_key
@@ -2242,6 +2267,15 @@ _JOIN_BONUS_DISCS_AGAIN_SQL = _active_library_cte() + """
       and kept.user_value = picked.album_key and kept.musicbrainz_value = picked.proposed_value
       and kept.origin = 'removed_correction';
 """
+# The key now of the album a write's songs are in, by the key it had then: a written title gives it another one.
+_WRITTEN_ALBUM_KEYS_SQL = """
+    select distinct kept.album_key as written_key, album.album_key
+    from library.musicbrainz_write_rows kept
+    join library.local_tracks track on track.id = kept.track_ids[1]
+    join library.local_albums album on album.id = track.album_id
+    where kept.library_id = %(library_id)s and kept.undo_ref = %(undo_ref)s and album.album_key <> kept.album_key
+    order by kept.album_key, album.album_key;
+"""
 # Undo from Log History: the rows a write wrote, recorded undone by their change, whether or not the album's comparison
 # lists them again yet (the put-back file is indexed after the save).
 _UNDO_WRITTEN_SQL = """
@@ -2256,16 +2290,38 @@ _UNDO_WRITTEN_SQL = """
         and cleared.field = written.field and cleared.disc_number = written.disc_number
         and cleared.track_number = written.track_number and cleared.current_value = written.current_value
         and cleared.proposed_value = written.proposed_value
+    ), taken_back as (
+      -- The write's own record, whose album may have had another key then: the write names it.
+      update library.musicbrainz_write_rows kept set undone_at = %(now)s
+      from written
+      where kept.library_id = %(library_id)s and kept.undo_ref = %(undo_ref)s and kept.field = written.field
+        and kept.disc_number = written.disc_number and kept.track_number = written.track_number
+        and kept.current_value = written.current_value and kept.proposed_value = written.proposed_value
+    ), unlisted as (
+      delete from library.replaced_file_changes finished
+      using written
+      where finished.library_id = %(library_id)s and finished.album_key = written.album_key
+        and finished.undo_ref = %(undo_ref)s and finished.field = written.field
+        and finished.disc_number = written.disc_number and finished.track_number = written.track_number
+        and finished.current_value = written.current_value and finished.proposed_value = written.proposed_value
     ), decided as (
       insert into library.local_album_musicbrainz_correction_decisions (
         library_id, album_key, field, disc_number, track_number, current_value, proposed_value, decision,
-        decided_by_account_id, decided_at)
+        decided_by_account_id, decided_at, local_track_id)
       select %(library_id)s, written.album_key, written.field, written.disc_number, written.track_number,
-             written.current_value, written.proposed_value, 'undone', %(account_id)s, %(now)s
+             written.current_value, written.proposed_value, %(decision)s, %(account_id)s, %(now)s,
+             -- The one song it was written into (0931): the next comparison finds it at the number it has by then.
+             (select kept.track_ids[1] from library.musicbrainz_write_rows kept
+              where kept.library_id = %(library_id)s and kept.undo_ref = %(undo_ref)s and kept.field = written.field
+                and kept.disc_number = written.disc_number and kept.track_number = written.track_number
+                and kept.current_value = written.current_value and kept.proposed_value = written.proposed_value
+                and written.track_number > 0 and cardinality(kept.track_ids) = 1 limit 1)
       from written
       on conflict (library_id, album_key, field, disc_number, track_number, current_value, proposed_value)
       do update set decision = excluded.decision, decided_by_account_id = excluded.decided_by_account_id,
-                    decided_at = excluded.decided_at
+                    decided_at = excluded.decided_at,
+                    local_track_id = coalesce(excluded.local_track_id,
+                                              local_album_musicbrainz_correction_decisions.local_track_id)
       returning album_key
     )
 """ + _DECIDED_SQL
@@ -2885,6 +2941,8 @@ class MusicBrainzCorrectionsPostgresRepository:
             due = _row_mapping(connection.execute(_UPKEEP_DUE_SQL, {"now": _utc_now()}).fetchone())
         if due["left_groups"]:
             self._remove_left_groups(connection)
+        if due["left_written"]:
+            self._remove_left_written(connection)
         if due["left_loose"]:
             self._mark_left_loose(connection)
         if due["search_texts"]:
@@ -2906,6 +2964,17 @@ class MusicBrainzCorrectionsPostgresRepository:
                     _REMOVE_LEFT_GROUPS_SQL, {"now": _utc_now(), "limit": LEFT_GROUPS_BATCH}).fetchall()]
                 _compact_counts(connection, touched)
             if sum(row["origin"] == "removed" for row in touched) < LEFT_GROUPS_BATCH:
+                return
+
+    @staticmethod
+    def _remove_left_written(connection: Any) -> None:
+        """Remove the written changes that have left the Edits Queue, a batch per transaction."""
+        while True:
+            foreground_requests.step_aside()
+            with _transaction(connection):
+                removed = connection.execute(
+                    _REMOVE_LEFT_WRITTEN_SQL, {"now": _utc_now(), "limit": LEFT_GROUPS_BATCH}).rowcount
+            if removed < LEFT_GROUPS_BATCH:
                 return
 
     @staticmethod
@@ -3362,17 +3431,22 @@ class MusicBrainzCorrectionsPostgresRepository:
         return decided
 
     def undo_written(self, *, library_id: int, rows: list[Mapping[str, object]], actor_account_id: int | None,
-                     observed_at: datetime) -> int:
-        """Record undone the rows a write wrote (each named by its change), as the Edits Queue's Undo ends: the next
-        comparison and Write to files leave the values put back. Their albums are compared before this returns: the
+                     observed_at: datetime, undo_ref: str | None = None, held: bool = False) -> int:
+        """Record undone the rows the write ``undo_ref`` wrote (each named by its change), as the Edits Queue's Undo
+        ends: the next comparison and Write to files leave the values put back. ``held``: only the write was undone;
+        the app shows the changes as before, and they wait for approval. Their albums are compared before this returns: the
         written rows are listed no longer, and the page reads the queue once the undo answers. Returns how many were
         recorded."""
         if not rows:
             return 0
-        params = {"library_id": int(library_id), "account_id": actor_account_id, "now": _aware_utc(observed_at)}
+        params = {"library_id": int(library_id), "account_id": actor_account_id, "now": _aware_utc(observed_at),
+                  "undo_ref": undo_ref, "decision": "held" if held else "undone"}
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 connection.execute(_LOCK_SQL)
+                now_at = {str(row["written_key"]): str(row["album_key"]) for row in map(_row_mapping, connection.execute(
+                    _WRITTEN_ALBUM_KEYS_SQL, params).fetchall())} if undo_ref else {}
+                rows = [{**row, "album_key": now_at.get(str(row["album_key"]), row["album_key"])} for row in rows]
                 params["rows"] = json.dumps(_of_held_albums(connection, rows, library_id=library_id))
                 result = _row_mapping(connection.execute(_UNDO_WRITTEN_SQL, params).fetchone())
                 decided = int(result.get("decided") or 0)

@@ -5,6 +5,8 @@ const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const root = path.join(__dirname, '..', '..');
+// What the Edits Queue says for as long as any part of it is still being read.
+const LOADING_TEXT = 'Loading the Edits Queue…';
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
 const indexTemplate = read('music_app/templates/index.html');
 // The page's own stylesheets, after the shared ones its partials link first.
@@ -448,7 +450,10 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     const detail = page.locator('#utility-problematic-detail');
     const change = queueRow(detail, 'quiet water');
     await expect(change).toHaveCount(1);
-    await expect(change.getByText('Applied', { exact: true })).toBeVisible();
+    // A phone's row has no room for the word: what the app shows and the file holds tells it.
+    const stateShown = (word, where) => expect(viewport.phone ? change.getByText(where).filter({ visible: true })
+      : change.getByText(word, { exact: true })).toBeVisible();
+    await stateShown('Applied', /App: new · File: old/);
 
     const clear = detail.getByRole('button', { name: 'Clear applied', exact: true });
     await expect(clear).toBeEnabled();
@@ -471,7 +476,7 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     // Opened again, the queue reads once more by itself and lists the change as Undone.
     await page.evaluate(async () => { showTab('edits-queue'); await loadUtilityEditsQueue(); });
     await expect(change).toHaveCount(1);
-    await expect(change.getByText('Undone', { exact: true })).toBeVisible();
+    await stateShown('Undone', /App: old · File: old/);
     await expect(change.getByText('Applied', { exact: true })).toHaveCount(0);
     expect(await page.evaluate(() => window.server.requests)).toEqual([
       'GET /api/musicbrainz/corrections/edits', 'POST /api/musicbrainz/corrections/clear-applied',
@@ -628,7 +633,7 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect(rows).toHaveCount(7);
     expect(await shown(), 'Flat lists the changes Grouped lists').toEqual(grouped);
     // Each row keeps its own state and buttons in Flat.
-    await expect(queueRow(detail, 'Café Lune').getByText('Undone', { exact: true })).toBeVisible();
+    await expect(queueRow(detail, 'Café Lune').getByText(viewport.phone ? /App: old · File: old/ : /^Undone$/).filter({ visible: true })).toBeVisible();
     await expect(queueRow(detail, 'Quay Choir').getByRole('button', { name: 'Approve', exact: true })).toHaveAttribute('aria-pressed', 'true');
 
     await controls.getByRole('button', { name: 'Grouped', exact: true }).click();
@@ -683,9 +688,9 @@ test('R4: one page lists every kind, waiting first, each row with its own state'
   const undone = queueRow(detail, 'Café Lune');
   await expect(undone.locator('.ui-status-badge')).toHaveText('Undone');
   await expect(undone.getByRole('button')).toHaveText(['Redo']);
-  // A change waiting for approval shows its Approve.
+  // A change waiting for approval says so and shows its Approve.
   await expect(queueRow(detail, 'Copper Hills').getByRole('button')).toHaveText(['Approve', 'Undo']);
-  await expect(queueRow(detail, 'Copper Hills').locator('.ui-status-badge')).toHaveCount(0);
+  await expect(queueRow(detail, 'Copper Hills').locator('.ui-status-badge')).toHaveText('Waiting');
 
   await detail.locator('[data-edits-queue-top]').getByRole('button', { name: 'Undo all' }).click();
   await expect.poll(() => page.evaluate(() => window.sentDecisions)).toEqual([
@@ -754,7 +759,7 @@ test('R4: on a phone each row is one two-line cell beside Approve and Undo at th
   await expect(summary.locator('> div')).toHaveCount(2);
   await expect(summary.locator('.edits-queue-row-title__text')).toHaveText('Harbor Lights · Night Ferry · 3 · Lantern Sng');
   await expect(summary.locator('> div').first().locator('.ui-external-link')).toHaveCount(1);
-  await expect(summary.locator('> div').nth(1).locator('.edits-queue-row-field')).toHaveText('Title');
+  await expect(summary.locator('> div').nth(1).locator('.edits-queue-row-field')).toHaveText('Title · App: old · File: old');
   await expect(summary.locator('> div').nth(1).locator('.alert-label')).toHaveText('Lantern Song');
   const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
   const [title, icon, field, from] = await Promise.all([summary.locator('.edits-queue-row-title__text'),
@@ -1540,6 +1545,57 @@ for (const { name, viewport } of [{ name: 'a desktop', viewport: { width: 1440, 
   });
 }
 
+// Many releases listed, saved one after another: each says "Saving" over its own row. Nothing else is drawn again or
+// moves, and no step holds the page up.
+test('EQ-SOUND: "Saving" passing over the rows of a long queue touches only the row it stands on, with no long task', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await page.evaluate(async () => {
+    document.querySelector('.utility-modal-dialog').style.height = '800px';
+    document.querySelector('.utility-modal-body').style.height = '100%';
+    const album = (key, row) => ({ album_key: key, album_title: key, artist_name: 'Glass Orchard', track_count: 5, rows: [row] });
+    const many = (count, build) => Array.from({ length: count }, (_, index) => build(index));
+    const sounds = many(1000, (index) => album(`sound ${index}`, { field: 'release', disc_number: 0, track_number: 0, mode: 'review',
+      current_value: '', state: 'approved', kind: 'sound_release', proposed_value: '33333333-3333-4333-8333-333333333333',
+      sound: { title: 'Harbour Glass', agreeing: 4, songs: 5 } }));
+    const songs = many(1000, (index) => album(`case ${index}`, { field: 'title', disc_number: 1, track_number: 1, track_title: `song ${index}`,
+      current_value: `song ${index}`, proposed_value: `Song ${index}`, kind: 'case', mode: 'auto', state: 'applied' }));
+    const kinds = (kind) => [{ kind, albums: 1000, rows: 1000 }];
+    window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ write_count: 0, settings: {}, sections: {
+      review: { kinds: kinds('sound_release'), pages: { sound_release: { albums: sounds, next_after: null } } },
+      applied: { kinds: kinds('case'), pages: { case: { albums: songs, next_after: null } } } } }) });
+    Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+    await loadUtilityEditsQueue(true);
+  });
+  const rows = page.locator('#edits-queue-sound_release [data-edits-queue-row]');
+  await expect(rows.nth(9)).toBeVisible();
+  await settleFrames(page);
+  const ids = await rows.evaluateAll((nodes) => nodes.slice(0, 10).map((node) => node.dataset.editsQueueRow));
+  const boxes = () => page.evaluate(() => [...document.querySelectorAll('[data-edits-queue-row], [data-edits-queue-row] [role="cell"]')]
+    .map((node) => JSON.stringify(node.getBoundingClientRect())));
+  const before = await boxes();
+  const stop = await watchOtherRows(page, ids);
+  const longTasks = await page.evaluate(async () => {
+    const seen = [];
+    const observer = new PerformanceObserver((list) => seen.push(...list.getEntries().map((entry) => Math.round(entry.duration))));
+    observer.observe({ type: 'longtask' });
+    const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    for (let index = 0; index < 10; index += 1) {
+      followEditsQueueSoundReleases(new Map([[`sound ${index - 1}`, 'held'], [`sound ${index}`, 'saving']]));
+      await frames();
+      const over = [...document.querySelectorAll('[data-cdt-busy-label]')].map((row) => row.textContent);
+      if (over.length !== 1 || !over[0].includes(`sound ${index}`)) throw new Error(`"Saving" stands over ${JSON.stringify(over)}, not sound ${index}`);
+    }
+    seen.push(...observer.takeRecords().map((entry) => Math.round(entry.duration)));
+    observer.disconnect();
+    return seen;
+  });
+  const others = await stop();
+  expect(others.rows, 'other rows are on the page').toBeGreaterThan(5);
+  expect(others.changed).toEqual([]);
+  expect(await boxes(), 'no row or cell moved or changed its size').toEqual(before);
+  expect(longTasks, 'tasks of 50 ms or more').toEqual([]);
+});
+
 // The end of a long kind and the headings of the kinds below it can be on screen together; the long kind reads on
 // there. Its next page arriving, and a kind below closing or opening (alone, or as a page arrives), leave the rows
 // above where they are: each is watched every frame, so the step that moves them is the one named.
@@ -1913,7 +1969,7 @@ for (const [name, viewport] of VIEWPORTS) {
     await opened.locator('summary').click();
     await expect(opened.getByRole('button', { name: 'Try again' })).toBeVisible({ timeout: 10_000 });
     expect(await page.evaluate(() => window.toasts)).toEqual([]);
-    await expect(opened.getByText('Loading…')).toBeHidden();
+    await expect(opened.getByText(LOADING_TEXT)).toBeHidden();
     await opened.getByRole('button', { name: 'Try again' }).click();
     await expect(opened.locator('[data-edits-queue-row]')).toHaveCount(6);
     await expect(opened.getByRole('button', { name: 'Try again' })).toHaveCount(0);
@@ -2114,7 +2170,7 @@ test('EQ-READS: a kind whose rows came while the scroll bar was held is listed w
   const before = await length();
   await page.evaluate(() => { queueScroller.scrollTop = queueScroller.scrollHeight; });
   await expect(kindGroup(page, last).locator('[data-edits-queue-row]'), 'reached, it lists its rows').toHaveCount(6);
-  await expect(kindGroup(page, last).getByText('Loading…')).toHaveCount(0);
+  await expect(kindGroup(page, last).getByText(LOADING_TEXT)).toHaveCount(0);
   expect(await barHeld(), 'still held').toBe(true);
   await settleFrames(page);
   expect(await length(), 'the queue keeps its length under the held bar, so the bar does not move').toBe(before);
@@ -2175,7 +2231,7 @@ test('EQ-READS: the last kind listed under a bar held at the end of the queue le
   const rows = kindGroup(page, 'sequence_title').locator('[data-edits-queue-row]');
   await expect(rows, 'read, and not reached yet').toHaveCount(0);
 
-  // Its rows take the place of "Loading…" with the queue at its end: the browser must find no moment to scroll it back.
+  // Its rows take the place of the loading line with the queue at its end: the browser must find no moment to scroll it back.
   const at = await page.evaluate(() => { queueScroller.scrollTop = queueScroller.scrollHeight; return Math.round(queueScroller.scrollTop); });
   await expect(rows.first()).toBeAttached();
   await settleFrames(page);
@@ -2443,6 +2499,57 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
   expect(selected, 'an On/Off switch shows Off neutral').not.toBe(primary);
 });
 
+for (const modifier of ['Shift', 'ControlOrMeta']) {
+  test(`a row selected with ${modifier} held shows its selection alone, with no frame around it; the keyboard still draws its own`, async ({ page }) => {
+    await mount(page);
+    await showQueue(page);
+    const [first, second] = [listedRow(page, 'Copper Hills'), listedRow(page, 'Night Ferry', 'Quay Choir')];
+    await holdRow(page, first);
+    await second.locator('[data-cdt-column="field"]').click({ position: { x: 4, y: 8 }, modifiers: [modifier] });
+    for (const row of [first, second]) {
+      await expect(row).toHaveClass(/album-track-table__row--selected/);
+      await expect(row).toHaveCSS('outline-style', 'none');
+    }
+    // Tab goes on into the row and Shift+Tab back to it: the keyboard's place shows.
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    const framed = await page.evaluate(() => {
+      const row = document.activeElement.closest('[data-edits-queue-row]');
+      return row && getComputedStyle(row).outlineStyle !== 'none';
+    });
+    expect(framed, 'the keyboard\'s own frame').toBe(true);
+  });
+}
+
+test('a solid button keeps its colour under the pointer and glows', async ({ page }) => {
+  await mount(page);
+  await showQueue(page);
+  const solid = page.locator('#utility-problematic-detail .ui-button--primary:not(:disabled)').filter({ visible: true });
+  const count = await solid.count();
+  expect(count, 'solid buttons in the queue').toBeGreaterThan(0);
+  // The colour as drawn, in 0 to 255, however the style sheet names it.
+  const look = (button) => button.evaluate((node) => {
+    const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    canvas.fillStyle = getComputedStyle(node).backgroundColor;
+    canvas.fillRect(0, 0, 1, 1);
+    return { colour: [...canvas.getImageData(0, 0, 1, 1).data], shadow: getComputedStyle(node).boxShadow };
+  });
+  for (let index = 0; index < count; index += 1) {
+    const button = solid.nth(index);
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(250);
+    const plain = await look(button);
+    await button.hover();
+    await page.waitForTimeout(250);
+    const under = await look(button);
+    expect(under.colour[3], 'as solid as before').toBe(255);
+    // A little lighter at most: 12 percent of white moves no channel further than 31.
+    for (const channel of [0, 1, 2]) expect(Math.abs(under.colour[channel] - plain.colour[channel])).toBeLessThanOrEqual(31);
+    expect(plain.shadow).toBe('none');
+    expect(under.shadow, 'it glows').toMatch(/\b0px 0px [1-9]\d*px/);
+  }
+});
+
 // Redo of an undone change, in the queue and in Problematic Files.
 // Watches every row but the decided ones, in every frame and every change of the page between two, until `stop`: a row
 // that is another node, or a button that is switched off or on, is reported by its text.
@@ -2490,6 +2597,75 @@ async function showHeldQueue(page, view) {
   });
   if (view === 'Flat') await page.getByRole('button', { name: 'Flat', exact: true }).click();
   await expect(page.locator('[data-edits-queue-row]')).toHaveCount(9);
+}
+
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }],
+  ['a small window (1024 px)', { width: 1024, height: 800 }], ['desktop (1440 px)', { width: 1440, height: 900 }]]) {
+  test(`EQ-WRITTEN: every state's row keeps its word and buttons on one line, and App and File give way first, on ${name}`, async ({ page }, testInfo) => {
+    await mount(page, viewport);
+    await require('./appearanceFixture').applyFixtureAppearance(page, { palette_id: 'black', panel_index: 0 });
+    await page.evaluate(() => {
+      window.AlbumHavenCapabilities = { ...window.AlbumHavenCapabilities, allows: () => true };
+      const row = (number, from, to, given) => {
+        const made = { section: 'applied', album_key: 'ferry', album_title: 'Night Ferry', artist_name: 'Harbor Lights', field: 'title',
+          disc_number: 1, track_number: number, track_title: from, current_value: from, proposed_value: to, kind: 'case',
+          release_mbid: '00000000-0000-4000-8000-0000000000c2', ...given };
+        return { ...made, id: editsQueueRowId(made) };
+      };
+      const applied = [row(1, 'lantern song', 'Lantern Song', { state: 'applied' }),
+        row(5, 'low tide', 'Low Tide', { state: 'written', undo_ref: 'tags:12' }),
+        row(6, 'ferry bell', 'Ferry Bell', { state: 'undone' }),
+        row(7, 'the long way over the copper hills', 'The Long Way Over the Copper Hills', { state: 'written', undo_ref: 'tags:12' })];
+      const review = [row(2, 'quiet watr', 'Quiet Water', { section: 'review', state: 'pending', shown: true }),
+        row(3, 'the window', 'Only at First Light', { section: 'review', state: 'pending', shown: false }),
+        row(4, 'copper hils', 'Copper Hills', { section: 'review', state: 'approved' })];
+      const kinds = (rows) => [{ kind: 'case', albums: 1, rows: rows.length }];
+      Object.assign(editsQueue, { settings: { auto_submit_bulks: false, next_run_at: null }, writeCount: 2, selected: new Set(),
+        sections: { review: kinds(review), applied: kinds(applied) }, kinds: [{ kind: 'case', albums: 1, rows: 7, sections: ['review', 'applied'] }],
+        pages: { 'review:case': { rows: review, nextAfter: null }, 'applied:case': { rows: applied, nextAfter: null } } });
+      renderUtilityEditsQueue();
+    });
+    const detail = page.locator('#utility-problematic-detail');
+    const rows = detail.locator('[data-edits-queue-row]');
+    await expect(rows).toHaveCount(7);
+    const middle = (locator) => locator.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect())
+      .map((box) => box.top + box.height / 2));
+    for (const [song, word, buttons, where] of [['Lantern Song', 'Applied', ['Undo'], 'App: new · File: old'],
+      ['Quiet Water', 'Waiting', ['Approve', 'Undo'], 'App: new · File: old'],
+      ['Only at First Light', 'Waiting', ['Approve', 'Undo'], 'App: old · File: old'],
+      ['Copper Hills', 'Approved', ['Approve', 'Undo'], 'App: new · File: at the next write'],
+      ['Low Tide', 'Written', ['Undo write', 'Undo'], 'App: new · File: new'],
+      ['Ferry Bell', 'Undone', ['Redo'], 'App: old · File: old'],
+      ['The Long Way Over', 'Written', ['Undo write', 'Undo'], 'App: new · File: new']]) {
+      const row = rows.filter({ hasText: song }).first();
+      const actions = row.locator('[data-cdt-column="actions"]');
+      await expect(actions.getByRole('button')).toHaveText(buttons);
+      await expect(actions.locator('.ui-status-badge')).toHaveText(word);
+      if (viewport.phone) {
+        await expect(actions.locator('.ui-status-badge')).toBeHidden();
+        const field = row.locator('.edits-queue-row-field').filter({ visible: true });
+        await expect(field).toHaveText(`Title · ${where}`);
+        expect(await field.evaluate((node) => node.getClientRects().length), 'on the field\'s one line').toBe(1);
+        continue;
+      }
+      const parts = [...await middle(actions.locator('.ui-status-badge')), ...await middle(actions.getByRole('button'))];
+      expect(Math.max(...parts) - Math.min(...parts), `${song}: word and buttons on one line`).toBeLessThanOrEqual(1);
+      const change = row.locator('[data-cdt-column="change"]');
+      await expect(change.locator('.edits-queue-where')).toHaveText(where);
+      // Whole beside the change, or not at all: never cut, never a line of its own.
+      const room = await change.locator('.edits-queue-where').evaluate((node) => {
+        const own = node.getBoundingClientRect(), words = node.firstElementChild.getBoundingClientRect();
+        return { shown: words.top < own.bottom - 1, whole: words.right <= own.right + 1, height: own.height };
+      });
+      expect(room.shown ? room.whole : true, `${song}: shown whole or not at all`).toBe(true);
+      expect(room.height).toBeLessThan(24);
+      if (viewport.width === 1440 && song === 'Low Tide') expect(room.shown).toBe(true);
+    }
+    const drawn = await detail.evaluate((node) => ({ wide: node.scrollWidth, own: node.clientWidth }));
+    expect(drawn.wide, 'nothing scrolls sideways').toBeLessThanOrEqual(drawn.own + 1);
+    if (viewport.phone) await insideScreen(page, detail);
+    await page.screenshot({ path: testInfo.outputPath(`written-rows-${viewport.width}.png`) });
+  });
 }
 
 const listedRow = (page, ...texts) => texts.reduce((rows, hasText) => rows.filter({ hasText }), page.locator('[data-edits-queue-row]'));
@@ -3258,6 +3434,23 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect(queueRows(page)).toHaveCount(6);
   });
 }
+
+test('EQ-FILTER: while its numbers are being read the menu says the same as the queue does while it opens', async ({ page }) => {
+  await mount(page);
+  await readFilteredQueue(page);
+  await page.evaluate(() => {
+    const read = window.fetch;
+    window.fetch = async (url, options) => {
+      if (String(url).includes('/edits/filter')) await new Promise((resolve) => { window.letNumbers = resolve; });
+      return read(url, options);
+    };
+  });
+  await page.getByRole('button', { name: 'Filters' }).click();
+  await expect(filterMenu(page)).toHaveText(LOADING_TEXT);
+  await page.evaluate(() => window.letNumbers());
+  await expect(filterMenu(page).getByRole('option').first()).toBeVisible();
+  await expect(filterMenu(page)).not.toContainText('Loading');
+});
 
 test('EQ-FILTER: while the changes are still being counted the menu says so and shows no number', async ({ page }) => {
   await mount(page);

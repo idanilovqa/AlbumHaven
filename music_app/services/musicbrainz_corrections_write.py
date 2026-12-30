@@ -151,6 +151,24 @@ def rows_left(album: Mapping[str, object], rows: Iterable[Mapping[str, object]],
     return written, left
 
 
+def written_into(album: Mapping[str, object], rows: Iterable[Mapping[str, object]],
+                 left: Iterable[Mapping[str, object]] = ()) -> dict[int, tuple[list[int], list[str]]]:
+    """The tracks and the tags each written tag row went into, by its place in ``rows``: such a row can be undone
+    alone. Not one ``left`` out of some of its files, nor a track order, whose tags and file names go together."""
+    track_ids = {str(track["path"]): int(track["track_id"]) for track in album.get("tracks") or ()
+                 if track.get("path") and track.get("track_id") is not None}
+    stays = {row_identity(row) for row in left}
+    files = {}
+    for place, row in enumerate(rows):
+        if row.get("kind") == TRACK_ORDER_KIND or row_identity(row) in stays:
+            continue
+        updates = album_updates({**album, "rows": [row]}, cue={})[0]
+        if updates and all(path in track_ids for path in updates):
+            files[place] = ([track_ids[path] for path in updates],
+                            sorted({tag for tags in updates.values() for tag in tags}))
+    return files
+
+
 def _at(track: Mapping[str, object], row: Mapping[str, object], disc: int, number: int) -> bool:
     """Whether a track row writes ``track``: the track it names, else every track at its place."""
     if row.get("local_track_id"):

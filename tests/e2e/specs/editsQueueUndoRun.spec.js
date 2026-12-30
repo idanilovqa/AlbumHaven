@@ -1,3 +1,7 @@
+import { mkdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+
 import { expect, test } from '../support/baseFixtures.js';
 import {
   WRITE_UNDO_SONGS,
@@ -14,6 +18,22 @@ import {
 const RELEASED = WRITE_UNDO_SONGS.map((song) => song.released);
 const TAGGED = WRITE_UNDO_SONGS.map((song) => song.tagged);
 let fixtures = [];
+const { applyFixtureAppearance } = createRequire(import.meta.url)('../../components/appearanceFixture.js');
+
+// Evidence only: what the entry looks like in the app, on a PC and at 390 px, in Solid Black.
+async function pictures(page, name) {
+  const folder = path.resolve('test-results/playwright-artifacts/pictures');
+  mkdirSync(folder, { recursive: true });
+  const before = page.viewportSize();
+  await applyFixtureAppearance(page, { palette_id: 'black', panel_index: 0 });
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(600);
+    await page.screenshot({ path: path.join(folder, `write-run-${name}-${width}.png`) });
+  }
+  await page.setViewportSize(before);
+  await page.waitForTimeout(600);
+}
 
 async function chooseDataCorrections({ librarySettingsActions, settingsModalAppBarActions }, mode) {
   await settingsModalAppBarActions.openSettings();
@@ -47,6 +67,7 @@ test('FTC-MBID-080 a whole Write to files is one entry in Log History, and its o
   galleryActions,
   librarySettingsActions,
   managedAppLifecycle,
+  page,
   settingsModalAppBarActions,
   stepLogger,
   trackModalActions,
@@ -94,7 +115,18 @@ test('FTC-MBID-080 a whole Write to files is one entry in Log History, and its o
     await utilityLogHistoryActions.waitForReady();
     await utilityLogHistoryActions.selectEntryByAction('MusicBrainz changes written', { timeout: 30_000 });
     expect(await utilityLogHistoryActions.readVisibleHistoryText()).toContain('4 changes written to 2 albums.');
+    await expect(page.getByRole('button', { name: 'Undo this write', exact: true })).toBeEnabled({ timeout: 60_000 });
+    await pictures(page, 'ready');
+    // The progress of a large write, as the server words it; nothing is undone by it.
+    const undoPath = '**/api/musicbrainz/corrections/history/undo*';
+    await page.route(undoPath, (route) => route.fulfill({ json: { state: 'undoing', done: 120, total: 345 } }));
+    await page.getByRole('button', { name: 'Undo this write', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Undoing… 120 of 345', exact: true })).toBeVisible();
+    await pictures(page, 'going');
+    await page.unroute(undoPath);
+    await expect(page.getByRole('button', { name: 'Undo this write', exact: true })).toBeEnabled({ timeout: 30_000 });
     await utilityLogHistoryActions.undoSelectedWrite({ timeout: 120_000 });
+    await pictures(page, 'undone');
     expect(await readAllTitles()).toEqual([TAGGED, TAGGED]);
     expect(await utilityLogHistoryActions.readVisibleHistoryText()).toContain('4 changes put back.');
     await utilityLogHistoryActions.selectEntryByAction('MusicBrainz changes undone', { timeout: 30_000 });

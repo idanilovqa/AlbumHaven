@@ -18,7 +18,7 @@ SIDES = {"released": "3d3d92ce1ad25a30934776dc7482217a9cc78a5a", "earlier": "0b4
 OUT = "SAVE_COST_OUT"
 NOW = datetime(2026, 12, 28, tzinfo=timezone.utc)
 SIZES = {"12 songs": 12, "150 songs": 150}
-ROUNDS, WARM = 8, 2
+ROUNDS, WARM = 12, 2
 SAVES = {"album renamed, no answer": ("all", {"album": "Copper Morning"}, None),
          "album artist of all, continue": ("all", {"album_artist": "Lumo Duo"}, "continue"),
          "artist of one, continue": ("one", {"artist": "Lumo Duo"}, "continue"),
@@ -67,7 +67,7 @@ def test_a_save_and_an_approval_before_and_after(tmp_path):
             def of(runs, text):
                 return statistics.mean(run.get(text, [0, 0])[0] for run in runs), max(run.get(text, [0, 0])[1] for run in runs)
             moved = sorted(((of(now, text)[0] - of(before, text)[0], text) for text in {*before[0], *now[0]}), reverse=True)
-            for change, text in [*moved[:5], *moved[-3:]]:
+            for change, text in [*moved[:8], *moved[-8:]]:
                 if abs(change) >= 0.5:
                     _say(f"STATEMENT {case} | {side} -> now {change:+.1f} ms | {of(before, text)[1]}x {of(before, text)[0]:.1f}"
                          f" -> {of(now, text)[1]}x {of(now, text)[0]:.1f} | {text}")
@@ -115,6 +115,7 @@ def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
         begun = time.perf_counter()
         result = work()
         into.setdefault(case, []).append((1000 * (time.perf_counter() - begun), counted["n"], counted["texts"]))
+        counted.update(n=0, texts={})  # What follows is no part of the case.
         return result
 
     fixture, state, songs = watcher_repair_inventory, {}, {}
@@ -241,7 +242,7 @@ def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
             for _ms, _n, timed in warm:
                 for text, (ms, times) in timed.items():
                     short = " ".join(text.split())
-                    short = f"{hashlib.sha256(short.encode()).hexdigest()[:6]} {short[:150]}"
+                    short = f"{hashlib.sha256(short.encode()).hexdigest()[:6]} {short[:150]} … {short[-60:]}"
                     known = texts.setdefault(short, [0.0, 0])
                     known[0] += ms / len(warm)
                     known[1] += times

@@ -78,8 +78,7 @@ class PhoneOutageAndFocusTest {
         phone.setNetwork(on = true)
         val back = Instant.now()
         // Before the outage the last renewal ran out by its start plus the 30 s lease, 15 s before now.
-        waitUntil("the claim renewed after the network came back", 30_000) {
-            val claim = phone.serverClaim(clientId)
+        phone.waitForClaim("the claim renewed after the network came back", clientId, 30_000) { claim ->
             claim.getBoolean("is_playing_here") &&
                 OffsetDateTime.parse(claim.getString("expiresAt")).toInstant().isAfter(back.plusSeconds(5))
         }
@@ -144,8 +143,7 @@ class PhoneOutageAndFocusTest {
         assertFalse("the screen came on", phone.context.getSystemService(PowerManager::class.java).isInteractive)
         val snapshot = phone.playback()
         waitUntil("the media card shows the next song") { phone.mediaCardTitle() == LONG_TRACK }
-        waitUntil("the server's claim carries the next song", 30_000) {
-            val claim = phone.serverClaim(snapshot.clientId)
+        phone.waitForClaim("the server's claim carries the next song", snapshot.clientId, 30_000) { claim ->
             claim.getBoolean("is_playing_here") && claim.optJSONObject("track")?.optString("title") == LONG_TRACK
         }
 

@@ -162,7 +162,7 @@ class OpeningWithoutServerTest {
         val app = ActivityScenario.launch(ShellActivity::class.java).also { scenario = it }
         waitOwnRetry(app, "opening-too-old-page")
         phone.setServerGone(false)
-        phone.waitShowing(app, "the library by itself", OPENS_ITSELF_MS) { phone.visible(app, PLAYER) }
+        waitPage(app, "the library by itself", PLAYER)
         phone.picture("opening-too-old-page-server-back")
     }
 
@@ -179,7 +179,7 @@ class OpeningWithoutServerTest {
         val app = ActivityScenario.launch(ShellActivity::class.java).also { scenario = it }
         waitOwnRetry(app, "opening-signed-out")
         phone.setServerGone(false)
-        phone.waitShowing(app, "the sign-in form by itself", OPENS_ITSELF_MS) { phone.visible(app, SIGN_IN) }
+        waitPage(app, "the sign-in form by itself", SIGN_IN)
         assertFalse("the library", phone.visible(app, PLAYER))
         phone.picture("opening-signed-out-server-back")
     }
@@ -201,7 +201,7 @@ class OpeningWithoutServerTest {
         val button = waitOwnRetry(app, "opening-never-kept")
         phone.setServerGone(false)
         assertTrue("tap on Retry", phone.instrumentation.pressScreen(button.centerX(), button.centerY()))
-        phone.waitShowing(app, "the library", OPENS_ITSELF_MS) { phone.visible(app, PLAYER) }
+        waitPage(app, "the library", PLAYER)
         assertEquals("the address loaded", phone.origin + NEVER_KEPT, phone.js(app, "performance.getEntriesByType('navigation')[0].name"))
         phone.picture("opening-never-kept-server-back")
     }
@@ -261,6 +261,10 @@ class OpeningWithoutServerTest {
         return button
     }
 
+    /** Waits for [selector] on the page with the app's own screen gone from above it. */
+    private fun waitPage(app: ActivityScenario<ShellActivity>, what: String, selector: String) =
+        phone.waitShowing(app, what, OPENS_ITSELF_MS) { phone.visible(app, selector) && !shown(app, R.id.recovery_root) }
+
     /** The library itself shows: the page's start screen is gone from above it. */
     private fun waitStarted(app: ActivityScenario<ShellActivity>) = phone.waitShowing(app, "the start screen gone") {
         phone.js(app, "document.querySelector('[data-startup-progress]').hidden") == true
@@ -274,6 +278,10 @@ class OpeningWithoutServerTest {
 
     /** Leaves the app's screen, which saves the page it shows, and comes back once [address] is kept. */
     private fun savePage(app: ActivityScenario<ShellActivity>, address: String) {
+        // The first page after installing starts the worker itself; left before that, nothing would save it.
+        phone.waitShowing(app, "the page's worker running") {
+            phone.js(app, "void navigator.serviceWorker.ready.then(() => { window.workerRuns = true; }); window.workerRuns === true") == true
+        }
         app.moveToState(Lifecycle.State.CREATED)
         Thread.sleep(SAVE_MS)
         app.moveToState(Lifecycle.State.RESUMED)

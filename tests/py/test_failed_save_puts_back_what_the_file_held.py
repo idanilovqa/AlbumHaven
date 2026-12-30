@@ -195,7 +195,7 @@ def _recover(monkeypatch, tmp_path, changes, entries):
     summary = tag_edit_recovery._reconcile_claimed_tag_edit_intent(
         SimpleNamespace(config={}, logger=SimpleNamespace(
             info=lambda *_args: None, error=lambda *_args, **_options: failed.append(_args))),
-        SimpleNamespace(mark_recovery_failed=lambda *_args, **_options: None),
+        SimpleNamespace(mark_recovery_failed=lambda *_args, **_options: None, files_saved_since=lambda _intent_id: {}),
         {"id": "edit", "status": "prepared", "changes": changes},
     )
     assert not failed

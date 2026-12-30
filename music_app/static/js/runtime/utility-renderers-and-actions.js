@@ -33,6 +33,13 @@ function syncProblematicFilesVirtualWindow() {
   problematicFilesVirtualList?.sync?.();
 }
 
+// Settings opens again: its list may have changed, or the window its size, while it was closed. The rows of where it
+// stands now are mounted before it is painted.
+function placeUtilityListsOnOpening() {
+  if (state.utility.activeTab === 'problematic-files') problematicFilesVirtualList?.moved?.();
+  else if (state.utility.activeTab === 'edits-queue' && typeof moveEditsQueueLists === 'function') moveEditsQueueLists();
+}
+
 function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const els = getUtilityModalElements();
   if (!els.overlay || !els.list || !els.detail || !els.count) return;

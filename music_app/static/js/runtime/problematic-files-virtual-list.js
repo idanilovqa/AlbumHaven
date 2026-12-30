@@ -316,14 +316,16 @@
     const readViewport = () => {
       if (knownPlace) return knownPlace;
       if (forcedOffset !== null) return { offset: forcedOffset, viewport: Number(global.innerHeight) };
+      // Not drawn (its window is closed), a list has no place: read as the top of the screen, every list of the page
+      // would mount a whole screen of rows, to drop them one list after another when the window opens again, and one
+      // scrolled down would open without the rows it stands at. What opens the window calls `moved`.
+      if (seenPlace && list.getClientRects?.().length === 0) return seenPlace;
       if (scrollsItself) {
-        return horizontal
+        seenPlace = horizontal
           ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
           : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
+        return seenPlace;
       }
-      // Not drawn (its window is closed), a list has no place: read as the top of the screen, every list of the page
-      // would mount a whole screen of rows, to drop them one list after another when the window opens again.
-      if (seenPlace && list.getClientRects?.().length === 0) return seenPlace;
       const { top } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
       seenPlace = { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
       return seenPlace;

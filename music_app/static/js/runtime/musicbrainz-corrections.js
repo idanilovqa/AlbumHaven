@@ -1556,9 +1556,11 @@ function mountEditsQueueLists(keys) {
   const samples = keys.map(sampleEditsQueueList).filter(Boolean);
   let measured = false;
   samples.forEach((sample) => {
-    sample.rowStride = sample.item.height() || undefined;
+    // While Settings is closed nothing can be measured: a kind that joins then takes the height measured last.
+    const height = sample.item.height();
+    sample.rowStride = height || editsQueueRowStride || undefined;
     const shown = sample.table.getBoundingClientRect();
-    if (sample.key === 'flat' || !sample.rowStride || Math.abs(shown.width - editsQueueMeasuredWidth) < 1) return;
+    if (sample.key === 'flat' || !height || Math.abs(shown.width - editsQueueMeasuredWidth) < 1) return;
     editsQueueMeasuredWidth = shown.width;
     editsQueueTableRoom = shown.height - sample.body.getBoundingClientRect().height;
     editsQueueRowStride = sample.rowStride;

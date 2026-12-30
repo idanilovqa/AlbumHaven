@@ -17,6 +17,9 @@ from music_app.services.ordered_cover_references import OrderedCoverSelectionCon
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 from tests.py.test_missing_album_reachability_postgres import _files, _scan
+from tests.py.test_moved_album_cover_path_postgres import (
+    _assert_listed_as_missing_cover_art, _ready_problematic_files,
+)
 from tests.py.test_moved_file_reconciliation_postgres import _read
 from tests.py.test_renamed_album_with_selected_covers_postgres import _album_of, _publish, _retagged
 from tests.py.test_shared_folder_cover_choice_postgres import _jpeg
@@ -195,7 +198,8 @@ def test_live_each_of_two_new_albums_has_the_covers(watcher_repair_inventory, pu
 @pytest.mark.parametrize("deleted", [False, True], ids=["picture there", "picture deleted meanwhile"])
 def test_live_a_row_without_songs_locks_no_picture_and_shows_none_that_is_gone(
         watcher_repair_inventory, deleted):  # noqa: F811
-    """The joined album kept its own cover, so the old row keeps the choice. Its songs then get the old name back."""
+    """The joined album kept its own cover, so the old row keeps the choice. Its songs then get the old name back.
+    A main cover deleted meanwhile leaves the album without a picture, listed under "Missing cover art"."""
     fixture = watcher_repair_inventory
     existing = _songs(fixture, "Lantern Fields")
     songs, pictures = _with_saved_covers(fixture, *existing)
@@ -207,6 +211,7 @@ def test_live_a_row_without_songs_locks_no_picture_and_shows_none_that_is_gone(
 
     assert _saved(_row(fixture, old["id"])) == pictures
     assert old["id"] not in _owners(fixture, pictures[0]), "an album nobody can see keeps no picture from being replaced"
+    _ready_problematic_files(fixture)
     if deleted:
         Path(pictures[0]).unlink()
     back = [_retagged(song, album="Quiet Harbour") for song in songs]
@@ -215,8 +220,9 @@ def test_live_a_row_without_songs_locks_no_picture_and_shows_none_that_is_gone(
     assert _album_of(fixture, songs[0]["path"])["id"] == old["id"]
     saved, shown, in_the_song = _covers(fixture, songs[0])
     assert saved == pictures, "the saved order is the user's"
-    assert shown == in_the_song
-    assert shown == pictures[0] if not deleted else shown is None or Path(shown).is_file(), "a picture that is gone"
+    assert (shown, in_the_song) == ((None, None) if deleted else (pictures[0], pictures[0]))
+    if deleted:
+        _assert_listed_as_missing_cover_art(fixture, "Quiet Harbour")
 
 
 @pytest.mark.parametrize("tag_program", ["changes the file", "writes a new file"])

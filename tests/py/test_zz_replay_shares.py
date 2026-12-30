@@ -11,7 +11,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 TREES = {}
-JOINS = {"before": "b689b471dee336d73527e35775de19fa4399b774", "head": "451ed42b883c5663faba16d329250592e8defce4"}
+JOINS = {"before": "6d97dddc64666986b441991f4c22b2b6fd26a5ad", "head": "938c60c1612eb8fe0f1f0ffed396ace23629de31"}
 SHAPES = ("one shape", "spread titles")
 PORT, ROUNDS = 56611, 3
 OUT = REPO / "test-results/regression-gates/replay-shares"

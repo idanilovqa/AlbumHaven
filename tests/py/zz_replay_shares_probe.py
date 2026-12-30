@@ -9,6 +9,7 @@ import psycopg
 from tests.e2e.support import isolatedPostgres
 
 TREE, ROUND = os.environ["ZZ_TREE"], int(os.environ["ZZ_ROUND"])
+SPLITS = os.path.exists("music_app/services/album_separation_drain.py")
 SETUP, RUNTIME, OUT = os.environ["ZZ_SETUP_URL"], os.environ["ZZ_RUNTIME_URL"], os.environ["ZZ_OUT"]
 ARGUMENTS = "bigint,text,bigint,bigint,text,text,jsonb,text[],jsonb"
 VIEWS = """select (select jsonb_agg(to_jsonb(e) - 'library_id' - 'scope_key' order by e.scope_key, e.artist_id collate "C", e.album_key collate "C") from library.gallery_membership_entries e)::text,
@@ -52,13 +53,13 @@ def test_rows_of_a_patch(monkeypatch):
     isolatedPostgres.settle_maintenance(SETUP)
     # What a save or the pass queues for later is not part of it.
     monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda *_a, **_k: None, raising=False)
-    if TREE != "main":
+    if SPLITS:
         from music_app.services import musicbrainz_corrections_postgres
 
         monkeypatch.setattr(musicbrainz_corrections_postgres, "request_correction_refresh", lambda *_a, **_k: None, raising=False)
     with isolatedPostgres._connect(SETUP) as db:
         db.execute("delete from library.local_relation_dirty_albums")
-        if TREE != "main":
+        if SPLITS:
             db.execute("delete from library.album_separation_due")
         root = db.execute("select metadata ->> 'root_id' as id from library.library_roots order by id limit 1").fetchone()["id"]
         albums = [dict(row) for row in db.execute("""select albums.id, albums.library_id, albums.album_key, albums.artist_id, array_agg(tracks.id order by tracks.id) as track_ids,
@@ -151,7 +152,7 @@ def test_rows_of_a_patch(monkeypatch):
         if len(rows) > 3:
             measured(f"{name}: an album's artist", save(rows[3]["paths"], lambda _entry: {
                 "album_artist": "Quillon Vane", "artist": "Quillon Vane"}))
-        if TREE != "main":
+        if SPLITS:
             from music_app.services.album_separation_drain import drain
             from tests.py.test_album_bonus_join_apply_live import _record
 

@@ -628,7 +628,13 @@ function showHomeSection(section) {
 function keepHomeSearchInView() {
   const bar = homeReleasesState.host?.querySelector('[data-gallery-bar-instance="gallery"]');
   const controls = bar?.querySelector('.home-section-controls:not([hidden])');
-  bar?.classList.toggle('home-bar-stays', Boolean(controls));
+  if (!bar) return;
+  // The header takes its final rows after the section is shown, and others with the window's width.
+  if (!bar.homeSearchObserver && typeof ResizeObserver === 'function') {
+    bar.homeSearchObserver = new ResizeObserver(keepHomeSearchInView);
+    bar.homeSearchObserver.observe(bar);
+  }
+  bar.classList.toggle('home-bar-stays', Boolean(controls));
   if (controls) bar.style.setProperty('--home-bar-gone', `${Math.round(bar.getBoundingClientRect().top - controls.getBoundingClientRect().top) + 6}px`);
 }
 // Each of Home's dropdowns by its menu (index.html): its choices, and the section and field a choice sets.

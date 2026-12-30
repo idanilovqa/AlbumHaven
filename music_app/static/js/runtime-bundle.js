@@ -78503,7 +78503,13 @@ function showHomeSection(section) {
 function keepHomeSearchInView() {
   const bar = homeReleasesState.host?.querySelector('[data-gallery-bar-instance="gallery"]');
   const controls = bar?.querySelector('.home-section-controls:not([hidden])');
-  bar?.classList.toggle('home-bar-stays', Boolean(controls));
+  if (!bar) return;
+
+  if (!bar.homeSearchObserver && typeof ResizeObserver === 'function') {
+    bar.homeSearchObserver = new ResizeObserver(keepHomeSearchInView);
+    bar.homeSearchObserver.observe(bar);
+  }
+  bar.classList.toggle('home-bar-stays', Boolean(controls));
   if (controls) bar.style.setProperty('--home-bar-gone', `${Math.round(bar.getBoundingClientRect().top - controls.getBoundingClientRect().top) + 6}px`);
 }
 

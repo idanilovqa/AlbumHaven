@@ -5806,6 +5806,21 @@
       }
     },
     {
+      "id": "js:runtime/home-releases.js#keepHomeSearchInView",
+      "action": "Home's header changed its rows or width: measure once where the section's search stands, so that row stays at the top while the page scrolls",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/home-releases.js#keepHomeSearchInView:observer:ResizeObserver"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/home-releases.js"
+      ],
+      "rules": [
+        "BI-09"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/home-releases.js#loadHomeRecent",
       "action": "Load the Recent section of Home for the chosen period",
       "entrypoints": [

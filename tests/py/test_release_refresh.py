@@ -391,7 +391,8 @@ def test_one_run_reads_each_source_once_and_looks_up_a_bounded_number_of_albums(
         MAIL_CONFIG, logger=logging.getLogger("test"),
         catalog=Catalog(), fetch=lambda _url, body=None: {}, fetch_text=lambda url: (texts.append(url), "<rss/>")[1],
         read_mail=lambda *_args, **_kwargs: mails, today=TODAY, pause=lambda _seconds: None)
-    assert len(texts) == len(set(texts)) == len(FEEDS) + 2
+    # The feeds, two shops' pages and the day's exchange rates.
+    assert len(texts) == len(set(texts)) == len(FEEDS) + 3
     titles = [url for url in lookups if "/release-group?" in url]
     assert 0 < len(titles) <= release_refresh.NEWSLETTER_TITLES_PER_RUN and recorded == ["<0>"]
     assert lookups == titles, "albums are looked up by the covers job, not by the daily read"

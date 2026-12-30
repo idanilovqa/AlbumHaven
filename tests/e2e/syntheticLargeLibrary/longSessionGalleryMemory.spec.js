@@ -15,16 +15,20 @@ const LIVE = {
   templates: path.join(ROOT, 'music_app', 'templates'),
 };
 const BUNDLE = 'runtime-bundle.js';
+const TREE = 'navigation-tree.js';
+const BEFORE_FIX = path.join(ROOT, 'tests', 'e2e', 'first-page-before-fix', TREE);
 // Which parts are main's; [bundle] is part of [js].
 const VERSIONS = {
   a_main: { css: true, js: true, bundle: true, templates: true },
   b_d2: {},
+  // The control: Delivery 2 as it was before its text segmenter waited for the first path that is cut.
+  b_before_fix: { beforeFix: true },
   c_main_css: { css: true },
   d_main_html: { templates: true },
   e_main_bundle: { bundle: true },
 };
-const ROUNDS = 10;
-const TRACED = 3;
+const ROUNDS = 20;
+const TRACED = 6;
 const PAGE_CATEGORIES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink', 'loading', 'v8',
   'disabled-by-default-v8.compile', 'blink.user_timing'];
 const SPANS = ['ParseHTML', 'ParseAuthorStyleSheet', 'UpdateLayoutTree', 'Layout', 'PrePaint', 'Paint', 'EvaluateScript',
@@ -69,28 +73,10 @@ function pageWork(all) {
   return work;
 }
 
-function selectorCosts(all) {
-  const costs = new Map();
-  for (const event of all) {
-    for (const row of event.args?.selector_stats?.selector_timings || []) {
-      const cost = costs.get(row.selector) || { us: 0, tried: 0, fast: 0, matched: 0 };
-      cost.us += row['elapsed (us)'] || 0;
-      cost.tried += row.match_attempts || 0;
-      cost.fast += row.fast_reject_count || 0;
-      cost.matched += row.match_count || 0;
-      costs.set(row.selector, cost);
-    }
-  }
-  const rows = [...costs].map(([selector, cost]) => ({ selector, ...cost }));
-  return { selectors: rows.length, us: rows.reduce((sum, row) => sum + row.us, 0),
-    has: rows.filter((row) => row.selector.includes(':has(')).reduce((sum, row) => sum + row.us, 0),
-    top: rows.sort((left, right) => right.us - left.us).slice(0, 60) };
-}
-
 test.use({ longTaskEvidence: false, readsCoverBytes: false });
 
 test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounded cover objects', async ({
-  browser, freshBrowserSession,
+  playwright, browserName, channel, launchOptions, headless, freshBrowserSession,
 }) => {
   test.setTimeout(3000000);
   const own = Object.fromEntries(Object.entries(LIVE).map(([part, directory]) => [part, filesUnder(directory)]));
@@ -103,6 +89,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       if (part === 'css' && parts.css && !parts.templates) {
         for (const file of own.css.keys()) if (!wanted.has(file)) wanted.set(file, Buffer.from('/* empty */\n'));
       }
+      if (part === 'js' && parts.beforeFix) wanted.set(TREE, fs.readFileSync(BEFORE_FIX));
       const present = filesUnder(directory);
       for (const [file, content] of wanted) {
         if (present.get(file)?.equals(content)) continue;
@@ -112,9 +99,11 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       for (const file of present.keys()) if (!wanted.has(file)) fs.rmSync(path.join(directory, file));
     }
   };
+  // Every load is the first one of a browser process just started, as a visit's first page is.
   const load = async (categories = null) => {
-    const session = await freshBrowserSession.create();
+    const browser = await playwright[browserName].launch({ ...launchOptions, channel, headless });
     try {
+      const session = await freshBrowserSession.create({ browser });
       if (categories) await browser.startTracing(undefined, { categories });
       let marks;
       try {
@@ -153,7 +142,7 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       }
       return marks;
     } finally {
-      await session.context.close();
+      await browser.close();
     }
   };
   const print = (label, value) => console.log(`FIRST-PAGE ${label} ${JSON.stringify(value)}`);
@@ -193,19 +182,14 @@ test('FTC-GALLERY-NAV-036 diagnostic: sustained gallery traversal retains bounde
       print(`median ${name}`, { loads: measured[name].length, versions: new Set(measured[name].map((row) => row.version)).size,
         ...Object.fromEntries(keys.map((key) => [key, Math.round(median(measured[name].map((row) => row[key])) * 10) / 10])) });
     }
+    const traced = ['a_main', 'b_d2'];
     for (let round = 0; round < TRACED; round += 1) {
-      for (const name of round % 2 ? [...names].reverse() : names) {
+      for (const name of round % 2 ? [...traced].reverse() : traced) {
         await attempt(`trace ${name} ${round}`, async () => {
           await settle(name);
           print(`work ${name} ${round}`, pageWork((await load(PAGE_CATEGORIES)).trace));
         });
       }
-    }
-    for (const name of ['a_main', 'b_d2', 'b_d2', 'a_main']) {
-      await attempt(`selectors ${name}`, async () => {
-        await settle(name);
-        print(`selectors ${name}`, selectorCosts((await load([...PAGE_CATEGORIES, 'disabled-by-default-blink.debug'])).trace));
-      });
     }
   } finally {
     show(VERSIONS.b_d2);

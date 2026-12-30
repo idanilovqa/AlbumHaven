@@ -1804,6 +1804,79 @@ for (const [name, viewport] of VIEWPORTS) {
   });
 }
 
+// The kinds are drawn together at the height of each kind's first row; here every other row is taller. What the user
+// sees is there when the drawing ends, in its first painted frame, and nothing on the screen moves after it: with the
+// queue at its top, and drawn anew while the user has scrolled down in it.
+for (const [name, viewport] of VIEWPORTS) {
+  test(`the kinds' first rows are drawn at once, and rows taller than the first of their kind move nothing on the screen, on ${name}`, async ({ page }) => {
+    await mount(page, viewport);
+    await page.evaluate(async ({ phone, long }) => {
+      if (!phone) {
+        document.querySelector('.utility-modal-dialog').style.height = '800px';
+        document.querySelector('.utility-modal-body').style.height = '100%';
+      }
+      const kinds = Object.keys(MUSICBRAINZ_CORRECTION_KINDS).slice(0, 12);
+      const albums = (kind) => Array.from({ length: 20 }, (_, index) => ({ album_key: `${kind} ${index}`, album_title: `album ${index}`,
+        artist_name: 'Glass Orchard', rows: [{ field: 'title', disc_number: 1, track_number: 1, track_title: `song ${index}`,
+          current_value: `song ${index}`, proposed_value: index ? `${long} ${index}` : 'Song', kind, state: 'applied' }] }));
+      window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ write_count: 0, settings: {},
+        sections: { review: { kinds: [], pages: {} }, applied: { kinds: kinds.map((kind) => ({ kind, albums: 20, rows: 20 })),
+          pages: Object.fromEntries(kinds.map((kind) => [kind, { albums: albums(kind), next_after: null }])) } } }) });
+      Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+      await loadUtilityEditsQueue(true);
+      window.queueScroller = document.querySelector('.edits-queue-controls').parentElement;
+      while (!/(auto|scroll)/.test(getComputedStyle(queueScroller).overflowY)) queueScroller = queueScroller.parentElement;
+      // Draws the queue anew; what is on the screen when the drawing ends, and in each of the next painted frames.
+      window.drawAnew = async () => {
+        const look = () => {
+          const screen = queueScroller.getBoundingClientRect();
+          const onScreen = (node) => {
+            const { top, bottom } = node.getBoundingClientRect();
+            return Math.min(bottom, screen.bottom, innerHeight) - Math.max(top, screen.top, 0);
+          };
+          const place = (id, node) => [id, Math.round(node.getBoundingClientRect().top)];
+          const seen = (selector) => [...document.querySelectorAll(selector)].filter((node) => onScreen(node) > 0);
+          return {
+            rows: seen('[data-edits-queue-row]').map((node) => place(node.dataset.editsQueueRow, node)),
+            headings: seen('[data-edits-queue-kind-group] > summary').map((node) => place(node.parentElement.dataset.editsQueueKindGroup, node)),
+            empty: Math.max(0, ...seen('[data-edits-queue-kind-group][open] [data-problematic-virtual-spacer]').map(onScreen)),
+          };
+        };
+        editsQueue.drawn = null;
+        renderUtilityEditsQueue();
+        const looks = [look()];
+        for (let frame = 0; frame < 6; frame += 1) {
+          // A message sent from a frame is handled after that frame was painted.
+          await new Promise((resolve) => requestAnimationFrame(() => {
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = resolve;
+            port2.postMessage(null);
+          }));
+          looks.push(look());
+        }
+        return looks;
+      };
+    }, { phone: Boolean(viewport.phone), long: LONG_TITLE });
+    const heights = await page.locator('[data-edits-queue-kind-group]').first().locator('[data-edits-queue-row]')
+      .evaluateAll((rows) => rows.slice(0, 2).map((row) => row.getBoundingClientRect().height));
+    expect(heights[1], 'the second row is taller than the first').toBeGreaterThan(heights[0] + 8);
+    const expectStill = (looks, where) => {
+      expect(looks[0].rows.length, `${where}: rows are on the screen when the drawing ends`).toBeGreaterThan(0);
+      expect(looks[0].empty, `${where}: and no empty stretch`).toBeLessThanOrEqual(1);
+      looks.slice(1).forEach((look, frame) => expect(look, `${where}: painted frame ${frame + 1} shows the same at the same place`).toEqual(looks[0]));
+    };
+
+    const atTop = await page.evaluate(() => drawAnew());
+    expectStill(atTop, 'at the top');
+    expect(atTop[0].headings.length, 'the first kind\'s heading is on the screen').toBeGreaterThan(0);
+
+    await page.evaluate(() => {
+      queueScroller.scrollTop += document.querySelectorAll('[data-edits-queue-kind-group]')[1].getBoundingClientRect().top;
+    });
+    expectStill(await page.evaluate(() => drawAnew()), 'scrolled down');
+  });
+}
+
 // A Shift-click takes everything between its two rows, also what the page has not read: the kind above holds 85,000
 // changes of which it read 50. The click asks the server nothing, and the count is the true one.
 test('a Shift-click across kinds selects the unread changes between its rows, counts them, and Undo hands them over', async ({ page }) => {

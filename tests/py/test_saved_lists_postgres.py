@@ -150,8 +150,8 @@ def test_the_songs_of_a_cue_sheet_are_the_librarys_one_file_until_it_splits_it(d
 
     # Once the library has split the file, each entry is its own song, also one whose names were corrected since.
     parts = _add_album(music.library, "Kest", "Dusk", ["Low", "High Again"])
-    root = db.execute("""insert into library.library_roots (library_id, root_key, root_path, root_kind)
-                         values (%s, 'cue-test', %s, 'managed') returning id""", (music.id, ROOT)).fetchone()["id"]
+    root = db.execute("insert into library.library_roots (library_id, root_path) values (%s, %s) returning id",
+                      (music.id, ROOT)).fetchone()["id"]
     program = db.execute("""insert into library.cue_programs (library_id, library_root_id, source_kind, source_identity,
                               source_bytes, revision_sha256, is_valid, is_active)
                             values (%s, %s, 'external', 'Kest - Dusk.cue', '', %s, true, true) returning id""",
@@ -402,7 +402,7 @@ def test_a_tops_covers_are_its_most_played_albums_and_follow_new_plays(db, music
     assert covers() == ["Album 0", "Album 1", "Album 3", "Album 4"]
     # foobar2000's plays do not count while they are only a preview.
     db.execute("insert into integration.foobar_sources (account_id, library_id, kind, location, zone)"
-               " values (%s, %s, 'xml', 'export.xml', 'UTC')", (music.account, music.id))
+               " values (%s, %s, 'folder', 'C:\\foobar2000', 'UTC')", (music.account, music.id))
     db.execute("insert into integration.foobar_track_plays (account_id, track_id, foobar_plays, undated, only_foobar, shared,"
                " uncertain) values (%s, %s, 9, 0, 9, 0, 0)", (music.account, songs[4]))
     saved_lists.forget_covers(db, music.account, [songs[4]])
@@ -458,13 +458,20 @@ def test_the_library_search_finds_albums_and_songs_by_title_and_artist(db, music
     assert saved_lists.search_library(db, music.id, "100%", PLAYLIST) == []
 
 
-def test_the_file_name_lookup_reads_its_index_alone(db, music):
-    db.execute("set local enable_seqscan = off")
-    db.execute("set local enable_bitmapscan = off")
-    plan = "\n".join(row["QUERY PLAN"] for row in db.execute(
-        r"""explain select track_id, private_path from library.local_track_files
-            where lower(btrim(regexp_replace(coalesce(private_path, ''), '^.*[\\/]', ''))) = any(%s)
-              and scan_cache_stale is false""", (["a", "b"],)))
+def test_the_file_name_lookup_reads_its_index_alone(music):
+    with music.library.owner_connect() as owner:
+        # Enough files, counted, that reading any whole index costs more. None of it is committed.
+        owner.execute("""insert into library.local_track_files (track_id, private_path)
+                         select %s::bigint, %s::text || number || '.flac' from generate_series(1, 2000) number""",
+                      (music.albums["Dawn"][0], f"{ROOT}\\Many\\"))
+        owner.execute("analyze library.local_track_files")
+        owner.execute("set local enable_seqscan = off")
+        owner.execute("set local enable_bitmapscan = off")
+        plan = "\n".join(row["QUERY PLAN"] for row in owner.execute(
+            r"""explain select track_id, private_path from library.local_track_files
+                where lower(btrim(regexp_replace(coalesce(private_path, ''), '^.*[\\/]', ''))) = any(%s)
+                  and scan_cache_stale is false""", (["a", "b"],)))
+        owner.rollback()
     assert "Index Only Scan using local_track_files_playlist_idx" in plan
 
 

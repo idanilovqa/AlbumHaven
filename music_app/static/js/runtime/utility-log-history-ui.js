@@ -115,7 +115,7 @@ async function retryRelationCatchUp() {
 
 // Undo of an Edits Queue write from its entry. Each write is assessed once, on select, and kept by its undo_ref. The
 // undo then asks first only when something changed since; refused, its reason stays beside the disabled Undo. Undo is
-// hollow and small, the height of the Undone badge it becomes.
+// hollow and small, the height of the Undone badge it becomes; while a whole write goes back it fills with its count.
 function historyUndoStates(owner = state.utility) {
   if (!owner.historyUndo) owner.historyUndo = {};
   return owner.historyUndo;
@@ -208,9 +208,12 @@ function buildHistoryUndo(item) {
   // Why there is no Undo, or why the Undo of a whole write stands still for now.
   const told = shown.state === 'refused' ? shown.reason : shown.waits;
   // A whole write counts what it has put back, in the words of the queue's own "Writing… n of N".
-  const label = shown.state === 'undoing' && shown.total ? `Undoing… ${shown.done} of ${shown.total}` : 'Undo';
+  const going = shown.state === 'undoing', counted = going && shown.total > 0;
+  const label = counted ? `Undoing… ${shown.done} of ${shown.total}` : 'Undo';
   return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({ label, ariaLabel: label === 'Undo' ? 'Undo this write' : label,
-    quiet: true, size: 'small', disabled: shown.state !== 'ready', attributes: { 'data-log-history-action': 'undo-write' } })}</div>${told
+    quiet: true, size: 'small', disabled: shown.state !== 'ready', icon: going && !counted ? null : 'undo-write',
+    progress: going ? (counted ? (shown.done / shown.total) * 100 : 0) : null,
+    attributes: { 'data-log-history-action': 'undo-write', 'aria-busy': going && !counted ? 'true' : null } })}</div>${told
     ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: told })}</div>` : ''}`;
 }
 

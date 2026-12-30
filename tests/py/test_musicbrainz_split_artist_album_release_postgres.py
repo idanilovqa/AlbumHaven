@@ -18,6 +18,7 @@ from tests.py.test_musicbrainz_album_flags_postgres import _run
 from tests.py.test_musicbrainz_release_identity_postgres import GROUP, NOW, OTHER, RELEASE, _outcome, _seed
 
 LISTED_AGAIN = next((Path(__file__).resolve().parents[2] / "migrations" / "postgres").glob("0967_*.sql"))
+ITS_YEAR = LISTED_AGAIN.with_name("0978_ask_again_albums_beside_a_group_of_their_year.sql")
 SECOND = "00000000-0000-4000-8000-0000000000a9"
 
 
@@ -241,11 +242,11 @@ def test_another_name_of_a_certain_album_is_never_shown_by_its_artist_alone(monk
     assert (stored["artist_mbid"], stored["tag_differs"]) == (OTHER, False)
 
 
-def _list_again(setup_url):
-    """The jobs 0967 queues, by reason and owner."""
+def _list_again(setup_url, step=LISTED_AGAIN):
+    """The jobs ``step`` (0967) queues, by reason and owner."""
     with isolatedPostgres._connect(setup_url) as connection:
         connection.execute("delete from ops.metadata_enrichment_jobs")
-        connection.execute(LISTED_AGAIN.read_text(encoding="utf-8"))
+        connection.execute(step.read_text(encoding="utf-8"))
         connection.commit()
         return [(row["reason"], row["local_artist_id"]) for row in connection.execute(
             "select reason, local_artist_id from ops.metadata_enrichment_jobs order by id").fetchall()]
@@ -361,3 +362,52 @@ def test_which_credit_names_an_albums_artist():
     assert not names_album_artist({**row, "local_name": "Ada North & Fen Ash"})
     assert not names_album_artist({**row, "release_title": "Night Ferries"})
     assert not names_album_artist({**row, "artist_mbid": "89ad4ac3-39f7-470e-963a-56509c546377"})
+
+
+def _undated_in_an_older_group(monkeypatch):
+    """"Elsewhere" and "Amber Cedar", both of 1993, on one undated release of a group begun in 1975."""
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    _run(monkeypatch, repository, ids, _certain(OTHER))
+
+    def change(statement, *values):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute(statement, values)
+            connection.commit()
+
+    change("update integration.musicbrainz_release_groups set first_release_date = '1975' where mbid = %s", GROUP)
+    change("update integration.musicbrainz_releases set release_date = null where mbid = %s", RELEASE)
+    change("update library.local_albums set release_year = 1993 where album_key in ('rel-else', 'rel-cedar')")
+    return setup_url, ids, change
+
+
+def test_an_album_sharing_an_older_group_with_one_of_another_year_is_asked_again_once(monkeypatch):
+    setup_url, ids, change = _undated_in_an_older_group(monkeypatch)
+    assert _list_again(setup_url, ITS_YEAR) == [], "no album of another year holds the group"
+
+    change("update library.local_albums set release_year = 1975 where album_key = 'rel-cedar'")
+    # The album of the group's own year is right where it is.
+    assert _list_again(setup_url, ITS_YEAR) == [("group_of_its_year", ids["other"])]
+
+    change("update integration.musicbrainz_releases set release_date = '1993-04' where mbid = %s", RELEASE)
+    assert _list_again(setup_url, ITS_YEAR) == [], "a reissue of the album's year"
+
+    change("update integration.musicbrainz_releases set release_date = null where mbid = %s", RELEASE)
+    change("update library.local_album_musicbrainz_releases set decision_source = 'manual' where album_key = 'rel-else'")
+    assert _list_again(setup_url, ITS_YEAR) == [], "a person chose it"
+
+
+def test_an_album_beside_a_stored_group_of_its_title_and_year_is_asked_again(monkeypatch):
+    setup_url, ids, change = _undated_in_an_older_group(monkeypatch)
+    sibling = "00000000-0000-4000-8000-0000000000b7"
+    change("insert into integration.musicbrainz_release_groups (mbid, title, first_release_date, refreshed_at)"
+           " select %s, title, '1993-05', refreshed_at from integration.musicbrainz_release_groups where mbid = %s",
+           sibling, GROUP)
+    change("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, refreshed_at)"
+           " select %s, %s, title, artist_credit, refreshed_at from integration.musicbrainz_releases where mbid = %s",
+           "00000000-0000-4000-8000-0000000000c7", sibling, RELEASE)
+    # Both albums are of its year.
+    assert sorted(_list_again(setup_url, ITS_YEAR)) == sorted(
+        ("group_of_its_year", ids[artist]) for artist in ("amber", "other"))
+
+    change("update integration.musicbrainz_release_groups set first_release_date = '1984' where mbid = %s", sibling)
+    assert _list_again(setup_url, ITS_YEAR) == []

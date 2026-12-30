@@ -181,6 +181,38 @@ def test_g8_a_musicbrainz_album_also_matched_on_discogs_reads_that_releases_titl
                                   " where album_key = 'rel-cedar'").fetchone()["signature"] != signature
 
 
+def test_a_match_marked_translated_proposes_its_titles_only_once_the_mark_goes(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    pairing = json.dumps([{"disc_number": 1, "track_number": place, "release_disc": 1, "release_position": place}
+                          for place in (1, 2)])
+
+    def marked(signals):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_album_discogs_lookups set signals = %s::text[]", (signals,))
+        repository.refresh(observed_at=NOW)
+        return {(row["field"], row["proposed_value"]) for row in repository.album_rows(album_key="rel-none")}
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_discogs(connection, DISCOGS, "Nada", "Nobody Else", ["Overtura", "Marcha"])
+        for place, song in enumerate(("Overture", "March"), start=1):
+            connection.execute("update library.local_tracks set title = %s where track_number = %s and album_id ="
+                               " (select id from library.local_albums where album_key = 'rel-none')", (song, place))
+        _lookup(connection, "rel-none", DISCOGS)
+        # Beside a MusicBrainz release, the same match's titles are the richer ones.
+        _store_discogs(connection, DISCOGS + 1, "Amber Cedar", "Amberline", ["Don't Wander", "Song 2 (Harbor Mix)"])
+        _lookup(connection, "rel-cedar", DISCOGS + 1)
+        connection.execute("update library.local_album_discogs_lookups set track_pairing = %s::jsonb", (pairing,))
+
+    titles = {("album", "Nada"), ("title", "Overtura"), ("title", "Marcha")}
+    artists = {("album_artist", "Nobody Else"), ("artist", "Nobody Else")}
+    assert marked(["durations", "translated_titles"]) == artists
+    assert _richer(setup_url, "rel-cedar") == (None, None)
+    # The release and its pairing are the same: the mark going, or coming, is what compares the album again.
+    assert marked(["durations"]) == artists | titles
+    assert _richer(setup_url, "rel-cedar")[1] == json.loads(pairing)
+    assert marked(["durations", "translated_titles"]) == artists
+
+
 def test_a_disc_of_a_discogs_release_takes_its_number_only_beside_another_of_its_discs(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
 

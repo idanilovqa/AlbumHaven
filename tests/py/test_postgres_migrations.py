@@ -484,7 +484,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-373:] == [
+    assert migration_names[-375:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -800,6 +800,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0495_mark_series_only_for_albums_that_can_have_one.sql",
         "0496_keep_musicbrainz_written_cue_sheet_root.sql",
         "0498_count_only_an_artists_own_lookup_as_pending.sql",
+        "0548_compare_again_once_a_discogs_match_has_the_files_titles.sql",
         "0760_move_album_title_editions_to_the_edition_tag.sql",
         "0761_match_loose_tracks_with_musicbrainz.sql",
         "0762_store_musicbrainz_cover_credits.sql",
@@ -858,6 +859,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0971_keep_every_song_set_of_a_folder.sql",
         "0972_try_failed_musicbrainz_writes_again.sql",
         "0973_let_an_unlink_refuse_one_release_only.sql",
+        "0978_ask_again_albums_beside_a_group_of_their_year.sql",
     ]
 
 

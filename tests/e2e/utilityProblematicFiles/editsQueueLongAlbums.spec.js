@@ -1,7 +1,7 @@
+import fs from 'node:fs';
 import { seedLongAlbumCorrections } from '../helpers/musicbrainzLongAlbumCorrectionsFixture.js';
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
-import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
 import {
   evaluateTimingBudget, expectLongTaskBudget, expectTimingBudgetOutcome, longTaskKey, measureInteractionToPaint,
   performanceTimingBudget, slowestTimingOutcome,
@@ -13,6 +13,26 @@ const REOPEN = 'settingsReopenMs';
 const INTERACTION_BUDGETS = Object.freeze(Object.fromEntries([REDO, longTaskKey(REDO), REOPEN, longTaskKey(REOPEN)]
   .map((key) => [key, Object.freeze(performanceTimingBudget(`edits-queue-long-albums.${key}`))])));
 const QUEUE_PATHNAME = '/api/musicbrainz/corrections/edits';
+
+// Run-only: the milliseconds each named function took with all it calls, and alone, from a processor profile.
+function profileParts(profile) {
+  const nodes = new Map(profile.nodes.map((node) => [node.id, { ...node, own: 0 }]));
+  profile.samples.forEach((id, index) => { nodes.get(id).own += (profile.timeDeltas[index] || 0) / 1000; });
+  const [whole, alone] = [{}, {}];
+  const walk = (node, above) => {
+    const name = `${node.callFrame.functionName || '(anonymous)'}:${node.callFrame.lineNumber + 1}`;
+    alone[name] = (alone[name] || 0) + node.own;
+    const inside = new Set([...above, name]);
+    const total = node.own + (node.children || []).reduce((sum, id) => sum + walk(nodes.get(id), inside), 0);
+    // A function that calls itself counts once.
+    if (!above.has(name)) whole[name] = (whole[name] || 0) + total;
+    return total;
+  };
+  walk(nodes.get(profile.nodes[0].id), new Set());
+  const top = (times, count) => Object.fromEntries(Object.entries(times).filter(([name]) => !/^\((idle|root)\)/.test(name))
+    .sort((a, b) => b[1] - a[1]).slice(0, count).map(([name, ms]) => [name, Math.round(ms * 10) / 10]));
+  return { whole: top(whole, 45), alone: top(alone, 15) };
+}
 
 test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
   // A page of the queue holds up to 50 albums: with 10 to 20 changes in each it is far heavier than a page of short
@@ -26,7 +46,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     utilityEditsQueueActions,
     utilityTabBarActions,
   }, testInfo) => {
-    testInfo.setTimeout(performanceTestTimeout(240000));
+    testInfo.setTimeout(2400000);
     expect(process.env.PLAYWRIGHT_ISOLATED_LIBRARY_APP).toBe('1');
     const seeded = await stepLogger.step('Store 5,667 long albums\' changes in the isolated database', async () => (
       seedLongAlbumCorrections()
@@ -83,13 +103,24 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       await counted;
     };
 
+    // Run-only: the measured part runs in rounds, with the cure and without it in turns.
+    const session = await page.context().newCDPSession(page);
+    await session.send('Performance.enable');
+    const counts = async () => Object.fromEntries((await session.send('Performance.getMetrics')).metrics
+      .filter(({ name }) => /^(LayoutCount|RecalcStyleCount|LayoutDuration|RecalcStyleDuration|ScriptDuration|TaskDuration)$/.test(name))
+      .map(({ name, value }) => [name, name.endsWith('Count') ? value : Math.round(value * 1000)]));
+    const since = (from, to) => Object.fromEntries(Object.entries(to).map(([name, value]) => [name, value - from[name]]));
+    const print = (label, value) => console.log(`[edits-queue-timing] ${label} ${JSON.stringify(value)}`);
+    let round = 0;
+    const measureAll = async (code) => {
+    round += 1;
     // An undone change that needed approval is listed only by the filter; one that was applied by itself always is.
     const { applied, waiting } = await stepLogger.step('Undo a change of each sort and list them again beside the applied and approved ones', async () => {
-      const [undone, approved] = await firstRowIds('track_title', 2);
+      const [undone, approved] = (await firstRowIds('track_title', 2 * round)).slice(-2);
       await decide(approved, 'Approve');
       await decide(undone, 'Undo');
       await expect(tab.rowById(undone), 'an undone change that needed approval leaves the queue').toHaveCount(0);
-      const [automatic] = await firstRowIds('case', 1);
+      const [automatic] = (await firstRowIds('case', round)).slice(-1);
       await decide(automatic, 'Undo');
       await expect(rowButton(automatic, 'Redo')).toBeEnabled();
       await utilityEditsQueueActions.openFilter();
@@ -119,12 +150,14 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         await expect(rowButton(id, 'Redo')).toHaveCount(0);
         await expect(rowButton(id, 'Undo')).toBeEnabled();
       }, { settle: async () => { await (await counted).finished(); } });
+      print(`${code}, round ${round}, redo ${kind}`, { ms: Math.round(measured.durationMs), longestTaskMs: measured.maxLongTaskMs, requests: requests.length, longFrames: measured.longFrames });
       expect(requests.filter((line) => line.startsWith(`${QUEUE_PATHNAME}?`) && !line.includes('collapsed=')),
         'the row takes its place without the queue being read again').toEqual([]);
       return measured;
     });
     const redone = [['a change applied by itself', await redo('case', applied)], ['a change that needed approval', await redo('track_title', waiting)]];
 
+    const from = await counts();
     const reopened = await stepLogger.step('Close Settings and open it on the Edits Queue again', async () => {
       const listed = queueRead();
       return measureInteractionToPaint(page, async () => {
@@ -133,6 +166,56 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         await utilityTabBarActions.openTab('edits-queue');
       }, () => utilityEditsQueueActions.waitForFirstChanges(), { settle: async () => { await (await listed).finished(); } });
     });
+
+    print(`${code}, round ${round}, reopen`, { ms: Math.round(reopened.durationMs), longestTaskMs: reopened.maxLongTaskMs,
+      longTasks: reopened.longTasks, longFrames: reopened.longFrames, page: since(from, await counts()) });
+    return { redone, reopened };
+    };
+    const { redone, reopened } = await measureAll('with the cure');
+
+    const bundle = 'music_app/static/js/runtime-bundle.js';
+    const own = fs.readFileSync(bundle);
+    const load = async (code) => {
+      fs.writeFileSync(bundle, code === 'with the cure' ? own : fs.readFileSync('tests/py/edits_queue_before/bundle.js'));
+      await open(`Load the page ${code}`);
+      // parity-check: allow-read-only-measurement-evaluate -- run-only, says which code the page runs
+      const runs = await page.evaluate(() => (typeof window.ProblematicFilesVirtualList.renderTogether === 'function' ? 'with the cure' : 'without the cure'));
+      if (runs !== code) throw new Error('the page runs the other code');
+    };
+    // A round that ends early says why and stops no other.
+    for (const code of ['without the cure', 'with the cure', 'without the cure', 'with the cure', 'without the cure', 'with the cure']) {
+      try {
+        await load(code);
+        await measureAll(code);
+      } catch (error) {
+        print(`${code}, round ${round}, ended early`, error.message.slice(0, 600));
+      }
+    }
+    // What the reopening is made of: a profile of it, each function's time with all it calls and alone.
+    for (const code of ['without the cure', 'with the cure']) {
+      try {
+        await load(code);
+        await session.send('Profiler.enable');
+        await session.send('Profiler.setSamplingInterval', { interval: 200 });
+        for (const time of [1, 2]) {
+          await settingsModalAppBarActions.closeSettings();
+          await session.send('Profiler.start');
+          await settingsModalAppBarActions.openSettings();
+          await utilityTabBarActions.openTab('edits-queue');
+          await utilityEditsQueueActions.waitForFirstChanges();
+          const { profile } = await session.send('Profiler.stop');
+          print(`${code}, profile ${time}`, profileParts(profile));
+        }
+        await session.send('Profiler.disable');
+        const drawn = await counts();
+        // parity-check: allow-read-only-measurement-evaluate -- run-only, draws the queue anew and counts its layouts
+        const ms = await page.evaluate(() => { const start = performance.now(); editsQueue.drawn = null; renderUtilityEditsQueue(); return Math.round(performance.now() - start); });
+        print(`${code}, the queue drawn anew`, { ms, page: since(drawn, await counts()) });
+      } catch (error) {
+        print(`${code}, profile ended early`, error.message.slice(0, 600));
+      }
+    }
+    fs.writeFileSync(bundle, own);
 
     const timings = [['cold', cold], ['warm', warm]]
       .map(([label, { elapsedMs }]) => [label, evaluateTimingBudget(elapsedMs, USABLE_BUDGET)]);

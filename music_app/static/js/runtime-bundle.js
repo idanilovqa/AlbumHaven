@@ -61806,7 +61806,7 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
     ${release ? '' : musicBrainzInfoSuggestionsHtml(info.suggestions || [])}
     ${info.resources?.length ? buildAlbumResourcesHtml({ musicbrainz_resources: info.resources }, false,
     { id: 'musicbrainz-info-resources', actions: false }) : ''}
-    ${discogs && !info.resources?.some((resource) => /(^|\.)discogs\.com$/.test(resource.site || '')) ? `${buildUtilitySectionHeading('Discogs')}${musicBrainzInfoLineHtml(['Release:',
+    ${discogs && !info.resources?.some((resource) => /^https?:\/\/(www\.)?discogs\.com\//.test(resource.url)) ? `${buildUtilitySectionHeading('Discogs')}${musicBrainzInfoLineHtml(['Release:',
     ['discogs', 'release', discogs.id, musicBrainzInfoTitle(discogs.title, discogs.year)]])}` : ''}
     ${info.research ? `${buildUtilitySectionHeading('Album research')}${buildAlbumResearchHtml(info.research)}` : ''}
     ${info.artist_research ? `${buildUtilitySectionHeading('Artist research')}${buildAlbumResearchHtml(info.artist_research)}` : ''}

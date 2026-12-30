@@ -515,6 +515,8 @@ function buildSeriesTreeNavigationSummaryCards(_checkpoints, metricsPayload) {
 function buildEditsQueueLongAlbumsSummaryCards(_checkpoints, metricsPayload) {
   return buildTimingSummaryCards(metricsPayload, [
     ['Edits Queue Usable', 'editsQueueUsableMs', 'Tab click to the first changes on screen, the slower of cold and warm'],
+    ['Redo', 'editsQueueRedoMs', 'Redo click to the row in its new state, the slower of an applied and an approved change'],
+    ['Settings Again', 'settingsReopenMs', 'Settings closed after a Redo and opened again until the changes are on screen'],
   ]);
 }
 
@@ -1745,9 +1747,13 @@ export const test = base.extend({
       reportId: 'editsQueueLongAlbumsLocal',
       caseId: 'FTC-MBID-044',
       title: 'Edits Queue Of Long Albums Benchmark',
-      intro: 'This synthetic performance report records opening the Edits Queue, cold and warm, with 70,000 applied and 15,000 waiting changes in albums of 10 to 20 songs.',
+      intro: 'This synthetic performance report records opening the Edits Queue, cold and warm, a Redo in it, and Settings opened again after it, with 70,000 applied and 15,000 waiting changes in albums of 10 to 20 songs.',
       buildSummaryCards: buildEditsQueueLongAlbumsSummaryCards,
-      expectedTimingMetricIds: ['edits-queue-long-albums.editsQueueUsableMs'],
+      expectedTimingMetricIds: [
+        'edits-queue-long-albums.editsQueueUsableMs',
+        'edits-queue-long-albums.editsQueueRedoMs',
+        'edits-queue-long-albums.editsQueueRedoLongTaskMs',
+      ],
     });
   },
 

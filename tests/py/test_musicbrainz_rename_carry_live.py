@@ -69,6 +69,35 @@ def test_live_a_whole_album_rename_keeps_its_match_and_exceptions_with_their_pro
                                   " where album_key = %s", (old_key,)).fetchone()["n"] == 0
 
 
+@pytest.mark.parametrize("finished", [False, True])
+def test_live_an_album_that_was_looked_up_can_be_renamed_and_its_look_up_follows_it(watcher_repair_inventory, finished):
+    """An unlink and "Search in MusicBrainz" both leave such a request, and it stays as history."""
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_lookup_queue_postgres import start_album_lookup
+
+    fixture = watcher_repair_inventory
+    entries, old_key = _seed_matched_album(fixture, "automatic")
+    requests = "select id, album_key, state from ops.musicbrainz_lookup_requests order by id"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        start_album_lookup(connection, album_key=old_key, actor_account_id=None, observed_at=datetime.now(timezone.utc))
+        if finished:
+            connection.execute("update ops.musicbrainz_lookup_requests set state = 'finished', outcome = 'not_matched',"
+                               " finished_at = now()")
+        connection.commit()
+        before = connection.execute(requests).fetchall()
+    assert [row["album_key"] for row in before] == [old_key]
+
+    _save_album_edit(fixture, entries, sorted(entries), "Signal Atlas Demos")
+
+    assert _match_by_album(fixture) == {"Signal Atlas Demos": ("automatic", RELEASE, 1)}
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        new_key = connection.execute("select album_key from library.local_albums").fetchone()["album_key"]
+        after = connection.execute(requests).fetchall()
+    assert new_key != old_key
+    assert after == [{**row, "album_key": new_key} for row in before], "the same request, at the album's new key"
+
+
 def test_live_a_rename_of_some_tracks_is_a_split_and_the_new_album_starts_undecided(watcher_repair_inventory, monkeypatch):
     fixture = watcher_repair_inventory
     entries, _old_key = _seed_matched_album(fixture, "automatic")

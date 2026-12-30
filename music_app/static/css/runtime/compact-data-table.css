@@ -83,6 +83,10 @@
   text-transform: none;
 }
 
+/* A row picked with the pointer shows its selection alone (TrackSelectionController), as a track's row does: with Shift
+   held the browser takes the click for keyboard use. The keyboard's own frame returns with the next key. */
+[data-track-input="pointer"] .compact-data-table-row:focus-visible:not(.album-track-table__row) { outline: none; }
+
 .compact-data-table-row + .compact-data-table-row {
   border-top: 1px solid color-mix(in srgb, var(--cdt-divider, rgba(148, 163, 184, 0.18)) 65%, transparent);
 }

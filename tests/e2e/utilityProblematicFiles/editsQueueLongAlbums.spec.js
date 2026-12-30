@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { seedLongAlbumCorrections } from '../helpers/musicbrainzLongAlbumCorrectionsFixture.js';
 import { expect, test } from '../support/performanceFixtures.js';
 import { startClock, stopClock } from '../helpers/clockScope.js';
+import { lookAtTheRestyling } from '../helpers/editsQueueRestyle.js';
 import {
   evaluateTimingBudget, expectLongTaskBudget, expectTimingBudgetOutcome, longTaskKey, measureInteractionToPaint,
   performanceTimingBudget, slowestTimingOutcome,
@@ -13,26 +14,6 @@ const REOPEN = 'settingsReopenMs';
 const INTERACTION_BUDGETS = Object.freeze(Object.fromEntries([REDO, longTaskKey(REDO), REOPEN, longTaskKey(REOPEN)]
   .map((key) => [key, Object.freeze(performanceTimingBudget(`edits-queue-long-albums.${key}`))])));
 const QUEUE_PATHNAME = '/api/musicbrainz/corrections/edits';
-
-// Run-only: the milliseconds each named function took with all it calls, and alone, from a processor profile.
-function profileParts(profile) {
-  const nodes = new Map(profile.nodes.map((node) => [node.id, { ...node, own: 0 }]));
-  profile.samples.forEach((id, index) => { nodes.get(id).own += (profile.timeDeltas[index] || 0) / 1000; });
-  const [whole, alone] = [{}, {}];
-  const walk = (node, above) => {
-    const name = `${node.callFrame.functionName || '(anonymous)'}:${node.callFrame.lineNumber + 1}`;
-    alone[name] = (alone[name] || 0) + node.own;
-    const inside = new Set([...above, name]);
-    const total = node.own + (node.children || []).reduce((sum, id) => sum + walk(nodes.get(id), inside), 0);
-    // A function that calls itself counts once.
-    if (!above.has(name)) whole[name] = (whole[name] || 0) + total;
-    return total;
-  };
-  walk(nodes.get(profile.nodes[0].id), new Set());
-  const top = (times, count) => Object.fromEntries(Object.entries(times).filter(([name]) => !/^\((idle|root)\)/.test(name))
-    .sort((a, b) => b[1] - a[1]).slice(0, count).map(([name, ms]) => [name, Math.round(ms * 10) / 10]));
-  return { whole: top(whole, 45), alone: top(alone, 15) };
-}
 
 test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
   // A page of the queue holds up to 50 albums: with 10 to 20 changes in each it is far heavier than a page of short
@@ -188,40 +169,47 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       const runs = await page.evaluate(() => (typeof window.ProblematicFilesVirtualList.renderTogether === 'function' ? 'with the cure' : 'without the cure'));
       if (runs !== code) throw new Error('the page runs the other code');
     };
-    // A round that ends early says why and stops no other. The last four run on a processor slowed four times.
+    const reopen = async () => {
+      await settingsModalAppBarActions.closeSettings();
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('edits-queue');
+      await utilityEditsQueueActions.waitForFirstChanges();
+    };
+    // Back on the queue from another Settings tab it is drawn anew; opened again with Settings it is still there.
+    const visits = {
+      'back from another tab': [() => utilityTabBarActions.openTab('problematic-files'), () => utilityTabBarActions.openTab('edits-queue')],
+      'Settings opened again': [() => settingsModalAppBarActions.closeSettings(), async () => {
+        await settingsModalAppBarActions.openSettings();
+        await utilityTabBarActions.openTab('edits-queue');
+      }],
+    };
+    // A round that ends early says why and stops no other. The last six run on a processor slowed four times.
     const turns = ['without the cure', 'with the cure'];
-    for (const [code, slower] of [...turns, ...turns, ...turns].map((turn) => [turn, 1]).concat([...turns, ...turns].map((turn) => [turn, 4]))) {
+    for (const [code, slower] of [1, 4].flatMap((rate) => [...turns, ...turns, ...turns].map((turn) => [turn, rate]))) {
+      round += 1;
+      const name = `${code}${slower > 1 ? `, processor ${slower} times slower` : ''}, round ${round}`;
       try {
         await load(code);
-        await session.send('Emulation.setCPUThrottlingRate', { rate: slower });
-        await measureAll(slower > 1 ? `${code}, processor ${slower} times slower` : code);
+        for (const [visit, [leave, come]] of Object.entries(visits)) {
+          await session.send('Emulation.setCPUThrottlingRate', { rate: slower });
+          await leave();
+          await page.waitForTimeout(1000);
+          const from = await counts();
+          const measured = await measureInteractionToPaint(page, come, () => utilityEditsQueueActions.waitForFirstChanges());
+          print(`${name}, ${visit}`, { ms: Math.round(measured.durationMs), longestTaskMs: measured.maxLongTaskMs,
+            longFrames: measured.longFrames, page: since(from, await counts()) });
+          await page.waitForTimeout(1000);
+        }
       } catch (error) {
-        print(`${code}, round ${round}, ended early`, error.message.slice(0, 600));
+        print(`${name}, ended early`, error.message.slice(0, 600));
       }
     }
-    // What the reopening is made of: a profile of it, each function's time with all it calls and alone.
-    for (const code of ['without the cure', 'with the cure']) {
-      try {
-        await load(code);
-        await session.send('Profiler.enable');
-        await session.send('Profiler.setSamplingInterval', { interval: 200 });
-        for (const time of [1, 2]) {
-          await settingsModalAppBarActions.closeSettings();
-          await session.send('Profiler.start');
-          await settingsModalAppBarActions.openSettings();
-          await utilityTabBarActions.openTab('edits-queue');
-          await utilityEditsQueueActions.waitForFirstChanges();
-          const { profile } = await session.send('Profiler.stop');
-          print(`${code}, profile ${time}`, profileParts(profile));
-        }
-        await session.send('Profiler.disable');
-        const drawn = await counts();
-        // parity-check: allow-read-only-measurement-evaluate -- run-only, draws the queue anew and counts its layouts
-        const ms = await page.evaluate(() => { const start = performance.now(); editsQueue.drawn = null; renderUtilityEditsQueue(); return Math.round(performance.now() - start); });
-        print(`${code}, the queue drawn anew`, { ms, page: since(drawn, await counts()) });
-      } catch (error) {
-        print(`${code}, profile ended early`, error.message.slice(0, 600));
-      }
+    await session.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    try {
+      await load('with the cure');
+      await lookAtTheRestyling({ page, print, reopen });
+    } catch (error) {
+      print('restyled, ended early', error.message.slice(0, 600));
     }
     fs.writeFileSync(bundle, own);
 

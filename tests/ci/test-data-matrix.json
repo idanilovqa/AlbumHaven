@@ -645,21 +645,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/gallerySectionEditor.spec.js",
-    "case": "Fix gives an unknown album its type, which moves it to that section of the gallery",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "fix-gives-an-unknown-album-its-type-which"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/gallerySectionEditor.spec.js",
     "case": "touch › a finger holds a card to move it; a swipe scrolls and moves nothing",
     "profile": null,
     "setupScope": "suite",
@@ -131607,6 +131592,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "artist-family-panel-one-inset"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistFamilyPanelInsets.spec.js",
+    "case": "a switch of the panel has its knob as far from the track's end when on as from its start when off",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-family-panel-switch-knob-insets-are-equal"
     ],
     "ownerApproval": "approved"
   },

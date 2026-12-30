@@ -380,8 +380,24 @@ def test_the_bands_on_a_members_discogs_page_are_family_once_the_worker_has_read
     assert matched.queued() == {"Quill", "Unheard", "Velnar", "Tidewater"}
     assert ("Velnar", "Quill", "discogs_family") in matched.keep_links()
 
-    # By key, whatever is stored.
+    # By key. A library of one identity is read as fast by its own key: the plan is asked of one with many.
     with matched.connect(matched.setup_url) as connection:
+        connection.execute("""with artists as (
+                                insert into library.local_artists (library_id, artist_key, name, sort_name)
+                                select %s, 'filler ' || n, 'Filler ' || n, 'Filler ' || n from generate_series(1, 1000) n
+                                returning id
+                              ), numbered as (
+                                select id, 100000 + row_number() over (order by id) as discogs_id from artists
+                              ), remote as (
+                                insert into integration.discogs_artists (id, name, refreshed_at)
+                                select discogs_id, 'Filler', now() from numbered returning id)
+                              insert into library.local_artist_discogs_identities (library_id, local_artist_id, state,
+                                discogs_artist_id, source, certainty_tier, uncertain_evidence, observed_at)
+                              select %s, numbered.id, 'found', remote.id, 'album_matches', 'cautious',
+                                     array['album credits'], now()
+                              from numbered join remote on remote.id = numbered.discogs_id""",
+                           (matched.library_id, matched.library_id))
+        connection.execute("analyze library.local_artist_discogs_identities")
         connection.execute("set local enable_seqscan = off")
         bands = str(connection.execute("explain (format json) " + _BANDS,
                                        {"people": [82], "library_id": matched.library_id}).fetchone())

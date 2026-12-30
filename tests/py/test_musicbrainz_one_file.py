@@ -939,6 +939,33 @@ def test_the_sheet_its_record_its_step_and_its_album_publication_commit_together
     assert "update library.musicbrainz_file_steps" in statements[-1]
 
 
+def test_the_sheets_log_history_entry_commits_with_it(tmp_path):
+    # Written after the commit, the entry was lost for good when the app stopped between the two.
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+    assert steps.write_cue(_plan(tmp_path), log=lambda sheet_id: {
+        "action": "Sheet written", "event_type": "cue_sheet_write", "undo_ref": f"cue_sheet:{sheet_id}"}) is None
+    sheet, history = (next(index for index, (sql, _params) in enumerate(database.statements) if table in sql)
+                      for table in ("insert into library.musicbrainz_written_cue_sheets", "insert into ops.log_history_events"))
+    assert database.ran_in[sheet] == database.ran_in[history], "one transaction"
+    params = database.statements[history][1]
+    assert params["library_id"] == 7 and [payload.obj["undo_ref"] for payload in params["payloads"]] == ["cue_sheet:3"]
+
+
+def test_a_sheet_whose_entry_cannot_be_stored_is_not_written(tmp_path):
+    (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
+    database = _Database()
+    steps, _reconciled = _steps(database)
+
+    def refuse(_sheet_id):
+        raise RuntimeError("no entry")
+
+    assert steps.write_cue(_plan(tmp_path), log=refuse) == CUE_FAILED
+    assert database.written is None and not (tmp_path / "Tidewater Hours.cue").exists()
+    assert [step["state"] for step in database.steps.values()] == ["failed"]
+
+
 @pytest.mark.parametrize("replace", [False, True])
 def test_a_failure_after_the_sheet_is_on_disk_and_before_the_commit_leaves_the_old_state(tmp_path, replace):
     (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
@@ -1123,9 +1150,7 @@ def test_undo_removes_the_written_cue_sheet_and_records_the_row_undone(tmp_path)
     (tmp_path / "Tidewater Hours.mp3").write_bytes(b"audio")
     database = _Database()
     steps, reconciled = _steps(database)
-    recorded = []
-    steps.write_cue(_plan(tmp_path), recorded=recorded)
-    assert recorded == [3], "the write's record names it in its Log History entry"
+    steps.write_cue(_plan(tmp_path))
     steps._root_of = lambda _path: ("root-1", str(tmp_path))
     assert steps.undo_cue(album_key="marlow kite|tidewater hours", actor_account_id=3) is None
     assert not (tmp_path / "Tidewater Hours.cue").exists()

@@ -36,6 +36,9 @@ const sectionMenuHtml = template('index.html')
 const sourcesMenuHtml = template('index.html')
   .match(/<div class="gallery-anchored-menu" id="gallery-sources-menu"[\s\S]*?<\/div>/)[0];
 
+const albumTypesMenuHtml = template('index.html')
+  .match(/<div class="gallery-anchored-menu" id="gallery-album-types-menu"[\s\S]*?\n {6}<\/div>/)[0];
+
 const SCRIPTS = [
   'js/button-component.js',
   'js/runtime/trigger-anchor.js',
@@ -110,7 +113,7 @@ async function mountApp(page, width) {
     window.getGalleryFamilyContextKey = () => '';
   });
   for (const script of SCRIPTS) await page.addScriptTag({ path: path.join(staticRoot, script) });
-  await page.evaluate(({ sourcesMenu, sectionControl, sectionMenu, editTagsDropdown }) => {
+  await page.evaluate(({ sourcesMenu, albumTypesMenu, sectionControl, sectionMenu, editTagsDropdown }) => {
     const { renderActionButton } = window.ButtonComponent;
     const icon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/></svg>';
     const toolbar = document.querySelector('[data-toolbar-right]');
@@ -135,12 +138,8 @@ async function mountApp(page, width) {
       title: 'Harbor Lights Family', albumTotal: '13 albums', bodyHtml: '<p>Harbor Lights</p>',
     });
     document.querySelector('[data-artist-family-panel]').id = 'artist-family-panel';
-    const albumTypes = document.createElement('div');
-    albumTypes.innerHTML = `<div class="gallery-anchored-menu" id="gallery-album-types-menu" data-anchored-surface="album-types" data-trigger-anchor-context="content" role="group" aria-label="Album types" hidden>
-      <span class="gallery-menu-title">Album types</span>
-      <div class="gallery-menu-group" data-gallery-album-type-list></div>
-      <div class="gallery-menu-group"><button class="gallery-menu-action" type="button" data-gallery-customize="1">Customize</button></div></div>`;
-    document.querySelector('#shell-main-surface').appendChild(albumTypes.firstElementChild);
+    // Without an album the menu has no type row: the shortest it gets, and the side line fades over a share of its height.
+    document.querySelector('#shell-main-surface').insertAdjacentHTML('beforeend', albumTypesMenu);
     // Problematic Files search field, as partials/search-input.html renders it with the filter action.
     document.querySelector('[data-problem-filter-host]').innerHTML = `<div class="search-input-wrap search-field">
       <div class="search-field-control ui-input-action">
@@ -159,7 +158,7 @@ async function mountApp(page, width) {
     document.getElementById('mobile-settings-actions').innerHTML = sectionControl;
     document.body.insertAdjacentHTML('beforeend', sectionMenu);
     document.querySelector('[data-edit-tags-host]').innerHTML = editTagsDropdown;
-  }, { sourcesMenu: sourcesMenuHtml, sectionControl: sectionControlHtml, sectionMenu: sectionMenuHtml,
+  }, { sourcesMenu: sourcesMenuHtml, albumTypesMenu: albumTypesMenuHtml, sectionControl: sectionControlHtml, sectionMenu: sectionMenuHtml,
     editTagsDropdown: editTagsDropdownHtml });
 }
 

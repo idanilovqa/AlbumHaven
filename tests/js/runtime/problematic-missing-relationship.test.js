@@ -29,7 +29,8 @@ function loadContext(items) {
     ButtonComponent: require(path.join(repoRoot, 'music_app/static/js/button-component.js')),
     state: { utility: { problematicFiles: items, problematicArtistItems: [], problematicServerSearchItems: [],
       selectedProblemFilters: [], problematicFilesComplete: true, detailLoadPromises: {} } },
-    buildAlbumArtboxHtml: ({ label }) => `<span class="artbox" aria-label="${label}"></span>`,
+    // As the real one (album-artbox.js), which escapes its label itself.
+    buildAlbumArtboxHtml: ({ label }) => `<span class="artbox" aria-label="${context.escapeHtml(label)}"></span>`,
     fetch: async (url) => { requests.push(url); throw new Error('no request expected'); },
   };
   vm.createContext(context);

@@ -4,6 +4,7 @@ import { MobileLayoutPage } from '../poms/mobileLayoutPage.js';
 import { UtilityAppearanceTab } from '../poms/utilityAppearanceTab.js';
 
 const ONE_ALBUM_ARTIST = 'Album Haven Last.fm Fixture';
+const PLAYABLE_ALBUM = 'Signed Scrobble Journey';
 const LONG_ALBUM = { artist: 'Neal Morse', name: 'The Transatlantic Demos' };
 
 test.use({
@@ -348,14 +349,14 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
   console.log(`[window-focus] ${JSON.stringify(walked)}`);
 
   await stepLogger.step('Space with the focus on the window pauses and plays, and presses nothing', async () => {
-    await galleryActions.goto(`/albums?artist=${encodeURIComponent(LONG_ALBUM.artist)}`);
+    await galleryActions.goto(`/albums?artist=${encodeURIComponent(ONE_ALBUM_ARTIST)}`);
     await galleryActions.waitForGalleryReady();
-    await galleryActions.clickAlbumDetailsByAlbumName(LONG_ALBUM.name);
+    await galleryActions.clickAlbumDetailsByAlbumName(PLAYABLE_ALBUM);
     await trackModalActions.waitForInteractiveSummary();
     await trackModalActions.playTrackAt(0);
     await globalPlayerActions.waitForPlaybackState({ paused: false });
     await trackModalActions.close();
-    await galleryActions.clickAlbumDetailsByAlbumName(LONG_ALBUM.name);
+    await galleryActions.clickAlbumDetailsByAlbumName(PLAYABLE_ALBUM);
     await trackModalActions.waitForInteractiveSummary();
     for (const paused of [true, false, true]) {
       await page.keyboard.press('Space');

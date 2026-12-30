@@ -97,14 +97,16 @@ def conversion_text(folder: object, count: int, made: str) -> str:
     return f"{_name(folder)}: {int(count)} {'file' if int(count) == 1 else 'files'} → {str(made).upper()}"
 
 
-def entry(event_type: str, *, album: Mapping[str, object], files: Iterable[object] = (), message: str = "",
+def entry(event_type: str, *, album: Mapping[str, object], files: Iterable[object] | None = (), message: str = "",
           reason: str | None = None, count: int | None = None, undo_ref: str | None = None) -> dict[str, object]:
-    """The entry of ``event_type`` for ``album`` ({album_title, artist_name})."""
-    names = file_names(files)
+    """The entry of ``event_type`` for ``album`` ({album_title, artist_name}). ``files`` None: an entry of many albums
+    names no files and counts none; its message says how many changes."""
+    names = file_names(files or ())
     item = {"action": EVENTS[event_type], "event_type": event_type, "source": "musicbrainz",
              "album": str(album.get("album_title") or ""), "artist": str(album.get("artist_name") or ""),
-             "message": message, "file_names": names, "file_count": len(names),
-             "level": "error" if reason else "info"}
+             "message": message, "file_names": names, "level": "error" if reason else "info"}
+    if files is not None:
+        item["file_count"] = len(names)
     if reason:
         item["error"] = reason
     if count is not None:

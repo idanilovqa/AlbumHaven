@@ -381,7 +381,9 @@ def test_a_run_of_loose_tracks_goes_back_with_one_undo_also_once_its_changes_lef
     run.ask(entry["undo_ref"])
     run.go_on()
     assert tuple(run.titles()) == TITLES
-    assert [entry["count"] for entry in run.entries("musicbrainz_write_run_undo")] == [2]
+    [undone] = run.entries("musicbrainz_write_run_undo")
+    assert undone["count"] == 2
+    assert "file_count" not in entry and "file_count" not in undone, "an entry of many albums names no files, so it says no \"Files: 0\""
 
 
 def _long_run(case, writes):

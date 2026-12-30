@@ -58,6 +58,19 @@ async function mountEntry(page, { shown = tagWrite, assess, undo = { status: 200
   }, shown.id);
 }
 
+// Evidence only: each state of a whole write's entry, in Solid Black.
+const { applyFixtureAppearance } = require('./appearanceFixture.js');
+async function picture(page, name) {
+  const folder = path.join(root, 'test-results/playwright-artifacts/pictures');
+  fs.mkdirSync(folder, { recursive: true });
+  await applyFixtureAppearance(page, { palette_id: 'black', panel_index: 0 });
+  await page.addStyleTag({ content: 'body { margin: 0; padding: 16px; background: var(--panel, #000); color: var(--text, #fff); font-family: "Segoe UI", sans-serif; }' });
+  await page.addStyleTag({ path: path.join(root, 'music_app/static/css/runtime/utilities.css') });
+  await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: path.join(folder, `write-run-${name}-${page.viewportSize().width}.png`) });
+}
+
 const box = locator => locator.evaluate(node => {
   const rect = node.getBoundingClientRect();
   return { left: rect.left, right: rect.right, height: Math.round(rect.height), width: window.innerWidth,
@@ -99,6 +112,13 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
         + " Not put back: Harbor Lights, 01 - Lantern Song.flac: the title was changed to 'Lantern Song (Live)' afterwards.";
       const waits = 'Writing to files is turned off on this server. The Undo goes on by itself once it is on again.';
       await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'ready', questions: [] } },
+        undo: { status: 200, body: { state: 'undoing', done: 120, total: 345 } } });
+      await page.getByRole('button', { name: 'Undo this write', exact: true }).waitFor();
+      await picture(page, 'ready');
+      await page.getByRole('button', { name: 'Undo this write', exact: true }).click();
+      await expect(page.getByRole('button', { name: 'Undoing… 120 of 345', exact: true })).toBeDisabled();
+      await picture(page, 'going');
+      await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'ready', questions: [] } },
         undo: { status: 200, body: { state: 'undoing', done: 120, total: 345, waits } } });
       const undo = page.getByRole('button', { name: 'Undo this write', exact: true });
       const height = (await box(undo)).height;
@@ -112,12 +132,14 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
       expect(waiting.right, 'why it stands still, inside the page').toBeLessThanOrEqual(waiting.width);
       await expect(page.locator('#app-form-modal')).toBeHidden();
       expect(await page.evaluate(() => window.undoPosts)).toEqual([{ undo_ref: 'run:77' }]);
+      await picture(page, 'waits');
 
       await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'undone', note } } });
       await expect(page.locator('#detail .ui-status-badge', { hasText: 'Undone' })).toBeVisible();
       const told = page.locator('#detail .on-page-alert', { hasText: '340 changes put back.' });
       await expect(told).toContainText('01 - Lantern Song.flac');
       expect((await box(told)).right).toBeLessThanOrEqual(shown.width);
+      await picture(page, 'undone');
     });
 
     test('changed since: the question lists the change, its buttons are small, and Undo goes ahead on its answer', async ({ page }) => {

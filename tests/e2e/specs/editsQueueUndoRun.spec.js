@@ -20,13 +20,13 @@ const TAGGED = WRITE_UNDO_SONGS.map((song) => song.tagged);
 let fixtures = [];
 const { applyFixtureAppearance } = createRequire(import.meta.url)('../../components/appearanceFixture.js');
 
-// Evidence only: what the entry looks like in the app, on a PC and at 390 px, in Solid Black.
+// Evidence only: what the entry looks like in the app on a PC, in Solid Black.
 async function pictures(page, name) {
   const folder = path.resolve('test-results/playwright-artifacts/pictures');
   mkdirSync(folder, { recursive: true });
   const before = page.viewportSize();
   await applyFixtureAppearance(page, { palette_id: 'black', panel_index: 0 });
-  for (const [width, height] of [[1440, 900], [390, 844]]) {
+  for (const [width, height] of [[1440, 900]]) {
     await page.setViewportSize({ width, height });
     await page.waitForTimeout(600);
     await page.screenshot({ path: path.join(folder, `write-run-${name}-${width}.png`) });
@@ -114,21 +114,11 @@ test('FTC-MBID-080 a whole Write to files is one entry in Log History, and its o
     await utilityTabBarActions.openTab('log-history');
     await utilityLogHistoryActions.waitForReady();
     await utilityLogHistoryActions.selectEntryByAction('MusicBrainz changes written', { timeout: 30_000 });
-    expect(await utilityLogHistoryActions.readVisibleHistoryText()).toContain('4 changes written to 2 albums.');
+    const written = await utilityLogHistoryActions.readVisibleHistoryText();
+    expect(written).toContain('4 changes written to 2 albums.');
+    expect(written).not.toContain('Files: 0');
     await expect(page.getByRole('button', { name: 'Undo this write', exact: true })).toBeEnabled({ timeout: 60_000 });
     await pictures(page, 'ready');
-    // The progress of a large write, as the server words it; nothing is undone by it.
-    let waits = '';
-    const undoPath = '**/api/musicbrainz/corrections/history/undo*';
-    await page.route(undoPath, (route) => route.fulfill({ json: { state: 'undoing', done: 120, total: 345, ...(waits ? { waits } : {}) } }));
-    await page.getByRole('button', { name: 'Undo this write', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Undoing… 120 of 345', exact: true })).toBeVisible();
-    await pictures(page, 'going');
-    waits = 'Files are being written. The Undo goes on by itself after that.';
-    await expect(page.getByText(waits)).toBeVisible({ timeout: 15_000 });
-    await pictures(page, 'waits');
-    await page.unroute(undoPath);
-    await expect(page.getByRole('button', { name: 'Undo this write', exact: true })).toBeEnabled({ timeout: 30_000 });
     await utilityLogHistoryActions.undoSelectedWrite({ timeout: 120_000 });
     await pictures(page, 'undone');
     expect(await readAllTitles()).toEqual([TAGGED, TAGGED]);

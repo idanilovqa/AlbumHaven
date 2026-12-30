@@ -44,6 +44,7 @@ function loadContext({ item, responses = {} } = {}) {
     'music_app/static/js/runtime/musicbrainz-album-info.js',
     'music_app/static/js/runtime/utility-list-builders.js',
     'music_app/static/js/runtime/problematic-detail-builders.js',
+    'music_app/static/js/runtime/unmatched-album-detail.js',
     'music_app/static/js/runtime/player-and-waveform.js',
   ]) {
     vm.runInContext(read(file), context, { filename: file });
@@ -810,6 +811,28 @@ test('the unclear-recordings table says what is proposed per row: a title where 
   assert.match(artist, /^2 Track 02 Night Ferry 4:10 Artist on MusicBrainz: Amberline; in your file: Paper Kites &lt;Club&gt;$/);
 });
 
+test('an album without a type gets one from Problematic Files: its label ends, and it leaves the list only with no other problem', async () => {
+  const label = 'MBID: Unknown album type';
+  const item = (key, reasons = [label]) => ({ key: `musicbrainz-album:${key}`, musicbrainz_album_key: key, name: key, problem_reasons: reasons });
+  const { context, renders } = loadContext({ item: item('odd-tape') });
+  const html = context.buildMusicBrainzAlbumSectionsHtml(item('odd-tape'));
+  assert.equal(html.match(/data-choose-album-type/g).length, 1);
+  assert.match(html, />Choose type</);
+  const opened = [];
+  let saved = null;
+  context.openGalleryAlbumTypeEditor = async (album) => { opened.push([album.key, album.type_key]); return saved; };
+  const listed = () => JSON.parse(JSON.stringify(context.state.utility.problematicFiles)).map((row) => [row.musicbrainz_album_key, row.problem_reasons]);
+  await context.chooseProblematicAlbumType(item('odd-tape'));
+  assert.deepEqual(opened, [['odd-tape', 'unknown']], 'the editor saves by the library\'s album key');
+  assert.deepEqual([listed(), renders.length], [[['odd-tape', [label]]], 0], 'Cancel changes nothing');
+  saved = { type_key: 'demo', release_key: 'album:1', type_chosen: true };
+  context.state.utility.problematicFiles = [item('odd-tape'), item('loose-tape', ['Missing year', label])];
+  await context.chooseProblematicAlbumType(item('loose-tape'));
+  assert.deepEqual(listed(), [['odd-tape', [label]], ['loose-tape', ['Missing year']]]);
+  await context.chooseProblematicAlbumType(item('odd-tape'));
+  assert.deepEqual([listed(), renders.length], [[['loose-tape', ['Missing year']]], 2]);
+});
+
 test('MusicBrainz labels are red for a problem and yellow for a suggestion or a MusicBrainz-side gap, wherever they show', () => {
   const { context } = loadContext();
   const red = ['MBID: Missing tracks', 'MBID: Missing CD', 'MBID: Extra local tracks',
@@ -1033,16 +1056,18 @@ test('text of a page in the note is never markup, and a doubted match says so', 
   assert.equal(context.buildAlbumResearchNoteHtml(null), '');
 });
 
-test('an album MusicBrainz has no release of says so in one line, with Discogs when it has the album', () => {
+test('an album MusicBrainz has no release of says so by its label, and with Discogs when it has the album', () => {
   const { context } = loadContext();
   context.canRequestMusicBrainzLookups = () => true;
   const discogsUrl = 'https://www.discogs.com/release/14129724';
-  const lines = (html) => [...html.matchAll(/<p class="utility-detail-meta">([^<]*)<\/p>/g)].map((match) => match[1]);
+  const lookedAt = (html) => html.slice(html.indexOf('What was looked at')).split('</ul>')[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
   const album = (missing) => context.buildMusicBrainzAlbumSectionsHtml({ musicbrainz_album_key: 'k',
     problem_reasons: ['MBID: Album not found'], ...(missing ? { musicbrainz_edition_missing: missing } : {}) });
-  assert.deepEqual(lines(album({ source: 'discogs_edition', discogs_url: discogsUrl })), ['Not on MusicBrainz. Discogs has it.']);
-  assert.deepEqual(lines(album({ source: 'files_edition', discogs_url: null })), ['Not on MusicBrainz.']);
-  assert.deepEqual(lines(album()), ['Not on MusicBrainz.']);
+  assert.equal(lookedAt(album({ source: 'discogs_edition', discogs_url: discogsUrl })),
+    'What was looked at (2) MusicBrainz No release fits this album Discogs It has this album');
+  assert.doesNotMatch(album({ source: 'discogs_edition', discogs_url: discogsUrl }), new RegExp(`href="${discogsUrl}"`), 'the header has its link');
+  assert.equal(lookedAt(album({ source: 'files_edition', discogs_url: null })), 'What was looked at (1) MusicBrainz No release fits this album');
+  assert.doesNotMatch(album(), /Not on MusicBrainz/, 'the label says it');
   assert.match(album(), /data-musicbrainz-lookup-album="k"/, 'the Search button stays');
 });
 

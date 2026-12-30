@@ -273,7 +273,9 @@ test('the album entry shows its label and the album lookup for its own album key
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(requests.find(([method]) => method === 'POST')[2], { target_kind: 'album', album_key: 'lantern' });
 
-  assert.doesNotMatch(loadContext({ allowed: false }).context.buildMusicBrainzAlbumLookupHtml(ALBUM_ROW), /<button/);
+  const refused = loadContext({ allowed: false }).context;
+  refused.buildUtilityAlbumArtbox = context.buildUtilityAlbumArtbox;
+  assert.doesNotMatch(refused.buildMusicBrainzAlbumProblemDetail(ALBUM_ROW), /data-musicbrainz-lookup-album/);
 });
 
 test('the pasted artist field is the app search-field component with its open-link action inside', () => {

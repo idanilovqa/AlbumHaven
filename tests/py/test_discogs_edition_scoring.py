@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from music_app.services.discogs_edition_scoring import (
+    edition_comparison,
     edition_differences,
     joined_tracks,
     may_be_one_file,
@@ -78,6 +79,45 @@ def test_what_differs_from_an_edition_names_its_tracks_lengths_and_discs():
     assert "It has 2 discs, your album 1" in edition_differences(album(), release(tracklist=two))[1]
     many = [(f"Song {number}", 1000 + number * 9) for number in range(30)]
     assert edition_differences(album(many), release())[1][0].endswith("Song 4 and 25 more")
+
+
+def _rows(local, remote):
+    return [(row["change"], row["position"], row["title"], row["remote_position"], row["remote_title"])
+            for row in edition_comparison(local, remote)["tracks"]]
+
+
+def test_a_closest_edition_is_told_track_by_track():
+    theirs = [("Harbour Lights", 200), ("Salt Road", 250), ("Low Tide", 95), ("Iron", 120)]
+    compared = edition_comparison(album(), release(theirs))
+    assert compared["differs"] == edition_differences(album(), release(theirs))[1]
+    assert compared["album_differs"] == []
+    assert compared["tracks"] == [
+        {"position": "3", "title": "Low Tide", "seconds": 300, "remote_position": "3", "remote_title": "Low Tide",
+         "remote_seconds": 95, "change": "length"},
+        {"position": "4", "title": "Lantern Hill", "seconds": 180, "remote_position": "", "remote_title": "",
+         "remote_seconds": 0, "change": "absent"},
+        {"position": "", "title": "", "seconds": 0, "remote_position": "4", "remote_title": "Iron", "remote_seconds": 120,
+         "change": "missing"}]
+    assert _rows(album(), release()) == [], "what agrees has no row"
+    assert _rows(album(), release([("Harbour Lights (Remastered)", 200), *SONGS[1:]])) == [
+        ("title", "1", "Harbour Lights", "1", "Harbour Lights (Remastered)")]
+
+
+def test_an_edition_in_another_order_tells_the_places_and_no_titles():
+    turned = [SONGS[1], SONGS[0], SONGS[2], ("Lantern Hill (Remastered)", 180)]
+    assert _rows(album(), release(turned)) == [("position", "1", "Harbour Lights", "2", "Harbour Lights"),
+                                               ("position", "2", "Salt Road", "1", "Salt Road")]
+
+
+def test_places_name_their_disc_where_either_side_has_several_and_a_release_unlike_the_files_is_told_in_words():
+    two = [{"position": f"{disc}-{number}", "type_": "track", "title": title, "duration": f"{seconds // 60}:{seconds % 60:02d}"}
+           for disc, number, title, seconds in ((1, 1, "Harbour Lights", 200), (1, 2, "Salt Road", 250), (1, 3, "Low Tide", 300),
+                                                (1, 4, "Lantern Hill", 180), (2, 1, "Iron", 120))]
+    compared = edition_comparison(album(), release(tracklist=two))
+    assert compared["album_differs"] == ["It has 2 discs, your album 1"]
+    many = [(f"Song {number}", 1000 + number * 9) for number in range(70)]
+    compared = edition_comparison(album(many), release())
+    assert compared["tracks"] == [] and compared["differs"]
 
 
 def test_an_album_held_as_one_file_is_no_other_edition():

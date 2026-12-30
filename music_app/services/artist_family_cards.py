@@ -21,6 +21,7 @@ from music_app.services.discogs_artist_relationships import load_discogs_artist_
 from music_app.services.discogs_metadata import artist_name as discogs_artist_name
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.musicbrainz_artist_family import (
+    ENSEMBLE_KINDS,
     MAX_MEMBERS,
     MAX_RELATIONSHIPS,
     family_members,
@@ -128,7 +129,8 @@ def _known_family(connection, found: Mapping[str, object] | None) -> _Family:
         family.pending = found is not None
         return family
     if seed is not None:
-        family.add_musicbrainz(connection, seed)
+        # The page of a person without an artist of their own shows what they are on, an orchestra's albums too.
+        family.add_musicbrainz(connection, seed, ensembles=bool(found.get("person")))
     facts = _facts(connection, found["library_id"], family.named(seed))
     family.describe(facts)
     discogs = None
@@ -244,10 +246,12 @@ class _Family:
 
     # MusicBrainz ---------------------------------------------------------------------------------------------------
 
-    def add_musicbrainz(self, connection, seed: Mapping[str, object]) -> None:
+    def add_musicbrainz(self, connection, seed: Mapping[str, object], *, ensembles: bool = False) -> None:
+        """Playing in an orchestra or a choir makes no family: a player's page and a band's leave it out, and an
+        opened one names its members but not their other bands. ``ensembles``: a person's own are shown."""
         self.cut = not seed["complete"]
         if not is_group(seed):
-            for band in own_bands(seed):
+            for band in own_bands(seed, ensembles=ensembles):
                 self._add_band(band, member=seed["mbid"])
             return
         # What the band itself has a part in: an act it formed on equal terms with others is a project of its own too.
@@ -255,7 +259,8 @@ class _Family:
         members = family_members(seed)
         self.cut = self.cut or len(members) > MAX_MEMBERS
         members = members[:MAX_MEMBERS]
-        pages = _pages(connection, [member["mbid"] for member in members])
+        ensemble = seed["artist_kind"] in ENSEMBLE_KINDS
+        pages = {} if ensemble else _pages(connection, [member["mbid"] for member in members])
         for member in members:
             card = self._card(member["mbid"], "member")
             card["reasons"].append(_member_reason(member))
@@ -267,7 +272,7 @@ class _Family:
             self._add_band(project, member=seed["mbid"])
             if project["mbid"] in self._cards:
                 self._whole.add(project["mbid"])
-        for member in members:
+        for member in () if ensemble else members:
             page = pages.get(member["mbid"])
             if page is None or not page["read"]:
                 self.pending = True
@@ -647,7 +652,7 @@ def _pages(connection, mbids: Sequence[object]) -> dict[str, dict[str, object]]:
         left join lateral (
           select jsonb_agg(jsonb_build_object(
                    'related_mbid', coalesce(related.merged_into, related.mbid), 'type', stored.relationship_type,
-                   'name', related.name, 'native_name', related.native_name,
+                   'name', related.name, 'native_name', related.native_name, 'artist_kind', related.artist_kind,
                    'discogs_artist_id', related.discogs_artist_id,
                    'forward', stored.forward, 'begin_date', stored.begin_date, 'end_date', stored.end_date,
                    'ended', stored.ended, 'attributes', stored.attributes) order by stored.position) as relationships

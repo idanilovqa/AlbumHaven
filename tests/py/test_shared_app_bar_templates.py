@@ -222,15 +222,9 @@ def test_gallery_template_hosts_exact_controls_and_album_type_defaults(render):
     album_types = shell.one(**{"data-anchored-surface": "album-types"})
     assert album_types.attrs["role"] == "group"
     assert album_types.attrs["aria-label"] == "Album types"
-    choices = album_types.find_all("button", **{"data-gallery-album-type": None})
-    assert [choice.attrs["data-gallery-album-type"] for choice in choices] == [
-        "studio", "ep", "live", "demo", "compilation", "single",
-    ]
-    assert all(choice.attrs["aria-pressed"] == "true" for choice in choices)
-    choices_by_type = {choice.attrs["data-gallery-album-type"]: choice for choice in choices}
-    for release_type in ("studio", "ep", "live", "demo", "compilation", "single"):
-        assert "disabled" in choices_by_type[release_type].attrs
-        assert choices_by_type[release_type].attrs["aria-disabled"] == "true"
+    # The rows are made as the menu opens, from the types the page holds.
+    album_types.one(**{"data-gallery-album-type-list": None})
+    assert not album_types.find_all("button", **{"data-gallery-album-type": None})
     split_albums = album_types.one("button", **{"data-gallery-split-albums": "1"})
     assert "gallery-switch--tri" in split_albums.attrs["class"]
     assert split_albums.attrs["role"] == "slider"

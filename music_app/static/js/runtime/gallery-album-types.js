@@ -21,8 +21,6 @@ const GALLERY_ALBUM_TYPES = Object.freeze([
   { key: 'other', label: 'Other', title: 'Other Releases' },
   { key: 'unknown', label: 'Unknown type', title: 'Unknown Type' },
 ]);
-// Always listed in the Album Types menu; the others only while the view holds one.
-const GALLERY_CORE_ALBUM_TYPES = Object.freeze(['studio', 'ep', 'live', 'demo', 'compilation', 'single']);
 const GALLERY_ALBUM_TYPES_BY_KEY = new Map(GALLERY_ALBUM_TYPES.map((type) => [type.key, type]));
 // The fixed sections, in page order. Studio albums and EPs share one.
 const GALLERY_ALBUM_SECTIONS = Object.freeze([
@@ -69,30 +67,27 @@ function galleryAlbumsInGroups(...groupLists) {
   return groupLists.flatMap((groups) => (Array.isArray(groups) ? groups : [])).flatMap((group) => group?.albums || []);
 }
 
-// The menu's rows: the core types, any other type the view holds or the user turned off, and "Unknown type" last. A
-// type the view does not hold cannot be turned off. "Unknown type" carries Fix, so it also stays while the view holds a
-// type the user chose: Fix is where that choice is changed or taken back. Split albums have their own control in the
-// same menu (Split Albums: show, separate, hide), so their type is no row here.
+// The menu's rows: the types the view holds, and any the user turned off, which can so be turned on again. The last row
+// opens the type editor: "Unknown type" with Fix or, where no album is without a type, the types the user chose, to
+// change or take back. Split albums have their own control in the same menu (Split Albums: show, separate, hide), so
+// their type is no row here.
 function galleryAlbumTypeRows(albums, hiddenTypes = []) {
-  const held = new Set(albums.map(galleryAlbumType));
-  const listed = new Set([...GALLERY_CORE_ALBUM_TYPES, ...held, ...hiddenTypes]);
-  if (albums.some((album) => album.type_chosen)) listed.add('unknown');
+  const listed = new Set([...albums.map(galleryAlbumType), ...hiddenTypes]);
   listed.delete('split');
-  return GALLERY_ALBUM_TYPES
-    .filter(({ key }) => listed.has(key))
-    .map(({ key, label }) => ({
-      key, label, selected: !hiddenTypes.includes(key), disabled: !held.has(key) && !hiddenTypes.includes(key),
-    }));
+  const rows = GALLERY_ALBUM_TYPES.filter(({ key }) => listed.has(key))
+    .map(({ key, label }) => ({ key, label, selected: !hiddenTypes.includes(key) }));
+  if (!listed.has('unknown') && albums.some((album) => album.type_chosen)) rows.push({ key: 'chosen', label: 'Types you chose' });
+  return rows;
 }
 
 function buildGalleryAlbumTypeRowsHtml(rows) {
-  return rows.map(({ key, label, selected, disabled }) => {
-    const choice = `<button class="gallery-type-choice" type="button" data-gallery-album-type="${key}" aria-pressed="${selected}"${
-      disabled ? ' disabled aria-disabled="true"' : ''}><span aria-hidden="true">✓</span>${escapeHtml(label)}</button>`;
-    if (key !== 'unknown') return choice;
-    return `<div class="gallery-type-row">${choice}${ButtonComponent.renderButton({
-      label: 'Fix', size: 'small', ariaLabel: 'Fix unknown types', attributes: { 'data-gallery-fix-types': '1' },
-    })}</div>`;
+  const withEditor = (name, label, ariaLabel) => `<div class="gallery-type-row">${name}${ButtonComponent.renderButton({
+    label, size: 'small', ariaLabel, attributes: { 'data-gallery-fix-types': '1' },
+  })}</div>`;
+  return rows.map(({ key, label, selected }) => {
+    if (key === 'chosen') return withEditor(`<span class="gallery-type-row__name">${escapeHtml(label)}</span>`, 'Change', 'Change the types you chose');
+    const choice = `<button class="gallery-type-choice" type="button" data-gallery-album-type="${key}" aria-pressed="${selected}"><span aria-hidden="true">✓</span>${escapeHtml(label)}</button>`;
+    return key === 'unknown' ? withEditor(choice, 'Fix', 'Fix unknown types') : choice;
   }).join('');
 }
 
@@ -101,17 +96,14 @@ function syncGalleryAlbumTypeRows(list, albums, hiddenTypes) {
   const rows = galleryAlbumTypeRows(albums, hiddenTypes);
   const keys = rows.map((row) => row.key).join(' ');
   if (list.dataset.galleryAlbumTypeKeys !== keys) {
+    const focused = list.contains(document.activeElement);
     list.innerHTML = buildGalleryAlbumTypeRowsHtml(rows);
     list.dataset.galleryAlbumTypeKeys = keys;
+    // The pressed row may be gone: a type turned on again that the view does not hold.
+    if (focused) list.querySelector('button')?.focus({ preventScroll: true });
     return;
   }
-  rows.forEach(({ key, selected, disabled }) => {
-    const button = list.querySelector(`[data-gallery-album-type="${key}"]`);
-    button.setAttribute('aria-pressed', String(selected));
-    button.disabled = disabled;
-    if (disabled) button.setAttribute('aria-disabled', 'true');
-    else button.removeAttribute('aria-disabled');
-  });
+  rows.forEach(({ key, selected }) => list.querySelector(`[data-gallery-album-type="${key}"]`)?.setAttribute('aria-pressed', String(selected)));
 }
 
 // The selected artist's own layout. A page may open a listed artist without a new view, so it is found by name.

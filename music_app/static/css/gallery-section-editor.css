@@ -4,7 +4,7 @@
 .gallery-lanes__note { margin: 0; color: var(--muted); font-size: .85rem; }
 .gallery-lane-group { min-width: 0; }
 .gallery-lane-group__heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
-.gallery-lane-group__heading > h4 { margin: 0; font-size: .95rem; }
+.gallery-lane-group__heading > .gallery-divider { flex: 1 1 auto; min-width: 0; margin: 0; }
 .gallery-lane-group__lanes { display: grid; gap: 10px; }
 /* The dotted edge is always there, unseen: a lane never moves when a drag starts. */
 .gallery-lane { min-width: 0; padding: 8px 10px; border: 2px dotted transparent; border-radius: 10px; background: color-mix(in srgb, var(--text) 4%, transparent); contain: layout style; }
@@ -18,11 +18,7 @@
 .gallery-lane[data-gallery-lane-empty] > .gallery-lane__cards { display: none; }
 .gallery-lane-ghost { position: fixed; z-index: 10; margin: 0; opacity: .9; pointer-events: none; will-change: transform; box-shadow: 0 12px 28px #0008; }
 [data-gallery-lane-card][data-gallery-lane-dragged] { opacity: .35; }
-/* Fix: one list of sections as wide as the dialog, headed as in the gallery. The types without an album are only their
-   heading, --gallery-empty-types of them in a row (1 gives each its own line). */
-.gallery-lanes--types { --gallery-empty-types: 2; }
-.gallery-lanes--types .gallery-lane-group__lanes { grid-template-columns: repeat(var(--gallery-empty-types), minmax(0, 1fr)); gap: 2px 24px; }
+/* Fix: one list of sections as wide as the dialog, headed as in the gallery. A type without an album is only its heading. */
+.gallery-lanes--types .gallery-lane-group__lanes { gap: 2px; }
 .gallery-lanes--types .gallery-lane { padding: 3px 10px; background: transparent; }
-.gallery-lanes--types .gallery-lane:not([data-gallery-lane-empty]), .gallery-lanes--types .gallery-lane[data-gallery-lane="unknown"] { grid-column: 1 / -1; }
 .gallery-lanes--types .gallery-lane[data-gallery-lane-over] { background: color-mix(in srgb, var(--appearance-interaction-outline, var(--appearance-play, #55c7ff)) 16%, transparent); }
-@media (max-width: 700px) { .gallery-lanes--types { --gallery-empty-types: 1; } }

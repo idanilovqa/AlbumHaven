@@ -1599,7 +1599,7 @@
     },
     {
       "id": "js:runtime/album-page-link.js#chooseAlbumTagSource",
-      "action": "Ask how one resource fits the album, then make it the album's tag source once confirmed",
+      "action": "Ask how one resource fits the album, before it is made the album's tag source",
       "entrypoints": [
         "js:music_app/static/js/runtime/album-page-link.js#chooseAlbumTagSource:request:fetch"
       ],
@@ -1669,6 +1669,28 @@
       "requestOwnership": {
         "allowed": [
           "/api/musicbrainz/albums/identity/web-page"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/album-page-link.js#saveAlbumTagSource",
+      "action": "Make one resource the album's tag source, once confirmed or with a suggested release that is applied",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-page-link.js#saveAlbumTagSource:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-page-link.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/identity/web-page/tag-source"
         ],
         "forbidden": []
       }

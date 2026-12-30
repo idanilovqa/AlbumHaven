@@ -38,16 +38,16 @@ test('FTC-MBID-066 an album MusicBrainz lacks has one short tag with one line un
     for (const name of RETIRED) expect(filters).not.toContain(name);
   });
 
-  await stepLogger.step('An album on Discogs but not on MusicBrainz: one tag, one line, and the look up', async () => {
+  await stepLogger.step('An album on Discogs but not on MusicBrainz: one tag, what each source answered, and the look up', async () => {
     await utilityProblematicFilesActions.applySingleProblemFilter(NOT_FOUND);
     await expectMusicBrainzTags(onDiscogs.album, [NOT_FOUND]);
-    await expect(tab.detailMetaLines.filter({ hasText: 'MusicBrainz' })).toHaveText(['Not on MusicBrainz. Discogs has it.']);
+    await expect(tab.detailLookedAtAnswers).toHaveText(['No release fits this album', 'It has this album']);
     await expect(tab.musicBrainzAlbumLookupButton).toBeVisible();
   });
 
-  await stepLogger.step('An album neither has: the same tag, and the line names MusicBrainz alone', async () => {
+  await stepLogger.step('An album neither has: the same tag, and MusicBrainz alone was looked at', async () => {
     await expectMusicBrainzTags(nowhere, [NOT_FOUND]);
-    await expect(tab.detailMetaLines.filter({ hasText: 'MusicBrainz' })).toHaveText(['Not on MusicBrainz.']);
+    await expect(tab.detailLookedAtAnswers).toHaveText(['No release fits this album']);
     await expect(tab.musicBrainzAlbumLookupButton).toBeVisible();
   });
 

@@ -57,7 +57,8 @@ def test_the_owner_and_an_administrator_manage_sections_and_no_member_does():
     assert [_allowed(ADMIN, action=MANAGE, surface=surface) for surface in ("private_web", "desktop", "mobile", "tv")] == [
         True, True, True, False]
     assert MANAGE not in CAPABILITY_KEYS and not any(MANAGE in keys for keys in ROLE_PRESETS.values())
-    assert ACTION_SELECTORS[MANAGE] == ("[data-gallery-customize]", "[data-gallery-fix-types]")
+    assert ACTION_SELECTORS[MANAGE] == (
+        "[data-gallery-customize]", "[data-gallery-fix-types]", "[data-choose-album-type]")
 
 
 PHONE_BROWSERS = {

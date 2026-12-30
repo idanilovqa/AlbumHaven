@@ -2,8 +2,9 @@ name: Android Promote
 run-name: Android ${{ inputs.channel }} promotion of ${{ inputs.commit }}${{ inputs.sandbox && format(' for sandbox{0}', inputs.sandbox) || '' }}${{ inputs.force_reason && ' (forced)' || '' }}
 
 # Promotes one exact commit to an Android channel: stable needs its complete PR Gates pipeline and
-# release, or, when the owner forces it with a reason, a release commit on main whose Android unit
-# tests and release build pass in this run (for a release admin-merged past flaky gates); sandbox
+# release, or, when it is forced with a reason, a release commit on main whose Android unit tests
+# and release build pass in this run and whose phone jobs passed in a PR Gates run on the same files
+# (for a release admin-merged past flaky gates; only the owner's own force goes on without those); sandbox
 # needs only a branch of this repository (test builds; see android-test-build.yml, which
 # dispatches this workflow for `test_build` pull requests). A sandbox promotion names the
 # sandbox slot it is published to, the branch holding the commit and an optional label (the chat
@@ -167,9 +168,25 @@ jobs:
                 owner, repo, run_id: run.id, attempt_number: run.run_attempt, per_page: 100,
               }),
             });
+            // A forced promotion skips the pipeline, not the phones: the run whose phone jobs tested these files.
+            const phoneTests = forceReason ? await promotion.findPhoneTestRun({
+              repository,
+              commit,
+              readCommit: async (ref) => {
+                const { data } = await github.rest.repos.getCommit({ owner, repo, ref });
+                return { tree: data.commit.tree.sha, parents: data.parents.map((parent) => parent.sha) };
+              },
+              listRuns: (sha) => github.paginate(github.rest.actions.listWorkflowRuns, {
+                owner, repo, workflow_id: 'pr-gates.yml', head_sha: sha, per_page: 100,
+              }),
+              listJobs: (run) => github.paginate(github.rest.actions.listJobsForWorkflowRun, {
+                owner, repo, run_id: run.id, filter: 'all', per_page: 100,
+              }),
+            }) : null;
             const gate = forceReason
               ? promotion.forcedGateFor(channel, {
                 reason: forceReason,
+                phoneTests,
                 mainStatus: (await github.rest.repos.compareCommitsWithBasehead({
                   owner, repo, basehead: `${commit}...main`, per_page: 1,
                 })).data.status,
@@ -232,10 +249,16 @@ jobs:
             core.setOutput('version_name', versionName);
             core.setOutput('flavor', promotion.CHANNELS[channel].flavor);
             core.setOutput('certificate', certificate);
+            if (phoneTests?.missing) {
+              const warning = `Forced without phone tests: ${phoneTests.missing}`;
+              core.warning(warning);
+              core.summary.addRaw(warning, true);
+            }
             await core.summary.addHeading(`Android ${channel} promotion plan`)
               .addList([
                 `Commit ${commit}`,
-                `CI gate ${gate.ciGate}${pipeline ? `, complete pipeline run ${pipeline.url}` : ''}${gate.forceReason ? `, forced by the owner: ${gate.forceReason}` : ''}`,
+                `CI gate ${gate.ciGate}${pipeline ? `, complete pipeline run ${pipeline.url}` : ''}${gate.forceReason ? `, forced: ${gate.forceReason}` : ''}`,
+                ...(phoneTests?.runId ? [`Phone tests ${phoneTests.url}, on ${phoneTests.commit}`] : []),
                 `Version code ${versionCode}, version name ${versionName}`,
                 ...(target ? [`For sandbox${target.sandbox}, branch ${target.branch}${target.label ? `, label ${target.label}` : ''}`] : []),
                 `Release notes ${releaseNotesUrl}`,

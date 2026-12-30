@@ -242,16 +242,75 @@ test('stable requires and records its complete pipeline; sandbox records none', 
   assert.throws(() => promotion.ciGateFor('beta', pipeline), /stable or sandbox/);
 });
 
+const TREE = 'd'.repeat(40);
+const HEAD = 'e'.repeat(40);
+const PHONE_TESTS = { runId: 100, commit: COMMIT, url: 'https://example.test/run/100' };
+const NO_PHONE_TESTS = { missing: 'Android Instrumentation (API 36 battery) (failed in run 100)' };
+
+// The release commit with a base parent of another tree and the merged head, which holds the same tree unless told otherwise.
+async function findPhoneTests({ runs = {}, jobs = () => pipelineJobs(), headTree = TREE }) {
+  const trees = { [COMMIT]: TREE, [HEAD]: headTree, ['1'.repeat(40)]: '2'.repeat(40) };
+  return promotion.findPhoneTestRun({
+    repository: REPOSITORY, commit: COMMIT,
+    readCommit: async (sha) => ({ tree: trees[sha], parents: sha === COMMIT ? ['1'.repeat(40), HEAD] : [] }),
+    listRuns: async (sha) => runs[sha] || [],
+    listJobs: async (run) => jobs(run),
+  });
+}
+
+test('a forced promotion finds the run whose six phone jobs tested exactly the release commit\'s files', async () => {
+  // Main's own run counts, and so does a run that failed elsewhere: only the phone jobs are asked for.
+  const push = pipelineRun({ event: 'push', conclusion: 'failure' });
+  assert.deepEqual(await findPhoneTests({ runs: { [COMMIT]: [push] } }), PHONE_TESTS);
+  // The merged head's run counts when that commit's tree is the release commit's, and never otherwise.
+  const head = pipelineRun({ id: 90, head_sha: HEAD, html_url: 'https://example.test/run/90' });
+  assert.deepEqual(await findPhoneTests({ runs: { [HEAD]: [head] } }), { runId: 90, commit: HEAD, url: 'https://example.test/run/90' });
+  assert.match((await findPhoneTests({ runs: { [HEAD]: [head] }, headTree: '3'.repeat(40) })).missing, /API 36 real server return\) \(no PR Gates run\)/);
+  assert.match((await findPhoneTests({ runs: { [HEAD]: [head] }, headTree: '' })).missing, /no PR Gates run/);
+  assert.match((await findPhoneTests({ runs: { ['1'.repeat(40)]: [pipelineRun({ head_sha: '1'.repeat(40) })] } })).missing, /no PR Gates run/);
+  // Main may leave the phone jobs to the merged head's run: the release commit's own run then lacks them.
+  const reused = await findPhoneTests({ runs: { [COMMIT]: [push], [HEAD]: [head] }, jobs: (run) => (run.id === 90 ? pipelineJobs() : []) });
+  assert.equal(reused.runId, 90);
+});
+
+test('a forced promotion names every phone job without a success, the sixth included', async () => {
+  assert.equal(LEGS.length, 6);
+  const runs = { [COMMIT]: [pipelineRun({ event: 'push' })] };
+  for (const name of LEGS) {
+    for (const [conclusion, said] of [['failure', 'failed'], ['skipped', 'skipped'], ['cancelled', 'cancelled']]) {
+      assert.deepEqual(await findPhoneTests({ runs, jobs: () => pipelineJobs({ [name]: conclusion }) }), { missing: `${name} (${said} in run 100)` });
+    }
+    assert.deepEqual(await findPhoneTests({ runs, jobs: () => pipelineJobs({ [name]: null }) }), { missing: `${name} (not finished in run 100)` });
+    assert.deepEqual(await findPhoneTests({ runs, jobs: () => pipelineJobs().filter((job) => job.name !== name) }), { missing: `${name} (not in run 100)` });
+  }
+  for (const patch of [
+    { head_sha: 'f'.repeat(40) }, { event: 'workflow_dispatch' }, { path: '.github/workflows/heavy-gates.yml' },
+    { repository: { full_name: 'fork/app' } }, { head_repository: { full_name: 'fork/app' } },
+  ]) assert.match((await findPhoneTests({ runs: { [COMMIT]: [pipelineRun(patch)] } })).missing, /no PR Gates run/, JSON.stringify(patch));
+  // One run must hold all six: two runs that each lack another job prove nothing together.
+  const two = { [COMMIT]: [pipelineRun({ id: 5 }), pipelineRun({ id: 9 })] };
+  assert.ok((await findPhoneTests({ runs: two, jobs: (run) => pipelineJobs({ [LEGS[run.id === 5 ? 0 : 1]]: 'failure' }) })).missing);
+  // Of a job that ran more than once, the latest attempt counts.
+  const again = (first, second) => pipelineJobs().filter((job) => job.name !== LEGS[5])
+    .concat({ name: LEGS[5], conclusion: second, run_attempt: 2 }, { name: LEGS[5], conclusion: first, run_attempt: 1 });
+  assert.equal((await findPhoneTests({ runs, jobs: () => again('failure', 'success') })).runId, 100);
+  assert.match((await findPhoneTests({ runs, jobs: () => again('success', 'failure') })).missing, /real server return\) \(failed in run 100\)/);
+});
+
 function forcedInput(overrides = {}) {
   return {
+    phoneTests: PHONE_TESTS,
     reason: '  #180 admin-merged after flaky E2E  ', mainStatus: 'ahead', owner: 'owner', actor: 'owner',
     triggeringActor: 'owner', runId: 11, ...overrides,
   };
 }
 
 test('a forced stable gate needs the owner, a printable reason and a commit on main', () => {
-  assert.deepEqual(promotion.forcedGateFor('stable', forcedInput()),
-    { ciGate: 'forced-main-release', forceReason: '#180 admin-merged after flaky E2E', smokeRunId: 11 });
+  const gate = { ciGate: 'forced-main-release', forceReason: '#180 admin-merged after flaky E2E', smokeRunId: 11 };
+  assert.deepEqual(promotion.forcedGateFor('stable', forcedInput()), { ...gate, phoneTests: { runId: 100, commit: COMMIT } });
+  // The owner's own force goes on without phone tests, and the record says that none were found.
+  assert.deepEqual(promotion.forcedGateFor('stable', forcedInput({ phoneTests: NO_PHONE_TESTS })), { ...gate, phoneTests: null });
+  assert.throws(() => promotion.forcedGateFor('stable', forcedInput({ phoneTests: undefined })), /phone tests/, 'they must have been looked for');
   assert.equal(promotion.forcedGateFor('stable', forcedInput({ mainStatus: 'identical' })).ciGate, 'forced-main-release', 'the tip of main');
   assert.equal(promotion.forcedGateFor('stable', forcedInput({ reason: 'x'.repeat(200) })).forceReason.length, 200);
   for (const [patch, message] of [
@@ -276,7 +335,13 @@ test('Android Auto Stable may force a release merged without a passed pipeline, 
   const bot = { actor: 'github-actions[bot]', triggeringActor: 'github-actions[bot]' };
   const reason = `${promotion.AUTO_STABLE_FORCE_PREFIX}v0.12.3: #252 merged without a passed PR Gates pipeline`;
   assert.deepEqual(promotion.forcedGateFor('stable', forcedInput({ ...bot, reason })),
-    { ciGate: 'forced-main-release', forceReason: reason, smokeRunId: 11 });
+    { ciGate: 'forced-main-release', forceReason: reason, smokeRunId: 11, phoneTests: { runId: 100, commit: COMMIT } });
+  // It never publishes an app whose phone tests nobody saw pass. Its refusal says which test is missing and that a
+  // repeat needs no new pull request.
+  assert.throws(() => promotion.forcedGateFor('stable', forcedInput({ ...bot, reason, phoneTests: NO_PHONE_TESTS })), {
+    message: 'Android app not published. Phone tests not passed: Android Instrumentation (API 36 battery) (failed in run 100). '
+      + 'Repeat them, then start Android Auto Stable again. If the app is at fault, fix it in a new pull request.',
+  });
   for (const patch of [
     { ...bot, reason: '#252 admin-merged' },
     { actor: 'github-actions[bot]', triggeringActor: 'collaborator', reason },
@@ -416,7 +481,7 @@ function forced(overrides = {}) {
   assert.equal(pipelineRunId, 10);
   return {
     ...stable(),
-    plan: plan({ ...base, ciGate: 'forced-main-release', forceReason: '#180 admin-merged after flaky E2E', smokeRunId: 11, ...overrides }),
+    plan: plan({ ...base, ciGate: 'forced-main-release', forceReason: '#180 admin-merged after flaky E2E', smokeRunId: 11, phoneTests: { runId: 100, commit: COMMIT }, ...overrides }),
   };
 }
 
@@ -425,6 +490,8 @@ test('a forced stable promotion records its reason and smoke-check run instead o
   assert.deepEqual([result.ciGate, result.forceReason, result.smokeRunId, result.runId],
     ['forced-main-release', '#180 admin-merged after flaky E2E', 11, 11]);
   assert.equal(Object.hasOwn(result, 'pipelineRunId'), false, 'a forced promotion claims no pipeline');
+  assert.deepEqual(result.phoneTests, { runId: 100, commit: COMMIT }, 'the run that tested these files on phones');
+  assert.equal(finalize(forced({ phoneTests: null })).result.phoneTests, null, 'none found is recorded, not left out');
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(outDir, 'promotion.json'), 'utf8')), result);
 });
 
@@ -478,6 +545,10 @@ test('finalize refuses an APK that does not match the plan, channel or certifica
     [forced({ forceReason: 'x'.repeat(201) }), /CI gate/],
     [forced({ forceReason: 'two\nlines' }), /CI gate/],
     [forced({ smokeRunId: undefined }), /CI gate/],
+    [forced({ phoneTests: undefined }), /CI gate/],
+    [forced({ phoneTests: { runId: 0, commit: COMMIT } }), /CI gate/],
+    [forced({ phoneTests: { runId: 100, commit: 'main' } }), /CI gate/],
+    [forced({ phoneTests: { runId: 100, commit: COMMIT, note: 'x' } }), /CI gate/],
     [forced({ smokeRunId: 12 }), /CI gate/],
     [forced({ smokeRunId: '11' }), /CI gate/],
     [{ ...stable(), plan: plan({ ...stable().plan, forceReason: 'x' }) }, /CI gate/],
@@ -537,6 +608,13 @@ test('android-promote is a dispatch-only, per-channel locked workflow with isola
   assert.ok(verify.includes('basehead: `${commit}...main`'));
   assert.ok(verify.includes('actor: context.actor, triggeringActor: process.env.TRIGGERING_ACTOR, runId: Number(process.env.GITHUB_RUN_ID)'));
   assert.match(verify, /: promotion\.ciGateFor\(channel, pipeline\);/);
+  // Forced: the phone jobs' run is looked for, and a promotion without one says so before everything else.
+  assert.match(verify, /const phoneTests = forceReason \? await promotion\.findPhoneTestRun\(\{/);
+  assert.ok(verify.includes("filter: 'all'"), 'every attempt of the phone jobs');
+  assert.match(verify, /\n {16}reason: forceReason,\n {16}phoneTests,\n/);
+  assert.ok(verify.includes('if (phoneTests?.missing) {'));
+  assert.ok(verify.includes('`Forced without phone tests: ${phoneTests.missing}`'));
+  assert.ok(verify.indexOf('if (phoneTests?.missing) {') < verify.indexOf('addHeading(`Android ${channel} promotion plan`)'));
   assert.ok(verify.indexOf('forcedGateFor') < verify.indexOf('checkStableRelease'), 'a forced promotion still needs its release');
   assert.match(verify, /\.\.\.gate,\n/);
   // A sandbox commit needs no pipeline but must be on a branch here: a fork's pull request head is

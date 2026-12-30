@@ -14,11 +14,12 @@ const CHANNELS = Object.freeze({
   sandbox: Object.freeze({ applicationId: 'org.albumhaven.app.sandbox', flavor: 'Sandbox', ciGate: 'not-required' }),
 });
 // The owner's deliberate exception for a stable release commit on main that was admin-merged
-// without a complete pipeline (owner decision, December 2, 2026): it records why, and the
-// promotion run itself runs the Android unit tests before the release build.
+// without a complete pipeline (owner decision, December 2, 2026): it records why and which PR Gates
+// run tested the same files on phones, and the promotion run itself runs the Android unit tests
+// before the release build.
 const FORCED_CI_GATE = 'forced-main-release';
 const FORCE_REASON_MAX = 200;
-const GATE_RECORD_KEYS = Object.freeze(['pipelineRunId', 'forceReason', 'smokeRunId']);
+const GATE_RECORD_KEYS = Object.freeze(['pipelineRunId', 'forceReason', 'smokeRunId', 'phoneTests']);
 // The canonical artifact host. The synchronizer may bind apkUrl to the origin of the server it
 // publishes into (a sandbox's own origin); every other manifest field is published unchanged.
 const ARTIFACT_ORIGIN = 'https://albumhaven.org';
@@ -252,6 +253,49 @@ function ciGateFor(channel, pipeline) {
   return { ciGate, pipelineRunId: pipeline.runId };
 }
 
+/** What a run says about one phone job: null for a success, otherwise why it is none. The latest attempt counts. */
+function phoneJobFault(jobs, name, run) {
+  const named = jobs.filter((job) => job.name === name).sort((left, right) => (right.run_attempt || 1) - (left.run_attempt || 1));
+  if (!named.length) return `${name} (not in run ${run.id})`;
+  if (named[0].conclusion === 'success') return null;
+  const { conclusion } = named[0];
+  return `${name} (${conclusion === 'failure' ? 'failed' : conclusion || 'not finished'} in run ${run.id})`;
+}
+
+/**
+ * The PR Gates run in which every phone job tested the release commit's files: a run on the commit
+ * itself, or on a parent of it whose git tree is the same (the merged pull request's head, whose run
+ * main reuses). The run's other jobs may have failed; that is what a forced promotion is for.
+ * Without such a run, `missing` names each phone job and what the best run says about it.
+ */
+async function findPhoneTestRun({ readCommit, listRuns, listJobs, repository, commit }) {
+  const phoneJobs = INSTRUMENTATION_JOB_SETS[0];
+  const release = await readCommit(requireCommit(commit));
+  if (!COMMIT.test(String(release.tree))) fail('The release commit has no readable tree');
+  const commits = [commit];
+  for (const parent of release.parents) {
+    if ((await readCommit(parent)).tree === release.tree) commits.push(parent);
+  }
+  let faults = phoneJobs.map((name) => `${name} (no PR Gates run)`);
+  let known = false;
+  for (const tested of commits) {
+    const runs = (await listRuns(tested)).filter((run) => run.path === PIPELINE_WORKFLOW
+      && run.head_sha === tested
+      && (run.event === 'pull_request' || run.event === 'push')
+      && run.repository?.full_name === repository
+      && run.head_repository?.full_name === repository);
+    runs.sort((left, right) => right.id - left.id);
+    for (const run of runs) {
+      const jobs = await listJobs(run);
+      const found = phoneJobs.map((name) => phoneJobFault(jobs, name, run)).filter(Boolean);
+      if (!found.length) return { runId: run.id, commit: tested, url: run.html_url };
+      if (!known || found.length < faults.length) faults = found;
+      known = true;
+    }
+  }
+  return { missing: faults.join(', ') };
+}
+
 function isForceReason(reason) {
   return typeof reason === 'string' && reason.length >= 1 && reason.length <= FORCE_REASON_MAX
     && reason === reason.trim() && !/[\p{Cc}\p{Cf}]/u.test(reason);
@@ -266,11 +310,13 @@ const AUTO_STABLE_FORCE_PREFIX = 'Automatic after release ';
  * The forced stable gate in place of a complete pipeline, for a commit main contains
  * (`mainStatus` is GitHub's comparison of the commit to main: `ahead` when main descends from it,
  * `identical` at its tip), with a printable reason. The repository owner may dispatch it, and so
- * may Android Auto Stable for a release merged without a passed pipeline (owner, December 5,
- * 2026: even an admin-merged release gets its stable APK). The stable release check still
- * applies, and this run's own smoke checks are recorded as its evidence.
+ * may Android Auto Stable for a release merged without a passed pipeline, once its phone jobs have
+ * passed on the same files. The stable release check still
+ * applies, and this run's own smoke checks are recorded as its evidence, with the run that tested
+ * the same files on phones (`phoneTests`, from findPhoneTestRun). Android Auto Stable is refused
+ * without that run; the owner's own force goes on and records that there is none.
  */
-function forcedGateFor(channel, { reason, mainStatus, owner, actor, triggeringActor, runId }) {
+function forcedGateFor(channel, { reason, phoneTests, mainStatus, owner, actor, triggeringActor, runId }) {
   if (requireChannel(channel) !== 'stable') fail('A forced promotion is only for stable');
   const text = typeof reason === 'string' ? reason.trim() : '';
   if (!isForceReason(text)) fail(`A forced promotion needs a reason of at most ${FORCE_REASON_MAX} printable characters`);
@@ -280,7 +326,24 @@ function forcedGateFor(channel, { reason, mainStatus, owner, actor, triggeringAc
   if (!byOwner && !byAutoStable) fail('Only the repository owner or Android Auto Stable may force a stable promotion');
   if (mainStatus !== 'ahead' && mainStatus !== 'identical') fail('A forced promotion commit is not on main');
   if (!Number.isSafeInteger(runId) || runId < 1) fail('A forced promotion needs its own run id');
-  return { ciGate: FORCED_CI_GATE, forceReason: text, smokeRunId: runId };
+  if (!phoneTests) fail('A forced promotion must look for its phone tests');
+  const needsPhoneTests = byAutoStable;
+  if (phoneTests.missing && needsPhoneTests) {
+    fail(`Android app not published. Phone tests not passed: ${phoneTests.missing}. Repeat them, then start `
+      + 'Android Auto Stable again. If the app is at fault, fix it in a new pull request.');
+  }
+  return {
+    ciGate: FORCED_CI_GATE,
+    forceReason: text,
+    smokeRunId: runId,
+    phoneTests: phoneTests.missing ? null : { runId: phoneTests.runId, commit: phoneTests.commit },
+  };
+}
+
+/** The recorded phone tests: null for none found, or exactly the run and the commit it ran on. */
+function isPhoneTestRecord(record) {
+  return record === null || (typeof record === 'object' && Object.keys(record).sort().join() === 'commit,runId'
+    && Number.isSafeInteger(record.runId) && record.runId >= 1 && COMMIT.test(String(record.commit)));
 }
 
 /** The plan's CI gate provenance as promotion.json records it, or null when the channel does not allow it. */
@@ -293,9 +356,9 @@ function gateRecord(channel, plan) {
       ? { ciGate, pipelineRunId: plan.pipelineRunId } : null;
   }
   if (channel === 'stable' && plan.ciGate === FORCED_CI_GATE) {
-    return only('forceReason', 'smokeRunId') && isForceReason(plan.forceReason)
-      && Number.isSafeInteger(plan.smokeRunId) && plan.smokeRunId === plan.runId
-      ? { ciGate: FORCED_CI_GATE, forceReason: plan.forceReason, smokeRunId: plan.smokeRunId } : null;
+    return only('forceReason', 'smokeRunId', 'phoneTests') && isForceReason(plan.forceReason)
+      && Number.isSafeInteger(plan.smokeRunId) && plan.smokeRunId === plan.runId && isPhoneTestRecord(plan.phoneTests)
+      ? { ciGate: FORCED_CI_GATE, forceReason: plan.forceReason, smokeRunId: plan.smokeRunId, phoneTests: plan.phoneTests } : null;
   }
   return null;
 }
@@ -583,6 +646,7 @@ module.exports = {
   encryptForRecipient,
   finalizePromotion,
   findCompletePipelineRun,
+  findPhoneTestRun,
   forcedGateFor,
   AUTO_STABLE_FORCE_PREFIX,
   latestVersionTag,

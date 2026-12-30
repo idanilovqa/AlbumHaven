@@ -6,9 +6,11 @@ run-name: Android stable check for ${{ github.event.release.tag_name || inputs.t
 # 2026). The APK is built only from apps/android-shell, so a release whose pull request changed no
 # stable APK source since the last stable promotion keeps the current APK and builds nothing.
 # Android Promote still applies every stable check (complete PR Gates pipeline, published release).
-# A release admin-merged without a passed pipeline still gets its stable APK (owner, December 5,
-# 2026): this workflow then requests a forced promotion of the release commit, whose run builds and
-# unit-tests the APK itself before publishing.
+# For a release admin-merged without a passed pipeline this workflow requests a forced promotion of the
+# release commit, whose run builds and unit-tests the APK itself before publishing. That promotion refuses,
+# naming the missing job, unless every phone job passed in one PR Gates run on the same files: the pull
+# request's, or main's own after the merge, which repeats all of them when one had not passed. Once they
+# have, run this workflow again with the tag; no new pull request is needed.
 on:
   release:
     types:
@@ -85,7 +87,8 @@ jobs:
             });
             if (!passed.data.total_count) {
               // Admin-merged past its gates: the release commit itself is promoted, forced, and that
-              // run's own Android unit tests and release build stand in for the pipeline.
+              // run's own Android unit tests and release build, with the phone jobs of a PR Gates run on
+              // the same files, stand in for the pipeline.
               await github.rest.actions.createWorkflowDispatch({
                 owner, repo, workflow_id: 'android-promote.yml', ref: 'main', inputs: {
                   commit, channel: 'stable',

@@ -126954,6 +126954,36 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/discJoinTime.functional.spec.js",
+    "case": "FTC-MBID-078 two folders the matcher finds to be the two discs of one release become one card on the open gallery page, with no half-joined frame between",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "musicbrainz:disc-join-time"
+    ],
+    "filesystemScenarios": [
+      "media-copy:disc-join-time"
+    ],
+    "expectedContracts": [
+      "the-matcher-joins-two-discs-of-one-release",
+      "open-gallery-page-shows-one-card-without-a-reload",
+      "no-frame-shows-a-half-joined-state",
+      "a-join-does-not-wait-for-the-jobs-behind-it",
+      "time-from-the-decision-to-the-card-is-measured"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:disc-join-time",
+      "filesystemCopy": "media/cases/disc-join-time"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/genrePills.functional.spec.js",
     "case": "FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows every one its line holds, then \"…\" opening the rest over the page",
     "profile": "functional-core",

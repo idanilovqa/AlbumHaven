@@ -396,6 +396,26 @@ def test_only_a_pass_that_processed_work_checks_the_gallery():
     assert checks == [1, 2], "one check per busy pass, none for the idle passes"
 
 
+def test_a_job_that_decided_a_join_applies_it_before_the_jobs_behind_it():
+    api = worker_api()
+    processor = Processor([{"processed": True, "state": "succeeded"},
+                           {"processed": True, "state": "succeeded", "joins": True},
+                           *[{"processed": True, "state": "succeeded"}] * 3])
+    applied = []
+    worker = api.MusicBrainzEnrichmentWorker(
+        processor=processor, worker_id="worker-a", batch_size=10, poll_seconds=30,
+        after_join=lambda: applied.append(len(processor.calls)))
+    asyncio.run(worker.run_once())
+    assert applied == [2], "once, right after the job that decided the join"
+
+
+def test_a_pass_that_applies_joins_is_queued_for_an_album_job_that_decided_one():
+    from music_app.services.musicbrainz_release_identity import decided_joins
+
+    assert decided_joins([{"bonus_joins": [{"state": "apart"}, {"state": "joined"}]}])
+    assert not decided_joins([{"bonus_joins": [{"state": "apart"}]}, {}, {"bonus_joins": None}])
+
+
 def test_concurrency_must_be_positive():
     api = worker_api()
     with pytest.raises(ValueError):

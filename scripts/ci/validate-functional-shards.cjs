@@ -386,11 +386,11 @@ function loadFunctionalCaseMatrix(repoRoot) {
 // execution-wave budget wherever the packer places its cases.
 // Fixed on purpose: a case that leaves both its spec and the registry is caught only here. Adding or removing
 // a case raises or lowers these by hand, as a visible line in the diff.
-const FUNCTIONAL_CASE_COUNT = 510;
+const FUNCTIONAL_CASE_COUNT = 511;
 const FUNCTIONAL_SUITES = Object.freeze({
   'gallery-search-visual': { cases: 175, maximumWave: 4 },
   'cover-providers': { cases: 76, maximumWave: 4 },
-  'metadata-mutations': { cases: 118, maximumWave: 3 },
+  'metadata-mutations': { cases: 119, maximumWave: 3 },
   'playback-utilities': { cases: 141, maximumWave: 6 },
 });
 // Application environment a case's invocation runs with; a key here must be harmless to every

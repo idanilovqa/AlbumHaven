@@ -4203,6 +4203,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/discJoinTime.functional.spec.js",
+      "case": "FTC-MBID-078 two folders the matcher finds to be the two discs of one release become one card on the open gallery page, with no half-joined frame between",
+      "area": "album-details",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/albumBonusJoin.functional.spec.js",
       "case": "FTC-MBID-054 an extra disc with a name of its own stands on its album under that name, and its songs are listened to on the main album",
       "area": "album-details",

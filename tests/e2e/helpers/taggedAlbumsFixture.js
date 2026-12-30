@@ -20,7 +20,7 @@ from music_app.services.ffmpeg_runtime import resolve_ffmpeg_executable
 
 files = []
 for album in json.loads(sys.argv[2]):
-    folder = Path(sys.argv[1]) / album["artist"] / album["album"]
+    folder = Path(sys.argv[1]) / album["artist"] / album.get("folder", album["album"])
     folder.mkdir(parents=True)
     for number, (title, seconds) in enumerate(album["songs"], start=1):
         audio = folder / f"{number:02d} - {title}.mp3"
@@ -50,7 +50,8 @@ async function runPython(script, args) {
   return JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
 }
 
-// While the app is stopped, before the scan that indexes them. An album is { artist, album, year, songs: [title, seconds] }.
+// While the app is stopped, before the scan that indexes them. An album is { artist, album, year, songs: [title, seconds] },
+// with its folder's name where that is not the album's.
 export async function createTaggedAlbums(caseFolder, albums) {
   const owned = path.join(resolveWritableFixtureMediaRoot(), 'cases', caseFolder);
   return { owned, files: await runPython(GENERATE, [owned, JSON.stringify(albums)]) };

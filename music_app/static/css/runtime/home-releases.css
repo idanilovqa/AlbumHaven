@@ -7,8 +7,9 @@
 /* The shared dropdown fills its row (button-component.css, loaded later); Home's have a size of their own. */
 .mobile-home .home-section-dropdown { flex: 0 0 auto; width: 168px; }
 .home-recent-plays { display: grid; gap: 8px; margin: auto 0 0; padding-top: 4px; color: var(--muted, currentColor); font-size: 12px; font-variant-numeric: tabular-nums; }
-/* A short bar in the accent colour (owner, 2026-12-29: colour, but simple). */
-.home-card-separator { width: 28px; height: 3px; border-radius: 2px; background: var(--appearance-selected-accent, var(--accent)); }
+/* A dot between two lines that dissolve to the card's sides, in a slightly golden tone (owner, 2026-12-29). */
+.home-card-separator { --separator-tone: color-mix(in srgb, #d8ae5e 60%, var(--muted, currentColor)); position: relative; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--separator-tone) 65%, transparent) 50%, transparent); }
+.home-card-separator::after { content: ''; position: absolute; top: 50%; left: 50%; width: 5px; height: 5px; background: var(--separator-tone); transform: translate(-50%, -50%) rotate(45deg); }
 
 /* The shared pill leaves its size and colours to the page it stands on. */
 .mobile-home .home-filter-pill { width: auto; min-height: 32px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--muted, currentColor); font-size: 13px; }
@@ -29,7 +30,7 @@
 .home-shop-album__cover[data-home-album-open] { cursor: pointer; }
 .home-shop-album__text { display: grid; gap: 2px; justify-items: start; min-width: 0; }
 .home-shop-album__text > :not(.home-shop-album__open) { max-width: 100%; }
-.mobile-home .home-shop-album__open { margin-top: 6px; }
+.mobile-home .home-shop-album__open { margin-top: 7px; }
 .home-shop-album__title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .home-shop-album__artist, .home-shop-album__date { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted, currentColor); font-size: 12px; }
 .home-shop-album__editions { display: grid; gap: 6px; align-content: start; justify-items: start; min-width: 0; }
@@ -78,8 +79,9 @@
 
 /* Reviews: the card's own lines under the album. */
 .home-review-card { cursor: pointer; }
-.home-review-foot { display: grid; justify-items: start; gap: 5px; min-width: 0; margin-top: auto; padding-top: 4px; }
-.home-review-foot > .home-card-separator { margin-bottom: 3px; }
+/* Only the source stands in the foot, under a line that starts at its name and fades out (owner, 2026-12-29). */
+.home-review-foot { display: grid; justify-items: start; min-width: 0; margin-top: auto; padding-top: 7px; background: linear-gradient(90deg, color-mix(in srgb, var(--muted, currentColor) 50%, transparent), transparent) top / 100% 1px no-repeat; }
+.home-review-card .home-review-verdict { margin: 4px 0; }
 .home-review-verdict { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 0; color: var(--star-on); font-size: 14px; font-weight: 700; overflow-wrap: break-word; }
 .home-review-verdict > span { min-width: 0; }
 /* The same rating on the one scale reviews are sorted by. */
@@ -108,6 +110,7 @@
   .home-recent-plays { grid-column: 1 / -1; grid-row: 5; align-self: end; gap: 6px; font-size: 10px; }
   .home-review-foot { grid-column: 1 / -1; grid-row: 5; align-self: end; }
   .home-review-verdict { font-size: 12px; }
+  .home-review-card .home-review-verdict { grid-column: 1 / -1; grid-row: 4; margin: 2px 0; }
   .home-review-link { font-size: 10.5px; white-space: nowrap; }
   .album-body:has(> .home-recent-plays, > .home-review-foot) { grid-template-rows: auto auto auto auto 1fr; }
   .home-shop-album { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 10px; }

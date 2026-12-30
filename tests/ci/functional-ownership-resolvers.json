@@ -199,6 +199,12 @@
       ],
       "account": "account_id"
     },
+    "integration.recent_lastfm_plays": {
+      "account": "account_id"
+    },
+    "integration.recent_lastfm_reads": {
+      "account": "account_id"
+    },
     "integration.release_catalog": {
       "kind": "global"
     },
@@ -212,6 +218,9 @@
       "kind": "global"
     },
     "integration.release_refresh_state": {
+      "kind": "global"
+    },
+    "integration.release_review_archives": {
       "kind": "global"
     },
     "integration.release_reviews": {

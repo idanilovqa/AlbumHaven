@@ -96,6 +96,8 @@ class RecentLastfmPlays:
             if page >= pages:
                 break
         with self._connect(self._database_url) as connection:
+            # Every read of the library here is by key, also while its tables are small or not analyzed yet.
+            connection.execute("set local enable_seqscan = off")
             added = connection.execute(_STORE_SQL, {
                 **scope, "times": [play.timestamp for play in scrobbles], "artists": [play.artist for play in scrobbles],
                 "titles": [play.track for play in scrobbles], "albums": [play.album for play in scrobbles],

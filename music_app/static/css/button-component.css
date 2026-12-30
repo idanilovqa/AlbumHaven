@@ -47,6 +47,14 @@ button.ui-button:is(.ui-button--medium, .ui-button--small):not(.action-button, .
 .ui-button__icon { flex: 0 0 auto; width: 16px; height: 16px; margin-right: 6px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .ui-button--medium { box-sizing: border-box; height: 34px; min-height: 34px; padding: 0 12px; }
 .ui-button--small { box-sizing: border-box; height: 26px; min-height: 26px; padding: 0 8px; font-size: 0.75rem; }
+/* Opens an album's page: a record sleeve with its disc half out; hover and focus pull the disc out further. */
+:root .ui-button.ui-button--sleeve { position: relative; isolation: isolate; height: 28px; min-height: 28px; margin-right: 16px; padding: 0 12px 0 10px; border: 0; background: transparent; box-shadow: none; color: #f3ead6; font-weight: 650; letter-spacing: .01em; }
+:root .ui-button.ui-button--sleeve:is(:hover, :active, :focus-visible) { border: 0; background: transparent; color: #fff8e8; }
+.ui-button--sleeve::before { content: ''; position: absolute; inset: 0; z-index: -1; border-radius: 2px; background: linear-gradient(90deg, #0004 0 3px, transparent 3px), linear-gradient(135deg, #7a3b2e, #57261f 70%); box-shadow: inset 0 0 0 1px #ffffff1f, 2px 0 4px #0007; }
+.ui-button--sleeve::after { content: ''; position: absolute; top: 1px; right: -12px; z-index: -2; width: 26px; height: 26px; border-radius: 50%; background: radial-gradient(circle, #14100c 0 1.5px, #d8ae5e 2px 5px, #0b0b0d 5.6px 7.4px, #2c2c31 7.8px 8.2px, #0b0b0d 8.6px 10.2px, #2c2c31 10.6px 11px, #0b0b0d 11.4px); box-shadow: 0 0 0 1px #ffffff26; transition: transform .18s ease; }
+.ui-button--sleeve:is(:hover, :focus-visible)::after { transform: translateX(5px) rotate(40deg); }
+:root .ui-button.ui-button--sleeve:focus-visible { outline: none; text-decoration: underline; text-underline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) { .ui-button--sleeve::after { transition: none; } }
 .ui-button--primary {
 border-color: var(--appearance-primary-button, var(--accent));
 background: var(--appearance-primary-button, var(--accent));

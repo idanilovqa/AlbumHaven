@@ -330,7 +330,8 @@
 }
 @media (max-width: 900px) {
   /* As the Gallery's buttons: on the title line, without making it taller. */
-  .mobile-home .gallery-bar__home-period { grid-column: actions; grid-row: 1; align-self: start; block-size: var(--gallery-bar-title-line); margin-block: 8px -8px; }
+  .mobile-home .gallery-bar__home-period { grid-column: actions; grid-row: 1; align-self: start; block-size: var(--gallery-bar-title-line); margin-block: 5px -5px; }
+  .mobile-home .gallery-bar__home-period .ui-dropdown-control > input { height: 32px; }
 }
 .mobile-home .in-page-tabs > [role="tab"] { flex: 0 0 auto; white-space: nowrap; }
 .mobile-home [hidden] { display: none !important; }

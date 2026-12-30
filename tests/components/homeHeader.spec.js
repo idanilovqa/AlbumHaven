@@ -165,6 +165,11 @@ for (const width of [1660, 1100, 390]) {
     await expect(page.locator('.home-review-card').first().locator('.home-review-verdict')).toHaveText('Strongly recommended95');
     await expect(page.locator('.home-review-card .release-countdown')).toHaveCount(1);
     await expect(page.locator('.home-review-link').first()).toHaveAttribute('href', 'https://example.test/1');
+    // The rating belongs to the album's own lines; only the source stands under the separator.
+    const foot = page.locator('.home-review-card').first().locator('.home-review-foot');
+    await expect(foot).toHaveText('Louder');
+    const rating = await page.locator('.home-review-verdict').first().boundingBox();
+    expect(rating.y + rating.height, 'the rating above the separator').toBeLessThanOrEqual((await foot.boundingBox()).y);
     const score = await page.locator('.home-review-score').first().boundingBox();
     expect(score.height, 'the scale stays on one line').toBeLessThanOrEqual(20);
 
@@ -182,5 +187,4 @@ test('a shop edition offers its album page only where there is one', async ({ pa
   await expect(page.locator('.home-shop-album')).toHaveCount(2);
   const open = page.getByRole('button', { name: 'Album page' });
   await expect(open).toHaveCount(1);
-  await expect(open.locator('svg')).toBeVisible();
 });

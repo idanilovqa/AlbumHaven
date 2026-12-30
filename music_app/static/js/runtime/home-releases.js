@@ -492,7 +492,7 @@ function buildHomeShopAlbumHtml(album, scope = '') {
     ? ButtonComponent.renderButton({ size: 'small', label: `${more} more`, attributes: { 'data-home-shop-more': key } }) : '';
   const opens = Boolean(album.album_key || album.release_id);
   const openAttributes = `${album.release_id ? ` data-home-release-id="${Number(album.release_id)}"` : ''}${album.album_key ? ` data-home-local-album="${escapeHtml(album.album_key)}"` : ''}`;
-  const openButton = opens ? ButtonComponent.renderButton({ size: 'small', icon: 'album', label: 'Album page', className: 'home-shop-album__open', attributes: { 'data-home-album-open': '1' } }) : '';
+  const openButton = opens ? ButtonComponent.renderButton({ size: 'small', label: 'Album page', className: 'ui-button--sleeve home-shop-album__open', attributes: { 'data-home-album-open': '1' } }) : '';
   return `<article class="home-shop-album"${opens ? ` data-home-album-card${openAttributes}` : ''}><div class="home-shop-album__identity"><div class="home-shop-album__cover"${opens ? ' data-home-album-open' : ''}>${cover}</div><div class="home-shop-album__text"><strong class="home-shop-album__title">${escapeHtml(album.title || '')}</strong><span class="home-shop-album__artist">${escapeHtml(album.artist || '')}</span><span class="home-shop-album__date">${escapeHtml(homeShopDateLabel(album.date))}</span>${openButton}</div></div><div class="home-shop-album__editions"><ul>${editions}</ul>${moreButton}</div></article>`;
 }
 // Owner (2026-12-29): a section's search, sort and filters stand in the header, to the right of the tabs.

@@ -247,6 +247,20 @@ def test_what_a_discogs_edition_says_and_the_release_lacks(library):
     assert "release_details" not in _items(library, album=album)
 
 
+def test_an_answer_stored_again_as_it_was_refreshes_nothing_and_a_changed_one_does(library):
+    album = _album(library)
+    release = _release(library, album, primary=None)
+    gone = "delete from library.musicbrainz_contribution_items where album_id = %s"
+    decided = "update library.local_album_musicbrainz_releases set {} where album_key = %s"
+    # An item that is gone comes back only with a refresh.
+    _sql(library, gone, (album.id,))
+    _sql(library, decided.format("observed_at = now()"), (album.key,))
+    assert _items(library, album=album) == {}
+    _sql(library, decided.format("state = 'release_group', release_mbid = null"), (album.key,))
+    row = _items(library, album=album)["release_type"]
+    assert (str(row["target_mbid"]), row["title"], row["artist"]) == (release.group, album.title, album.artist.name)
+
+
 def test_a_missing_discogs_link_is_asked_for_by_itself(library):
     _sql(library, "update library.musicbrainz_contribution_items set lookup_due_at = null")
     album = _album(library)

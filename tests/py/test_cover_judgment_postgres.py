@@ -2316,6 +2316,27 @@ def test_a_discogs_match_wakes_its_album_when_it_comes_or_goes_and_not_when_it_i
     assert not settled_after(lambda: library.run("delete from library.local_album_discogs_releases where album_key = %s", library.key))
 
 
+def test_an_album_that_waits_already_is_not_written_again_when_its_match_changes(library):
+    def rows():
+        return library.run("""select states.ctid::text as cover, checks.ctid::text as editions
+                              from library.album_cover_states states join library.album_edition_checks checks using (album_id)
+                              where album_id = %s""", library.id)
+
+    library.undecided()
+    waiting = rows()
+    library.matched()
+    assert waiting and rows() == waiting
+    # One that was tried, or is being looked at, starts anew.
+    library.run("update library.album_cover_states set attempt_count = 2, next_attempt_at = now() + interval '1 day' where album_id = %s", library.id)
+    library.run("update library.album_edition_checks set state = 'added', lease_owner = 'w', lease_expires_at = now() + interval '1 hour'"
+                " where album_id = %s", library.id)
+    library.undecided()
+    assert library.run("""select attempt_count, next_attempt_at <= now() as due, checks.state, checks.requeued
+                          from (select album_id, attempt_count, next_attempt_at from library.album_cover_states) states
+                          join (select album_id, state, requeued from library.album_edition_checks) checks using (album_id)
+                          where album_id = %s""", library.id) == [{"attempt_count": 0, "due": True, "state": "waiting", "requeued": True}]
+
+
 def test_a_cautious_match_the_user_confirms_brings_its_cover(library):
     library.matched()
     library.run("update library.local_album_musicbrainz_releases set decision_source = 'automatic', certainty_tier = 'cautious',"

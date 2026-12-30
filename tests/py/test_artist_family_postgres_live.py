@@ -1,9 +1,10 @@
-"""Artist Family from MusicBrainz and artists' biographies on real isolated PostgreSQL (0620, 0621, 0623), from the match
+"""Artist Family from MusicBrainz and artists' biographies on real isolated PostgreSQL (0620, 0621, 0623, 0630), from the match
 to the page's payload. Every artist is invented."""
 from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as StillWaiting
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -532,6 +533,49 @@ def test_artists_that_share_a_name_have_their_own_families(matched):
         assert load_artist_family(connection, "Unheard (Finland)")["cards"] == []
     card = _cards(matched.view("Ada Birk"))["Unheard"]
     assert card["artists"] == ["Unheard (Poland)"]
+
+
+def _album_of_a_shared_name(matched):
+    """The one album of an artist whose name several MusicBrainz artists share, and a function that gives it its artist."""
+    artist = mbid(51)
+    matched.sql("insert into integration.musicbrainz_artists (mbid, canonical_name, sort_name, artist_kind,"
+                " refreshed_at) values (%s, 'Unheard', 'Unheard', 'Group', %s)", (artist, matched.start))
+    matched.match("Unheard", None, state="per_album")
+
+    def assign():
+        matched.sql("delete from library.local_album_artist_identities where artist_mbid = %s", (artist,))
+        matched.sql("insert into library.local_album_artist_identities (library_id, album_key, artist_mbid,"
+                    " matcher_version) select library_id, album_key, %s, 5 from library.local_albums"
+                    " where artist_id = %s", (artist, matched.ids["Unheard"]))
+    return artist, assign
+
+
+def test_an_album_leaves_a_family_that_is_already_due_as_it_is_and_asks_for_one_put_aside(matched):
+    """0630: the usual album of an artist costs no write to its family; one nobody waits for is asked for again."""
+    artist, assign = _album_of_a_shared_name(matched)
+    assign()
+    assert artist in matched.due(), "the artist's first album"
+    row = "select xmin::text as version, due_at from integration.musicbrainz_family_artists where mbid = %s"
+    first = matched.sql(row, (artist,))
+    assign()
+    assert matched.sql(row, (artist,)) == first
+    matched.sql("update integration.musicbrainz_family_artists set due_at = null where mbid = %s", (artist,))
+    assign()
+    assert artist in matched.due()
+
+
+def test_an_album_stored_while_the_worker_puts_its_artist_aside_still_asks_for_the_family(matched):
+    artist, assign = _album_of_a_shared_name(matched)
+    assign()
+    with ThreadPoolExecutor(1) as pool:
+        with matched.connect(matched.url) as worker:
+            worker.execute("update integration.musicbrainz_family_artists set due_at = null where mbid = %s", (artist,))
+            stored = pool.submit(assign)
+            with pytest.raises(StillWaiting):
+                stored.result(timeout=2)
+            worker.commit()
+        stored.result(timeout=30)
+    assert artist in matched.due()
 
 
 def test_the_family_read_takes_a_fixed_number_of_statements(matched):

@@ -1463,6 +1463,17 @@ test('a row whose title shares its line with a badge still takes a renamed title
   assert.equal(text.nodeValue, 'Salt Bells');
 });
 
+test('bonus tracks from an edition only Discogs names link it on Discogs', () => {
+  const context = loadTrackTable();
+  const tracks = [
+    { path: 'a', title: 'Harbour Lights', trackNumber: 1 },
+    { path: 'b', title: 'Night Ferry', trackNumber: 2, section: 'BONUS FROM ANOTHER EDITION', editionDiscogsReleaseId: '602' },
+  ];
+  const html = context.buildAlbumTrackTableHtml({ groups: [{ discNumber: 1, tracks }], multiDisc: false });
+  assert.match(html, /section-title">BONUS FROM ANOTHER EDITION<\/span><a class="ui-external-link ui-external-link--discogs ui-external-link--icon-only" href="https:\/\/www\.discogs\.com\/release\/602"/);
+  assert.match(html, /aria-label="Open this edition on Discogs"/);
+});
+
 test('bonus tracks from another edition sit under one heading per edition, the heading linking it on MusicBrainz', () => {
   const context = loadTrackTable();
   const BONUS = 'BONUS FROM ANOTHER EDITION';

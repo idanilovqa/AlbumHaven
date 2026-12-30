@@ -1117,6 +1117,19 @@
 details:not([open]) > .utility-section-toggle > .utility-section-chevron {
   transform: rotate(0deg);
 }
+/* The disclosure's inline variant (buildCompactDataTableDisclosure): a fold inside running content, closed until
+   asked for, the chevron before the name. */
+details > .utility-section-toggle--inline {
+  justify-content: flex-start;
+  gap: 6px;
+  margin: 0;
+}
+details:not([open]) > .utility-section-toggle--inline .utility-section-chevron {
+  transform: none;
+}
+details[open] > .utility-section-toggle--inline {
+  margin-bottom: 6px;
+}
 .utility-problem-list {
   display: flex;
   flex-direction: column;

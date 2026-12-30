@@ -1,0 +1,4 @@
+// The runtime modules that together draw an album's problem detail (buildMusicBrainzAlbumProblemDetail), in the order of
+// the page's bundle. A module a new section of that detail needs is added here, for every test that draws it.
+module.exports = ['markup-format-helpers', 'alert-components', 'compact-data-table', 'utility-list-builders',
+  'album-research', 'album-page-link', 'musicbrainz-album-info'];

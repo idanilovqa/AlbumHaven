@@ -9329,10 +9329,26 @@ function buildAlbumDetailsBonusDiscHtml(album, { inline = false } = {}) {
 }
 
 
+function buildAlbumDetailsLabelsHtml(album, { inline = false } = {}) {
+  const labels = (Array.isArray(album?.discogs_labels) ? album.discogs_labels : []).filter((label) => label?.name);
+  if (!labels.length) return '';
+  const names = labels.map((label) => {
+    const name = [label.name, label.catno].filter(Boolean).join(' · ');
+    return ButtonComponent.renderExternalServiceLink({ service: 'discogs', href: `https://www.discogs.com/label/${label.id}`, subject: name, text: name })
+      || `<span>${escapeHtml(name)}</span>`;
+  }).join('');
+  const title = labels.length === 1 ? 'Label' : 'Labels';
+  return inline
+    ? `<div class="album-details-series album-details-series--inline" data-album-details-labels><span class="album-details-series__label">${title}:</span> <span class="album-details-series__names">${names}</span></div>`
+    : `<div class="album-details-series" data-album-details-labels><div class="section-split-label">${title}</div><span class="album-details-series__names">${names}</span></div>`;
+}
+
+
 function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
-  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc]')
+  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc], #track-modal [data-album-details-labels]')
     .forEach((block) => block.remove());
-  const html = buildAlbumDetailsBonusDiscHtml(album, { inline: !mobile }) + buildAlbumDetailsSeriesHtml(album, { inline: !mobile });
+  const html = buildAlbumDetailsBonusDiscHtml(album, { inline: !mobile }) + buildAlbumDetailsSeriesHtml(album, { inline: !mobile })
+    + buildAlbumDetailsLabelsHtml(album, { inline: !mobile });
   if (!html) return;
   if (mobile) list?.insertAdjacentHTML('afterend', html);
   else cover?.insertAdjacentHTML('beforeend', html);
@@ -35939,10 +35955,12 @@ function buildCompactDataTableDisclosure(config = {}) {
   const attributes = Object.entries(config.attributes || {}).map(([name, value]) => (
     /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(name) ? ` ${name}="${escapeHtml(value)}"` : ''
   )).join('');
+
+  const inline = config.variant === 'inline' ? ' utility-section-toggle--inline' : '';
   const summaryAttributes = Object.entries(config.summaryAttributes || {}).map(([name, value]) => (
     /^[a-zA-Z][a-zA-Z0-9_-]*$/.test(name) ? ` ${name}="${escapeHtml(value)}"` : ''
   )).join('');
-  return `<details${className ? ` class="${className}"` : ''}${config.open ? ' open' : ''}${attributes}><summary class="utility-section-toggle${summaryClassName ? ` ${summaryClassName}` : ''}"${summaryAttributes}><svg class="utility-section-chevron" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="m5 4 6 4-6 4z"/></svg>${config.summaryHtml || ''}</summary><div${contentClassName ? ` class="${contentClassName}"` : ''}>${config.contentHtml || ''}</div></details>`;
+  return `<details${className ? ` class="${className}"` : ''}${config.open ? ' open' : ''}${attributes}><summary class="utility-section-toggle${inline}${summaryClassName ? ` ${summaryClassName}` : ''}"${summaryAttributes}><svg class="utility-section-chevron" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="m5 4 6 4-6 4z"/></svg>${config.summaryHtml || ''}</summary><div${contentClassName ? ` class="${contentClassName}"` : ''}>${config.contentHtml || ''}</div></details>`;
 }
 
 
@@ -36276,6 +36294,7 @@ function albumTrackSectionKey(track) {
 
 
 
+
 const ALBUM_TRACK_DISCOGS_SECTION = /^(EXTRA - )Discogs(.*)$/;
 function albumTrackSectionHeadingHtml(section, track) {
   const title = (text) => `<span class="album-track-table__section-title">${escapeHtml(text.trim())}</span>`;
@@ -36284,6 +36303,10 @@ function albumTrackSectionHeadingHtml(section, track) {
     const badge = buildAlbumServiceLinkHtml({ provider: 'discogs',
       url: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` });
     return `${title(discogs[1])}${badge}${discogs[2].trim() ? title(discogs[2]) : ''}`;
+  }
+  if (track?.editionDiscogsReleaseId && !track.editionReleaseMbid && typeof ButtonComponent !== 'undefined') {
+    return title(section) + ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon',
+      subject: 'this edition', href: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` });
   }
   const edition = track?.editionReleaseMbid && typeof ButtonComponent !== 'undefined'
     ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this edition',
@@ -41853,7 +41876,8 @@ const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', MUSICBRAINZ_EDIT
 const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Match not confirmed', 'MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
-  'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly'];
+  'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
+  'Discogs: Missing the album', 'Discogs: Missing the edition'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -41894,6 +41918,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_web_match ? buildMusicBrainzWebMatchHtml(album.musicbrainz_web_match) : '',
     album?.musicbrainz_edition_missing && reasons.includes(MUSICBRAINZ_EDITION_MISSING_LABEL) ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
     album?.musicbrainz_edition_parts ? buildMusicBrainzEditionPartsHtml(album.musicbrainz_edition_parts) : '',
+    album?.discogs_lacks ? buildDiscogsLacksHtml(album.discogs_lacks) : '',
     album?.musicbrainz_research ? buildAlbumResearchNoteHtml(album.musicbrainz_research) : '',
     album?.musicbrainz_album_key ? buildAlbumLinkHtml(album) : '',
     album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
@@ -42537,6 +42562,12 @@ function handleMusicBrainzArtistProblemEvent(event) {
     return true;
   }
   if (handleMusicBrainzArtistUndecidedEvent(event)) return true;
+  const notOnDiscogs = event.type === 'click' && target?.closest?.('[data-not-on-discogs]');
+  if (notOnDiscogs) {
+    event.preventDefault();
+    void keepAlbumOffDiscogs(notOnDiscogs.dataset.notOnDiscogs, notOnDiscogs.dataset.discogsMissing);
+    return true;
+  }
   if (typeof handleAlbumLinkEvent === 'function' && handleAlbumLinkEvent(event)) return true;
   const pickMatch = event.type === 'click' && target?.closest?.('[data-musicbrainz-info-album]');
   if (pickMatch) {
@@ -61253,6 +61284,153 @@ function buildWebFactGapsHtml(gaps) {
 
 // END js/runtime/album-research.js
 
+// BEGIN js/runtime/discogs-information.js
+
+
+
+function discogsLinkHtml(page, id, name) {
+  return ButtonComponent.renderExternalServiceLink({ service: 'discogs', href: `https://www.discogs.com/${page}/${id}`, subject: name, text: name })
+    || `<span>${escapeHtml(name)}</span>`;
+}
+
+function discogsLabelText(label) {
+  return [label.name, label.catno].filter(Boolean).join(' · ');
+}
+
+
+function discogsFactsHtml(facts) {
+  const rows = facts.filter(([, value]) => value).map(([name, value]) => `<dt>${escapeHtml(name)}</dt><dd>${value}</dd>`).join('');
+  return rows ? `<dl class="musicbrainz-retry-status">${rows}</dl>` : '';
+}
+
+function discogsEditionLineHtml(lead, release, markHtml = '') {
+  const title = release.year ? `${release.title} (${release.year})` : release.title;
+  return `<p class="musicbrainz-info__line"><span>${escapeHtml(lead)}</span>${discogsLinkHtml('release', release.id, title)}${markHtml}</p>`;
+}
+
+function discogsOtherEditionHtml(edition) {
+  const facts = [edition.country, (edition.formats || []).join(', '), discogsLabelText({ name: edition.label, catno: edition.catno })]
+    .filter(Boolean).join(' · ');
+  return `<p class="musicbrainz-info__line">${discogsLinkHtml('release', edition.id, edition.year ? `${edition.title} (${edition.year})` : edition.title)}<span>${escapeHtml(facts)}</span></p>`;
+}
+
+
+
+const DISCOGS_MATCH_MARKS = {
+  lengths: ['Track lengths'], barcode: ['Barcode'], country: ['Country', 'Another country'], year: ['Year', 'Another year'],
+  format: ['Format', 'Another format'], linked: ['MusicBrainz link'], catno: ['Catalogue number'], label: ['Label'],
+};
+
+function discogsMatchMarksHtml(reasons) {
+  const marks = reasons.map((reason) => {
+    const [agreed, against] = DISCOGS_MATCH_MARKS[reason.key] || [];
+    const label = reason.agrees === true ? agreed || reason.text.replace(/ agrees?$/, '') : reason.agrees === false && against || reason.text;
+    return buildStatusBadgeHtml({ label, size: 'compact', title: label === reason.text ? '' : reason.text,
+      variant: reason.agrees === false ? 'warning' : reason.agrees === null ? 'info' : 'neutral' });
+  }).join(' ');
+  return marks;
+}
+
+
+function discogsBonusHtml(held) {
+  const title = held.year ? `${held.title} (${held.year})` : held.title;
+  return `<p class="musicbrainz-info__line"><span>Bonus from another edition:</span>${discogsLinkHtml('release', held.id, title)}<span>${escapeHtml(held.tracks.join(', '))}</span></p>`;
+}
+
+
+
+
+
+function buildDiscogsEditionHtml(edition, used = null) {
+  const usedHtml = used && used.id !== edition?.release?.id
+    ? discogsEditionLineHtml(edition?.release ? 'Used for tag suggestions:' : 'Release:', used) : '';
+  if (!edition?.release) {
+    const message = { waiting: 'This album still waits to be compared with Discogs editions.',
+      not_found: used ? '' : edition?.reasons?.[0]?.text || 'Discogs has no release that matches this album.' }[edition?.state];
+    if (!usedHtml && !message) return '';
+    return buildUtilitySectionHeading('Discogs') + usedHtml
+      + (message ? `<p class="musicbrainz-info__line"><span>${escapeHtml(message)}</span></p>` : '');
+  }
+  const { release } = edition;
+
+  const fromDiscogs = edition.note === 'names_edition'
+    ? buildStatusBadgeHtml({ label: 'Edition from Discogs', variant: 'info', size: 'compact' }) : '';
+  const others = edition.others || [];
+  return [
+    buildUtilitySectionHeading('Discogs'),
+    discogsEditionLineHtml(edition.state === 'partial' ? 'Closest release:' : 'Release:', release, fromDiscogs),
+    usedHtml,
+    (edition.bonus || []).map(discogsBonusHtml).join(''),
+    discogsFactsHtml([
+      ['Label', (release.labels || []).map((label) => escapeHtml(discogsLabelText(label))).join('<br>')],
+      ['Barcode', escapeHtml(release.barcode || '')],
+      ['Released', escapeHtml(release.released || '')],
+      ['Country', escapeHtml(release.country || '')],
+      ['Format', (release.formats || []).map(escapeHtml).join('<br>')],
+      ['Matches', discogsMatchMarksHtml(edition.reasons || [])],
+    ]),
+    others.length ? buildCompactDataTableDisclosure({ variant: 'inline', summaryHtml: `Other editions that fit (${others.length})`,
+      contentHtml: others.map(discogsOtherEditionHtml).join('') }) : '',
+  ].join('');
+}
+
+
+
+
+
+
+function buildDiscogsLacksHtml(lacks) {
+  const edition = lacks.missing === 'edition';
+  const rows = edition ? [lacks.closest].filter(Boolean) : lacks.seen;
+  const files = lacks.proposed ? 'all your files. The proposed one holds part of them.' : 'your files.';
+  const compared = lacks.compared === 1 ? `The one edition compared does not fit ${files}`
+    : `None of the ${lacks.compared} editions compared fits ${files}`;
+  const editionLabel = `${lacks.proposed ? 'Proposed' : 'Closest'} edition on Discogs`;
+  const message = edition ? `Discogs has this album, but not this edition. ${compared}` : '';
+  const table = rows.length ? buildUtilityCompactTable({
+    id: 'problematic-discogs-closest', ariaLabel: edition ? editionLabel : 'Suggested releases on Discogs',
+    columns: 'minmax(0,1.4fr) minmax(0,1fr) 72px', actionTrackWidth: '72px',
+    columnsConfig: [{ key: 'release', label: edition ? editionLabel : 'Suggested release on Discogs' },
+      { key: 'why', label: edition ? 'Difference' : 'Fits and differs' }, { key: 'action', label: 'Actions', action: true, header: 'screen-reader' }],
+    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
+    rows: rows.map((release) => ({ key: String(release.id), cells: {
+      release: `<span class="musicbrainz-identity-line"><strong>${escapeHtml(release.title)}</strong>${
+        [release.artist, release.year].filter(Boolean).map((part) => `<small>${escapeHtml(part)}</small>`).join('')}</span>`,
+      why: (release.differs || [...release.fits, release.why]).map(escapeHtml).join('<br>'),
+      action: ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon', subject: release.title, href: release.discogs_url }),
+    } })),
+  }) : '';
+  const answer = canReviewMusicBrainzMatches() ? ButtonComponent.renderButton({
+    label: edition ? 'Edition not on Discogs' : 'Not on Discogs',
+    attributes: { 'data-not-on-discogs': lacks.album_key, 'data-discogs-missing': lacks.missing },
+  }) : '';
+  return `${message ? `<p class="utility-detail-meta">${escapeHtml(message)}</p>` : ''}
+    ${table ? `<div class="utility-detected-table">${table}</div>` : ''}
+    ${answer ? `<div class="utility-detected-actions">${answer}</div>` : ''}`;
+}
+
+const albumsKeptOffDiscogs = new Set();
+
+async function keepAlbumOffDiscogs(albumKey, missing) {
+  if (albumsKeptOffDiscogs.has(albumKey)) return;
+  albumsKeptOffDiscogs.add(albumKey);
+  try {
+    const response = await fetch('/api/discogs/albums/not-on-discogs', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ album_key: albumKey, missing }),
+    });
+
+    if (!response.ok && response.status !== 404) throw new Error('This could not be saved. Try again shortly.');
+    await loadProblematicFiles(true);
+  } catch (error) {
+    showToast(error.message, 'error', 3200);
+  } finally {
+    albumsKeptOffDiscogs.delete(albumKey);
+  }
+}
+
+// END js/runtime/discogs-information.js
+
 // BEGIN js/runtime/album-page-link.js
 
 
@@ -61660,8 +61838,7 @@ const MUSICBRAINZ_INFO_PAGE_DELAY_MS = 1500;
 const MUSICBRAINZ_INFO_HINT = 'Paste a MusicBrainz release group or release page URL or MBID, or any web page that shows this album.';
 
 function musicBrainzInfoLinkHtml(service, page, id, name) {
-  const href = service === 'discogs' ? `https://www.discogs.com/${page}/${id}` : `https://musicbrainz.org/${page}/${id}`;
-  return ButtonComponent.renderExternalServiceLink({ service, href, subject: name, text: name });
+  return ButtonComponent.renderExternalServiceLink({ service, href: `https://musicbrainz.org/${page}/${id}`, subject: name, text: name });
 }
 
 function musicBrainzInfoTitle(title, year) {
@@ -61788,7 +61965,6 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
   const release = info.release;
   const stored = musicBrainzInfoStoredValue(info);
   const shown = value ?? stored;
-  const discogs = info.discogs_release;
   return `<div class="musicbrainz-info">
     ${buildUtilitySectionHeading(release ? 'MusicBrainz' : 'Add MusicBrainz release')}
     ${release || info.web_page ? '' : buildOnPageAlertHtml({ severity: 'info', role: 'status', className: 'on-page-alert--compact',
@@ -61801,8 +61977,8 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
     ${release ? '' : musicBrainzInfoSuggestionsHtml(info.suggestions || [])}
     ${info.resources?.length ? buildAlbumResourcesHtml({ musicbrainz_resources: info.resources }, false,
     { id: 'musicbrainz-info-resources', actions: false }) : ''}
-    ${discogs && !info.resources?.some((resource) => /(^|\.)discogs\.com$/.test(resource.site || '')) ? `${buildUtilitySectionHeading('Discogs')}${musicBrainzInfoLineHtml(['Release:',
-    ['discogs', 'release', discogs.id, musicBrainzInfoTitle(discogs.title, discogs.year)]])}` : ''}
+    ${buildDiscogsEditionHtml(info.discogs_edition, info.resources?.some((resource) => /(^|\.)discogs\.com$/.test(resource.site || ''))
+    ? null : info.discogs_release)}
     ${info.research ? `${buildUtilitySectionHeading('Album research')}${buildAlbumResearchHtml(info.research)}` : ''}
     ${info.artist_research ? `${buildUtilitySectionHeading('Artist research')}${buildAlbumResearchHtml(info.artist_research)}` : ''}
     ${info.web_facts?.length || info.web_genres?.length ? `${buildUtilitySectionHeading('Also found on the web')}${

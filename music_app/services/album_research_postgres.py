@@ -19,6 +19,8 @@ from music_app.services.album_one_copy_postgres import read_one_copy
 from music_app.services.album_research_check import UNREAD_LINK, Checked
 from music_app.services.album_research_facts import GENRE, HIGH, MEDIUM, album_facts, told_fact
 from music_app.services.album_research_questions import STATED
+from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
+from music_app.services.discogs_answers import load_album_discogs_answers, load_artist_discogs_answers
 from music_app.services.discogs_metadata import has_discogs_key
 from music_app.services.library_watch_recovery_postgres import _BOOTSTRAP_LIBRARY_SQL
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
@@ -803,24 +805,23 @@ _CLEAR_FLAGS_SQL = """
       and {subject}
       and reason = any(%(cleared)s::text[])
 """
-# What Discogs answered when it was asked: 'not_found', or 'found' with the release as stored whole (0405). A lookup made
-# only to check a match's credit says nothing about what Discogs lacks.
-_ALBUM_DISCOGS_SQL = """
-    select case when releases.id is not null then 'found'
-                when named.id is null and lookups.reason = 'no_title_match' and not exists (
-                  -- Research has found it there since.
-                  select 1 from library.web_release_pages pages
-                  where pages.library_id = asked.library_id and pages.album_key = asked.album_key and pages.site = 'discogs.com'
-                    and (pages.proves_album or pages.names_tracks) and pages.rejected_at is null) then lookups.state end as state,
-           coalesce(releases.released, releases.release_year) as released, releases.labels, releases.tracks,
+# The Discogs release an album is, once stored whole (0405): the matched one (discogs_release_id_sql), else its edition's.
+_ALBUM_DISCOGS_SQL = f"""
+    select coalesce(releases.released, releases.release_year) as released, releases.labels, releases.tracks,
            releases.extraartists
-    from (select %(library_id)s::bigint as library_id, %(album_key)s::text as album_key) asked
-    left join library.local_album_discogs_lookups lookups
-      on lookups.library_id = asked.library_id and lookups.album_key = asked.album_key
-    left join library.local_album_discogs_releases certain
-      on certain.library_id = asked.library_id and certain.album_key = asked.album_key
-    cross join lateral (select coalesce(certain.discogs_release_id, lookups.discogs_release_id) as id) named
-    left join integration.discogs_releases releases on releases.id = named.id and releases.details_version > 0
+    from library.local_albums albums
+    left join library.local_album_discogs_editions edition
+      on edition.library_id = albums.library_id and edition.album_key = albums.album_key and edition.state = 'matched'
+    join integration.discogs_releases releases
+      on releases.id = coalesce({discogs_release_id_sql("albums")}, edition.discogs_release_id)
+     and releases.details_version > 0
+    where albums.library_id = %(library_id)s and albums.album_key = %(album_key)s
+"""
+# Research has found the album on Discogs since Discogs was asked: it does not lack it.
+_FOUND_ON_DISCOGS_SQL = """
+    select 1 from library.web_release_pages pages
+    where pages.library_id = %(library_id)s and pages.album_key = %(album_key)s and pages.site = 'discogs.com'
+      and (pages.proves_album or pages.names_tracks) and pages.rejected_at is null limit 1
 """
 # The release Discogs has for an album MusicBrainz lacks, as ``check_discogs_release`` compares it; read before its
 # credits are, so whatever its details' version.
@@ -837,13 +838,6 @@ _DISCOGS_RELEASE_SQL = """
                       where pages.library_id = %(library_id)s and pages.album_key = %(album_key)s
                         and pages.url = 'https://www.discogs.com/release/' || releases.id and pages.rejected_at is not null)
     order by found.place limit 1
-"""
-# A miss also covers an artist of that name with other albums. ``name_on_discogs`` tells the two apart where the table has
-# it (Delivery 4); without it no artist counts as lacking.
-_ARTIST_DISCOGS_SQL = """
-    select identities.state from library.local_artist_discogs_identities identities
-    where identities.library_id = %(library_id)s and identities.local_artist_id = %(local_artist_id)s
-      and identities.state = 'not_found' and to_jsonb(identities) ->> 'name_on_discogs' = 'false'
 """
 _RECORD_SITES_SQL = """
     insert into integration.music_sites as sites (host, link_count, first_seen_at, last_seen_at)
@@ -1253,9 +1247,18 @@ class AlbumResearchPostgresRepository:
 
     def discogs(self, entry: Mapping[str, object]) -> dict[str, object] | None:
         """What Discogs has of the album or artist: ``state`` 'found' (an album's release with it) or 'not_found';
-        None while it was not asked."""
-        rows = self._rows(_ALBUM_DISCOGS_SQL if entry["subject_kind"] == "album" else _ARTIST_DISCOGS_SQL, entry)
-        return rows[0] if rows and rows[0]["state"] else None
+        None while neither is certain: only the answer ``absent`` says that Discogs lacks it."""
+        is_album, library_id = entry["subject_kind"] == "album", int(entry["library_id"])
+        with self._connect(self._database_url) as connection:
+            if is_album and (release := connection.execute(_ALBUM_DISCOGS_SQL, entry).fetchone()):
+                return {"state": "found", **release}
+            if is_album and connection.execute(_FOUND_ON_DISCOGS_SQL, entry).fetchone():
+                return None
+            answers = (load_album_discogs_answers(connection, library_id=library_id, album_keys=[entry["album_key"]])
+                       if is_album else
+                       load_artist_discogs_answers(connection, library_id=library_id,
+                                                   local_artist_ids=[entry["local_artist_id"]]))
+        return {"state": "not_found"} if any(answer["state"] == "absent" for answer in answers.values()) else None
 
     def discogs_release(self, entry: Mapping[str, object]) -> dict[str, object] | None:
         rows = self._rows(_DISCOGS_RELEASE_SQL, entry)

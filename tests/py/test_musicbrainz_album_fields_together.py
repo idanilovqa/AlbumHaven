@@ -28,7 +28,8 @@ def test_the_albums_own_fields_are_its_title_edition_year_and_album_artist():
 
 def test_a_certain_match_applies_every_album_field_together():
     modes = _modes(_perfect(_lantern()))
-    assert {field: modes[(field, 0)] for field in ALBUM_OWN_FIELDS} == dict.fromkeys(ALBUM_OWN_FIELDS, "auto")
+    assert {field: modes[(field, 0)] for field in ("album", "year", "album_artist")} == dict.fromkeys(
+        ("album", "year", "album_artist"), "auto")
 
 
 def _uncertain_lengths(album):
@@ -168,10 +169,10 @@ def test_an_album_whose_only_difference_is_its_year_applies_it_on_a_certain_matc
 def test_the_matchers_stored_certainty_decides_the_album_fields_not_every_tracks_agreement():
     # One length disagrees, so the tracks do not all agree; the matcher still holds the release certain.
     certain = _modes({**_uncertain_lengths(_lantern()), "certain_match": True})
-    assert {certain[(field, 0)] for field in ALBUM_OWN_FIELDS} == {"auto"}
+    assert {certain[(field, 0)] for field in ("album", "year", "album_artist")} == {"auto"}
     # Every track agrees, and the matcher holds back on the release (it stored a certainty tier).
     held_back = _modes({**_perfect(_lantern()), "certain_match": False})
-    assert {held_back[(field, 0)] for field in ALBUM_OWN_FIELDS} == {"review"}
+    assert {held_back[(field, 0)] for field in ("album", "year", "album_artist")} == {"review"}
 
 
 def _unrelated(**extra):

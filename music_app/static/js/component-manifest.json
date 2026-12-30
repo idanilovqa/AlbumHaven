@@ -85,6 +85,7 @@
       "js/runtime/optimistic-artist-tree.js",
       "js/runtime/musicbrainz-lookups.js",
       "js/runtime/album-research.js",
+      "js/runtime/discogs-information.js",
       "js/runtime/album-page-link.js",
       "js/runtime/musicbrainz-album-info.js",
       "js/runtime/musicbrainz-corrections.js",
@@ -1350,6 +1351,7 @@
         "js/runtime/compact-data-table.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
+        "js/runtime/discogs-information.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/library-settings.js",
@@ -1663,6 +1665,19 @@
       ],
       "hostReads": []
     },
+    "js/runtime/discogs-information.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/compact-data-table.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/utility-list-builders.js",
+        "js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/album-page-link.js": {
       "requires": [
         "js/button-component.js",
@@ -1687,6 +1702,7 @@
         "js/runtime/album-research.js",
         "js/runtime/alert-components.js",
         "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/discogs-information.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/musicbrainz-lookups.js",
         "js/runtime/notification-ui-helpers.js",

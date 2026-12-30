@@ -17,7 +17,8 @@ class _Discogs:
     def artist(self, artist_id):
         self.asked.append(artist_id)
         return {"classification": "complete", "artist": {"id": artist_id, "name": f"Discogs {artist_id}",
-                                                         "real_name": None, "name_variations": [], "aliases": []}}
+                                                         "real_name": None, "name_variations": [], "aliases": [],
+                                                         "members": [], "groups": []}}
 
 
 def _identity(url):

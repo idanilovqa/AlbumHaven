@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from music_app.services.discogs_album_editions_postgres import follow_corrected_values
 from music_app.services.musicbrainz_album_filing import unfile_album
 from music_app.services.musicbrainz_enrichment_postgres import _aware_utc, _row_mapping
 from music_app.services.musicbrainz_lookup_queue_postgres import start_album_lookup
@@ -21,6 +22,7 @@ def unlink(connection: Any, library_id: int, album_key: str, actor_account_id: i
     params = {"library_id": library_id, "album_key": album_key, "account_id": actor_account_id, "now": observed}
     if not _row_mapping(connection.execute(_UNLINK_SQL, params).fetchone()).get("unlinked"):
         return False
+    follow_corrected_values(connection, [album_key])
     unfile_album(connection, library_id, album_key)
     start_album_lookup(connection, album_key=album_key, actor_account_id=actor_account_id, observed_at=observed)
     return True

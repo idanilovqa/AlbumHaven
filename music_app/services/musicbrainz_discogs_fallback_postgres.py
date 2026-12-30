@@ -12,6 +12,7 @@ from datetime import datetime
 
 from music_app.services.album_one_copy_postgres import keep_one_copy
 from music_app.services.discogs_artist_genres_postgres import refresh_artist_discogs_genres
+from music_app.services.discogs_artist_relationships import store_discogs_relationships
 from music_app.services.musicbrainz_enrichment_postgres import (
     _JOB_KIND as ARTIST_JOB_KIND,
     _active_library_cte,
@@ -161,6 +162,7 @@ class DiscogsFallbackPostgresRepository(EnrichmentJobQueue):
             "discogs_artist_id": int(artist["id"]) if found else None,
             "hints": json.dumps([_hint(hint) for hint in outcome.get("musicbrainz_hints") or []]),
             "evidence_summary": _bounded_text(outcome.get("evidence_summary"), 1024) or None,
+            "name_on_discogs": True if found else outcome.get("name_on_discogs"),
             "remote_info_needed": bool(outcome.get("remote_info_needed", True)),
             "albums": json.dumps([{"local_album_id": album.get("local_album_id"),
                                    "discogs_release_id": int(album["discogs_release_id"]),
@@ -189,8 +191,8 @@ RELEASE_DETAILS_VERSION = 2
 
 
 def upsert_discogs_artist(connection, artist: dict[str, object], observed: datetime) -> None:
-    """Store a Discogs artist's record: its name, real name, name variations, aliases and the country
-    its profile states."""
+    """Store a Discogs artist's record: its name, real name, name variations, aliases, the country its
+    profile states, and its members and bands."""
     connection.execute(_UPSERT_ARTIST, {
         "id": int(artist["id"]), "name": _bounded_text(artist.get("name"), 512) or "[unknown]",
         "real_name": _bounded_text(artist.get("real_name"), 512) or None,
@@ -198,6 +200,9 @@ def upsert_discogs_artist(connection, artist: dict[str, object], observed: datet
         "aliases": json.dumps([{"id": alias["id"], "name": str(alias["name"])[:512]}
                                for alias in artist.get("aliases") or []][:50]),
         "country": _bounded_text(artist.get("country"), 2) or None, "observed_at": observed})
+    # A record without them was not read from the artist's own page: what is stored stays.
+    if "members" in artist and "groups" in artist:
+        store_discogs_relationships(connection, artist, observed)
 
 
 def upsert_discogs_release(connection, album: dict[str, object], observed: datetime) -> None:
@@ -211,6 +216,7 @@ def upsert_discogs_release(connection, album: dict[str, object], observed: datet
         "genres": list(album.get("genres") or []), "styles": list(album.get("styles") or []),
         "labels": json.dumps(album.get("labels") or []), "country": _bounded_text(album.get("country"), 128) or None,
         "formats": json.dumps(album.get("formats") or []), "released": album.get("released"),
+        "images": None if album.get("images") is None else json.dumps(album["images"]),
         "details_version": RELEASE_DETAILS_VERSION, "observed_at": observed})
 
 
@@ -244,11 +250,11 @@ _UPSERT_ARTIST = """
 _UPSERT_RELEASE = """
     insert into integration.discogs_releases (id, master_id, title, release_year, barcodes, tracks, artists,
                                               extraartists, genres, styles, labels, country, formats, released,
-                                              details_version, genre_pill_names, refreshed_at, created_at,
-                                              updated_at)
+                                              images, details_version, genre_pill_names, refreshed_at,
+                                              created_at, updated_at)
     values (%(id)s, %(master_id)s, %(title)s, %(release_year)s, %(barcodes)s::text[], %(tracks)s::jsonb,
             %(artists)s::jsonb, %(extraartists)s::jsonb, %(genres)s::text[], %(styles)s::text[], %(labels)s::jsonb,
-            %(country)s, %(formats)s::jsonb, %(released)s, %(details_version)s,
+            %(country)s, %(formats)s::jsonb, %(released)s, %(images)s::jsonb, %(details_version)s,
             -- The names a card shows for the release (0966), mapped here once and read by key.
             integration.discogs_genre_pill_names(%(genres)s::text[], %(styles)s::text[]),
             %(observed_at)s, %(observed_at)s, %(observed_at)s)
@@ -257,7 +263,8 @@ _UPSERT_RELEASE = """
         barcodes = excluded.barcodes, tracks = excluded.tracks, artists = excluded.artists,
         extraartists = excluded.extraartists, genres = excluded.genres, styles = excluded.styles,
         labels = excluded.labels, country = excluded.country, formats = excluded.formats,
-        released = excluded.released, details_version = excluded.details_version,
+        released = excluded.released, images = coalesce(excluded.images, integration.discogs_releases.images),
+        details_version = excluded.details_version,
         genre_pill_names = excluded.genre_pill_names,
         refreshed_at = excluded.refreshed_at, updated_at = excluded.updated_at;
 """
@@ -272,14 +279,16 @@ _RECORD = _active_library_cte() + """
     ), identity as (
       insert into library.local_artist_discogs_identities (
         library_id, local_artist_id, state, discogs_artist_id, musicbrainz_hints, evidence_summary, source,
-        observed_at, created_at, updated_at)
+        name_on_discogs, observed_at, created_at, updated_at)
       select job.library_id, job.local_artist_id, %(state)s, %(discogs_artist_id)s, %(hints)s::jsonb,
-             %(evidence_summary)s, 'discogs_fallback', %(observed_at)s, %(observed_at)s, %(observed_at)s
+             %(evidence_summary)s, 'discogs_fallback', %(name_on_discogs)s,
+             %(observed_at)s, %(observed_at)s, %(observed_at)s
       from job
       on conflict (library_id, local_artist_id) do update
       set state = excluded.state, discogs_artist_id = excluded.discogs_artist_id,
           musicbrainz_hints = excluded.musicbrainz_hints, evidence_summary = excluded.evidence_summary,
-          source = excluded.source, certainty_tier = null, uncertain_evidence = null,
+          source = excluded.source, name_on_discogs = excluded.name_on_discogs,
+          certainty_tier = null, uncertain_evidence = null,
           conflicting_discogs_artist_id = null, observed_at = excluded.observed_at, updated_at = excluded.updated_at
       -- An identity another path stored (0420) is never replaced by the fallback's answer.
       where library.local_artist_discogs_identities.source is not distinct from 'discogs_fallback'

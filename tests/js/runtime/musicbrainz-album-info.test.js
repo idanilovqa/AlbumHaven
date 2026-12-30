@@ -40,6 +40,7 @@ function loadContext({ responses = {} } = {}) {
     'music_app/static/js/runtime/utility-list-builders.js',
     'music_app/static/js/runtime/musicbrainz-lookups.js',
     'music_app/static/js/runtime/album-research.js',
+    'music_app/static/js/runtime/discogs-information.js',
     'music_app/static/js/runtime/album-page-link.js',
     'music_app/static/js/runtime/musicbrainz-album-info.js',
   ]) {

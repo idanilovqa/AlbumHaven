@@ -4372,6 +4372,28 @@
       "rollback": "Test-only registration; scrolling already repositions only the open calendar against its trigger, so removing the contract changes no product behavior."
     },
     {
+      "id": "js:runtime/discogs-information.js#keepAlbumOffDiscogs",
+      "action": "Problematic Files: keep one album's \"Discogs: Missing the album\" or \"Missing the edition\" label away",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/discogs-information.js#keepAlbumOffDiscogs:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/discogs-information.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/discogs/albums/not-on-discogs"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/discovery-center-navigation.js#create",
       "action": "click listeners installed by create",
       "entrypoints": [
@@ -18067,6 +18089,53 @@
       },
       "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
       "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/discogs_albums_asgi.py#keep_album_off_discogs",
+      "action": "Problematic Files: store the owner's word that Discogs lacks one album, by its key",
+      "entrypoints": [
+        "py:music_app/routes/discogs_albums_asgi.py#keep_album_off_discogs:route:POST /not-on-discogs"
+      ],
+      "owners": [
+        "music_app/routes/discogs_albums_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/discogs_artist_asgi.py#read_artist_relationships",
+      "action": "Artist info: one artist's stored Discogs members, bands, aliases and spellings, by its key",
+      "entrypoints": [
+        "py:music_app/routes/discogs_artist_asgi.py#read_artist_relationships:route:GET /relationships"
+      ],
+      "owners": [
+        "music_app/routes/discogs_artist_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 12
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {

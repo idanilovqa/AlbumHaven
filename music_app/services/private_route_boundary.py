@@ -80,6 +80,8 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/account/library-warning/dismiss"): "account.self.library_warning.dismiss",
     ("GET", "/view-data"): "library.browse.read",
     ("GET", "/series-tree"): "library.browse.read",
+    ("GET", "/api/discogs/artists/relationships"): "library.browse.read",
+    ("POST", "/api/discogs/albums/not-on-discogs"): "library.metadata_matches.review",
     ("GET", "/api/live/library-events"): "library.browse.read",
     ("GET", "/library/loose-tracks"): "library.browse.read",
     ("GET", "/library/artist-tree"): "library.browse.read",

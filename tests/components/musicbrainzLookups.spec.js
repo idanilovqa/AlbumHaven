@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const albumProblemDetailModules = require('../js/helpers/album-problem-detail-modules.js');
 
 const root = path.join(__dirname, '..', '..');
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
@@ -47,13 +48,7 @@ async function mount(page, body, { width = 1440, height = 900 } = {}) {
   for (const file of [
     'music_app/static/js/button-component.js',
     'music_app/static/js/navigation-tree.js',
-    'music_app/static/js/runtime/markup-format-helpers.js',
-    'music_app/static/js/runtime/alert-components.js',
-    'music_app/static/js/runtime/album-artbox.js',
-    'music_app/static/js/runtime/cover-lookup-notification-helpers.js',
-    'music_app/static/js/runtime/compact-data-table.js',
-    'music_app/static/js/runtime/utility-list-builders.js',
-    'music_app/static/js/runtime/musicbrainz-lookups.js',
+    ...['album-artbox', ...albumProblemDetailModules, 'cover-lookup-notification-helpers', 'musicbrainz-lookups'].map((name) => `music_app/static/js/runtime/${name}.js`),
   ]) {
     await page.addScriptTag({ path: path.join(root, file) });
   }

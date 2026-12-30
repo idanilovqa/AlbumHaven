@@ -1,9 +1,8 @@
-"""Discogs database reads for the MusicBrainz fallback (Delivery 2, S3).
+"""The one Discogs database client: the MusicBrainz fallback (Delivery 2, S3), the per-album lookups
+and the edition check of every album (Delivery 4).
 
-Discogs is used only when MusicBrainz lacks an artist or release, and never for anything
-MusicBrainz already answers. Requests use the operator's Discogs key and secret, are paced
-under Discogs' rate limit, and keep a 404 apart from an outage. Each method returns plain
-projections of the fields the fallback reads.
+Requests use the operator's Discogs key and secret, are paced under Discogs' rate limit, and keep a
+404 and a rate limit apart from an outage. Each method returns plain projections of the fields read.
 """
 from __future__ import annotations
 
@@ -31,14 +30,47 @@ _LAST_REQUEST = [0.0]
 _MIN_INTERVAL_SECONDS = 1.05
 # The answer a getter gives for Discogs' 404: the entity does not exist (not an outage).
 NOT_FOUND = "__not_found__"
+# The answer for Discogs' 429, and for a request held back while its rest lasts (not an outage).
+RATE_LIMITED = "__rate_limited__"
+# How long Discogs asked this process to rest after a 429 (monotonic seconds), and the usual rest.
+_RESTS_UNTIL = [0.0]
+_REST_SECONDS = 60.0
+_LONGEST_REST_SECONDS = 300.0
+# The cover providers spend the same allowance: this near its end, requests are spread further apart.
+_FEW_LEFT = 5
+_SLOW_INTERVAL_SECONDS = 5.0
+_IMAGES_KEPT = 60
+
+
+def has_discogs_key(config: Mapping[str, object]) -> bool:
+    """Whether the operator set Discogs' key and secret: without them nothing asks Discogs."""
+    return all(str(config.get(name) or "").strip() for name in ("DISCOGS_CONSUMER_KEY", "DISCOGS_CONSUMER_SECRET"))
+
+
+def discogs_rests() -> bool:
+    """Whether Discogs told this process to wait: no request is sent until it may be."""
+    return time.monotonic() < _RESTS_UNTIL[0]
+
+
+def _rest(retry_after: object) -> None:
+    seconds = float(retry_after) if str(retry_after or "").strip().isdigit() else _REST_SECONDS
+    _RESTS_UNTIL[0] = time.monotonic() + min(max(seconds, 1.0), _LONGEST_REST_SECONDS)
+
+
+def _heed_allowance(remaining: object) -> None:
+    """Discogs says how many requests its moving minute still allows."""
+    if str(remaining or "").strip().isdigit() and int(remaining) <= _FEW_LEFT:
+        _LAST_REQUEST[0] = time.monotonic() + _SLOW_INTERVAL_SECONDS - _MIN_INTERVAL_SECONDS
 
 
 def discogs_get_json(path: str, params: dict[str, object], *, user_agent: str, config=None,
                      timeout: float = 15.0) -> JsonDict | None:
     """One authenticated Discogs database request that keeps a 404 apart from an outage
-    (the cover providers' transport reports both as no payload). None for network errors,
-    rate limits and server errors, which the job retries later."""
+    and a rate limit (the cover providers' transport reports all as no payload). None for network
+    and server errors, which the job retries later."""
     config = config or Config
+    if discogs_rests():
+        return {RATE_LIMITED: True}
     with _PACE:
         # Discogs allows 60 authenticated requests a minute.
         wait = _LAST_REQUEST[0] + _MIN_INTERVAL_SECONDS - time.monotonic()
@@ -51,8 +83,12 @@ def discogs_get_json(path: str, params: dict[str, object], *, user_agent: str, c
         "User-Agent": user_agent, "Accept": "application/json", **discogs_auth_headers(config=config)})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
+            _heed_allowance((getattr(response, "headers", None) or {}).get("X-Discogs-Ratelimit-Remaining"))
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as error:
+        if error.code == 429:
+            _rest((error.headers or {}).get("Retry-After"))
+            return {RATE_LIMITED: True}
         return {NOT_FOUND: True} if error.code == 404 else None
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
         return None
@@ -94,10 +130,49 @@ def _disc(position: object) -> int:
     return int(match.group(1)) if match else 1
 
 
+# "CD-3", "DVD-1", "DVD1-3": the medium before the separator, with or without its number.
+_MEDIUM_POSITION = re.compile(r"^(cd|sacd|dvd|bd|lp)\s*(\d*)\s*[-.]\s*\w", re.IGNORECASE)
+
+
+def _number_media(tracks: list[JsonDict]) -> None:
+    """Positions that name their medium without a disc number ("CD-3", "DVD-1") are one disc for each medium, in
+    the order listed: a CD and the DVD beside it are never one disc."""
+    media = [match and (match.group(1).lower(), match.group(2))
+             for match in (_MEDIUM_POSITION.match(track["position"].strip()) for track in tracks)]
+    if not any(medium and (medium[0] != "cd" or not medium[1]) for medium in media):
+        return
+    # After the discs of the positions that name none: "1" to "10" beside "DVD-1" are the CD, disc 1.
+    plain = max((track["disc"] for track, medium in zip(tracks, media) if not medium), default=0)
+    discs = {medium: disc for disc, medium in enumerate(dict.fromkeys(filter(None, media)), start=plain + 1)}
+    for track, medium in zip(tracks, media):
+        if medium:
+            track["disc"] = discs[medium]
+
+
 def _credits(items: object) -> list[JsonDict]:
     return [{"id": int(item["id"]), "name": credited_name(item, item.get("name")),
              "anv": str(item.get("anv") or "") or None, "join": str(item.get("join") or "")}
             for item in items or [] if isinstance(item, dict) and str(item.get("id") or "").isdigit()]
+
+
+def _relations(items: object) -> list[JsonDict]:
+    """A band's members or an artist's bands, each once: ``active`` False for a former one, None when
+    Discogs does not say."""
+    related = {int(item["id"]): {"id": int(item["id"]), "name": artist_name(item.get("name")),
+                                 "active": item["active"] if isinstance(item.get("active"), bool) else None}
+               for item in items or [] if isinstance(item, dict) and str(item.get("id") or "").isdigit()
+               and artist_name(item.get("name"))}
+    return list(related.values())
+
+
+def _images(items: object) -> list[JsonDict]:
+    """Where a release's images are and how large, the primary first; no picture is fetched."""
+    images = [{"type": "primary" if item.get("type") == "primary" else "secondary", "url": _text(item.get("uri")),
+               "thumb_url": _text(item.get("uri150")),
+               **{side: int(item[side]) if str(item.get(side) or "").isdigit() else None
+                  for side in ("width", "height")}}
+              for item in items or [] if isinstance(item, dict) and str(item.get("uri") or "").startswith("https://")]
+    return sorted(images, key=lambda image: image["type"] != "primary")[:_IMAGES_KEPT]
 
 
 def _text(value: object) -> str | None:
@@ -159,11 +234,6 @@ def _suite_part_title(suite: str, number: int, title: object) -> str:
     return " - ".join(part for part in (suite, roman, song) if part)
 
 
-def has_discogs_key(config: Mapping[str, object]) -> bool:
-    """Whether the operator gave a Discogs key: without one Discogs is asked nothing."""
-    return all(str(config.get(name) or "").strip() for name in ("DISCOGS_CONSUMER_KEY", "DISCOGS_CONSUMER_SECRET"))
-
-
 class DiscogsMetadataClient:
     def __init__(self, get_json: DiscogsGetter) -> None:
         self._get_json = get_json
@@ -188,6 +258,8 @@ class DiscogsMetadataClient:
         if isinstance(payload, dict) and payload.get(NOT_FOUND):
             # A search can list an artist Discogs has since removed or merged.
             return {"classification": "not_found"}
+        if isinstance(payload, dict) and payload.get(RATE_LIMITED):
+            return {"classification": "rate_limited"}
         if not isinstance(payload, dict):
             return {"classification": "invalid_response"}
         return {"classification": "complete", "payload": payload}
@@ -210,7 +282,9 @@ class DiscogsMetadataClient:
         if found["classification"] != "complete":
             return found
         return {"classification": "complete", "releases": [
-            {"id": int(item["id"]), "title": str(item.get("title") or ""), "year": str(item.get("year") or "") or None}
+            {"id": int(item["id"]), "title": str(item.get("title") or ""), "year": str(item.get("year") or "") or None,
+             **({"master_id": int(item["master_id"])}
+                if str(item.get("master_id") or "").isdigit() and int(item["master_id"]) else {})}
             for item in found["payload"].get("results") or [] if isinstance(item, dict)
             and str(item.get("id") or "").isdigit()]}
 
@@ -224,6 +298,7 @@ class DiscogsMetadataClient:
             "real_name": str(payload.get("realname") or "").strip() or None,
             "name_variations": [str(name).strip() for name in payload.get("namevariations") or [] if str(name).strip()],
             "aliases": _credits(payload.get("aliases")),
+            "members": _relations(payload.get("members")), "groups": _relations(payload.get("groups")),
             # The one country of origin its profile clearly states, else None.
             "country": profile_origin_country(payload.get("profile")),
         }}
@@ -257,17 +332,31 @@ class DiscogsMetadataClient:
         main = str(found["payload"].get("main_release") or "")
         return {"classification": "complete", "release_id": int(main) if main.isdigit() and int(main) else None}
 
-    def master_versions(self, master_id: int, *, per_page: int = 100) -> JsonDict:
-        """The master's versions, one page: each release's id, format and year, for comparing their
-        tracks."""
-        found = self._get(f"/masters/{int(master_id)}/versions", per_page=per_page)
+    def master_year(self, master_id: int) -> JsonDict:
+        """The year of a master, the album's original one; None when Discogs names none (it writes 0)."""
+        found = self._get(f"/masters/{int(master_id)}")
         if found["classification"] != "complete":
             return found
-        return {"classification": "complete", "versions": [
+        year = str(found["payload"].get("year") or "")
+        return {"classification": "complete", "year": int(year) if re.fullmatch(r"[1-9]\d{3}", year) else None}
+
+    def master_versions(self, master_id: int, *, page: int = 1, per_page: int = 100) -> JsonDict:
+        """The master's versions, one page: each release's id and format, for comparing their track
+        order, and what its edition is told by before its own page is read. ``total``: how many it has in all."""
+        found = self._get(f"/masters/{int(master_id)}/versions", per_page=per_page, page=page if page > 1 else None)
+        if found["classification"] != "complete":
+            return found
+        versions = [
             {"id": int(item["id"]), "format": str(item.get("format") or ""),
-             "year": str(item.get("released") or "")[:4] or None}
+             **{field: text for field, text in (
+                 ("major_formats", _texts(item.get("major_formats"))), ("country", _text(item.get("country"))),
+                 ("year", (release_date(item.get("released")) or "")[:4]), ("catno", _text(item.get("catno"))),
+                 ("label", _text(item.get("label")))) if text}}
             for item in found["payload"].get("versions") or [] if isinstance(item, dict)
-            and str(item.get("id") or "").isdigit()]}
+            and str(item.get("id") or "").isdigit()]
+        total = (found["payload"].get("pagination") or {}).get("items")
+        return {"classification": "complete", "versions": versions,
+                "total": max(len(versions), total if isinstance(total, int) else 0)}
 
     def release(self, release_id: int) -> JsonDict:
         found = self._get(f"/releases/{int(release_id)}")
@@ -275,7 +364,7 @@ class DiscogsMetadataClient:
             return found
         payload = found["payload"]
         tracks, section = [], None
-        listed = []
+        listed, suites = [], 0
         for track in payload.get("tracklist") or []:
             kind = str(track.get("type_") or "track") if isinstance(track, dict) else ""
             if kind == "index":
@@ -284,7 +373,10 @@ class DiscogsMetadataClient:
                 suite = str(track.get("title") or "").strip()
                 parts = [part for part in track.get("sub_tracks") or []
                          if isinstance(part, dict) and str(part.get("type_") or "track") == "track"]
-                listed += [{**part, "title": _suite_part_title(suite, number, part.get("title"))}
+                # ``suite`` lets the parts be read as the one track they make (discogs_edition_scoring).
+                suites += 1
+                whole = {"number": suites, "title": suite, "length": duration_ms(track.get("duration"))}
+                listed += [{**part, "title": _suite_part_title(suite, number, part.get("title")), "suite": whole}
                            for number, part in enumerate(parts, 1)]
             else:
                 listed.append(track)
@@ -297,8 +389,14 @@ class DiscogsMetadataClient:
                 tracks.append({"position": str(track.get("position") or ""), "disc": _disc(track.get("position")),
                                "title": str(track.get("title") or ""), "length": duration_ms(track.get("duration")),
                                "artists": _credits(track.get("artists")), "section": section,
+                               **({"suite": track["suite"]} if track.get("suite") else {}),
                                **({"instrumental": True} if names_instrumental(section) or whole_instrumental(payload.get("title")) else {}),
                                "extraartists": _extra_credits(track.get("extraartists"), applies_to=False)})
+        if any(track["position"].isdigit() for track in tracks):
+            # Beside plain numbers, a suite's "2.1" is part one of track two, not disc two.
+            for track in tracks:
+                track["disc"] = 1 if track.get("suite") else track["disc"]
+        _number_media(tracks)
         return {"classification": "complete", "release": {
             "id": int(release_id), "title": str(payload.get("title") or ""),
             "year": str(payload.get("year") or "") or None,
@@ -321,4 +419,5 @@ class DiscogsMetadataClient:
                          "text": _text(item.get("text"))}
                         for item in payload.get("formats") or [] if isinstance(item, dict) and _text(item.get("name"))],
             "released": release_date(payload.get("released")),
+            "images": _images(payload.get("images")),
         }}

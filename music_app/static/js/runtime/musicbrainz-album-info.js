@@ -7,8 +7,7 @@ const MUSICBRAINZ_INFO_PAGE_DELAY_MS = 1500;
 const MUSICBRAINZ_INFO_HINT = 'Paste a MusicBrainz release group or release page URL or MBID, or any web page that shows this album.';
 
 function musicBrainzInfoLinkHtml(service, page, id, name) {
-  const href = service === 'discogs' ? `https://www.discogs.com/${page}/${id}` : `https://musicbrainz.org/${page}/${id}`;
-  return ButtonComponent.renderExternalServiceLink({ service, href, subject: name, text: name });
+  return ButtonComponent.renderExternalServiceLink({ service, href: `https://musicbrainz.org/${page}/${id}`, subject: name, text: name });
 }
 
 function musicBrainzInfoTitle(title, year) {
@@ -135,7 +134,6 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
   const release = info.release;
   const stored = musicBrainzInfoStoredValue(info);
   const shown = value ?? stored;
-  const discogs = info.discogs_release;
   return `<div class="musicbrainz-info">
     ${buildUtilitySectionHeading(release ? 'MusicBrainz' : 'Add MusicBrainz release')}
     ${release || info.web_page ? '' : buildOnPageAlertHtml({ severity: 'info', role: 'status', className: 'on-page-alert--compact',
@@ -148,8 +146,8 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
     ${release ? '' : musicBrainzInfoSuggestionsHtml(info.suggestions || [])}
     ${info.resources?.length ? buildAlbumResourcesHtml({ musicbrainz_resources: info.resources }, false,
     { id: 'musicbrainz-info-resources', actions: false }) : ''}
-    ${discogs && !info.resources?.some((resource) => /(^|\.)discogs\.com$/.test(resource.site || '')) ? `${buildUtilitySectionHeading('Discogs')}${musicBrainzInfoLineHtml(['Release:',
-    ['discogs', 'release', discogs.id, musicBrainzInfoTitle(discogs.title, discogs.year)]])}` : ''}
+    ${buildDiscogsEditionHtml(info.discogs_edition, info.resources?.some((resource) => /(^|\.)discogs\.com$/.test(resource.site || ''))
+    ? null : info.discogs_release)}
     ${info.research ? `${buildUtilitySectionHeading('Album research')}${buildAlbumResearchHtml(info.research)}` : ''}
     ${info.artist_research ? `${buildUtilitySectionHeading('Artist research')}${buildAlbumResearchHtml(info.artist_research)}` : ''}
     ${info.web_facts?.length || info.web_genres?.length ? `${buildUtilitySectionHeading('Also found on the web')}${

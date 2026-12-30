@@ -33,6 +33,14 @@ def test_artist_attention_keeps_matched_artists_visible_while_enrichment_job_is_
     assert "matches.id is null" not in sql
 
 
+def test_no_later_migration_replaces_the_function_that_counts_only_an_artists_own_lookup():
+    folder = Path(__file__).resolve().parents[2] / "migrations" / "postgres"
+    refresh = [path for path in sorted(folder.glob("*.sql"))
+               if "create or replace function library.refresh_musicbrainz_artist_attention(" in path.read_text(encoding="utf-8")]
+    # On a new database the last body stands, on others the one applied last: they are the same only when it is one file.
+    assert refresh[-1].name == "0498_count_only_an_artists_own_lookup_as_pending.sql"
+
+
 class FakeCursor:
     def __init__(self, *, row=None, rows=None):
         self._row = row

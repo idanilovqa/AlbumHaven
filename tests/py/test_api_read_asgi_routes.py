@@ -196,6 +196,20 @@ def test_asgi_status_shows_the_cover_signature_backfills_progress_from_the_worke
     assert _decode_json(body)["cover_signature_backfill"] == progress
 
 
+def test_the_status_reads_an_admins_ai_notices(monkeypatch):
+    from music_app.routes import api_read_asgi_routes as routes
+
+    monkeypatch.setattr(routes, "allowed_actions_for_request", lambda request, actions: SimpleNamespace(
+        as_payload=lambda: {"system.preview_storage.read": True}))
+    monkeypatch.setattr(routes, "_app_config", lambda request: {})
+    monkeypatch.setattr(routes.AiNotices, "__init__", lambda self, config: None)
+    monkeypatch.setattr(routes.AiNotices, "open", lambda self, account_id, *, now: [
+        {"account": account_id, "aware": now.tzinfo is not None}])
+    request = SimpleNamespace(state=SimpleNamespace(current_actor=SimpleNamespace(account_id=7)))
+
+    assert routes._ai_notices(request) == [{"account": 7, "aware": True}]
+
+
 @pytest.mark.parametrize("head", [None, 10])
 def test_asgi_status_carries_the_newest_live_change(app, head):
     asgi_app = _make_asgi_app()

@@ -4653,7 +4653,8 @@ const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', MUSICBRAINZ_EDIT
 const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Match not confirmed', 'MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
-  'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly'];
+  'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
+  'Discogs: Missing the album', 'Discogs: Missing the edition'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -4694,6 +4695,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_web_match ? buildMusicBrainzWebMatchHtml(album.musicbrainz_web_match) : '',
     album?.musicbrainz_edition_missing && reasons.includes(MUSICBRAINZ_EDITION_MISSING_LABEL) ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
     album?.musicbrainz_edition_parts ? buildMusicBrainzEditionPartsHtml(album.musicbrainz_edition_parts) : '',
+    album?.discogs_lacks ? buildDiscogsLacksHtml(album.discogs_lacks) : '',
     album?.musicbrainz_research ? buildAlbumResearchNoteHtml(album.musicbrainz_research) : '',
     album?.musicbrainz_album_key ? buildAlbumLinkHtml(album) : '',
     album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
@@ -5337,6 +5339,12 @@ function handleMusicBrainzArtistProblemEvent(event) {
     return true;
   }
   if (handleMusicBrainzArtistUndecidedEvent(event)) return true;
+  const notOnDiscogs = event.type === 'click' && target?.closest?.('[data-not-on-discogs]');
+  if (notOnDiscogs) {
+    event.preventDefault();
+    void keepAlbumOffDiscogs(notOnDiscogs.dataset.notOnDiscogs, notOnDiscogs.dataset.discogsMissing);
+    return true;
+  }
   if (typeof handleAlbumLinkEvent === 'function' && handleAlbumLinkEvent(event)) return true;
   const pickMatch = event.type === 'click' && target?.closest?.('[data-musicbrainz-info-album]');
   if (pickMatch) {

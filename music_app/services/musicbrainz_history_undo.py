@@ -54,7 +54,7 @@ _REF = re.compile(r"^(tags|steps|cue_sheet|cue_tags|bonus_join):([0-9]{1,19}(?:,
 # The Edit Tags fields a tag write records, as Log History names them.
 _FIELD_LABELS = {"album": "Album", "edition": "Edition", "album_artist": "Album artist", "title": "Title", "artist": "Artist", "year": "Year",
                  "track_number": "Track number", "disc_number": "Disc number", "total_discs": "Disc total",
-                 "disc_subtitle": "Disc subtitle", "genre": "Genre"}
+                 "disc_subtitle": "Disc subtitle", "genre": "Genre", "edition": "Edition"}
 # File steps whose files go back by name (a track order's renames, a bonus disc's moves into disc folders), and the
 # found tracks' relocations, which may cross drives.
 _RENAMED = frozenset({"rename", "move"})

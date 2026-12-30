@@ -242,7 +242,12 @@ test('external service links render safe plain anchors with a decorative icon sl
   );
   assert.match(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/release/4401', variant: 'icon' }),
     /ui-external-link--icon-only[^>]*title="Discogs"><span class="ui-external-link__icon" aria-hidden="true"><\/span><\/a>$/);
-  assert.equal(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/label/4401' }), '');
+  // A label page (an album's label line); other Discogs shapes render nothing.
+  assert.match(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/label/4401', text: 'Quiet Label' }),
+    /href="https:\/\/www\.discogs\.com\/label\/4401"[^>]*>.*<span class="ui-external-link__text">Quiet Label<\/span><\/a>$/);
+  for (const href of ['https://www.discogs.com/user/4401', 'https://www.discogs.com/label/x', 'https://www.discogs.com/label/4401/edit']) {
+    assert.equal(button.renderExternalServiceLink({ service: 'discogs', href }), '', href);
+  }
   // A MusicBrainz series page, for a series' info panel; other MusicBrainz shapes render nothing.
   assert.match(button.renderExternalServiceLink({ service: 'musicbrainz', href: `https://musicbrainz.org/series/${mbid}`, subject: 'Berlin Trilogy' }),
     new RegExp(`^<a class="ui-external-link ui-external-link--musicbrainz" href="https://musicbrainz\\.org/series/${mbid}"[^>]*aria-label="Open Berlin Trilogy on MusicBrainz">`));

@@ -314,8 +314,9 @@ function albumTrackSectionKey(track) {
   return section && edition ? `${section}\u0000${edition}` : section;
 }
 
-// A sub-section's heading. Bonus tracks from another edition: the heading links that edition on MusicBrainz, as the
-// service's icon after it. A set on the album's Discogs release ("EXTRA - Discogs (<release title>)"): the Discogs
+// A sub-section's heading. Bonus tracks from another edition: the heading links that edition on MusicBrainz, or on
+// Discogs where only Discogs names it, as the service's icon after it. A set on the album's Discogs release
+// ("EXTRA - Discogs (<release title>)"): the Discogs
 // badge the album art shows, linking that release, stands in the heading for the word "Discogs".
 const ALBUM_TRACK_DISCOGS_SECTION = /^(EXTRA - )Discogs(.*)$/;
 function albumTrackSectionHeadingHtml(section, track) {
@@ -325,6 +326,10 @@ function albumTrackSectionHeadingHtml(section, track) {
     const badge = buildAlbumServiceLinkHtml({ provider: 'discogs',
       url: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` });
     return `${title(discogs[1])}${badge}${discogs[2].trim() ? title(discogs[2]) : ''}`;
+  }
+  if (track?.editionDiscogsReleaseId && !track.editionReleaseMbid && typeof ButtonComponent !== 'undefined') {
+    return title(section) + ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon',
+      subject: 'this edition', href: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` });
   }
   const edition = track?.editionReleaseMbid && typeof ButtonComponent !== 'undefined'
     ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this edition',

@@ -154,6 +154,9 @@
     "app.virtual_artist_snapshots": {
       "account": "account_id"
     },
+    "integration.discogs_artist_relationships": {
+      "kind": "global"
+    },
     "integration.discogs_artists": {
       "kind": "global"
     },
@@ -565,6 +568,14 @@
         [
           "album_id",
           "album"
+        ]
+      ]
+    },
+    "library.local_album_discogs_editions": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
         ]
       ]
     },

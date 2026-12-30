@@ -315,23 +315,25 @@ def test_live_a_listed_album_gains_the_label_and_a_changed_suggested_artist_mark
 
 
 def test_live_a_chosen_artist_or_no_suggestions_take_the_album_off_the_list(labelled_library):
+    def undecided():
+        return [item["musicbrainz_album_key"] for item in _page(fixture)["items"] if UNDECIDED in item["problem_reasons"]]
+
     fixture = labelled_library
     quiet = _album(fixture, "Quiet Album")
     _split_artist(fixture, quiet)
     _suggest(fixture, quiet)
-    assert any(item.get("musicbrainz_album_key") == quiet["album_key"] for item in _page(fixture)["items"])
+    assert undecided() == [quiet["album_key"]]
 
     _clear_marks(fixture)
     _sql(fixture, "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid,"
                   " decision_source, matcher_version) values (%(library_id)s, %(album_key)s, %(band)s, 'manual', 1)",
          {**quiet, "band": BAND})
     assert _marked(fixture, quiet)
-    assert all(item.get("musicbrainz_album_key") != quiet["album_key"] for item in _page(fixture)["items"]), \
-        "negative 4: an album with an artist chosen has no entry"
+    assert undecided() == [], "negative 4: an album with an artist chosen has no entry"
 
     _sql(fixture, "delete from library.local_album_artist_identities where album_key = %(album_key)s", dict(quiet))
-    assert any(item.get("musicbrainz_album_key") == quiet["album_key"] for item in _page(fixture)["items"])
+    assert undecided() == [quiet["album_key"]]
     _clear_marks(fixture)
     _sql(fixture, "delete from library.local_album_artist_suggestions where album_key = %(album_key)s", dict(quiet))
     assert _marked(fixture, quiet), "a re-check that leaves no suggestions marks the album"
-    assert all(item.get("musicbrainz_album_key") != quiet["album_key"] for item in _page(fixture)["items"])
+    assert undecided() == []

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const albumProblemDetailModules = require('../helpers/album-problem-detail-modules.js');
 
 const repoRoot = path.join(__dirname, '..', '..', '..');
 const read = (relative) => fs.readFileSync(path.join(repoRoot, relative), 'utf8');
@@ -53,8 +54,7 @@ function loadContext(item, { status = 200, body = { assigned: true }, allowed = 
     },
   };
   vm.createContext(context);
-  for (const name of ['markup-format-helpers', 'alert-components', 'compact-data-table', 'album-details-components',
-    'album-research', 'album-page-link', 'musicbrainz-album-info', 'utility-list-builders', 'player-and-waveform']) {
+  for (const name of [...albumProblemDetailModules, 'player-and-waveform']) {
     vm.runInContext(read(`music_app/static/js/runtime/${name}.js`), context);
   }
   // player-and-waveform declares helpers of its own; the fakes stay the ones under test.

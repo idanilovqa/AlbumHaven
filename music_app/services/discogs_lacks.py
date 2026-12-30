@@ -1,0 +1,68 @@
+"""What Discogs lacks, in Problematic Files: "Discogs: Missing the album" and "Discogs: Missing the edition"
+(Delivery 4, 0537). An album has one of them at most.
+
+They are read with an album's other labels (``musicbrainz_problem_labels``), from its stored edition check by key: every
+release of the title was compared, for the album's present tags, and none is the album, or none fits its files. A
+Discogs release found any way takes the label away, and so does the owner's "Not on Discogs", which later checks keep.
+A newer scorer blanks nothing: an older one's answer, label and detail from the one row, stands until the album's own
+recompare replaces it.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
+from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
+from music_app.services.postgres_connections import pooled_connection
+
+LACKS_ALBUM_LABEL = "Discogs: Missing the album"
+LACKS_EDITION_LABEL = "Discogs: Missing the edition"
+MISSING = ("album", "edition")
+
+# Primary-key reads of the album's rows; ``albums`` is the caller's local_albums alias. The owner's word that Discogs
+# lacks the edition keeps both labels away: without the album Discogs has no edition of it either. Their word on the
+# album says nothing of an edition a later check finds missing.
+DISCOGS_LACKS_SQL = f"""
+      select editions.discogs_lacks as missing, editions.searched, editions.state = 'partial' as proposed
+      from library.local_album_discogs_editions editions
+      where editions.library_id = albums.library_id and editions.album_key = albums.album_key
+        and editions.discogs_lacks is not null and not editions.search_outdated
+        and (editions.not_on_discogs is null
+             or (editions.not_on_discogs = 'album' and editions.discogs_lacks = 'edition'))
+        and {discogs_release_id_sql("albums")} is null
+"""
+
+# Only the label shown is dismissed: not one an edit took back.
+_KEEP_OFF_SQL = _active_library_cte() + """
+    update library.local_album_discogs_editions editions
+    set not_on_discogs = %(missing)s, not_on_discogs_at = now(), not_on_discogs_by_account_id = %(account_id)s
+    from active_library
+    where editions.library_id = active_library.library_id and editions.album_key = %(album_key)s
+      and editions.discogs_lacks = %(missing)s and not editions.search_outdated
+    returning 1;
+"""
+
+
+def lacks_detail(album_key: str, missing: str, searched: Mapping[str, object], *,
+                 proposed: bool = False) -> dict[str, object]:
+    """``missing``: "album" or "edition"; what Discogs was asked, how many editions were compared, the closest one with
+    what differs, and for an album the releases seen that something speaks for (``fits``; one stored without is not
+    a suggestion). Each release has its page. ``proposed``: the closest
+    edition holds part of the files, so it is proposed; nothing is matched to it."""
+    closest = searched.get("closest")
+    return {"album_key": album_key, "missing": missing, "asked": list(searched.get("asked") or []),
+            "compared": int(searched.get("compared") or 0), "closest": _with_page(closest) if closest else None,
+            "proposed": bool(proposed and closest),
+            "seen": [_with_page(seen) for seen in searched.get("seen") or [] if seen.get("fits")]}
+
+
+def _with_page(release: Mapping[str, object]) -> dict[str, object]:
+    return {**release, "discogs_url": f"https://www.discogs.com/release/{int(release['id'])}"}
+
+
+def keep_off_discogs(config: Mapping[str, object], album_key: str, *, missing: str,
+                     actor_account_id: int | None) -> bool:
+    """The owner says Discogs lacks the album, or this edition of it. False when its check does not say so."""
+    with pooled_connection(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()) as connection:
+        return connection.execute(_KEEP_OFF_SQL, {
+            "album_key": album_key, "missing": missing, "account_id": actor_account_id}).fetchone() is not None

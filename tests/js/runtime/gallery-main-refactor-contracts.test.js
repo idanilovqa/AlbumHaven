@@ -3769,6 +3769,18 @@ test('ID-012: each click on the Split Albums switch moves Show -> Separate -> Hi
   assert.match(galleryMainCssSource, /data-switch-position="1"\] \.gallery-switch__track \{ background: color-mix\(in oklch, #4da3ff 72%, var\(--appearance-play, #4bc173\)\); \}/);
 });
 
+test('artist information links Discogs once, at the top, and shows no block of Discogs names or relations', () => {
+  const start = galleryMainInteractionsSource.indexOf('function renderGalleryArtistInfo(');
+  const rest = galleryMainInteractionsSource.slice(start);
+  const builder = rest.slice(0, rest.search(/\r?\n}\r?\n/));
+  assert.equal(builder.match(/buildGalleryArtistExternalLinksHtml\(/g)?.length, 1, 'the MusicBrainz and Discogs links are built once');
+  assert.equal(builder.match(/\$\{links\}/g)?.length, 1, 'and stand in one place');
+  assert.doesNotMatch(builder, /Discogs/, 'nothing else of Discogs is put into the window');
+  // Real name, Member of, Formerly in, Also known as, Also written: read and drawn nowhere in the client.
+  const client = galleryMainInteractionsSource + fs.readFileSync(path.join(runtimeRoot, 'discogs-information.js'), 'utf8');
+  assert.doesNotMatch(client, /artists\/relationships|data-artist-info-discogs|Real name|Member of|Formerly in|Also known as|Also written/);
+});
+
 test('artist information links MusicBrainz and Discogs only for an accepted match, as icon and text', () => {
   const ButtonComponent = require('../../../music_app/static/js/button-component.js');
   const context = loadRuntime({ ButtonComponent, state: { view: { query: '' } } });

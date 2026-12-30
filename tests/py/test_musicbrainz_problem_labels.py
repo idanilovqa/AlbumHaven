@@ -90,6 +90,42 @@ def test_only_the_release_matcher_writes_the_partial_album_reason():
                        "services/musicbrainz_release_identity_postgres.py"]
 
 
+def test_an_album_not_on_discogs_carries_what_was_asked_and_the_closest_releases_with_links_for_the_owner_only():
+    absent = labels.LACKS_ALBUM_LABEL
+    assert absent == "Discogs: Missing the album" and absent in labels.LABELS
+    seen = [{"id": 700, "title": "Tidewater", "artist": "Someone Else", "year": "2004", "why": "By another artist",
+             "fits": True}]
+    album = {**_album(8, absent), "discogs_missing": "album",
+             "discogs_searched": {"asked": ["“Tidewater” by Band"], "seen": seen, "compared": 0, "closest": None}}
+
+    [(_id, item)] = labels.labelled_items([], {8: album})
+
+    assert item["problem_reasons"] == [absent]
+    assert item["discogs_lacks"] == {
+        "album_key": "key-8", "missing": "album", "compared": 0, "closest": None, "proposed": False, "asked": ["“Tidewater” by Band"],
+        "seen": [{**seen[0], "discogs_url": "https://www.discogs.com/release/700"}]}
+    assert "discogs_lacks" not in labels.owner_view(item, False)
+    assert labels.carry_labels(item, {"key": item["key"], "problem_reasons": []})["discogs_lacks"]
+
+
+def test_an_edition_not_on_discogs_carries_the_closest_one_with_what_differs():
+    absent = labels.LACKS_EDITION_LABEL
+    assert absent == "Discogs: Missing the edition" and absent in labels.LABELS
+    closest = {"id": 600, "title": "Tidewater", "artist": "Band", "year": "1998",
+               "differs": ["It has 2 discs, your album 1"]}
+    album = {**_album(8, absent), "discogs_missing": "edition",
+             "discogs_searched": {"asked": [], "seen": [], "compared": 14, "closest": closest}}
+
+    [(_id, item)] = labels.labelled_items([], {8: album})
+
+    assert item["discogs_lacks"] == {
+        "album_key": "key-8", "missing": "edition", "asked": [], "seen": [], "compared": 14,
+        "closest": {**closest, "discogs_url": "https://www.discogs.com/release/600"}, "proposed": False}
+    # An edition that holds part of the files is proposed.
+    [(_id, item)] = labels.labelled_items([], {8: {**album, "discogs_proposed": True}})
+    assert item["discogs_lacks"]["proposed"] is True and item["discogs_lacks"]["closest"]["id"] == 600
+
+
 def test_an_album_says_how_it_stands_with_the_page_its_owner_gives_and_is_not_listed_for_that_alone():
     waiting = {"state": "failed", "url": "https://shop.example/amber", "message": "No list.", "fit": None, "connected_url": None}
     connected = {"state": None, "url": None, "message": None, "fit": None, "connected_url": "https://amberline.bandcamp.com/album/amber"}

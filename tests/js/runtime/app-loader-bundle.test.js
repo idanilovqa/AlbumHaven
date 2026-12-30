@@ -119,6 +119,7 @@ const expectedRuntimeOrder = [
   'optimistic-artist-tree.js',
   'musicbrainz-lookups.js',
   'album-research.js',
+  'discogs-information.js',
   'album-page-link.js',
   'musicbrainz-album-info.js',
   'musicbrainz-corrections.js',

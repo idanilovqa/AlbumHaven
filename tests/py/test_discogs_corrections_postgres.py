@@ -61,9 +61,9 @@ def test_an_album_only_discogs_knows_proposes_its_fixes_from_discogs(monkeypatch
 
     assert dict(_stored(setup_url, "rel-none")) == {"source": "discogs", "discogs_release_id": DISCOGS,
                                                      "release_mbid": None}
-    # A Discogs release stores no certainty of its own: it is certain on a perfect match (every track pairs, and
-    # every pair agrees on title and length). The album's title and artist then apply together, with Undo, and the
-    # songs' artist with them.
+    # A Discogs release applies by the same correction rules as a MusicBrainz one: on a perfect match (every
+    # track pairs, and every pair agrees on title and length) its artists apply at once, with Undo;
+    # so does the title of a release that is certainly the album.
     assert _changes(repository, "rel-none") == {
         ("album", "Nothing At All", "auto", "discogs"), ("album_artist", "Nobody Else", "auto", "discogs"),
         ("artist", "Nobody Else", "auto", "discogs")}
@@ -179,6 +179,54 @@ def test_g8_a_musicbrainz_album_also_matched_on_discogs_reads_that_releases_titl
     with isolatedPostgres._connect(setup_url) as connection:
         assert connection.execute("select signature from library.local_album_musicbrainz_corrections"
                                   " where album_key = 'rel-cedar'").fetchone()["signature"] != signature
+
+
+def test_the_edition_that_leaves_a_title_is_proposed_beside_it_and_undone_with_it(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.local_albums set title = 'Harbour (Deluxe Edition)' where album_key = 'rel-none'")
+        _store_discogs(connection, DISCOGS, "Harbour", "Nobody", ["Song 1", "Song 2"])
+        _artist_fallback(connection, "rel-none", DISCOGS)
+    repository.refresh(observed_at=NOW)
+
+    def states():
+        return {row["field"]: row["state"] for row in repository.album_rows(album_key="rel-none")}
+
+    assert _changes(repository, "rel-none") == {
+        ("album", "Harbour", "auto", "discogs"), ("edition", "Deluxe Edition", "auto", "discogs")}
+    assert states() == {"album": "applied", "edition": "applied"}
+    # Undo of the title brings the edition back with it.
+    title = {"album_key": "rel-none", "field": "album", "disc_number": 0, "track_number": 0,
+             "current_value": "Harbour (Deluxe Edition)", "proposed_value": "Harbour"}
+    assert repository.decide(decision="undone", from_states=("applied",), rows=[title], actor_account_id=None,
+                             observed_at=NOW) == 2
+    assert states() == {"album": "undone", "edition": "undone"}
+    # An edition written to the tags, and a fact of the Discogs release, each mark the album once.
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("update library.local_albums set metadata = metadata || '{\"edition\": \"Deluxe Edition\"}'"
+                           " where album_key = 'rel-none'")
+        connection.execute("update integration.discogs_releases set country = 'UK' where id = %s", (DISCOGS,))
+        assert connection.execute("select count(*) as marks from library.musicbrainz_correction_refresh_marks"
+                                  ).fetchone()["marks"] == 2
+    repository.refresh(observed_at=NOW)
+    assert ("edition", "Deluxe Edition") not in {change[:2] for change in _changes(repository, "rel-none")}
+
+
+def test_a_version_word_only_a_richer_discogs_release_names_applies_beside_musicbrainz(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    pairing = [{"disc_number": 1, "track_number": number, "release_disc": 1, "release_position": number}
+               for number in (1, 2)]
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_discogs(connection, DISCOGS, "Amber Cedar", "Amberline", ["Don't Wander", "Song 2 (Live)"])
+        _lookup(connection, "rel-cedar", DISCOGS)
+        connection.execute("update library.local_album_discogs_lookups set track_pairing = %s::jsonb"
+                           " where album_key = 'rel-cedar'", (json.dumps(pairing),))
+        connection.execute("update integration.discogs_releases set released = '1999', country = 'UK',"
+                           " formats = '[{\"name\": \"CD\"}]' where id = %s", (DISCOGS,))
+    repository.refresh(observed_at=NOW)
+    # The MusicBrainz release has no lengths: Discogs knows more of it.
+    assert ("title", "Song 2 (Live)", "auto", "musicbrainz") in _changes(repository, "rel-cedar")
 
 
 def test_a_disc_of_a_discogs_release_takes_its_number_only_beside_another_of_its_discs(monkeypatch):

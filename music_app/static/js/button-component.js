@@ -125,7 +125,7 @@
   // Discogs artist or release, any Wikipedia article).
   const externalServices = Object.freeze({
     musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/(?:artist|release-group|release|series)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
-    discogs: { label: 'Discogs', href: /^https:\/\/www\.discogs\.com\/(?:artist|release)\/[1-9][0-9]{0,11}$/ },
+    discogs: { label: 'Discogs', href: /^https:\/\/www\.discogs\.com\/(?:artist|release|label)\/[1-9][0-9]{0,11}$/ },
     wikipedia: { label: 'Wikipedia', href: /^https:\/\/[a-z0-9-]+\.wikipedia\.org\/wiki\/[^\s"<>]+$/ },
   });
 

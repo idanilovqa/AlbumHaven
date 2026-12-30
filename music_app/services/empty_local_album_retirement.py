@@ -65,6 +65,8 @@ ALBUM_CHILD_TABLES = frozenset(
         # Discogs's answer for the album (0272) and the automatic artist lookup it queued (0403).
         "library.local_album_discogs_lookups",
         "ops.metadata_enrichment_jobs",
+        # The Discogs edition that fits the album best (Delivery 4, 0530), compared again as the album is.
+        "library.local_album_discogs_editions",
         # The owner's choices on the album and the matcher's MusicBrainz release decisions.
         "app.album_ratings",
         "library.local_album_additional_artworks",

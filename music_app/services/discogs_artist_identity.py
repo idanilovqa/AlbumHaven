@@ -8,8 +8,20 @@ from datetime import datetime, timedelta, timezone
 
 from music_app.services.discogs_metadata import DiscogsMetadataClient, VARIOUS_ARTISTS_ID as VARIOUS_ARTISTS
 from music_app.services.musicbrainz_discogs_fallback import job_retry_delay
+from music_app.services.musicbrainz_evidence import name_keys
 
 _DERIVED_EVIDENCE = ["derived_from_album_matches"]
+
+
+def named_like_artist(credited: list[dict[str, object]], local_name: object) -> int | None:
+    """Of the Discogs artists several of an artist's releases credit (a guest, a duo's other half), the one
+    named like the local artist: exactly one such, credited on most of those releases. ``credited``:
+    [{"id", "name", "albums"}] and ``albums`` counts the releases that credit it."""
+    keys = name_keys(local_name)
+    named = [item for item in credited if int(item["id"]) != VARIOUS_ARTISTS and name_keys(item["name"]) & keys]
+    if len(named) != 1 or int(named[0]["albums"]) < max(int(item["albums"]) for item in credited):
+        return None
+    return int(named[0]["id"])
 
 
 def decide_identity(*, musicbrainz_link: int | None, credited: list[int],
@@ -63,11 +75,15 @@ class DiscogsArtistIdentityProcessor:
             return {"processed": False, "state": "idle"}
         job_id, attempts = int(job["id"]), int(job.get("attempt_count") or 0)
         context = self._repository.load_context(job_id=job_id, worker_id=worker_id) or {}
-        row = decide_identity(musicbrainz_link=context.get("musicbrainz_link"),
-                              credited=list(context.get("credited") or []), current=context.get("current"))
+        credited = list(context.get("credited") or [])
+        if len(set(credited)) > 1 and (named := named_like_artist(context.get("credited_names") or [],
+                                                                  context.get("local_name"))):
+            credited = [named]
+        row = decide_identity(musicbrainz_link=context.get("musicbrainz_link"), credited=credited,
+                              current=context.get("current"))
         artist = None
         # The identity's Discogs artist record, kept first as the identity refers to it; an unchanged identity's
-        # record is read again once when its profile was never read (the Gallery header's country).
+        # record is read again once when its profile, or its members and bands, were never read.
         target = (row or context.get("current") or {}).get("discogs_artist_id")
         if target and target not in set(context.get("known_ids") or ()):
             found = self._discogs.artist(int(target))

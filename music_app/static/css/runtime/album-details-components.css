@@ -48,6 +48,16 @@
 :root[data-library-source-icons="false"] .album-details-source-markers { display: none; }
 /* Release pages under the album art: one line, official icon, only the name underlines on hover. */
 .album-details-service-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 10px; color: var(--appearance-ink, var(--text)); font-size: .8rem; font-weight: 600; }
+.album-details-service-link { display: inline-flex; align-items: center; gap: 7px; color: var(--appearance-ink, var(--text)); font-size: .8rem; font-weight: 600; text-decoration: none; }
+.album-details-service-link__icon { flex: 0 0 16px; width: 16px; height: 16px; border-radius: 3px; }
+/* The drawn icon of a site without one of its own is lines, in the name's colour. */
+svg.album-details-service-link__icon { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* Any other site: a name of any length, so it takes at most half a line, cut short. */
+.album-details-service-link--web { min-width: 0; max-width: min(100%, max(50% - 8px, 120px)); }
+/* Dark marks on a clear ground stay visible on dark themes. */
+.album-details-service-link--web img { background: #fff; }
+.album-details-service-link--web .album-details-service-link__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album-details-service-link:is(:hover, :focus-visible) .album-details-service-link__label { text-decoration: underline; }
 .album-details-header__actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-left: auto; }
 .album-details-header__selection-count { color: var(--appearance-muted, var(--muted)); font-size: 0.75rem; white-space: nowrap; }
 .album-details-header__selection-status { display: inline-flex; align-items: center; gap: 2px; }

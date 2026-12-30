@@ -12,14 +12,17 @@ import json
 import shlex
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import PurePath
 from urllib.parse import urlencode
 from collections.abc import Mapping
 
+import psycopg
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from music_app.services.ai_notices import AiNotices
 from music_app.services.app_logging import log_app_event
 from music_app.services.log_history import (
     load_log_history_revision,
@@ -769,7 +772,19 @@ async def status(request: Request) -> JSONResponse:
     if getattr(request.app.state, "musicbrainz_enrichment_api_service", None) is not None:
         status_actions += ("catalogue.enrichment.request",)
     payload["allowed_actions"] = allowed_actions_for_request(request, status_actions).as_payload()
+    payload["ai_notices"] = await run_in_threadpool(_ai_notices, request)
     return JSONResponse(payload)
+
+
+def _ai_notices(request: Request) -> list[dict[str, object]]:
+    """What an admin of the server is told about its AI keys; nothing for anyone else."""
+    if not allowed_actions_for_request(request, ("system.preview_storage.read",)).as_payload().get("system.preview_storage.read"):
+        return []
+    try:
+        return AiNotices(_app_config(request)).open(request.state.current_actor.account_id, now=datetime.now(timezone.utc))
+    except psycopg.Error:  # The status is shown without them while the database cannot be read; a fault in the code is not hidden.
+        logging.getLogger(__name__).warning("AI notices could not be read.", exc_info=True)
+        return []
 
 
 def _state_percent(library_state: dict[str, object], *, processed_key: str, total_key: str) -> int:

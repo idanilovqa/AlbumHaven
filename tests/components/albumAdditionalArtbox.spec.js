@@ -157,6 +157,76 @@ test('a second artbox with three covers shows its own stack beside the album cov
   expect(Math.abs(secondBox.width - firstBox.width)).toBeLessThan(2);
 });
 
+for (const width of [288, 140]) {
+  test(`badges of other sites stay inside a ${width}px cover column, a long name cut short, and the cover square`, async ({ page }) => {
+    await mountCoverColumn(page, { links: true });
+    await page.evaluate(columnWidth => {
+      const cover = document.getElementById('track-modal-cover');
+      cover.parentElement.style.gridTemplateColumns = `${columnWidth}px 1fr`;
+      cover.querySelector('.track-modal-additional-artbox')?.remove();
+      cover.querySelector('.album-details-service-links').outerHTML = buildAlbumServiceLinksHtml([
+        { provider: 'discogs', url: 'https://www.discogs.com/release/1' },
+        { provider: 'musicbrainz', url: 'https://musicbrainz.org/release/11111111-1111-4111-8111-111111111111' },
+        { provider: 'web', url: 'https://metal-archives.com/a', name: 'Metal Archives', icon: '/static/images/icons/metalarchives-favicon-16.png' },
+        { provider: 'web', url: 'https://tapes.example/a', name: 'The Complete International Register of Privately Pressed Tapes' },
+      ]);
+    }, width);
+    const column = await page.locator('#track-modal-cover').boundingBox();
+    // Discogs and MusicBrainz are the shared service links; a page of another site is the album's own badge.
+    const links = page.locator('.album-details-service-links > a');
+    await expect(links).toHaveCount(4);
+    await expect(page.locator('.album-details-service-links > a.ui-external-link')).toHaveText(['Discogs', 'MusicBrainz']);
+    for (const box of await links.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()))) {
+      expect(box.left).toBeGreaterThanOrEqual(column.x - 1);
+      expect(box.right).toBeLessThanOrEqual(column.x + column.width + 1);
+      expect(box.height).toBeLessThan(30);
+    }
+    const label = links.last().locator('.album-details-service-link__label');
+    expect(await label.evaluate(node => node.scrollWidth > node.clientWidth)).toBe(true);
+    await expect(links.last()).toHaveAttribute('title', /^The Complete International Register/);
+    const shell = await page.locator('.track-modal-cover-shell').boundingBox();
+    expect(Math.abs(shell.width - shell.height)).toBeLessThan(2);
+    if (width === 288) expect((await links.last().boundingBox()).y + 10).toBeLessThan(column.y + column.height);
+  });
+}
+
+for (const phone of [false, true]) {
+  test(`release link icons are 16px whatever their picture's size, and the covers fill their artboxes on ${phone ? 'the phone' : 'the web'}`, async ({ page }) => {
+    await mountCoverColumn(page, { links: true });
+    await page.addStyleTag({ path: path.join(staticRoot, 'css/mobile-layout.css') });
+    if (phone) await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(async (phone) => {
+      if (phone) document.querySelector('.track-modal-body').parentElement.classList.add('is-mobile-page');
+      const cover = document.getElementById('track-modal-cover');
+      const picture = (width, height) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>`)}`;
+      const front = `<span class="track-modal-cover-visual"><img src="${picture(300, 200)}" alt=""></span>`;
+      const slots = [1, 2, 3].map((id) => ({ selectionId: String(id), imageUrl: `/cover-${id}.jpg`, previewUrl: picture(200, 300) }));
+      cover.querySelector('.track-modal-cover-shell').innerHTML = buildAlbumDetailsCoverStackHtml({
+        frontHtml: buildAlbumArtboxHtml({ state: 'ready', label: 'Album cover', coverHtml: front }), slots, activeIndex: 0, albumName: 'Testimony' });
+      cover.querySelector('.track-modal-additional-artbox .album-artbox').outerHTML = buildAlbumArtboxHtml({ state: 'ready', label: 'Second cover', coverHtml: front });
+      cover.querySelector('.album-details-service-links').outerHTML = buildAlbumServiceLinksHtml([
+        { provider: 'musicbrainz', url: 'https://musicbrainz.org/release/11111111-1111-4111-8111-111111111111' },
+        ...[144, 64, 32].map((size) => ({ provider: 'web', url: `https://site${size}.example/a`, name: `Site ${size}`, icon: '/static/images/icons/musicbrainz-favicon-32.png' })),
+      ]);
+      cover.querySelectorAll('.album-details-service-link--web img').forEach((icon, index) => { icon.src = picture([144, 64, 32][index], [144, 64, 32][index]); });
+      await Promise.all([...cover.querySelectorAll('.album-details-service-link--web img, .track-modal-cover-shell img')].map((image) => image.decode()));
+    }, phone);
+    const sizes = (selector) => page.locator(selector).evaluateAll((nodes) => nodes.map((node) => [node.offsetWidth, node.offsetHeight]));
+    expect(await sizes('.album-details-service-links :is(.ui-external-link__icon, .album-details-service-link__icon)')).toEqual(Array(4).fill([16, 16]));
+    for (const label of await page.locator('.album-details-service-link--web .album-details-service-link__label').all()) {
+      expect((await label.boundingBox()).width).toBeGreaterThan(30);
+    }
+    const covers = await page.locator('.track-modal-cover-shell img').evaluateAll((nodes) => nodes.map((node) => [
+      node.offsetWidth, node.offsetHeight, node.parentElement.clientWidth, node.parentElement.clientHeight]));
+    expect(covers).toHaveLength(4);
+    for (const [width, height, boxWidth, boxHeight] of covers) {
+      expect(width).toBeGreaterThan(200);
+      expect([width, height]).toEqual([boxWidth, boxHeight]);
+      expect(Math.abs(width - height)).toBeLessThan(2);
+    }
+  });
+}
+
 // The release pages under the cover are the shared external service link, so its one rule shows the Discogs
 // record in white on every dark theme (the default included) and as drawn on a light one.
 for (const [appearance, filter] of [[null, 'invert(1)'], ['dark', 'invert(1)'], ['light', 'none']]) {

@@ -50,7 +50,8 @@ _PAGE_LIMIT = 200
 _ROW_FIELDS = ("field", "label", "disc_number", "track_number", "current_value", "proposed_value", "kind", "mode",
                "state", "source")
 # An Edits Queue row also names its track; a found track's folder row, its track and the folder the user named.
-_QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title", "local_track_id", "move_parent", "move_folder", "move_folder_custom")
+_QUEUE_ROW_FIELDS = (*_ROW_FIELDS, "track_title", "local_track_id", "move_parent", "move_folder", "move_folder_custom",
+                     "research")
 # Only on a finished split or conversion: the format it made and what became of its old files.
 _FINISHED_ROW_FIELDS = ("made", "old_file")
 # Only on some rows: a change stored since the queue was read; one change of the album artist and its tracks' artists;
@@ -316,8 +317,8 @@ def _queue_page(page: Mapping[str, object]) -> dict[str, object]:
     albums = list(page.get("albums") or ())
     return {"albums": [{**{field: album.get(field) for field in ("album_key", "album_title", "artist_name", "year",
                                                                   "cover_path", "source", "release_mbid",
-                                                                  "discogs_release_id", "track_count",
-                                                                  "folder_name")},
+                                                                  "discogs_release_id", "web_page_url",
+                                                                  "track_count", "folder_name")},
                         "rows": _queue_rows(album.get("rows"))} for album in albums],
             "next_after": _cursor_text((albums[-1]["sort_title"], albums[-1]["album_key"]))
             if page.get("more") and albums else None}

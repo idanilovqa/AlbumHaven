@@ -159,6 +159,11 @@ def _suite_part_title(suite: str, number: int, title: object) -> str:
     return " - ".join(part for part in (suite, roman, song) if part)
 
 
+def has_discogs_key(config: Mapping[str, object]) -> bool:
+    """Whether the operator gave a Discogs key: without one Discogs is asked nothing."""
+    return all(str(config.get(name) or "").strip() for name in ("DISCOGS_CONSUMER_KEY", "DISCOGS_CONSUMER_SECRET"))
+
+
 class DiscogsMetadataClient:
     def __init__(self, get_json: DiscogsGetter) -> None:
         self._get_json = get_json

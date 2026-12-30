@@ -22,11 +22,13 @@ import os
 import threading
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import uuid4
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 
+from music_app.services.musicbrainz_correction_kinds import RESEARCH_RELEASE_KIND
 from music_app.services.musicbrainz_corrections import next_auto_submit_at
 from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
 from music_app.services.musicbrainz_one_file import CUE_KIND, CUE_REPLACE_FIELD, SPLIT_KIND
@@ -531,6 +533,18 @@ class MusicBrainzCorrectionsWriter:
             await run_in_threadpool(record, self._config, "musicbrainz_write_failed", library_id=int(album["library_id"]),
                                     account_id=actor_account_id, album=album, reason=reason)
 
+        release = next((row for row in tried if row.get("kind") == RESEARCH_RELEASE_KIND), None)
+        if release is not None:
+            # The album's other rows compare it with the release it leaves: refreshed first, and written by a later run.
+            tried = [release]
+            if reason := await run_in_threadpool(self._save_release, album_key, release, actor_account_id):
+                _LOGGER.warning("A researched MusicBrainz release was not saved: %s", reason)
+                return await failed(reason)
+            await run_in_threadpool(record, self._config, "musicbrainz_correction", library_id=int(album["library_id"]),
+                                    account_id=actor_account_id, album=album, message=change_text([release]), count=1)
+            await run_in_threadpool(repository.refresh, album_ids=[int(album["album_id"])])
+            return 1
+
         try:
             identity = written_identity(album, picked)
             if identity and await run_in_threadpool(repository.other_edition_holds, album_key=album_key, **identity):
@@ -729,6 +743,23 @@ class MusicBrainzCorrectionsWriter:
         if any(row.get("failed") for row in tried):
             await settle(None)
         return (count if updates or cue else 0) + removed + applied
+
+    def _save_release(self, album_key: str, row, actor_account_id: int) -> str | None:
+        """Save an approved release as MusicBrainz Info saves one, looked up again; why not, when it was refused."""
+        from fastapi import HTTPException
+
+        from music_app.routes.musicbrainz_album_info_asgi import read_album_identity, save_album_identity
+
+        request = Request({"type": "http", "app": self._app, "method": "PUT", "path": "/api/musicbrainz/albums/identity",
+                           "headers": [], "query_string": b""})
+        request.state.current_actor = SimpleNamespace(account_id=actor_account_id)
+        try:
+            info = read_album_identity(request, album_key=album_key)
+            save_album_identity(request, {"album_key": album_key, "revision": info["revision"],
+                                          "reference": str(row["proposed_value"]).rsplit(" ", 1)[-1]})
+        except HTTPException as refused:
+            return str(refused.detail)
+        return None
 
     def _sheet_before_split(self, album, album_key: str, rows, recorded: list[int]) -> tuple[str | None, str | None]:
         """The CUE sheet a file to split lacks (OneFileSteps.sheet_needed: "write", or "replace" for a broken sheet or

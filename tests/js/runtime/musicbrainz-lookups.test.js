@@ -49,6 +49,10 @@ function loadContext({ allowed = true, responses = {}, lookupsAvailable = true }
     'music_app/static/js/runtime/alert-components.js',
     'music_app/static/js/runtime/cover-lookup-notification-helpers.js',
     'music_app/static/js/runtime/compact-data-table.js',
+    'music_app/static/js/runtime/album-details-components.js',
+    'music_app/static/js/runtime/album-research.js',
+    'music_app/static/js/runtime/album-page-link.js',
+    'music_app/static/js/runtime/musicbrainz-album-info.js',
     'music_app/static/js/runtime/utility-list-builders.js',
     'music_app/static/js/runtime/musicbrainz-lookups.js',
   ]) {

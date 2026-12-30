@@ -118,6 +118,8 @@ const expectedRuntimeOrder = [
   'save-fold-decisions.js',
   'optimistic-artist-tree.js',
   'musicbrainz-lookups.js',
+  'album-research.js',
+  'album-page-link.js',
   'musicbrainz-album-info.js',
   'musicbrainz-corrections.js',
   'edits-queue-filter.js',

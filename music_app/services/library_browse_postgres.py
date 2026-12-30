@@ -12088,10 +12088,12 @@ _ALBUM_SERIES_COLUMN = """(
 def _album_musicbrainz_detail(connection: Any, album_id: object, *,
                               credit_keys: Iterable[str] = ()) -> dict[str, object]:
     """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
-    {"artist", "release", "pages", "series", "shown", "credit_galleries"}, each None when the album has none.
+    {"artist", "release", "pages", "series", "shown", "credit_galleries", "discogs", "web_pages"}, each None when the album
+    has none.
     ``credit_galleries`` names the gallery of each name its tracks credit (``credit_keys``, and the matched
     release's one-artist track credits), by artist key, or by MusicBrainz artist for a corrected track's.
     Kept on one plan by the setting ``_load_album_detail_rows`` makes for the page's transaction."""
+    from music_app.services.album_research_postgres import ALBUM_WEB_PAGES_COLUMN
     from music_app.services.musicbrainz_corrections_postgres import shown_rows_column_sql
 
     if not album_id:
@@ -12106,12 +12108,12 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
           select {_ALBUM_ARTIST_COLUMN} as artist, {_ALBUM_RELEASE_COLUMN} as release,
                  {_ALBUM_PAGES_COLUMN} as pages, {_ALBUM_SERIES_COLUMN} as series,
                  {shown_rows_column_sql()} as shown, {_ALBUM_CREDIT_GALLERIES_COLUMN} as credit_galleries,
-                 {_ALBUM_DISCOGS_COLUMN} as discogs
+                 {_ALBUM_DISCOGS_COLUMN} as discogs, {ALBUM_WEB_PAGES_COLUMN} as web_pages
           from library.local_albums album
           where album.id = %(album_id)s
         ) detail
         where coalesce(detail.artist, detail.release, detail.pages, detail.series, detail.shown,
-                       detail.credit_galleries, detail.discogs) is not null
+                       detail.credit_galleries, detail.discogs, detail.web_pages) is not null
         """,
         {"album_id": album_id, "credit_keys": sorted(set(credit_keys) - {""})},
         prepare=True,
@@ -12221,8 +12223,10 @@ def _album_release_pages(connection: Any, album_id: object, *, detail: Mapping[s
     """The album's tracklist sub-sections (S8), the MusicBrainz release's else the Discogs
     fallback release's; the release pages shown under the album art: the matched
     MusicBrainz release, or its release group when no single release is certain, then the
-    Discogs release (the fallback's, else a per-album lookup's); and the matched release's CD names with what places each track
-    on its CD (``_apply_disc_names``). Display only; one keyed read."""
+    Discogs release (the fallback's, else a per-album lookup's), then the web pages that prove
+    the album; and the matched release's CD names with what places each track on its CD (``_apply_disc_names``). Display only; one keyed read."""
+    from music_app.services.album_research_postgres import web_page_links
+
     no_discs = {"disc_names": [], "pairing": [], "media_counts": []}
     if not album_id:
         return [], [], no_discs
@@ -12250,6 +12254,7 @@ def _album_release_pages(connection: Any, album_id: object, *, detail: Mapping[s
                       "url": f"https://musicbrainz.org/release-group/{row['release_group_mbid']}"})
     if row.get("discogs_release_id"):
         links.append({"provider": "discogs", "url": f"https://www.discogs.com/release/{row['discogs_release_id']}"})
+    links += web_page_links(detail.get("web_pages") or [], links)
     sections = [item for item in sections or [] if isinstance(item, Mapping) and item.get("section")]
     def stored(column: str) -> list:
         value = row.get(column)

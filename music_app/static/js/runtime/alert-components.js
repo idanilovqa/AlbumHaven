@@ -4,6 +4,16 @@ function escapeAlertHtml(value) {
     .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
+// The server writes a moment within a text as "2027-01-01 00:00 UTC"; it is read in the viewer's own time zone.
+function showLocalTimes(text) {
+  return String(text ?? '').replace(/\b(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC\b/g, (written, day, time) => {
+    const moment = new Date(`${day}T${time}:00Z`);
+    return Number.isNaN(moment.getTime()) ? written
+      : `${moment.toLocaleDateString(undefined, { day: 'numeric', month: 'long' })} at ${
+        moment.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
+  });
+}
+
 function normalizeAlertSeverity(value) {
   const severity = String(value || '').trim().toLowerCase();
   return ['error', 'warning', 'info', 'success'].includes(severity) ? severity : 'info';

@@ -8,6 +8,10 @@ keeping the key keeps all of it. The cover's recorded origin and web cover come 
 which library.move_album_part_tracks copies from the album (0429); its cover file (cover_path, which that copy
 leaves out) is carried here, so a copied cover equals its original. Nothing here makes it the user's choice.
 
+Nothing of album research goes to a part: the web pages, facts, paid answers, given page and tag source are about the
+whole album and stay with it, and none is paid for twice. A part's files are those the album was asked about (0526), so
+no question about the part is asked by itself either.
+
 A part that exists already takes nothing, so a later pass never copies again over what the user changed
 or removed on a part. ``carry_to_parts`` runs in the transaction of the move that created the parts, with
 the (base key, part key) pairs of the parts that move created.

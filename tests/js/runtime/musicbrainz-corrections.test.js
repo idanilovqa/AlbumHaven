@@ -68,6 +68,7 @@ function loadContext({ items = [], responses = {}, owner = true, activeTab = 'pr
     'music_app/static/js/runtime/compact-data-table.js',
     'music_app/static/js/runtime/album-track-table.js',
     'music_app/static/js/runtime/utility-list-builders.js',
+    'music_app/static/js/runtime/album-research.js',
     'music_app/static/js/runtime/musicbrainz-corrections.js',
     'music_app/static/js/runtime/edits-queue-filter.js',
   ]) {
@@ -2470,6 +2471,42 @@ test('Undo of a written CUE sheet asks the app to remove it; a refusal is shown 
   assert.deepEqual(toasts.at(-1), ['error', 'The CUE sheet was changed since it was written, so it was kept.']);
 });
 
+test('a release research proposes waits for approval with its reason and the pages that show it', async () => {
+  const row = { field: 'release', disc_number: 0, track_number: 0, current_value: '',
+    proposed_value: 'Harbor Lights (1998) · https://musicbrainz.org/release/22222222-2222-4222-8222-222222222222',
+    kind: 'research_release', mode: 'review', state: 'pending',
+    research: { reason: 'Every length agrees.', sources: [{ url: 'https://example.org/harbor', site: 'example.org' },
+      { url: 'https://musicbrainz.org/release/22222222-2222-4222-8222-222222222222', site: 'musicbrainz.org' }] } };
+  const { context, detail } = queueContext({ 'GET /api/musicbrainz/corrections/edits?section=review': { status: 200, body: {
+    ...REVIEW, kinds: [...REVIEW.kinds, { kind: 'research_release', albums: 1, rows: 1 }],
+    pages: { ...FIRST_PAGES.review, research_release: { albums: [{ ...ALBUM, album_key: 'harbor', album_title: 'Harbor', rows: [row] }], next_after: null } } } } });
+  await context.loadUtilityEditsQueue(true);
+  const shown = shownRow(detail.innerHTML, 'Harbor');
+
+  assert.match(text(shown), /MusicBrainz release.*No release → Harbor Lights \(1998\).*Every length agrees\. *Sources: example\.org ?, musicbrainz\.org/);
+  assert.match(shown, /href="https:\/\/musicbrainz\.org\/release\/22222222-2222-4222-8222-222222222222"/);
+  assert.match(shown, /data-edits-queue-row-action="approve"/);
+  assert.match(text(detail.innerHTML), /Release found by research/);
+});
+
+test('a correction from a web page names its source and links to the page under its site', () => {
+  const context = vm.createContext({ window: {}, ButtonComponent: {} });
+  const runtime = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime');
+  for (const file of ['markup-format-helpers.js', 'utility-list-builders.js', 'album-research.js', 'musicbrainz-corrections.js']) {
+    vm.runInContext(fs.readFileSync(path.join(runtime, file), 'utf8'), context, { filename: file });
+  }
+  const [listed] = context.editsQueuePageRows({ albums: [{ album_key: 'cedar', web_page_url: 'https://www.pages.example/amber/cedar',
+    rows: [{ field: 'album', kind: 'album_title' }] }] }, 'review');
+  const link = context.buildEditsQueueSourceHtml(listed);
+
+  assert.match(link, /href="https:\/\/www\.pages\.example\/amber\/cedar"[^>]*>pages\.example<\/a>/);
+  assert.doesNotMatch(context.buildEditsQueueSourceHtml({ web_page_url: 'javascript:alert(1)' }), /<a |href/);
+  assert.equal(context.musicBrainzCorrectionSource([{ source: 'web' }]), 'Web page');
+  assert.equal(context.musicBrainzCorrectionSource([{ source: 'discogs' }]), 'Discogs');
+  assert.equal(context.musicBrainzCorrectionSource([{}]), 'MusicBrainz');
+  assert.doesNotMatch(context.describeMusicBrainzCorrection({ review_whole: true }, 'Web page'), /Many titles/);
+});
+
 test('a file of several names its part to the Undo of its CUE sheet and to its Split dialog', async () => {
   const url = 'POST /api/musicbrainz/corrections/written-cue/undo';
   const planUrl = 'GET /api/musicbrainz/corrections/split-plan?album_key=harbor&part=2';
@@ -3636,7 +3673,8 @@ test('a release found by sound names itself, links to it and says how many songs
 
   assert.match(text(html), /Release found by sound 1 album, 1 change/);
   const shown = shownRow(html, 'Harbour Glass');
-  assert.match(text(shown), /Harbour Glass Found by sound: 4 of 5 songs are on this release/);
+  assert.match(text(shown), /Release Harbour Glass Found by sound: 4 of 5 songs are on this release/);
+  assert.doesNotMatch(text(shown), /MusicBrainz release/, 'that name is the release research found');
   assert.match(shown, new RegExp(`https://musicbrainz.org/release-group/${group}`));
   assert.doesNotMatch(text(shown).replace(/^[^>]*>/, ''), new RegExp(group), 'the id is never shown');
 });

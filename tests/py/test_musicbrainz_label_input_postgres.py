@@ -31,6 +31,8 @@ WATCHED = {
     "local_album_discogs_lookups": ({"state": "found"}, ("discogs_release_id", "mb_needs_update")),
     "local_album_discogs_releases": ({}, ("discogs_release_id",)),
     "local_album_tag_exceptions": ({"field": "bonus_disc"}, ("user_value", "musicbrainz_value")),
+    "research_answers": ({"is_current": True, "verdict": "not_sure"}, ("reason", "check_note", "sources", "replacements")),
+    "web_facts": ({"field": "date"}, ("field", "site", "url")),
 }
 
 

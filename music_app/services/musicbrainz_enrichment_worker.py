@@ -75,6 +75,7 @@ class MusicBrainzEnrichmentWorker:
         self._leases = leases
         self._renew_seconds = float(renew_seconds)
         self._stopping, self._woken = asyncio.Event(), asyncio.Event()
+        self._loop: asyncio.AbstractEventLoop | None = None
         self.task: asyncio.Task | None = None
 
     async def run_once(self) -> dict[str, int]:
@@ -152,8 +153,9 @@ class MusicBrainzEnrichmentWorker:
             )
 
     def wake(self) -> None:
-        """On the event loop: the next pass starts now, or right after the one going on."""
-        self._woken.set()
+        """The next pass starts now, or right after the one going on. From any thread."""
+        if self._loop is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._woken.set)
 
     async def stop(self) -> None:
         self._stopping.set()
@@ -168,6 +170,7 @@ class MusicBrainzEnrichmentWorker:
                 self.task = None
 
     async def _run(self) -> None:
+        self._loop = asyncio.get_running_loop()
         while not self._stopping.is_set():
             busy = False
             self._woken.clear()
@@ -339,7 +342,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
         base_url=str(config.get("MUSICBRAINZ_BASE_URL") or ""),
         user_agent=str(config.get("MUSICBRAINZ_USER_AGENT") or "Album Haven"),
     )
-    discogs = _discogs_client(config)
+    discogs = discogs_client(config)
     worker_id = f"musicbrainz-{uuid.uuid4()}"
     concurrency = int(config.get("MUSICBRAINZ_ENRICHMENT_CONCURRENCY") or 1)
     processor = MusicBrainzEnrichmentChain(
@@ -390,12 +393,12 @@ def _publish_after_pass(config):
     refresh_gallery_projection_if_out_of_date(config)
 
 
-def _discogs_client(config: Mapping[str, object]):
+def discogs_client(config: Mapping[str, object]):
     """Only with the operator's Discogs key: Discogs is asked only about what MusicBrainz lacks."""
-    if not (str(config.get("DISCOGS_CONSUMER_KEY") or "").strip()
-            and str(config.get("DISCOGS_CONSUMER_SECRET") or "").strip()):
+    from music_app.services.discogs_metadata import DiscogsMetadataClient, discogs_get_json, has_discogs_key
+
+    if not has_discogs_key(config):
         return None
-    from music_app.services.discogs_metadata import DiscogsMetadataClient, discogs_get_json
 
     user_agent = str(config.get("MUSICBRAINZ_USER_AGENT") or "Album Haven")
     return DiscogsMetadataClient(lambda path, params: discogs_get_json(path, params, user_agent=user_agent))

@@ -64,7 +64,10 @@ _LOGGER = logging.getLogger(__name__)
 # 17: no "File rating mismatch": the app rating wins over a file's rating tag.
 # 18: sibling disc folders are discs, not copies (duplicate results 7): their albums lose "Duplicate files".
 # Also 18: an empty or damaged file lists "Broken Files", one label for both.
-BUILDER_VERSION = "18"
+# 19: an item of an album without a certain match says how it stands with a web page its owner gives ("musicbrainz_link"),
+# and there is no "Discogs: Remote info update needed": what Discogs lacks has labels of its own.
+# 21 (20 is a later branch's): 18 and 19 together, for an index that was built with only one of them.
+BUILDER_VERSION = "21"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the

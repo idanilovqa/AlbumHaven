@@ -1622,7 +1622,7 @@ def _artist_attention_sql(*, problems_only: bool = False) -> str:
             where flags.library_id = attention.library_id
               and flags.target_kind = 'artist'
               and flags.local_artist_id = attention.local_artist_id
-              and flags.source = 'automatic'
+              and flags.source = 'automatic' and flags.reason = 'missing_from_musicbrainz'
           ) as musicbrainz_has_no_info
         from library.musicbrainz_artist_attention attention
         where attention.library_id = {_LIBRARY_ID_SQL}

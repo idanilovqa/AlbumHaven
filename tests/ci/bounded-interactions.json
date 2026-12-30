@@ -343,10 +343,26 @@
       "proof": "static"
     },
     {
-      "id": "js:admin-server.js#mountWatchRecovery",
-      "action": "One PUT of the watcher recovery switch per change in Server settings",
+      "id": "js:admin-server.js#mountAlbumResearch",
+      "action": "Start or stop one approved AI run from the Enhancement tab: one POST and one reload of the tab",
       "entrypoints": [
-        "js:music_app/static/js/admin-server.js#mountWatchRecovery:event:change"
+        "js:music_app/static/js/admin-server.js#mountAlbumResearch:event:change",
+        "js:music_app/static/js/admin-server.js#mountAlbumResearch:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/admin-server.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:admin-server.js#mountServerSwitch",
+      "action": "One PUT of a watcher recovery or AI switch per change in Server settings, and one reload of the AI tab",
+      "entrypoints": [
+        "js:music_app/static/js/admin-server.js#mountServerSwitch:event:change"
       ],
       "owners": [
         "music_app/static/js/admin-server.js"
@@ -1548,6 +1564,193 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/album-page-link.js#bindAlbumResourceHold",
+      "action": "A long press on a connected resource's row: one 500 ms timer, then one question about that resource",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-page-link.js#bindAlbumResourceHold:event:contextmenu",
+        "js:music_app/static/js/runtime/album-page-link.js#bindAlbumResourceHold:event:pointercancel",
+        "js:music_app/static/js/runtime/album-page-link.js#bindAlbumResourceHold:event:pointerdown",
+        "js:music_app/static/js/runtime/album-page-link.js#bindAlbumResourceHold:event:pointerup",
+        "js:music_app/static/js/runtime/album-page-link.js#bindAlbumResourceHold:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-page-link.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 5000
+      },
+      "budgets": {
+        "timers": 1,
+        "requests": 1,
+        "renderCommits": 0,
+        "outputEmissions": 1
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/album-page-link.test.js",
+      "testIdentity": "bounded interaction: a long press on a resource asks about that one resource, however many albums are listed",
+      "rollback": "Remove bindAlbumResourceHold and this entry; the row's button still asks the same question. No server data change."
+    },
+    {
+      "id": "js:runtime/album-page-link.js#chooseAlbumTagSource",
+      "action": "Ask how one resource fits the album, then make it the album's tag source once confirmed",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-page-link.js#chooseAlbumTagSource:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-page-link.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/identity/web-page/tag-source"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/album-page-link.js#connectAlbumToRelease",
+      "action": "Connect an album to a pasted release: read its stored revision once",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-page-link.js#connectAlbumToRelease:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-page-link.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/identity"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/album-page-link.js#pasteAlbumInfo",
+      "action": "\"Paste raw info\": a keystroke reads the form's own address and text and sets its Apply button",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-page-link.js#pasteAlbumInfo:event:input"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-page-link.js"
+      ],
+      "rules": [
+        "BI-01"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 5000
+      },
+      "budgets": {
+        "domQueries": 3,
+        "outputEmissions": 1,
+        "requests": 0,
+        "renderCommits": 0
+      },
+      "growth": {
+        "metric": "domQueries",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/album-page-link.test.js",
+      "testIdentity": "bounded interaction: a keystroke in \"Paste raw info\" reads its own three fields, however long the text or the list",
+      "rollback": "Remove the \"Paste raw info\" button and form (pasteAlbumInfo, sendAlbumPaste) and this entry. No server data change."
+    },
+    {
+      "id": "js:runtime/album-page-link.js#readAlbumPage",
+      "action": "Read how one album stands with the page its owner gave",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-page-link.js#readAlbumPage:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-page-link.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/identity/web-page"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/album-page-link.js#sendAlbumPaste",
+      "action": "Send one album's pasted text with the address of the page it is from",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-page-link.js#sendAlbumPaste:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-page-link.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/identity/web-page/paste"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/album-page-link.js#waitForAlbumPage",
+      "action": "While Claude reads the open album's page, ask every 3 s how it stands: one read, one timer, no repaint until it answered",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-page-link.js#waitForAlbumPage:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-page-link.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 5000
+      },
+      "budgets": {
+        "requests": 1,
+        "timers": 1,
+        "renderCommits": 0
+      },
+      "growth": {
+        "metric": "requests",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/album-page-link.test.js",
+      "testIdentity": "bounded interaction: a poll for an answer about a page reads its album once and keeps one timer",
+      "rollback": "Remove the wait (waitForAlbumPage and followAlbumLink) and this entry; the panel then shows the answer when Problematic Files reloads. No server data change."
     },
     {
       "id": "js:runtime/album-track-table-scale.js#initAlbumTrackTableScale",
@@ -6933,6 +7136,28 @@
       }
     },
     {
+      "id": "js:runtime/musicbrainz-album-info.js#saveMusicBrainzAlbumWebPage",
+      "action": "fetch requests installed by saveMusicBrainzAlbumWebPage",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-album-info.js#saveMusicBrainzAlbumWebPage:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-album-info.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/identity/web-page"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/musicbrainz-album-info.js#verifyMusicBrainzAlbumInfo",
       "action": "MusicBrainz Info: verify one typed reference",
       "entrypoints": [
@@ -6950,6 +7175,28 @@
       "requestOwnership": {
         "allowed": [
           "/api/musicbrainz/albums/identity/verify"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/musicbrainz-album-info.js#verifyMusicBrainzAlbumWebPage",
+      "action": "fetch requests installed by verifyMusicBrainzAlbumWebPage",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/musicbrainz-album-info.js#verifyMusicBrainzAlbumWebPage:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/musicbrainz-album-info.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/identity/web-page/verify"
         ],
         "forbidden": []
       }
@@ -7840,6 +8087,28 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/notification-ui-helpers.js#markAiNoticeSeen",
+      "action": "fetch requests installed by markAiNoticeSeen",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/notification-ui-helpers.js#markAiNoticeSeen:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/notification-ui-helpers.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/admin/server/ai-notices/seen"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/notification-ui-helpers.js#registerFloatingNotification",
       "action": "MutationObserver/ResizeObserver observers installed by registerFloatingNotification",
       "entrypoints": [
@@ -7942,6 +8211,21 @@
       "testIdentity": "BI a blocked notification lane keeps one waiting toast and constant placement work at production scale",
       "performanceTargets": [],
       "rollback": "Revert the waiting-toast replacement; toasts shown while a modal blocks their lane then accumulate and every placement frame measures all of them again, with no data or API change."
+    },
+    {
+      "id": "js:runtime/notification-ui-helpers.js#showAiNotice",
+      "action": "click listeners installed by showAiNotice",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/notification-ui-helpers.js#showAiNotice:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/notification-ui-helpers.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "js:runtime/notification-ui-helpers.js#showRepairAlert",
@@ -13781,6 +14065,38 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/admin_asgi.py#get_album_research_spending",
+      "action": "Read the research keys' spending this month, one keyed row per key, with the research setting and two indexed counts of its queue",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#get_album_research_spending:route:GET /admin/server/album-research"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#get_album_research_steps",
+      "action": "Read what research did on the web for one album, by its key",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#get_album_research_steps:route:GET /admin/server/album-research/steps"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/admin_asgi.py#get_library_watch_recovery",
       "action": "Read the watcher recovery switch: one keyed row",
       "entrypoints": [
@@ -13939,6 +14255,54 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/admin_asgi.py#search_free_steps_again",
+      "action": "Serve POST /admin/server/album-research/free-steps",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#search_free_steps_again:route:POST /admin/server/album-research/free-steps"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#try_page_list_again",
+      "action": "Serve POST /admin/server/album-research/page-lists/try-again",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#try_page_list_again:route:POST /admin/server/album-research/page-lists/try-again"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#see_ai_notice",
+      "action": "Serve POST /admin/server/ai-notices/seen",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#see_ai_notice:route:POST /admin/server/ai-notices/seen"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/admin_asgi.py#send_managed_account_invitation",
       "action": "Serve POST /admin/accounts/{account_id}/invitation/send",
       "entrypoints": [
@@ -13959,6 +14323,70 @@
       "action": "Serve POST /admin/accounts/{account_id}/password-reset",
       "entrypoints": [
         "py:music_app/routes/admin_asgi.py#send_managed_account_password_reset:route:POST /admin/accounts/{account_id}/password-reset"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#start_ai_run",
+      "action": "Serve POST /admin/server/ai-runs",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#start_ai_run:route:POST /admin/server/ai-runs"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#start_first_ai_run",
+      "action": "Serve POST /admin/server/ai-first-runs",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#start_first_ai_run:route:POST /admin/server/ai-first-runs"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#stop_ai_run",
+      "action": "Serve POST /admin/server/ai-runs/stop",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#stop_ai_run:route:POST /admin/server/ai-runs/stop"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#update_album_research",
+      "action": "Save which albums research asks about: one keyed upsert",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#update_album_research:route:PUT /admin/server/album-research"
       ],
       "owners": [
         "music_app/routes/admin_asgi.py"
@@ -17744,6 +18172,37 @@
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
+      "id": "py:routes/musicbrainz_album_info_asgi.py#paste_album_web_page",
+      "action": "Read text pasted for one album and connect its page, or queue one question to Claude",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_album_info_asgi.py#paste_album_web_page:route:POST /web-page/paste"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_album_info_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 61
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
       "id": "py:routes/musicbrainz_album_info_asgi.py#read_album_identity",
       "action": "Open MusicBrainz Info for one album: two keyed reads of its stored identity, release and at most five suggestions; no provider call",
       "entrypoints": [
@@ -17754,10 +18213,87 @@
       ],
       "rules": [
         "BI-04",
-        "BI-13"
+        "BI-13",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 60
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/musicbrainz_album_info_asgi.py#read_album_tag_source",
+      "action": "How one resource of one album fits its files, by key",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_album_info_asgi.py#read_album_tag_source:route:GET /web-page/tag-source"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_album_info_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 47
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/musicbrainz_album_info_asgi.py#read_album_web_page",
+      "action": "Read how one album stands with the page its owner gave",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_album_info_asgi.py#read_album_web_page:route:GET /web-page"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_album_info_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 26
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/musicbrainz_album_info_asgi.py#save_album_identity",
@@ -17791,6 +18327,68 @@
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
+      "id": "py:routes/musicbrainz_album_info_asgi.py#save_album_tag_source",
+      "action": "Make one resource the tag source of one album and compare that album again",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_album_info_asgi.py#save_album_tag_source:route:PUT /web-page/tag-source"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_album_info_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 294
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/musicbrainz_album_info_asgi.py#save_album_web_page",
+      "action": "Serve PUT /web-page",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_album_info_asgi.py#save_album_web_page:route:PUT /web-page"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_album_info_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 72
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
       "id": "py:routes/musicbrainz_album_info_asgi.py#verify_album_identity",
       "action": "Verify a typed MusicBrainz reference for one album: one keyed read and at most five deadline-bounded provider lookups; writes nothing",
       "entrypoints": [
@@ -17812,6 +18410,37 @@
       },
       "budgets": {
         "scanned_rows": 10
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/musicbrainz_album_info_asgi.py#verify_album_web_page",
+      "action": "Serve POST /web-page/verify",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_album_info_asgi.py#verify_album_web_page:route:POST /web-page/verify"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_album_info_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 33
       },
       "growth": {
         "metric": "scanned_rows",
@@ -19809,6 +20438,22 @@
       ],
       "owners": [
         "music_app/services/album_folder_combine.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/album_research_pages.py#_cut",
+      "action": "End a page read that outlasted its whole time",
+      "entrypoints": [
+        "py:music_app/services/album_research_pages.py#_cut:background:thread"
+      ],
+      "owners": [
+        "music_app/services/album_research_pages.py"
       ],
       "rules": [
         "BI-07",

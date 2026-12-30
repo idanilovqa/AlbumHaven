@@ -290,6 +290,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   }
   if (typeof isMusicBrainzAlbumProblem === 'function' && isMusicBrainzAlbumProblem(entryKind)) {
     showProblematicDetail(els.detail, selectedAlbum.key, buildMusicBrainzAlbumProblemDetail(selectedAlbum));
+    if (typeof followAlbumLink === 'function') followAlbumLink(selectedAlbum);
     return;
   }
   if (typeof isMusicBrainzCorrectionProblem === 'function' && isMusicBrainzCorrectionProblem(entryKind)) {
@@ -370,6 +371,7 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     if (coverImage && coverUrl && typeof loadGalleryCoverPreviewImage === 'function') {
       void loadGalleryCoverPreviewImage(coverImage, coverUrl);
     }
+    if (typeof followAlbumLink === 'function') followAlbumLink(selectedAlbum);
   }
   if (state.utility.focusedTrackPath) {
     const focusedTrackPath = String(state.utility.focusedTrackPath);

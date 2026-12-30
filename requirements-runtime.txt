@@ -24,3 +24,6 @@ unidic-lite==1.0.8
 jaconv==0.5.0
 mojimoji==0.0.13
 pypinyin==0.55.0
+# Album research (Claude first, OpenAI last); both are imported only when a call is made.
+anthropic==2.24.0
+openai==3.74.1

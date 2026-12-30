@@ -73,7 +73,8 @@ from music_app.services.album_separation_postgres import (
     edit_tags_move_keeps_nothing,
     record_edit_tags_keep_together,
 )
-from music_app.services.empty_local_album_retirement import HOLDS_ALBUM_IDENTITY_SQL, retire_vacated_local_albums
+from music_app.services.empty_local_album_retirement import (
+    HOLDS_ALBUM_IDENTITY_SQL, carry_vacated_local_albums, retire_vacated_local_albums)
 from music_app.services.emptied_album_choices import follow_renamed_album
 from music_app.services.library import (
     _is_various_artist,
@@ -9122,6 +9123,9 @@ def _execute_semantic_local_album_reconciliation(
     merged: dict[int, dict[str, object]] = {}
     for statement in statements:
         if "%(redundant_album_ids)s" in statement:
+            if statement is statements[-1]:  # The rows that gave up their tracks go: what else they hold is carried first.
+                carry_vacated_local_albums(connection, [
+                    (album_id, int(row["canonical_album_id"])) for album_id, row in merged.items()])
             result = connection.execute(statement, candidate_parameters)
             if "as blocked_by_ordered_selection" in statement and (
                 _row_mapping(_first_row(result)).get("blocked_by_ordered_selection") is not False

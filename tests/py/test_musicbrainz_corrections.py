@@ -735,6 +735,16 @@ def test_a_credit_without_a_credited_name_proposes_no_album_artist():
     assert _album_artist_rows("Fixture Duo", ("", "Fixture Folk Band", "")) == [], "the main name never stands in for it"
 
 
+def test_new_rules_for_web_pages_compare_only_the_albums_a_web_page_corrects():
+    from music_app.services import musicbrainz_corrections_postgres as store
+    from music_app.services.web_correction_source import WEB_RULES_VERSION
+
+    # Another album artist from a page became the owner's to approve in the second version.
+    assert WEB_RULES_VERSION >= 2
+    web = store._SIGNATURES_SQL.split("case when web.url is not null then concat_ws(")[1]
+    assert f"'web-rules-{WEB_RULES_VERSION}'" in web and store._SIGNATURES_SQL.count("web-rules-") == 1
+
+
 @pytest.mark.parametrize(("tag", "names", "named"), [
     ("Kaede Orihara", None, True),  # found by its name, or chosen by a person
     ("Kaede Orihara", ["\u6298\u539f\u6953", "Orihara, Kaede"], True),  # its sort name
@@ -980,6 +990,24 @@ def test_a_stored_album_without_a_release_holds_a_rename_row_for_each_track_unde
         # The rename alone: no broken-file or folder row for an album compared against no release.
         assert [(item["field"], item["disc_number"], item["track_number"], item["current_value"]) for item in rows] == [
             ("album_artist", 0, 0, "Old Name"), ("artist", 1, 1, "Old Name")], state
+
+
+RESEARCHED = "Harbor Lights (1998) · https://musicbrainz.org/release/22222222-2222-4222-8222-222222222222"
+
+
+def test_a_release_research_proposes_waits_for_approval_also_for_an_album_matched_to_nothing():
+    from music_app.services.musicbrainz_corrections_postgres import compare_stored_album
+
+    row = {"state": None, "title": "Harbor Lights", "artist_name": "Lumor", "tracks": [], "proposals": [],
+           "research_release": RESEARCHED}
+
+    compared = compare_stored_album(row)
+
+    assert compared == {"review_whole": False, "remote_update_reasons": [], "web_page_url": None, "rows": [{
+        "field": "release", "disc_number": 0, "track_number": 0, "current_value": "", "proposed_value": RESEARCHED,
+        "kind": "research_release", "extra": False, "mode": "review"}]}
+    # Removed from the queue, it is not proposed again.
+    assert compare_stored_album(row, {("release", 0, 0, "", RESEARCHED): "removed_correction"})["rows"] == []
 
 
 class _CountedCard(dict):

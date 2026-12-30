@@ -413,7 +413,7 @@
         void window.AlbumHavenStartupProgress?.fail({ broken: true });
         return;
       }
-      pushStartupMark('runtime_bundle_ready', { scriptCount: 1, bundledScriptCount: 107 });
+      pushStartupMark('runtime_bundle_ready', { scriptCount: 1, bundledScriptCount: 109 });
     } catch (error) {
       console.error('[AlbumHaven] Failed to load runtime bundle.', error);
       pushStartupMark('runtime_bundle_failed');

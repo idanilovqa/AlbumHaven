@@ -3339,7 +3339,7 @@ def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
 
 
 # The read that starts a retirement, answered with an emptied album that holds every kind of carried state.
-_EMPTIED_HOLDING_ALL = [{"holds_album_rating": True, "holds_disc_rating": True, "holds_artist_identity": True}]
+_EMPTIED_HOLDING_ALL = [{"holds_rating": True, "has_successor": True}]
 
 
 def _move(vacated, successor):
@@ -3365,8 +3365,8 @@ def test_track_upsert_retires_only_vacated_albums_in_same_connection(
     class VacatingConnection(FakeConnection):
         def execute(self, sql, params=None):
             result = super().execute(sql, params)
-            if "holds_album_rating" in sql:
-                return FakeCursor(_EMPTIED_HOLDING_ALL)
+            if "holds_rating" in sql:
+                return FakeCursor([{"holds_rating": True, "has_successor": any(params["successor_ids"])}])
             return FakeCursor(next(batches)) if "vacated_album_id" in sql else result
 
     connection = VacatingConnection()
@@ -3381,10 +3381,10 @@ def test_track_upsert_retires_only_vacated_albums_in_same_connection(
     if expected is None:
         assert retirement == []
     else:
-        (carry_sql, carry_params), (delete_sql, delete_params) = retirement
-        assert "insert into app.album_ratings" in carry_sql
-        assert "delete from library.local_albums" in delete_sql
-        assert carry_params == delete_params == expected
+        *carries, (delete_sql, delete_params) = retirement
+        assert "delete from library.local_albums" in delete_sql and delete_params == expected
+        # Nothing is carried where no album has a single successor.
+        assert [params for _sql, params in carries] == ([expected] if any(expected["successor_ids"]) else [])
 
 
 def test_retirement_carries_ratings_then_deletes_every_vacated_album_left_empty():
@@ -3396,20 +3396,49 @@ def test_retirement_carries_ratings_then_deletes_every_vacated_album_left_empty(
     retirement.retire_vacated_local_albums(connection, [(5, 8)])
 
     # First what the emptied albums hold, then the ratings it would drop, for Log History (none here, so no entry).
-    (read_sql, _), (dropped_sql, _), (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _), (delete_sql, params) = executed
+    (read_sql, _), (dropped_sql, _), (carry_sql, _), (delete_sql, params) = executed
     for sql in (read_sql, dropped_sql):
         assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in _normalized_sql(sql)
     assert params == {"album_ids": [5], "successor_ids": [8]}
-    carry, disc_carry = _normalized_sql(carry_sql), _normalized_sql(disc_carry_sql)
-    identity_carry, delete = _normalized_sql(identity_carry_sql), _normalized_sql(delete_sql)
-    assert "on conflict (library_id, album_key, account_id) do nothing" in carry
-    assert "on conflict (library_id, album_key, account_id, disc_key) do nothing" in disc_carry
-    assert "on conflict (library_id, album_key) do nothing" in identity_carry
-    assert "state.provenance" in carry and "state.provenance" in disc_carry and "state.tag_differs" in identity_carry
+    carry, delete = _normalized_sql(carry_sql), _normalized_sql(delete_sql)
+    ratings, disc_ratings, identities, *_ = (_normalized_sql(table.statement()) for table in retirement.CARRIED_TABLES)
+    assert "on conflict (library_id, album_key, account_id) do nothing" in ratings
+    assert "on conflict (library_id, album_key, account_id, disc_key) do nothing" in disc_ratings
+    assert "on conflict (library_id, album_key) do nothing" in identities
+    assert "held.provenance" in ratings and "held.provenance" in disc_ratings and "held.decided_by_account_id" in identities
+    # One statement for every table, which looks the moved albums up once.
+    assert all(_normalized_sql(table.statement()) in carry for table in retirement.CARRIED_TABLES)
+    assert {table.table for table in retirement.CARRIED_TABLES} < retirement.ALBUM_CHILD_TABLES
     # An empty row goes whatever it holds; only a track keeps it.
-    for sql in (delete, carry, disc_carry, identity_carry):
-        assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in sql
+    for sql in (delete, carry):
+        assert sql.count(_normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL)) == 1
     assert "carried." not in delete
+
+
+def test_nothing_is_carried_where_no_single_album_took_the_tracks():
+    from music_app.services import empty_local_album_retirement as retirement
+
+    executed = []
+    emptied = [{"holds_rating": False, "has_successor": False}]
+    connection = SimpleNamespace(execute=lambda sql, params: executed.append(sql)
+                                 or SimpleNamespace(fetchall=lambda: emptied if len(executed) == 1 else []))
+    retirement.retire_vacated_local_albums(connection, [(5, 8), (5, 9), (6, None)])
+    retirement.retire_vacated_local_albums(connection, [])
+
+    assert len(executed) == 2 and retirement._CARRY_SQL not in executed
+
+
+def test_a_carried_table_may_name_its_album_by_id():
+    from music_app.services.empty_local_album_retirement import CarriedTable
+
+    copied = _normalized_sql(CarriedTable("library.notes", keys=("slot",), copied=("note",), album="album_id").statement())
+    moved = _normalized_sql(CarriedTable("library.notes", keys=("slot",), moves=True, album="album_id").statement())
+
+    assert "insert into library.notes as own (album_id, slot, note) select held.new_album, held.slot, held.note" in copied
+    assert "on conflict (album_id, slot) do nothing" in copied
+    assert "set album_id = held.new_album" in moved and "own.slot = held.slot" in moved
+    for sql in (copied, moved):
+        assert "held.album_id = vacated.album_id" in sql and "library_id" not in sql
 
 
 def test_set_based_track_file_sql_preserves_scoped_upsert_contract():

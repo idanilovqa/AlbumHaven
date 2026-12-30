@@ -62,7 +62,7 @@ function formatConsoleLogEvent(item) {
   const fileNames = Array.isArray(item.failed_files) && item.failed_files.length
     ? `Not saved: ${item.failed_files.map(file => (file.reason ? `${file.name} (${file.reason})` : file.name)).join(', ')}`
     : Array.isArray(item.file_names) && item.file_names.length ? `File names: ${item.file_names.join(', ')}` : '';
-  return [item.timestamp, item.action, item.source, [item.artist, item.album, item.title].filter(Boolean).join(' · '), ...outcomes, fileNames, item.message, item.error].filter(Boolean).join('  ');
+  return [item.timestamp, item.action, item.source, [item.artist, item.album, item.title].filter(Boolean).join(' · '), ...outcomes, fileNames, item.message && showLocalTimes(item.message), item.error].filter(Boolean).join('  ');
 }
 
 // Owner (2026-12-07): newest on top, as the server pages them.

@@ -280,6 +280,20 @@ class Config:
         "MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED",
         "1" if MUSICBRAINZ_ENRICHMENT_ENABLED else "0",
     ).strip().lower() not in {"0", "false", "no"}
+    # Album research asks these keys about albums MusicBrainz lookups left open, each up to its monthly cap. No key,
+    # no research. Only these names are read. The order is a list per task, such as "claude:1,claude:2,openai:1".
+    ALBUM_HAVEN_CLAUDE_API_KEY_1 = os.environ.get("ALBUM_HAVEN_CLAUDE_API_KEY_1", "").strip()
+    ALBUM_HAVEN_CLAUDE_API_KEY_2 = os.environ.get("ALBUM_HAVEN_CLAUDE_API_KEY_2", "").strip()
+    ALBUM_HAVEN_OPENAI_API_KEY_1 = os.environ.get("ALBUM_HAVEN_OPENAI_API_KEY_1", "").strip()
+    # The official YouTube Data API, asked last about an album everything else left open. No key, no YouTube.
+    ALBUM_HAVEN_YOUTUBE_API_KEY = os.environ.get("ALBUM_HAVEN_YOUTUBE_API_KEY", "").strip()
+    # The key order, models and effort of any task (album_research_keys names them): one setting per task.
+    vars().update({name: value.strip() for name, value in os.environ.items() if name.startswith("ALBUM_HAVEN_RESEARCH_")})
+    # Whether AI research may start by itself: an hour after a switch is turned on, and for new albums. Off, only a run
+    # approved with its limits asks anything.
+    ALBUM_HAVEN_AI_AUTOMATIC_RUNS_ENABLED = (
+        os.environ.get("ALBUM_HAVEN_AI_AUTOMATIC_RUNS_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+    )
     # Write to files and the hourly Auto submit in the Edits Queue write MusicBrainz corrections into music
     # files. Off unless the operator turns it on.
     ALBUM_HAVEN_MB_FILE_WRITES_ENABLED = (

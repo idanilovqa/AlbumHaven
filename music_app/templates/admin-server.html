@@ -3,6 +3,7 @@
 {% from "partials/page-gallery-bar.html" import page_gallery_bar %}
 {% from "partials/form-controls.html" import ui_radio_option, ui_path_input %}
 {% from "partials/switch.html" import ui_switch %}
+{% from "partials/in-page-tabs.html" import in_page_tabs %}
 {% from "partials/section-heading.html" import ui_section_heading %}
 <!doctype html>
 <html lang="en">
@@ -32,6 +33,8 @@
     <div class="settings-outlet shell-main-surface" data-settings-outlet>
       {{ page_gallery_bar('Server', 'Settings that apply to everyone', settings_navigation=true) }}
       <section class="albums-scroll settings-main account-main server-settings-main">
+        {{ in_page_tabs('server-settings-tabs', 'Server settings', [('general', 'General', 'server-settings-general'), ('enhancement', 'Enhancement', 'server-settings-enhancement')]) }}
+        <div id="server-settings-general" role="tabpanel" aria-labelledby="server-settings-tabs-general">
         <form class="server-preview-settings" data-admin-server data-csrf-token="{{ csrf_token }}" aria-labelledby="album-previews-title" novalidate>
           <section class="account-section" aria-labelledby="album-previews-title">
             {{ ui_section_heading('Album previews', 'album-previews-title') }}
@@ -70,6 +73,50 @@
           {{ ui_switch('Automatic recovery', 'automatic_recovery', checked=true, disabled=true, description="Restart the library watcher if it stops, and restart the server if the watcher can't be restarted.", attributes={'data-watch-recovery-switch': true}) }}
         </section>
         {% endif %}
+        </div>
+        <div id="server-settings-enhancement" role="tabpanel" aria-labelledby="server-settings-tabs-enhancement" hidden>
+          {# Everything about AI. A feature that asks a provider adds its own section below, and needs the main switch on. #}
+          <section class="account-section" data-album-research aria-labelledby="ai-enhancement-title">
+            {{ ui_section_heading('AI enhancement', 'ai-enhancement-title') }}
+            {{ on_page_alert(severity='error', hidden=true, attributes={'data-album-research-error': '', 'aria-live': 'assertive'}) }}
+            {{ ui_switch('AI enhancement of search results', 'enabled', disabled=true, description='Uses your Claude and OpenAI keys to search the internet for albums that MusicBrainz and Discogs do not have. This costs money.', attributes={'data-ai-enabled': true}) }}
+            <p>Musify, YouTube, Deezer, Metal Archives and the other free sites are searched for every album that MusicBrainz and Discogs do not have, also while this is off. That costs nothing and asks no AI.</p>
+            <div data-album-research-keys role="status"></div>
+            <div class="server-setting-actions">{{ ui_button('Try again', size='small', hidden=true, attributes={'data-page-list-again': true}) }}</div>
+            <p data-ai-automatic></p>
+            {{ ui_section_heading('Albums not found', level=3) }}
+            {{ ui_switch('Albums not found', 'unmatched', disabled=true, description='No match on MusicBrainz or Discogs.', attributes={'data-album-research-unmatched': true}) }}
+            <div class="server-setting-actions">{{ ui_button('Start now', size='small', hidden=true, aria_label='Start now, albums not found', attributes={'data-ai-first-run': 'unmatched'}) }}{{ ui_button('Search again', size='small', disabled=true, aria_label='Search again, albums not found', attributes={'data-ai-run': 'again_unmatched'}) }}{{ ui_button('Repeat free searches', size='small', disabled=true, attributes={'data-free-search-again': true}) }}</div>
+            <p data-ai-why="unmatched" hidden></p>
+            {{ ui_switch('Research new albums automatically', 'new_albums', disabled=true, description='An album added from now on that MusicBrainz, Discogs and every other free step did not match is searched once, within limits you set.', attributes={'data-ai-new-albums': true}) }}
+            <p data-ai-why="new_albums" hidden></p>
+            {{ ui_section_heading('Albums that need more info', level=3) }}
+            <p data-ai-more-info role="status"></p>
+            {{ ui_switch('Albums with extra tracks', 'extra_tracks', disabled=true, description='Matched, with extra files that no release lists. Only those are researched.', attributes={'data-album-research-extra': true}) }}
+            <div class="server-setting-actions">{{ ui_button('Start now', size='small', hidden=true, aria_label='Start now, albums with extra tracks', attributes={'data-ai-first-run': 'extra_tracks'}) }}{{ ui_button('Search again', size='small', disabled=true, aria_label='Search again, albums with extra tracks', attributes={'data-ai-run': 'again_extra_tracks'}) }}</div>
+            <p data-ai-why="extra_tracks" hidden></p>
+            {{ ui_switch('Doubtful matches', 'doubtful_matches', disabled=true, description='Matched, but not for certain.', attributes={'data-album-research-doubtful': true}) }}
+            <div class="server-setting-actions">{{ ui_button('Start now', size='small', hidden=true, aria_label='Start now, doubtful matches', attributes={'data-ai-first-run': 'doubtful_matches'}) }}{{ ui_button('Search again', size='small', disabled=true, aria_label='Search again, doubtful matches', attributes={'data-ai-run': 'again_doubtful_matches'}) }}</div>
+            <p data-ai-why="doubtful_matches" hidden></p>
+            {{ ui_switch('Albums and artists without a genre', 'genres', disabled=true, description='No genre from MusicBrainz, Discogs or the files. Looking for them costs nothing; asking about them does.', attributes={'data-album-research-genres': true}) }}
+            <div class="server-setting-actions">{{ ui_button('Start now', size='small', hidden=true, aria_label='Start now, albums and artists without a genre', attributes={'data-ai-first-run': 'genres'}) }}{{ ui_button('Search again', size='small', disabled=true, aria_label='Search again, albums and artists without a genre', attributes={'data-ai-run': 'again_genres'}) }}</div>
+            <p data-ai-why="genres" hidden></p>
+            {{ ui_section_heading('How to research', level=3) }}
+            {{ ui_switch('Search again with the stronger model', 'second_search', disabled=true, description='When the first search proves nothing. Such an album then costs more than twice as much. When off, the stronger model only judges what the first search found.', attributes={'data-album-research-second-search': true}) }}
+            <p data-ai-why="second_search" hidden></p>
+            {{ ui_section_heading('Research runs', level=3) }}
+            <p>A run you approve here covers what waits now, asks about each album once, and stops at your limits.</p>
+            <div data-ai-runs role="status"></div>
+            <div class="server-setting-actions">
+              {{ ui_button('Research albums', disabled=true, attributes={'data-ai-run': 'albums'}) }}
+              {{ ui_button('Deep search', disabled=true, attributes={'data-ai-run': 'deep_search'}) }}
+              {{ ui_button('Independent look', disabled=true, attributes={'data-ai-run': 'independent_look'}) }}
+              {{ ui_button('Look up tags', disabled=true, attributes={'data-ai-run': 'tags'}) }}
+              {{ ui_button('Look up genres', disabled=true, attributes={'data-ai-run': 'genres'}) }}
+            </div>
+            <p data-ai-why="runs" hidden></p>
+          </section>
+        </div>
       </section>
     </div>
   </main>

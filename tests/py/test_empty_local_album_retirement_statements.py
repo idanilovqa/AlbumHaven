@@ -1,13 +1,15 @@
 """How many statements retiring vacated albums costs: one read when no album was emptied, and beyond it only the
-carries of what an emptied album holds. What each statement does is proven on Postgres in the live file."""
+carries of the choices an emptied album holds and the one carry of everything else. What each statement does is proven on Postgres in the live file."""
+import re
+
 import pytest
 
-from music_app.services.empty_local_album_retirement import retire_vacated_local_albums
 from music_app.services import emptied_album_choices
+from music_app.services.empty_local_album_retirement import CARRIED_TABLES, retire_vacated_local_albums
 from music_app.services.emptied_album_choices import KINDS
 
 NO_CHOICE = {"id": 41, "successor_key": "owner::next", **{kind.holds: False for kind in KINDS}}
-NOTHING = {"holds_album_rating": False, "holds_disc_rating": False, "holds_artist_identity": False}
+NOTHING = {"holds_rating": False, "has_successor": False}
 
 
 class _Connection:
@@ -23,12 +25,10 @@ class _Connection:
 @pytest.mark.parametrize(("emptied", "expected"), [
     ([], []),
     ([NOTHING], ["delete from library.local_albums"]),
-    ([{**NOTHING, "holds_artist_identity": True}],
-     ["insert into library.local_album_artist_identities", "delete from library.local_albums"]),
-    ([{**NOTHING, "holds_album_rating": True}],
-     ["select vacated.library_id", "insert into app.album_ratings", "delete from library.local_albums"]),
-    ([NOTHING, {**NOTHING, "holds_disc_rating": True}],
-     ["select vacated.library_id", "insert into app.album_disc_ratings", "delete from library.local_albums"]),
+    ([{**NOTHING, "has_successor": True}], ["with vacated as materialized", "delete from library.local_albums"]),
+    ([{**NOTHING, "holds_rating": True}], ["select vacated.library_id", "delete from library.local_albums"]),
+    ([NOTHING, {"holds_rating": True, "has_successor": True}],
+     ["select vacated.library_id", "with vacated as materialized", "delete from library.local_albums"]),
 ])
 def test_a_retirement_runs_only_the_statements_the_emptied_albums_need(emptied, expected):
     connection = _Connection(emptied)
@@ -42,15 +42,44 @@ def test_a_retirement_runs_only_the_statements_the_emptied_albums_need(emptied, 
     assert all(statement.startswith(start) for statement, start in zip(rest, expected)), rest
 
 
-def test_an_album_that_holds_every_kind_of_choice_costs_twenty_statements_however_many_were_emptied():
-    """The two reads, what is dropped, each kind's carry, the ratings' log and carries, and the delete. An album
+# Every table a move carries, by name: copied row by row, or moved with its rows' ids. A table added to the carry is
+# added here.
+COPIED = ["app.album_ratings", "app.album_disc_ratings", "library.local_album_artist_identities",
+          "library.album_tag_sources", "library.album_page_requests", "library.web_release_pages",
+          "library.album_page_copies", "library.album_research_states", "library.genre_gaps"]
+MOVED = ["library.web_facts", "library.web_facts", "library.research_answers", "library.research_steps"]
+
+
+def test_one_statement_carries_every_carried_table_and_a_retirement_without_choices_takes_five():
+    assert sorted(table.table for table in CARRIED_TABLES if not table.moves) == sorted(COPIED)
+    assert sorted(table.table for table in CARRIED_TABLES if table.moves) == sorted(MOVED)
+
+    connection = _Connection([{"holds_rating": True, "has_successor": True}])
+    retire_vacated_local_albums(connection, [(41, 50)])
+    read, asked, logged, carry, delete = connection.statements
+    assert [statement.split(" ", 1)[0] for statement in (read, asked, logged, carry, delete)] == ["select", "select", "select", "with", "delete"]
+    for table in COPIED:
+        assert carry.count(f"insert into {table} as own (") == 1, table
+    for table in set(MOVED):
+        assert carry.count(f"update {table} carried set ") == MOVED.count(table), table
+    assert len(re.findall(r"carried_\d+ as \(", carry)) == len(COPIED) + len(MOVED), "one step for each table"
+    for other in (read, asked, logged, delete):
+        assert " as own (" not in other and " carried set " not in other
+
+    nothing = _Connection([])
+    retire_vacated_local_albums(nothing, [(41, 50)])
+    assert len(nothing.statements) == 1
+
+
+def test_an_album_that_holds_every_kind_of_choice_costs_nineteen_statements_however_many_were_emptied():
+    """The two reads, what is dropped, each kind's carry, the ratings' log, the one carry of everything else, and the delete. An album
     holds either a release picked by hand or an unlink."""
     everything = {**dict.fromkeys(NO_CHOICE, True), "holds_release_unlink": False, "successor_key": "owner::next"}
     for albums in (1, 25, 250):
         connection = _Connection([dict.fromkeys(NOTHING, True)] * albums,
                                  [{**everything, "id": album} for album in range(albums)])
         retire_vacated_local_albums(connection, [(album, 1000 + album) for album in range(albums)])
-        assert len(connection.statements) == 20
+        assert len(connection.statements) == 19
 
 
 @pytest.mark.parametrize("held", [("holds_chosen_cover",), ("holds_chosen_cover", "holds_additional_artwork")])

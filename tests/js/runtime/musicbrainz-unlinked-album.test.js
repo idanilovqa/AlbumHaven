@@ -38,8 +38,8 @@ function loadContext(item, { saved = 'saved', allowed = true } = {}) {
     fetch: async () => { throw new Error('no request expected'); },
   };
   vm.createContext(context);
-  for (const name of ['markup-format-helpers', 'alert-components', 'compact-data-table', 'utility-list-builders', 'musicbrainz-corrections',
-    'musicbrainz-album-info']) {
+  for (const name of ['markup-format-helpers', 'alert-components', 'compact-data-table', 'album-details-components',
+    'album-research', 'album-page-link', 'utility-list-builders', 'musicbrainz-corrections', 'musicbrainz-album-info']) {
     vm.runInContext(read(`music_app/static/js/runtime/${name}.js`), context);
   }
   // The loaded modules declare these; the fakes stay the ones under test.

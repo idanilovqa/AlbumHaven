@@ -869,9 +869,20 @@ function renderAlbumArtQualityAlert(coverElement, album) {
 
 // One release page's link (the service's icon and name), as under the album art and in a tracklist heading that
 // names a release: the shared external service link, which accepts only the service's own page and turns the
-// Discogs record white on dark themes.
+// Discogs record white on dark themes. A page of any other site (provider "web") goes by the name and icon the
+// server gives it (services/music_sites.py), with a drawn icon where it has none: only an HTTPS page renders.
 function buildAlbumServiceLinkHtml(link) {
   const service = String(link?.provider || '');
+  if (service === 'web') {
+    let url = null;
+    try { url = new URL(String(link?.url || '')); } catch { url = null; }
+    if (!url || url.protocol !== 'https:' || url.username || url.password || !/\./.test(url.hostname)) return '';
+    const name = escapeHtml(String(link.name || '').trim() || url.hostname.replace(/^www\./, ''));
+    const icon = /^\/static\/images\/icons\/[\w.-]+$/.test(link.icon || '')
+      ? `<img class="album-details-service-link__icon" src="${link.icon}" alt="" width="16" height="16">`
+      : ButtonComponent.renderIconSvg('website', { className: 'album-details-service-link__icon' });
+    return `<a class="album-details-service-link album-details-service-link--web" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer" title="${name}">${icon}<span class="album-details-service-link__label">${name}</span></a>`;
+  }
   if (!['discogs', 'musicbrainz'].includes(service) || typeof ButtonComponent === 'undefined') return '';
   return ButtonComponent.renderExternalServiceLink({ service, href: String(link?.url || ''), subject: 'this release' });
 }

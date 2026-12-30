@@ -46,7 +46,8 @@ def copies_sql(asked: str = "asked") -> str:
     ) listed
     cross join lateral (
       select coalesce(json_agg(json_build_object(
-               'id', tracks.id, 'title', tracks.title, 'duration_seconds', tracks.duration_seconds,
+               'id', tracks.id, 'title', tracks.title, 'corrected_title', tracks.corrected_title,
+               'corrected_track_number', tracks.corrected_track_number, 'duration_seconds', tracks.duration_seconds,
                'disc_number', nullif(tracks.disc_number, 0), 'track_number', tracks.track_number, 'artist', artists.name,
                'folder', file.folder, 'image', coalesce(file.image, false), 'format', file.format, 'copy', file.copy)
                order by tracks.id), '[]'::json) as tracks
@@ -83,7 +84,7 @@ def read_one_copy(connection: Any, library_id: int, album_ids: Iterable[int], *,
                   waiting_since: Mapping[int, datetime], refresh_failed: bool) -> dict[int, dict[str, object]]:
     """Each album asked for, by id: ``{id, album_key, title, waits, tracks, copies, unpaired}``, in one statement.
 
-    ``tracks``: one copy's songs, in order, each with its id, title, ``duration_seconds``, ``disc_number``,
+    ``tracks``: one copy's songs, in order, each with its id, title, ``corrected_title``, ``duration_seconds``, ``disc_number``,
     ``track_number``, artist, folder, format and ``image``. ``copies``: a pair for each file of another copy, (that
     file, its song in ``tracks``), as ``fold_copies`` gives them. ``unpaired``: files of another copy that are no song
     of the one kept, and a file of the whole album beside its songs.

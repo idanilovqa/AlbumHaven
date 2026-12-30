@@ -24,7 +24,7 @@ html .utility-modal-body,
 html .utility-tab.is-active,
 html .confirm-modal-dialog,
 html .tag-editor-dialog,
-html .cover-lookup-modal-dialog { background: var(--appearance-panel-background, var(--panel)); }
+html .cover-lookup-modal-dialog { background: var(--appearance-panel-background, var(--panel, #1f2937)); }
 :root[data-appearance-mode='light'] .track-modal-dialog {
   --panel: var(--appearance-card);
   --panel-2: var(--appearance-control);

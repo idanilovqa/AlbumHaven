@@ -1267,6 +1267,71 @@ def test_an_approved_outside_folder_moves_its_files_and_writes_no_tag(monkeypatc
     assert writer.progress()["failed"] == 0
 
 
+# --- A release album research proposes ----------------------------------------------------------------------------
+
+RELEASE_ROW = {**_row("release", "Harbor Lights (1998) · https://musicbrainz.org/release/22222222-2222-4222-8222-222222222222",
+                      current=""), "kind": "research_release"}
+
+
+def test_an_approved_researched_release_is_saved_as_musicbrainz_info_saves_one_before_any_tag(monkeypatch, saves, logged):
+    from music_app.routes import musicbrainz_album_info_asgi as info
+
+    asked = []
+    monkeypatch.setattr(info, "read_album_identity", lambda request, album_key: {"revision": "r1"})
+    monkeypatch.setattr(info, "save_album_identity", lambda request, body: asked.append(
+        (request.state.current_actor.account_id, body)))
+    repository = Repository({"lumor": {**ALBUM, "rows": [RELEASE_ROW, *ALBUM["rows"]]}})
+
+    _run(_writer(monkeypatch, repository), actor_account_id=7, total_rows=4)
+
+    assert asked == [(7, {"album_key": "lumor", "revision": "r1",
+                          "reference": "https://musicbrainz.org/release/22222222-2222-4222-8222-222222222222"})]
+    # Its other rows compare it with the release it leaves: none is written in this run.
+    assert saves == [] and repository.refreshed == [[5]] and [event for event, *_ in logged] == ["musicbrainz_correction"]
+
+
+def test_a_release_found_by_sound_is_never_saved_as_a_researched_one(monkeypatch, saves, logged):
+    from music_app.routes import musicbrainz_album_info_asgi as info
+
+    asked = []
+    monkeypatch.setattr(info, "read_album_identity", lambda request, album_key: {"revision": "r1"})
+    monkeypatch.setattr(info, "save_album_identity", lambda request, body: asked.append(body["reference"]))
+    heard = {**_row("release", "33333333-3333-4333-8333-333333333333", current=""), "kind": "sound_release"}
+
+    # Both rows on one album, the one found by sound first: the researched one alone is saved.
+    _run(_writer(monkeypatch, Repository({"lumor": {**ALBUM, "rows": [heard, RELEASE_ROW]}})), actor_account_id=7,
+         total_rows=2)
+    assert asked == ["https://musicbrainz.org/release/22222222-2222-4222-8222-222222222222"]
+
+    # The one found by sound alone: nothing is saved as the album's release, and no tag is written for it.
+    del asked[:]
+    _run(_writer(monkeypatch, Repository({"lumor": {**ALBUM, "rows": [heard]}})), actor_account_id=7, total_rows=1)
+    assert asked == [] and saves == []
+
+
+def test_a_researched_release_that_is_refused_fails_the_album_with_the_reason(monkeypatch, saves, logged):
+    from fastapi import HTTPException
+
+    from music_app.routes import musicbrainz_album_info_asgi as info
+
+    def refuse(request, body):
+        raise HTTPException(409, "This album changed, so nothing was saved.")
+
+    monkeypatch.setattr(info, "read_album_identity", lambda request, album_key: {"revision": "r1"})
+    monkeypatch.setattr(info, "save_album_identity", refuse)
+    writer = _writer(monkeypatch, Repository({"lumor": {**ALBUM, "rows": [RELEASE_ROW]}}))
+
+    _run(writer, actor_account_id=7, total_rows=1)
+
+    assert writer.progress()["failed"] == 1 and saves == []
+    assert [(event, entry["reason"]) for event, _album, entry in logged] == [
+        ("musicbrainz_write_failed", "This album changed, so nothing was saved.")]
+
+
+def test_picked_tag_rows_leave_a_researched_release_waiting():
+    assert album_updates({**ALBUM, "rows": [RELEASE_ROW, *ALBUM["rows"]]}) == album_updates(ALBUM)
+
+
 @pytest.mark.parametrize(("field", "kind", "step", "when"), [("split", "one_file_split", "split", "before"),
                                                        ("cue", "one_file_cue", "cue", "before"),
                                                        ("split", "one_file_split", "split", "during")])

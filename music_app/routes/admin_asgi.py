@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime, timezone
+from decimal import Decimal
 from inspect import isawaitable
 from pathlib import Path
 import threading
@@ -136,6 +138,202 @@ async def admin_server(request: Request) -> Response:
         allowed_actions=_allowed_actions(request),
         can_browse_server_folders=_can_browse_server_folders(request),
     )
+
+
+@router.get("/admin/server/album-research")
+def get_album_research_spending(request: Request) -> Response:
+    """Whether AI is on and may start runs by itself, each key's spending this month and why it rests, what waits, what each
+    run would cost, each switch's first run and the approved runs. Never the key."""
+    from music_app.services.ai_first_runs import FirstRuns
+    from music_app.services.ai_notices import AiNotices
+    from music_app.services.ai_runs import AiRuns, starts_by_itself
+    from music_app.services.album_research_keys import MONTHLY_CAP_USD, PROVIDER_LABELS, configured_keys
+    from music_app.services.album_research_ledger_postgres import ResearchLedger
+    from music_app.services.album_research_postgres import AlbumResearchPostgresRepository
+    from music_app.services.album_research_runs import run_plans
+
+    config = _app_config(request)
+    try:
+        keys = tuple(configured_keys(config).values())
+        now = datetime.now(timezone.utc)
+        ledger, runs = ResearchLedger(config), AiRuns(config)
+        months = ledger.month(keys, now=now) if keys else []
+        notices = AiNotices(config).open(None, now=now)
+        settings = AlbumResearchPostgresRepository(config).settings()
+        plans, enabled, recent, first = run_plans(settings, ledger, config), runs.enabled(), runs.recent(), FirstRuns(config).states()
+    except Exception:
+        return JSONResponse({"detail": "Album research spending is temporarily unavailable."}, status_code=503)
+    shown = {name: settings[name] for name in ("unmatched", "doubtful_matches", "extra_tracks", "second_search", "genres", "genres_checking", "genres_checked",
+                                               "genres_waiting", "groups", "free_waiting", "without_lengths", "discogs_matched", "discogs_open", "page_lists")}
+    return JSONResponse({**shown, "enabled": enabled, "automatic": starts_by_itself(config), "first_runs": first, "plans": plans, "runs": [{
+        "kind": run["kind"], "state": run["state"], "item_limit": run["item_limit"], "items": run["items"], "finished": run["finished"],
+        "cost_limit_usd": float(run["cost_limit_usd"]), "used_usd": float(run["used_usd"]), "held_usd": float(run["held_usd"])} for run in recent],
+        "notices": [notice["message"] for notice in notices], "cap_usd": float(MONTHLY_CAP_USD), "keys": [{
+            "name": f"{PROVIDER_LABELS[key['provider']]} key {key['slot']}", "spent_usd": float(key["spent_usd"]),
+            "call_count": key["call_count"], "paused_reason": key["paused_reason"],
+            "paused_until": key["paused_until"].isoformat() if key["paused_until"] else None} for key in months]})
+
+
+@router.get("/admin/server/album-research/steps")
+def get_album_research_steps(request: Request) -> Response:
+    """What the questions about one album did on the web, by its key: each search with the links it returned, and each
+    page with whether it opened. Addresses only."""
+    from music_app.services.album_research_postgres import AlbumResearchPostgresRepository
+
+    album_key = request.query_params.get("album_key", "")
+    if not 0 < len(album_key) <= 2_048:
+        return JSONResponse({"detail": "Name one album by its key."}, status_code=400)
+    try:
+        steps = AlbumResearchPostgresRepository(_app_config(request)).steps(album_key)
+    except Exception:
+        return JSONResponse({"detail": "Album research is temporarily unavailable."}, status_code=503)
+    return JSONResponse({"steps": [{**step, "asked_at": step["asked_at"].isoformat()} for step in steps]})
+
+
+@router.put("/admin/server/album-research")
+async def update_album_research(request: Request) -> Response:
+    """``enabled``: whether AI may be used at all; ``second_search``: whether a stronger model searches again after a first
+    look that found no proof; the others: which groups a run covers. Turning a group or AI on schedules the group's first
+    run where the server lets runs start by themselves (``ai_first_runs``), and turning it off ends that run."""
+    from music_app.services.ai_first_runs import FIRST_KINDS, on_switch
+    from music_app.services.ai_runs import AiRuns
+    from music_app.services.album_research_postgres import AlbumResearchPostgresRepository
+    from music_app.services.album_research_runs import payable_groups
+
+    payload = await _bounded_json_object(request)
+    if payload is None or not payload or not payload.keys() <= {"enabled", "unmatched", "doubtful_matches", "extra_tracks", "second_search", "genres"} \
+            or "enabled" in payload and len(payload) > 1 or not all(isinstance(value, bool) for value in payload.values()):
+        return JSONResponse({"detail": "Album research request was invalid."}, status_code=400)
+    config = _app_config(request)
+    now, account_id = datetime.now(timezone.utc), request.state.current_actor.account_id
+
+    def save() -> None:
+        payable = payable_groups(config)
+        before = [statement for name, on in payload.items() if name == "enabled" or name in FIRST_KINDS
+                  for statement in on_switch(name, on, config, payable=payable, account_id=account_id, now=now)]
+        if "enabled" in payload:
+            AiRuns(config).switch(payload["enabled"], before=before)
+        else:
+            AlbumResearchPostgresRepository(config).save_settings(**payload, before=before)
+    try:
+        await run_in_threadpool(save)
+    except Exception:
+        return JSONResponse({"detail": "The album research setting could not be saved."}, status_code=503)
+    return JSONResponse(payload)
+
+
+@router.post("/admin/server/ai-runs")
+async def start_ai_run(request: Request) -> Response:
+    """Approves one run: its kind, how many albums (or tags) at most, and the most it may cost in USD."""
+    from music_app.services.ai_runs import AiRuns
+    from music_app.services.album_research_postgres import AlbumResearchPostgresRepository
+    from music_app.services.album_research_runs import KINDS, least_limit_usd, run_items
+
+    payload = await _bounded_json_object(request)
+    kind, items, cost = ((payload or {}).get(name) for name in ("kind", "item_limit", "cost_limit_usd"))
+    if payload is None or set(payload) != {"kind", "item_limit", "cost_limit_usd"} or not isinstance(kind, str) or kind not in KINDS \
+            or type(items) is not int or type(cost) is not int or not 0 < items <= 100_000 or not 0 < cost <= 10_000:
+        return JSONResponse({"detail": "The number of albums and the cost limit must be whole numbers above zero."}, status_code=400)
+    config = _app_config(request)
+    try:
+        least = await run_in_threadpool(least_limit_usd, kind, config)
+        if least is None:
+            return JSONResponse({"detail": "There is no API key for this run."}, status_code=409)
+        if cost < least:
+            return JSONResponse({"detail": f"The cost limit must be at least ${least}: one question can cost that much."}, status_code=400)
+        started = await run_in_threadpool(
+            AiRuns(config).start, kind, item_limit=items, cost_limit_usd=Decimal(cost),
+            account_id=request.state.current_actor.account_id, items=run_items(kind, AlbumResearchPostgresRepository(config)))
+    except Exception:
+        return JSONResponse({"detail": "The run could not be started."}, status_code=503)
+    if started is None:
+        return JSONResponse({"detail": "Nothing was started: AI is off, such a run is going on, nothing waits, or this server starts no research by itself."}, status_code=409)
+    return JSONResponse(payload)
+
+
+@router.post("/admin/server/ai-first-runs")
+async def start_first_ai_run(request: Request) -> Response:
+    """'Start now': the first run of one switch, or what is left of it, starts at the worker's next look."""
+    from music_app.services.ai_first_runs import FIRST_KINDS, FirstRuns
+    from music_app.services.album_research_runs import payable_groups
+
+    payload = await _bounded_json_object(request)
+    group = (payload or {}).get("group")
+    if not isinstance(group, str) or group not in FIRST_KINDS or set(payload) != {"group"}:
+        return JSONResponse({"detail": "Album research request was invalid."}, status_code=400)
+    config, account_id = _app_config(request), request.state.current_actor.account_id
+    try:
+        started = await run_in_threadpool(lambda: group in payable_groups(config) and FirstRuns(config).start_now(
+            group, account_id=account_id, now=datetime.now(timezone.utc)))
+    except Exception:
+        return JSONResponse({"detail": "The search could not be started."}, status_code=503)
+    if not started:
+        return JSONResponse({"detail": "Nothing was started: this server starts no research by itself, there is no API key, or the search is off, going on or finished."},
+                            status_code=409)
+    return JSONResponse(payload)
+
+
+@router.post("/admin/server/album-research/free-steps")
+async def search_free_steps_again(request: Request) -> Response:
+    """'Repeat free searches': every album without a match goes through the steps that cost nothing once more."""
+    from music_app.services.album_research_postgres import AlbumResearchPostgresRepository
+
+    config = _app_config(request)
+    try:
+        albums = await run_in_threadpool(lambda: AlbumResearchPostgresRepository(config).search_free_again())
+    except Exception:
+        return JSONResponse({"detail": "The free searches could not be started again."}, status_code=503)
+    return JSONResponse({"albums": albums})
+
+
+@router.post("/admin/server/album-research/page-lists/try-again")
+async def try_page_list_again(request: Request) -> Response:
+    """'Try again': a site that stayed left out after its refusals is asked for one page more."""
+    from music_app.services.album_page_lists import PAGE_LISTS
+    from music_app.services.album_page_lists_postgres import AlbumPageListStore
+
+    payload = await _bounded_json_object(request)
+    site = payload.get("site") if isinstance(payload, dict) else None
+    if site not in PAGE_LISTS:
+        return JSONResponse({"detail": "Name a site whose list is kept here."}, status_code=400)
+    database_url = str(_app_config(request)["ALBUM_HAVEN_APP_DATABASE_URL"])
+    try:
+        tried = await run_in_threadpool(lambda: AlbumPageListStore(database_url).try_again(site))
+    except Exception:
+        return JSONResponse({"detail": "The site could not be tried again."}, status_code=503)
+    return JSONResponse({"site": site, "tried": tried})
+
+
+@router.post("/admin/server/ai-runs/stop")
+async def stop_ai_run(request: Request) -> Response:
+    """Ends the running run of one kind: the question being asked is its last."""
+    from music_app.services.ai_runs import AiRuns
+    from music_app.services.album_research_runs import KINDS
+
+    payload = await _bounded_json_object(request)
+    if payload is None or set(payload) != {"kind"} or not isinstance(payload["kind"], str) or payload["kind"] not in KINDS:
+        return JSONResponse({"detail": "Album research request was invalid."}, status_code=400)
+    try:
+        await run_in_threadpool(AiRuns(_app_config(request)).stop, payload["kind"])
+    except Exception:
+        return JSONResponse({"detail": "The run could not be stopped."}, status_code=503)
+    return JSONResponse(payload)
+
+
+@router.post("/admin/server/ai-notices/seen")
+async def see_ai_notice(request: Request) -> Response:
+    """This admin was shown the notice's pop-up: no later page shows it again."""
+    from music_app.services.ai_notices import AiNotices
+
+    payload = await _bounded_json_object(request)
+    key = (payload or {}).get("key")
+    if not isinstance(key, str) or not 0 < len(key) <= 64 or set(payload) != {"key"}:
+        return JSONResponse({"detail": "AI notice request was invalid."}, status_code=400)
+    try:
+        await run_in_threadpool(AiNotices(_app_config(request)).mark_seen, key, request.state.current_actor.account_id)
+    except Exception:
+        return JSONResponse({"detail": "The AI notice could not be saved."}, status_code=503)
+    return JSONResponse(payload)
 
 
 @router.get("/admin/server/library-watch-recovery")

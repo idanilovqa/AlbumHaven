@@ -208,6 +208,36 @@ test('Album Details link row shows only known Discogs and MusicBrainz release pa
   assert.equal(context.buildAlbumServiceLinksHtml([]), '', 'no known release page, no link row');
 });
 
+test('any other site has one badge that goes by the name of the site, and only a plain https page gets it', () => {
+  const context = vm.createContext({ URL, ButtonComponent: require(path.join(runtimeRoot, '..', 'button-component.js')),
+    escapeHtml: value => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;') });
+  vm.runInContext(read('album-details-components.js'), context);
+  const web = (url, name) => context.buildAlbumServiceLinkHtml({ provider: 'web', url, name });
+
+  for (const [url, name, shown] of [
+    ['https://www.metal-archives.com/albums/1', 'Metal Archives', 'Metal Archives'],
+    ['https://amberline.bandcamp.com/album/x', 'Bandcamp', 'Bandcamp'],
+    ['https://www.tapes.example/x', '', 'tapes.example'],
+    ['https://tapes.example/x', '<b>"', '&lt;b>&quot;'],
+  ]) {
+    const html = web(url, name);
+    assert.ok(html.includes(`<span class="album-details-service-link__label">${shown}</span>`), html);
+    assert.ok(html.includes(`title="${shown}"`));
+    assert.match(html, /target="_blank" rel="noopener noreferrer"/);
+    assert.match(html, /<svg class="ui-icon album-details-service-link__icon"/);
+  }
+  const known = context.buildAlbumServiceLinkHtml({ provider: 'web', url: 'https://metal-archives.com/a', name: 'Metal Archives',
+    icon: '/static/images/icons/metalarchives-favicon-16.png' });
+  assert.match(known, /<img class="album-details-service-link__icon" src="\/static\/images\/icons\/metalarchives-favicon-16\.png" alt=""/);
+  assert.match(known, /__label">Metal Archives</);
+  for (const icon of ['https://tapes.example/favicon.ico', '/static/images/icons/../x.png', '" onerror="x']) {
+    assert.doesNotMatch(context.buildAlbumServiceLinkHtml({ provider: 'web', url: 'https://tapes.example/a', icon }), /<img/);
+  }
+  for (const url of ['http://tapes.example/x', 'javascript:alert(1)', 'https://user:pass@tapes.example/x', '', null]) {
+    assert.equal(web(url, 'Tapes'), '', String(url));
+  }
+});
+
 test('AlbumTrackTable renders a sub-section as a shaded row where its tracks start', () => {
   const context = vm.createContext({ escapeHtml: (value) => String(value ?? ''), ButtonComponent: require(path.join(runtimeRoot, '..', 'button-component.js')) });
   vm.runInContext(read('compact-data-table.js'), context);

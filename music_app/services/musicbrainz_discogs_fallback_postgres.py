@@ -319,7 +319,8 @@ _RECORD = _active_library_cte() + """
     ), cleared_flag as (
       delete from library.musicbrainz_contribution_flags flags using job
       where flags.library_id = job.library_id and flags.local_artist_id = job.local_artist_id
-        and flags.target_kind = 'artist' and flags.source = 'automatic' and not %(remote_info_needed)s
+        and flags.target_kind = 'artist' and flags.source = 'automatic'
+        and flags.reason = 'missing_from_musicbrainz' and not %(remote_info_needed)s
       returning 1
     ), raised_flag as (
       -- "MBID: Remote info update needed": an artist MusicBrainz still lacks.
@@ -328,7 +329,7 @@ _RECORD = _active_library_cte() + """
       select job.library_id, 'artist', job.local_artist_id, 'automatic', 'missing_from_musicbrainz',
              %(observed_at)s, %(observed_at)s
       from job where %(remote_info_needed)s
-      on conflict (library_id, local_artist_id, source) where target_kind = 'artist' do nothing
+      on conflict (library_id, local_artist_id, source, reason) where target_kind = 'artist' do nothing
       returning 1
     ), requeued as (
       -- Discogs led to MusicBrainz artists: match this artist again with them as hints.

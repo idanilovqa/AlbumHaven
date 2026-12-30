@@ -1200,6 +1200,12 @@ refresh, which reads the stored type once, where it locks it, and marks a matche
 by that same read. The foreign key of `library_id` goes: the album's own row already ties the type to its library.
 Rollback: create the refresh again as 0606 has it and its trigger function as 0600 has it.
 
+## 0608: changed Discogs releases matched once
+
+Migration `0608_match_changed_discogs_releases_once.sql` replaces the trigger function of 0600 that refreshes album types
+after an update of Discogs releases, and changes no stored row. It matches a statement's old rows with its new ones by a
+full join, which costs the same whatever the session updated before. Rollback: create the function again as 0600 has it.
+
 ## 0659: an album's Contribute items with fewer reads
 
 Migration `0659_read_an_albums_contributions_once.sql` replaces the album refresh of 0657 and its trigger of 0650 and

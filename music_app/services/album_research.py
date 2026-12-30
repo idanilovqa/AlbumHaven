@@ -46,6 +46,7 @@ from music_app.services.album_wikipedia import WikipediaLook
 from music_app.services.album_youtube import YouTubeLook, YouTubePause
 from music_app.services.music_sites import site_badge
 from music_app.services.musicbrainz_album_info import verify_reference
+from music_app.services.musicbrainz_unlink_rules import refuses
 from music_app.services.pictures_kept_from_ai import kept_from_ai
 
 _LOGGER = logging.getLogger(__name__)
@@ -184,7 +185,7 @@ class AlbumResearchProcessor:
     # --- Albums ---
 
     def _album(self, entry: Mapping[str, object]) -> None:
-        album = self._repository.album(int(entry["library_id"]), str(entry["album_key"]))
+        album = self._without_refused_release(self._repository.album(int(entry["library_id"]), str(entry["album_key"])))
         if album is None:
             return
         if album["waits_for"] == COPIES:  # It has no track list to compare yet.
@@ -314,6 +315,12 @@ class AlbumResearchProcessor:
             raise
         self._keep_artist_answer(earlier, artist)
 
+    def _without_refused_release(self, album: Mapping[str, object] | None) -> Mapping[str, object] | None:
+        """The album with the pages of the one release it refuses among those refused: MusicBrainz' own and those it links."""
+        mbid = album and album.get("unlinked_release_mbid")
+        return {**album, "rejected": [*album["rejected"], f"https://musicbrainz.org/release/{mbid}", *self._links("release", mbid).addresses]} \
+            if mbid else album
+
     def _question_of(self, album: Mapping[str, object]) -> tuple[dict[str, object], dict[str, object] | None, dict[str, object] | None, list]:
         """The album with its artist's names on MusicBrainz, the release it was matched to, the same as the checks compare it,
         and the tracks that release lacks."""
@@ -386,7 +393,8 @@ class AlbumResearchProcessor:
         if entry is None:
             return None
         try:
-            album = self._repository.album(int(entry["library_id"]), str(entry["album_key"]), waits_for_copies=False)
+            album = self._without_refused_release(
+                self._repository.album(int(entry["library_id"]), str(entry["album_key"]), waits_for_copies=False))
             # Matched, changed or unlinked since: it is another question, or none.
             current = bool(album and album["priority"] == 1 and album["signature"] == entry["evidence_signature"])
             of_artist = self._links("artist", album["artist_mbid"]) if current else None
@@ -646,11 +654,11 @@ class AlbumResearchProcessor:
         return links
 
     def _release(self, url: str, album: Mapping[str, object]) -> dict[str, object] | None:
-        """A MusicBrainz release looked up for the album by the same check a typed address gets."""
+        """A MusicBrainz release looked up for the album by the same check a typed address gets; None for the one it refuses."""
         found = self._patiently(lambda: verify_reference(url, client=self._musicbrainz, album=dict(album)),
                                 lambda answer: answer["status"] != "unavailable")
         release = found.get("release") if found["status"] == "ok" else None
-        if not release:
+        if not release or refuses(album, found["decision"]):
             return None
         return {"mbid": found["decision"]["release_mbid"], "group": found["decision"]["release_group_mbid"],
                 "title": release["title"] or found["title"],

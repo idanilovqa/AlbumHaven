@@ -5,6 +5,8 @@ const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 const root = path.join(__dirname, '..', '..');
+// What the Edits Queue says for as long as any part of it is still being read.
+const LOADING_TEXT = 'Loading the Edits Queue…';
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
 const indexTemplate = read('music_app/templates/index.html');
 // The page's own stylesheets, after the shared ones its partials link first.
@@ -1574,6 +1576,57 @@ for (const { name, viewport } of [{ name: 'a desktop', viewport: { width: 1440, 
   });
 }
 
+// Many releases listed, saved one after another: each says "Saving" over its own row. Nothing else is drawn again or
+// moves, and no step holds the page up.
+test('EQ-SOUND: "Saving" passing over the rows of a long queue touches only the row it stands on, with no long task', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await page.evaluate(async () => {
+    document.querySelector('.utility-modal-dialog').style.height = '800px';
+    document.querySelector('.utility-modal-body').style.height = '100%';
+    const album = (key, row) => ({ album_key: key, album_title: key, artist_name: 'Glass Orchard', track_count: 5, rows: [row] });
+    const many = (count, build) => Array.from({ length: count }, (_, index) => build(index));
+    const sounds = many(1000, (index) => album(`sound ${index}`, { field: 'release', disc_number: 0, track_number: 0, mode: 'review',
+      current_value: '', state: 'approved', kind: 'sound_release', proposed_value: '33333333-3333-4333-8333-333333333333',
+      sound: { title: 'Harbour Glass', agreeing: 4, songs: 5 } }));
+    const songs = many(1000, (index) => album(`case ${index}`, { field: 'title', disc_number: 1, track_number: 1, track_title: `song ${index}`,
+      current_value: `song ${index}`, proposed_value: `Song ${index}`, kind: 'case', mode: 'auto', state: 'applied' }));
+    const kinds = (kind) => [{ kind, albums: 1000, rows: 1000 }];
+    window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ write_count: 0, settings: {}, sections: {
+      review: { kinds: kinds('sound_release'), pages: { sound_release: { albums: sounds, next_after: null } } },
+      applied: { kinds: kinds('case'), pages: { case: { albums: songs, next_after: null } } } } }) });
+    Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
+    await loadUtilityEditsQueue(true);
+  });
+  const rows = page.locator('#edits-queue-sound_release [data-edits-queue-row]');
+  await expect(rows.nth(9)).toBeVisible();
+  await settleFrames(page);
+  const ids = await rows.evaluateAll((nodes) => nodes.slice(0, 10).map((node) => node.dataset.editsQueueRow));
+  const boxes = () => page.evaluate(() => [...document.querySelectorAll('[data-edits-queue-row], [data-edits-queue-row] [role="cell"]')]
+    .map((node) => JSON.stringify(node.getBoundingClientRect())));
+  const before = await boxes();
+  const stop = await watchOtherRows(page, ids);
+  const longTasks = await page.evaluate(async () => {
+    const seen = [];
+    const observer = new PerformanceObserver((list) => seen.push(...list.getEntries().map((entry) => Math.round(entry.duration))));
+    observer.observe({ type: 'longtask' });
+    const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    for (let index = 0; index < 10; index += 1) {
+      followEditsQueueSoundReleases(new Map([[`sound ${index - 1}`, 'held'], [`sound ${index}`, 'saving']]));
+      await frames();
+      const over = [...document.querySelectorAll('[data-cdt-busy-label]')].map((row) => row.textContent);
+      if (over.length !== 1 || !over[0].includes(`sound ${index}`)) throw new Error(`"Saving" stands over ${JSON.stringify(over)}, not sound ${index}`);
+    }
+    seen.push(...observer.takeRecords().map((entry) => Math.round(entry.duration)));
+    observer.disconnect();
+    return seen;
+  });
+  const others = await stop();
+  expect(others.rows, 'other rows are on the page').toBeGreaterThan(5);
+  expect(others.changed).toEqual([]);
+  expect(await boxes(), 'no row or cell moved or changed its size').toEqual(before);
+  expect(longTasks, 'tasks of 50 ms or more').toEqual([]);
+});
+
 // The end of a long kind and the headings of the kinds below it can be on screen together; the long kind reads on
 // there. Its next page arriving, and a kind below closing or opening (alone, or as a page arrives), leave the rows
 // above where they are: each is watched every frame, so the step that moves them is the one named.
@@ -1947,7 +2000,7 @@ for (const [name, viewport] of VIEWPORTS) {
     await opened.locator('summary').click();
     await expect(opened.getByRole('button', { name: 'Try again' })).toBeVisible({ timeout: 10_000 });
     expect(await page.evaluate(() => window.toasts)).toEqual([]);
-    await expect(opened.getByText('Loading…')).toBeHidden();
+    await expect(opened.getByText(LOADING_TEXT)).toBeHidden();
     await opened.getByRole('button', { name: 'Try again' }).click();
     await expect(opened.locator('[data-edits-queue-row]')).toHaveCount(6);
     await expect(opened.getByRole('button', { name: 'Try again' })).toHaveCount(0);
@@ -2148,7 +2201,7 @@ test('EQ-READS: a kind whose rows came while the scroll bar was held is listed w
   const before = await length();
   await page.evaluate(() => { queueScroller.scrollTop = queueScroller.scrollHeight; });
   await expect(kindGroup(page, last).locator('[data-edits-queue-row]'), 'reached, it lists its rows').toHaveCount(6);
-  await expect(kindGroup(page, last).getByText('Loading…')).toHaveCount(0);
+  await expect(kindGroup(page, last).getByText(LOADING_TEXT)).toHaveCount(0);
   expect(await barHeld(), 'still held').toBe(true);
   await settleFrames(page);
   expect(await length(), 'the queue keeps its length under the held bar, so the bar does not move').toBe(before);
@@ -2209,7 +2262,7 @@ test('EQ-READS: the last kind listed under a bar held at the end of the queue le
   const rows = kindGroup(page, 'sequence_title').locator('[data-edits-queue-row]');
   await expect(rows, 'read, and not reached yet').toHaveCount(0);
 
-  // Its rows take the place of "Loading…" with the queue at its end: the browser must find no moment to scroll it back.
+  // Its rows take the place of the loading line with the queue at its end: the browser must find no moment to scroll it back.
   const at = await page.evaluate(() => { queueScroller.scrollTop = queueScroller.scrollHeight; return Math.round(queueScroller.scrollTop); });
   await expect(rows.first()).toBeAttached();
   await settleFrames(page);
@@ -2475,6 +2528,59 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
   });
   const { primary, selected } = await colours('#on-off-switch .ui-text-switch__option--off[aria-pressed="true"]');
   expect(selected, 'an On/Off switch shows Off neutral').not.toBe(primary);
+});
+
+for (const modifier of ['Shift', 'ControlOrMeta']) {
+  test(`a row selected with ${modifier} held shows its selection alone, with no frame around it; the keyboard still draws its own`, async ({ page }) => {
+    await mount(page);
+    await showQueue(page);
+    const [first, second] = [listedRow(page, 'Copper Hills'), listedRow(page, 'Night Ferry', 'Quay Choir')];
+    await holdRow(page, first);
+    await second.locator('[data-cdt-column="field"]').click({ position: { x: 4, y: 8 }, modifiers: [modifier] });
+    for (const row of [first, second]) {
+      await expect(row).toHaveClass(/album-track-table__row--selected/);
+      await expect(row).toHaveCSS('outline-style', 'none');
+    }
+    // Tab goes on into the row and Shift+Tab back to it: the keyboard's place shows.
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Shift+Tab');
+    const framed = await page.evaluate(() => {
+      const row = document.activeElement.closest('[data-edits-queue-row]');
+      return row && getComputedStyle(row).outlineStyle !== 'none';
+    });
+    expect(framed, 'the keyboard\'s own frame').toBe(true);
+  });
+}
+
+test('a solid button keeps its colour under the pointer and glows', async ({ page }) => {
+  await mount(page);
+  // The app loads the buttons' style sheet after the page's own ones (appearance-bootstrap.html); `mount` loads it first.
+  await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
+  await showQueue(page);
+  const solid = page.locator('#utility-problematic-detail .ui-button--primary:not(:disabled)').filter({ visible: true });
+  const count = await solid.count();
+  expect(count, 'solid buttons in the queue').toBeGreaterThan(0);
+  // The colour as drawn, in 0 to 255, however the style sheet names it.
+  const look = (button) => button.evaluate((node) => {
+    const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    canvas.fillStyle = getComputedStyle(node).backgroundColor;
+    canvas.fillRect(0, 0, 1, 1);
+    return { colour: [...canvas.getImageData(0, 0, 1, 1).data], shadow: getComputedStyle(node).boxShadow };
+  });
+  for (let index = 0; index < count; index += 1) {
+    const button = solid.nth(index);
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(250);
+    const plain = await look(button);
+    await button.hover();
+    await page.waitForTimeout(250);
+    const under = await look(button);
+    expect(under.colour[3], 'as solid as before').toBe(255);
+    // A little lighter at most: 12 percent of white moves no channel further than 31.
+    for (const channel of [0, 1, 2]) expect(Math.abs(under.colour[channel] - plain.colour[channel])).toBeLessThanOrEqual(31);
+    expect(plain.shadow).toBe('none');
+    expect(under.shadow, 'it glows').toMatch(/\b0px 0px [1-9]\d*px/);
+  }
 });
 
 // Redo of an undone change, in the queue and in Problematic Files.
@@ -3292,6 +3398,23 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect(queueRows(page)).toHaveCount(6);
   });
 }
+
+test('EQ-FILTER: while its numbers are being read the menu says the same as the queue does while it opens', async ({ page }) => {
+  await mount(page);
+  await readFilteredQueue(page);
+  await page.evaluate(() => {
+    const read = window.fetch;
+    window.fetch = async (url, options) => {
+      if (String(url).includes('/edits/filter')) await new Promise((resolve) => { window.letNumbers = resolve; });
+      return read(url, options);
+    };
+  });
+  await page.getByRole('button', { name: 'Filters' }).click();
+  await expect(filterMenu(page)).toHaveText(LOADING_TEXT);
+  await page.evaluate(() => window.letNumbers());
+  await expect(filterMenu(page).getByRole('option').first()).toBeVisible();
+  await expect(filterMenu(page)).not.toContainText('Loading');
+});
 
 test('EQ-FILTER: while the changes are still being counted the menu says so and shows no number', async ({ page }) => {
   await mount(page);

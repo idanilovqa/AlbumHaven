@@ -15,7 +15,7 @@
 
 -- "selected" are albums to look up; "known" are albums the caller has just read and whose key cannot change before it
 -- commits: [{id, library_id, album_key, artist_id, title, artist, decision}], artist null where no correction names one,
--- decision being the album's stored MusicBrainz decision, or left out where it has yet to be read.
+-- decision being the album's stored MusicBrainz decision, or null where it has yet to be read.
 create or replace function library.refresh_known_album_contributions(selected bigint[], known jsonb)
 returns void language plpgsql security definer set search_path = pg_catalog as $$
 begin
@@ -135,6 +135,8 @@ declare
   ids bigint[];
   library_ids bigint[];
   album_keys text[];
+  -- The MusicBrainz decision of each, where that is what changed.
+  decisions jsonb[];
   known jsonb;
 begin
   -- Each branch names only the transition tables its own trigger has, and the columns its own table has.
@@ -146,23 +148,34 @@ begin
     end if;
     return null;
   end if;
-  if tg_op = 'INSERT' then
+  -- The old rows are matched with the new ones by a full join: a session keeps the plan of its first call, and another
+  -- join planned for one row compares each old row with each new one from then on. A row whose album got another key
+  -- comes twice: the new key as an answer that came, the old one as nulls, which name no album below.
+  if tg_op = 'INSERT' and tg_table_name = 'local_album_musicbrainz_releases' then
+    select array_agg(new_rows.library_id), array_agg(new_rows.album_key),
+           array_agg(jsonb_build_object('state', new_rows.state, 'release_group_mbid', new_rows.release_group_mbid,
+                                        'release_mbid', new_rows.release_mbid))
+    into library_ids, album_keys, decisions from new_rows;
+  elsif tg_op = 'INSERT' then
     select array_agg(new_rows.library_id), array_agg(new_rows.album_key) into library_ids, album_keys from new_rows;
   elsif tg_table_name = 'local_album_musicbrainz_releases' then
-    select array_agg(new_rows.library_id), array_agg(new_rows.album_key) into library_ids, album_keys
-    from new_rows left join old_rows using (library_id, album_key)
+    select array_agg(new_rows.library_id), array_agg(new_rows.album_key),
+           array_agg(jsonb_build_object('state', new_rows.state, 'release_group_mbid', new_rows.release_group_mbid,
+                                        'release_mbid', new_rows.release_mbid))
+    into library_ids, album_keys, decisions
+    from new_rows full join old_rows using (library_id, album_key)
     where old_rows.album_key is null
        or (old_rows.state, old_rows.release_group_mbid, old_rows.release_mbid)
           is distinct from (new_rows.state, new_rows.release_group_mbid, new_rows.release_mbid);
   elsif tg_table_name = 'local_album_discogs_lookups' then
     select array_agg(new_rows.library_id), array_agg(new_rows.album_key) into library_ids, album_keys
-    from new_rows left join old_rows using (library_id, album_key)
+    from new_rows full join old_rows using (library_id, album_key)
     where old_rows.album_key is null
        or (old_rows.state, old_rows.discogs_release_id, old_rows.mb_needs_update is null)
           is distinct from (new_rows.state, new_rows.discogs_release_id, new_rows.mb_needs_update is null);
   elsif tg_table_name = 'local_album_discogs_editions' then
     select array_agg(new_rows.library_id), array_agg(new_rows.album_key) into library_ids, album_keys
-    from new_rows left join old_rows using (library_id, album_key)
+    from new_rows full join old_rows using (library_id, album_key)
     where old_rows.album_key is null
        or (old_rows.state, old_rows.discogs_release_id, old_rows.fit, old_rows.discogs_lacks, old_rows.search_outdated,
            old_rows.not_on_discogs)
@@ -171,30 +184,19 @@ begin
            new_rows.not_on_discogs);
   else
     select array_agg(new_rows.library_id), array_agg(new_rows.album_key) into library_ids, album_keys
-    from new_rows left join old_rows using (library_id, album_key)
+    from new_rows full join old_rows using (library_id, album_key)
     where old_rows.album_key is null or old_rows.discogs_release_id is distinct from new_rows.discogs_release_id;
   end if;
   if album_keys is null then
     return null;
   end if;
-  if tg_table_name = 'local_album_musicbrainz_releases' then
-    select jsonb_agg(jsonb_build_object(
-      'id', albums.id, 'library_id', albums.library_id, 'album_key', albums.album_key, 'artist_id', albums.artist_id,
-      'title', coalesce(albums.corrected_title, albums.title), 'artist', albums.corrected_album_artist,
-      'decision', jsonb_build_object('state', new_rows.state, 'release_group_mbid', new_rows.release_group_mbid,
-                                     'release_mbid', new_rows.release_mbid)))
-    into known
-    from unnest(library_ids, album_keys) changed(library_id, album_key)
-    join library.local_albums albums using (library_id, album_key)
-    join new_rows using (library_id, album_key);
-  else
-    select jsonb_agg(jsonb_build_object(
-      'id', albums.id, 'library_id', albums.library_id, 'album_key', albums.album_key, 'artist_id', albums.artist_id,
-      'title', coalesce(albums.corrected_title, albums.title), 'artist', albums.corrected_album_artist))
-    into known
-    from unnest(library_ids, album_keys) changed(library_id, album_key)
-    join library.local_albums albums using (library_id, album_key);
-  end if;
+  select jsonb_agg(jsonb_build_object(
+    'id', albums.id, 'library_id', albums.library_id, 'album_key', albums.album_key, 'artist_id', albums.artist_id,
+    'title', coalesce(albums.corrected_title, albums.title), 'artist', albums.corrected_album_artist,
+    'decision', changed.decision))
+  into known
+  from unnest(library_ids, album_keys, decisions) changed(library_id, album_key, decision)
+  join library.local_albums albums using (library_id, album_key);
   if known is not null then
     perform library.refresh_known_album_contributions('{}', known);
   end if;

@@ -1,5 +1,5 @@
-"""Artist Family from MusicBrainz and artists' biographies on real isolated PostgreSQL (0620, 0621, 0623, 0630), from the match
-to the page's payload. Every artist is invented."""
+"""Artist Family from MusicBrainz and artists' biographies on real isolated PostgreSQL (0620, 0621, 0623, 0630,
+0633), from the match to the page's payload. Every artist is invented."""
 from __future__ import annotations
 
 import json
@@ -330,6 +330,55 @@ def test_a_discogs_addition_is_a_link_of_its_own_source_that_goes_with_its_fact(
     matched.sql("delete from integration.discogs_artist_relationships")
     assert matched.queued() == {"Velnar", "Hand Linked"}
     assert matched.keep_links() == MUSICBRAINZ_LINKS
+
+
+def _joined_again_per_row(plan, inner=False):
+    """The transition tables a plan reads once for each row of something else."""
+    found = [plan["Tuplestore Name"]] if inner and plan["Node Type"] == "Named Tuplestore Scan" else []
+    for child in plan.get("Plans", ()):
+        again = plan["Node Type"] == "Nested Loop" and child.get("Parent Relationship") == "Inner"
+        found += _joined_again_per_row(child, inner or again)
+    return found
+
+
+def test_many_discogs_relationships_after_one_in_a_session_are_each_read_once(matched):
+    """0633: a session keeps the plan the trigger made for its first update. Made for one row, it must do for 600."""
+    _discogs_identity(matched, "Velnar", 77)
+    _discogs_identity(matched, "Hand Linked", 83)
+    names = {local_id: name for name, local_id in matched.ids.items()}
+    with matched.connect(matched.setup_url) as connection:
+        body = connection.execute("select prosrc from pg_proc where oid ="
+                                  " 'library.discogs_family_relationships_changed()'::regprocedure").fetchone()["prosrc"]
+        compared = re.search(r"\n  else\n(.*?);\n  end if;", body, re.S)[1].replace(" into changed ", " ")
+        connection.execute("create temporary table kept_plans (plan json)")
+        # Asked inside the same statement, where the two transition tables are: what the trigger's own query plans.
+        connection.execute(f"""create function pg_temp.explain_compared() returns trigger language plpgsql as $explain$
+            declare made json;
+            begin
+              execute $compared$explain (format json) {compared}$compared$ into made;
+              insert into pg_temp.kept_plans values (made);
+              return null;
+            end $explain$""")
+        connection.execute("""create trigger explain_compared after update on integration.discogs_artist_relationships
+            referencing old table as old_relationships new table as new_relationships
+            for each statement execute function pg_temp.explain_compared()""")
+        connection.execute("""insert into integration.discogs_artist_relationships
+            select 77, kind, case when kind = 'member' and n = 1 then 83 else 1000 + n end, 'Name ' || n, true, n
+            from generate_series(1, 300) n, unnest(array['member', 'group']) kind""")
+
+        def queued_by(changes, where="true"):
+            connection.execute("delete from library.artist_family_link_queue")
+            connection.execute(f"update integration.discogs_artist_relationships set {changes} where {where}")
+            return {names[row["local_artist_id"]] for row in connection.execute(
+                "select local_artist_id from library.artist_family_link_queue").fetchall()}
+
+        assert queued_by("active = null", "related_discogs_artist_id = 83") == {"Velnar", "Hand Linked"}
+        assert queued_by("active = false") == {"Velnar", "Hand Linked"}
+        assert queued_by("name = name || ' (2)', position = position + 1") == set(), "a new spelling changes no family"
+        plans = [row["plan"][0]["Plan"] for row in connection.execute("select plan from pg_temp.kept_plans").fetchall()]
+        connection.rollback()
+    assert len(plans) == 3
+    assert [_joined_again_per_row(plan) for plan in plans] == [[], [], []], plans
 
 
 def test_the_link_step_takes_a_fixed_number_of_statements_and_one_lane_at_a_time(matched):

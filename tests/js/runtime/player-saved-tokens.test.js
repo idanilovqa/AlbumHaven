@@ -124,3 +124,20 @@ test('a CUE track is saved by its segment reference, needs no token, and restore
   assert.equal(restored.track.src, `/track?cue=${ref}`);
   assert.equal(restored.playbackQueue.currentIndex, 0);
 });
+
+test('a gone song costs the songs asked with it no place, and an unreachable one keeps its own', async () => {
+  const { context } = load((url, body) => (url === '/playback/refs'
+    ? { protocol: 1, tracks: body.tracks.map(({ clientKey, path: file }) => (/gone/.test(file)
+      ? { clientKey, playbackRef: null }
+      : { clientKey, playbackRef: /off/.test(file) ? null : 'ref', resumeToken: `token-${file.slice(9, -5)}` })) }
+    : { protocol: 1, tracks: body.tracks.map(({ clientKey, resumeToken }) => ({
+      clientKey, playbackRef: /off/.test(resumeToken) ? null : 'ref', path: `C:/Music/${resumeToken.slice(6)}.flac` })) }));
+  const queue = ['one', 'gone', 'off', 'two'].map(song);
+  const payload = { track: queue[0], playbackQueue: { tracks: queue, currentIndex: 0 } };
+  context.playerStateForDevice(payload);
+  await flush();
+  const titles = saved => JSON.parse(JSON.stringify(saved.playbackQueue.tracks.map(track => track.title)));
+  const record = JSON.parse(JSON.stringify(context.playerStateForDevice(payload)));
+  assert.deepEqual(titles(record), ['one', 'off', 'two']);
+  assert.deepEqual(titles(await context.playerStateFromDevice(record)), ['one', 'off', 'two']);
+});

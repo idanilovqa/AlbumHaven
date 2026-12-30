@@ -142,18 +142,89 @@ def test_reference_signature_key_rotation_and_membership_are_checked_on_every_op
         rotated.resolve(fixture.actor, token)
 
 
-def test_reference_batch_rejects_every_result_when_one_path_is_invalid(playback_inventory, caplog):
+def test_a_song_not_in_the_library_gets_no_reference_and_the_others_keep_theirs(playback_inventory, caplog):
     fixture = playback_inventory
-    service = reference_service(fixture, lambda: datetime(2026, 10, 23, tzinfo=timezone.utc))
+    service = reference_service(fixture, lambda: datetime.now(timezone.utc))
     secret_path = fixture.paths[0] + ".missing"
+    heard = []
+    issued = service.issue_batch(fixture.actor, [
+        {"clientKey": "first", "path": fixture.paths[0]},
+        {"clientKey": "gone", "path": secret_path},
+        {"clientKey": "gone CUE track", "cueSegmentRef": "cue:" + "0" * 64},
+        {"clientKey": "second", "path": fixture.paths[1]},
+    ], on_media=heard.append)["tracks"]
+    assert issued[1:3] == [{"clientKey": key, "playbackRef": None} for key in ("gone", "gone CUE track")]
+    assert [str(service.resolve(fixture.actor, issued[index]["playbackRef"])) for index in (0, 3)] == fixture.paths
+    assert [str(path) for path in heard] == fixture.paths
     with pytest.raises(ValueError) as failure:
-        service.issue_batch(fixture.actor, [
-            {"clientKey": "valid", "path": fixture.paths[0]},
-            {"clientKey": "invalid", "path": secret_path},
-        ])
-    assert secret_path not in str(failure.value)
-    assert fixture.paths[0] not in str(failure.value)
-    assert secret_path not in caplog.text
+        service.issue_batch(fixture.actor, [{"clientKey": "gone", "path": secret_path}])
+    assert failure.value.status_code == 404
+    for text in (str(issued), str(failure.value), caplog.text):
+        assert secret_path not in text and fixture.paths[0] not in text
+
+
+def test_a_song_of_another_library_is_answered_exactly_as_one_that_does_not_exist(playback_inventory):
+    fixture = playback_inventory
+    service = reference_service(fixture, lambda: datetime.now(timezone.utc))
+    unlisted = Path(fixture.paths[0]).with_name("on disk, in no library.flac")
+    unlisted.write_bytes(b"owned-test-media-outside-the-inventory")
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        library_id = connection.execute(
+            "insert into library.libraries (owner_account_id, name, library_kind) values (%s, %s, 'local') returning id",
+            (fixture.actor.account_id, "other-" + uuid4().hex)).fetchone()["id"]
+        connection.execute(
+            "insert into library.library_memberships (library_id, account_id, membership_role) values (%s, %s, 'owner')",
+            (library_id, fixture.actor.account_id))
+    outsider = replace(fixture.actor, current_library_id=library_id,
+                       library_relationships=(LibraryRelationship(library_id, "owner", True),))
+    # The first exists and plays in the other library, the second only on disk, the third nowhere.
+    asked = [fixture.paths[0], str(unlisted), fixture.paths[0] + ".missing"]
+    answers = service.issue_batch(
+        outsider, [{"clientKey": "song", "path": path} for path in asked], tokens_only=True)["tracks"]
+    assert answers == [{"clientKey": "song", "playbackRef": None}] * 3
+    for path in asked:
+        with pytest.raises(ValueError) as failure:
+            service.issue_batch(outsider, [{"clientKey": "song", "path": path}])
+        assert (failure.value.status_code, str(failure.value)) == (404, "Invalid or unavailable playback request.")
+
+
+@pytest.mark.parametrize("trigger", ["file moved away", "drive off"])
+def test_a_song_whose_file_cannot_be_reached_keeps_its_resume_token_until_it_is_back(playback_inventory, trigger):
+    fixture = playback_inventory
+    service = reference_service(fixture, lambda: datetime.now(timezone.utc))
+    song = Path(fixture.paths[1])
+    away = song if trigger == "file moved away" else song.parent
+    hidden = away.with_name(away.name + ".away")
+    asked = [{"clientKey": "gone", "path": fixture.paths[1]}]
+    away.rename(hidden)
+    # A play of nothing but unreachable songs is refused; a player that only keeps them gets their tokens.
+    with pytest.raises(ValueError) as failure:
+        service.issue_batch(fixture.actor, asked)
+    assert failure.value.status_code == 404
+    [kept] = service.issue_batch(fixture.actor, asked, tokens_only=True)["tracks"]
+    assert kept["playbackRef"] is None
+    saved = [{"clientKey": "gone", "resumeToken": kept["resumeToken"]}]
+    [unreachable] = service.exchange_resume_tokens(fixture.actor, saved, include_path=True)["tracks"]
+    assert unreachable == {"clientKey": "gone", "playbackRef": None, "path": fixture.paths[1]}
+    hidden.rename(away)
+    [back] = service.exchange_resume_tokens(fixture.actor, saved, include_path=True)["tracks"]
+    assert str(service.resolve(fixture.actor, back["playbackRef"])) == back["path"] == fixture.paths[1]
+
+
+def test_a_song_renamed_by_a_tag_save_does_not_refuse_the_queue_it_was_in(playback_inventory):
+    fixture = playback_inventory
+    service = reference_service(fixture, lambda: datetime.now(timezone.utc))
+    old = Path(fixture.paths[1])
+    renamed = old.with_name("renamed.flac")
+    old.rename(renamed)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("update library.local_track_files set private_path = %s where private_path = %s",
+                           (str(renamed), str(old)))
+    issued = service.issue_batch(fixture.actor, [
+        {"clientKey": "playing", "path": fixture.paths[0]}, {"clientKey": "old name", "path": str(old)},
+        {"clientKey": "new name", "path": str(renamed)},
+    ])["tracks"]
+    assert [bool(item["playbackRef"]) for item in issued] == [True, False, True]
 
 
 def test_reference_open_rechecks_current_file_and_database_membership(playback_inventory):

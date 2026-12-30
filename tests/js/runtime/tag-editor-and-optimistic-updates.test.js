@@ -5749,6 +5749,32 @@ test('cross-album continuity peek is side-effect free until the exact boundary c
   assert.equal(context.state.player.playbackQueue.currentIndex, 0);
 });
 
+test('songs the phone left out are passed, also where the next album begins with one', () => {
+  const albumRefs = ['first', 'second', 'third'];
+  const album = (key, count) => ({
+    key, name: key, album_artist: 'Artist',
+    tracks: Array.from({ length: count }, (_, index) => ({ path: `/music/${key}/${index + 1}.flac`, title: `${key} ${index + 1}` })),
+    playback_context: {
+      kind: 'artist_page', end_behavior: 'continue', ordered_album_refs: albumRefs,
+      albums: albumRefs.map(ref => ({ album_ref: ref, can_play: true })),
+    },
+  });
+  const first = album('first', 3);
+  const context = loadHelper([first, album('second', 1), album('third', 2)]);
+  context.state.player = { current: { path: '/music/first/1.flac' }, playbackQueue: null };
+  context.setAlbumPlaybackQueue(first, '/music/first/1.flac');
+  const leftOut = new Set(['/music/first/2.flac']);
+  context.isLeftOutOfAndroidNativeQueue = track => leftOut.has(track.path);
+  assert.equal(context.peekNextQueuedTrack().path, '/music/first/3.flac');
+
+  ['/music/first/3.flac', '/music/second/1.flac', '/music/third/1.flac'].forEach(path => leftOut.add(path));
+  assert.equal(context.peekNextQueuedTrack().path, '/music/third/2.flac');
+  assert.equal(context.state.player.playbackQueue.albumRef, 'first');
+  assert.equal(context.getNextQueuedTrack().path, '/music/third/2.flac');
+  assert.equal(context.state.player.playbackQueue.albumRef, 'third');
+  assert.equal(context.state.player.playbackQueue.currentIndex, 1);
+});
+
 test('only the immediate successor inside the current album queue is a consecutive album boundary', () => {
   const paths = ['01', '02', '03'].map((number) => `/music/artist/first/${number}.flac`);
   const nextAlbumPath = '/music/artist/second/01.flac';

@@ -155,6 +155,21 @@ test('compact pending navigation refreshes button bounds and cannot step past th
   assert.equal(controls.previous.disabled, false);
 });
 
+test('compact navigation passes a song the phone left out of its queue, and Next is disabled where none follows', t => {
+  const { context, starts, controls } = loadQueueController(t);
+  context.isLeftOutOfAndroidNativeQueue = track => track.path === 'B.flac' || track.path === 'D.flac';
+  context.syncCompactPlayerUi();
+  assert.equal(controls.next.disabled, false);
+  context.playCompactQueueOffset(1);
+  assert.deepEqual(starts.map(start => start.track.path), ['C.flac']);
+  assert.equal(controls.next.disabled, true, 'only a gone song follows');
+  assert.equal(controls.previous.disabled, false);
+  context.playCompactQueueOffset(1);
+  assert.equal(starts.length, 1, 'nothing playable follows');
+  context.playCompactQueueOffset(-1);
+  assert.deepEqual(starts.map(start => start.track.path), ['C.flac', 'A.flac']);
+});
+
 for (const outcome of ['success', 'rejection']) {
   test(`compact older ${outcome} cannot clear a newer pending selection`, async t => {
     const { context, starts, controls, errors, settle } = loadQueueController(t);

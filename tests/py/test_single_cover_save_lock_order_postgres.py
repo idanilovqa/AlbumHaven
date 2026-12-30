@@ -4,6 +4,7 @@ The step gives up a saved selection of at most one cover: it holds the album's r
 mark, through a trigger. A tag save marks the album as it changes its tracks and then writes the album's row. Every
 other cover write runs under the inventory publication lock; so does this step.
 """
+from itertools import count
 from pathlib import Path
 from statistics import median
 from time import perf_counter, sleep
@@ -91,15 +92,19 @@ def test_live_a_cover_step_with_nothing_to_give_up_never_waits_for_a_publication
 def test_live_a_cover_save_waits_once_for_a_publication(library, capsys):  # noqa: F811
     """The step and the write after it, alone and behind a publication held for two seconds."""
     adapter, paths = _adapter_and_paths(library)
+    pictures = count(1)
 
     def save():
+        picture = next(pictures)
         started = perf_counter()
         adapter.prepare_single_cover_save(track_paths=paths)
         stepped = perf_counter()
-        adapter.persist_cover_selection(
-            track_paths=paths, selected_cover_path=Path("/music/new.jpg"), cover_revision="new-cover-sha",
-            explicit_selection=True, local_cover_width=1500, local_cover_height=1500)
-        return (stepped - started) * 1000, (perf_counter() - stepped) * 1000
+        result = adapter.persist_cover_selection(
+            track_paths=paths, selected_cover_path=Path(f"/music/new-{picture}.jpg"), cover_revision=f"new-{picture}",
+            cover_selection_origin="user", explicit_selection=True, local_cover_width=1500, local_cover_height=1500)
+        written = perf_counter()
+        assert result["album_rows_updated"] == 1, result
+        return (stepped - started) * 1000, (written - stepped) * 1000
 
     alone = []
     for _save in range(20):

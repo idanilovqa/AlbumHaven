@@ -1014,12 +1014,14 @@ def create_asgi_app():
             if str(runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip():
                 # Stored data corrections follow tag changes and a migration's marks from here on (S4): the
                 # refresh compares stored rows alone, so it runs with enrichment off too.
+                from music_app.services import decision_run_probe
+                decision_run_probe.install()
                 enable_background_correction_refresh(
                     runtime.config.get("ALBUM_HAVEN_APP_DATABASE_URL"),
                     # Corrected values feed search, the gallery and Problematic Files, and nothing built of the
                     # whole library.
-                    on_change=lambda album_keys: invalidate_shown_value_projections(
-                        runtime.library_state, runtime.config, affected_album_keys=tuple(album_keys)),
+                    on_change=lambda album_keys: decision_run_probe.follow(
+                        runtime.library_state, runtime.config, tuple(album_keys)),
                     # After the first pages, like the relation warm-up.
                     after_seconds=_POSTGRES_RELATION_WARMUP_DELAY_SECONDS,
                 )

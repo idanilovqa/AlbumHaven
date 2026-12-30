@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import { seedLongAlbumCorrections } from '../helpers/musicbrainzLongAlbumCorrectionsFixture.js';
 import { expect, test } from '../support/performanceFixtures.js';
 
 import {
@@ -15,6 +17,62 @@ import { requirePostgresRuntimeEnv } from '../helpers/realAppBenchmarkHelpers.js
 
 const RULES_CASE_ID = 'FTC-UTIL-RULES-002';
 const RULES_PATHNAME = '/utilities/rules';
+
+// Run-only: the same pages before a decision, right after it and eight seconds later, with the earlier and the new way of
+// following it in turns on one server and library.
+async function measureDecisions(page) {
+  const say = (label, value) => console.log(`[decision-run] ${label} ${JSON.stringify(value)}`);
+  const builds = () => { const text = fs.existsSync('decision-run-builds.txt') ? fs.readFileSync('decision-run-builds.txt', 'utf8') : ''; fs.writeFileSync('decision-run-builds.txt', ''); return text.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)); };
+  say('seeded', await seedLongAlbumCorrections({ appliedAlbums: 200, waitingAlbums: 60 }));
+  const read = (url) => page.evaluate(async (target) => {
+    const from = performance.now();
+    const response = await fetch(target, { headers: { Accept: 'application/json' }, cache: 'no-store' });
+    const text = await response.text();
+    return { ms: Math.round(performance.now() - from), status: response.status, bytes: text.length, text };
+  }, url);
+  const pages = { gallery: '/view-data?surface=albums', start: '/', search: '/view-data?surface=albums&q=Long%20Fixture%20Album%2000010',
+    rules: '/utilities/rules', loose: '/library/loose-tracks', problematic: '/utilities/problematic-files', queue: '/api/musicbrainz/corrections/edits' };
+  const visit = async () => {
+    const times = {};
+    for (const [name, url] of Object.entries(pages)) { const seen = await read(url); times[name] = seen.status === 200 ? seen.ms : `HTTP ${seen.status}`; }
+    return times;
+  };
+  const picked = async (section, kind, index) => {
+    const album = JSON.parse((await read(`/api/musicbrainz/corrections/edits/${kind}?section=${section}`)).text).albums[index];
+    const { field, disc_number, track_number, current_value, proposed_value } = album.rows[0];
+    return { album_key: album.album_key, field, disc_number, track_number, current_value, proposed_value };
+  };
+  const decide = (action, section, row) => page.evaluate(async ([name, body]) => {
+    const from = performance.now();
+    const response = await fetch(`/api/musicbrainz/corrections/rows/${name}`, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(body) });
+    return { ms: Math.round(performance.now() - from), status: response.status, answer: (await response.text()).slice(0, 200) };
+  }, [action, { section, rows: [row] }]);
+  await visit();
+  await page.waitForTimeout(20000);
+  say('settled', { times: await visit(), built: builds() });
+  let round = 0;
+  for (const mode of ['before 0', 'cure 0', 'before 1', 'cure 1', 'before 0', 'cure 0', 'before 1', 'cure 1']) {
+    round += 1;
+    try {
+      fs.writeFileSync('decision-run-mode.txt', mode);
+      const applied = await picked('applied', 'case', round);
+      const waiting = await picked('review', 'track_title', round);
+      for (const [action, section, row] of [['undo', 'applied', applied], ['redo', 'applied', applied], ['approve', 'review', waiting]]) {
+        await visit();
+        const earlier = await visit();
+        builds();
+        const decided = await decide(action, section, row);
+        const after = await visit();
+        const built = builds();
+        await page.waitForTimeout(8000);
+        const later = await visit();
+        say(`${mode} round ${round} ${action}`, { decided, earlier, after, later, built, builtLater: builds() });
+      }
+    } catch (error) {
+      say(`${mode} round ${round} ended early`, error.message.slice(0, 500));
+    }
+  }
+}
 
 test.describe(`${RULES_CASE_ID} synthetic-large utilities rules and sibling-tab responsiveness`, () => {
 
@@ -38,6 +96,8 @@ test.describe(`${RULES_CASE_ID} synthetic-large utilities rules and sibling-tab 
     await stepLogger.step('Warm the root browse before opening Utilities into Rules', async () => {
       await waitForUtilitiesBenchmarkWarmRoot(galleryActions, navigationPanelActions);
     });
+    test.setTimeout(1500000);
+    await measureDecisions(page);
 
     let rulesPayloads = [];
     const rulesReadyMs = await stepLogger.step('Open Settings and switch directly into Rules', async () => {

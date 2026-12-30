@@ -905,7 +905,6 @@ function initMobileNavigation() {
   syncLayout();
   initMobileGalleryPinch();
   if (typeof initAlbumTrackTableScale === 'function') initAlbumTrackTableScale();
-  if (typeof bindSongInfoSwipe === 'function') bindSongInfoSwipe(document);
   // A search leaves the field open with its query but unfocused. The tap that focuses it again leaves the
   // caret after the query wherever the finger lands; a tap on the focused field places it under the finger.
   const searchInput = document.getElementById('search-input');

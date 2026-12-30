@@ -3,6 +3,8 @@ Problematic Files index (real Postgres), with each track and why; a stored track
 stops being such a case marks its album, and one stored again unchanged marks nothing (0564)."""
 from __future__ import annotations
 
+import pytest
+
 from music_app.services import musicbrainz_problem_labels as labels
 from tests.py.test_problematic_index_musicbrainz_labels_postgres import (  # noqa: F401 (live fixtures)
     _album,
@@ -55,3 +57,40 @@ def test_live_tracks_with_an_unclear_recording_label_their_album_and_only_a_chan
     assert _marked(fixture, album)
     assert labels.UNCLEAR_RECORDINGS_LABEL not in _by_name(_page(fixture)).get("Plain Album", {}).get(
         "problem_reasons", [])
+
+
+_RECORDING = "0000000a-0000-4000-8000-00000000000%d"
+_RELEASE = "0000000b-0000-4000-8000-000000000001"
+
+
+@pytest.mark.parametrize(("titles", "lengths", "finding", "proposed"), [
+    # The lengths agree in place and the titles differ: the titles are proposed.
+    (("Other Light", "Second Light"), (60, 121), "rename", [
+        {"field": "title", "old": "First Light", "new": "Other Light"}, None]),
+    # Each length is the other place's: the places are proposed.
+    (("First Light", "Second Light"), (120, 60), "reorder", [
+        {"field": "position", "old": 1, "new": 2}, {"field": "position", "old": 2, "new": 1}]),
+    # One agrees in place and one fits nowhere: nothing is proposed.
+    (("Other Light", "Second Light"), (60, 300), None, [None, None]),
+])
+def test_live_unclear_tracks_are_compared_with_their_places_on_the_release(labelled_library, titles, lengths, finding, proposed):
+    fixture = labelled_library
+    fixture.seed(*({**fixture.entry(f"Owner/Two Lights/{title}.flac", album="Two Lights"), "track_number": number,
+                    "duration_seconds": number * 60} for number, title in enumerate(("First Light", "Second Light"), start=1)))
+    album = _album(fixture, "Two Lights")
+    for number, (title, seconds) in enumerate(zip(titles, lengths), start=1):
+        row = {"mbid": _RECORDING % number, "release": _RELEASE, "number": number, "title": title, "length": seconds * 1000}
+        _sql(fixture, "insert into integration.musicbrainz_recordings (mbid, title, title_key, length_ms, refreshed_at)"
+                      " values (%(mbid)s, %(title)s, lower(%(title)s), %(length)s, now())", row)
+        _sql(fixture, "insert into integration.musicbrainz_release_recordings (release_mbid, medium_position,"
+                      " track_position, recording_mbid, title, length_ms)"
+                      " values (%(release)s, 1, %(number)s, %(mbid)s, %(title)s, %(length)s)", row)
+    _sql(fixture, _STORE.replace("(track_id, library_id, state,", "(track_id, library_id, release_mbid, state,").replace(
+        "tracks.library_id, 'unresolved'", "tracks.library_id, %(release)s::uuid, 'unresolved'"),
+        {**album, "reason": "title_conflict", "release": _RELEASE})
+
+    shown = _by_name(_page(fixture))["Two Lights"]["musicbrainz_unclear_recordings"]
+    assert shown["finding"] == finding
+    assert [track.get("proposed") for track in shown["tracks"]] == proposed
+    assert [(track["title"], track["seconds"], track["release_title"], track["release_seconds"]) for track in shown["tracks"]] == [
+        ("First Light", 60, titles[0], lengths[0]), ("Second Light", 120, titles[1], lengths[1])]

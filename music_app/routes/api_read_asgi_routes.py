@@ -71,9 +71,10 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
     project_album_problems_into_problematic_files,
     project_artist_problems_into_problematic_files,
 )
-from music_app.services.album_types_postgres import project_album_types
+from music_app.services.album_types_postgres import project_album_type, project_album_types
 from music_app.services.artist_labels import attach_artist_labels
 from music_app.services.musicbrainz_correction_display import project_correction_display
+from music_app.services.musicbrainz_problem_labels import owner_reasons
 from music_app.routes.musicbrainz_corrections_asgi import (
     project_correction_into_problematic_detail,
     project_correction_problems_into_problematic_files,
@@ -420,6 +421,7 @@ _POSTGRES_SELECTED_ARTIST_PARAMS = {
     "gallery_display_mode",
     "family_display",
     "selected_artist_family_display_mode",
+    "family_albums",
     "gallery_scale_percent",
     "category",
     "omit_sidebar",
@@ -1673,9 +1675,15 @@ def album_details(request: Request) -> JSONResponse:
     _repair_album_detail_cover_identity(_app_config(request), payload)
     if _positive_album_id(payload.get("album_id")):
         _attach_additional_artworks(request, payload)
+    # The MusicBrainz labels are the library owner's alone, here as in Problematic Files.
+    if labels := owner_reasons(payload.pop("problem_labels", ()),
+                               _is_current_library_owner(getattr(request.state, "current_actor", None))):
+        payload["problem_labels"] = labels
     # A session revoked during the reads above gets no album.
     reauthorize_action(request, "library.browse.read")
     payload = _project_album_payload_for_request(request, payload, include_duplicate_copy_review=True)
+    # The header's type is the stored one: a type the user chose is there the next time the album opens.
+    project_album_type(_app_config(request), payload)
     if isinstance(payload, dict) and any(
         isinstance(slot, dict) and slot.get("kind") == "local" for slot in payload.get("selected_covers") or []
     ):
@@ -1886,6 +1894,7 @@ def utilities_problematic_file_detail_query(request: Request) -> JSONResponse:
                 status_code=404,
             )
         payload = _project_album_payload_for_request(request, payload, include_duplicate_copy_review=True)
+        project_album_type(_app_config(request), payload)
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
     if not album_key:
         return JSONResponse({"ok": False, "error": "Missing album_key."}, status_code=400)
@@ -1903,6 +1912,7 @@ def utilities_problematic_file_detail_query(request: Request) -> JSONResponse:
         if not index_answer.get("musicbrainz_unlabelled"):
             project_album_problem_into_problematic_detail(request, payload)
         project_correction_into_problematic_detail(request, payload)
+        project_album_type(_app_config(request), payload)
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
     return _problematic_files_need_postgres()
 
@@ -1954,6 +1964,7 @@ def utilities_problematic_file_detail(request: Request, album_key: str) -> JSONR
         if not index_answer.get("musicbrainz_unlabelled"):
             project_album_problem_into_problematic_detail(request, payload)
         project_correction_into_problematic_detail(request, payload)
+        project_album_type(_app_config(request), payload)
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
     return _problematic_files_need_postgres()
 

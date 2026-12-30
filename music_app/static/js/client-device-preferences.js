@@ -11,6 +11,7 @@
     'albumhaven.playerAppearance.v1': 'playerAppearance',
     'albumhaven.mobileGridColumns.v1': 'mobileGridColumns',
     'albumhaven.gallerySources.v1': 'gallerySources',
+    'albumhaven.familyAllAlbums.v1': 'familyAllAlbums',
     'albumhaven.trackTableScalePercent.v1': 'trackTableScalePercent',
     'albumhaven.seriesTreeCollapsedGroups.v1': 'seriesTreeCollapsedGroups',
   });

@@ -46,7 +46,9 @@ def test_a_retirement_runs_only_the_statements_the_emptied_albums_need(emptied, 
 # added here.
 COPIED = ["app.album_ratings", "app.album_disc_ratings", "library.local_album_artist_identities",
           "library.album_tag_sources", "library.album_page_requests", "library.web_release_pages",
-          "library.album_page_copies", "library.album_research_states", "library.genre_gaps"]
+          "library.album_page_copies", "library.album_research_states", "library.genre_gaps",
+          "library.track_identity_tag_requests",
+          "library.local_album_type_choices"]
 MOVED = ["library.web_facts", "library.web_facts", "library.research_answers", "library.research_steps"]
 
 

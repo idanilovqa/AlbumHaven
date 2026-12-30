@@ -147,7 +147,10 @@ class _Found:
             key = (mbid, _text(relation.get("type")), relation.get("direction"), _valid_mbid(other.get("id")))
             self.recording_relations[key] = {
                 "recording_mbid": mbid, "relation": key[1], "direction": key[2], "related_mbid": key[3],
-                "title": _text(other.get("title")), "artist_credit": joined_credit(other.get("artist-credit"))[0]}
+                "title": _text(other.get("title")), "artist_credit": joined_credit(other.get("artist-credit"))[0],
+                # Kept with the relation (0573): the related recording is not looked up for them.
+                "first_release_date": _text(other.get("first-release-date")) or None,
+                "video": other.get("video") if isinstance(other.get("video"), bool) else None}
         return mbid
 
     def rows(self) -> dict[str, list[dict[str, object]]]:

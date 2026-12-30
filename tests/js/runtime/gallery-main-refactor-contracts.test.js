@@ -1421,9 +1421,25 @@ test('the Artist Family panel says why each artist is listed and lists those not
   const markup = context.buildGalleryFamilyPanelBody();
   const primary = markup.slice(0, markup.indexOf('</button>'));
   assert.match(primary, /data-gallery-family-artist="Velnar"/);
-  assert.doesNotMatch(primary, /has-reasons|__detail/, 'the artist itself needs no reason');
+  assert.doesNotMatch(primary, /__detail/, 'the artist itself needs no reason');
   assert.match(markup, /data-gallery-family-artist="Ada Birk"[\s\S]*Member from the start, 1980–1989[\s\S]*<h4>Not in your library<\/h4>[\s\S]*Bo Falk/);
   assert.equal(markup.match(/data-gallery-family-artist=/g).length, 2, 'only local artists can be selected');
+});
+
+test('the Artist Family panel of a person the library has no artist of has no row for the person', () => {
+  const band = { key: 'k', name: 'Velnar', reasons: ['Member'], missing: [], source: 'musicbrainz',
+    musicbrainz_url: null, discogs_url: null, in_library: true, artists: ['Velnar'] };
+  const view = person => ({ selected_artist: 'Bo Falk', related_artists: ['Velnar'], primary_artist_groups: [],
+    family_artist_groups: [{ artist: 'Velnar', albums: [{}] }],
+    artist_family: { artist: 'Bo Falk', pending: false, cut: false, person, cards: [band] } });
+  const rows = person => {
+    const context = loadRuntime({ state: { view: view(person), gallery: { mainState: createStateForContract() } } });
+    const markup = context.buildGalleryFamilyPanelBody();
+    return { names: [...markup.matchAll(/data-gallery-family-artist="([^"]*)"/g)].map(match => match[1]),
+      divided: markup.includes('artist-family-panel__primary-divider') };
+  };
+  assert.deepEqual(rows(true), { names: ['Velnar'], divided: false });
+  assert.deepEqual(rows(false).names, ['Bo Falk', 'Velnar'], 'an artist of the library keeps the row, albums in this view or not');
 });
 
 function createStateForContract() {
@@ -1749,7 +1765,7 @@ test('the live Album types menu starts with unavailable loose tracks disabled', 
   );
   assert.match(
     indexTemplateSource,
-    /\{% endfor %\}[\s\S]*?<div class="gallery-menu-divider"><\/div>[\s\S]*?data-gallery-featured-on="1"[^>]*aria-pressed="true"[\s\S]*?<div class="gallery-menu-divider"><\/div>[\s\S]*?data-open-non-album-tracks="1"/,
+    /\{% endfor %\}[\s\S]*?<div class="gallery-menu-group">[\s\S]*?data-gallery-featured-on="1"[^>]*aria-pressed="true"[\s\S]*?<div class="gallery-menu-group">[\s\S]*?data-open-non-album-tracks="1"/,
   );
   assert.match(
     indexTemplateSource,

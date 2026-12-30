@@ -2252,6 +2252,7 @@ details[open] > .utility-section-toggle--inline {
 .musicbrainz-manual-helper.is-error {
   color: var(--danger, #f87171);
 }
+:root[data-appearance-mode='light'] .musicbrainz-manual-helper.is-error { color: var(--danger, #b42318); }
 
 /* MusicBrainz Info: the manual field's grid and gap, and sentences whose band and release links sit on
    the sentence's centre line. */
@@ -2270,10 +2271,21 @@ details[open] > .utility-section-toggle--inline {
   overflow-wrap: anywhere;
 }
 
-.song-info { display: grid; gap: 8px; min-width: 0; }
-.song-info > *, .song-info__work > * { margin: 0; min-width: 0; }
+.song-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.song-info > * { margin: 0; min-width: 0; }
 .song-info > .utility-section-heading:not(:first-child) { margin-top: 10px; }
-.song-info__work { display: grid; gap: 4px; }
+/* The parts every Problematic Files detail shares (runtime/problematic-detail-builders.js). */
+.utility-detail-evidence { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.utility-detail-evidence__label, .utility-detail-search__label, .utility-detail-looked-at__detail { color: var(--appearance-muted, var(--muted)); }
+.utility-detail-evidence__label { font-size: .72rem; }
+.utility-detail-link-field { display: grid; gap: 6px; min-width: 0; }
+.utility-detail-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; }
+.utility-detail-looked-at ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
+.utility-detail-looked-at li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+/* A version's marks and length at the end of its row, and a title over its muted line. */
+.song-info__marks { display: inline-flex; align-items: center; gap: 8px; }
+.song-info__length { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+.utility-detail-stack { display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
 .song-info__line, .song-info__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
 .song-info__label, .song-info__translation { color: var(--appearance-muted, var(--muted)); }
 

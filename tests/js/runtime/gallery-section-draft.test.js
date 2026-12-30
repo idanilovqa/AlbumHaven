@@ -28,20 +28,32 @@ test('lanes show each album once in its own section, in the order given; an albu
   });
 });
 
-test('an album moves only inside its own section, and one whose type changed is reviewed there', () => {
+test('an album moves only inside its own section; one whose type changed stands outside every subsection of the new one', () => {
   const draft = new GallerySubsectionDraft(layout());
   const [first, , moved] = albums;
   assert.equal(draft.move(first, lane(draft, 'live/2')), false);
   assert.equal(draft.move(first, lane(draft, 'studio_ep/1')), false, 'it is already there');
   assert.equal(draft.changed(), false);
-  assert.equal(draft.needsReview(moved), true);
-  assert.equal(draft.canMove(moved, lane(draft, 'live/')), true, 'leaving it out of every subsection settles the review');
-  assert.equal(draft.move(moved, lane(draft, 'live/')), true);
-  assert.equal(draft.needsReview(moved), false);
+  assert.equal(draft.canMove(moved, lane(draft, 'live/')), false, 'it is already there, and nothing asks about it');
+  const back = { ...moved, type_key: 'studio' };
+  assert.equal(draft.placed(back).name, 'Early', 'its type changed back, it is in its subsection again');
   assert.equal(draft.move(first, lane(draft, 'studio_ep/')), true);
-  assert.deepEqual(plain(draft.request().albums), { 'mb:moved': null, 'mb:first': null });
+  assert.deepEqual(plain(draft.request().albums), { 'mb:first': null }, 'the save leaves the stored place of the other alone');
   assert.equal(draft.move(first, lane(draft, 'studio_ep/1')), true);
-  assert.deepEqual(plain(draft.request().albums), { 'mb:moved': null }, 'a move taken back is no change');
+  assert.equal(draft.changed(), false, 'a move taken back is no change');
+  assert.equal(draft.move(moved, lane(draft, 'live/2')), true);
+  assert.deepEqual(plain(draft.request().albums), { 'mb:moved': 2 }, 'placed by hand in the new section, that is its place');
+});
+
+test('opened on a few of the artist\'s albums, a save names only the moves and a lane counts its albums that are away', () => {
+  const draft = new GallerySubsectionDraft(layout({ albums: { 'mb:first': 1, 'mb:elsewhere': 1, 'mb:gone': 2 } }));
+  const few = [album('second', 'ep')];
+  const lanes = draft.lanes(few).flatMap((group) => group.lanes);
+  assert.deepEqual(plain(lanes.map((item) => [item.key, item.albums.length, item.away])),
+    [['studio_ep/', 1, 0], ['studio_ep/1', 0, 2], ['live/', 0, 0], ['live/2', 0, 1]]);
+  assert.equal(draft.move(few[0], lanes[1]), true);
+  assert.deepEqual(plain(draft.request().albums), { 'mb:second': 1 }, 'the albums that are away are not named, so they keep their place');
+  assert.deepEqual(plain(draft.request().sections), plain(layout().sections));
 });
 
 test('subsections are created with a free name, renamed and deleted; a deleted one frees its albums', () => {

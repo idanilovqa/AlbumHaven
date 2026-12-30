@@ -17,7 +17,7 @@ function buildArtistBiographySourceHtml(artist) {
     text: `${biography.title}${biography.source === 'wikipedia' ? ' on Wikipedia' : ' on Discogs'}`,
   });
   const license = /^https:\/\/creativecommons\.org\/[a-z0-9./-]+$/.test(biography.license_url)
-    ? `<a class="ui-text-link ui-text-link--underlined" href="${escapeHtml(biography.license_url)}" target="_blank" rel="noopener noreferrer license">${escapeHtml(biography.license)}</a>`
+    ? ButtonComponent.renderTextLink({ href: biography.license_url, label: biography.license, rel: 'license' })
     : escapeHtml(biography.license);
   const read = new Date(biography.read_at);
   const date = Number.isNaN(read.getTime()) ? ''

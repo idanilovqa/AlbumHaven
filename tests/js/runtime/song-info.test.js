@@ -23,7 +23,14 @@ function loadContext(responses = {}) {
     showToast: (message) => toasts.push(message),
     showAppFormDialog: (options) => { dialogs.push(options); return Promise.resolve(null); },
     openTrackModal: (album, options) => albums.push({ album, options }),
+    played: [], state: { player: { playbackQueue: 'an album' } },
+    playerTrackSource: ({ path }) => `/track?path=${path}`,
+    playTrackFromPayload: (track, options) => { context.played.push({ track, options }); return Promise.resolve(true); },
     scheduleBrowserAnimationFrame: (run) => run(),
+    // The album art of a version: the shared artbox, named here by what it was asked to show.
+    buildUtilityAlbumArtbox: (album, { label }) => `<img data-art-key="${album.key}" data-art-ref="${album.cover_ref || ''}" alt="${label}">`,
+    document: { getElementById: (id) => (id === 'navigation-tree-item-template'
+      ? { textContent: fs.readFileSync(path.join(root, '../../templates/components/navigation-tree-item.html'), 'utf8') } : null) },
     fetch: async (url, options = {}) => {
       const key = `${options.method || 'GET'} ${url}`;
       calls.push([key, options.body]);
@@ -31,14 +38,15 @@ function loadContext(responses = {}) {
       return { ok: answer.status < 400, status: answer.status, json: async () => answer.body };
     },
   });
-  for (const file of ['button-component.js', 'runtime/alert-components.js', 'runtime/compact-data-table.js', 'runtime/song-info.js']) {
+  context.window = context;
+  for (const file of ['button-component.js', 'navigation-tree.js', 'runtime/alert-components.js', 'runtime/compact-data-table.js', 'runtime/problematic-detail-builders.js', 'runtime/song-info.js']) {
     vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context);
     if (file === 'button-component.js') context.ButtonComponent ||= context.module.exports;
   }
   return context;
 }
 
-const text = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+const text = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/&#10003;/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
 function page(overrides = {}) {
   return {
@@ -59,10 +67,15 @@ test('a song shows its credits and every local version with its kind, and names 
   const html = loadContext().buildSongInfoHtml(page());
   assert.match(text(html), /Composer A\. Writer/);
   assert.match(text(html), /Lyricist B\. Poet/);
-  assert.match(text(html), /Versions in your library \(2\)/);
-  assert.match(text(html), /Lights This track Harbourline Studio 1998 3:05/);
-  assert.match(text(html), /Live Inferred 2001/);
+  assert.match(text(html), /In your library \(2\)/);
+  // A version is the shared wide tree item: album, then artist, a fat dot and the year; its marks and length follow.
+  assert.match(text(html), /Lights Harbourline \u2022 1998 This track Studio 3:05/);
+  assert.match(text(html), /Harbourline \u2022 2001 Live Inferred 3:20/);
   assert.match(html, /On &lt;Stage&gt;/);
+  assert.equal((html.match(/data-navigation-tree-item="wide"/g) || []).length, 2);
+  assert.match(html, /<button[^>]*aria-current="true"[^>]*data-song-info-album="k1"|<button[^>]*data-song-info-album="k1"[^>]*aria-current="true"/, 'this track is the selected row');
+  assert.match(html, /data-art-key="k2"/, 'each version shows its album\'s art');
+  assert.doesNotMatch(html, /song-info-versions/, 'no table of versions is left');
   assert.match(html, new RegExp(`href="https://musicbrainz.org/work/${WORK}"`));
   assert.doesNotMatch(html, /data-song-info-save/, 'only a reviewer corrects a recording');
 });
@@ -75,6 +88,11 @@ test('an English name is said to be an English name from MusicBrainz, for the tr
   assert.match(shown, /English name from MusicBrainz Harbour at Night/);
   assert.match(shown, /English name from MusicBrainz The Harbour/);
   assert.doesNotMatch(text(loadContext().buildSongInfoHtml(page())), /English name|Machine translation/);
+  // The song's row says it: the same name is not said twice.
+  const once = page();
+  once.track = { ...once.track, translated_title: 'The Harbour' };
+  once.works = [{ ...once.works[0], english_title: 'The Harbour' }];
+  assert.equal(text(loadContext().buildSongInfoHtml(once)).match(/English name from MusicBrainz/g).length, 1);
   const machine = page();
   machine.track = { ...machine.track, title: 'Hafen', machine_title: 'Harbour' };
   assert.match(text(loadContext().buildSongInfoHtml(machine)), /Machine translation Harbour/);
@@ -114,7 +132,7 @@ test('a file of several songs lists them with their starts instead of a problem,
   assert.match(context.dialogs[0].description, /starts at 3:05 in its file/);
   const shown = context.dialogs[0].contentHtml;
   assert.match(text(shown), /Low &lt;Tide&gt; This song/);
-  assert.match(text(shown), /Lights This track At 3:05/);
+  assert.match(text(shown), /Lights Harbourline \u2022 1998 This track At 3:05/);
   assert.doesNotMatch(shown, /data-song-info-save/, 'a recording is corrected on the file, not on a song inside it');
 });
 
@@ -136,12 +154,9 @@ test('a failed read says so and opens nothing', async () => {
   assert.deepEqual([...context.toasts], ['Song info is unavailable. Try again shortly.']);
 });
 
-test('a version opens its album, and the album brings that track into view once drawn', () => {
+test('a version opens its album', () => {
   const context = loadContext();
-  context.ALBUM_TRACK_TABLE_FOUND_FLASH_MS = 2400;
-  const flashed = [];
-  context.flashAlbumTrackTableFoundRow = (row) => { flashed.push(row); return true; };
-  context.openSongInfoAlbum({ songInfoAlbum: 'k2', songInfoAlbumTitle: 'On Stage', songInfoTrack: '9' });
+  context.openSongInfoAlbum({ songInfoAlbum: 'k2', songInfoAlbumTitle: 'On Stage' });
   assert.equal(context.albums[0].album.album_key, 'k2');
   // The window's own header code names the album while its details load.
   const header = fs.readFileSync(path.join(root, 'runtime/tag-editor-and-optimistic-updates.js'), 'utf8')
@@ -152,52 +167,14 @@ test('a version opens its album, and the album brings that track into view once 
     albumDetailsReleaseType: () => '', buildAlbumCoverSourceMarkersHtml: () => '', buildAlbumDetailsHeaderActionsHtml: () => '',
   });
   assert.equal(shown, 'On Stage');
-  const row = { id: 'row' };
-  const list = { querySelector: (selector) => (selector === '[data-open-song-info="9"]' ? { closest: () => row } : null) };
-  context.revealSongInfoTrack({ querySelector: () => null }, 'k2');
-  context.revealSongInfoTrack(list, 'k2');
-  assert.deepEqual(flashed, [row]);
-  context.revealSongInfoTrack(list, 'k1');
-  context.revealSongInfoTrack(list, 'k2');
-  assert.equal(flashed.length, 1, 'another album ends it');
 });
 
-test('a version on the album already on screen opens nothing: its row comes into view and blinks', () => {
+test('an album track list has no Song info column, button or swipe', () => {
   const context = loadContext();
-  context.ALBUM_TRACK_TABLE_FOUND_FLASH_MS = 2400;
-  const flashed = [];
-  context.flashAlbumTrackTableFoundRow = (row) => { flashed.push(row); return true; };
-  const row = { id: 'row' };
-  const list = { querySelector: (selector) => (selector === '[data-open-song-info="9"]' ? { closest: () => row } : null) };
-  const modal = { overlay: { hidden: false }, list };
-  context.getTrackModalElements = () => modal;
-  context.openSongInfoAlbum({ songInfoAlbum: 'k2', songInfoAlbumTitle: 'On Stage', songInfoTrack: '9' });
-  assert.equal(context.albums.length, 0);
-  assert.deepEqual(flashed, [row]);
-  // Another album's track, or Album Details closed: the album opens.
-  context.openSongInfoAlbum({ songInfoAlbum: 'k3', songInfoAlbumTitle: 'Elsewhere', songInfoTrack: '11' });
-  modal.overlay.hidden = true;
-  context.openSongInfoAlbum({ songInfoAlbum: 'k2', songInfoAlbumTitle: 'On Stage', songInfoTrack: '9' });
-  assert.deepEqual(context.albums.map(({ album }) => album.album_key), ['k3', 'k2']);
-});
-
-test('a left swipe uncovers the button of one row, a right swipe covers it; a vertical move does neither', () => {
-  const context = loadContext();
-  const listeners = {};
-  const rows = ['a', 'b'].map(() => {
-    const row = { swiped: false, querySelector: () => ({}), setAttribute() { this.swiped = true; }, removeAttribute() { this.swiped = false; } };
-    row.closest = () => row;
-    return row;
-  });
-  context.bindSongInfoSwipe({ addEventListener: (name, run) => { listeners[name] = run; }, querySelector: () => rows.find((row) => row.swiped) || null });
-  const swipe = (row, dx, dy = 0) => {
-    listeners.touchstart({ touches: [{ clientX: 200, clientY: 50 }], target: row });
-    listeners.touchend({ touches: [], changedTouches: [{ clientX: 200 + dx, clientY: 50 + dy }], preventDefault() {} });
-  };
-  swipe(rows[0], -80); assert.deepEqual(rows.map((row) => row.swiped), [true, false]);
-  swipe(rows[1], -80); assert.deepEqual(rows.map((row) => row.swiped), [false, true]);
-  swipe(rows[0], -60, 90); assert.deepEqual(rows.map((row) => row.swiped), [false, true]);
-  swipe(rows[1], 80); assert.deepEqual(rows.map((row) => row.swiped), [false, false]);
+  for (const name of ['SONG_INFO_COLUMN', 'bindSongInfoSwipe', 'revealSongInfoTrack']) assert.equal(vm.runInContext(`typeof ${name}`, context), 'undefined', name);
+  const list = fs.readFileSync(path.join(root, 'runtime/tag-editor-and-optimistic-updates.js'), 'utf8');
+  assert.doesNotMatch(list, /optionalColumns|song-info|SONG_INFO/i);
+  assert.doesNotMatch(fs.readFileSync(path.join(root, '../css/runtime/album-track-table.css'), 'utf8'), /song-info/);
 });
 
 test('a reviewer asks for the album\'s tag proposals once per click and is told where they wait', async () => {
@@ -223,7 +200,8 @@ test('each opened song listens on its own page, so a save never reaches a song s
     context.dialogs.at(-1).onMount({ ...shared, firstElementChild: own, addEventListener: () => { shared.listeners += 1; } });
   }
   assert.equal(shared.listeners, 0);
-  assert.deepEqual(drawn.map((own) => own.listeners), [1, 1]);
+  // One for clicks, one for what is typed into the link field.
+  assert.deepEqual(drawn.map((own) => own.listeners), [2, 2]);
 });
 
 test('an answer that arrives after its dialog was closed, or while another dialog is open, opens nothing', async () => {
@@ -248,28 +226,46 @@ test('someone who may not ask MusicBrainz is told who can, and offered no Refres
   assert.match(reading, /It is asked when someone who may request lookups opens this song/);
 });
 
-test('a reviewer picks one of the recordings the release has for an unresolved track; a reader is only told why', async () => {
+test('a reviewer picks one of the recordings the release has, or pastes one, and saves; a reader is only told why', async () => {
   const candidates = [{ mbid: OTHER, title: 'Harbour <live>', artist_credit: 'Harbourline', disc: 1, position: 3, duration_seconds: 201, url: `https://musicbrainz.org/recording/${OTHER}` }];
   const unresolved = page({ state: 'unresolved', reason: 'length_conflict', recording: null, works: [], versions: [], candidates });
   const context = loadContext({ 'PUT /api/songs/7/recording': { status: 200, body: { status: 'saved' } }, 'GET /api/songs/7': { status: 200, body: page() } });
   const html = context.buildSongInfoHtml({ ...unresolved, can_review: true });
-  assert.match(text(html), /Recordings on the album’s MusicBrainz release.*Harbour &lt;live&gt;.*Harbourline • 1\.3 • 3:21.*Use this recording/);
-  assert.match(html, new RegExp(`data-song-info-candidate="${OTHER}"`));
-  assert.doesNotMatch(context.buildSongInfoHtml(unresolved), /Use this recording/);
+  // The shared list of suggested links: a row to pick, its evidence under the label, the service's badge to its page.
+  assert.match(text(html), /Recordings on the album’s MusicBrainz release.*Harbour &lt;live&gt; Harbourline Evidence Place 1\.3 3:21/);
+  assert.match(html, new RegExp(`<input class="compact-data-table-choice__input" type="radio" name="song-info-candidate" value="${OTHER}" data-detail-suggestion="${OTHER}">`));
+  assert.match(html, new RegExp(`class="ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/recording/${OTHER}"`));
+  assert.doesNotMatch(html, /Use this/);
+  // The shared link field, with nothing to open until a recording is pasted, and the shared searches.
+  assert.match(html, /data-detail-link-field="musicbrainz-recording"[\s\S]*id="song-info-recording"[\s\S]*data-song-info-recording="1"[\s\S]*<span class="search-field-action" data-detail-link-open><\/span>/);
+  assert.match(text(html), /Search for it: MusicBrainz Discogs Google Yandex/);
+  assert.match(html, /href="https:\/\/musicbrainz\.org\/search\?query=Harbourline%20Harbour&amp;type=recording&amp;method=indexed"/);
+  assert.doesNotMatch(context.buildSongInfoHtml(unresolved), /Save recording|data-detail-suggestion|Search for it/);
 
-  const helper = { textContent: '' };
-  const button = { isConnected: false, dataset: { songInfoCandidate: OTHER }, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, removeAttribute() {}, querySelector: () => null };
-  const content = { querySelector: () => helper };
-  const click = { target: { closest: (selector) => (selector === '[data-song-info-candidate]' ? button : null) }, stopPropagation() {} };
-  await context.handleSongInfoClick(click, content, { ...unresolved, can_review: true });
-  assert.deepEqual(context.calls.find(([key]) => key.startsWith('PUT')), ['PUT /api/songs/7/recording', JSON.stringify({ recording: OTHER })]);
+  const press = async (pasted, picked) => {
+    const helper = { textContent: '' };
+    const button = { isConnected: false, dataset: {}, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, removeAttribute() {}, querySelector: () => null };
+    const content = { querySelector: (selector) => (selector === '[data-detail-link-helper]' ? helper
+      : selector === '[data-song-info-recording]' ? { value: pasted } : picked ? { value: picked } : null) };
+    const click = { target: { closest: (selector) => (selector === '[data-song-info-save]' ? button : null) }, stopPropagation() {} };
+    await context.handleSongInfoClick(click, content, { ...unresolved, can_review: true });
+    return helper.textContent;
+  };
+  // Nothing named: nothing is sent, and the field says what to do.
+  assert.equal(await press('  ', ''), 'Pick a recording above or paste one.');
+  assert.equal(context.calls.filter(([key]) => key.startsWith('PUT')).length, 0);
+  await press('', OTHER);
+  // A pasted recording wins over a picked one.
+  await press(` ${RECORDING} `, OTHER);
+  assert.deepEqual(context.calls.filter(([key]) => key.startsWith('PUT')), [
+    ['PUT /api/songs/7/recording', JSON.stringify({ recording: OTHER })], ['PUT /api/songs/7/recording', JSON.stringify({ recording: RECORDING })]]);
 });
 
 test('a save whose page cannot be read again says it was saved and frees its button', async () => {
   const context = loadContext({ 'PUT /api/songs/7/recording': { status: 200, body: { status: 'saved' } }, 'GET /api/songs/7': { status: 503, body: { detail: 'Song info is unavailable.' } } });
   const helper = { textContent: '' };
   const button = { isConnected: true, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, removeAttribute() {}, dataset: {}, querySelector: () => null };
-  const content = { querySelector: (selector) => (selector === '[data-song-info-helper]' ? helper : { value: RECORDING }) };
+  const content = { querySelector: (selector) => (selector === '[data-detail-link-helper]' ? helper : { value: RECORDING }) };
   const click = { target: { closest: (selector) => (selector === '[data-song-info-save]' ? button : null) }, stopPropagation() {} };
   await context.handleSongInfoClick(click, content, page());
   assert.match(helper.textContent, /^Saved\./);
@@ -279,7 +275,7 @@ test('a save whose page cannot be read again says it was saved and frees its but
 function saveClick(context, overrides = {}) {
   const helper = { textContent: '' };
   const button = { isConnected: true, dataset: {}, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, removeAttribute() {}, querySelector: () => null, ...overrides };
-  const content = { querySelector: (selector) => (selector === '[data-song-info-helper]' ? helper : { value: RECORDING }) };
+  const content = { querySelector: (selector) => (selector === '[data-detail-link-helper]' ? helper : { value: RECORDING }) };
   const click = { target: { closest: (selector) => (selector === '[data-song-info-save]' ? button : null) }, stopPropagation() {} };
   return { helper, button, run: () => context.handleSongInfoClick(click, content, page()) };
 }
@@ -315,4 +311,97 @@ test('links inside Song info are buttons of the shared component and never empty
     versions: [{ ...page().versions[0], album_title: '' }] }));
   assert.match(html, /class="[^"]*ui-button[^"]*ui-text-link[^"]*"[^>]*data-open-song-info="12"|data-open-song-info="12"[^>]*class="[^"]*ui-button[^"]*ui-text-link/);
   assert.doesNotMatch(html.replace(/<svg[\s\S]*?<\/svg>/g, ''), /<button[^>]*>\s*(<span[^>]*>\s*<\/span>\s*)*<\/button>/);
+});
+
+test('every row of the covers list has one shape, whether the cover is in the library, on MusicBrainz, or neither', () => {
+  const url = `https://musicbrainz.org/recording/${OTHER}`;
+  const html = loadContext().buildSongInfoHtml(page({ cover_count: 3, covers: [
+    { mbid: OTHER, title: 'Harbour', artist_credit: 'Tidemark', date: '2010', track_id: null, url },
+    { mbid: OTHER, title: 'Harbour (Live)', artist_credit: 'North and Vale', date: '2012', track_id: 12, url },
+    { mbid: null, title: 'Harbour Song', artist_credit: 'Copper Lane', date: '', track_id: null, url: '' }] }));
+  const rows = html.slice(html.indexOf('Covers by other artists')).match(/<p class="song-info__line">[\s\S]*?<\/p>/g).slice(0, 3);
+  const by = '<span class="song-info__label">by</span>';
+  const icon = '<a class="ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only"[^>]*>(?:(?!</a>).)*</a>';
+  assert.match(rows[0], new RegExp(`^<p class="song-info__line">${icon}<span>Harbour</span>${by}<span>Tidemark • 2010</span></p>$`));
+  assert.match(rows[1], new RegExp(`^<p class="song-info__line">${icon}<button[^>]*data-open-song-info="12"[^>]*>.*Harbour \\(Live\\).*</button>${by}<span>North and Vale • 2012</span></p>$`));
+  assert.equal(rows[2], `<p class="song-info__line"><span>Harbour Song</span>${by}<span>Copper Lane</span></p>`);
+  // The Recording line joins title and artist the same way; nothing but "by" is muted there.
+  assert.match(html, new RegExp(`<a [^>]*musicbrainz.org/recording/${RECORDING}[^>]*>(?:(?!</a>).)*</a>${by}<span>[^<]+</span>`));
+  for (const row of rows) assert.doesNotMatch(row.replace(/aria-label="[^"]*"|title="[^"]*"/g, ''), /MusicBrainz/);
+});
+
+test('the sub-line under the song names artist, album and track number', async () => {
+  const context = loadContext({ 'GET /api/songs/7': { status: 200, body: page({ track: { ...page().track, track_number: 3 } }) } });
+  await context.openSongInfo(7);
+  assert.equal(context.dialogs[0].title, 'Harbour');
+  assert.equal(context.dialogs[0].description, 'Harbourline \u00b7 Lights \u00b7 track 3');
+});
+
+test('the top block is one table: recording and song link to MusicBrainz by name and by the badge at the right, each credit on its own row', () => {
+  const html = loadContext().buildSongInfoHtml(page({ recording: { ...page().recording, length_ms: 185000 },
+    works: [{ ...page().works[0], credits: [{ role: 'composer', name: 'A. Writer' }, { role: 'lyricist', name: 'B. Poet' }, { role: 'arranger', name: 'C. Hand' }] }] }));
+  const facts = html.slice(html.indexOf('id="song-info-facts"'), html.indexOf('In your library'));
+  const rows = facts.match(/<div role="row"[\s\S]*?(?=<div role="row"|$)/g);
+  assert.deepEqual(rows.map((row) => text(row).split(' ')[0]), ['Recording', 'Song', 'Composer', 'Lyricist', 'Arranger']);
+  for (const [row, kind, id] of [[rows[0], 'recording', RECORDING], [rows[1], 'work', WORK]]) {
+    assert.equal((row.match(new RegExp(`href="https://musicbrainz.org/${kind}/${id}"`, 'g')) || []).length, 2, `${kind}: its name and its badge`);
+    assert.match(row, /ui-external-link--icon-only/);
+  }
+  assert.match(text(rows[0]), /Harbour by Harbourline \u2022 3:05/);
+  assert.doesNotMatch(rows[2] + rows[3] + rows[4], /href=/, 'a credit links nowhere');
+});
+
+test('a related recording names its release and year, and is never marked with a bare "Edit"', () => {
+  const url = `https://musicbrainz.org/recording/${OTHER}`;
+  const html = loadContext().buildSongInfoHtml(page({ recording_relations: [
+    { mbid: OTHER, title: 'Harbour (radio edit)', artist_credit: 'Harbourline', relation: 'edit', direction: 'backward', year: '1999', release_title: 'Harbour Single', url },
+    { mbid: OTHER, title: 'Harbour (video)', artist_credit: 'Harbourline', relation: 'music video', direction: 'backward', year: '1998', release_title: null, url },
+    { mbid: OTHER, title: 'Harbour', artist_credit: 'Harbourline', relation: 'edit', direction: 'forward', year: null, release_title: null, url },
+    { mbid: OTHER, title: 'Harbour Medley', artist_credit: 'Harbourline', relation: 'medley', direction: 'forward', year: null, release_title: null, url }] }));
+  const table = html.slice(html.indexOf('id="song-info-related-recordings"'));
+  const rows = table.match(/<div role="row"[\s\S]*?(?=<div role="row"|$)/g).slice(0, 4).map(text);
+  assert.match(rows[0], /Harbour \(radio edit\) Harbourline \u2022 Harbour Single \u2022 1999 Shortened version$/);
+  assert.match(rows[1], /Harbour \(video\) Harbourline \u2022 1998 Music video/);
+  assert.match(rows[2], /Harbour Harbourline Full version/);
+  assert.match(rows[3], /Harbour Medley Harbourline Medley/);
+  assert.match(text(html), /Related recordings \(4\)/);
+  assert.doesNotMatch(table.replace(/<svg[\s\S]*?<\/svg>/g, ''), />\s*Edit\s*</i);
+  assert.doesNotMatch(html, /Recording: /, 'related recordings are no longer lines under Relationships');
+});
+
+test('a press on a version plays it from its start; its album name, or a row that cannot play, opens the album', async () => {
+  const versions = [
+    { ...page().versions[0], play: { path: 'TrackReference7', track_id: 'TrackReference7', file_format: 'flac' }, cover_ref: 'CoverReference1' },
+    { ...page().versions[1], play: { path: 'TrackReference9', track_id: 'TrackReference9', file_format: 'mp3' }, song: 2, start_seconds: 99 },
+    { ...page().versions[1], track_id: 11, album_key: 'k3', album_title: 'Sheet', play: null }];
+  const context = loadContext({ 'GET /api/songs/7': { status: 200, body: page({ versions, version_count: 3 }) } });
+  await context.openSongInfo(7);
+  const html = context.dialogs[0].contentHtml;
+  const rows = html.match(/<button[^>]*data-navigation-tree-item="wide"[^>]*>/g);
+  assert.match(rows[0], /data-song-info-play="TrackReference7"/);
+  assert.doesNotMatch(rows[2], /data-song-info-play/);
+  const data = (row) => Object.fromEntries([...row.matchAll(/data-song-info-([a-z-]+)="([^"]*)"/g)]
+    .map(([, name, value]) => [`songInfo${name.replace(/(^|-)([a-z])/g, (_all, _dash, letter) => letter.toUpperCase())}`, value]));
+  const press = (row, onTitle) => {
+    const target = { closest: (selector) => (selector === '[data-song-info-album]' ? { dataset: data(row) }
+      : selector === '.utility-list-item-title' && onTitle ? {} : null) };
+    return context.handleSongInfoClick({ target, stopPropagation() {} }, null, page());
+  };
+  await press(rows[0], false);
+  await press(rows[1], false);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.played)), [
+    { track: { src: '/track?path=TrackReference7', path: 'TrackReference7', trackId: 'TrackReference7', fileFormat: 'flac', title: 'Harbour', artist: 'Harbourline', album: 'Lights', coverRef: 'CoverReference1', durationSeconds: 185 }, options: {} },
+    { track: { src: '/track?path=TrackReference9', path: 'TrackReference9', trackId: 'TrackReference9', fileFormat: 'mp3', title: 'Harbour', artist: 'Harbourline', album: 'On &lt;Stage&gt;', coverRef: '', durationSeconds: 200 }, options: { startSeconds: 99 } }]);
+  assert.equal(context.state.player.playbackQueue, null, 'the song plays alone');
+  assert.equal(context.albums.length, 0);
+  await press(rows[0], true);
+  await press(rows[2], false);
+  assert.deepEqual(context.albums.map((opened) => opened.album.album_key), ['k1', 'k3']);
+  assert.equal(context.played.length, 2);
+});
+
+test('a related recording that is a video is marked as one', () => {
+  const html = loadContext().buildSongInfoHtml(page({ recording_relations: [
+    { mbid: OTHER, title: 'Harbour (live film)', artist_credit: 'Harbourline', relation: 'remaster', direction: 'backward', year: '2004', release_title: null, video: true, url: 'u' }] }));
+  assert.match(text(html.slice(html.indexOf('id="song-info-related-recordings"'))), /Harbourline \u2022 2004 Remaster Video/);
 });

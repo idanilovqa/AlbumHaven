@@ -24,7 +24,9 @@ from starlette.datastructures import QueryParams
 from music_app.routes.appearance_asgi import load_appearance_context
 from music_app.services.artist_labels import attach_artist_labels
 from music_app.services.foreground_requests import mark_request_step
-from music_app.services.client_layout_preferences import request_client_profile, saved_gallery_categories
+from music_app.services.client_layout_preferences import (
+    request_client_profile, saved_family_all_albums, saved_gallery_categories,
+)
 from music_app.services.album_types_postgres import project_album_types
 from music_app.services.app_logging import log_app_message
 from music_app.services.auth_session_csrf import issue_session_csrf
@@ -1069,6 +1071,16 @@ def _with_saved_gallery_sources(query_args: Any, layout_context: dict[str, objec
     return QueryParams([*query_args.multi_items(), *(("category", category) for category in categories)])
 
 
+def _with_saved_family_albums(query_args: Any, layout_context: dict[str, object], user_agent: object) -> Any:
+    """An artist's address opens with the "All albums" choice the account saved for the artist's family."""
+    if not str(query_args.get("artist") or "").strip() or "family_albums" in query_args:
+        return query_args
+    profile = request_client_profile(user_agent, layout_context.get("client_surface_class"))
+    if not saved_family_all_albums(layout_context, profile):
+        return query_args
+    return QueryParams([*query_args.multi_items(), ("family_albums", "all")])
+
+
 @router.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> Response:
     if (
@@ -1095,6 +1107,9 @@ async def index(request: Request) -> Response:
     appearance_context = await load_appearance_context(request)
     appearance_elapsed_ms = round((time.perf_counter() - appearance_started_at) * 1000, 2)
     query_args = _with_saved_gallery_sources(
+        query_args, appearance_context["client_layout_preferences"], request.headers.get("user-agent"),
+    )
+    query_args = _with_saved_family_albums(
         query_args, appearance_context["client_layout_preferences"], request.headers.get("user-agent"),
     )
     config = _app_config(request)

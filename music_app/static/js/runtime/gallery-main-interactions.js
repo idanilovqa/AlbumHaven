@@ -449,7 +449,9 @@ function getGalleryFamilyPanelGroups() {
   const candidates = baseGroups.length ? [...baseGroups, ...getGalleryMainGroups()] : [...cachedGroups, ...getGalleryMainGroups()];
   const fallbackArtists = getGalleryMainGroups().map((group) => galleryMainGroupArtist(group)).filter(Boolean);
   const familyArtists = relatedArtists.length ? relatedArtists : fallbackArtists;
-  const names = [primaryArtist, ...familyArtists.filter((artist) => artist !== primaryArtist)];
+  // A person the library has no artist of has no albums of their own to select: only their bands.
+  const person = typeof galleryArtistFamily === 'function' && galleryArtistFamily()?.person === true;
+  const names = [...(person ? [] : [primaryArtist]), ...familyArtists.filter((artist) => artist !== primaryArtist)];
   const resolvedGroups = names.map((artist) => {
     const exactGroup = candidates.reduce((best, group) => {
       if (galleryMainGroupArtist(group) !== artist || !(group.albums?.length > 0)) return best;
@@ -893,6 +895,10 @@ function updateGalleryMainControls() {
     if (button.getAttribute('aria-checked') !== ariaChecked) button.setAttribute('aria-checked', ariaChecked);
     button.disabled = !preferenceArtist;
   });
+  document.querySelectorAll('[data-toggle-family-all-albums="1"]').forEach((button) => {
+    const ariaChecked = typeof getFamilyAllAlbumsPreference === 'function' && getFamilyAllAlbumsPreference() ? 'true' : 'false';
+    if (button.getAttribute('aria-checked') !== ariaChecked) button.setAttribute('aria-checked', ariaChecked);
+  });
   document.querySelectorAll('[data-open-non-album-tracks]').forEach((button) => {
     // Library-wide Loose Tracks is a navigation destination: always pressable (an empty library shows its empty state).
     const libraryWide = button.dataset.libraryWide === '1';
@@ -1027,7 +1033,8 @@ function buildGalleryFamilyPanelBody() {
       count,
       selected: active,
       className: 'artist-family-panel__artist',
-      modifierClassName: primary ? 'is-primary' : galleryArtistFamily() ? 'has-reasons' : '',
+      modifierClassName: primary ? 'is-primary' : '',
+      clipText: true,
       partClasses: {
         marker: 'artist-family-panel__marker',
         artwork: 'artist-family-panel__artwork',

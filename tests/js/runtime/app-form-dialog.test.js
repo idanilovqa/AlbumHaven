@@ -271,3 +271,40 @@ test('small actions (beside a surface whose own buttons are small) are drawn sma
   for (const classes of sets) assert.ok(classes.has('ui-button--medium') && !classes.has('ui-button--small'));
   h.fire('app-form-cancel', 'click'); await plain;
 });
+
+test('every form dialog header takes the gallery header\'s type and distance, and Album Details\' underline', () => {
+  const read = (name) => require('node:fs').readFileSync(require('node:path').join(__dirname, '../../../music_app', name), 'utf8');
+  const dialog = read('static/css/dialog-component.css');
+  const gallery = read('static/css/gallery-main.css');
+  const rule = (css, selector) => css.match(new RegExp(`${selector.replace(/[.#>]/g, '\\$&')}\\s*\\{([^}]*)\\}`))?.[1] || '';
+  const value = (body, property) => body.match(new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+)`))?.[1].trim();
+  const [title, summary] = [rule(gallery, '.gallery-bar__title'), rule(gallery, '.gallery-bar__summary')];
+  const [heading, line] = [rule(dialog, '#app-form-modal .app-form-heading > .confirm-modal-title'), rule(dialog, '#app-form-modal .app-form-heading > .confirm-modal-text')];
+  for (const property of ['font-size', 'font-weight', 'margin']) assert.equal(value(heading, property), value(title, property), `title ${property}`);
+  for (const property of ['font-size', 'line-height', 'margin']) assert.equal(value(line, property), value(summary, property), `sub-line ${property}`);
+  assert.match(rule(dialog, '#app-form-modal .app-form-header'), /border-bottom:\s*1px solid var\(--border/);
+  // The sub-line belongs to the header, so the body scrolls under both.
+  assert.match(read('templates/partials/app-form-modal.html'), /class="app-form-heading"><h3[^>]*id="app-form-title"><\/h3><div[^>]*id="app-form-description" hidden><\/div><\/div>/);
+  // No other stylesheet spaces this header.
+  const fs = require('node:fs'); const path = require('node:path');
+  const sheets = (folder) => fs.readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? sheets(path.join(folder, entry.name))
+    : entry.name.endsWith('.css') && entry.name !== 'dialog-component.css' ? [path.join(folder, entry.name)] : []));
+  for (const sheet of sheets(path.join(__dirname, '../../../music_app/static/css'))) {
+    assert.doesNotMatch(fs.readFileSync(sheet, 'utf8'), /app-form-(?:header|heading|title|description)/, sheet);
+  }
+});
+
+test('the solid action is the last button of the form dialog\'s footer, with and without a second action', () => {
+  const partial = fs.readFileSync(path.resolve(__dirname, '../../../music_app/templates/partials/app-form-modal.html'), 'utf8');
+  const footer = partial.slice(partial.indexOf('class="confirm-modal-actions"'));
+  const buttons = [...footer.matchAll(/<button class="([^"]*)"[^>]*id="app-form-([a-z]+)"( hidden)?/g)].map(([, classes, id, hidden]) => ({ id, hidden: Boolean(hidden), solid: classes.includes('ui-button--primary') }));
+  assert.deepEqual(buttons.map(({ id }) => id), ['cancel', 'alternate', 'submit']);
+  assert.deepEqual(buttons.filter(({ solid }) => solid).map(({ id }) => id), ['submit']);
+  // Without a second action its button is hidden, and the solid one is still last.
+  assert.equal(buttons[1].hidden, true);
+  assert.equal(buttons.filter(({ hidden }) => !hidden).at(-1).id, 'submit');
+  // The row never wraps or reverses, so the order on a phone is the order in the markup.
+  const css = fs.readFileSync(path.resolve(__dirname, '../../../music_app/static/css/dialog-component.css'), 'utf8');
+  assert.match(css, /\.confirm-modal-actions\s*\{[^}]*justify-content:\s*flex-end/s);
+  assert.doesNotMatch(css.match(/\.confirm-modal-actions\s*\{[^}]*\}/s)[0], /flex-wrap|flex-direction|row-reverse/);
+});

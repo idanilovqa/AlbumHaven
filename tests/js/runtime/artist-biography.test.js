@@ -56,6 +56,10 @@ test('a Discogs profile names Discogs, and an unknown licence address is no link
   assert.match(html, /Velnar on Discogs/);
   assert.match(html, /CC0 &lt;1\.0&gt;/);
   assert.doesNotMatch(html, /javascript:/);
+  // The link is the shared component's: it renders nothing for an address that is not https.
+  assert.equal(ButtonComponent.renderTextLink({ href: 'javascript:alert(1)', label: 'x' }), '');
+  assert.equal(ButtonComponent.renderTextLink({ href: 'https://example.org/a', label: 'A <b>', rel: 'license' }),
+    '<a class="ui-text-link ui-text-link--underlined" href="https://example.org/a" target="_blank" rel="noopener noreferrer license">A &lt;b&gt;</a>');
 });
 
 test('no biography shows nothing, and a failed read is asked again', async () => {

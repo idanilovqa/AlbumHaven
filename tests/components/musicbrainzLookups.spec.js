@@ -139,7 +139,7 @@ async function openInfoWindow(page, width, options = null) {
       identity: { artist_mbid: mbid(10), name: `Harbourline and ${long}`, disambiguation: 'Swedish trio' },
       release: { state: 'release', release_group_mbid: mbid(11), release_mbid: mbid(12), title: long, year: 1998 },
       discogs_release: { id: 9100901, title: `${long}_${'Unbroken'.repeat(12)}`, year: 1998, labels: [{ name: 'Pier Records', catno: 'PR 7' }],
-        formats: ['CD, Album'], country: 'Sweden', matches_on: ['Track titles', 'Track lengths'] }, suggestions: [], sound: null,
+        formats: ['CD'], country: 'Sweden', matches_on: ['Track titles', 'Track lengths'] }, suggestions: [], sound: null,
       resources: [{ source: 'discogs', url: 'https://www.discogs.com/release/9100901', site: 'Discogs', title: long, how: 'found by the app', removable: false },
         { source: 'web', url: 'https://shop.example/lights', site: 'shop.example', title: 'Harbour Lights', how: 'added by you', removable: true }] };
     window.fetch = async () => ({ ok: true, status: 200, json: async () => info });
@@ -257,9 +257,15 @@ test('G1: an album MusicBrainz has no release of shows its label and the album l
   const detail = page.locator('#utility-problematic-detail');
   await expect(detail.locator('.utility-detail-title')).toHaveText('...And the Lanterns Followed Us');
   await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MBID: Album not found');
-  await expect(detail.locator('.utility-detail-meta').filter({ hasText: 'MusicBrainz' })).toHaveText(['Not on MusicBrainz.']);
+  await expect(detail.locator('.utility-detail-looked-at__detail')).toHaveText(['No release fits this album']);
   await expect(detail.locator('.utility-detected-actions button'))
-    .toHaveText(['Search MusicBrainz for the album']);
+    .toHaveText(['Look up again']);
+  const searches = detail.locator('.utility-detail-search a');
+  await expect(searches).toHaveText(['MusicBrainz', 'Discogs', 'Google', 'Yandex']);
+  for (const link of await searches.all()) {
+    await expect(link).toHaveAttribute('href', /^https:\/\//);
+    await expect(link).toHaveAttribute('target', '_blank');
+  }
   await expect(detail.locator('[data-musicbrainz-lookup-album="lanterns"]')).toHaveCount(1);
 });
 

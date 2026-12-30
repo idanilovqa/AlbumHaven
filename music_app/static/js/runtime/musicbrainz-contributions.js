@@ -37,9 +37,14 @@ const CONTRIBUTION_SEARCH_EMPTY = 'Nothing here matches the search.';
 const contributionKind = (item) => CONTRIBUTION_KINDS[item.kind] || [item.kind, '', 'Open'];
 
 // Problematic Files opens one album's or artist's own contributions; nothing else does. `by` is the route's name for it.
-function buildContributionButtonHtml(by, value, label = 'Add to or fix in MusicBrainz') {
-  if (!value || !window.AlbumHavenCapabilities?.allows?.(CONTRIBUTION_ACTION)) return '';
-  return ButtonComponent.renderButton({ label, size: 'small', attributes: { 'data-contribute': by, 'data-contribute-value': value } });
+function contributionButton(by, value, label = 'Add to or fix in MusicBrainz') {
+  if (!value || !window.AlbumHavenCapabilities?.allows?.(CONTRIBUTION_ACTION)) return null;
+  return { label, attributes: { 'data-contribute': by, 'data-contribute-value': value } };
+}
+
+function buildContributionButtonHtml(by, value, label) {
+  const button = contributionButton(by, value, label);
+  return button ? ButtonComponent.renderButton({ ...button, size: 'small' }) : '';
 }
 
 async function readContributions(url, options = {}) {

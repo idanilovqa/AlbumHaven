@@ -119,16 +119,17 @@ function albumResearchPagesTableHtml(pages, { id, label }) {
   return `<div class="utility-detected-table">${table}</div>`;
 }
 
-function buildAlbumResearchNoteHtml(note) {
+// ``pagesOnly``: without what was done, why, and the related sites, which an unmatched album's detail lists itself.
+function buildAlbumResearchNoteHtml(note, { pagesOnly = false } = {}) {
   if (!note) return '';
   const pages = note.pages || [];
   const small = 'utility-detail-meta musicbrainz-identity-evidence';
-  const related = (note.related || []).map((page) => `<span class="utility-detail-meta-value">${albumResearchLinkHtml(page.url, page.site)}</span>`);
+  const related = (pagesOnly ? [] : note.related || []).map((page) => `<span class="utility-detail-meta-value">${albumResearchLinkHtml(page.url, page.site)}</span>`);
   const replacements = albumResearchReplacements(note);
   const provider = ALBUM_RESEARCH_PROVIDERS[note.provider];
-  return [
+  return (pagesOnly ? [] : [
     albumResearchNoteIntro(note, pages.length), note.reason && `${provider ? `${provider}: ` : ''}${note.reason}`, note.check_note,
-  ].filter(Boolean).map((text) => `<p class="${small}">${escapeHtml(text)}</p>`).join('')
+  ]).filter(Boolean).map((text) => `<p class="${small}">${escapeHtml(text)}</p>`).join('')
     + albumResearchPagesTableHtml(pages, { id: 'problematic-album-research-pages', label: 'Suggested page, not certain' })
     + (related.length ? `<p class="${small}"><span class="utility-detail-meta-label">Related pages:</span>${related.join('')}</p>` : '')
     + (replacements.length ? `<p class="${small}">Could replace it: ${replacements.join(', ')}</p>` : '');

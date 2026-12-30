@@ -208,9 +208,9 @@ test('typing keeps the link honest: the stored ID keeps its kind, another bare I
 test('S7: a stored Discogs release has its own sheet, and "Matches on" names only what was compared', () => {
   const { context } = loadContext();
   const shown = (extra) => context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY, discogs_release: { id: 4242, title: 'Harbour Lights', year: '1998', ...extra } }));
-  const html = shown({ labels: [{ name: 'Pier Records', catno: 'PR 7' }, { name: 'Lantern', catno: null }], formats: ['CD, Album, Reissue'], country: 'Sweden',
+  const html = shown({ labels: [{ name: 'Pier Records', catno: 'PR 7' }, { name: 'Lantern', catno: null }], formats: ['2 × CD'], country: 'Sweden',
     matches_on: ['Track titles', 'Track lengths'] });
-  assert.match(text(html), /Discogs Release Harbour Lights 1998 Label Pier Records PR 7 Lantern Format CD, Album, Reissue Country Sweden Matches on Track titles Track lengths Remote resources/);
+  assert.match(text(html), /Discogs Release Harbour Lights 1998 Label Pier Records PR 7 Lantern Format 2 × CD Country Sweden Matches on Track titles Track lengths Remote resources/);
   assert.match(html, /href="https:\/\/www.discogs.com\/release\/4242"/);
   // A fact nobody knows has no row.
   assert.match(text(shown({ labels: [], formats: [], country: null, matches_on: [] })), /Discogs Release Harbour Lights 1998 Remote resources/);

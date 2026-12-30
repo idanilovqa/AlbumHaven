@@ -24,18 +24,20 @@ test('an album\'s type is the server\'s: nothing is guessed from its title or ta
     ['studio_ep', 'studio_ep', 'live', 'unknown', '']);
 });
 
-test('the menu lists the core types, the others the view holds, and Unknown type while there is one or a type was chosen', () => {
+test('the menu lists the types the view holds or the user turned off, and Fix or Change where there is something to choose', () => {
   const context = load();
   const rows = (albums, hidden) => plain(context.galleryAlbumTypeRows(albums, hidden));
-  assert.deepEqual(rows([album('a', 'studio')]).map((row) => row.key), ['studio', 'ep', 'live', 'demo', 'compilation', 'single']);
-  assert.deepEqual(rows([album('a', 'studio')]).filter((row) => !row.disabled).map((row) => row.key), ['studio'],
-    'a type the view does not hold cannot be turned off');
+  assert.deepEqual(rows([album('a', 'studio')]), [{ key: 'studio', label: 'Studio', selected: true }],
+    'a type the view does not hold is no row');
+  assert.deepEqual(rows([{ key: 'waiting' }]), []);
   assert.deepEqual(rows([album('a', 'remix'), album('b', 'boxset'), album('c', 'unknown'), { key: 'd' }], ['live']).map((row) => row.key),
-    ['studio', 'ep', 'live', 'demo', 'compilation', 'single', 'boxset', 'remix', 'unknown']);
-  const last = rows([album('a', 'studio'), { ...album('b', 'demo'), type_chosen: true }]).at(-1);
-  assert.deepEqual([last.key, last.disabled], ['unknown', true], 'its Fix is where a chosen type is changed or taken back');
-  const live = rows([], ['live']).find((row) => row.key === 'live');
-  assert.deepEqual([live.selected, live.disabled], [false, false], 'a type turned off can always be turned on again');
+    ['live', 'boxset', 'remix', 'unknown']);
+  assert.deepEqual(rows([], ['live']), [{ key: 'live', label: 'Live', selected: false }], 'a type turned off can always be turned on again');
+  const chosen = rows([album('a', 'studio'), { ...album('b', 'demo'), type_chosen: true }]);
+  assert.deepEqual(chosen.map((row) => row.key), ['studio', 'demo', 'chosen'], 'where a chosen type is changed or taken back');
+  const change = context.buildGalleryAlbumTypeRowsHtml(chosen);
+  assert.doesNotMatch(change, /data-gallery-album-type="(chosen|unknown)"|disabled/, 'nothing to turn off, so no box');
+  assert.match(change, /Types you chose<\/span><button[^>]*aria-label="Change the types you chose"[^>]*data-gallery-fix-types/);
   const html = context.buildGalleryAlbumTypeRowsHtml(context.galleryAlbumTypeRows([album('c', 'unknown')]));
   assert.equal(html.match(/data-gallery-fix-types/g).length, 1);
   assert.match(html, /data-gallery-album-type="unknown"[\s\S]*data-gallery-fix-types/);

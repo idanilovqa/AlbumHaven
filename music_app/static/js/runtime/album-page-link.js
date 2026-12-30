@@ -243,13 +243,20 @@ function albumLinkCanConnect(album) {
     && !(link.state === 'asking' && value === link.url);
 }
 
+// The button in the field that opens the page its value names, in a new tab.
+function albumLinkFieldActionHtml(value) {
+  return musicBrainzInfoWebUrl(value) ? ButtonComponent.renderActionButton({ icon: 'external', presentation: 'bare', ariaLabel: 'Open entered page',
+    title: 'Open the page', className: 'search-field-button', attributes: { 'data-album-link-open': '1' } }) : musicBrainzInfoFieldActionHtml(value);
+}
+
 // What the panel was told of the address in the field. A stored answer is about its own address, not another typed since.
 function albumLinkAnswer(album) {
   const { state, url, message, fit } = albumLinkOf(album);
   return album.musicbrainz_link_ui?.answer || (albumLinkValue(album).trim() === (url || '') ? { status: state, message, fit } : {});
 }
 
-function buildAlbumLinkHtml(album) {
+// ``unmatched``: in the detail of an album matched with no release, whose one solid button applies a suggested one.
+function buildAlbumLinkHtml(album, { unmatched = false } = {}) {
   // An account that may not connect anything has no panel: neither a list that would be empty nor buttons that refuse.
   if (!canConnectAlbums()) return '';
   const link = albumLinkOf(album);
@@ -266,15 +273,16 @@ function buildAlbumLinkHtml(album) {
       : told.status === 'failed' ? told.message
         : told.status === 'saved' || told.status === 'unchanged' ? 'Connected to this MusicBrainz release.'
         : told.status === 'kept' ? told.message
-          : told.status ? '' : `${ALBUM_LINK_HINT} Where the app finds no track list on a page, Claude reads it.`;
+          : told.status || unmatched ? '' : `${ALBUM_LINK_HINT} Where the app finds no track list on a page, Claude reads it.`;
   const confirm = (label) => `<div class="utility-detected-actions">${ButtonComponent.renderButton({ label, attributes: { 'data-album-link-confirm': '1' } })}</div>`;
   const few = told.status === 'few_fit' && told.fit;
   const warning = few ? `${ALBUM_PAGE_FEW_FIT}.` : told.status === 'differs' ? told.message : '';
   return `<div class="musicbrainz-manual-resolution musicbrainz-info" data-album-link="${escapeHtml(album.musicbrainz_album_key)}">
-    ${buildAlbumResourcesHtml(album, busy)}
+    ${unmatched && !album.musicbrainz_resources?.length && !album.musicbrainz_resources_unread ? '' : buildAlbumResourcesHtml(album, busy)}
+    ${unmatched ? buildUtilitySectionHeading('Connect it yourself') : ''}
     ${buildAlbumLinkFieldHtml({ id: 'problematic-album-link', value, disabled: sending, attributes: { 'data-album-link-value': '1' },
-    actionHtml: musicBrainzInfoFieldActionHtml(value),
-    buttonHtml: `${ButtonComponent.renderButton({ label: 'Connect', variant: 'primary', disabled: busy || !albumLinkCanConnect(album),
+    actionHtml: albumLinkFieldActionHtml(value),
+    buttonHtml: `${ButtonComponent.renderButton({ label: 'Connect', variant: unmatched ? 'secondary' : 'primary', disabled: busy || !albumLinkCanConnect(album),
       attributes: { 'data-album-link-connect': '1', ...(busy ? { 'aria-busy': 'true' } : {}) } })}${
       ButtonComponent.renderButton({ label: 'Paste raw info', disabled: sending, attributes: { 'data-album-link-paste': '1' } })}` })}
     <div class="musicbrainz-manual-helper${told.status === 'failed' ? ' is-error' : ''}" role="status" aria-live="polite" data-album-link-helper>${escapeHtml(helper || '')}</div>
@@ -296,11 +304,12 @@ function showAlbumLink(album) {
 
 // The server's word replaces what the panel knew; a newly connected page ends the note about the search. ``typed``: another
 // address being written meanwhile, which stays in the field. ``said``: what a paste without a track list was answered with.
-function applyAlbumLink(album, { resources = [], ...link }, typed, said = '') {
+function applyAlbumLink(album, { resources = [], matches, ...link }, typed, said = '') {
   const before = new Set((album.musicbrainz_resources || []).map((resource) => resource.url));
   const added = album.musicbrainz_resources && resources.find((resource) => resource.removable && !before.has(resource.url));
   album.musicbrainz_link = link;
   album.musicbrainz_resources = resources;
+  album.musicbrainz_matches = matches;
   album.musicbrainz_link_ui = typed === undefined ? (said ? { answer: { status: 'kept', message: said } } : {}) : { value: typed };
   if (!link.state && added && !said) {
     delete album.musicbrainz_research;
@@ -318,11 +327,12 @@ function loadAlbumResources(album) {
   // A read that failed is made again when the album is drawn after a while, not at once and not by a timer.
   if (Date.now() - (album.musicbrainz_resources_unread || 0) < ALBUM_RESOURCE_READ_AGAIN_MS) return;
   loadedAlbumResources.add(albumKey);
-  void readAlbumPage(albumKey).then(({ resources = [], ...link }) => {
+  void readAlbumPage(albumKey).then(({ resources = [], matches, ...link }) => {
     const shown = isAlbumLinkShown(albumKey) ? selectedProblematicItem() : null;
     const target = shown?.musicbrainz_album_key === albumKey ? shown : album;
     target.musicbrainz_resources = resources;
     target.musicbrainz_resources_unread = undefined;
+    target.musicbrainz_matches = matches;
     target.musicbrainz_link = link;
     showAlbumLink(target);
   }).catch(() => {
@@ -380,6 +390,11 @@ async function sendAlbumPaste(albumKey, pasted) {
     musicBrainzInfoJson('POST', { album_key: albumKey, ...pasted })));
 }
 
+async function saveAlbumTagSource(albumKey, { source, reference }) {
+  return readMusicBrainzInfoAnswer(await fetch('/api/musicbrainz/albums/identity/web-page/tag-source',
+    musicBrainzInfoJson('PUT', { album_key: albumKey, source, reference })));
+}
+
 // "Sync up with this resource?": the album's tags are then corrected from it. One that does not fully match says how;
 // one without a track list cannot be chosen and says so.
 async function chooseAlbumTagSource(album, resource) {
@@ -399,8 +414,7 @@ async function chooseAlbumTagSource(album, resource) {
       !source.can ? `<p class="musicbrainz-info__line">${escapeHtml(source.reason)}</p>`
         : differs.length ? `<p class="musicbrainz-info__line">The release on this resource does not fully match because:</p><ul class="musicbrainz-info__list">${
           differs.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` : ''}`,
-    onSubmit: async () => readMusicBrainzInfoAnswer(await fetch('/api/musicbrainz/albums/identity/web-page/tag-source',
-      musicBrainzInfoJson('PUT', { album_key: albumKey, source: resource.source, reference: resource.reference }))),
+    onSubmit: () => saveAlbumTagSource(albumKey, resource),
   });
   if (!saved || saved === true) return;
   const shown = selectedProblematicItem();
@@ -418,6 +432,9 @@ async function connectAlbumLink(album, confirmed = false) {
     if (musicBrainzInfoWebUrl(value)) {
       await saveMusicBrainzAlbumWebPage(albumKey, { url: value, ...(confirmed ? { confirmed: true } : {}) });
       applyAlbumLink(album, await readAlbumPage(albumKey));
+      // A connected Discogs release ends "Discogs: Missing …": the list is read again.
+      const release = album.discogs_lacks && detailLinkUrl('discogs-release', value);
+      if (release && album.musicbrainz_resources.some((resource) => resource.url === release)) void loadProblematicFiles(true);
       return;
     }
     const answer = await connectAlbumToRelease(albumKey, value, confirmed);
@@ -500,13 +517,14 @@ function handleAlbumLinkEvent(event) {
   if (event.type === 'input' && event.target.matches?.('[data-album-link-value]')) {
     const ui = { value: event.target.value };
     album.musicbrainz_link_ui = ui;
-    panel.querySelector('[data-musicbrainz-info-action]').innerHTML = musicBrainzInfoFieldActionHtml(ui.value);
+    panel.querySelector('[data-musicbrainz-info-action]').innerHTML = albumLinkFieldActionHtml(ui.value);
     ButtonComponent.setDisabled(panel.querySelector('[data-album-link-connect]'), !albumLinkCanConnect(album));
     return true;
   }
   if (event.type !== 'click') return false;
   const pressed = (name) => event.target.closest(`[data-${name}]`);
-  if (pressed('album-link-connect')) void connectAlbumLink(album);
+  if (pressed('album-link-open')) openAlbumResource({ url: albumLinkValue(album).trim() });
+  else if (pressed('album-link-connect')) void connectAlbumLink(album);
   else if (pressed('album-link-confirm')) void connectAlbumLink(album, Boolean(albumLinkAnswer(album).status));
   else if (pressed('album-link-paste')) void pasteAlbumInfo(album);
   else if (pressed('album-resource-remove')) void removeAlbumLink(album, album.musicbrainz_resources?.[Number(pressed('album-resource-remove').dataset.albumResourceRemove)]);

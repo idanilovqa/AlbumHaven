@@ -164,6 +164,29 @@ def test_live_a_discogs_release_takes_the_label_away_in_the_same_transaction(lab
     assert _marked(fixture, quiet) and _labels(fixture) == []
 
 
+@pytest.mark.parametrize("missing", LABELS)
+def test_live_a_connected_discogs_page_ends_the_label_and_a_refused_or_unproven_one_does_not(labelled_library, missing):
+    fixture, label = labelled_library, LABELS[missing]
+    quiet = _album(fixture, "Quiet Album")
+    _lacks(fixture, quiet, missing)
+
+    def page(url, site, chosen):
+        _sql(fixture, "insert into library.web_release_pages (library_id, album_key, url, site, observed_at, chosen_at)"
+                      " values (%(library_id)s, %(album_key)s, %(url)s, %(site)s, now(),"
+                      " case when %(chosen)s then now() end)", {**quiet, "url": url, "site": site, "chosen": chosen})
+
+    page("https://www.discogs.com/release/77", "discogs.com", False)
+    page("https://shop.example/quiet-album", "shop.example", True)
+    assert _labels(fixture) == [label], "a page only seen, and one of another site, say nothing of Discogs"
+    _clear_marks(fixture)
+    page("https://www.discogs.com/release/78", "discogs.com", True)
+    assert _marked(fixture, quiet) and _labels(fixture) == []
+    _clear_marks(fixture)
+    _sql(fixture, "update library.web_release_pages set chosen_at = null, rejected_at = now()"
+                  " where library_id = %(library_id)s and album_key = %(album_key)s and url like '%%/78'", quiet)
+    assert _marked(fixture, quiet) and _labels(fixture) == [label]
+
+
 def test_live_what_the_owner_says_is_not_on_discogs_stays_unlabelled(labelled_library):
     fixture = labelled_library
     quiet, plain = _album(fixture, "Quiet Album"), _album(fixture, "Plain Album")

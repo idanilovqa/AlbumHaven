@@ -1,7 +1,6 @@
-// Song info (Delivery 5): the "i" of a track row opens its song, meaning the work, every version of it in the
+// Song info (Delivery 5): a track's song, meaning the work, every version of it in the
 // library, covers, related works and other releases. Built from the shared form dialog (a widget that expands to the
 // whole screen; a bottom sheet on phones), section headings, alerts, compact tables and service links.
-const SONG_INFO_SWIPE_PX = 48;
 const SONG_INFO_REASONS = {
   album_undecided: 'The album has no MusicBrainz release yet, so its songs are not known either.',
   edition_undecided: 'The album’s MusicBrainz editions have different recordings of this track.',
@@ -26,17 +25,17 @@ const SONG_INFO_WORK_RELATIONS = {
   medley_of: ['Medley of', 'In medleys'],
 };
 
-// Album Details' column: the button at desktop widths; on phones a left swipe on the row uncovers it (CSS).
-const SONG_INFO_COLUMN = {
-  key: 'song-info', label: 'Song info', header: 'absent', width: 'var(--album-track-table-info-column, 28px)', action: true,
-  // The track's own number: its trackId is the file's opaque reference.
-  cell: (track) => (/^[1-9][0-9]*$/.test(track.localTrackId || '') ? ButtonComponent.renderActionButton({
-    icon: 'info', ariaLabel: `Song info: ${track.title || 'track'}`, title: 'Song info', size: 'small', presentation: 'bare',
-    className: 'album-track-table__song-info', attributes: { 'data-open-song-info': track.localTrackId } }) : ''),
+// How a related recording stands to this one: [when this recording is that of the other, when the other is that of
+// this one]. Never MusicBrainz's bare "edit", which reads as a button.
+const SONG_INFO_RECORDING_RELATIONS = {
+  edit: ['Full version', 'Shortened version'],
+  'music video': ['Audio version', 'Music video'],
+  remaster: ['Before remastering', 'Remaster'],
+  remix: ['Original mix', 'Remix'],
 };
 
-function songInfoLinkHtml(url, name, text = name) {
-  return ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', href: url, subject: name, text });
+function songInfoLinkHtml(url, name, variant) {
+  return ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', href: url, subject: name, text: name, variant });
 }
 
 function songInfoLineHtml(label, contentHtml) {
@@ -47,58 +46,98 @@ function songInfoTextHtml(value) {
   return value ? `<span>${escapeHtml(value)}</span>` : '';
 }
 
+// A recording or cover with its artist on one line: the title, a muted "by", the artist (and what else tells it apart).
+function songInfoByHtml(artist, ...rest) {
+  const text = [artist, ...rest].filter(Boolean).join(' • ');
+  return artist ? `<span class="song-info__label">by</span>${songInfoTextHtml(text)}` : songInfoTextHtml(text);
+}
+
 // Opens a song's own page: a track, or the song-th song inside a track's file.
 function songInfoOpenerHtml(trackId, song, title) {
   return ButtonComponent.renderButton({ label: title || 'Untitled', className: 'ui-text-link',
     attributes: { 'data-open-song-info': trackId, ...(song ? { 'data-song-info-song': song } : {}) } });
 }
 
-// A song of the library opens its own page here, beside its MusicBrainz link; any other is that link alone.
+// Every row of a list has one shape: the MusicBrainz icon link, then the title. A song of the library opens its own
+// page from its title; a row without a MusicBrainz address has no icon and never the service's name in its place.
 function songInfoSongHtml(item) {
-  return `${item.track_id ? songInfoOpenerHtml(item.track_id, null, item.title) : ''}${
-    songInfoLinkHtml(item.url, item.title, item.track_id ? 'MusicBrainz' : item.title)}`;
+  const title = item.title || 'Untitled';
+  const icon = ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', href: item.url, subject: title });
+  return `${icon}${item.track_id ? songInfoOpenerHtml(item.track_id, null, title) : songInfoTextHtml(title)}`;
 }
 
-function songInfoWorkHtml(work) {
+// A row of the facts table: what it is, its value, and the MusicBrainz badge link at the right where it has an address.
+function songInfoFact(label, valueHtml, url = '', subject = '') {
+  return { label, valueHtml, linkHtml: url ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', href: url, subject }) : '' };
+}
+
+// A song (work): its name, an English name, then every credit MusicBrainz keeps apart on a row of its own.
+function songInfoWorkFacts(work) {
   const credits = new Map();
   (work.credits || []).forEach((credit) => credits.set(credit.role, [...(credits.get(credit.role) || []), credit.name]));
-  return `<div class="song-info__work">
-    ${songInfoLineHtml('', `${songInfoLinkHtml(work.url, work.title)}${songInfoTextHtml(work.disambiguation)}${
-    work.type ? buildStatusBadgeHtml({ label: work.type, size: 'compact' }) : ''}${
-    (work.attributes || []).includes('partial') ? buildStatusBadgeHtml({ label: 'Partial', size: 'compact' }) : ''}${
-    work.inferred ? buildStatusBadgeHtml({ label: 'Inferred', variant: 'warning', size: 'compact',
-      title: 'MusicBrainz does not link this recording to a work. The artist and title match recordings it does link.' }) : ''}`)}
-    ${work.english_title && work.english_title !== work.title
-    ? songInfoLineHtml('English name from MusicBrainz', `<span class="song-info__translation">${escapeHtml(work.english_title)}</span>`) : ''}
-    ${[...credits].map(([role, names]) => songInfoLineHtml(role.charAt(0).toUpperCase() + role.slice(1), songInfoTextHtml(names.join(', ')))).join('')}
-  </div>`;
+  return [
+    songInfoFact('Song', `${songInfoLinkHtml(work.url, work.title, 'text')}${songInfoTextHtml(work.disambiguation)}${
+      work.type ? buildStatusBadgeHtml({ label: work.type, size: 'compact' }) : ''}${
+      (work.attributes || []).includes('partial') ? buildStatusBadgeHtml({ label: 'Partial', size: 'compact' }) : ''}${
+      work.inferred ? buildStatusBadgeHtml({ label: 'Inferred', variant: 'warning', size: 'compact',
+        title: 'MusicBrainz does not link this recording to a work. The artist and title match recordings it does link.' }) : ''}`, work.url, work.title),
+    ...(work.english_title && work.english_title !== work.title
+      ? [songInfoFact('English name from MusicBrainz', `<span class="song-info__translation">${escapeHtml(work.english_title)}</span>`)] : []),
+    ...[...credits].map(([role, names]) => songInfoFact(role.charAt(0).toUpperCase() + role.slice(1), songInfoTextHtml(names.join(', ')))),
+  ];
 }
 
+// The top block: the recording, the song and its credits, as one table of the shared kind.
+function songInfoFactsHtml(page) {
+  const { recording } = page;
+  const facts = [
+    ...(recording ? [songInfoFact('Recording', `${songInfoLinkHtml(recording.url, recording.title, 'text')}${
+      songInfoByHtml(recording.artist_credit, recording.disambiguation, formatTrackDuration((recording.length_ms || 0) / 1000))}${
+      page.decision_source === 'manual' ? buildStatusBadgeHtml({ label: 'Set by hand', size: 'compact' }) : ''}`, recording.url, recording.title)] : []),
+    ...page.works.flatMap(songInfoWorkFacts),
+  ];
+  if (!facts.length) return '';
+  return buildCompactDataTable({
+    id: 'song-info-facts', ariaLabel: 'Recording and song', headers: 'absent', frame: 'outline',
+    columns: '132px minmax(0, 1fr) 32px', mobile: 'grouped', mobileColumns: '104px minmax(0, 1fr) 24px',
+    columnsConfig: [{ key: 'label', label: 'What' }, { key: 'value', label: 'Value' }, { key: 'link', label: 'MusicBrainz' }],
+    rows: facts.map((fact, index) => ({ key: `${index}`, cells: {
+      label: { content: `<span class="song-info__label">${escapeHtml(fact.label)}</span>` },
+      value: { content: `<span class="song-info__line">${fact.valueHtml}</span>` },
+      link: { content: fact.linkHtml },
+    } })),
+  });
+}
+
+// Every version in the library: the album it is on as the shared wide tree item (art, album, artist and year, then
+// what kind of version it is and its length). A row plays its song; the album's name on it opens the album, and so
+// does the whole row where nothing can be played from here.
 function songInfoVersionsHtml(page) {
   if (!page.versions.length) return '';
-  const table = buildCompactDataTable({
-    id: 'song-info-versions', ariaLabel: 'Versions in your library', headers: 'visible', frame: 'outline', mobile: 'stack',
-    columns: 'minmax(0, 1.4fr) minmax(0, 1fr) 128px 84px 54px',
-    columnsConfig: [{ key: 'album', label: 'Album' }, { key: 'artist', label: 'Artist' }, { key: 'kind', label: 'Version' },
-      { key: 'date', label: 'Date' }, { key: 'length', label: 'Length' }],
-    rows: page.versions.map((version) => ({
-      key: `${version.track_id}:${version.song || 0}`,
-      cells: {
-        album: { content: `${ButtonComponent.renderButton({ label: version.album_title || 'Untitled album', className: 'ui-text-link', title: 'Open this album at the track',
-          attributes: { 'data-song-info-album': version.album_key, 'data-song-info-album-title': version.album_title || '', 'data-song-info-track': version.track_id } })}${
-          version.this_track ? buildStatusBadgeHtml({ label: 'This track', size: 'compact' }) : ''}${
-          version.song ? buildStatusBadgeHtml({ label: `At ${formatTrackDuration(version.start_seconds) || '0:00'}`, size: 'compact',
-            title: 'Where the song starts in its file, which holds several songs' }) : ''}` },
-        artist: { content: escapeHtml(version.artist || '') },
-        kind: { content: `${buildStatusBadgeHtml({ label: SONG_INFO_KINDS[version.kind] || 'Studio', size: 'compact',
-          title: version.same_recording ? 'The same recording as this track' : 'Another recording of the song' })}${
-          version.inferred ? buildStatusBadgeHtml({ label: 'Inferred', variant: 'warning', size: 'compact' }) : ''}` },
-        date: { content: escapeHtml(version.date || '') },
-        length: { content: escapeHtml(formatTrackDuration(version.duration_seconds) || '') },
-      },
-    })),
-  });
-  return `${buildUtilitySectionHeading(songInfoCountTitle('Versions in your library', page.versions, page.version_count))}${table}`;
+  const items = page.versions.map((version) => {
+    const label = version.album_title || 'Untitled album';
+    const marks = `${version.this_track ? buildStatusBadgeHtml({ label: 'This track', variant: 'info', size: 'compact' }) : ''}${
+      version.song ? buildStatusBadgeHtml({ label: `At ${formatTrackDuration(version.start_seconds) || '0:00'}`, size: 'compact',
+        title: 'Where the song starts in its file, which holds several songs' }) : ''}${
+      buildStatusBadgeHtml({ label: SONG_INFO_KINDS[version.kind] || 'Studio', size: 'compact',
+        title: version.same_recording ? 'The same recording as this track' : 'Another recording of the song' })}${
+      version.inferred ? buildStatusBadgeHtml({ label: 'Inferred', variant: 'warning', size: 'compact' }) : ''}<span class="song-info__length">${
+      escapeHtml(formatTrackDuration(version.duration_seconds) || '')}</span>`;
+    return window.NavigationTree.renderItem({
+      variant: 'wide', action: true, key: `${version.track_id}:${version.song || 0}`, label, selected: version.this_track === true,
+      subtitle: [version.artist, String(version.date || '').slice(0, 4)].filter(Boolean).join(' \u2022 '),
+      artworkHtml: buildUtilityAlbumArtbox({ key: version.album_key, name: label, album_artist: version.artist,
+        cover_ref: version.cover_ref, cover_revision: version.cover_revision }, { label: `Artwork for ${label}` }),
+      trailingHtml: `<span class="song-info__marks">${marks}</span>`,
+      attributes: { 'data-song-info-album': version.album_key, 'data-song-info-album-title': version.album_title || '',
+        ...(version.play?.path ? { 'data-song-info-play': version.play.path, 'data-song-info-title': version.title || '',
+          'data-song-info-track': version.play.track_id || '', 'data-song-info-format': version.play.file_format || '',
+          'data-song-info-artist': version.artist || '', 'data-song-info-cover': version.cover_ref || '',
+          'data-song-info-seconds': String(version.duration_seconds || 0), 'data-song-info-start': String(version.start_seconds || 0) } : {}) },
+    });
+  }).join('');
+  return `${buildUtilitySectionHeading(songInfoCountTitle('In your library', page.versions, page.version_count))}
+    <nav class="navigation-tree navigation-tree--choice" aria-label="Versions in your library">${items}</nav>`;
 }
 
 // A file that holds several songs lists them, each with where it starts; a song opens its own page.
@@ -106,7 +145,7 @@ function songInfoFileSongsHtml(page) {
   if (!page.file_songs?.length) return '';
   const table = buildCompactDataTable({
     id: 'song-info-file-songs', ariaLabel: 'Songs in this file', headers: 'visible', frame: 'outline',
-    columns: '32px minmax(0, 1fr) 64px 54px',
+    columns: '32px minmax(0, 1fr) 64px 54px', mobile: 'grouped', mobileColumns: '24px minmax(0, 1fr) 48px 44px',
     columnsConfig: [{ key: 'number', label: '#' }, { key: 'title', label: 'Song' }, { key: 'start', label: 'Starts' },
       { key: 'length', label: 'Length' }],
     rows: page.file_songs.map((song) => ({
@@ -134,62 +173,72 @@ function songInfoRelatedHtml(page) {
     const label = SONG_INFO_WORK_RELATIONS[item.relation]?.[item.direction === 'to' ? 0 : 1] || 'Related';
     groups.set(label, [...(groups.get(label) || []), item]);
   });
-  page.recording_relations.forEach((item) => {
-    const label = `Recording: ${item.relation}`;
-    groups.set(label, [...(groups.get(label) || []), item]);
-  });
   if (!groups.size) return '';
   return `${buildUtilitySectionHeading('Relationships')}${[...groups].map(([label, items]) => (
-    `${buildUtilitySubsectionLabel(label)}${items.map((item) => songInfoLineHtml('', `${songInfoSongHtml(item)}${songInfoTextHtml(item.artist_credit)}`)).join('')}`)).join('')}`;
+    `${buildUtilitySubsectionLabel(label)}${items.map((item) => songInfoLineHtml('', `${songInfoSongHtml(item)}${songInfoByHtml(item.artist_credit)}`)).join('')}`)).join('')}`;
+}
+
+// Recordings MusicBrainz relates to this one: each with its artist, the release it comes from and its year where
+// those are known, and how it stands to this recording.
+function songInfoRecordingRelationsHtml(page) {
+  if (!page.recording_relations.length) return '';
+  const mark = (item) => SONG_INFO_RECORDING_RELATIONS[item.relation]?.[item.direction === 'forward' ? 0 : 1]
+    || `${item.relation.charAt(0).toUpperCase()}${item.relation.slice(1)}`;
+  const table = buildCompactDataTable({
+    id: 'song-info-related-recordings', ariaLabel: 'Related recordings', headers: 'absent', frame: 'outline',
+    columns: '32px minmax(0, 1fr) auto', mobile: 'grouped', mobileColumns: '24px minmax(0, 1fr) auto',
+    columnsConfig: [{ key: 'link', label: 'MusicBrainz' }, { key: 'recording', label: 'Recording' }, { key: 'relation', label: 'Relation' }],
+    rows: page.recording_relations.map((item) => ({ key: `${item.mbid}:${item.relation}:${item.direction}`, cells: {
+      link: { content: ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', href: item.url, subject: item.title || 'the recording' }) },
+      recording: { content: `<span class="utility-detail-stack">${songInfoTextHtml(item.title || 'Untitled')}<span class="song-info__label">${
+        escapeHtml([item.artist_credit, item.release_title, item.year].filter(Boolean).join(' \u2022 '))}</span></span>` },
+      relation: { content: `${buildStatusBadgeHtml({ label: mark(item), size: 'compact' })}${
+        item.video && item.relation !== 'music video' ? buildStatusBadgeHtml({ label: 'Video', size: 'compact' }) : ''}` },
+    } })),
+  });
+  return `${buildUtilitySectionHeading(songInfoCountTitle('Related recordings', page.recording_relations, 0))}${table}`;
 }
 
 function buildSongInfoHtml(page) {
-  const { track, recording } = page;
+  const { track } = page;
   // The file itself is no one recording when its songs are listed: that is no problem to report.
-  const alert = page.state === 'matched' || (page.reason === 'joined_track' && page.file_songs?.length) ? '' : buildOnPageAlertHtml({ severity: 'info', role: 'status', className: 'on-page-alert--compact',
+  const alert = page.state === 'matched' || (page.reason === 'joined_track' && page.file_songs?.length) ? '' : buildOnPageAlertHtml({ severity: 'info', role: 'status', dialog: true,
     message: page.state === 'pending' ? 'This track has not been looked up on MusicBrainz yet.'
       : SONG_INFO_REASONS[page.reason] || 'This track’s MusicBrainz recording is not known.' });
-  const waiting = page.details_pending ? buildOnPageAlertHtml({ severity: 'info', role: 'status', className: 'on-page-alert--compact',
+  const waiting = page.details_pending ? buildOnPageAlertHtml({ severity: 'info', role: 'status', dialog: true, actionsPlacement: 'inline',
     message: page.can_request ? 'MusicBrainz is being asked for more about this song.'
       : 'MusicBrainz was not asked for more about this song yet. It is asked when someone who may request lookups opens this song.',
     // Only an asked question has an answer to refresh for.
     actionsHtml: page.can_request ? ButtonComponent.renderButton({ label: 'Refresh', size: 'small', attributes: { 'data-song-info-refresh': '1' } }) : '' }) : '';
   const covers = page.covers.length ? `${buildUtilitySectionHeading(songInfoCountTitle('Covers by other artists', page.covers, page.cover_count))}${
-    page.covers.map((item) => songInfoLineHtml('', `${songInfoSongHtml(item)}${songInfoTextHtml([item.artist_credit, item.date].filter(Boolean).join(' • '))}`)).join('')}` : '';
+    page.covers.map((item) => songInfoLineHtml('', `${songInfoSongHtml(item)}${songInfoByHtml(item.artist_credit, item.date)}`)).join('')}` : '';
   const releases = page.releases.length ? `${buildUtilitySectionHeading(songInfoCountTitle('Releases with this recording', page.releases, page.release_count))}${
     page.releases.map((item) => songInfoLineHtml('', `${songInfoLinkHtml(item.url, item.title)}${
       songInfoTextHtml([item.artist_credit, item.date, item.country, item.type].filter(Boolean).join(' • '))}${
       item.local ? buildStatusBadgeHtml({ label: 'In your library', size: 'compact' }) : ''}`)).join('')}` : '';
   return `<div class="song-info">
-    ${track.translated_title ? songInfoLineHtml('English name from MusicBrainz', `<span class="song-info__translation">${escapeHtml(track.translated_title)}</span>`) : ''}
+    ${track.translated_title && !page.works.some((work) => work.english_title === track.translated_title) ? songInfoLineHtml('English name from MusicBrainz', `<span class="song-info__translation">${escapeHtml(track.translated_title)}</span>`) : ''}
     ${track.machine_title ? songInfoLineHtml('Machine translation', `<span class="song-info__translation">${escapeHtml(track.machine_title)}</span>`) : ''}
     ${alert}${waiting}
-    ${recording ? songInfoLineHtml('Recording', `${songInfoLinkHtml(recording.url, recording.title)}${
-    songInfoTextHtml([recording.artist_credit, recording.disambiguation].filter(Boolean).join(' • '))}${
-    page.decision_source === 'manual' ? buildStatusBadgeHtml({ label: 'Set by hand', size: 'compact' }) : ''}`) : ''}
-    ${page.works.length ? `${buildUtilitySectionHeading('Song')}${page.works.map(songInfoWorkHtml).join('')}` : ''}
-    ${songInfoFileSongsHtml(page)}${songInfoVersionsHtml(page)}${covers}${songInfoRelatedHtml(page)}${releases}
+    ${songInfoFactsHtml(page)}
+    ${songInfoFileSongsHtml(page)}${songInfoVersionsHtml(page)}${songInfoRecordingRelationsHtml(page)}${covers}${songInfoRelatedHtml(page)}${releases}
     ${page.can_review && !track.song ? songInfoCorrectionHtml(page) : ''}
-    ${recording && typeof buildContributionButtonHtml === 'function' ? buildContributionButtonHtml('track_id', track.track_id) : ''}
   </div>`;
 }
 
-// The recordings the album's release has for a track without one: a reviewer picks instead of pasting an ID.
-function songInfoCandidatesHtml(page) {
-  if (!page.candidates?.length) return '';
-  return `${buildUtilitySubsectionLabel('Recordings on the album’s MusicBrainz release')}${page.candidates.map((item) => songInfoLineHtml('',
-    `${songInfoLinkHtml(item.url, item.title)}${songInfoTextHtml([item.artist_credit, `${item.disc}.${item.position}`,
-      formatTrackDuration(item.duration_seconds)].filter(Boolean).join(' • '))}${ButtonComponent.renderButton({
-      label: 'Use this recording', size: 'small', attributes: { 'data-song-info-candidate': item.mbid } })}`)).join('')}`;
-}
-
+// A reviewer names the recording of a track: one of those the album's release has (the shared list of suggested
+// links, each with its place and length as evidence), or a pasted one (the shared link field), with one click to
+// each service's search.
 function songInfoCorrectionHtml(page) {
-  return `${buildUtilitySectionHeading('Correct the recording')}${songInfoCandidatesHtml(page)}
-    <label class="musicbrainz-manual-field-label" for="song-info-recording">MusicBrainz recording URL or MBID</label>
-    <div class="search-field musicbrainz-manual-field"><div class="search-field-control ui-input-action">
-      <input id="song-info-recording" type="search" autocomplete="off" spellcheck="false" placeholder="Paste recording URL or MBID" data-song-info-recording>
-    </div></div>
-    <div class="musicbrainz-manual-helper" role="status" aria-live="polite" data-song-info-helper></div>
+  const { track } = page;
+  return `${buildUtilitySectionHeading('Correct the recording')}${buildDetailSuggestedLinksHtml({
+    id: 'song-info-candidates', ariaLabel: 'Recordings on the album\u2019s MusicBrainz release', inputName: 'song-info-candidate',
+    heading: 'Recordings on the album\u2019s MusicBrainz release',
+    rows: (page.candidates || []).map((item) => ({ value: item.mbid, name: item.title, facts: item.artist_credit, url: item.url,
+      evidence: [`Place ${item.disc}.${item.position}`, formatTrackDuration(item.duration_seconds)] })) })}
+    ${buildDetailLinkFieldHtml({ id: 'song-info-recording', kind: 'musicbrainz-recording', label: 'MusicBrainz recording URL or MBID',
+    placeholder: 'Paste recording URL or MBID', attribute: 'data-song-info-recording' })}
+    ${buildDetailSearchLinksHtml({ artist: track.artist, title: track.title, type: 'recording' })}
     <div class="song-info__actions">${ButtonComponent.renderButton({ label: 'Save recording', size: 'small', attributes: { 'data-song-info-save': '1' } })}${
     page.decision_source === 'manual' ? ButtonComponent.renderButton({ label: 'Use automatic match', size: 'small', attributes: { 'data-song-info-clear': '1' } }) : ''}</div>
     ${page.tags_proposable ? `${buildUtilitySectionHeading('Tags')}<div class="song-info__actions">${ButtonComponent.renderButton({
@@ -235,7 +284,6 @@ async function proposeSongInfoTags(trackId) {
 }
 
 let songInfoLoad = 0;
-let songInfoAlbumTrack = null;
 let songInfoDialog = null;
 let songInfoSaving = false;
 
@@ -251,13 +299,18 @@ async function openSongInfo(trackId, song = null) {
   activeAppFormDialog?.close?.();
   void requestSongInfoDetails(page);
   void showAppFormDialog({ title: page.track.title || 'Song info',
-    description: [page.track.artist, page.track.album_title,
-      page.track.start_seconds == null ? '' : `starts at ${formatTrackDuration(page.track.start_seconds) || '0:00'} in its file`].filter(Boolean).join(' • '),
+    // The sub-line under the song's name: artist, album and the track's number.
+    description: [page.track.artist, page.track.album_title, page.track.track_number ? `track ${page.track.track_number}` : '',
+      page.track.start_seconds == null ? '' : `starts at ${formatTrackDuration(page.track.start_seconds) || '0:00'} in its file`].filter(Boolean).join(' · '),
     mode: 'reading', expandable: true, phoneSheet: true, contentHtml: buildSongInfoHtml(page),
     // Closed by hand: an answer still on its way opens nothing.
     onClose: () => { songInfoLoad += 1; },
     // The dialog's content element outlives it and its first child does not: one listener per page shown.
-    onMount: (content) => content.firstElementChild.addEventListener('click', (event) => handleSongInfoClick(event, content, page)) });
+    onMount: (content) => {
+      content.firstElementChild.addEventListener('click', (event) => handleSongInfoClick(event, content, page));
+      // A pasted recording shows the badge that opens it, at the field's right.
+      content.firstElementChild.addEventListener('input', (event) => { if (event.target?.matches?.('[data-song-info-recording]')) syncDetailLinkField(event.target); });
+    } });
   songInfoDialog = activeAppFormDialog;
 }
 
@@ -266,22 +319,30 @@ async function handleSongInfoClick(event, content, page) {
   const song = event.target.closest?.('[data-open-song-info]');
   const album = event.target.closest?.('[data-song-info-album]');
   if (song) { event.stopPropagation(); await openSongInfo(song.dataset.openSongInfo, song.dataset.songInfoSong || null); return; }
-  if (album) { event.stopPropagation(); openSongInfoAlbum(album.dataset); return; }
+  if (album) {
+    event.stopPropagation();
+    if (album.dataset.songInfoPlay && !event.target.closest?.('.utility-list-item-title')) playSongInfoVersion(album.dataset);
+    else openSongInfoAlbum(album.dataset);
+    return;
+  }
   if (event.target.closest?.('[data-song-info-refresh]')) { await openSongInfo(trackId, page.track.song); return; }
   if (event.target.closest?.('[data-song-info-propose]')) { await proposeSongInfoTags(trackId); return; }
   const clear = event.target.closest?.('[data-song-info-clear]');
-  const picked = event.target.closest?.('[data-song-info-candidate]');
-  const save = picked || event.target.closest?.('[data-song-info-save]');
+  const save = event.target.closest?.('[data-song-info-save]');
   // One change at a time: a second click while the first is on its way would race it.
   if ((!clear && !save) || songInfoSaving) return;
   songInfoSaving = true;
-  const helper = content.querySelector('[data-song-info-helper]');
+  const helper = content.querySelector('[data-detail-link-helper]');
   const button = clear || save;
+  // What is saved: the pasted recording, else the one picked from the release's.
+  const named = save ? content.querySelector('[data-song-info-recording]').value.trim()
+    || content.querySelector('[data-detail-suggestion]:checked')?.value || '' : '';
+  if (save && !named) { songInfoSaving = false; helper.textContent = 'Pick a recording above or paste one.'; return; }
   ButtonComponent.setBusy(button, true);
   helper.textContent = save ? 'Checking with MusicBrainz…' : '';
   try {
     await saveSongInfoRecording(trackId, clear ? { clear: true }
-      : { recording: picked ? picked.dataset.songInfoCandidate : content.querySelector('[data-song-info-recording]').value.trim() });
+      : { recording: named });
     songInfoSaving = false;
     // Closed meanwhile: it stays closed.
     if (!button.isConnected) return;
@@ -296,59 +357,28 @@ async function handleSongInfoClick(event, content, page) {
   }
 }
 
-function openSongInfoAlbum({ songInfoAlbum: key, songInfoAlbumTitle: title, songInfoTrack: trackId }) {
-  activeAppFormDialog?.close?.();
-  songInfoAlbumTrack = { key, trackId, until: 0 };
-  // The album already on screen is not opened again: the track is shown in it.
-  const modal = typeof getTrackModalElements === 'function' ? getTrackModalElements() : null;
-  if (modal?.overlay && !modal.overlay.hidden && modal.list?.querySelector(`[data-open-song-info="${trackId}"]`)) {
-    revealSongInfoTrack(modal.list, key);
-    return;
-  }
-  // The window is titled from name while its details load.
-  openTrackModal({ album_key: key, key, name: title || '', preview_only: true, tracks: [] }, { foreground: true });
+// Plays a version from its row, from where the song starts in its file. It plays alone: no album queue follows it.
+function playSongInfoVersion(row) {
+  const path = row.songInfoPlay;
+  state.player.playbackQueue = null;
+  const start = Number(row.songInfoStart) || 0;
+  // As an album row names its track: the id names it to the stream, the format says how its file is sent.
+  void playTrackFromPayload({ src: playerTrackSource({ path }), path, trackId: row.songInfoTrack || '', fileFormat: row.songInfoFormat || '',
+    title: row.songInfoTitle || 'Track', artist: row.songInfoArtist || '',
+    album: row.songInfoAlbumTitle || '', coverRef: row.songInfoCover || '', durationSeconds: Number(row.songInfoSeconds) || 0,
+  }, start ? { startSeconds: start } : {}).catch(() => showToast('The song could not be played.', 'error', 3200));
 }
 
-// Album Details drew its rows: the version it was opened at comes into view and blinks, again after a redraw.
-function revealSongInfoTrack(list, albumKey) {
-  const wanted = songInfoAlbumTrack;
-  if (!wanted) return;
-  if (wanted.key !== albumKey) { songInfoAlbumTrack = null; return; }
-  const row = list?.querySelector(`[data-open-song-info="${wanted.trackId}"]`)?.closest('[data-track-row-path]');
-  if (!row) return;
-  wanted.until ||= Date.now() + ALBUM_TRACK_TABLE_FOUND_FLASH_MS;
-  scheduleBrowserAnimationFrame(() => {
-    if (!flashAlbumTrackTableFoundRow(row, wanted.until) && songInfoAlbumTrack === wanted) songInfoAlbumTrack = null;
-  });
+function openSongInfoAlbum({ songInfoAlbum: key, songInfoAlbumTitle: title }) {
+  activeAppFormDialog?.close?.();
+  // The window is titled from name while its details load.
+  openTrackModal({ album_key: key, key, name: title || '', preview_only: true, tracks: [] }, { foreground: true });
 }
 
 function handleSongInfoTriggerClick(event) {
   const trigger = event.target.closest?.('[data-open-song-info]');
   if (!trigger) return false;
   event.preventDefault();
-  trigger.closest('[data-song-info-swiped]')?.removeAttribute('data-song-info-swiped');
   void openSongInfo(trigger.dataset.openSongInfo);
   return true;
-}
-
-// Phones: a left swipe on a track row uncovers its "i"; a right swipe, or a swipe on another row, covers it.
-function bindSongInfoSwipe(root) {
-  let start = null;
-  root.addEventListener('touchstart', (event) => {
-    const row = event.touches.length === 1 ? event.target.closest?.('.album-track-table__row') : null;
-    start = row?.querySelector('[data-open-song-info]')
-      ? { row, x: event.touches[0].clientX, y: event.touches[0].clientY } : null;
-  }, { passive: true });
-  root.addEventListener('touchcancel', () => { start = null; }, { passive: true });
-  root.addEventListener('touchend', (event) => {
-    const origin = start;
-    start = null;
-    if (!origin || event.touches.length) return;
-    const dx = event.changedTouches[0].clientX - origin.x;
-    if (Math.abs(dx) < SONG_INFO_SWIPE_PX || Math.abs(dx) < Math.abs(event.changedTouches[0].clientY - origin.y) * 1.5) return;
-    // The swipe is no tap on the row.
-    event.preventDefault();
-    root.querySelector('[data-song-info-swiped]')?.removeAttribute('data-song-info-swiped');
-    if (dx < 0) origin.row.setAttribute('data-song-info-swiped', '1');
-  }, { passive: false });
 }

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -251,6 +253,51 @@ def test_a_correction_shown_while_the_albums_job_runs_is_compared_after_it(seede
     [stored] = rows(url, "select state, discogs_release_id from library.local_album_discogs_editions")
     assert (stored["state"], stored["discogs_release_id"]) == ("matched", 600)
     assert rows(url, EDITION_JOBS) == []
+
+
+def test_a_shown_correction_tells_a_running_job_and_queues_one_only_where_none_is_active(seeded):  # noqa: F811
+    """One statement does both, and its parts do not see each other's changes."""
+    url, _lookups, artists, _albums = seeded
+    compare(url, artists["unknown"], unknown_album())
+    assert rows(url, EDITION_JOBS) == []
+
+    def show(title):
+        assert correct(url, "dl-unknown", ("album", 0, "Album unknown", title)) == ("dl-unknown",)
+        return [(job["local_artist_id"], job["state"], job["reason"]) for job in rows(url, EDITION_JOBS)]
+
+    artist = artists["unknown"]
+    assert show("First") == [(artist, "queued", "album_corrected")]
+    assert show("Second") == [(artist, "queued", "album_corrected")], "a job that waits reads the new values itself"
+    rows(url, "update ops.metadata_enrichment_jobs set state = 'leased', lease_owner = 'w',"
+              f" lease_expires_at = now() + interval '1 hour' where job_kind = '{JOB_KIND}' and state = 'queued'")
+    assert show("Third") == [(artist, "leased", "album_corrected_meanwhile")], "told, and no second job beside it"
+
+
+def test_a_correction_shown_while_the_albums_job_ends_gets_a_job_of_its_own(seeded):  # noqa: F811
+    """The job's end is not saved yet when the correction meets its row: the correction waits for it."""
+    url, _lookups, artists, _albums = seeded
+    compare(url, artists["unknown"], unknown_album())
+    correct(url, "dl-unknown", ("album", 0, "Album unknown", "First"))
+    rows(url, "update ops.metadata_enrichment_jobs set state = 'leased', lease_owner = 'w',"
+              f" lease_expires_at = now() + interval '1 hour' where job_kind = '{JOB_KIND}' and state = 'queued'")
+    with isolatedPostgres._connect(url) as ending, ThreadPoolExecutor(1) as thread:
+        ended = ending.execute("update ops.metadata_enrichment_jobs set state = 'succeeded', lease_owner = null,"
+                               f" lease_expires_at = null where job_kind = '{JOB_KIND}' and state = 'leased'"
+                               " returning id").fetchone()["id"]
+        shown = thread.submit(correct, url, "dl-unknown", ("album", 0, "Album unknown", "Second"))
+        try:
+            until = time.monotonic() + 20
+            while not rows(url, "select 1 from pg_stat_activity where datname = current_database()"
+                                " and wait_event_type = 'Lock' and query like '%%told as%%'"):
+                assert not shown.done() and time.monotonic() < until, "the correction waits for the ending job's row"
+                time.sleep(0.05)
+        finally:
+            ending.commit()
+        assert shown.result(timeout=20) == ("dl-unknown",)
+    [after] = rows(url, EDITION_JOBS)
+    assert (after["local_artist_id"], after["state"], after["reason"]) == (artists["unknown"], "queued", "album_corrected")
+    [job] = rows(url, "select state, reason from ops.metadata_enrichment_jobs where id = %s", (ended,))
+    assert job["state"] == "succeeded" and job["reason"] != "album_corrected_meanwhile"
 
 
 def test_a_correction_is_no_proof_for_an_album_with_a_certain_discogs_release(seeded):  # noqa: F811

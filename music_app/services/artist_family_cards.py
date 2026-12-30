@@ -82,9 +82,11 @@ def find_person(connection, name: str) -> dict[str, object] | None:
 
 def load_artist_family(connection, artist: str, *, aliases: Sequence[str] = (),
                        manual_names: Sequence[str] = ()) -> dict[str, object]:
-    """``{"cards", "pending", "cut", "album_lineups"}``. ``pending``: MusicBrainz has not been read yet for the
+    """``{"cards", "pending", "cut", "person", "album_lineups"}``. ``person``: the library has no artist of that name,
+    ``find_person`` found them. ``pending``: MusicBrainz has not been read yet for the
     artist or for one of its members. ``cut``: more is known than is shown. ``album_lineups``: for the albums of the
-    bands a membership brings in, whether that member is on them (album key -> "on", "not_on", "unknown")."""
+    bands a membership brings in, whether a member who connects the band is on them (album key -> "on", "not_on",
+    "unknown")."""
     found = find_gallery_artist(connection, artist, aliases) or find_person(connection, artist)
     family = _known_family(connection, found)
     if found is not None:
@@ -92,7 +94,8 @@ def load_artist_family(connection, artist: str, *, aliases: Sequence[str] = (),
         family.add_album_pages(connection, found["library_id"])
     family.add_manual(manual_names)
     lineups = family.album_lineups(connection, found["library_id"]) if found is not None else {}
-    return {**family.result(own_names=(artist, *aliases)), "album_lineups": lineups}
+    return {**family.result(own_names=(artist, *aliases)), "person": bool(found and found.get("person")),
+            "album_lineups": lineups}
 
 
 def derived_family_links(connection, *, library_id: int, local_artist_id: int) -> dict[int, str]:
@@ -131,6 +134,14 @@ def _known_family(connection, found: Mapping[str, object] | None) -> _Family:
     return family
 
 
+def family_with_all_albums(family: Mapping[str, object] | None) -> dict[str, object] | None:
+    """The family as the viewer's "All albums" choice shows it: no lineup hides an album, so no card counts any."""
+    if family is None:
+        return None
+    return {**family, "album_lineups": {},
+            "cards": [{**card, "albums_on": None, "albums_total": None} for card in family["cards"]]}
+
+
 def artist_family_payload(family: Mapping[str, object] | None, artist: str, shown_artists: Sequence[str],
                           canonical: Callable[[str], str]) -> dict[str, object] | None:
     """The family for the page. A card's ``artists`` are the gallery's own filters for it; none when it is not in
@@ -165,7 +176,8 @@ class _Family:
         card = self._cards.setdefault(key, {
             "key": key, "section": section, "name": "", "latin_name": None, "disambiguation": None, "reasons": [],
             "missing": [], "former": True, "source": "musicbrainz", "musicbrainz_url": None, "discogs_url": None,
-            "local_names": [], "local_artist_ids": [], "albums_page": False, **facts})
+            "local_names": [], "local_artist_ids": [], "albums_page": False, "albums_on": None,
+            "albums_total": None, **facts})
         if section == "member":
             card["section"] = section
         return card
@@ -291,9 +303,10 @@ class _Family:
             self._cards[mbid]["albums_page"] = True
 
     def album_lineups(self, connection, library_id: int) -> dict[str, str]:
-        """Whether the member a band is family through is on each of its albums: album key -> "on", "not_on" or
-        "unknown"; the band's card says how many are left out, and nothing of the open ones. A band linked by hand as well keeps all its
-        albums: no row is read for it."""
+        """Whether a member who connects a band is on each of its albums: album key -> "on", "not_on" or "unknown";
+        several members of one band count together. A band with an album none of them is on has the two counts on
+        its card (``albums_on`` of ``albums_total``; an album nobody can tell of counts as theirs). A band linked
+        by hand as well keeps all its albums: no row is read for it."""
         cards = {int(local_id): self._cards[key] for key in self._members_of
                  if key not in self._whole for local_id in self._cards[key]["local_artist_ids"]}
         rows = _album_presence(connection, library_id=library_id, pairs=[
@@ -305,10 +318,8 @@ class _Family:
             states = counted.setdefault(cards[int(row["artist_id"])]["key"], {"on": 0, "not_on": 0, "unknown": 0})
             states[str(row["state"])] += 1
         for key, states in counted.items():
-            total = sum(states.values())
             if states["not_on"]:
-                self._cards[key]["reasons"].append(
-                    f"Not on {states['not_on']} of its {total} albums in your library, which are left out here")
+                self._cards[key].update(albums_on=states["on"] + states["unknown"], albums_total=sum(states.values()))
         return {str(row["album_key"]): str(row["state"]) for row in rows}
 
     def linked_artists(self) -> dict[int, str]:
@@ -371,8 +382,11 @@ def _missing(spans: Sequence[Mapping[str, object]]) -> list[str]:
 
 
 def _member_reason(member: Mapping[str, object]) -> str:
+    """A member of the opened band: what they are to it, what they play in it, and when."""
     roles = [_MEMBER_ROLES[role] for role in member["roles"]]
-    return _sentence(", ".join(filter(None, [*(roles or ["member"]), _years(member["spans"])])))
+    instruments = list(member.get("instruments") or ())
+    return _sentence(", ".join(filter(None, [*(roles or ([] if instruments else ["member"])), *instruments,
+                                             _years(member["spans"])])))
 
 
 def _band_reason(band: Mapping[str, object]) -> str:
@@ -382,7 +396,10 @@ def _band_reason(band: Mapping[str, object]) -> str:
         return "another name of the same person"
     parts = ["founder"] if band["founder"] else []
     if band["role"] == "band":
-        parts.append("former member" if band["former"] else "member")
+        instruments = list(band.get("instruments") or ())
+        # What they play says they are a member, and closed years say they left.
+        left = band["former"] and not (instruments and any(span["end"] for span in band["spans"]))
+        parts += [*instruments, *(["former member"] if left else [] if instruments else ["member"])]
     return ", ".join(filter(None, [*parts, _years(band["spans"])]))
 
 

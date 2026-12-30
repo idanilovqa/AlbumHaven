@@ -140,7 +140,7 @@ def _member_roles(item: Mapping[str, object], band: Mapping[str, object]) -> tup
 
 def family_members(band: Mapping[str, object]) -> list[dict[str, object]]:
     """The members of a band that belong to its family, in MusicBrainz's order: ``{"mbid", "roles", "spans",
-    "uncertain"}``. ``uncertain``: only missing dates keep the member, who may be neither original nor final. A
+    "instruments", "uncertain"}``. ``uncertain``: only missing dates keep the member, who may be neither original nor final. A
     member whose dates prove they were neither is left out."""
     stints: dict[str, list[tuple[Mapping[str, object], list[str], bool]]] = {}
     for item in band["relationships"]:
@@ -160,9 +160,23 @@ def family_members(band: Mapping[str, object]) -> list[dict[str, object]]:
     for mbid, found in stints.items():
         roles = list(dict.fromkeys(role for _item, proven, _unknown in found for role in proven))
         if roles or any(unknown for _item, _roles, unknown in found):
-            members.append({"mbid": mbid, "roles": roles, "uncertain": not roles, "spans": _spans(
-                [item for item, _roles, _unknown in found if item["type"] == "member of band"])})
+            stints = [item for item, _roles, _unknown in found if item["type"] == "member of band"]
+            members.append({"mbid": mbid, "roles": roles, "uncertain": not roles, "spans": _spans(stints),
+                            "instruments": _instruments(stints)})
     return members
+
+
+# What a membership's attributes say besides what the member plays or sings.
+_NOT_INSTRUMENTS = GUEST_ATTRIBUTES | {"founder", "original", "minor", "eponymous"}
+INSTRUMENTS_NAMED = 2
+
+
+def _instruments(items: Sequence[Mapping[str, object]]) -> list[str]:
+    """What a member plays or sings in the band, as the memberships name it without a bracketed kind
+    ("drums (drum set)" is "drums"), the first two."""
+    named = dict.fromkeys(attribute.split(" (")[0].strip() for item in items for attribute in item["attributes"]
+                          if attribute.casefold() not in _NOT_INSTRUMENTS)
+    return [name for name in named if name][:INSTRUMENTS_NAMED]
 
 
 def _spans(items: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
@@ -171,7 +185,8 @@ def _spans(items: Sequence[Mapping[str, object]]) -> list[dict[str, object]]:
 
 
 def own_bands(artist: Mapping[str, object]) -> list[dict[str, object]]:
-    """The bands, projects and other names of a person: ``{"mbid", "role", "founder", "former", "spans"}``."""
+    """The bands, projects and other names of a person: ``{"mbid", "role", "founder", "former", "spans",
+    "instruments"}``."""
     found: dict[str, list[Mapping[str, object]]] = {}
     for item in artist["relationships"]:
         if not _is_guest(item) and (item["forward"] or item["type"] == "is person"):
@@ -183,7 +198,7 @@ def own_bands(artist: Mapping[str, object]) -> list[dict[str, object]]:
         spans = _spans(stints)
         role = "band" if stints else "founded" if "founder" in kinds else "project" if "collaboration" in kinds \
             else "own_name"
-        bands.append({"mbid": mbid, "role": role, "spans": spans,
+        bands.append({"mbid": mbid, "role": role, "spans": spans, "instruments": _instruments(stints),
                       "founder": "founder" in kinds or any("founder" in map(str.casefold, item["attributes"])
                                                            for item in stints),
                       "former": bool(spans) and all(span["ended"] for span in spans)})

@@ -60,7 +60,7 @@ def test_a_dissolved_bands_final_line_up_is_who_its_dates_put_there():
 
 def test_ended_alone_proves_nothing_and_missing_dates_are_said():
     found = members(relation(2, ended=True), relation(3, begin="1985", ended=True), begin="1980")
-    assert found["2"] == {"mbid": mbid(2), "roles": [], "uncertain": True,
+    assert found["2"] == {"mbid": mbid(2), "roles": [], "uncertain": True, "instruments": [],
                           "spans": [{"begin": None, "end": None, "ended": True}]}
     assert "3" not in found, "a later start in a band that goes on is neither original nor final"
     dissolved = members(relation(2, begin="1985", ended=True), begin="1980", end="1999", ended=True)
@@ -288,6 +288,31 @@ def test_reasons_name_the_role_and_the_years_and_missing_dates_are_listed():
     assert cards._band_reason(band) == "founder, former member, from 1980"
 
 
+def test_a_relation_names_what_the_member_plays_in_the_band():
+    since, closed, open_end = ({"begin": "2004", "end": None, "ended": False}, {"begin": "2010", "end": "2013", "ended": True},
+                               {"begin": None, "end": None, "ended": True})
+    band = {"role": "band", "founder": False, "former": False, "spans": [since]}
+    assert cards._band_reason({**band, "instruments": ["drums"]}) == "drums, since 2004"
+    assert cards._band_reason({**band, "instruments": ["bass guitar", "backing vocals"]}) == \
+        "bass guitar, backing vocals, since 2004"
+    assert cards._band_reason({**band, "instruments": []}) == "member, since 2004"
+    former = {**band, "former": True}
+    assert cards._band_reason({**former, "instruments": ["bass"], "spans": [closed]}) == "bass, 2010–2013", \
+        "closed years say that they left"
+    assert cards._band_reason({**former, "instruments": ["bass"], "spans": [open_end]}) == "bass, former member"
+    assert cards._band_reason({**former, "instruments": [], "spans": [closed]}) == "former member, 2010–2013"
+    assert cards._band_reason({**band, "founder": True, "instruments": ["drums"]}) == "founder, drums, since 2004"
+    assert cards._member_reason({"roles": ["original"], "instruments": ["lead vocals"], "spans": [closed]}) == \
+        "Original member, lead vocals, 2010–2013"
+    assert cards._member_reason({"roles": [], "instruments": ["drums"], "spans": [since]}) == "Drums, since 2004"
+    # The attributes that say something else of a membership are no instrument, and only two are named.
+    found = own_bands(page(relation(2, forward=True, begin="2004", attributes=[
+        "original", "drums (drum set)", "founder", "drums", "percussion", "backing vocals"]), kind="Person"))
+    assert found[0]["instruments"] == ["drums", "percussion"] and found[0]["founder"]
+    assert members(relation(2, begin="1980", attributes=["original", "lead vocals"]), begin="1980")["2"]["instruments"] == [
+        "lead vocals"]
+
+
 def test_the_payload_names_only_the_gallerys_own_filters_and_none_when_it_could_not_be_read():
     family = {"cards": [{"name": "Ada Birk", "local_names": ["ADA BIRK", "Ada B."], "in_library": True},
                         {"name": "Bo Falk", "local_names": [], "in_library": False}], "pending": False, "cut": False}
@@ -325,7 +350,16 @@ def test_a_bands_albums_follow_the_members_own_lineups_and_its_card_says_so(monk
     # A band linked by hand as well keeps all its albums.
     assert asked == [(1, [(7, person)])]
     card = family._cards[band]
-    assert card["reasons"][-1] == "Not on 1 of its 3 albums in your library, which are left out here"
+    assert (card["albums_on"], card["albums_total"]) == (2, 3), "an album nobody can tell of counts as theirs"
+    assert not [reason for reason in card["reasons"] if "albums" in reason]
+    # A band's page: two members of it are in one other band, and that band's albums are asked for both of them.
+    shared = cards._Family()
+    shared._add_band(stint, member=mbid(6), of="Ada Birk")
+    shared._add_band(stint, member=mbid(5), of="Bo Falk")
+    shared._cards[band]["local_artist_ids"] = [7]
+    del asked[:]
+    assert shared.album_lineups(None, 1) == {"early": "on", "later": "not_on", "undated": "unknown"}
+    assert asked == [(1, [(7, mbid(5)), (7, mbid(6))])] and shared._cards[band]["albums_total"] == 3
     assert not [note for note in card["missing"] if "lineup" in note], "an album whose lineup is not known says nothing"
     payload = cards.artist_family_payload({"cards": [], "pending": False, "cut": False, "album_lineups": {"a": "on"}},
                                           "Ada Birk", [], str)
@@ -383,9 +417,10 @@ def test_a_person_the_library_has_no_artist_of_has_a_page_of_their_bands_albums(
         relation(4, forward=True)])
     family = cards.load_artist_family(None, "Bo Falk")
     assert [(card["name"], card["reasons"], card["in_library"]) for card in family["cards"]] == [
-        ("Band 1", ["Member, since 1999", "Not on 1 of its 2 albums in your library, which are left out here"], True),
+        ("Band 1", ["Member, since 1999"], True),
         ("Band 4", ["Member"], False), ("Band 2", ["Former member, 1990–1995"], True)]
     assert family["album_lineups"] == {"with": "on", "without": "not_on"} and not family["pending"]
+    assert [(card["albums_on"], card["albums_total"]) for card in family["cards"]] == [(1, 2), (None, None), (None, None)]
     assert asked == [("person", "Bo Falk"), ("albums", [(1, person), (2, person)])], \
         "his own page was read: the bands' pages are not asked"
 
@@ -444,3 +479,22 @@ def test_one_name_in_two_spellings_is_one_artist_and_a_name_that_begins_like_the
     assert cards._band_name_key("The Harbour Band") == cards._band_name_key("Harbour Band")
     assert cards._band_name_key("Them") != cards._band_name_key("M") and cards._band_name_key("The") != ""
     assert cards._band_name_key("Theo") != cards._band_name_key("O")
+
+
+def test_all_albums_drops_the_lineups_and_the_counts_and_keeps_the_family():
+    from music_app.services.artist_family_cards import family_with_all_albums
+    from music_app.services.library_browse_postgres import _family_all_albums
+
+    family = {"cards": [{"key": "a", "name": "Tidewater", "albums_on": 2, "albums_total": 5},
+                        {"key": "b", "name": "Velnar", "albums_on": None, "albums_total": None}],
+              "pending": False, "cut": False, "album_lineups": {"k1": "not_on", "k2": "on"}}
+    shown = family_with_all_albums(family)
+
+    assert shown["album_lineups"] == {}
+    assert [(card["key"], card["name"], card["albums_on"], card["albums_total"]) for card in shown["cards"]] == [
+        ("a", "Tidewater", None, None), ("b", "Velnar", None, None)]
+    assert (shown["pending"], shown["cut"]) == (False, False)
+    assert family["album_lineups"] == {"k1": "not_on", "k2": "on"} and family["cards"][0]["albums_on"] == 2
+    assert family_with_all_albums(None) is None
+    assert [_family_all_albums(params) for params in (None, {}, {"family_albums": "connected"}, {"family_albums": " ALL "})] == [
+        False, False, False, True]

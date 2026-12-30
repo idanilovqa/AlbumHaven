@@ -120,7 +120,9 @@
 .gallery-type-row > .gallery-type-choice { flex: 1 1 auto; width: auto; min-width: 0; }
 .gallery-type-choice[disabled] { opacity: .55; cursor: default; }
 .gallery-type-choice[disabled]:hover { background: transparent; outline: 0; }
-.gallery-menu-divider { height: 1px; margin: 5px 8px; background: var(--border); }
+/* A menu's groups: a line parts two groups that both show something, so no line is ever first, last or doubled. */
+.gallery-menu-group:not(:has(> :not([hidden]))) { display: none; }
+.gallery-menu-group:has(> :not([hidden])) ~ .gallery-menu-group:has(> :not([hidden]))::before { content: ""; display: block; height: 1px; margin: 5px 8px; background: var(--border); }
 .gallery-menu-action.ui-button { justify-content: flex-start; }
 .gallery-anchored-menu .gallery-menu-action.ui-button {
   border-color: transparent;
@@ -168,21 +170,25 @@
 
 .artist-family-panel[hidden] { display: none; }
 .artist-family-panel.is-open { clip-path: inset(-1px 0 0 0); opacity: 1; }
-.artist-family-panel > header { flex: 0 0 auto; min-height: 70px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+/* One inset for the whole panel: the header, the switch row and the list's rows start and end on the same two
+   lines. The list keeps room for its scrollbar whether or not it scrolls, so the rows above it keep the same room. */
+.artist-family-panel { --artist-family-panel-inset: 16px; }
+.artist-family-panel > header, .artist-family-panel__combine-row { overflow: hidden; scrollbar-gutter: stable; }
+.artist-family-panel > header { flex: 0 0 auto; min-height: 70px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px var(--artist-family-panel-inset); border-bottom: 1px solid var(--border); }
 .artist-family-panel__heading { min-width: 0; width: 100%; }
 .artist-family-panel__title-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .artist-family-panel__title-row h2 { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.artist-family-panel__combine-row { contain: inline-size; flex: 0 0 auto; padding: 8px 16px; border-bottom: 1px solid var(--border); }
-.artist-family-panel__combine-row .gallery-switch { width: 100%; min-height: 34px; gap: 8px; padding: 0; justify-content: space-between; font-size: .78rem; }
+.artist-family-panel__combine-row { contain: inline-size; flex: 0 0 auto; display: flex; justify-content: space-between; gap: 12px; padding: 8px var(--artist-family-panel-inset); border-bottom: 1px solid var(--border); }
+.artist-family-panel__combine-row .gallery-switch { width: auto; min-width: 0; min-height: 34px; gap: 8px; padding: 0; justify-content: space-between; font-size: .78rem; }
 .artist-family-panel__combine-row .gallery-switch__track { width: 31px; height: 18px; }
 .artist-family-panel__combine-row .gallery-switch__knob { width: 14px; height: 14px; }
 .artist-family-panel h2 { margin: 0; font-size: 1rem; }
 .artist-family-panel__heading p { contain: inline-size; margin: 4px 0 0; color: var(--muted); font-size: .75rem; line-height: 1.25; }
 .artist-family-panel [data-gallery-family-panel-total] { flex: 0 0 auto; }
-.artist-family-panel__body { min-width: 0; min-height: 0; overflow: auto; padding: 15px; scrollbar-gutter: stable; }
+.artist-family-panel__body { min-width: 0; min-height: 0; overflow: auto; padding: 15px var(--artist-family-panel-inset); scrollbar-gutter: stable; }
 .artist-family-panel__artist {
   width: 100%; height: 60px; box-sizing: border-box; display: flex; align-items: center;
-  margin-bottom: 10px; padding: 5px 22px 5px 8px; border: 1px solid; border-radius: 16px;
+  margin-bottom: 10px; padding: 5px 8px; border: 1px solid; border-radius: 16px;
   font: inherit; font-weight: 500; text-align: left; cursor: pointer; user-select: none;
 }
 :root .artist-family-panel__artist {
@@ -192,10 +198,7 @@
   outline: none !important;
 }
 :root .artist-family-panel__artist.is-active { border-color: var(--appearance-play, #4bc173); }
-/* A row that says why the artist is listed is as tall as what it says. */
-.artist-family-panel__artist.has-reasons { height: auto; min-height: 60px; }
 .artist-family-panel__body > .utility-section-heading { margin: 16px 0 10px; }
-.artist-family-panel__note { margin: 6px 0 0; color: var(--muted); font-size: .75rem; }
 .artist-family-panel__marker { flex: 0 0 5px; height: 28px; margin-right: 6px; border-radius: 999px; background: var(--appearance-play, #4bc173); visibility: hidden; }
 .artist-family-panel__artist.is-active .artist-family-panel__marker { visibility: visible; }
 .artist-family-panel__artwork { flex: 0 0 48px; height: 48px; margin-right: 14px; }

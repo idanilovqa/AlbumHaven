@@ -10,6 +10,7 @@ const root = path.join(__dirname, '../../..');
 const js = path.join(root, 'music_app/static/js');
 // The draft the server's own test builds (tests/py/test_musicbrainz_contributions.py).
 const RELEASE_DRAFT = JSON.parse(fs.readFileSync(path.join(root, 'tests/fixtures/musicbrainz_contributions/release_draft.json'), 'utf8'));
+const SERIES_DRAFT = JSON.parse(fs.readFileSync(path.join(root, 'tests/fixtures/musicbrainz_contributions/series_draft.json'), 'utf8'));
 const MANAGE = 'library.musicbrainz_contributions.manage';
 const ARTIST = '11111111-1111-4111-8111-111111111111';
 const row = (id, overrides = {}) => ({ id, kind: 'add_release', title: `Tide ${id}`, artist: 'Lantern Choir', state: 'new', state_at: null, view: 'open', ...overrides });
@@ -18,7 +19,7 @@ const settle = async () => { for (let turn = 0; turn < 8; turn += 1) await new P
 const text = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
 function loadContext(responses = {}, { allowed = true, location } = {}) {
-  const log = { requests: [], dialogs: [], toasts: [], forms: [], opened: [], copied: [] };
+  const log = { requests: [], dialogs: [], toasts: [], forms: [], opened: [], copied: [], footer: null };
   const element = (tag) => ({ tag, children: [], append(child) { this.children.push(child); }, remove() { this.removed = true; },
     submit() { log.forms.push({ ...this, inputs: this.children.map(({ name, value }) => [name, value]) }); } });
   const els = { overlay: {}, sidebarLabel: {}, list: { innerHTML: '' }, detail: { innerHTML: '', querySelector: () => null, contains: () => false } };
@@ -27,14 +28,16 @@ function loadContext(responses = {}, { allowed = true, location } = {}) {
     ...(location ? { location, crypto: require('node:crypto').webcrypto } : {}),
     state: { utility: { activeTab: 'contributions' } },
     AlbumHavenCapabilities: { allows: (action) => allowed && action === MANAGE },
-    NavigationTree: { renderItem: ({ label, count, selected, attributes }) => `<button data-contribution-kind="${attributes['data-contribution-kind']}"${selected ? ' aria-current="true"' : ''}>${label}${count === null ? '' : ` ${count}`}</button>` },
     document: { createElement: element, body: { append() {} }, getElementById: () => null },
     navigator: { clipboard: { writeText: async (value) => { log.copied.push(value); } } },
     open: (...args) => log.opened.push(args),
     escapeHtml: (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
     buildUtilitySectionHeading: (title) => `<h4>${title}</h4>`,
+    buildGalleryBarContentsHtml: ({ leadingHtml, title, summary, actionsHtml = '' }) => `${leadingHtml}<h1>${title}</h1><span>${summary}</span>${actionsHtml}`,
     getUtilityModalElements: () => els,
     showToast: (message) => log.toasts.push(message),
+    mountUtilityPageFooter: (tab, options) => { log.footer = { tab, ...options }; return {}; },
+    unmountUtilityPageFooter: () => { log.footer = null; },
     showAppFormDialog: (options) => new Promise((resolve) => { log.dialogs.push({ ...options, answer: resolve }); }),
     fetch: async (url, options = {}) => {
       const key = `${options.method || 'GET'} ${url}`;
@@ -60,11 +63,11 @@ function click(attributes) {
   return { target: node, preventDefault() {}, stopPropagation() {} };
 }
 
-function mountDialog(dialog) {
-  let listener;
-  const enabled = [];
-  dialog.onMount({ firstElementChild: { addEventListener: (_name, run) => { listener = run; } } }, { setSubmitEnabled: (value) => enabled.push(value) });
-  return { press: (attributes) => listener(click(attributes)), enabled };
+// A click inside the review: the page's own block is around every control.
+function within(attributes) {
+  const event = click(attributes);
+  const { target } = event;
+  return { ...event, target: { ...target, closest: (selector) => (selector === '[data-contribution-review-view]' ? target : target.closest(selector)) } };
 }
 
 const chosenByDefault = (draft) => new Set(draft.fields.filter((field) => field.on).map((field) => field.key));
@@ -90,8 +93,16 @@ test('the whole Add release form is the documented one, with an edit note naming
     ['mediums.1.track.0.name', 'Slack'], ['mediums.1.track.0.number', 'C1'],
     ['mediums.1.format', '12" Vinyl'], ['mediums.1.track.0.length', '199000'],
     ['urls.0.url', 'https://www.discogs.com/release/4501'],
-    ['edit_note', 'Sources:\nhttps://www.discogs.com/release/4501\nThe tags of my own copy'],
+    ['edit_note', 'Sources:\nhttps://www.discogs.com/release/4501\nThe tags of a digital copy'],
   ]);
+});
+
+test('an edit note the user changed goes as typed, and an emptied one is not sent', () => {
+  const context = loadContext();
+  const note = (typed) => plain(context.composeContributionForm(RELEASE_DRAFT, chosenByDefault(RELEASE_DRAFT), null, typed).inputs)
+    .filter(([name]) => name === 'edit_note');
+  assert.deepEqual(note(' From the booklet.\r\nSee the scan. '), [['edit_note', 'From the booklet.\nSee the scan.']]);
+  assert.deepEqual(note('  '), []);
 });
 
 test('lists are numbered without gaps, and a disc turned off takes its format and lengths with it', () => {
@@ -108,13 +119,42 @@ test('lists are numbered without gaps, and a disc turned off takes its format an
 test('the review shows each value with its evidence, and what rests on one page is off', () => {
   const context = loadContext();
   const item = { ...row(1), chosen_fields: null, draft: RELEASE_DRAFT };
-  const html = context.buildContributionReviewHtml(item, context.contributionChoice(item));
-  const page = html.slice(html.lastIndexOf('contribution-review__field"'));
-  assert.match(page, /aria-checked="false"/);
-  assert.match(text(page), /https:\/\/shop\.example\/quiet-tide From shop\.example Only one web page says this\./);
-  assert.match(text(html), /Title Quiet Tide From Discogs , Your files&#39; tags/);
+  const html = context.buildContributionReviewHtml(item.draft, context.contributionChoice(item));
+  // Each value's own block: its switch, the value in a box, then where it is from.
+  const block = (value) => html.split('<div class="contribution-review__field"').find((part) => part.includes(`value="${value}"`));
+  assert.match(block('https://shop.example/quiet-tide'), /aria-checked="false"/);
+  assert.match(text(block('https://shop.example/quiet-tide')), /From shop\.example Only one web page says this\./);
+  assert.match(text(block('Quiet Tide')), /Title From Discogs , The files&#39; tags/);
   const kept = context.contributionChoice({ ...item, chosen_fields: ['title', 'gone', 'page-https://shop.example/quiet-tide'] });
   assert.deepEqual([...kept], ['title'], 'a saved review keeps what was left on, but what one page says starts off again');
+});
+
+// No explaining paragraphs: the album's labels and one line.
+test('the review opens with the album\'s Problematic Files labels and one line, and no other prose', () => {
+  const context = loadContext();
+  context.musicBrainzLabelSeverity = (label) => (label === 'MBID: Album not found' ? 'error' : 'warning');
+  const review = (draft) => `${context.contributionLabelsHtml(draft.labels)}${context.buildContributionReviewHtml(draft, new Set())}`;
+  const added = review({ ...RELEASE_DRAFT, labels: ['MBID: Unknown album type', 'MBID: Album not found'], notes: ['A note nobody is shown.'] });
+  assert.match(added, /class="alert-label alert-label--warning" data-alert-label="warning">MBID: Unknown album type</);
+  assert.match(added, /class="alert-label alert-label--error" data-alert-label="error">MBID: Album not found</);
+  assert.equal(added.match(/<p /g).length, 1);
+  const shown = (html) => text(html).replaceAll('&#39;', '\'');
+  assert.match(shown(added), /Opens MusicBrainz's Add Release page, filled in\./);
+  assert.doesNotMatch(shown(added), /nobody is shown|has no info on this album|app's address/);
+  const lines = {
+    'Opens MusicBrainz\'s Add Artist page, filled in.': { mode: 'form', form: { method: 'get', url: 'https://musicbrainz.org/artist/create' } },
+    'Opens this series on MusicBrainz for editing, with these changes filled in.': { mode: 'form', form: { method: 'get', url: `https://musicbrainz.org/series/${ARTIST}/edit` } },
+    'Opens this release on MusicBrainz for editing. Copy these changes in there.': { mode: 'copy', page: `https://musicbrainz.org/release/${ARTIST}/edit` },
+    'Opens this artist on MusicBrainz for editing. Copy these changes in there.': { mode: 'copy', page: `https://musicbrainz.org/artist/${ARTIST}/add-alias` },
+    'Opens Discogs. Nothing is filled in.': { mode: 'link', page: 'https://www.discogs.com/release/4501' },
+  };
+  for (const [line, draft] of Object.entries(lines)) {
+    const html = review({ ...draft, labels: [], notes: ['A note nobody is shown.'], fields: [] });
+    assert.equal(shown(html), line);
+    assert.doesNotMatch(html, /alert-label/);
+  }
+  const copies = context.buildContributionCopiesHtml([]);
+  assert.doesNotMatch(copies, /<p |nobody is shown/);
 });
 
 test('confirming opens the filled form in the click, then follows with the user’s word', async () => {
@@ -124,61 +164,53 @@ test('confirming opens the filled form in the click, then follows with the user�
     'PUT /api/contributions/4/state': { body: row(4, { state: 'opened' }) },
   });
   const { log } = context;
-  void context.reviewContribution(4);
-  await settle();
-  const [review] = log.dialogs;
-  assert.equal(review.submitEnabled, true);
-  const { press, enabled } = mountDialog(review);
-  press({ 'data-contribution-choice': 0 });
-  press({ 'data-contribution-choice': 0 });
-  assert.deepEqual(enabled, [false, true], 'a release needs its title');
+  await context.openContributionReview(4, row(4));
+  const enabled = [log.footer.canSave];
+  for (const _press of [1, 2]) {
+    context.handleContributionEvent(within({ 'data-contribution-choice': 0 }));
+    enabled.push(log.footer.canSave);
+  }
+  assert.deepEqual(enabled, [true, false, true], 'a release needs its title');
   assert.equal(log.forms.length, 0, 'nothing opens before the user confirms');
-  const answer = review.onSubmit();
+  log.footer.primary.action();
   assert.equal(log.forms.length, 1, 'the form is submitted inside the click');
   const [form] = log.forms;
   assert.deepEqual([form.method, form.action, form.target, form.rel], ['post', 'https://musicbrainz.org/release/add', '_blank', 'noopener noreferrer']);
   assert.ok(!form.inputs.some(([name]) => name === 'redirect_uri' || name === 'make_votable'));
-  review.answer(answer);
   await settle();
   assert.deepEqual(log.requests[1][1].state, 'opened');
   assert.ok(log.requests[1][1].fields.includes('title'));
-  const follow = log.dialogs[1];
-  assert.equal(follow.submitLabel, 'I submitted it');
-  follow.answer(true);
+  assert.equal(log.footer.primary.label, 'I submitted it');
+  log.footer.primary.action();
   await settle();
   assert.deepEqual(log.requests[2], ['PUT /api/contributions/4/state', { state: 'submitted' }]);
 });
 
-test('a new release\'s form carries a keyed return address, which the review names and the server is told', async () => {
+test('a new release\'s form carries a keyed return address, and the server is told its key', async () => {
   const item = { ...row(4), chosen_fields: null, draft: RELEASE_DRAFT };
   const context = loadContext({
     'GET /api/contributions/4': { body: item },
     'PUT /api/contributions/4/state': { body: row(4, { state: 'opened' }) },
   }, { location: { protocol: 'http:', origin: 'http://localhost:5000' } });
   const { log } = context;
-  void context.reviewContribution(4);
-  await settle();
-  const [review] = log.dialogs;
-  assert.match(text(review.contentHtml), /MusicBrainz is also given this app's address \(http:\/\/localhost:5000\)/);
-  review.answer(review.onSubmit());
+  await context.openContributionReview(4, row(4));
+  log.footer.primary.action();
   await settle();
   const back = log.forms[0].inputs.filter(([name]) => name === 'redirect_uri');
   assert.equal(back.length, 1);
   const [, key] = back[0][1].match(/^http:\/\/localhost:5000\/api\/contributions\/4\/returned\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$/);
   assert.equal(log.requests[1][1].return_key, key, 'the server keeps the key of this opening');
-  mountDialog(log.dialogs[1]).press({ 'data-contribution-open': '1' });
+  context.handleContributionEvent(within({ 'data-contribution-open': '1' }));
   assert.equal(log.forms[1].inputs.find(([name]) => name === 'redirect_uri')[1], back[0][1], 'opening the page again keeps the address');
-  log.dialogs[1].answer(false);
+  log.footer.secondary.action();
   await settle();
   assert.equal(log.requests.length, 2, 'no word, nothing more is saved');
 
-  // No address to return to (a page not served over http): the form goes without one, and nothing is said of it.
+  // No address to return to (a page not served over http): the form goes without one.
   const packaged = loadContext({ 'GET /api/contributions/4': { body: item }, 'PUT /api/contributions/4/state': { body: row(4, { state: 'opened' }) } },
     { location: { protocol: 'tauri:', origin: 'tauri://localhost' } });
-  void packaged.reviewContribution(4);
-  await settle();
-  assert.doesNotMatch(text(packaged.log.dialogs[0].contentHtml), /app's address/);
-  packaged.log.dialogs[0].answer(packaged.log.dialogs[0].onSubmit());
+  await packaged.openContributionReview(4, row(4));
+  packaged.log.footer.primary.action();
   await settle();
   assert.ok(!packaged.log.forms[0].inputs.some(([name]) => name === 'redirect_uri'));
   assert.ok(!('return_key' in packaged.log.requests[1][1]));
@@ -188,6 +220,41 @@ test('a new release\'s form carries a keyed return address, which the review nam
     draft: { mode: 'form', form: { method: 'get', url: 'https://musicbrainz.org/artist/create' }, notes: [], fields: [
       { key: 'name', label: 'Name', value: 'Lantern Choir', inputs: [['edit-artist.name', 'Lantern Choir']], on: true, required: true, sources: [] }] } };
   assert.equal(loadContext({}, { location: { protocol: 'http:', origin: 'http://localhost:5000' } }).contributionReturn(artist), null);
+});
+
+test('the series page is opened with the chosen albums in its address, numbered without gaps', () => {
+  const context = loadContext();
+  const [numbered, single] = SERIES_DRAFT.fields;
+  const address = (chosen) => {
+    context.log.forms.length = 0;
+    context.openContributionPage(SERIES_DRAFT, new Set(chosen.map(({ key }) => key)));
+    const [form] = context.log.forms;
+    assert.deepEqual([form.method, form.target, form.rel], ['get', '_blank', 'noopener noreferrer']);
+    return `${form.action}?${new URLSearchParams(form.inputs)}`;
+  };
+  const page = 'https://musicbrainz.org/series/55555555-5555-4555-8555-555555555555/edit';
+  const type = '01018437-91d8-36b9-bf89-3f885d53b5bd';
+  assert.equal(address([numbered]), `${page}?rels.0.type=${type}&rels.0.target=66666666-6666-4666-8666-666666666666`
+    + '&rels.0.attributes.0.type=a59c5830-5ec7-38fe-9a21-c7ea54f6650a&rels.0.attributes.0.text_value=18'
+    + '&edit-series.edit_note=Sources%3A%0Ahttps%3A%2F%2Fbook.example%2Flist%0Ahttps%3A%2F%2Fshop.example%2Flist');
+  assert.equal(address([single]), `${page}?rels.0.type=${type}&rels.0.target=77777777-7777-4777-8777-777777777777`
+    + '&edit-series.edit_note=Sources%3A%0Ahttps%3A%2F%2Fbook.example%2Flist');
+  assert.match(address([numbered, single]), /rels\.1\.target=77777777-7777-4777-8777-777777777777/);
+  assert.deepEqual(plain(context.contributionCopies(SERIES_DRAFT, new Set([numbered.key]))), [], 'the page holds everything');
+});
+
+test('a series takes 20 albums at a time, and its address stays short whatever the lists are called', () => {
+  const context = loadContext();
+  const [album] = SERIES_DRAFT.fields;
+  const fields = Array.from({ length: 21 }, (_, index) => ({ ...album, key: `album:${index}`, item: `${index}`,
+    sources: Array.from({ length: 5 }, (_each, page) => ({ kind: 'web', name: `${page}`, url: `https://book.example/${'x'.repeat(200)}/${index}/${page}` })) }));
+  const draft = { ...SERIES_DRAFT, fields };
+  const keys = fields.map(({ key }) => key);
+  assert.equal(context.contributionIsReady(draft, new Set(keys)), false);
+  assert.equal(context.contributionIsReady(draft, new Set(keys.slice(1))), true);
+  assert.equal(context.contributionIsReady(draft, new Set()), false);
+  const { url, inputs } = context.composeContributionForm(draft, new Set(keys.slice(1)));
+  assert.ok(`${url}?${new URLSearchParams(plain(inputs))}`.length < 6500);
 });
 
 test('a submitted row says whether MusicBrainz made the release, and opens it', () => {
@@ -209,15 +276,13 @@ test('a page without a way in is opened as it is, with every value ready to copy
   const context = loadContext({ 'GET /api/contributions/5': { body: { ...row(5, { kind: 'aliases' }), chosen_fields: null, draft } },
     'PUT /api/contributions/5/state': { body: row(5, { kind: 'aliases', state: 'opened' }) } });
   const { log } = context;
-  void context.reviewContribution(5);
-  await settle();
-  log.dialogs[0].answer(log.dialogs[0].onSubmit());
+  await context.openContributionReview(5, row(5, { kind: 'aliases' }));
+  log.footer.primary.action();
   assert.deepEqual(plain(log.opened), [[draft.page, '_blank', 'noopener,noreferrer']]);
   assert.equal(log.forms.length, 0);
   await settle();
-  assert.match(text(log.dialogs[1].contentHtml), /Alias L\. Quire Edit note Sources: https:\/\/www\.discogs\.com\/artist\/77/);
-  const { press } = mountDialog(log.dialogs[1]);
-  press({ 'data-contribution-copy': 0 });
+  assert.match(text(context.els.detail.innerHTML), /Alias L\. Quire Edit note Sources: https:\/\/www\.discogs\.com\/artist\/77/);
+  context.handleContributionEvent(within({ 'data-contribution-copy': 0 }));
   await settle();
   assert.deepEqual(log.copied, ['L. Quire']);
 });
@@ -233,13 +298,41 @@ test('a Discogs gap is only a link: nothing is prepared, saved or asked', async 
   const context = loadContext({ 'GET /api/contributions/6': { body: { ...row(6, { kind: 'discogs_facts' }), chosen_fields: null,
     draft: { mode: 'link', page: 'https://www.discogs.com/release/4501', notes: [], fields: [] } } } });
   const { log } = context;
-  void context.reviewContribution(6);
+  await context.openContributionReview(6, row(6, { kind: 'discogs_facts' }));
+  assert.deepEqual([log.footer.primary.label, log.footer.canSave], ['Open Discogs', true]);
+  log.footer.primary.action();
   await settle();
-  assert.equal(log.dialogs[0].submitLabel, 'Open Discogs');
-  assert.equal(log.dialogs[0].submitEnabled, true);
-  log.dialogs[0].answer(log.dialogs[0].onSubmit());
-  await settle();
-  assert.deepEqual([log.opened.length, log.dialogs.length, log.requests.length], [1, 1, 1]);
+  assert.deepEqual([log.opened.length, log.footer, log.requests.length], [1, null, 1]);
+});
+
+test('the search box narrows the list on the server, once per different search, and finds a kind by its name', async () => {
+  const row = (id, title) => ({ id, kind: 'add_release', title, artist: 'Lantern Choir', state: 'new', state_at: null, view: 'open' });
+  const page = (items, counts) => ({ body: { items, next: null, counts, filling: null, most_counted: 1000 } });
+  const context = loadContext({
+    'GET /api/contributions?view=open': page([row(1, 'Tide'), row(2, 'Kelp')], { add_release: 2 }),
+    'GET /api/contributions?view=open&q=%D0%A2%D0%B8%D1%85': page([row(3, 'Тихий Прилив')], { add_release: 1 }),
+    'GET /api/contributions?view=open&q=MISSING+AR&q_kinds=add_artist': page([], {}),
+  });
+  const { log, els } = context;
+  await context.loadUtilityContributions();
+  // Too short to narrow anything: nothing is asked.
+  context.state.utility.contributionsSearchQuery = ' Т ';
+  assert.equal(context.searchContributions(), null);
+  context.state.utility.contributionsSearchQuery = ' Тих ';
+  await context.searchContributions();
+  assert.match(text(els.detail.innerHTML), /Тихий Прилив/);
+  assert.doesNotMatch(text(els.detail.innerHTML), /Kelp/);
+  assert.deepEqual([...context.contributionKindFilter().options], ['Missing album'], 'the kinds offered are of what was found');
+  assert.equal(context.searchContributions(), null, 'the same search is not read again');
+  assert.equal(log.requests.length, 2);
+  // A kind's name is matched here, where the names are, in any letter case.
+  context.state.utility.contributionsSearchQuery = 'MISSING  AR';
+  await context.searchContributions();
+  assert.match(text(els.detail.innerHTML), /Nothing here matches the search\./);
+  context.state.utility.contributionsSearchQuery = '';
+  await context.searchContributions();
+  assert.match(text(els.detail.innerHTML), /Tide.*Kelp/);
+  assert.equal(log.requests.length, 4);
 });
 
 test('the list reads one page at a time and names its kinds with their counts', async () => {
@@ -250,16 +343,26 @@ test('the list reads one page at a time and names its kinds with their counts', 
   });
   const { els, log } = context;
   await context.loadUtilityContributions();
-  assert.match(text(els.list.innerHTML), /Everything Missing album 1000\+ Aliases 3/);
+  // The kinds are the search box's filter, by name; none is picked at the start.
+  assert.deepEqual(JSON.parse(JSON.stringify(context.contributionKindFilter())), { options: ['Missing album', 'Aliases'], selected: [], title: 'Filter by kind of problem' });
+  assert.equal(els.list.innerHTML, '');
+  assert.match(els.detail.innerHTML, /aria-label="Add to MusicBrainz"[^>]*>\s*(<[^>]+>\s*)*Add\s*</, 'the row button is short, named in full');
   assert.match(text(els.detail.innerHTML), /Tide 2 Opened .*I submitted it/);
-  assert.equal(context.handleContributionEvent(click({ 'data-contributions-more': '1' })), true);
+  assert.doesNotMatch(els.detail.innerHTML, /Show more|data-contributions-more/, 'the next page comes by itself');
+  // The shared list says its end is near, twice before the page is there: one request.
+  void context.loadContributionPage({ more: true });
+  void context.loadContributionPage({ more: true });
+  assert.match(text(els.detail.innerHTML), /Tide 2.*Loading…/);
   await settle();
   assert.match(text(els.detail.innerHTML), /Tide 1.*Tide 3/);
-  assert.doesNotMatch(els.detail.innerHTML, /data-contributions-more/);
-  context.handleContributionEvent(click({ 'data-contribution-kind': 'aliases' }));
-  context.handleContributionEvent(click({ 'data-contribution-kind': 'aliases' }));
+  assert.doesNotMatch(text(els.detail.innerHTML), /Loading…|Show more/);
+  await context.loadContributionPage({ more: true });
+  assert.equal(log.requests.length, 2, 'one request for the next page, none after the last');
+  void context.toggleContributionKind('Aliases');
+  assert.equal(context.chooseContributionList({ kinds: ['aliases'] }), null, 'the kinds already shown are not read again');
   await settle();
-  assert.equal(log.requests.length, 3, 'the kind already shown is not read again');
+  assert.equal(log.requests.length, 3);
+  assert.deepEqual([...context.contributionKindFilter().selected], ['Aliases']);
   assert.doesNotMatch(text(els.detail.innerHTML), /Tide 1 /);
 });
 
@@ -268,41 +371,43 @@ test('the list says how far its first fill is, and stops saying so once it is do
   const context = loadContext({ 'GET /api/contributions?view=open': page({ done: 1200, total: 13400 }),
     'GET /api/contributions?view=submitted': page(null) });
   await context.loadUtilityContributions();
-  assert.match(text(context.els.detail.innerHTML), /Still listing what your library can contribute: 1,200 of 13,400 checked/);
+  assert.match(text(context.els.detail.innerHTML), /Still listing what this library can contribute: 1,200 of 13,400 checked/);
   await context.chooseContributionList({ view: 'submitted' });
   assert.doesNotMatch(text(context.els.detail.innerHTML), /Still listing/);
 });
 
-test('dismissing takes the row out of its view without reading the list again', async () => {
+test('a row said to be submitted leaves its view without reading the list again, and nothing puts one away', async () => {
   const context = loadContext({
     'GET /api/contributions?view=open': { body: { items: [row(1), row(2)], next: null, counts: { add_release: 2 }, most_counted: 1000 } },
-    'PUT /api/contributions/1/state': { body: row(1, { state: 'dismissed', view: 'dismissed' }) },
+    'PUT /api/contributions/1/state': { body: row(1, { state: 'submitted', view: 'submitted' }) },
   });
   await context.loadUtilityContributions();
-  context.handleContributionEvent(click({ 'data-contribution-dismiss': '1' }));
+  assert.doesNotMatch(context.els.detail.innerHTML, /Dismiss|Take back|data-contribution-dismiss/);
+  assert.equal(context.handleContributionEvent(click({ 'data-contribution-dismiss': '1' })), false);
+  context.handleContributionEvent(click({ 'data-contribution-submitted': '1' }));
   await settle();
-  assert.deepEqual(context.log.requests.at(-1), ['PUT /api/contributions/1/state', { state: 'dismissed' }]);
+  assert.deepEqual(context.log.requests.at(-1), ['PUT /api/contributions/1/state', { state: 'submitted' }]);
   assert.doesNotMatch(text(context.els.detail.innerHTML), /Tide 1 /);
-  assert.match(text(context.els.list.innerHTML), /Missing album 1$/);
+  assert.equal(context.els.list.innerHTML, '', 'the kinds are the search box\'s filter, not a list beside the rows');
 });
 
 test('a late answer never replaces the view chosen since, and a failure offers to try again', async () => {
   let release;
   const context = loadContext({
     'GET /api/contributions?view=open': () => new Promise((resolve) => { release = () => resolve({ body: { items: [row(1)], next: null, counts: {}, most_counted: 1000 } }); }),
-    'GET /api/contributions?view=dismissed': { status: 503, body: { detail: 'Contributions are unavailable. Try again shortly.' } },
+    'GET /api/contributions?view=applied': { status: 503, body: { detail: 'The MusicBrainz editor is unavailable. Try again shortly.' } },
   });
   void context.loadUtilityContributions();
   await settle();
-  void context.chooseContributionList({ view: 'dismissed' });
+  void context.chooseContributionList({ view: 'applied' });
   await settle();
   release();
   await settle();
-  assert.match(text(context.els.detail.innerHTML), /Contributions are unavailable\. Try again shortly\. Try again/);
+  assert.match(text(context.els.detail.innerHTML), /The MusicBrainz editor is unavailable\. Try again shortly\. Try again/);
   assert.doesNotMatch(text(context.els.detail.innerHTML), /Tide 1/);
 });
 
-test('an album with one thing to contribute opens it, one with several lists them, one with none says so', async () => {
+test('a Problematic Files album with one thing to contribute opens it, one with several lists them, one with none says so', async () => {
   const context = loadContext({
     'GET /api/contributions/about?album_key=one': { body: { items: [row(4)] } },
     'GET /api/contributions/4': { body: { ...row(4), chosen_fields: null, draft: RELEASE_DRAFT } },
@@ -314,15 +419,94 @@ test('an album with one thing to contribute opens it, one with several lists the
     assert.equal(context.handleContributionEvent(click({ 'data-contribute': 'album_key', 'data-contribute-value': key })), true);
     await settle();
   }
-  assert.deepEqual(log.dialogs.map((dialog) => dialog.title), ['Add to MusicBrainz', 'Add to or fix in MusicBrainz']);
-  assert.match(text(log.dialogs[1].contentHtml), /Missing album.*Aliases/);
+  assert.deepEqual(log.dialogs, [], 'no window opens over Settings');
   assert.deepEqual(log.toasts, ['Nothing to add or fix on MusicBrainz here.']);
+});
+
+// The review takes the list's place in Settings.
+test('the review opens in the tab at once from its row, fills in place, and Back leaves the list as it was', async () => {
+  let answer;
+  const context = loadContext({
+    'GET /api/contributions?view=open': { body: { items: [row(4), row(5)], next: null, counts: { add_release: 2 }, most_counted: 1000 } },
+    'GET /api/contributions/4': () => new Promise((resolve) => { answer = resolve; }),
+    'PUT /api/contributions/4/state': { body: row(4, { state: 'opened' }) },
+  });
+  const { log, els } = context;
+  await context.loadUtilityContributions();
+  els.detail.scrollTop = 310;
+  context.handleContributionEvent(click({ 'data-contribution-review': '4' }));
+  // Before the server has answered: the view, its title and where it leads back to, and nothing to press yet.
+  assert.match(els.detail.innerHTML, /data-contribution-back="1"/);
+  assert.match(els.detail.innerHTML, /page-gallery-bar__back[^>]*data-contribution-back="1"/, 'the page header with its back arrow');
+  assert.doesNotMatch(els.detail.innerHTML, /data-close-utility-modal/, 'the one X is the Settings window\'s own');
+  assert.match(text(els.detail.innerHTML), /Tide 4 Lantern Choir .*Missing album.* Add to MusicBrainz Loading…/);
+  assert.deepEqual([log.footer.tab, log.footer.secondary.label, log.footer.primary.label, log.footer.canSave, log.footer.actions],
+    ['contributions', 'Back', 'Add to MusicBrainz', false, undefined]);
+  assert.deepEqual(log.dialogs, []);
+  answer({ body: { ...row(4), chosen_fields: null, draft: RELEASE_DRAFT } });
+  await settle();
+  assert.match(text(els.detail.innerHTML), /Opens MusicBrainz&#39;s Add Release page, filled in\. Title /);
+  assert.match(els.detail.innerHTML, /<input type="text" readonly value="Quiet Tide" aria-label="Title">/, 'a value stands in a box');
+  assert.match(text(els.detail.innerHTML), /A1\s+Ebb\s+3:20/, 'a disc is one table of its tracks');
+  assert.deepEqual([log.footer.canSave, log.footer.secondary.label, log.footer.primary.label], [true, 'Back', 'Add to MusicBrainz']);
+  assert.match(els.detail.innerHTML, /<span>Edit note<\/span><textarea[^>]*data-contribution-note="1"/);
+  // A release needs its title: the footer's button follows the switches.
+  context.handleContributionEvent(within({ 'data-contribution-choice': 0 }));
+  assert.equal(log.footer.canSave, false);
+  context.handleContributionEvent(within({ 'data-contribution-choice': 0 }));
+  assert.equal(log.footer.canSave, true);
+  // The form goes inside the click; what is left to do takes the review's place, with the user's word in the footer.
+  log.footer.primary.action();
+  assert.equal(log.forms.length, 1);
+  assert.match(text(els.detail.innerHTML), /MusicBrainz is open in a new tab|Copy these into MusicBrainz/);
+  assert.deepEqual([log.footer.secondary.label, log.footer.primary.label], ['Not yet', 'I submitted it']);
+  await settle();
+  assert.equal(log.requests.at(-1)[1].state, 'opened');
+  context.handleContributionEvent(click({ 'data-contribution-back': '1' }));
+  assert.equal(log.footer, null);
+  assert.match(text(els.detail.innerHTML), /Tide 4.*Tide 5/);
+  assert.equal(els.detail.scrollTop, 310);
+  assert.equal(log.requests.filter(([key]) => key.startsWith('GET /api/contributions?')).length, 1, 'the list is not read again');
+  assert.deepEqual(log.dialogs, []);
+});
+
+test('from Problematic Files one thing opens its review in the tab, and several are listed there alone', async () => {
+  const context = loadContext({
+    'GET /api/contributions?view=open': { body: { items: [row(1), row(2)], next: null, counts: { add_release: 2 }, most_counted: 1000 } },
+    'GET /api/contributions/about?album_key=one': { body: { items: [row(4)] } },
+    'GET /api/contributions/4': { body: { ...row(4), chosen_fields: null, draft: RELEASE_DRAFT } },
+    'GET /api/contributions/about?album_key=more': { body: { items: [row(4), row(5, { kind: 'aliases' })] } },
+  });
+  const { log, els } = context;
+  await context.loadUtilityContributions();
+  await context.openContributionsAbout('album_key', 'one');
+  assert.match(text(els.detail.innerHTML), /Tide 4 Lantern Choir .*Add to MusicBrainz .*Title /);
+  assert.match(els.detail.innerHTML, /value="Quiet Tide"/);
+  context.handleContributionEvent(click({ 'data-contribution-back': '1' }));
+  await context.openContributionsAbout('album_key', 'more');
+  assert.match(text(els.detail.innerHTML), /Show everything .*Tide 4.*Missing album.*Tide 5.*Aliases/);
+  assert.doesNotMatch(text(els.detail.innerHTML), /Tide 1/);
+  context.handleContributionEvent(click({ 'data-contributions-all': '1' }));
+  assert.match(text(els.detail.innerHTML), /Tide 1.*Tide 2/);
+  assert.deepEqual(log.dialogs, []);
 });
 
 test('the button is there only for whoever may contribute', () => {
   assert.match(loadContext().buildContributionButtonHtml('album_key', 'a"b'), /data-contribute="album_key" data-contribute-value="a&quot;b"/);
   assert.equal(loadContext().buildContributionButtonHtml('album_key', ''), '');
   assert.equal(loadContext({}, { allowed: false }).buildContributionButtonHtml('album_key', 'a'), '');
+});
+
+// The entry is in Problematic Files only, not on Album Details or anywhere else.
+test('nothing but Problematic Files offers a way into Contribute', () => {
+  const offers = /buildContributionButtonHtml\(|openContributionsAbout\(|data-contribute\b|musicbrainz-contribute/;
+  const runtime = path.join(js, 'runtime');
+  const offering = fs.readdirSync(runtime).filter((name) => name.endsWith('.js')
+    && offers.test(fs.readFileSync(path.join(runtime, name), 'utf8'))).sort();
+  assert.deepEqual(offering, ['musicbrainz-contributions.js', 'utility-list-builders.js']);
+  for (const name of ['album-details-components.js', 'song-info.js', 'gallery-main-interactions.js', 'musicbrainz-lookups.js', 'modal-and-overlay-helpers.js']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(runtime, name), 'utf8'), /Add to or fix in MusicBrainz|Add to MusicBrainz|Fix in MusicBrainz/, name);
+  }
 });
 
 test('Problematic Files offers the button for what MusicBrainz lacks, never for a Discogs label alone', () => {
@@ -351,7 +535,7 @@ test('request capture: contributions reach only their own endpoints, one page or
         next: count > 50 ? { title: 'tide 50', id: 50 } : null, counts: { add_release: count }, most_counted: 1000 } },
       'GET /api/contributions/about?album_key=a': { body: { items: [row(1)] } },
       'GET /api/contributions/1': { body: { ...row(1), chosen_fields: null, draft: RELEASE_DRAFT } },
-      'PUT /api/contributions/1/state': { body: row(1, { state: 'prepared' }) },
+      'PUT /api/contributions/1/state': { body: row(1, { state: 'opened' }) },
     }),
     act: async (context) => {
       const { log } = context;
@@ -359,7 +543,7 @@ test('request capture: contributions reach only their own endpoints, one page or
       await context.loadUtilityContributions();
       void context.openContributionsAbout('album_key', 'a');
       await settle();
-      log.dialogs.at(-1).answer('prepared');
+      log.footer.primary.action();
       await settle();
       const requests = log.requests.slice(before).map(([key]) => { const [method, url] = key.split(' '); return { method, url }; });
       assert.deepEqual(requests.map(({ url }) => url), ['/api/contributions?view=open', '/api/contributions/about?album_key=a',

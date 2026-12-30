@@ -27,22 +27,32 @@ const CARD = { key: 'k1', section: 'member', name: 'Ada Birk', latin_name: null,
 const family = (cards, facts = {}) => ({
   selected_artist: 'Velnar', artist_family: { artist: 'Velnar', cards, pending: false, cut: false, ...facts } });
 
-test('a local artist\'s pill says why it is there and where that comes from', () => {
+test('a row\'s one line says who connects the artist and how', () => {
   const context = loadContext(family([{ ...CARD, artists: ['Ada Birk', 'ADA B.'] }]));
-  assert.deepEqual(plain(context.galleryFamilyPillConfig('Ada Birk')), {
-    detail: ['Original member, 1980–1989', 'Source: MusicBrainz'],
-    title: 'Ada Birk\nOriginal member, 1980–1989\nSource: MusicBrainz' });
+  assert.deepEqual(plain(context.galleryFamilyPillConfig('Ada Birk')), { detail: ['Original member, 1980–1989'] });
   assert.deepEqual(plain(context.galleryFamilyPillConfig('ADA B.')), { detail: ['The same artist as Ada Birk'] });
   assert.deepEqual(plain(context.galleryFamilyPillConfig('Somebody Else')), {});
 });
 
-test('missing dates are named as incomplete evidence, and a long list of reasons is cut in the row only', () => {
-  const context = loadContext(family([{ ...CARD, missing: ['start date unknown', 'end date unknown'],
-    reasons: ['One', 'Two', 'Three', 'Four', 'Five'] }]));
-  const { detail, title } = plain(context.galleryFamilyPillConfig('Ada Birk'));
-  assert.deepEqual(detail, ['One · Two · Three · and 2 more', 'Incomplete evidence: start date unknown; end date unknown',
-    'Source: MusicBrainz']);
-  assert.match(title, /Four\nFive/);
+test('no row and no tooltip holds evidence, a source or a second reason', () => {
+  const cards = [
+    { ...CARD, missing: ['start date unknown', 'end date unknown'], reasons: ['Bo Falk: former member, 1990–1995', 'Two'] },
+    { ...CARD, key: 'k2', name: 'Cai Dahl', source: 'discogs', missing: ['Discogs gives no years'], reasons: ['Member'],
+      discogs_url: 'https://www.discogs.com/artist/83', in_library: false, artists: [] }];
+  const context = loadContext(family(cards));
+  assert.deepEqual(plain(context.galleryFamilyPillConfig('Ada Birk')), { detail: ['Bo Falk: former member, 1990–1995 · Two'] });
+  const html = context.buildGalleryFamilyOtherCardsHtml();
+  assert.doesNotMatch(html, /Incomplete evidence|Source:|unknown|no years|<div[^>]*title=/);
+  assert.match(html, /ui-filter-pill--clipped[^>]*>.*?<span class="ui-filter-pill__label[^"]*" data-hover-label>Cai Dahl<\/span><span class="ui-filter-pill__detail" data-hover-label>Member</);
+  assert.match(html, /href="https:\/\/www\.discogs\.com\/artist\/83"/, 'a link known from Discogs alone keeps its icon');
+  assert.equal((html.match(/ui-filter-pill__detail/g) || []).length, 1);
+});
+
+test('a band that shows fewer albums than it has says how many, on the same line', () => {
+  const band = { ...CARD, section: 'band', name: 'Velnar', artists: ['Velnar'], reasons: ['Bo Falk: member', 'Two'],
+    albums_on: 8, albums_total: 12 };
+  const view = { selected_artist: 'Ada Birk', artist_family: { artist: 'Ada Birk', cards: [band] } };
+  assert.deepEqual(plain(loadContext(view).galleryFamilyPillConfig('Velnar')), { detail: ['Bo Falk: member · Two · On 8 of 12 albums'] });
 });
 
 test('artists that are not in the library are listed, marked, linked and not selectable', () => {
@@ -60,7 +70,7 @@ test('artists that are not in the library are listed, marked, linked and not sel
   assert.ok(remote < html.indexOf('data-gallery-family-other="k2"'));
   assert.match(html, /Бо &lt;Фальк&gt; \(Bo Falk\)/);
   assert.match(html, /href="https:\/\/www\.discogs\.com\/artist\/83"/);
-  assert.match(html, /Source: Discogs/);
+  assert.doesNotMatch(html, /Source:/);
 });
 
 test('a member without an artist of their own links to the albums they are on, and nobody else does', () => {
@@ -71,13 +81,17 @@ test('a member without an artist of their own links to the albums they are on, a
   const links = html.match(/<button[^>]*data-open-artist="[^"]*"[^>]*>/g) || [];
   assert.equal(links.length, 1);
   assert.match(links[0], /data-open-artist="Bo &quot;Falk&quot;"/);
-  assert.match(links[0], /class="[^"]*ui-text-link/);
+  assert.match(links[0], /class="[^"]*ui-text-link--underlined/);
   assert.match(links[0], /title="Show the albums Bo &quot;Falk&quot; is on"/);
   assert.match(html, />Albums</);
   assert.ok(html.indexOf('data-open-artist') < html.indexOf('ui-external-link'), 'the link comes before the service icons');
 });
 
-test('a family still being read, or cut, says so', () => {
+test('a family still being read, or cut, says so in the shared on-page alert', () => {
+  const notes = loadContext(family([], { pending: true, cut: true })).buildGalleryFamilyOtherCardsHtml();
+  assert.equal(notes.match(/<section class="on-page-alert on-page-alert--info" role="status"/g).length, 2);
+  assert.doesNotMatch(notes, /artist-family-panel__note/);
+  assert.doesNotMatch(fs.readFileSync(path.join(repoRoot, 'music_app/static/css/gallery-main.css'), 'utf8'), /artist-family-panel__note/);
   assert.match(loadContext(family([], { pending: true })).buildGalleryFamilyOtherCardsHtml(), /still being looked up/);
   assert.match(loadContext(family([], { cut: true })).buildGalleryFamilyOtherCardsHtml(), /larger than the list/);
   assert.equal(loadContext(family([])).buildGalleryFamilyOtherCardsHtml(), '');
@@ -118,4 +132,14 @@ test('the panel compares a short signature of the family, worked out once per fa
   assert.notEqual(context.galleryArtistFamilySignature(), signature);
   context.state.view = {};
   assert.equal(context.galleryArtistFamilySignature(), '');
+});
+
+test('among the artists not in the library, a band more members connect comes first', () => {
+  const remote = (key, name, reasons) => ({ ...CARD, key, name, reasons, in_library: false, artists: [] });
+  const html = loadContext(family([
+    remote('k2', 'Oneman', ['Ada Birk: member']),
+    remote('k3', 'Twomen', ['Ada Birk: member', 'Bo Falk: member']),
+    remote('k4', 'Other One', ['Bo Falk: member'])])).buildGalleryFamilyOtherCardsHtml();
+  const at = (key) => html.indexOf(`data-gallery-family-other="${key}"`);
+  assert.ok(at('k3') >= 0 && at('k3') < at('k2') && at('k2') < at('k4'));
 });

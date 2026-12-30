@@ -1168,3 +1168,11 @@ certain Discogs identity waits for its Discogs profile (0621 queued it only when
 trigger, on `library.local_artist_discogs_identities`, makes a matched artist without a text due again when its
 certain Discogs identity is found: the look-up before it could ask Wikipedia only. It changes no stored row.
 Rollback: drop the three triggers and their two functions.
+
+## 0630: an album whose artist's family is already due
+
+Migration `0630_skip_a_family_already_due.sql` replaces the function `library.want_musicbrainz_artist_family()` of 0620
+and changes no stored row. An album that gets its artist asks for that artist's family; when the family already waits to
+be read, now or later, the trigger ends after one read by key and writes nothing. It holds that row with a share lock, so
+the family worker cannot put the artist aside before the album is stored. Rollback: create the function again as 0620
+has it.

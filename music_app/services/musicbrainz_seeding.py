@@ -7,7 +7,12 @@ Two forms take prepared values. Their documentation, read on 2026-12-22 and 2026
   example of https://musicbrainz.org/doc/Development/Seeding). Its link fields need a link type's number that
   neither page lists, so no link is filled in.
 
-Every other page (an existing release, artist, recording or release group) has no documented way in, so it is opened
+A third takes values that no documentation page names: "Edit series", a GET, whose names are read from MusicBrainz's
+source (``SERIES_SOURCE`` below, the one place that holds them). When that page no longer takes the albums, run
+``python scripts/check_musicbrainz_series_form.py``: it reads MusicBrainz's present public source, opens and sends
+nothing, and says which name or file changed. Then correct the names here, and the commit they were read from.
+
+Every other page (an existing release, artist, recording or release group) has no known way in, so it is opened
 as it is and its values are shown for copying. The release editor's documented ``redirect_uri`` is added by the
 browser (it alone knows this app's address): MusicBrainz sends the browser back there with ``release_mbid``, and the
 review says that MusicBrainz is given the address. The artist editor documents no such return. Nothing here sends a
@@ -19,7 +24,8 @@ import re
 from collections.abc import Iterable, Mapping
 
 MUSICBRAINZ = "https://musicbrainz.org"
-RELEASE_FORM = {"method": "post", "url": f"{MUSICBRAINZ}/release/add"}
+# ``note`` is the form's field for the edit note, where it takes one.
+RELEASE_FORM = {"method": "post", "url": f"{MUSICBRAINZ}/release/add", "note": "edit_note"}
 ARTIST_FORM = {"method": "get", "url": f"{MUSICBRAINZ}/artist/create"}
 VARIOUS_ARTISTS_NAME = "Various Artists"
 
@@ -36,6 +42,41 @@ _FIELDS = {
         |urls\.\{{\}}\.url)""", re.VERBOSE),
     "get": re.compile(r"""edit-artist\.(?:name|type_id|area\.name
         |period\.(?:begin|end)_date\.(?:year|month|day))""", re.VERBOSE),
+    "series": re.compile(r"rels\.\{\}\.(?:type|target|attributes\.0\.(?:type|text_value))"),
+}
+
+# The series page's own names and IDs, and the public files of github.com/metabrainz/musicbrainz-server each is from.
+# ``blob`` is the file's Git ID when it was last read; ``has`` is text the form depends on in it.
+SERIES_LINK_TYPE = "01018437-91d8-36b9-bf89-3f885d53b5bd"  # "part of", a release group in a series
+SERIES_NUMBER_ATTRIBUTE = "a59c5830-5ec7-38fe-9a21-c7ea54f6650a"  # "number"
+SERIES_NOTE = "edit-series.edit_note"
+# An address MusicBrainz's server takes whole: an album is about 200 characters of it.
+MOST_SERIES_ALBUMS = 20
+SERIES_SOURCE = {
+    "repository": "metabrainz/musicbrainz-server",
+    "branch": "production",
+    "commit": "229058daed5a8a5f9e435da590419f20c7901731",
+    "read_on": "2026-12-28",
+    "files": {
+        # rels.N.type, rels.N.target, rels.N.attributes.N.type and rels.N.attributes.N.text_value of the address.
+        "lib/MusicBrainz/Server/Controller/Role/EditRelationships.pm": {
+            "blob": "1f8bac7e7f46c39f4f0ade94a66bcf1916f73dbc",
+            "has": (r"/^rels\.([0-9]+)\.([0-9a-z_\.]+)$/", "$field_name eq 'type'", "$field_name eq 'target'",
+                    r"/^attributes\.([0-9]+)\.([0-9a-z_\.]+)$/", "$attr_field_name eq 'type'",
+                    "/^(credited_as|text_value)$/", "$c->req->query_params")},
+        # An opened page keeps the series' own values and takes the edit note from the address.
+        "lib/MusicBrainz/Server/Controller.pm": {
+            "blob": "d6825559a03f9f2031d403d083ed9ef76de176e0",
+            "has": ("my $merged = { ( %{$form->fif}, %{$c->req->query_params} ) };",)},
+        "lib/MusicBrainz/Server/Controller/Series.pm": {
+            "blob": "f7966fb58aec6e609888ebc41dda5e2acd160748",
+            "has": ("MusicBrainz::Server::Controller::Role::EditRelationships", "PathPart('series')")},
+        "lib/MusicBrainz/Server/Form/Series.pm": {
+            "blob": "485ca9b0803eb164591db06f04cc260b5a3d7de6", "has": ("'edit-series'",)},
+        "root/static/scripts/common/constants.js": {
+            "blob": "d9dca0f030aa82e2ccdd2debcac3b7777348c2b9",
+            "has": (f"release_group: '{SERIES_LINK_TYPE}'", f"'{SERIES_NUMBER_ATTRIBUTE}'")},
+    },
 }
 _PRIVATE = re.compile(r"[\x00-\x1f\x7f]|^\s*(?:[A-Za-z]:[\\/]|\\\\|file:|~?/[^/\s]+/)", re.IGNORECASE)
 
@@ -51,7 +92,8 @@ _SIZES = ('7"', '10"', '12"')
 CONTAINERS = frozenset({"box set", "all media"})
 
 _ARTIST_TYPES = {"person": "1", "group": "2"}
-# local_album_types' own values (0600) as MusicBrainz's primary and secondary type; one missing here says neither.
+# local_album_types' own values (0600) as MusicBrainz's primary and secondary type; one missing here says neither:
+# MusicBrainz has no type for a box set or a split, and "unknown" is no type.
 RELEASE_TYPES = {
     "studio": ("Album",), "ep": ("EP",), "single": ("Single",), "broadcast": ("Broadcast",), "other": ("Other",),
     "live": ("Album", "Live"), "compilation": ("Album", "Compilation"), "soundtrack": ("Album", "Soundtrack"),
@@ -61,6 +103,15 @@ RELEASE_TYPES = {
 }
 
 Inputs = list[list[str]]
+
+
+def has_release_types(now: Iterable[object], wanted: Iterable[str]) -> bool:
+    """Whether a release group whose primary and secondary types are ``now`` already is ``wanted``.
+
+    A secondary type asks only to be among MusicBrainz's; a plain primary type asks for no secondary one beside it.
+    library.album_type_differs_on_musicbrainz says the same in SQL."""
+    (primary, *secondary), held = [name.casefold() for name in wanted], [str(name).strip().casefold() for name in now]
+    return held[:1] == [primary] and (set(secondary) <= set(held[1:]) if secondary else len(held) == 1)
 
 
 class UnsendableValue(ValueError):
@@ -74,8 +125,8 @@ def checked_inputs(form: Mapping[str, str], inputs: Iterable[tuple[str, object]]
         text = str(value if value is not None else "")
         if not text:
             continue
-        if not _FIELDS[form["method"]].fullmatch(name):
-            raise ValueError(f"MusicBrainz documents no field {name!r}.")
+        if not _FIELDS["series" if form.get("note") == SERIES_NOTE else form["method"]].fullmatch(name):
+            raise ValueError(f"MusicBrainz is not known to take a field {name!r}.")
         if _PRIVATE.search(text):
             raise UnsendableValue(name)
         checked.append([name, text])
@@ -84,6 +135,19 @@ def checked_inputs(form: Mapping[str, str], inputs: Iterable[tuple[str, object]]
 
 def page_url(kind: str, mbid: object, action: str = "") -> str:
     return f"{MUSICBRAINZ}/{kind}/{mbid}" + (f"/{action}" if action else "")
+
+
+def series_form(mbid: object) -> dict[str, object]:
+    """A series' own edit page, to which ``series_inputs`` add albums; ``most`` is how many it takes at a time."""
+    return {"method": "get", "url": page_url("series", mbid, "edit"), "note": SERIES_NOTE, "most": MOST_SERIES_ALBUMS}
+
+
+def series_inputs(release_group_mbid: object, number: object) -> list[tuple[str, object]]:
+    """One release group as part of the series, with its number in it when it has one."""
+    place = f"rels.{PLACE}"
+    return [(f"{place}.type", SERIES_LINK_TYPE), (f"{place}.target", release_group_mbid),
+            *([(f"{place}.attributes.0.type", SERIES_NUMBER_ATTRIBUTE), (f"{place}.attributes.0.text_value", number)]
+              if number else [])]
 
 
 def date_inputs(prefix: str, value: object) -> list[tuple[str, object]]:

@@ -80,8 +80,7 @@ async function mountApp(page, width) {
     <div id="tag-editor-modal"><form class="tag-editor-form" data-edit-tags-host></form></div>
     <div class="confirm-modal" id="app-form-modal" hidden>
       <div class="confirm-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="app-form-title">
-        <div class="app-form-header"><h3 class="confirm-modal-title" id="app-form-title"></h3><span data-app-form-close-host></span></div>
-        <div class="confirm-modal-text" id="app-form-description" hidden></div>
+        <div class="app-form-header"><div class="app-form-heading"><h3 class="confirm-modal-title" id="app-form-title"></h3><div class="confirm-modal-text" id="app-form-description" hidden></div></div><span data-app-form-close-host></span></div>
         <div id="app-form-content"></div>
         <p id="app-form-error" role="alert"></p>
         <div class="confirm-modal-actions">
@@ -139,9 +138,8 @@ async function mountApp(page, width) {
     const albumTypes = document.createElement('div');
     albumTypes.innerHTML = `<div class="gallery-anchored-menu" id="gallery-album-types-menu" data-anchored-surface="album-types" data-trigger-anchor-context="content" role="group" aria-label="Album types" hidden>
       <span class="gallery-menu-title">Album types</span>
-      <div data-gallery-album-type-list></div>
-      <div class="gallery-menu-divider"></div>
-      <button class="gallery-menu-action" type="button" data-gallery-customize="1">Customize</button></div>`;
+      <div class="gallery-menu-group" data-gallery-album-type-list></div>
+      <div class="gallery-menu-group"><button class="gallery-menu-action" type="button" data-gallery-customize="1">Customize</button></div></div>`;
     document.querySelector('#shell-main-surface').appendChild(albumTypes.firstElementChild);
     // Problematic Files search field, as partials/search-input.html renders it with the filter action.
     document.querySelector('[data-problem-filter-host]').innerHTML = `<div class="search-input-wrap search-field">

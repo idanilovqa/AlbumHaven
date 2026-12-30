@@ -82,7 +82,8 @@ MATCH_NOT_CONFIRMED_LABEL = "MBID: Match not confirmed"
 UNCLEAR_RECORDINGS_LABEL = "MBID: Recordings unclear"
 UNCLEAR_RECORDING_REASONS = ("title_conflict", "length_conflict", "credit_conflict", "position_unclear",
                              "recording_missing", "provider_exhausted")
-# The album's lookup finished and neither MusicBrainz nor Discogs gives it a type; 0600 stores and marks it.
+# The album is matched and neither MusicBrainz nor Discogs gives it a type; 0600 stores and marks it. An album without
+# a match has no type for that reason alone: the labels of the missing match say it, and this one stays away.
 UNKNOWN_TYPE_LABEL = "MBID: Unknown album type"
 LABELS = frozenset({MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
@@ -561,16 +562,65 @@ _WEB_FACTS_SQL = """
                       and flags.reason in ('musicbrainz_lacks_web_facts', 'missing_from_discogs', 'discogs_lacks_web_facts'))
 """
 
+# A file and a release track are of one length within this many seconds.
+UNCLEAR_LENGTH_TOLERANCE_SECONDS = 2
+
+
+def unclear_recordings_finding(tracks: list[dict[str, object]]) -> tuple[str | None, list[dict[str, object]]]:
+    """What the unclear tracks of an album show together, and each track with what is proposed for it.
+
+    ``rename``: every track's length is the release's at its own place, so the files stand in the release's order and
+    only titles differ; a track whose title differs is proposed the release's. ``reorder``: no track's length is the
+    release's at its own place, each fits exactly one other place, and those places are the tracks' own places
+    exchanged; each track is proposed its place. The two are never mixed: anything else proposes nothing."""
+    def number(value: object) -> float | None:
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+    def in_place(track: dict[str, object]) -> bool:
+        own, remote = number(track.get("seconds")), number(track.get("release_seconds"))
+        return own is not None and remote is not None and abs(own - remote) <= UNCLEAR_LENGTH_TOLERANCE_SECONDS
+
+    def other_place(track: dict[str, object]) -> int | None:
+        fits = [int(place) for place in track.get("fits") or () if int(place) != int(track.get("position") or 0)]
+        return fits[0] if len(fits) == 1 and not in_place(track) else None
+
+    def same(left: object, right: object) -> bool:
+        return " ".join(str(left or "").casefold().split()) == " ".join(str(right or "").casefold().split())
+
+    if tracks and all(in_place(track) and track.get("release_title") for track in tracks):
+        renamed = [{**track, **({} if same(track.get("title"), track["release_title"]) else {
+            "proposed": {"field": "title", "old": track.get("title"), "new": track["release_title"]}})} for track in tracks]
+        return ("rename" if any("proposed" in track for track in renamed) else None), renamed
+    places = [other_place(track) for track in tracks]
+    if tracks and None not in places and sorted(places) == sorted(int(track.get("position") or 0) for track in tracks):
+        return "reorder", [{**track, "proposed": {"field": "position", "old": track.get("position"), "new": place}}
+                           for track, place in zip(tracks, places)]
+    return None, [dict(track) for track in tracks]
+
+
 # The album's tracks with an unclear recording, by its tracks' key; no row for an album without one. Titles as shown.
 _UNCLEAR_RECORDINGS_SQL = f"""
       select max(identity.release_mbid::text) as release_mbid,
              jsonb_agg(jsonb_build_object(
                'track_id', tracks.id, 'disc', coalesce(nullif(tracks.disc_number, 0), 1),
                'position', coalesce(tracks.corrected_track_number, tracks.track_number),
-               'title', coalesce(tracks.corrected_title, tracks.title), 'reason', identity.reason)
+               'title', coalesce(tracks.corrected_title, tracks.title), 'reason', identity.reason,
+               'seconds', tracks.duration_seconds,
+               -- What the release has at the track's place, and the places on that disc whose length is the file's.
+               'release_title', place.title, 'release_seconds', place.length_ms / 1000.0,
+               'fits', (select coalesce(jsonb_agg(other.track_position order by other.track_position), '[]'::jsonb)
+                        from integration.musicbrainz_release_recordings other
+                        where other.release_mbid = identity.release_mbid
+                          and other.medium_position = coalesce(identity.release_disc, nullif(tracks.disc_number, 0), 1)
+                          and abs(other.length_ms / 1000.0 - tracks.duration_seconds) <= {UNCLEAR_LENGTH_TOLERANCE_SECONDS}))
                order by tracks.disc_number, tracks.track_number, tracks.id) as tracks
       from library.local_tracks tracks
       join library.local_track_identities identity on identity.track_id = tracks.id
+      -- By the release table's key: one row.
+      left join integration.musicbrainz_release_recordings place
+        on place.release_mbid = identity.release_mbid
+       and place.medium_position = coalesce(identity.release_disc, nullif(tracks.disc_number, 0), 1)
+       and place.track_position = coalesce(identity.release_position, tracks.corrected_track_number, tracks.track_number)
       where tracks.library_id = albums.library_id and tracks.album_id = albums.id
         and identity.state = 'unresolved'
         and identity.reason in ({", ".join(f"'{reason}'" for reason in UNCLEAR_RECORDING_REASONS)})
@@ -652,6 +702,9 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(unknown_type)s::text, 5 from library.local_album_types types
                where types.album_id = albums.id and types.album_type = 'unknown'
+                 and exists (select 1 from library.local_album_musicbrainz_releases decision
+                             where decision.library_id = albums.library_id and decision.album_key = albums.album_key
+                               and decision.state in ('release', 'release_group'))
              ) found group by found.label order by min(found.position)) as labels,
            undecided.evidence as artist_undecided, unlinked.suggestions as unlinked_suggestions,
            gaps.release_mbid as gaps_release_mbid, gaps.missing_tracks, gaps.missing_discs, bonus.main as bonus_disc_of,
@@ -904,6 +957,8 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
             release = album.get(f"{prefix}_release_mbid")
             details[field] = {"album_key": str(album["album_key"]), "release_mbid": release,
                               "musicbrainz_url": release_url(release), "tracks": list(tracks)}
+            if prefix == "unclear":
+                details[field]["finding"], details[field]["tracks"] = unclear_recordings_finding(list(tracks))
     if album.get("bonus_disc_of"):
         details["musicbrainz_bonus_disc_of"] = dict(album["bonus_disc_of"])
     if release := album.get("one_file_release_mbid"):

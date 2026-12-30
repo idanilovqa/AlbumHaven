@@ -218,17 +218,19 @@
 
       <div class="gallery-anchored-menu" id="gallery-album-types-menu" data-anchored-surface="album-types" data-trigger-anchor-context="content" role="group" aria-label="Album types" hidden>
         <span class="gallery-menu-title">Album types</span>
-        <div class="gallery-type-list" data-gallery-album-type-list>
+        <div class="gallery-menu-group gallery-type-list" data-gallery-album-type-list>
           {% for value, label in [('studio', 'Studio'), ('ep', 'EP'), ('live', 'Live'), ('demo', 'Demo'), ('compilation', 'Compilation'), ('single', 'Single')] %}
           <button class="gallery-type-choice" type="button" data-gallery-album-type="{{ value }}" aria-pressed="true" disabled aria-disabled="true"><span aria-hidden="true">✓</span>{{ label }}</button>
           {% endfor %}
         </div>
-        <div class="gallery-menu-divider"></div>
+        <div class="gallery-menu-group">
         <button class="gallery-switch gallery-switch--tri" type="button" role="slider" aria-label="Split albums" aria-valuemin="0" aria-valuemax="2" aria-valuenow="2" aria-valuetext="Show Split Albums" data-gallery-split-albums="1" data-switch-position="2" hidden><span data-gallery-split-albums-label>Show Split Albums</span><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span></button>
         <button class="gallery-type-choice" type="button" data-gallery-featured-on="1" aria-pressed="true"><span aria-hidden="true">✓</span>Featured On</button>
-        <div class="gallery-menu-divider"></div>
+        </div>
+        <div class="gallery-menu-group">
         <button class="gallery-menu-action" type="button" data-open-non-album-tracks="1" disabled aria-disabled="true">Non-album tracks</button>
         <button class="gallery-menu-action" type="button" data-gallery-customize="1" hidden>Customize</button>
+        </div>
       </div>
 
       {% set show_initial_library_loader = startup_preview.mode == 'empty_shell' %}
@@ -288,6 +290,9 @@
     <div class="artist-family-panel__combine-row">
       <button class="gallery-switch" id="artist-family-combine-similar" type="button" role="switch" aria-checked="false" data-toggle-combine-similar-artists="1">
         <span>Combine similar artists</span><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span>
+      </button>
+      <button class="gallery-switch" id="artist-family-all-albums" type="button" role="switch" aria-checked="false" data-toggle-family-all-albums="1">
+        <span>All albums</span><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span>
       </button>
     </div>
     <div class="artist-family-panel__body gallery-scrollbar" data-gallery-family-panel-body></div>

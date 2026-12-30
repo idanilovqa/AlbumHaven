@@ -12,7 +12,9 @@ function openMenuOverScrolledGallery() {
   const root = element(0);
   const gallery = element(400, root);
   const card = element(0, gallery);
-  const menu = { ...element(0), id: 'album-card-context-menu', hidden: false, albumContext: {}, contains: (node) => node === menu };
+  const menu = { ...element(0), id: 'album-card-context-menu', hidden: false, albumContext: {} };
+  const item = element(0, menu);
+  menu.contains = (node) => node === menu || node === item;
   const context = vm.createContext({
     document: {
       scrollingElement: root,
@@ -22,7 +24,7 @@ function openMenuOverScrolledGallery() {
   });
   vm.runInContext(fs.readFileSync(helperPath, 'utf8'), context, { filename: helperPath });
   context.recordPointerMenuScrollOrigin(menu, 120, 340);
-  return { context, menu, root, gallery, other: element(0) };
+  return { context, menu, item, root, gallery, other: element(0) };
 }
 
 test('a scroll event that reports a scroll finished before the album menu opened keeps the menu open (FTC-TAGS-048)', () => {
@@ -46,6 +48,18 @@ test('the album menu closes once the gallery, the page or any other scroller rea
     assert.equal(opened.menu.hidden, true);
     assert.equal(opened.menu.scrollOrigin, null);
   }
+});
+
+test('a long album menu scrolls inside itself and stays, and still closes when the gallery moves', () => {
+  const { context, menu, item, gallery } = openMenuOverScrolledGallery();
+  for (const target of [menu, item]) {
+    target.scrollTop = 60;
+    context.hideAlbumCardContextMenuOnScroll({ target });
+    assert.equal(menu.hidden, false);
+  }
+  gallery.scrollTop = 401;
+  context.hideAlbumCardContextMenuOnScroll({ target: gallery });
+  assert.equal(menu.hidden, true);
 });
 
 // A page shift: the side bar's edge moves, the gallery refits and scrolls to keep its place, then announces.

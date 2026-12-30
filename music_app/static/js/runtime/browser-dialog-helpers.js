@@ -141,7 +141,7 @@ function showAppFormDialog(options = {}) {
   listen(modal, 'keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss(); return; }
     if (event.key !== 'Tab') return;
-    const controls = [expand, get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit, alternate].filter(node => node && !node.disabled && !node.hidden);
+    const controls = [expand, get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, alternate, submit].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }

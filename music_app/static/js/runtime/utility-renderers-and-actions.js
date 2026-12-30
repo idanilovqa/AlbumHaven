@@ -1097,6 +1097,7 @@ const UTILITY_SEARCH_BOX_BY_TAB = {
   loops: { queryKey: 'loopsSearchQuery', placeholder: 'Filter song, artist, album, or loop' },
   appearance: { queryKey: 'appearanceSearchQuery', placeholder: 'Search settings' },
   integrations: { queryKey: 'integrationsSearchQuery', placeholder: 'Search integrations' },
+  contributions: { queryKey: 'contributionsSearchQuery', placeholder: 'Filter artist, album, or kind' },
 };
 
 function utilitySearchQueryForTab(tab) {

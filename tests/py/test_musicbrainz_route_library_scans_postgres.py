@@ -911,10 +911,12 @@ def _everything_is_missing(library) -> None:
             (library.library_id,)).fetchone()["n"]
         assert listed > library.album_count, listed
         items = connection.execute(
-            "update library.musicbrainz_contribution_items set state = 'new', state_at = null, state_by = null,"
-            " chosen_fields = null, lookup_due_at = null where library_id = %s and (album_id = %s and kind = 'add_release'"
+            "update library.musicbrainz_contribution_items set lookup_wanted = false, lookup_due_at = null"
+            " where library_id = %s and (album_id = %s and kind = 'add_release'"
             " or local_artist_id = %s and kind = 'add_artist') returning id, kind",
             (library.library_id, library.album_id, library.artist_id)).fetchall()
+        connection.execute("delete from library.musicbrainz_contribution_work where item_id = any(%s)",
+                           ([item["id"] for item in items],))
     library.state["contributions"] = {item["kind"]: item["id"] for item in items}
     assert set(library.state["contributions"]) == {"add_release", "add_artist"}, items
 
@@ -923,7 +925,7 @@ def _read_contributions(library) -> None:
     """An album's draft and an artist's: the two readings of one item."""
     for kind, named in (("add_release", "Selected Album"), ("add_artist", "Selected Artist")):
         item = library.json("GET", f"{_CONTRIBUTIONS}/{library.state['contributions'][kind]}")
-        assert (item["kind"], item["state"]) == (kind, "new") and item["title"].startswith(named) and item["draft"], item
+        assert (item["kind"], item["state"]) == (kind, "new") and named in item["title"] and item["draft"], item
 
 
 def _submit_contributions(library) -> None:
@@ -939,7 +941,7 @@ _RETURN_KEY, _MADE = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222
 
 def _opened_with_a_return_address(library) -> None:
     """The selected album's item was opened on MusicBrainz with a return key, and no lookup of the library waits or
-    runs: the return then starts the album's own."""
+    runs."""
     _everything_is_missing(library)
     library.json("PUT", f"{_CONTRIBUTIONS}/{library.state['contributions']['add_release']}/state",
                  json_body={"state": "opened", "fields": ["title"], "return_key": _RETURN_KEY})
@@ -948,17 +950,16 @@ def _opened_with_a_return_address(library) -> None:
 
 
 def _return_from_musicbrainz(library) -> None:
-    """MusicBrainz sends the browser back with the release it made: kept, and the album looked up at once."""
+    """MusicBrainz sends the browser back with the release it made: kept, and asked for later."""
     item = library.state["contributions"]["add_release"]
     library.request("GET", f"{_CONTRIBUTIONS}/{item}/returned/{_RETURN_KEY}", expect=(303,),
                     query={"release_mbid": _MADE})
     with isolatedPostgres._connect(library.fixture.setup_url) as connection:
         kept = connection.execute(
-            "select items.state, items.returned_mbid::text as made, (select count(*) from ops.musicbrainz_lookup_requests"
-            " requests where requests.library_id = items.library_id and requests.mode = 'search'"
-            " and requests.state = 'running') as started from library.musicbrainz_contribution_items items"
-            " where items.id = %s", (item,)).fetchone()
-    assert (kept["state"], kept["made"], kept["started"]) == ("submitted", _MADE, 1), dict(kept)
+            "select work.state, work.returned_mbid::text as made, items.lookup_due_at > now() + interval '1 hour' as later"
+            " from library.musicbrainz_contribution_items items"
+            " join library.musicbrainz_contribution_work work on work.item_id = items.id where items.id = %s", (item,)).fetchone()
+    assert (kept["state"], kept["made"], kept["later"]) == ("submitted", _MADE, True), dict(kept)
 
 
 def _nothing(_library) -> None:

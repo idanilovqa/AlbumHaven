@@ -1,8 +1,8 @@
 // Why each artist is in the Artist Family panel, and the related artists the library has no albums of (Delivery 7).
 // The server names them all in view.artist_family; without it there is no family to show.
-const FAMILY_SOURCE_NAMES = { musicbrainz: 'MusicBrainz', discogs: 'Discogs', manual: '' };
-// A busy musician's reasons are cut in the row; its tooltip names them all.
-const FAMILY_REASONS_SHOWN = 3;
+// A row is the cover, the name and the count, and one line: who connects the artist and how, with the years that
+// are known, then, for a band that shows fewer albums than it has, how many. The line is cut when long; the
+// HoverLabel shows it whole. The evidence and the source of a link stay with the server; nothing shows them.
 
 function galleryArtistFamily(view = state.view) {
   const family = view?.artist_family;
@@ -27,26 +27,13 @@ function galleryArtistFamilySignature(family = galleryArtistFamily()) {
   return signature;
 }
 
-function familyCardLines(card) {
-  const source = FAMILY_SOURCE_NAMES[card.source];
-  return {
-    reasons: card.reasons || [],
-    notes: [
-      (card.missing || []).length ? `Incomplete evidence: ${card.missing.join('; ')}` : '',
-      source ? `Source: ${source}` : '',
-    ].filter(Boolean),
-  };
-}
-
-function familyCardDetail(card) {
-  const { reasons, notes } = familyCardLines(card);
-  const more = reasons.length - FAMILY_REASONS_SHOWN;
-  return [[...reasons.slice(0, FAMILY_REASONS_SHOWN), more > 0 ? `and ${more} more` : ''].filter(Boolean).join(' · '), ...notes];
-}
-
-function familyCardTitle(card) {
-  const { reasons, notes } = familyCardLines(card);
-  return [familyCardName(card), ...reasons, ...notes].join('\n');
+function familyRowDetail(card) {
+  const line = [
+    ...(card.reasons || []),
+    // The server gives the two counts only for a band that shows fewer albums than it has.
+    card.albums_total ? `On ${card.albums_on} of ${card.albums_total} albums` : '',
+  ].filter(Boolean).join(' · ');
+  return line ? [line] : [];
 }
 
 function familyCardName(card) {
@@ -59,7 +46,7 @@ function galleryFamilyPillConfig(artist) {
   const card = (galleryArtistFamily()?.cards || []).find((item) => item.artists.includes(artist));
   if (!card) return {};
   if (card.artists[0] !== artist) return { detail: [`The same artist as ${card.artists[0]}`] };
-  return { detail: familyCardDetail(card), title: familyCardTitle(card) };
+  return { detail: familyRowDetail(card) };
 }
 
 // The cards without a pill: artists not in the library, and those with no album in this view. Not selectable: the
@@ -71,14 +58,14 @@ function buildGalleryFamilyOtherCardsHtml() {
   const section = (title, cards) => (cards.length
     ? buildUtilitySectionHeading(title) + cards.map((card) => buildFilterPillHtml({
       label: familyCardName(card),
-      title: familyCardTitle(card),
-      detail: familyCardDetail(card),
+      detail: familyRowDetail(card),
       static: true,
-      className: 'artist-family-panel__artist has-reasons',
+      className: 'artist-family-panel__artist',
+      clipText: true,
       partClasses: { label: 'artist-family-panel__name' },
       dataAttributes: { 'gallery-family-other': card.key },
       // A member with no artist of their own is still on albums of the library: their page shows those.
-      trailingHtml: (card.albums_page ? ButtonComponent.renderButton({ label: 'Albums', className: 'ui-text-link',
+      trailingHtml: (card.albums_page ? ButtonComponent.renderButton({ label: 'Albums', className: 'ui-text-link ui-text-link--underlined',
         title: `Show the albums ${card.name} is on`, attributes: { 'data-open-artist': card.name } }) : '')
         + ['musicbrainz', 'discogs'].map((service) => ButtonComponent.renderExternalServiceLink({
         service, href: card[`${service}_url`], subject: card.name, variant: 'icon',
@@ -87,7 +74,9 @@ function buildGalleryFamilyOtherCardsHtml() {
   const notes = [
     family.pending ? 'Some of this family is still being looked up.' : '',
     family.cut ? 'This family is larger than the list. The rest is on MusicBrainz.' : '',
-  ].filter(Boolean).map((note) => `<p class="artist-family-panel__note">${escapeHtml(note)}</p>`).join('');
+  ].filter(Boolean).map((message) => buildOnPageAlertHtml({ severity: 'info', role: 'status', message })).join('');
   return section('In your library, no albums in this view', others.filter((card) => card.in_library))
-    + section('Not in your library', others.filter((card) => !card.in_library)) + notes;
+    // A band more members connect comes first; the sort keeps the server's order among equals.
+    + section('Not in your library', others.filter((card) => !card.in_library)
+      .sort((left, right) => (right.reasons || []).length - (left.reasons || []).length)) + notes;
 }

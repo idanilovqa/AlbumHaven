@@ -2561,3 +2561,34 @@ def test_news_page_never_builds_the_in_memory_home(app, monkeypatch):
     payload = web_asgi._build_news_page_payload(_news_request(app, {"scan_in_progress": True}, "tab=history"))
 
     assert payload["shell_layout"]["slots"]["main_content"]["content_kind"] == "discovery_center_page"
+
+
+@pytest.mark.parametrize("address, saved, expected", [
+    ("surface=albums&artist=Velnar", True, "all"),
+    ("surface=albums&artist=Velnar", False, None),
+    ("surface=albums&artist=Velnar&family_albums=connected", True, "connected"),
+    ("surface=albums&q=Roots", True, None),
+])
+def test_an_artist_address_opens_with_the_saved_all_albums_choice(address, saved, expected):
+    from starlette.datastructures import QueryParams
+    from music_app.routes import web_asgi
+
+    context = {"client_surface_class": "private_web", "profiles": {
+        "web_desktop": {"familyAllAlbums": saved}, "mobile": {"familyAllAlbums": not saved}}}
+    query_args = web_asgi._with_saved_family_albums(QueryParams(address), context, "Mozilla/5.0 (Windows NT 10.0)")
+
+    assert query_args.get("family_albums") == expected
+    assert query_args.get("artist") == QueryParams(address).get("artist")
+
+
+def test_the_all_albums_choice_is_saved_as_a_yes_or_no_only():
+    from music_app.services.client_layout_preferences import normalize_changes, saved_family_all_albums
+
+    assert normalize_changes({"familyAllAlbums": True}) == {"familyAllAlbums": True}
+    for wrong in ("all", 1, None, {"on": True}):
+        with pytest.raises(ValueError):
+            normalize_changes({"familyAllAlbums": wrong})
+    assert saved_family_all_albums({"profiles": {"tv": {"familyAllAlbums": True}}}, "tv") is True
+    assert saved_family_all_albums({"profiles": {"tv": {"familyAllAlbums": "true"}}}, "tv") is False
+    assert saved_family_all_albums({"profiles": {}}, "tv") is False
+    assert saved_family_all_albums({}, "tv") is False

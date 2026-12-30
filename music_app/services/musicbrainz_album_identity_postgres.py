@@ -59,7 +59,7 @@ class MusicBrainzAlbumIdentityPostgresRepository:
                 target = _row_mapping(connection.execute(_TARGET_SQL, {**params, **album}).fetchone())
                 if not target:
                     return "not_found"
-                if target["decided"] or target["match_state"] != "per_album" or not target["canonical_name"]:
+                if target["match_state"] != "per_album" or not target["canonical_name"]:
                     return "changed"
                 write = {
                     **params,
@@ -67,6 +67,7 @@ class MusicBrainzAlbumIdentityPostgresRepository:
                     "local_artist_id": target["local_artist_id"],
                     "tag_differs": not (name_keys(target["local_artist_name"]) & name_keys(target["canonical_name"])),
                 }
+                # An album that already has its artist keeps it: the insert stores nothing.
                 if not connection.execute(_INSERT_IDENTITY_SQL, write).fetchone():
                     return "changed"
                 connection.execute(_DELETE_OTHER_RELEASE_SQL, write)
@@ -89,9 +90,9 @@ class MusicBrainzAlbumIdentityPostgresRepository:
         ).enqueue(reason="album_artist_assigned", local_artist_id=local_artist_id, observed_at=observed_at)
 
 
-# The album's artist, to lock before anything is decided.
-_ALBUM_ARTIST_SQL = _active_library_cte() + """
-    select albums.artist_id as local_artist_id
+# The album's library and artist, to lock before anything is decided.
+_ALBUM_ARTIST_SQL = _active_library_cte(owner=True) + """
+    select albums.library_id, albums.artist_id as local_artist_id, active_library.owner_account_id
     from active_library
     join library.local_albums albums
       on albums.library_id = active_library.library_id and albums.album_key = %(album_key)s;
@@ -112,27 +113,24 @@ ALBUM_REVIEWER_SQL = """
     )
 """
 
-_TARGET_SQL = _active_library_cte(owner=True) + """
+# By the library, its owner and the artist ``_ALBUM_ARTIST_SQL`` found: the active library is looked up once.
+_TARGET_SQL = """
     select albums.library_id, albums.album_key, albums.artist_id as local_artist_id,
            artists.name as local_artist_name, matches.state as match_state,
-           exists (
-             select 1 from library.local_album_artist_identities identities
-             where identities.library_id = albums.library_id and identities.album_key = albums.album_key
-           ) as decided,
            (select remote.canonical_name
             from library.local_album_artist_suggestions suggestions
             join integration.musicbrainz_artists remote on remote.mbid = suggestions.artist_mbid
             where suggestions.library_id = albums.library_id and suggestions.album_key = albums.album_key
               and suggestions.artist_mbid = %(artist_mbid)s::uuid) as canonical_name
-    from active_library
-    join library.local_albums albums
-      on albums.library_id = active_library.library_id and albums.album_key = %(album_key)s
-     and albums.artist_id = %(local_artist_id)s
+    from library.local_albums albums
+    cross join (select %(owner_account_id)s::bigint as owner_account_id) active_library
     left join library.local_artists artists
       on artists.library_id = albums.library_id and artists.id = albums.artist_id
     left join library.local_artist_musicbrainz_matches matches
       on matches.library_id = albums.library_id and matches.local_artist_id = albums.artist_id
 """ + ALBUM_REVIEWER_SQL + """
+      and albums.library_id = %(library_id)s and albums.album_key = %(album_key)s
+      and albums.artist_id = %(local_artist_id)s
     for update of albums;
 """
 

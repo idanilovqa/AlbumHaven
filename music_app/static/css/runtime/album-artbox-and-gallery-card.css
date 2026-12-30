@@ -161,3 +161,12 @@
 .album-card-context-menu-item:hover:not(:disabled) {
   background: rgba(255, 255, 255, 0.08);
 }
+
+/* A gallery card that is picked, not opened (the section editor). */
+.gallery-pick-card { display: grid; align-content: start; gap: 3px; min-width: 0; padding: 4px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: grab; touch-action: pan-y; -webkit-touch-callout: none; user-select: none; }
+.gallery-pick-card:hover { background: var(--dropdown-item-hover-background, var(--appearance-item-hover, color-mix(in srgb, var(--panel) 82%, white 8%))); }
+.gallery-pick-card:focus-visible { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-play, #55c7ff)); outline-offset: 1px; }
+.gallery-pick-card > .album-artbox { border-radius: 5px; pointer-events: none; }
+.gallery-pick-card__title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: .76rem; line-height: 1.25; overflow-wrap: anywhere; }
+.gallery-pick-card__artist { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gallery-pick-card__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; color: var(--muted); font-size: .7rem; }

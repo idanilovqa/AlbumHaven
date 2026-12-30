@@ -81,12 +81,9 @@ async function requestMusicBrainzLookup({ targetKind, albumKey = '', localArtist
 // Album menu (F): a lookup for the artist and for the album, also when it already has a match. The menu is the
 // shared album-card menu.
 function buildAlbumMenuMusicBrainzItems() {
-  const contribute = typeof canContribute === 'function' && canContribute()
-    ? ['<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-contribute">Add to or fix in MusicBrainz</button>'] : [];
-  const separator = '<div class="account-menu-separator" role="separator"></div>';
-  if (!canRequestMusicBrainzLookups()) return contribute.length ? [separator, ...contribute] : [];
+  if (!canRequestMusicBrainzLookups()) return [];
   return [
-    separator, ...contribute,
+    '<div class="account-menu-separator" role="separator"></div>',
     '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-artist">Search MusicBrainz for the artist</button>',
     '<button type="button" class="album-card-context-menu-item" data-album-card-action="musicbrainz-search-album">Search MusicBrainz for the album</button>',
   ];
@@ -116,10 +113,6 @@ const ALBUM_MENU_MUSICBRAINZ_ACTIONS = { 'musicbrainz-search-artist': 'artist', 
 function runAlbumMenuMusicBrainzAction(action, album) {
   if (action === 'musicbrainz-album-info') {
     if (album?.key) void openMusicBrainzAlbumInfo(album.key, album);
-    return true;
-  }
-  if (action === 'musicbrainz-contribute') {
-    if (album?.key) void openContributionsAbout('album_key', album.key);
     return true;
   }
   const targetKind = ALBUM_MENU_MUSICBRAINZ_ACTIONS[action];

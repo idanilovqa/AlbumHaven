@@ -905,7 +905,6 @@ function initMobileNavigation() {
   syncLayout();
   initMobileGalleryPinch();
   if (typeof initAlbumTrackTableScale === 'function') initAlbumTrackTableScale();
-  if (typeof bindSongInfoSwipe === 'function') bindSongInfoSwipe(document);
   // A search leaves the field open with its query but unfocused. The tap that focuses it again leaves the
   // caret after the query wherever the finger lands; a tap on the focused field places it under the finger.
   const searchInput = document.getElementById('search-input');
@@ -998,7 +997,7 @@ const MOBILE_UTILITY_SECTIONS = Object.freeze({
   'problematic-files': { label: 'Problematic Files', action: 'library.problems.read' },
   // Phones too.
   'edits-queue': { label: 'Edits Queue', action: 'library.metadata_matches.review' },
-  contributions: { label: 'Contribute', action: 'library.musicbrainz_contributions.manage' },
+  contributions: { label: 'MusicBrainz editor', action: 'library.musicbrainz_contributions.manage' },
   rules: { label: 'Rules', action: 'library.rules.read' },
   loops: { label: 'Loops', action: 'library.loops.read' },
   'log-history': { label: 'Log History', action: 'library.logs.read' },
@@ -1012,7 +1011,7 @@ function mobileUtilityTabAllowed(tab, actions = window.__ALBUM_HAVEN_UTILITY_ALL
   return Boolean(section && (!section.action || actions[section.action] === true));
 }
 function mobileUtilitySubsectionAttribute(tab = state.utility.activeTab) {
-  return ({ android: 'data-utility-android-key', appearance: 'data-utility-appearance-key', integrations: 'data-utility-integration-key', rules: 'data-utility-rule-key', contributions: 'data-contribution-kind' })[tab] || '';
+  return ({ android: 'data-utility-android-key', appearance: 'data-utility-appearance-key', integrations: 'data-utility-integration-key', rules: 'data-utility-rule-key' })[tab] || '';
 }
 function mobileUtilitySubsections() {
   const list = getUtilityModalElements().list;
@@ -1021,7 +1020,7 @@ function mobileUtilitySubsections() {
   const selected = state.utility.activeTab === 'android' ? 'updates'
     : state.utility.activeTab === 'appearance' ? state.utility.appearanceKey
     : state.utility.activeTab === 'rules' ? state.utility.selectedRuleKey
-    : state.utility.activeTab === 'contributions' ? contributions.kind || 'all' : state.utility.selectedIntegrationKey;
+    : state.utility.selectedIntegrationKey;
   return [...(list?.querySelectorAll(`[${attribute}]`) || [])].map(node => ({
     key: node.getAttribute(attribute),
     label: node.getAttribute(attribute) === 'lastfm' ? 'Scrobbling'

@@ -110,7 +110,7 @@
     'gallery_cursor', 'gallery_anchor_artist', 'gallery_page_direction', 'gallery_page_size', 'omit_sidebar',
     'payload_tier', 'all_artists',
   ];
-  const ARTIST_VIEW_PARAMS = ['artist', 'family_display'];
+  const ARTIST_VIEW_PARAMS = ['artist', 'family_display', 'family_albums'];
   // An artist view narrowed further than the artist (a search or a filter) is never made up.
   const NARROWING_PARAMS = ['q', 'related_artist', 'primary_filter', 'genre', 'mood', 'style', 'duration_min', 'duration_max'];
   // A file path that escaped the server's list, alone or as a URL parameter: the answer is then not

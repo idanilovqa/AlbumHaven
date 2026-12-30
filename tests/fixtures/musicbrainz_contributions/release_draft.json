@@ -2,7 +2,8 @@
  "mode": "form",
  "form": {
   "method": "post",
-  "url": "https://musicbrainz.org/release/add"
+  "url": "https://musicbrainz.org/release/add",
+  "note": "edit_note"
  },
  "fields": [
   {
@@ -18,7 +19,7 @@
     },
     {
      "kind": "tags",
-     "name": "Your files' tags"
+     "name": "The files' tags"
     }
    ],
    "weak": null,
@@ -48,7 +49,7 @@
     },
     {
      "kind": "tags",
-     "name": "Your files' tags"
+     "name": "The files' tags"
     }
    ],
    "weak": null,
@@ -75,7 +76,7 @@
   },
   {
    "key": "type",
-   "label": "Type",
+   "label": "Album type",
    "value": "Album",
    "current": null,
    "sources": [
@@ -452,5 +453,6 @@
  ],
  "notes": [
   "MusicBrainz shows the filled-in form and checks for duplicates. Nothing is saved until you submit it there."
- ]
+ ],
+ "labels": []
 }

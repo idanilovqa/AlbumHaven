@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import pytest
+
 from music_app.services import cover_provider_apple
 from music_app.services import cover_provider_fallback_web as fallback_web
 from music_app.services import cover_provider_matching
 from music_app.services import cover_provider_runtime
+from music_app.services.cover_artist_site import SitePages
 
 
 def test_genius_extractors_prefer_page_data_cover_arts():
@@ -361,7 +364,7 @@ def test_manual_direct_image_classification_survives_probe_path(monkeypatch):
         assert candidates[0].debug_payload["art_label"] == art_label
 
 
-def test_artist_website_discovery_blocks_hosts_uses_musicbrainz_threshold_bing_and_deadline():
+def test_artist_website_discovery_blocks_hosts_and_uses_musicbrainz_threshold():
     events: list[dict[str, object]] = []
     calls: list[tuple[str, str]] = []
 
@@ -397,23 +400,6 @@ def test_artist_website_discovery_blocks_hosts_uses_musicbrainz_threshold_bing_a
         logger=None,
     )
     assert below_threshold == []
-
-    web = fallback_web.discover_artist_website_urls_via_web_search(
-        "Example Band",
-        "UA",
-        http_get_text=lambda *args, **kwargs: (
-            '<a href="https://facebook.com/exampleband">social</a>'
-            '<a href="/l/?uddg=https%3A%2F%2Fexampleband.com%2Fhome%3Fx%3D1">home</a>'
-        ),
-    )
-    assert web == ["https://exampleband.com/home"]
-    assert fallback_web.discover_artist_website_urls_via_web_search(
-        "Example Band",
-        "UA",
-        http_get_text=lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("deadline should stop search")),
-        deadline=0.0,
-        deadline_expired=lambda deadline: True,
-    ) == []
 
 
 def test_artist_website_musicbrainz_prefers_shared_identity_over_higher_fuzzy_score():
@@ -486,48 +472,82 @@ def test_artist_website_musicbrainz_rejects_added_orchestra_identity():
     assert detail_requests == []
 
 
-def test_artist_website_search_logs_completion_and_uses_bing_fallback():
-    events: list[dict[str, object]] = []
+def test_the_sites_own_picture_is_told_by_where_its_home_page_was_served_from():
+    """The stored address may lead on to another host: the home page's own addresses are read from there."""
+    page = '<title>Album - Example Band</title><img src="/img/logo.png"><img src="/covers/album.jpg" alt="Album"><p>Album by Example Band</p>'
 
-    def http_get_text(url: str, user_agent: str, *, service: str, context: str):
-        if context.startswith("artist-website:"):
-            return '<a href="https://exampleband.com">home</a>'
-        if context.startswith("artist-album-page:"):
-            return '<a href="https://exampleband.com/albums/album">album</a>'
-        if context.startswith("album-page:"):
-            return (
-                '<meta property="og:title" content="Album">'
-                '<meta property="og:description" content="2001">'
-                '<meta property="og:image" content="https://exampleband.com/cover.jpg">'
-            )
-        return ""
+    def look_on_site(*_args, **_kwargs):
+        return SitePages((("https://www.exampleband.com/albums/album", page),), home='<img src="/img/logo.png">',
+                         home_url="https://www.exampleband.com/")
 
     candidates = fallback_web.search_artist_website_candidates(
-        "Example Band",
-        "Album",
-        None,
-        2001,
-        "UA",
-        http_get_text=http_get_text,
-        http_get_json=lambda *args, **kwargs: {},
-        extract_meta_content=cover_provider_apple.extract_apple_meta_content,
-        match_score=lambda **kwargs: 0.74,
-        parse_year=cover_provider_matching.parse_year,
-        probe_match_candidates=lambda **kwargs: [
-            fallback_web.CoverCandidate(
-                source="artist_website",
-                url=kwargs["matches"][0][1],
-                score=kwargs["matches"][0][0],
-                debug_payload={"query_mode": kwargs["query_mode"], **kwargs["matches"][0][2]},
-            )
-        ],
-        dedupe_candidates=lambda candidates: candidates,
-        similarity=lambda left, right: 0.0,
-        log_event=lambda config, logger, action, **fields: events.append({"action": action, **fields}),
-        logger=None,
-        now=lambda: 1.0,
-    )
+        "Example Band", "Album", None, 2001, "UA",
+        http_get_json=lambda url, *_args, **_kwargs: {"artists": [{"id": "artist-1", "name": "Example Band"}]} if "artist/?" in url else {
+            "relations": [{"type": "official homepage", "url": {"resource": "https://exampleband.com/"}}]},
+        probe_match_candidates=lambda **kwargs: [fallback_web.CoverCandidate(
+            source="artist_website", url=kwargs["matches"][0][1], score=kwargs["matches"][0][0])],
+        look_on_site=look_on_site, dedupe_candidates=lambda candidates: candidates, similarity=lambda left, right: 1.0,
+        log_event=None, now=lambda: 1.0)
+    assert [candidate.url for candidate in candidates] == ["https://www.exampleband.com/covers/album.jpg"]
 
-    assert candidates[0].source == "artist_website"
+
+def test_artist_website_pictures_come_from_the_albums_page_of_the_site_itself():
+    events: list[dict[str, object]] = []
+    looked: list[tuple[object, ...]] = []
+    page = ('<title>Album - Example Band</title><meta property="og:image" content="https://exampleband.com/band.jpg">'
+            '<img src="/covers/album.jpg" alt="Album"><p>Album by Example Band</p>')
+
+    def look_on_site(*args, **_kwargs):
+        looked.append(args)
+        return SitePages((("https://exampleband.com/albums/album", page),),
+                         home='<meta property="og:image" content="https://exampleband.com/band.jpg">')
+
+    def search(artists):
+        return fallback_web.search_artist_website_candidates(
+            "Example Band", "Album", None, 2001, "UA",
+            http_get_json=lambda url, *_args, **_kwargs: {"artists": artists} if "artist/?" in url else {
+                "relations": [{"type": "official homepage", "url": {"resource": "https://exampleband.com/"}}]},
+            probe_match_candidates=lambda **kwargs: [fallback_web.CoverCandidate(
+                source="artist_website", url=kwargs["matches"][0][1], score=kwargs["matches"][0][0],
+                debug_payload={"query_mode": kwargs["query_mode"], **kwargs["matches"][0][2]})],
+            look_on_site=look_on_site, dedupe_candidates=lambda candidates: candidates, similarity=lambda left, right: 1.0,
+            log_event=lambda config, logger, action, **fields: events.append({"action": action, **fields}), now=lambda: 1.0)
+
+    candidates = search([{"id": "artist-1", "name": "Example Band"}])
+
+    # The picture the home page shows too is the site's own.
+    assert [candidate.url for candidate in candidates] == ["https://exampleband.com/covers/album.jpg"]
     assert candidates[0].debug_payload["source_label"] == "Artist Website"
+    assert candidates[0].debug_payload["album_url"] == "https://exampleband.com/albums/album"
+    assert looked == [("https://exampleband.com/", "Album", "Example Band", 2001)]
     assert any(event["action"] == "Artist website search completed" and event["candidate_count"] == 1 for event in events)
+    # No stored website: no search engine is asked for one.
+    assert search([]) == [] and len(looked) == 1
+
+
+@pytest.mark.parametrize("reading_seconds, unread", [(2.0, False), (20.0, True)])
+def test_waiting_for_a_turn_at_the_artists_site_takes_nothing_from_the_time_for_reading_it(reading_seconds, unread):
+    clock, events = [0.0], []
+
+    def look_on_site(*_args, should_stop, waiting):
+        with waiting():
+            clock[0] += 60.0
+            assert not should_stop()
+        assert not should_stop()
+        clock[0] += reading_seconds
+        if should_stop():
+            return SitePages(unread=True)
+        return SitePages((("https://exampleband.com/albums/album",
+                           '<title>Album - Example Band</title><img src="/covers/album.jpg" alt="Album"><p>Album by Example Band</p>'),))
+
+    candidates = fallback_web.search_artist_website_candidates(
+        "Example Band", "Album", None, 2001, "UA",
+        http_get_json=lambda url, *_args, **_kwargs: {"artists": [{"id": "artist-1", "name": "Example Band"}]} if "artist/?" in url else {
+            "relations": [{"type": "official homepage", "url": {"resource": "https://exampleband.com/"}}]},
+        probe_match_candidates=lambda **kwargs: [fallback_web.CoverCandidate(
+            source="artist_website", url=kwargs["matches"][0][1], score=kwargs["matches"][0][0])],
+        look_on_site=look_on_site, dedupe_candidates=lambda candidates: candidates, similarity=lambda left, right: 1.0,
+        log_event=lambda _config, _logger, action, **fields: events.append({"action": action, **fields}), now=lambda: clock[0])
+
+    assert len(candidates) == (not unread)
+    assert [event["unread"] for event in events if event["action"] == "Artist website search completed"] == [unread]

@@ -80,8 +80,9 @@ test('the favoured artist is marked Suggested and pre-selected, with the reason 
   assert.match(html, />Year: 1999</);
   assert.match(html, />Tracks: 7</);
   assert.match(html, /alert-label--warning"[^>]*>MBID: Artist undecided</);
-  assert.match(html, /<\/div>\s*<div class="utility-album-problem-labels">.*<h4 class="utility-detail-section-title">Detected problems/s,
-    'the label sits under the info block, before Detected problems');
+  assert.match(html, /<\/div>\s*<div class="utility-album-problem-labels">.*2 artists have this name/s,
+    'the label sits under the info block, before its explanation');
+  assert.doesNotMatch(html, /Detected problems/);
   assert.match(html, />2 artists have this name\. Choose one:</);
   assert.match(html, />Candidate artists</);
   assert.match(html, /<strong>Suggested: Ark<\/strong><small>norwegian metal band<\/small>/);

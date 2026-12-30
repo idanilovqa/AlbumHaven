@@ -315,7 +315,8 @@ _COVER_KEYS = ("cover_selection_origin", "cover_selection_provenance", "selected
                "cover_revision", "remote_cover_url", "remote_cover_thumbnail_url", "remote_cover_source",
                "remote_cover_source_label", "remote_cover_album_url", "remote_cover_width", "remote_cover_height",
                "local_cover_width", "local_cover_height", "cover_selection_repair_previous", "absent_cover",
-               "followed_cover", "selected_covers", "selected_covers_revision", "selected_covers_last_request")
+               "followed_cover", "selected_covers", "selected_covers_revision", "selected_covers_last_request",
+               "selected_covers_by")
 _COVER_ARRAY = "array[" + ", ".join(f"'{key}'" for key in _COVER_KEYS) + "]::text[]"
 # The fields as they are stored: a saved order of covers keeps its empty values.
 _COVER_OBJECT = f"""(select coalesce(jsonb_object_agg(field.key, field.value), '{{}}'::jsonb)

@@ -632,10 +632,11 @@ test('a release without track lengths names the field, with its label in the sta
   const html = context.buildMusicBrainzAlbumProblemDetail(item);
 
   const label = html.indexOf('>MBID: Remote info update needed<');
-  const heading = html.indexOf('Detected problems</h4>');
-  assert.ok(label > 0 && heading > label, 'the label sits in the problem-label row above Detected problems');
-  assert.match(html.slice(0, heading), /utility-album-problem-labels/);
-  assert.match(html.slice(heading), /MusicBrainz has no track length for 2 of this release's 3 tracks\. Missing on MusicBrainz: track length\./);
+  const told = html.indexOf('MusicBrainz has no track length');
+  assert.ok(label > 0 && told > label, 'the label sits in the problem-label row above its explanation');
+  assert.doesNotMatch(html, /Detected problems/, 'no per-track problems');
+  assert.match(html.slice(0, told), /utility-album-problem-labels/);
+  assert.match(html.slice(told), /MusicBrainz has no track length for 2 of this release's 3 tracks\. Missing on MusicBrainz: track length\./);
   for (const cells of [/data-cdt-column="remoteLength"[^>]*><span[^>]*alert-label--info"[^>]*>No length</g, /On MusicBrainz: <span[^>]*alert-label--info"[^>]*>No length</g]) {
     assert.equal((html.match(cells) || []).length, 2, 'the desktop column and the phone row each hold it once a track');
   }
@@ -709,7 +710,23 @@ test('what MusicBrainz lacks is sorted by kind under section headings, and the l
   }
 });
 
-test('an opened album shows its MusicBrainz label with its other problems, never under Detected problems', () => {
+test('connected resources stand after an album\'s problems and are none of them', () => {
+  // An album with nothing but the resources has no Detected problems section (utility-list-builders' heading).
+  const { context } = loadContext({});
+  context.state.utility.problemExclusionSelections = {};
+  context.state.utility.proposalSelections = {};
+  context.getVisibleProblemSuggestions = () => [];
+  context.getIgnorableProblemRows = () => [];
+  context.getIgnoredRepairRowKeys = () => [];
+  context.normalizeProblemFilterReason = value => value;
+  const sections = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['Missing cover art'], musicbrainz_album_key: 'k1' });
+  assert.equal(sections, '');
+  assert.doesNotMatch(context.buildDetectedProblemsHtml({ problem_reasons: ['Missing cover art'], musicbrainz_album_key: 'k1' }, sections), /Detected problems/);
+  const source = read('music_app/static/js/runtime/utility-list-builders.js');
+  assert.match(source, /buildAlbumFolderReviewHtml\(album\)\)\}\s*\$\{album\.musicbrainz_album_key \? buildAlbumLinkHtml\(album\) : ''\}/);
+});
+
+test('an opened album shows its MusicBrainz label with its other problems, its explanation after them', () => {
   const { context } = loadContext({});
   context.state.utility.problemExclusionSelections = {};
   context.state.utility.proposalSelections = {};
@@ -724,11 +741,12 @@ test('an opened album shows its MusicBrainz label with its other problems, never
 
   const html = context.buildDetectedProblemsHtml(album, context.buildMusicBrainzAlbumSectionsHtml(album));
 
-  const heading = html.indexOf('Detected problems</h4>');
-  const labels = html.slice(0, heading);
+  assert.doesNotMatch(html, /Detected problems/, 'no per-track problems');
+  const told = html.indexOf('MusicBrainz has no track length');
+  const labels = html.slice(0, told);
   assert.match(labels, />Missing cover art</);
   assert.match(labels, />MBID: Remote info update needed</);
-  assert.match(html.slice(heading), /No length/);
+  assert.match(html.slice(told), /No length/);
 });
 
 test('an album without a matching MusicBrainz edition shows its label in the standard row', () => {
@@ -740,7 +758,8 @@ test('an album without a matching MusicBrainz edition shows its label in the sta
   const html = context.buildMusicBrainzAlbumProblemDetail(item);
 
   const label = html.indexOf('>MBID: Edition missing on MusicBrainz<');
-  assert.ok(label > 0 && label < html.indexOf('Detected problems</h4>'));
+  assert.ok(label > html.indexOf('utility-album-problem-labels'));
+  assert.doesNotMatch(html, /Detected problems/);
 });
 
 test('a partial album is listed as missing tracks: the partial-copy label is gone', () => {
@@ -777,13 +796,16 @@ test('MusicBrainz labels are red for a problem and yellow for a suggestion or a 
     'MBID: Rare edition', 'File split suggested',
     "Track from a release you don't have", 'MBID: Bonus disc of another album', 'MBID: Edition split across albums',
     'MBID: Lengths differ slightly', 'Discogs: Missing the album', 'Discogs: Missing the edition',
-    'MBID: Recordings unclear', 'MBID: Unknown album type'];
+    'MBID: Recordings unclear', 'MBID: Unknown album type', 'Cover looks wrong'];
   const colour = (html, text) => html.match(new RegExp(`alert-label--(\\w+)"[^>]*>${context.escapeHtml(text)}<`))?.[1];
   // In the album's MusicBrainz label row.
   const row = context.buildMusicBrainzLabelRowHtml({ problem_reasons: [...red, ...yellow],
     musicbrainz_artist_undecided: { candidates: [] } });
   for (const text of red) assert.equal(colour(row, text), 'error', text);
   for (const text of yellow) assert.equal(colour(row, text), 'warning', text);
+  const info = 'MBID: Lineup unknown';
+  assert.equal(colour(context.buildMusicBrainzLabelRowHtml({ problem_reasons: [info] }), info), 'info', 'it only informs');
+  assert.match(context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: [info] }), /Neither MusicBrainz, Discogs nor the web pages found name anybody who plays or sings/);
   // As a stored album problem (an ignorable pill), a MusicBrainz label keeps its colour; any other problem stays red.
   assert.equal(context.musicBrainzLabelSeverity('MBID: Rare edition'), 'warning');
   assert.equal(context.musicBrainzLabelSeverity('MBID: Missing CD'), 'error');
@@ -803,7 +825,7 @@ test('a suggested value wraps inside its label; a problem label never does', () 
 
 const GROUP_MBID = '00000000-0000-4000-8000-0000000000e1';
 
-test('a rare edition says what makes it rare under Detected problems, then the releases suggested in its place', () => {
+test('a rare edition says what makes it rare, then the releases suggested in its place', () => {
   const { context } = loadContext();
   const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Rare edition'] });
   assert.match(html, /<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release\. It is kept as it is\.<\/p>/);
@@ -952,6 +974,30 @@ test('an album research could not settle shows its label, what was found and wha
   assert.equal(context.musicBrainzLabelSeverity('MBID: Album not found'), 'error');
   assert.equal(context.musicBrainzLabelSeverity('MBID: Match not confirmed'), 'warning');
   assert.match(context.buildMusicBrainzLabelRowHtml({ problem_reasons: ['MBID: Match not confirmed'] }), /MBID: Match not confirmed/);
+});
+
+test('an album whose missing cover was searched for keeps its label, with one suggestion beside it', () => {
+  const { context } = loadContext();
+  Object.assign(context, { getVisibleProblemSuggestions: () => [], getIgnoredRepairRowKeys: () => [], getIgnorableProblemRows: () => [] });
+  const html = (album) => context.buildDetectedProblemsHtml({ problem_reasons: ['Missing cover art'], ...album });
+  const suggestion = /alert-label--info[^>]*>.*Found no cover for the album/s;
+
+  assert.match(html({ cover_not_found: true }), /Missing cover art/);
+  assert.match(html({ cover_not_found: true }), suggestion);
+  assert.doesNotMatch(html({}), suggestion);
+  assert.doesNotMatch(html({ cover_not_found: true, problem_reasons: ['Poor art quality'] }), suggestion);
+});
+
+test('an album whose cover looks wrong says why beside its label, and only then is another cover suggested', () => {
+  const { context } = loadContext();
+  Object.assign(context, { getVisibleProblemSuggestions: () => [], getIgnoredRepairRowKeys: () => [], getIgnorableProblemRows: () => [] });
+  const doubted = context.buildDetectedProblemsHtml({ problem_reasons: ['Cover looks wrong'],
+    cover_doubt: 'This cover looks wrong. It names <another> album.' });
+  assert.match(doubted, /alert-label--warning[^>]*>.*Cover looks wrong/s);
+  assert.match(doubted, /alert-label--info[^>]*>.*It names &lt;another&gt; album\./s);
+  assert.doesNotMatch(context.buildDetectedProblemsHtml({ problem_reasons: ['Missing year'] }), /alert-label--info/);
+  assert.match(context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['Cover looks wrong'] }), /Another cover is suggested\. To see it, select the cover above\./);
+  assert.doesNotMatch(context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['Cover may be wrong'] }), /Another cover is suggested/);
 });
 
 const fit = (extra = {}) => ({ title: 'Infancy', artist: 'Amberline', files: 7, listed: 11, same: 3, by_title: 0,

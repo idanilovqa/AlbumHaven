@@ -11,6 +11,7 @@ from music_app.services.cover_provider_http import (
     _http_request_headers,
     _http_ssl_context,
     _sanitize_url_for_log,
+    retry_after_seconds,
 )
 from music_app.services.public_http import open_public_url
 
@@ -45,6 +46,9 @@ class RemoteImageFetchResult:
     mime_type: str
     reason: str
     final_url: str
+    # Of an answer that is an error: its HTTP status, and the seconds the server asks to wait.
+    status: int | None = None
+    retry_after: float | None = None
 
 
 def fetch_remote_image(
@@ -135,7 +139,10 @@ def fetch_remote_image(
             _sanitize_url_for_log(normalized_url),
             exc,
         )
-        return RemoteImageFetchResult(None, _FALLBACK_MIME_TYPE, "candidate_download_failed", normalized_url)
+        refused = isinstance(exc, urllib.error.HTTPError)
+        return RemoteImageFetchResult(None, _FALLBACK_MIME_TYPE, "candidate_download_failed", normalized_url,
+                                      status=exc.code if refused else None,
+                                      retry_after=retry_after_seconds(exc) if refused else None)
     except Exception as exc:
         _LOGGER.debug(
             "Remote image fetch unexpected failure service=%s context=%s url=%s error=%r",

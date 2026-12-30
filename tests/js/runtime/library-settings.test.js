@@ -694,6 +694,26 @@ test('Library Data Corrections is the next-to-last section, defaults to Display 
   assert.equal(context.serializeLibrarySettingsDraft(context.getLibrarySettingsDraft()).metadata_corrections, 'write_tags');
 });
 
+test('Fix certain cover problems automatically is a switch of Library data corrections, on by default, and saves off', () => {
+  const { context } = loadHelpers();
+  context.state.utility.librarySettings.loaded = true;
+  assert.equal(context.getLibrarySettingsDraft().cover_fixes, 'automatic');
+  const section = context.buildLibraryDataCorrectionsSection(context.getLibrarySettingsDraft());
+  assert.equal((section.match(/id="library-cover-fixes"/g) || []).length, 1);
+  assert.match(section, /Fix certain cover problems automatically/);
+  assert.ok(section.includes("<p class=\"library-settings-section-description\">When an album shows another recording's cover and its own cover is in its folder, the app uses that one. No file is written; Undo is in Cover Look Up.</p>"));
+  context.document = { getElementById: () => null };
+  const toggle = { id: 'library-cover-fixes', disabled: false, closest: selector => (selector.includes('#library-cover-fixes') ? toggle : null) };
+  assert.equal(context.handleLibrarySettingsClick({ target: toggle, preventDefault() {} }), true);
+  assert.equal(context.serializeLibrarySettingsDraft(context.getLibrarySettingsDraft()).cover_fixes, 'off');
+  assert.equal(context.handleLibrarySettingsClick({ target: toggle, preventDefault() {} }), true);
+  assert.equal(context.serializeLibrarySettingsDraft(context.getLibrarySettingsDraft()).cover_fixes, 'automatic');
+  // Without the manage permission a click changes nothing.
+  context.state.utility.librarySettings.allowedActions = {};
+  assert.equal(context.handleLibrarySettingsClick({ target: toggle, preventDefault() {} }), true);
+  assert.equal(context.getLibrarySettingsDraft().cover_fixes, 'automatic');
+});
+
 test('Convert rare lossless formats to is the last section, defaults to FLAC, says which files it affects, and saves MP3', () => {
   const { context } = loadHelpers();
   context.state.utility.librarySettings.loaded = true;

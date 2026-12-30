@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+import math
 import time
 
 
@@ -98,6 +99,29 @@ def extend_automatic_cover_deadline(seconds: float) -> None:
     deadline = _AUTOMATIC_COVER_DEADLINE.get()
     if deadline is not None and seconds > 0:
         _AUTOMATIC_COVER_DEADLINE.set(deadline + seconds)
+
+
+class SearchTime:
+    """The time limit of one search. Waiting for a turn at a site uses none of it."""
+
+    def __init__(self, seconds: float, *, now: Callable[[], float] = time.perf_counter) -> None:
+        self._now = now
+        self.ends_at = now() + seconds
+        self.waited = 0.0
+
+    def over(self) -> bool:
+        return self._now() >= self.ends_at
+
+    @contextmanager
+    def waiting(self):
+        ends_at, since = self.ends_at, self._now()
+        self.ends_at = math.inf
+        try:
+            yield
+        finally:
+            waited = self._now() - since
+            self.waited += waited
+            self.ends_at = ends_at + waited
 
 
 def automatic_cover_budget_expired() -> bool:

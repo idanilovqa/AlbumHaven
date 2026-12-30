@@ -66,8 +66,10 @@ _LOGGER = logging.getLogger(__name__)
 # Also 18: an empty or damaged file lists "Broken Files", one label for both.
 # 19: an item of an album without a certain match says how it stands with a web page its owner gives ("musicbrainz_link"),
 # and there is no "Discogs: Remote info update needed": what Discogs lacks has labels of its own.
-# 21 (20 is a later branch's): 18 and 19 together, for an index that was built with only one of them.
-BUILDER_VERSION = "21"
+# 20: an album no source has a lineup for, each having been asked, lists "MBID: Lineup unknown" (0626).
+# 21: 18 and 19 together, for an index that was built with only one of them. 22: 20 and 21 together.
+# 23: no "Cover may be wrong": a cover the check is only not sure about lists nothing; "Cover looks wrong" stays.
+BUILDER_VERSION = "23"
 # Bump when a stored duplicate result changes for the same library data; a different
 # version backfills only library.album_duplicate_results. 2: copies one folder holds (owner, 2026-12-01).
 # 3: cross-artist copies of one release (owner, 2026-12-06). 4: copies under related album artists, linked in the
@@ -1928,6 +1930,17 @@ def read_page(repository: Any, *, limit: int | None, after: tuple[str, str, str,
     read = _read(repository, limit=limit, after=after, needle=needle, reasons=reasons, with_reason_types=False,
                  musicbrainz_owner=musicbrainz_owner)
     return None if read is None else read[0]
+
+
+def filter_reason_album_count(connection: Any, reason: str) -> int:
+    """How many albums the list shows under one filter reason: one keyed read of 0368's counts (root key 0: album items).
+    0 until their backfill has written its completion marker."""
+    row = connection.execute(f"""
+        select counts.item_count as albums from library.problematic_index_reason_counts counts
+        join library.problematic_index_reason_counts_state counted on counted.library_id = counts.library_id
+        where counts.library_id = ({_LIBRARY_SQL}) and counts.root_key = 0 and counts.filter_reason = %(reason)s
+    """, {"reason": reason}).fetchone()
+    return int(row["albums"]) if row else 0
 
 
 def revision(repository: Any) -> str | None:

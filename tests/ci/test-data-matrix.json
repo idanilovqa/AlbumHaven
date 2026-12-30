@@ -645,21 +645,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/gallerySectionEditor.spec.js",
-    "case": "Fix gives an unknown album its type, which moves it to that section of the gallery",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "fix-gives-an-unknown-album-its-type-which"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/gallerySectionEditor.spec.js",
     "case": "touch › a finger holds a card to move it; a swipe scrolls and moves nothing",
     "profile": null,
     "setupScope": "suite",
@@ -819,7 +804,7 @@
     "expectedContracts": [
       "the-i-opens-the-song-as-a-widget"
     ],
-    "ownerApproval": "approved"
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",
@@ -834,7 +819,7 @@
     "expectedContracts": [
       "on-a-phone-a-left-swipe-uncovers-one"
     ],
-    "ownerApproval": "approved"
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",
@@ -57209,21 +57194,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/coverLookupFrames.spec.js",
-    "case": "a selected suggested cover keeps the green suggestion ring around the blue selection",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a selected suggested cover keeps the green suggestion ring around the blue selection"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/coverLookupFrames.spec.js",
     "case": "a suggested cover pulses unless the user asks for reduced motion",
     "profile": null,
     "setupScope": "suite",
@@ -57234,6 +57204,126 @@
       "a suggested cover pulses unless the user asks for reduced motion"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (green player, dark, 1280 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (green player, dark, 1280 px)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (green player, dark, 390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (green player, dark, 390 px)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (green player, light, 1280 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (green player, light, 1280 px)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (green player, light, 390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (green player, light, 390 px)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (blue player, dark, 1280 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (blue player, dark, 1280 px)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (blue player, dark, 390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (blue player, dark, 390 px)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (blue player, light, 1280 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (blue player, light, 1280 px)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (blue player, light, 390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (blue player, light, 390 px)"
+    ],
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",
@@ -57264,6 +57354,216 @@
       "the lookup glows on the named best cover its notification shows among duplicate provider covers"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "a chosen cover that looks wrong is told and its smaller replacement glows (dark, PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a chosen cover that looks wrong is told and its smaller replacement glows (dark, PC)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "a chosen cover that looks wrong is told and its smaller replacement glows (dark, phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a chosen cover that looks wrong is told and its smaller replacement glows (dark, phone)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "a chosen cover that looks wrong is told and its smaller replacement glows (light, PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a chosen cover that looks wrong is told and its smaller replacement glows (light, PC)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "a chosen cover that looks wrong is told and its smaller replacement glows (light, phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a chosen cover that looks wrong is told and its smaller replacement glows (light, phone)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens on the suggested cover from the notification of a wrong cover (PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens on the suggested cover from the notification of a wrong cover (PC)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens on the suggested cover from the album (PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens on the suggested cover from the album (PC)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens at the top without a suggestion (PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens at the top without a suggestion (PC)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens at the top and shows a suggestion that arrives later (PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens at the top and shows a suggestion that arrives later (PC)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens at the top and leaves a user who scrolled in place (PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens at the top and leaves a user who scrolled in place (PC)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens on the suggested cover from the notification of a wrong cover (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens on the suggested cover from the notification of a wrong cover (phone)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens on the suggested cover from the album (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens on the suggested cover from the album (phone)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens at the top without a suggestion (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens at the top without a suggestion (phone)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens at the top and shows a suggestion that arrives later (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens at the top and shows a suggestion that arrives later (phone)"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens at the top and leaves a user who scrolled in place (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens at the top and leaves a user who scrolled in place (phone)"
+    ],
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",
@@ -77858,6 +78158,51 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "web: two columns below the tracks, Release closes them across the full width whichever facts are missing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-below-tracks"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: one column that ends the page with Release",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-below-tracks"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "the folds open by mouse and keyboard and stay open when the tracks are drawn again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-below-tracks"
+    ],
+    "ownerApproval": "pending"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/seriesView.spec.js",
     "case": "web album details show the Series label on its own line and the name under it, indented, under the cover",
     "profile": null,
@@ -78802,7 +79147,7 @@
     "expectedContracts": [
       "the-review-shows-what-would-be-sent-opens"
     ],
-    "ownerApproval": "approved"
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",
@@ -78817,7 +79162,7 @@
     "expectedContracts": [
       "the-review-shows-what-would-be-sent-opens"
     ],
-    "ownerApproval": "approved"
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",
@@ -78832,7 +79177,7 @@
     "expectedContracts": [
       "a-dialog-acts-on-its-own-item-alone"
     ],
-    "ownerApproval": "approved"
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",
@@ -78847,7 +79192,7 @@
     "expectedContracts": [
       "the-list-keeps-its-rows-when-its-own"
     ],
-    "ownerApproval": "approved"
+    "ownerApproval": "pending"
   },
   {
     "config": "playwright.component.config.js",

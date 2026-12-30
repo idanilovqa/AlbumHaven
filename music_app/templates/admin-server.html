@@ -116,6 +116,27 @@
             </div>
             <p data-ai-why="runs" hidden></p>
           </section>
+          <section class="account-section" data-cover-checks aria-labelledby="cover-checks-title">
+            {{ ui_section_heading('Cover checks', 'cover-checks-title') }}
+            <p>Claude looks at covers that are missing, or that Album Haven picked and could not settle by itself, and at any cover you ask it to check. A clearly wrong cover is replaced by a right one, and Undo in Cover Look Up brings the old one back. A cover you chose is never replaced: you get a notification with a suggestion instead. Claude looks only at covers the free cover search found.</p>
+            {{ on_page_alert(severity='error', hidden=true, attributes={'data-cover-checks-error': '', 'aria-live': 'assertive'}) }}
+            {{ ui_switch('Check covers with Claude', 'cover_checks', checked=false, disabled=true, description="Costs money. You approve a number of albums and a cost limit first.", attributes={'data-cover-checks-switch': true}) }}
+            <div data-cover-checks-waiting role="status"></div>
+          </section>
+          <section class="account-section" data-edition-covers aria-labelledby="edition-covers-title">
+            {{ ui_section_heading('Covers of other editions', 'edition-covers-title') }}
+            <p>Some albums were released with different covers. Album Haven reads the covers of an album's other editions, and Claude tells different artwork from another copy of the same. A different cover is added next to the one you have, at most three in all. Covers you chose are left alone, and one you take out is not added again.</p>
+            {{ on_page_alert(severity='error', hidden=true, attributes={'data-edition-covers-error': '', 'aria-live': 'assertive'}) }}
+            {{ ui_switch('Add covers of other editions', 'edition_covers', checked=false, disabled=true, description="Costs money. You approve a number of albums and a cost limit first.", attributes={'data-edition-covers-switch': true}) }}
+            <div data-edition-covers-waiting role="status"></div>
+          </section>
+          <section class="account-section" data-title-translations aria-labelledby="title-translations-title">
+            {{ ui_section_heading('Title translations', 'title-translations-title') }}
+            <p>Claude says what song and album titles in other languages mean in English, where neither a release nor MusicBrainz does. Only the titles are sent, each one once. A translation is shown dimmed under its title and marked as a machine translation.</p>
+            {{ on_page_alert(severity='error', hidden=true, attributes={'data-title-translations-error': '', 'aria-live': 'assertive'}) }}
+            {{ ui_switch('Translate titles with Claude', 'title_translations', checked=false, disabled=true, description="Costs money. You approve a number of titles and a cost limit first.", attributes={'data-title-translations-switch': true}) }}
+            <div data-title-translations-waiting role="status"></div>
+          </section>
         </div>
       </section>
     </div>

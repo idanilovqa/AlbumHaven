@@ -25,6 +25,7 @@ from music_app.services.album_cover_candidate_snapshots_postgres import (
 )
 from music_app.services.app_logging import log_app_event
 from music_app.services.runtime_shutdown import create_daemon_executor
+from music_app.services.cover_known_album import known_album
 from music_app.services.cover_lookup_jobs import CoverLookupRuntimeJob, build_cover_lookup_job_contract
 from music_app.services.cover_lookup_tasks import (
     admit_cover_lookup_task,
@@ -63,6 +64,7 @@ from music_app.services.cover_workflow import (
     rollback_local_image_promotion,
     run_serialized_cover_selection,
 )
+from music_app.services.musicbrainz_correction_display import names_to_search_by
 from music_app.services.postgres_connections import leased_connection
 from music_app.services.user_cover_save import plan_user_cover_file, save_user_cover_file
 
@@ -851,6 +853,8 @@ def _run_cover_lookup_task(
                 search_generation=search_generation or task_id,
                 search_kind="manual",
             )
+            # From here, not from the first cover found: a name corrected meanwhile makes this a search by the old one.
+            candidate_publisher.begin_candidate_generation()
     except Exception:
         candidate_publisher = None
         candidate_snapshot_diagnostic = "durable_candidate_persistence_failed"
@@ -939,14 +943,16 @@ def _run_cover_lookup_task(
             progress=52,
             progress_label="Collecting service matches...",
         )
+        searched_artist, searched_title, searched_year = names_to_search_by(album)
         lookup_query = CoverLookupProviderQuery(
-            artist=str(album.get("album_artist") or ""),
-            album=str(album.get("name") or album.get("album") or ""),
+            artist=searched_artist,
+            album=searched_title,
             edition=str(album.get("edition") or "").strip() or None,
-            year=int(album.get("year")) if isinstance(album.get("year"), int) else None,
+            year=searched_year,
             user_agent=user_agent,
             enabled_provider_groups=config.get("COVER_PROVIDER_GROUPS"),
             enabled_music_services=config.get("ENABLED_MUSIC_SERVICES"),
+            known=known_album(config, requested_track_paths),
         )
         bandcamp_search = COVER_LOOKUP_PROVIDER_REGISTRY.search_bandcamp_matches
         bandcamp_stop_event = Event()

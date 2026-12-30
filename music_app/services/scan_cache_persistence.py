@@ -52,6 +52,7 @@ from music_app.services.chosen_cover_files import (
     ChosenCoverDisk, CoverProof, absent_cover_path, choice_state, file_stamp, followed_cover_stamp, is_plainly_missing,
     own_cover_places,
 )
+from music_app.services.cover_choice import metadata_says_chosen, user_chose_the_cover
 from music_app.services.cover_mutation import (
     CoverMutationEffect, CoverMutationFinalizationError, CoverMutationCommitUncertainError,
     cover_source_keys, assert_ordered_sources_untouched, PreparedCoverTarget,
@@ -174,6 +175,8 @@ _ALBUM_COVER_AUTHORITY_FIELDS = (
 )
 _ORDERED_COVER_METADATA_FIELDS = (
     "selected_covers", "selected_covers_revision", "selected_covers_last_request",
+    # 'app' on an artbox the app filled by itself (migration 0710); a Save by the user removes it.
+    "selected_covers_by",
 )
 _ALBUM_COVER_METADATA_FIELDS = (
     "cover_revision",
@@ -2079,11 +2082,23 @@ class PostgresScanCacheAdapter:
 
     def persist_ordered_cover_selection(
         self, *, track_paths, album_root, expected_album_id, expected_revision,
-        mutation_id, references, commit_guard=None, downloads=None, settle_written=None,
+        mutation_id, references, commit_guard=None, downloads=None, settle_written=None, automatic_over=None,
+        automatic_behind=False, automatic_anyones=False, automatic_noted=None, automatic_instead=None,
     ):
+        """``automatic_over``: the cover path an automatic selection was decided over ("" for none). It is refused
+        once the album shows another one, and always where the user chose its cover. ``automatic_behind``: covers are
+        only added behind that cover, which nobody chose in the app but whose origin is not known. ``automatic_anyones``:
+        that cover is such a one too, and stays among them in another place.
+        ``automatic_instead``: the (origin, revision) that cover was judged with. It is such a one too, and leaves the
+        selection: a saved origin "user" alone proves no choice (``cover_choice``), but another origin or revision by
+        now refuses it. Every automatic selection is refused where the user chose the cover (``user_chose_the_cover``).
+        ``automatic_noted(connection, selected_covers)``: what the automatic writer keeps of its own selection, written
+        in the selection's transaction so that neither is ever saved without the other."""
         from music_app.services.ordered_cover_selection import (
             prepare_selection, primary_cover_revision, primary_projection, validate_save_request,
         )
+
+        automatic = automatic_over is not None
 
         request = validate_save_request(
             expected_album_id=expected_album_id, expected_revision=expected_revision,
@@ -2110,6 +2125,7 @@ class PostgresScanCacheAdapter:
                 library_id=scope.get("library_id"), downloads=downloads,
             )
             value["inventory_mutation_revision"] = scope["inventory_mutation_revision"]
+            value["automatic"], value["behind"] = automatic, automatic_behind
             canonical = scope.get("metadata") or {}
             value["cover_revision"] = (
                 primary_cover_revision(value["selected_covers"]) if value["changed"] else canonical.get("cover_revision")
@@ -2133,7 +2149,30 @@ class PostgresScanCacheAdapter:
                 return effect.value
             return commit_guard(commit_result)
 
-        def refuse_the_second_artboxs_picture(connection, scope):
+        def check_scope(connection, scope):
+            if automatic:
+                metadata = scope.get("metadata") or {}
+                if automatic_behind and (not automatic_over or references[0].get("path") != automatic_over):
+                    raise ValueError("A cover of unknown origin stays the first.")
+                if automatic_anyones and (not automatic_over or automatic_over not in [item.get("path") for item in references]):
+                    raise ValueError("A cover of unknown origin stays among the covers.")
+                if automatic_instead is not None and (
+                        not automatic_over
+                        or (metadata.get("cover_selection_origin") or None, metadata.get("cover_revision") or None)
+                        != tuple(value or None for value in automatic_instead)):
+                    raise OrderedCoverSelectionConflict("The album's cover is no longer the one that was checked.")
+                # Read under the album's lock, by the one test of a choice (cover_choice): one keyed read.
+                if user_chose_the_cover(
+                        by_metadata=metadata_says_chosen(metadata),
+                        save_accepted=_first_row(connection.execute(
+                            "select 1 from library.album_cover_save_orders"
+                            " where album_id = %(album_id)s and accepted_order is not null;",
+                            {"album_id": scope["album_id"]})) is not None):
+                    raise OrderedCoverSelectionConflict("The user chose the album's cover.")
+                if (metadata.get("cover_selection_origin") == "user"
+                        and not (automatic_behind or automatic_anyones or automatic_instead is not None)
+                        or "selected_covers" in metadata or (scope.get("cover_path") or "") != automatic_over):
+                    raise OrderedCoverSelectionConflict("The album's cover is no longer the automatic one.")
             # Owner 2026-12-08: one statement on this connection; a picture already saved here stays allowed.
             from music_app.services.artbox_same_picture import refuse_repeated_picture
 
@@ -2146,7 +2185,7 @@ class PostgresScanCacheAdapter:
             track_paths=track_paths, album_root=album_root, source_paths=sources,
             mutate=select, allow_ordered_selection=True, expected_album_id=expected_album_id,
             include_cover_candidates=any(item.get("kind") == "remote" for item in references),
-            ordered_reference_save=True, check_scope=refuse_the_second_artboxs_picture,
+            ordered_reference_save=True, check_scope=check_scope, within_ordered_save=automatic_noted,
             validate_cover_roots=bool(downloads) or any(item.get("kind") == "local" for item in references),
             commit_guard=guard if commit_guard else None, settle_written=settle_written,
         )
@@ -2158,6 +2197,7 @@ class PostgresScanCacheAdapter:
         expected_inventory_mutation_revision=None, expected_album_id=None,
         commit_guard=None, reserve_variant_bytes=None, include_cover_candidates=False,
         ordered_reference_save=False, validate_cover_roots=False, check_scope=None, settle_written=None,
+        within_ordered_save=None,
     ) -> dict[str, object]:
         """Own one connection from source locks through compensation or commit.
 
@@ -2280,22 +2320,33 @@ class PostgresScanCacheAdapter:
                             from music_app.services.ordered_cover_selection import primary_projection
                             cover_path, projection = primary_projection(
                                 effect.ordered_selection["selected_covers"], cover_revision=effect.value.get("cover_revision"),
+                                automatic=bool(effect.value.get("automatic")),
                             )
-                            if not effect.value["changed"]:
-                                cover_path, projection = scope.get("cover_path"), {}
+                            # Covers put behind a cover leave it, and what the album says of its origin, as they are.
+                            by_app = bool(effect.value.get("automatic"))
+                            # The user saving the app's artbox as it is makes it their own: that is a change.
+                            taken_over = not by_app and metadata.get("selected_covers_by") == "app"
+                            if not effect.value["changed"] or effect.value.get("behind"):
+                                # Taken over as it is, the cover and what is known of its file stay; only whose it is changes.
+                                cover_path, projection = scope.get("cover_path"), {
+                                    "cover_selection_origin": "user", "cover_selection_provenance": "explicit"} if taken_over else {}
                             updated = _first_row(connection.execute(_persist_ordered_cover_selection_sql(), {
                                 "album_id": scope["album_id"],
                                 "expected_revision": metadata.get("selected_covers_revision", 0),
                                 "cover_path": cover_path,
-                                "metadata": _jsonb({**projection, **effect.ordered_selection}),
+                                "metadata": _jsonb({**projection, **effect.ordered_selection,
+                                                    **({"selected_covers_by": "app"} if by_app else {})}),
+                                "by_user": not by_app,
                             }))
                             if updated is None:
                                 raise OrderedCoverSelectionConflict("The cover selection changed. Reload and retry.")
-                            if effect.value["changed"]:
+                            if effect.value["changed"] or taken_over:
                                 connection.execute(_synchronize_album_cover_file_entries_sql(by_album_ids=True), {
                                     "album_ids": [scope["album_id"]], "active_paths": [],
                                     "cover_inherited_from_structural_edit": False,
                                 })
+                                if within_ordered_save is not None:
+                                    within_ordered_save(connection, effect.ordered_selection["selected_covers"])
                         if effect.selection is not None:
                             if "selected_covers" in metadata:
                                 raise OrderedCoverSelectionConflict("A physical deletion cannot change an ordered selection.")
@@ -2317,7 +2368,8 @@ class PostgresScanCacheAdapter:
                             # Recorded like a single-cover write (0322): a scan running meanwhile adopts this album's
                             # new cover instead of publishing what it read, and an ordered Save is the user's save.
                             record_album_cover_changes(
-                                connection, [scope["album_id"]], accepted_order="now" if ordered_changed else None,
+                                connection, [scope["album_id"]],
+                                accepted_order="now" if ordered_changed and not effect.value.get("automatic") else None,
                             )
 
                         def commit():
@@ -4934,6 +4986,8 @@ def _ordered_cover_membership_ctes_sql() -> str:
               where album.id = membership_targets.album_id
                 and album.library_id = membership_targets.library_id offset 0) as album
             where {_has_ordered_cover_selection_sql("album.metadata")}
+              -- Covers the app added by itself hold no album together: only a selection the user saved does.
+              and album.metadata ->> 'selected_covers_by' is distinct from 'app'
               and album.album_key is distinct from membership_targets.album_key
           ) as blocked_album_keys,
           exists (
@@ -5914,6 +5968,8 @@ def _ordered_cover_edit_updates_conflict_sql() -> str:
           from library.local_albums album
           join bootstrap_context scope on scope.library_id = album.library_id
           where {_has_ordered_cover_selection_sql("album.metadata")}
+            -- Covers the app added by itself hold no album together: only a selection the user saved does.
+            and album.metadata ->> 'selected_covers_by' is distinct from 'app'
           order by album.id for update of album
         )
         select (
@@ -10716,6 +10772,7 @@ def _demote_single_ordered_cover_selection_sql() -> str:
     return """
         update library.local_albums
         set metadata = metadata - 'selected_covers' - 'selected_covers_revision' - 'selected_covers_last_request'
+                       - 'selected_covers_by'
         where id = %(album_id)s
           and jsonb_typeof(metadata -> 'selected_covers') = 'array'
           and jsonb_array_length(metadata -> 'selected_covers') <= 1
@@ -10877,6 +10934,15 @@ def _persist_local_cover_selection_sql(
     )
     if include_reject_explicit_selection:
         expected_cover_state_guard += " and coalesce(library.local_albums.metadata ->> 'cover_selection_provenance', '') <> 'explicit' "
+    if include_reject_explicit_selection and include_automatic_write:
+        # Read with the update itself, under the lock every cover write takes: a save of the user's that was accepted
+        # since the cover was judged wins, also where it left the origin and the revision as they were. By the album's key.
+        expected_cover_state_guard += """
+            and not exists (
+              select 1 from library.album_cover_save_orders orders
+              where orders.album_id = library.local_albums.id and orders.accepted_order is not null
+            )
+        """
     blocked_expected_cover_state = (
         """
           (
@@ -13093,8 +13159,8 @@ def _persist_ordered_cover_selection_sql() -> str:
     return """
         update library.local_albums album
         set cover_path = %(cover_path)s,
-            metadata = (case when jsonb_typeof(album.metadata) = 'object'
-                        then album.metadata else '{}'::jsonb end) || %(metadata)s::jsonb
+            metadata = ((case when jsonb_typeof(album.metadata) = 'object' then album.metadata else '{}'::jsonb end)
+                        - (case when %(by_user)s then 'selected_covers_by' else '' end)) || %(metadata)s::jsonb
         from library.libraries lib
         join app.bootstrap_owners owner on owner.account_id = lib.owner_account_id
         where album.id = %(album_id)s and album.library_id = lib.id

@@ -739,5 +739,5 @@ test('an open entry shows its Duplicate copies before its Detected problems', ()
   const source = fs.readFileSync(path.join(runtime, 'utility-list-builders.js'), 'utf8');
   // The copies follow the entry's problem-label row and come before Detected problems (buildDetectedProblemsHtml's sections).
   assert.match(source, /buildDetectedProblemsHtml\(album, buildMusicBrainzAlbumSectionsHtml\(album\),\s*buildDuplicateCopyReviewHtml\(album\)/);
-  assert.match(source, /<div class="utility-album-problem-labels">\$\{albumProblems\}<\/div>\s*\$\{sectionsHtml\}\s*\$\{table \|\| musicBrainzHtml \? '<h4 class="utility-detail-section-title">Detected problems/);
+  assert.match(source, /<div class="utility-album-problem-labels">\$\{albumProblems\}<\/div>\s*\$\{sectionsHtml\}\s*\$\{musicBrainzHtml\}\s*\$\{table \? `<h4 class="utility-detail-section-title">Detected problems/);
 });

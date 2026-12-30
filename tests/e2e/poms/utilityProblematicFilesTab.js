@@ -71,7 +71,7 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.detailEditTagsButton = page.locator('[data-open-tag-editor="1"]').first();
     this.detailDiscogsButton = page.locator('[data-find-on-discogs="1"]').first();
     this.detectedProblemsHeading = page.getByRole('heading', { name: 'Detected problems', exact: true });
-    this.trackProblemsTable = page.locator('#utility-problematic-detail [data-cdt-frame="outline"][role="table"]');
+    this.trackProblemsTable = page.locator('#utility-problematic-detail').getByRole('table', { name: 'Detected problems', exact: true });
     this.trackProblemHeaders = this.trackProblemsTable.locator('[role="columnheader"]');
     this.trackProblemReasonCells = this.trackProblemsTable.locator('[role="cell"][data-cdt-column="reason"]');
     this.trackProblemRows = this.trackProblemsTable.locator('[role="row"][data-cdt-row-key]');
@@ -531,7 +531,7 @@ export class UtilityProblematicFilesTab extends BasePage {
   }
 
   get trackProblemTableSelector() {
-    return '[data-cdt-frame="outline"][role="table"]';
+    return '[role="table"][aria-label="Detected problems"]';
   }
 
   get columnHeaderSelector() {

@@ -11,6 +11,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
+from music_app.services.album_details_facts import FACTS_VERSION
+from music_app.services.album_details_facts_postgres import store_release_facts
 from music_app.services.album_lineup_postgres import store_release_performers
 from music_app.services.loose_album_scope import LOOSE_FILE_SQL
 from music_app.services.musicbrainz_corrections_postgres import album_display_rows
@@ -50,6 +52,17 @@ _AFFECTED_ALBUMS = 500
 
 def retry_after(failure_count: int) -> timedelta:
     return min(FIRST_RETRY * (4 ** max(0, failure_count - 1)), LONGEST_RETRY)
+
+
+def release_read_state_sql(decision: str) -> str:
+    """Whether MusicBrainz was asked for the release ``decision`` (library.local_album_musicbrainz_releases) names,
+    credits included: 'asked' (a release it does not have too), 'failed' (no answer so far) or 'not_asked'."""
+    return f"""case when exists (select 1 from integration.musicbrainz_release_performer_reads reads
+                               where reads.release_mbid = {decision}.release_mbid) then 'asked'
+      else coalesce((select asked.release_read_state from library.track_identity_albums asked
+                     join library.local_albums album on album.id = asked.album_id
+                     where album.library_id = {decision}.library_id and album.album_key = {decision}.album_key
+                       and asked.release_read_mbid = {decision}.release_mbid), 'not_asked') end"""
 
 
 def _rows(connection: Any, sql: str, params: Mapping[str, object]) -> list[dict[str, object]]:
@@ -126,9 +139,12 @@ class TrackIdentityPostgresRepository:
             recordings = None
             if decision and decision["release_mbid"]:
                 fresh = _rows(connection, """
-                    select 1 as fresh from integration.musicbrainz_release_recording_reads
-                    where release_mbid = %(release)s::uuid and checked_at > %(after)s""",
-                              {"release": decision["release_mbid"], "after": _aware_utc(now) - RELEASE_FRESH_FOR})
+                    select 1 as fresh from integration.musicbrainz_release_recording_reads reads
+                    join integration.musicbrainz_release_facts facts using (release_mbid)
+                    where release_mbid = %(release)s::uuid and reads.checked_at > %(after)s
+                      and facts.facts_version >= %(version)s""", {
+                    "release": decision["release_mbid"], "after": _aware_utc(now) - RELEASE_FRESH_FOR,
+                    "version": FACTS_VERSION})
                 if fresh:
                     recordings = _rows(connection, """
                         select tracks.medium_position, tracks.track_position,
@@ -144,10 +160,11 @@ class TrackIdentityPostgresRepository:
 
     def finish_album(self, claim: Mapping[str, object], *, results: Mapping[int, Mapping[str, object]],
                      found: Iterable[Mapping[str, object]] = (), retry: bool = False, observed_at: datetime,
-                     songs: Mapping[int, list[dict[str, object]]] | None = None) -> None:
+                     songs: Mapping[int, list[dict[str, object]]] | None = None,
+                     release_read: tuple[str, str] | None = None) -> None:
         """Stores what was read, each track's result and the songs inside its files (``songs``; None: nothing new
         is known of them), then derives sections, English names and inferred works, and closes the request
-        (``retry``: due again later)."""
+        (``retry``: due again later). ``release_read``: the decided release this looked for, and "asked" or "failed"."""
         now, album_id = _aware_utc(observed_at), int(claim["album_id"])
         with self._connect(self._database_url) as connection, _transaction(connection):
             _hold_store(connection)
@@ -169,10 +186,11 @@ class TrackIdentityPostgresRepository:
             keys = _rows(connection, _ALBUM_SONGS_SQL, {"album_id": album_id})
             _infer(connection, int(claim["library_id"]), keys, album_id, now)
             failures = int(claim["failure_count"] or 0) + 1 if retry else 0
+            read_mbid, read_state = release_read or (None, None)
             connection.execute(_CLOSE_ALBUM_SQL, {
                 "album_id": album_id, "request_number": claim["request_number"], "now": now, "failures": failures,
                 "retry_at": now + retry_after(failures) if retry else None,
-                "checked_at": now})
+                "read_mbid": read_mbid, "read_state": read_state, "checked_at": now})
 
     def fail_album(self, claim: Mapping[str, object], *, retry: bool, observed_at: datetime) -> None:
         """The album could not be worked out at all (an error, not an answer): due again later, or closed."""
@@ -183,7 +201,7 @@ class TrackIdentityPostgresRepository:
                 "album_id": int(claim["album_id"]), "request_number": claim["request_number"], "now": now,
                 "failures": failures, "retry_at": now + retry_after(failures) if retry else None,
                 # Not checked: the owner's Sync takes it up again.
-                "checked_at": None})
+                "read_mbid": None, "read_state": None, "checked_at": None})
 
     # Works and releases, one at a time.
 
@@ -381,6 +399,8 @@ def _store_found(connection: Any, answer: Mapping[str, object], now: datetime, *
             store_release_performers(connection, release=params["release"], performers=answer["performers"],
                                      lineup_credits=answer["lineup_credits"], taken_roles=answer["taken_roles"],
                                      now=now)
+        if "facts" in answer:
+            store_release_facts(connection, release=params["release"], facts=answer["facts"], now=now)
 
 
 def _store_identities(connection: Any, tracks: list[dict[str, object]], results: Mapping[int, Mapping[str, object]],
@@ -553,7 +573,8 @@ _CLOSE_ALBUM_SQL = """
       update library.track_identity_albums queue
       set due_at = case when queue.request_number = %(request_number)s then %(retry_at)s else queue.due_at end,
           failure_count = case when queue.request_number = %(request_number)s then %(failures)s else 0 end,
-          in_backfill = false, checked_at = %(checked_at)s
+          in_backfill = false, checked_at = %(checked_at)s,
+          release_read_mbid = %(read_mbid)s::uuid, release_read_state = %(read_state)s
       from (select album_id, in_backfill from library.track_identity_albums where album_id = %(album_id)s) before
       where queue.album_id = before.album_id
       returning queue.library_id, before.in_backfill
@@ -881,9 +902,9 @@ _INFER_SQL = """
       select artist_mbid, title_key from unnest(%(artists)s::uuid[], %(titles)s::text[]) as asked(artist_mbid, title_key)
     ), local_recordings as (
       select recordings.mbid, recordings.artist_mbid, recordings.title_key, recordings.length_ms,
-             recordings.works_checked_at is not null and not exists (
-               select 1 from integration.musicbrainz_recording_works links
-               where links.recording_mbid = recordings.mbid) as unlinked
+             recordings.works_checked_at is not null and coalesce((
+               select false from integration.musicbrainz_recording_works links
+               where links.recording_mbid = recordings.mbid limit 1), true) as unlinked
       from songs
       join integration.musicbrainz_recordings recordings
         on recordings.artist_mbid = songs.artist_mbid and recordings.title_key = songs.title_key

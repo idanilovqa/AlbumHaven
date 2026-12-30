@@ -498,14 +498,14 @@ _VERSIONS_SQL = f"""
       left join integration.musicbrainz_release_groups groups on groups.mbid = decision.release_group_mbid
       left join integration.musicbrainz_releases releases on releases.mbid = decision.release_mbid
       -- A file that is gone, and a song no CUE sheet plays any more, keep their track rows; neither is a version.
-      where (not exists (select 1 from library.local_track_files files where files.track_id = tracks.id)
-             or exists (select 1 from library.local_track_files files
-                        where files.track_id = tracks.id and files.scan_cache_stale is false))
+      -- Values, not exists(): Postgres may answer an exists() inside "or" by reading its whole table.
+      where coalesce((select bool_or(files.scan_cache_stale is false) from library.local_track_files files
+                      where files.track_id = tracks.id), true)
         and (tracks.evidence_source is distinct from 'cue_program'
-             or exists (select 1 from library.cue_track_segments segments
-                        join library.cue_programs programs on programs.id = segments.program_id
-                         and programs.is_active and programs.is_valid
-                        where segments.track_id = tracks.id))
+             or coalesce((select true from library.cue_track_segments segments
+                          join library.cue_programs programs on programs.id = segments.program_id
+                           and programs.is_active and programs.is_valid
+                          where segments.track_id = tracks.id limit 1), false))
     )
     select versions.*, coalesce(musicbrainz_date, tag_year) as date, count(*) over () as total from versions
     order by musicbrainz_date nulls last, album_title, track_id, song

@@ -43,6 +43,22 @@
 .album-details-series__label { color: var(--muted); white-space: nowrap; }
 .album-details-series__names { display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; }
 .album-details-series__link { display: block; width: auto; margin-left: 2.25em; text-indent: -1.25em; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+/* The facts below the tracks: two columns on the web, one on a phone; Release closes them across the full width. */
+.album-details-facts--columns { columns: 2; column-gap: 20px; padding: 14px 12px 0; }
+.album-details-facts--columns > .album-details-series { margin: 0 0 14px; break-inside: avoid; }
+/* A column drops the last margin before a block across the full width. */
+.album-details-facts--columns > [data-album-details-fact="release"] { column-span: all; margin-top: 14px; }
+.album-details-facts .album-details-series,
+.album-details-facts .album-details-series__link { font-size: .84rem; line-height: 1.4; }
+.album-details-facts__source { margin-left: 1em; }
+.album-details-facts__more { margin-left: 1em; }
+.album-details-facts__more .album-details-series__link { margin-left: 1.25em; }
+/* The fold's row reads as a section label, its arrow on the label's edge; its text is a sentence, so no hanging line. */
+.album-details-facts__fold > summary { width: fit-content; }
+.album-details-facts__fold > summary .utility-section-chevron { margin-left: -4px; }
+.album-details-facts__fold > summary .section-split-label { margin: 0; padding: 0; }
+.album-details-facts__fold .album-details-series__link { margin-left: 1em; text-indent: 0; }
+.album-details-facts__fold .album-details-facts__source { display: block; margin-top: 4px; }
 /* Phone: the album's genres under the cover (the page header carries none). */
 .album-details-genres { margin-top: 10px; }
 :root[data-library-source-icons="false"] .album-details-source-markers { display: none; }

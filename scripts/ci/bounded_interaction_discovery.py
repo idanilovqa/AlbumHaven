@@ -962,6 +962,8 @@ def _session_state_hazards(modules: list[Module]) -> list[dict[str, object]]:
 def _blocking_operation(node: ast.Call, module: Module, owner: Definition) -> tuple[str, str] | None:
     """(family, operation) for a call that blocks its thread until I/O or
     another thread completes."""
+    if _opens_url(node, module, owner):
+        return "http", URL_OPENER_CALL
     name = _qualified_name(node.func, module)
     if name in BLOCKING_CALLS:
         return BLOCKING_CALLS[name], name
@@ -1139,6 +1141,26 @@ def _filesystem_operation(node: ast.Call) -> str | None:
     return None
 
 
+URL_OPENER_CALL = "urllib.request.OpenerDirector.open"
+
+
+def _opens_url(node: ast.Call, module: Module, owner: Definition) -> bool:
+    """`build_opener(...).open(request)`: a network read, not `Path.open`. The receiver must be that call, or a local
+    name nothing else binds: not a parameter, and no other assignment, loop or `with`. Any other `.open` stays a file."""
+    if not isinstance(node.func, ast.Attribute) or node.func.attr != "open":
+        return False
+    receiver = node.func.value
+    if isinstance(receiver, ast.Name):
+        values, arguments = _binding_values(owner, receiver.id), getattr(owner.node, "args", None)
+        if not values or len(_walk_bindings(owner, receiver.id)) != len(values) or arguments is not None and any(
+            isinstance(argument, ast.arg) and argument.arg == receiver.id for argument in ast.walk(arguments)
+        ):
+            return False
+    elif not isinstance(receiver, ast.Call):
+        return False
+    return _receiver_constructor(receiver, module, owner) == "urllib.request.build_opener"
+
+
 def _whole_alias_map_load(node: ast.Call) -> str | None:
     """BI-18: a call that loads the whole relation alias map. The alias-map SQL only counts with its sections:
     ``include_sections=False`` reads the projection's status alone."""
@@ -1190,7 +1212,7 @@ def _direct_hazards(definition: Definition, looped: bool, module: Module | None 
             })
             continue
         operation = _filesystem_operation(node)
-        if operation is None:
+        if operation is None or module is not None and _opens_url(node, module, definition):
             continue
         enumeration = operation in ENUMERATIONS
         if not (enumeration or in_loop or looped):

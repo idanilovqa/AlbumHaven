@@ -613,6 +613,76 @@ def test_album_research_reports_an_unavailable_database_plainly(tmp_path, monkey
     assert status == 503 and "private" not in json.dumps(body)
 
 
+def test_cover_checks_report_the_switch_what_waits_and_what_it_would_cost(tmp_path, monkeypatch):
+    from music_app.services.ai_runs import NotApproved
+    from music_app.services import cover_judgment_postgres as covers
+    from music_app.services.cover_judgment_cost import ExistingCovers
+
+    saved = []
+    existing = ExistingCovers(albums=40, unread=4, unjudged=30, unjudged_unproven=20, wrong=10, wrong_unproven=5, answered=200, answered_wrong=20)
+    monkeypatch.setattr(covers, "cover_check_settings", lambda _config: {
+        "enabled": bool(saved and saved[-1]), "missing": 149, "unsettled": 10, "asked": 1, "existing": existing, "approval": None,
+        "existing_pass": {"rule_version": 1, "walked": 150, "total": 4000, "completed_at": None}})
+    monkeypatch.setattr(covers, "approve_cover_checks", lambda _config, **scope: saved.append(scope))
+    monkeypatch.setattr(covers, "stop_cover_checks", lambda _config: saved.append(None))
+    app, *_rest = _app(tmp_path)
+    keys = {"ALBUM_HAVEN_CLAUDE_API_KEY_1": "fixture-secret", "MUSICBRAINZ_ENRICHMENT_ENABLED": True}
+
+    status, body = asyncio.run(_request_async(app, "GET", "/admin/server/cover-checks"))
+    assert status == 200 and body["available"] is body["enabled"] is False and body["missing"] == 149
+    assert 149 * 0.01 < body["expected_usd"] < 149 * 0.02 < body["highest_usd"]
+    assert body["existing"] == {"albums": 40, "unread": 4, "unjudged": 30, "unjudged_unproven": 20, "wrong": 10, "wrong_unproven": 5,
+                                "answered": 200, "answered_wrong": 20, "wrong_share": 0.1}
+    # How far the walk over existing covers has come, which starts by itself.
+    assert body["existing_pass"] == {"rule_version": 1, "walked": 150, "total": 4000, "completed_at": None}
+
+    assert body["offer"]["albums"] == 200 and body["offer"]["cost_limit_usd"] > body["expected_usd"]
+
+    scope = {"albums": 160, "cost_limit_usd": 60}
+    # Never on without the number of albums and the cost limit.
+    for payload in ({}, {"enabled": "yes"}, {"enabled": True}, {"enabled": True, "albums": 160}, {"enabled": True, **scope, "extra": 1},
+                    {"enabled": True, **scope, "albums": 0}, {"enabled": True, **scope, "albums": True}, {"enabled": False, **scope}):
+        assert asyncio.run(_request_async(app, "PUT", "/admin/server/cover-checks", payload))[0] == 400
+    # An approval stored without a key would start paid checks as soon as one is set.
+    assert asyncio.run(_request_async(app, "PUT", "/admin/server/cover-checks", {"enabled": True, **scope}))[0] == 409 and saved == []
+    app.state.config = {**app.state.config, **keys}
+    status, body = asyncio.run(_request_async(app, "PUT", "/admin/server/cover-checks", {"enabled": True, **scope}))
+    assert (status, body["enabled"], saved) == (200, True, [scope])
+
+    def refused(_config, **_scope):
+        raise NotApproved("AI is switched off.")
+    with monkeypatch.context() as while_ai_is_off:
+        while_ai_is_off.setattr(covers, "approve_cover_checks", refused)
+        assert asyncio.run(_request_async(app, "PUT", "/admin/server/cover-checks", {"enabled": True, **scope})) == (
+            409, {"detail": "Nothing was started: AI is off."})
+    status, body = asyncio.run(_request_async(app, "PUT", "/admin/server/cover-checks", {"enabled": False}))
+    assert (status, body["enabled"], saved[-1]) == (200, False, None)
+
+
+def test_covers_of_other_editions_are_approved_like_cover_checks(tmp_path, monkeypatch):
+    from music_app.services import edition_covers_postgres as editions
+
+    saved = []
+    waiting = {"enabled": False, "albums": 12, "pictures": 19, "being_read": 3, "expected_usd": 0.04, "approval": None,
+               "offer": {"albums": 12, "cost_limit_usd": 1}}
+    monkeypatch.setattr(editions, "edition_cover_settings", lambda _config: waiting)
+    monkeypatch.setattr(editions, "approve_edition_covers", lambda _config, **scope: saved.append(scope))
+    monkeypatch.setattr(editions, "stop_edition_covers", lambda _config: saved.append(None))
+    app, *_rest = _app(tmp_path)
+    path, scope = "/admin/server/edition-covers", {"albums": 12, "cost_limit_usd": 1}
+
+    assert asyncio.run(_request_async(app, "GET", path)) == (200, {**waiting, "has_key": False, "available": False})
+    assert asyncio.run(_request_async(app, "PUT", path, {"enabled": True}))[0] == 400
+    assert asyncio.run(_request_async(app, "PUT", path, {"enabled": True, **scope}))[0] == 409 and saved == []
+    app.state.config = {**app.state.config, "ALBUM_HAVEN_CLAUDE_API_KEY_1": "fixture-secret", "MUSICBRAINZ_ENRICHMENT_ENABLED": True}
+    status, body = asyncio.run(_request_async(app, "PUT", path, {"enabled": True, **scope}))
+    assert (status, body["available"], saved) == (200, True, [scope])
+    assert asyncio.run(_request_async(app, "PUT", path, {"enabled": False}))[0] == 200 and saved[-1] is None
+
+    monkeypatch.setattr(editions, "edition_cover_settings", lambda _config: 1 / 0)
+    assert asyncio.run(_request_async(app, "GET", path))[0] == 503
+
+
 def test_title_translations_start_only_as_approved_and_with_a_key(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -677,6 +747,20 @@ def test_title_translations_start_only_as_approved_and_with_a_key(tmp_path, monk
     monkeypatch.setattr(Titles, "state", lambda self: 1 / 0)
     assert asyncio.run(_request_async(app, "GET", path)) == (
         503, {"detail": "The title translation setting is temporarily unavailable."})
+
+
+def test_cover_checks_report_an_unavailable_database_plainly(tmp_path, monkeypatch):
+    from music_app.services import cover_judgment_postgres as covers
+
+    def unavailable(*_values, **_scope):
+        raise RuntimeError("private detail")
+
+    monkeypatch.setattr(covers, "cover_check_settings", unavailable)
+    monkeypatch.setattr(covers, "stop_cover_checks", unavailable)
+    app, *_rest = _app(tmp_path)
+    for method, payload in (("GET", None), ("PUT", {"enabled": False})):
+        status, body = asyncio.run(_request_async(app, method, "/admin/server/cover-checks", *([payload] if payload else [])))
+        assert status == 503 and "private" not in json.dumps(body)
 
 
 def test_start_now_names_one_group_and_is_refused_while_no_search_may_start_by_itself(tmp_path, monkeypatch):

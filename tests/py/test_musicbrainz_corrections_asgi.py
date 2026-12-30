@@ -683,6 +683,18 @@ def test_an_unreadable_notification_leaves_the_drawers_other_cards():
     assert status == 200 and payload["matcher_notice"] is None and "batches" in payload
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_drawers_read_brings_the_number_of_covers_that_look_wrong(monkeypatch, fails):
+    from music_app.services import cover_suggestion_notice
+
+    def count(_config):
+        if fails:
+            raise RuntimeError("no database")
+        return 130
+
+    monkeypatch.setattr(cover_suggestion_notice, "covers_that_look_wrong", count)
+    status, payload = request(app(), "GET", "/api/musicbrainz/lookups")
+    assert (status, payload["wrong_covers"]) == (200, 0 if fails else 130) and "batches" in payload
 def _pf_request(corrections, *, owner=True):
     actor = SimpleNamespace(account_id=3, current_library_id=1,
                             library_relationships=(SimpleNamespace(library_id=1, is_primary_owner=owner),))

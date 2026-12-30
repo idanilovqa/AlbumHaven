@@ -94,7 +94,7 @@ def _site(url: str) -> str:
     return site_badge(site_of(url) or "")["name"]
 
 
-def _named(text: str, title: object, artist: object) -> bool:
+def named_like(text: str, title: object, artist: object) -> bool:
     """Whether a link's text is the album's title, a year or the artist beside it at most."""
     wanted, by = fold(title), fold(artist)
     return bool(wanted) and bool({wanted, f"{wanted} {by}", f"{wanted} by {by}", f"{by} {wanted}"}
@@ -111,8 +111,11 @@ def _list_of_albums(address: str) -> str:
 class LinkedPages:
     def __init__(self, *, fetch_page: Callable[..., Page | None] = fetch, wait: Callable[[float], object] = time.sleep,
                  clock: Callable[[], float] = time.monotonic, should_stop: Callable[[], bool] = lambda: False,
-                 take_turn: Callable[[str, str | None, float], float | None] | None = None) -> None:
-        """``take_turn``: the pace every program on this database shares (``AlbumPageListStore.take_turn``); this one's own without it."""
+                 take_turn: Callable[[str, str | None, float], float | None] | None = None,
+                 pause_seconds: float = _PAUSE_SECONDS) -> None:
+        """``take_turn``: the pace every program on this database shares (``AlbumPageListStore.take_turn``); this one's own without it.
+        ``pause_seconds``: at least, between two pages of a site that is not one of ``LISTED_SITES``."""
+        self._pause_seconds = pause_seconds
         self._fetch, self._wait, self._clock, self._should_stop = fetch_page, wait, clock, should_stop
         self._take_turn = take_turn or self._own_turn
         # By site, however many hosts it has; the rules are each host's own.
@@ -152,7 +155,7 @@ class LinkedPages:
                 if page["proves_album"]:
                     return Look(proven=page)
             for text, target in shown.links:
-                url = web_address(urljoin(shown.url, target)) if any(_named(text, title, artist) for artist, title in names) else None
+                url = web_address(urljoin(shown.url, target)) if any(named_like(text, title, artist) for artist, title in names) else None
                 # Within the same site: a link elsewhere may lead anywhere.
                 if url and self._opened(url) and site_badge(site_of(url)) == site_badge(site_of(address)) \
                         and _same_address(url) not in refused | {_same_address(address)}:
@@ -177,6 +180,14 @@ class LinkedPages:
         """One page by the same rules: it, or None with in how many seconds to ask again where it did not answer."""
         page, again_at = self._read(url, kinds)
         return page, None if again_at is None else max(0.0, again_at - self._clock())
+
+    def page(self, url: str) -> Page | None:
+        """A page of any site that shows its pages to programs."""
+        self._any_site = True
+        try:
+            return self._read(url)[0]
+        finally:
+            self._any_site = False
 
     def named(self, url: str) -> tuple[str | None, bool]:
         """The text of a page an answer or a person named, by the same rules on any site that shows its pages to programs,
@@ -260,7 +271,7 @@ class LinkedPages:
         if self._closed(url) or not self._opened(url):
             self._forbidden = not self._closed(url) or _site(url) in self._refusing
             return False
-        shortest = _LISTED_PAUSE if is_of(host, LISTED_SITES) else _PAUSE_SECONDS
+        shortest = _LISTED_PAUSE if is_of(host, LISTED_SITES) else self._pause_seconds
         if host not in self._robots or self._robots[host][1] <= self._clock():
             if not self._pause(url, shortest):
                 return False

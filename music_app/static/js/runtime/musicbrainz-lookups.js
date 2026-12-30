@@ -36,6 +36,7 @@ function refreshMusicBrainzLookupNotifications({ force = false, drawerOpened = f
       const batches = Array.isArray(payload.batches) ? payload.batches : [];
       if (typeof applyEditsQueueWriteState === 'function') applyEditsQueueWriteState({ write_run: payload.write_run ?? null });
       if (typeof applyMatcherNotice === 'function') applyMatcherNotice(payload.matcher_notice ?? null);
+      if (typeof applyWrongCovers === 'function') applyWrongCovers(payload.wrong_covers);
       const signature = JSON.stringify(batches);
       if (signature === musicBrainzLookups.signature) return false;
       musicBrainzLookups.signature = signature;

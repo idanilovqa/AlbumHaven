@@ -6727,6 +6727,31 @@ def test_scan_cover_lookup_plans_each_album_once_from_its_own_files_including_wh
     assert (library_state["covers_total"], library_state["covers_completed"]) == (4, 4)
 
 
+@pytest.mark.parametrize("user_requested, readable, searched", [(True, True, "ae"), (False, True, "a"), (True, False, "a")])
+def test_a_rescan_also_searches_albums_that_show_a_marked_cover(
+    config, logger, library_state, monkeypatch, user_requested, readable, searched,
+):
+    """A cover with edition words, shown for want of a clean one, keeps its search open however large it is. Failing
+    to read those albums stops nothing else."""
+    marked = _album_paths("e")["e"]
+    index = _ScanCoverIndex(_album_paths("a"))
+    run, plans, _refreshes = _start_scan_cover_lookup_case(
+        monkeypatch, config, logger, library_state, index, user_requested=user_requested,
+    )
+
+    def page(_config, *, after, limit):
+        if not readable:
+            raise RuntimeError("not readable")
+        return [(1, "e", marked)] if after == 0 else []
+
+    monkeypatch.setattr(state_module, "open_cover_searches_page", page)
+    state_module.close_scan_cover_lookup(library_state, [])
+    run()
+
+    assert plans == [_album_paths(name)[name] for name in searched]
+    assert library_state["covers_outcome"] == "completed"
+
+
 @pytest.mark.parametrize("user_requested", [False, True], ids=["automatic-scan", "user-rescan"])
 def test_a_scan_started_during_fetch_covers_searches_its_albums_once_when_that_run_ends(
     config, logger, library_state, monkeypatch, user_requested,

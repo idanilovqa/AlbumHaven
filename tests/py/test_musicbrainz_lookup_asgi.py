@@ -123,7 +123,8 @@ def test_the_batches_and_one_batch_return_only_their_safe_fields():
     target_status, target = request(app, "GET", "/api/musicbrainz/lookups/target?album_key=k1")
 
     assert list_status == batch_status == target_status == 200
-    assert listed == {"batches": [BATCH], "lookups_available": True, "write_run": None, "matcher_notice": None}
+    assert listed == {"batches": [BATCH], "lookups_available": True, "write_run": None, "matcher_notice": None,
+                      "wrong_covers": 0}
     assert batch == {"batch": {**BATCH, "items": [ITEM]}}
     assert target == {"target": {"album_key": "k1", "local_artist_id": 41, "artist_name": "Drift Theatre",
                                  "artist_has_mbid": True, "album_has_mbid": False, "identity_editable": False}}
@@ -208,7 +209,7 @@ def test_without_the_enrichment_service_the_stored_lookups_are_read_and_none_can
     app = app_for(owner(), None)
 
     assert request(app, "GET", "/api/musicbrainz/lookups") == (
-        200, {"batches": [], "lookups_available": False, "write_run": None, "matcher_notice": None})
+        200, {"batches": [], "lookups_available": False, "write_run": None, "matcher_notice": None, "wrong_covers": 0})
     assert request(app, "GET", "/api/musicbrainz/lookups/batches/5")[0] == 404
     assert request(app, "GET", "/api/musicbrainz/lookups/target?album_key=k1")[0] == 200
     assert request(app, "POST", "/api/musicbrainz/lookups/batches/5/dismiss", json_body={})[0] == 503

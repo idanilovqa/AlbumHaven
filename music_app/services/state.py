@@ -16,6 +16,7 @@ from pathlib import Path
 
 from music_app.services.app_logging import log_app_event
 from music_app.services.library_root_overlaps import load_root_overlaps, without_held_roots
+from music_app.services.cover_judgment_postgres import open_cover_searches_page
 from music_app.services.cover_refresh_execution import run_cover_jobs
 from music_app.services.folder_file_counts import record_scan as record_scan_folder_counts
 from music_app.services.cover_refresh_jobs import (
@@ -573,7 +574,7 @@ def _run_scan_cover_lookup(library_state: dict[str, object], config: dict[str, o
             library_state.get("cover_generation") or 0
         ) == cover_generation
 
-    def search(albums: list[tuple[str, set[str]]]) -> None:
+    def search(albums: list[tuple[str, set[str]]], *, still_open: bool = False) -> None:
         with _CACHE_LOCK:
             watcher_queued = set(library_state.get("_watcher_cover_refresh_token_by_track_path") or ())
             albums = [
@@ -586,7 +587,7 @@ def _run_scan_cover_lookup(library_state: dict[str, object], config: dict[str, o
                 _refresh_scan_cover_page(
                     library_state, config, logger, repository, albums,
                     scan_generation=scan_generation, cover_generation=cover_generation, current=current,
-                    user_requested=lookup.user_requested,
+                    user_requested=lookup.user_requested, still_open=still_open,
                 )
             except Exception:
                 logger.exception("Scan cover lookup failed for %d album(s).", len(albums))
@@ -599,6 +600,21 @@ def _run_scan_cover_lookup(library_state: dict[str, object], config: dict[str, o
         )):
             after = page[-1][0]
             search([(key, paths) for _position, key, paths in page])
+        if lookup.user_requested:
+            search_open()
+
+    def search_open() -> None:
+        """Albums that show a cover with edition words or a sticker, for want of a clean one (0700)."""
+        after = 0
+        try:
+            while current() and (page := open_cover_searches_page(
+                config, after=after, limit=_SCAN_COVER_LOOKUP_PAGE_ALBUMS,
+            )):
+                after = page[-1][0]
+                search([(key, paths) for _position, key, paths in page], still_open=True)
+        except Exception:
+            # The albums the scan itself adds are still searched.
+            logger.exception("Albums with an open cover search could not be read.")
 
     try:
         search_index()
@@ -664,6 +680,7 @@ def _refresh_scan_cover_page(
     cover_generation: int,
     current: Callable[[], bool],
     user_requested: bool,
+    still_open: bool = False,
 ) -> None:
     """One page of a scan's cover lookup, as one cover refresh over these albums' rows alone. Each album is planned
     from its own files; the run's counts join the scan's cover run. Selections and writes check the rows read here
@@ -691,7 +708,8 @@ def _refresh_scan_cover_page(
             return jobs
         for _key, paths in albums:
             foreground_requests.pause()
-            own = {path: file_cache[path] for path in sorted(paths) if path in file_cache}
+            own = {path: {**file_cache[path], "cover_search_open": True} if still_open else file_cache[path]
+                   for path in sorted(paths) if path in file_cache}
             if own:
                 owned = {
                     path for path, entry in own.items()

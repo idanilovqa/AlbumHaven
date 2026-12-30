@@ -2315,15 +2315,47 @@ function handleMusicBrainzMatcherNoticeEvent(event) {
     return true;
   }
   if (!target?.closest?.('[data-open-musicbrainz-matcher-notice]')) return false;
+  return openNoticeProblemList(event, MUSICBRAINZ_DATA_CORRECTION_LABEL);
+}
+
+// What a notification for a whole list opens: Problematic Files with that filter alone.
+function openNoticeProblemList(event, label) {
   if (event.type !== 'click' && !(event.type === 'keydown' && (event.key === 'Enter' || event.key === ' '))) return false;
   event.preventDefault();
   state.coverLookup.drawerOpen = false;
   renderCoverLookupDrawer();
   setUtilityActiveTab('problematic-files');
   openUtilityModal({ resetSearch: true, resetSelection: true, forceLoad: true });
-  // After the reset, before the load it schedules: the albums waiting for approval alone.
-  state.utility.selectedProblemFilters = [normalizeProblemFilterReason(MUSICBRAINZ_DATA_CORRECTION_LABEL)];
+  // After the reset, before the load it schedules.
+  state.utility.selectedProblemFilters = [normalizeProblemFilterReason(label)];
   return true;
+}
+
+// The one notification for all covers that look wrong and were not replaced, brought by the same read. It follows their
+// number and goes with the last one, so it has no delete button. A cover chosen in the app has its own (wrong-cover).
+const WRONG_COVERS_LABEL = 'Cover looks wrong';
+const wrongCovers = { count: 0 };
+
+function applyWrongCovers(count) {
+  const next = Math.max(0, Number(count) || 0);
+  if (next === wrongCovers.count) return;
+  wrongCovers.count = next;
+  if (typeof renderCoverLookupDrawer === 'function') renderCoverLookupDrawer();
+}
+
+function getWrongCoversNotificationHtml() {
+  const { count } = wrongCovers;
+  return count ? buildNotificationTaskCardHtml({
+    kind: 'wrong_covers', count, stateClass: 'is-completed',
+    openAttributes: 'data-open-wrong-covers="1"', openLabel: `Open Problematic Files: ${WRONG_COVERS_LABEL}`,
+    coverHtml: '<span class="cover-lookup-task-cover is-placeholder" aria-hidden="true"></span>',
+    byline: `Another cover is suggested for ${count === 1 ? 'it' : 'each'}`, statusLabel: 'Not replaced',
+    elapsedHtml: '', actionsHtml: '', progress: 100,
+  }) : '';
+}
+
+function handleWrongCoversNotificationEvent(event) {
+  return Boolean(event.target?.closest?.('[data-open-wrong-covers]')) && openNoticeProblemList(event, WRONG_COVERS_LABEL);
 }
 
 async function dismissMusicBrainzMatcherNotice() {

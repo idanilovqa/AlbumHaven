@@ -42,6 +42,10 @@ _METADATA_CORRECTIONS_MODES = (METADATA_CORRECTIONS_DISPLAY_ONLY, METADATA_CORRE
 # "flac" (default, no quality loss) or "mp3" (320 kbps).
 RARE_LOSSLESS_FORMAT_KEY = "rare_lossless_format"
 RARE_LOSSLESS_FORMATS = ("flac", "mp3")
+# "Fix certain cover problems automatically": "automatic" (default) lets the cover check select an album's own cover
+# that is a file of its folder in place of another recording's, without writing a file; "off" only tells.
+COVER_FIXES_KEY = "cover_fixes"
+COVER_FIXES = ("automatic", "off")
 _CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY = "_library_root_paths_snapshot"
 # The same roots with their ids, stored and dropped with the paths.
 _CONFIGURED_ROOTS_SNAPSHOT_KEY = "_library_roots_snapshot"
@@ -328,6 +332,7 @@ def empty_library_root_settings() -> dict[str, object]:
         "move_policy": {},
         METADATA_CORRECTIONS_KEY: METADATA_CORRECTIONS_DISPLAY_ONLY,
         RARE_LOSSLESS_FORMAT_KEY: RARE_LOSSLESS_FORMATS[0],
+        COVER_FIXES_KEY: COVER_FIXES[0],
     }
 
 
@@ -365,6 +370,7 @@ def _normalize_library_root_settings_payload(
         "move_policy": move_policy,
         METADATA_CORRECTIONS_KEY: _normalize_metadata_corrections(payload.get(METADATA_CORRECTIONS_KEY)),
         RARE_LOSSLESS_FORMAT_KEY: _normalize_rare_lossless_format(payload.get(RARE_LOSSLESS_FORMAT_KEY)),
+        COVER_FIXES_KEY: _normalize_cover_fixes(payload.get(COVER_FIXES_KEY)),
     }
 
 
@@ -379,6 +385,13 @@ def _normalize_rare_lossless_format(value: object) -> str:
     chosen = str(value or RARE_LOSSLESS_FORMATS[0]).strip()
     if chosen not in RARE_LOSSLESS_FORMATS:
         raise ValueError(f"Convert rare lossless formats to must be one of: {', '.join(RARE_LOSSLESS_FORMATS)}.")
+    return chosen
+
+
+def _normalize_cover_fixes(value: object) -> str:
+    chosen = str(value or COVER_FIXES[0]).strip()
+    if chosen not in COVER_FIXES:
+        raise ValueError(f"Fix certain cover problems automatically must be one of: {', '.join(COVER_FIXES)}.")
     return chosen
 
 
@@ -501,6 +514,7 @@ def library_root_settings_identity(settings: dict[str, object]) -> str:
     payload = dict(settings)
     payload.pop(METADATA_CORRECTIONS_KEY, None)
     payload.pop(RARE_LOSSLESS_FORMAT_KEY, None)
+    payload.pop(COVER_FIXES_KEY, None)
     serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 

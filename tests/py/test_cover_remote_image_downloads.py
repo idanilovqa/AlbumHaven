@@ -1,10 +1,16 @@
 from __future__ import annotations
 
+import http.server
+import socket
+import threading
 import urllib.error
 
 import pytest
 
-from music_app.services import cover_remote_image_downloads
+from music_app.services import cover_remote_image_downloads, public_http
+
+# The guard itself: the test suite replaces it so that no test reaches the network.
+REAL_CONNECT = public_http._connect
 
 
 JPEG_BYTES = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x01\x00H\x00H\x00\x00\xff\xd9"
@@ -304,6 +310,66 @@ def test_fetch_failure_shapes_candidate_download_failed(monkeypatch):
     assert result.payload is None
     assert result.mime_type == "application/octet-stream"
     assert result.reason == "candidate_download_failed"
+
+
+@pytest.fixture
+def image_server():
+    """A server on this machine: it serves a picture, and ``/redirect`` sends on to itself under another name."""
+    hits: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            if self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", f"http://localhost:{self.server.server_port}/cover.jpg")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(JPEG_BYTES)))
+            self.end_headers()
+            self.wfile.write(JPEG_BYTES)
+
+        def log_message(self, *_args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_port, hits
+    server.shutdown()
+    server.server_close()
+
+
+def test_an_address_or_a_redirect_into_the_servers_own_network_is_not_opened(monkeypatch, image_server):
+    """Through the guard every outbound request of the app uses (``public_http.open_public_url``), not a double of it."""
+    port, hits = image_server
+    monkeypatch.setattr(public_http, "_connect", REAL_CONNECT)
+    monkeypatch.delenv(public_http.PRIVATE_HOSTS_ENV, raising=False)
+    for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+
+    def fetch(url):
+        return cover_remote_image_downloads.fetch_remote_image(url, user_agent="AlbumHavenTests/1.0")
+
+    def refused(url):
+        result = fetch(url)
+        return (result.payload, result.reason, result.status) == (None, "candidate_download_failed", None)
+
+    # An address on this machine, written as an address or as a name.
+    assert refused(f"http://127.0.0.1:{port}/cover.jpg") and refused(f"http://localhost:{port}/cover.jpg") and hits == []
+    # A name that answers with an address of the server's own network: nothing is connected to.
+    connected = []
+    with monkeypatch.context() as patched:
+        patched.setattr(socket, "getaddrinfo", lambda _host, asked_port, *_args, **_kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.5", asked_port))])
+        patched.setattr(socket, "create_connection", lambda address, *_args: connected.append(address))
+        assert refused("https://inside.example/a.jpg") and connected == []
+    # The operator opened this one address, so its picture is read; its redirect to another private name is not followed.
+    monkeypatch.setenv(public_http.PRIVATE_HOSTS_ENV, f"127.0.0.1:{port}")
+    assert fetch(f"http://127.0.0.1:{port}/cover.jpg").payload == JPEG_BYTES
+    assert refused(f"http://127.0.0.1:{port}/redirect") and hits == ["/cover.jpg", "/redirect"]
 
 
 @pytest.mark.parametrize("payload", [

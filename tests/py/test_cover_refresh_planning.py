@@ -613,3 +613,13 @@ def test_planning_uses_stored_cover_sizes_and_queues_worst_covers_first(tmp_path
     assert [(job["folder"].name, job["needs_cover_fetch"]) for job in jobs] == [
         ("No cover", True), ("Tiny", True), ("Small", True), ("Under goal", True), ("Good", False),
     ]
+
+@pytest.mark.parametrize("still_open", [False, True])
+def test_a_large_cover_is_searched_again_only_while_its_search_is_open(tmp_path, still_open):
+    album = tmp_path / "Album"
+    album.mkdir()
+    Image.new("RGB", (1400, 1400)).save(album / "cover.jpg")
+    jobs = cover_refresh_planning.build_cover_refresh_jobs({str(album / "01.mp3"): {
+        "album_artist": "Artist", "album": "Album", "album_id": 12, "cover_path": str(album / "cover.jpg"),
+        "selected_cover_origin": "automatic", "cover_search_open": still_open}}, require_missing_cover=True)
+    assert len(jobs) == int(still_open)

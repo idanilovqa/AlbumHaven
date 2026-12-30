@@ -4,7 +4,7 @@ import re
 import time
 from collections.abc import Callable
 
-from music_app.services.cover_provider_cache import cover_query_key, miss_ttl_seconds
+from music_app.services.cover_provider_cache import cover_query_key, miss_ttl_seconds, refusals_in_force
 from music_app.services.cover_provider_matching import MIN_AUTHORITATIVE_COVER_EDGE
 from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
 from music_app.services.metadata import NON_ALBUM_EXCEPTION_VALUES, normalize_exception_value
@@ -29,6 +29,9 @@ def _job_query_key(job: CoverJob) -> str:
 def _recent_miss(entry: dict[str, object] | None, job: CoverJob, now: float) -> bool:
     """The "not found" rule the search applies before asking providers (ensure_best_cover_for_folder)."""
     if not isinstance(entry, dict) or not entry.get("missing"):
+        return False
+    refusals = refusals_in_force(entry, now)
+    if refusals is not None and str(job.get("folder")) not in refusals:
         return False
     user_controls_cover = str(job.get("cover_selection_origin") or "").casefold() == "user"
     minimum_edge = MIN_AUTHORITATIVE_COVER_EDGE if user_controls_cover else automatic_cover_repair_minimum_edge()

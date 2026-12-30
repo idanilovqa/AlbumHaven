@@ -16,7 +16,7 @@ function loadComponents() {
     fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'button-component.js'), 'utf8'),
     context,
   );
-  for (const filename of ['gallery-main-components.js', 'gallery-card-component.js', 'alert-components.js', 'player-track-source.js', 'album-track-table.js', 'album-details-components.js']) {
+  for (const filename of ['gallery-main-components.js', 'gallery-card-component.js', 'alert-components.js', 'compact-data-table.js', 'player-track-source.js', 'album-track-table.js', 'album-details-components.js']) {
     vm.runInContext(
       fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', filename), 'utf8'),
       context,
@@ -934,20 +934,56 @@ test('the server-rendered Gallery Bar gains the romanized slot right after the n
   assert.match(chrome, /const romanized = galleryContextRomanizedElement\(bar\);/);
 });
 
+test('the facts stand below the tracks in one order, Release last, whichever are missing', () => {
+  const context = loadComponents();
+  const item = (text) => ({ text });
+  const all = {
+    lineup: ['Lineup', [item('Ada Birk – vocals')]], guests: ['Guests', [item('Yusuf Arden – cello (3)')]],
+    credits: ['Credits', [item('Produced by Lena Frost')]],
+    did_you_know: ['Did you know', [{ text: 'A <bell>.', provider: 'web', url: 'https://pages.example/a', name: 'pages.example' }]],
+    release: ['Release', [item('Small Hours · SH 7')]],
+  };
+  const keys = Object.keys(all);
+  for (let mix = 0; mix < 2 ** keys.length; mix += 1) {
+    const wanted = keys.filter((_key, index) => mix & (1 << index));
+    // The order is the page's own, whatever order the answer names them in.
+    const facts = Object.fromEntries([...wanted].reverse().map((key) => [key, all[key][1]]));
+    for (const inline of [true, false]) {
+      const html = context.buildAlbumDetailsFactsHtml({ facts }, { inline });
+      assert.deepEqual([...html.matchAll(/data-album-details-fact="(\w+)"/g)].map((match) => match[1]), wanted);
+      assert.doesNotMatch(html, /unknown/i);
+      if (!wanted.length) assert.equal(html, '');
+    }
+  }
+  assert.equal(context.buildAlbumDetailsFactsHtml(null), '');
+  assert.equal(context.buildAlbumDetailsFactsHtml({ facts: { lineup: [] } }), '', 'an empty section is no section');
+});
+
+test('Did you know is closed, escapes its text and links its page; a long lineup folds after eight', () => {
+  const context = loadComponents();
+  context.URL = URL;
+  const note = context.buildAlbumDetailsFactsHtml({ facts: { did_you_know: [{ text: 'A <bell>.', provider: 'web', url: 'https://pages.example/a', name: 'pages.example' }] } });
+  assert.match(note, /<details class="musicbrainz-info__more album-details-facts__fold">/);
+  assert.match(note, /A &lt;bell&gt;\./);
+  assert.match(note, /href="https:\/\/pages\.example\/a"/);
+  const people = (count) => Array.from({ length: count }, (_value, index) => ({ text: `Player ${index + 1}` }));
+  assert.doesNotMatch(context.buildAlbumDetailsFactsHtml({ facts: { lineup: people(8) } }), /<details/);
+  assert.match(context.buildAlbumDetailsFactsHtml({ facts: { lineup: people(11) } }), /3 more<\/summary>/);
+});
+
+test('the Discogs label has no line of its own under the cover', () => {
+  const context = loadComponents();
+  const placed = [];
+  context.document = { querySelectorAll: () => [] };
+  context.syncAlbumDetailsSeries({ discogs_labels: [{ id: 31, name: 'Quiet Label' }], facts: { release: [{ text: 'Quiet Label' }] } },
+    { cover: { insertAdjacentHTML: (_where, html) => placed.push(html) }, mobile: false });
+  assert.deepEqual(placed, []);
+});
+
 // Regression: on a phone the Series block sat under the cover. Album details render
 // before the album page is presented (is-mobile-page), so placement decided at render time saw
 // a desktop modal. Placement now follows the mobile composition, which runs after presentation
 // and on every breakpoint change.
-test('Album Details names the Discogs label, linked, and never an empty line', () => {
-  const context = loadComponents();
-  const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-  const html = context.buildAlbumDetailsLabelsHtml({ discogs_labels: [{ id: 31, name: 'Quiet <Label>', catno: 'QL-001' }] }, { inline: true });
-  assert.match(html, /href="https:\/\/www\.discogs\.com\/label\/31"/);
-  assert.equal(text(html), 'Label: Quiet &lt;Label&gt; · QL-001');
-  assert.equal(text(context.buildAlbumDetailsLabelsHtml({ discogs_labels: [{ id: null, name: 'Own' }, { id: 5, name: 'Two' }] })), 'Labels Own Two');
-  for (const album of [null, {}, { discogs_labels: [] }]) assert.equal(context.buildAlbumDetailsLabelsHtml(album), '');
-});
-
 test('phone album details place Series after the track table once the page is presented (4A)', () => {
   const context = loadComponents();
   const placed = [];

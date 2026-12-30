@@ -56,6 +56,26 @@ test('each provider shows its required attribution wording', () => {
   assert.match(html('cover_art_archive'), /Image © its copyright owner\./);
 });
 
+test('a cover found on a web page has its service\'s badge, or one with the site\'s name', () => {
+  const context = loadBadge();
+  const html = (albumUrl) => context.buildCoverSourceBadgeHtml({ source: 'web', placement: 'over', albumUrl });
+  const own = html('https://amber-cedar.bandcamp.com/album/lantern-road');
+  assert.match(own, /data-cover-source-badge="bandcamp"[\s\S]*Cover art from Bandcamp\.[\s\S]*href="https:\/\/amber-cedar\.bandcamp\.com\/album\/lantern-road"/);
+  const other = html('https://www.music-blog.example/amber');
+  assert.match(other, /is-web is-neutral" data-cover-source-badge="web"/);
+  assert.match(other, /Cover art found on music-blog\.example\.[\s\S]*href="https:\/\/www\.music-blog\.example\/amber"[^>]*>Open on music-blog\.example ↗</);
+  // No other site passes for a service, and without a page there is nothing to link to.
+  assert.match(html('https://bandcamp.com.fake.example/a'), /data-cover-source-badge="web"/);
+  for (const page of ['', 'javascript:alert(1)', 'https://images.example/1.jpg']) assert.equal(html(page), '');
+});
+
+test('a cover of another edition says which one it is', () => {
+  const context = loadBadge();
+  const html = (edition) => context.buildCoverSourceBadgeHtml({ source: 'cover_art_archive', albumUrl: 'https://example.test/r', edition });
+  assert.match(html('1993, <Japan>'), />Edition: 1993, &lt;Japan&gt;</);
+  assert.doesNotMatch(html(undefined), /Edition:/);
+});
+
 test('the link is the stored release page, a MusicBrainz release from the CAA MBID, or the provider search', () => {
   const context = loadBadge();
   const resolve = (config) => context.resolveCoverSourceReleaseUrl(config);
@@ -224,7 +244,7 @@ test('remote Cover Look Up cards show the badge and today\'s name, and no Select
       }, kind);
       assert.match(card, /<span class="cover-source-badge cover-source-badge--inline /);
       assert.match(card, new RegExp(`href="https://example.test/${source}/r"`));
-      assert.equal(card.match(/<span class="cover-lookup-art-source">([^]*?)<\/span>/)[1], label);
+      assert.equal(card.match(/<span class="cover-lookup-art-source" data-hover-label>([^]*?)<\/span>/)[1], label);
       assert.doesNotMatch(card, /cover-lookup-art-action-label/, `${kind} ${source}`);
     }
   }

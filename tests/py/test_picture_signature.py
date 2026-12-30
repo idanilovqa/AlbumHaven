@@ -148,3 +148,26 @@ def test_a_signature_is_small_text_that_names_the_picture_shape(tmp_path):
     version, width, height, pixels = signature.split(":")
     assert (version, width, height) == ("v1", "400", "300")
     assert len(signature) < 1100, "one listed image adds about a kilobyte"
+
+
+def test_scans_of_one_design_are_told_from_another_design_but_not_called_the_same():
+    # Light and dark halves lie alike in the first two; the third is turned, the fourth is one plain colour.
+    def signature(cells):
+        import base64
+        return f"v1:500:500:{base64.b64encode(bytes(value for cell in cells for value in (cell, cell, cell))).decode()}"
+
+    design, darker = signature([200] * 128 + [40] * 128), signature([120] * 128 + [30] * 128)
+    turned, plain = signature([40] * 128 + [200] * 128), signature([90] * 256)
+    assert pictures.may_be_one_design(design, darker) and not pictures.same_picture(design, darker)
+    assert not any(pictures.may_be_one_design(design, other) for other in (turned, plain, None))
+
+
+def test_a_text_that_calls_itself_a_colour_profile_is_no_profile():
+    from PIL import PngImagePlugin
+
+    said = PngImagePlugin.PngInfo()
+    said.add_text("icc_profile", "mntrRGB XYZ")
+    plain, named = BytesIO(), BytesIO()
+    Image.new("RGB", (64, 64), (200, 120, 40)).save(plain, "PNG")
+    Image.new("RGB", (64, 64), (200, 120, 40)).save(named, "PNG", pnginfo=said)
+    assert pictures.picture_signature(named) == pictures.picture_signature(plain) is not None

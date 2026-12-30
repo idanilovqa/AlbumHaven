@@ -199,13 +199,13 @@ for (const [source, label] of [['apple', 'Apple Music'], ['cover_art_archive', '
   require('node:test')(`remote ${source} cover cards separate semantic labels from decorative badges`, () => {
     const context = loadHelper({ escapeHtml: value => String(value ?? '') });
     const markup = context.buildCoverLookupCard({ id: source, source, album: 'Provider fixture' }, 'remote');
-    const labelMatch = markup.match(/<span class="cover-lookup-art-source">([^]*?)<\/span>/);
+    const labelMatch = markup.match(/<span class="cover-lookup-art-source" data-hover-label>([^]*?)<\/span>/);
     assert.ok(labelMatch);
     assert.equal(labelMatch[1], label);
     assert.match(markup, /<span class="cover-source-badge cover-source-badge--inline [^"]+" data-cover-source-badge="[^"]+">/);
     assert.doesNotMatch(labelMatch[1], /<|>/);
     const saved = context.buildCoverLookupCard({ id: source, source, album: 'Provider fixture' }, 'saved-remote');
-    assert.equal(saved.match(/<span class="cover-lookup-art-source">([^]*?)<\/span>/)[1], label);
+    assert.equal(saved.match(/<span class="cover-lookup-art-source" data-hover-label>([^]*?)<\/span>/)[1], label);
     assert.match(saved, /data-cover-lookup-saved-remote="1"/);
     assert.match(saved, /data-cover-lookup-item-key="saved-remote:/);
   });
@@ -359,6 +359,43 @@ require('node:test')('INT-028: a suggestion must be sharper than the current cov
   assert.equal(context.state.coverLookup.modal.suggestedRemoteId, '', 'a lower resolution is never suggested');
   apply(1400);
   assert.equal(context.state.coverLookup.modal.suggestedRemoteId, 'remote');
+});
+
+require('node:test')('the cover the check suggests in place of a doubted one is framed, whatever its size', () => {
+  const { context } = createDrawerHarness();
+  const local = { candidate_cover_ref: 'C:/Fixture/cover.jpg', is_active: true, width: 3000, height: 3000 };
+  const own = { id: 'release:own', art_kind: 'cover', url: 'https://images.example/own.jpg', width: 600, height: 600 };
+  const larger = { id: 'larger', art_kind: 'cover', url: 'https://images.example/larger.jpg', width: 4000, height: 4000 };
+  const { modal } = context.state.coverLookup;
+  Object.assign(modal, {
+    album: { key: 'a', cover_ref: local.candidate_cover_ref }, localCovers: [local],
+    selectedRemoteId: '', pendingLocalRef: '', pendingPastedImageId: '',
+    coverCheck: { state: 'not_sure', suggested_id: own.id },
+  });
+  const apply = (candidates = [larger, own]) => {
+    context.applyCoverLookupCandidateSource({ generation: 'g', status: 'completed', bestCandidateId: candidates[0].id, candidates });
+    return modal.suggestedRemoteId;
+  };
+  assert.equal(apply(), own.id);
+  assert.equal(modal.selectedRemoteId, '', 'the suggestion is never chosen for the user');
+  assert.match(context.buildCoverLookupCard(own, 'remote'), /\bis-suggested\b/);
+  assert.doesNotMatch(context.buildCoverLookupCard(larger, 'remote'), /\bis-suggested\b/);
+
+  // Any other cover follows INT-028: here no search waits for the user.
+  assert.equal(apply([larger]), '', 'a newer search no longer lists what the check suggested');
+  for (const coverCheck of [null, { state: 'not_sure', suggested_id: null }, { state: 'confirmed' }]) {
+    modal.coverCheck = coverCheck;
+    assert.equal(apply(), '');
+  }
+});
+
+require('node:test')('the cover of another edition is named with its year', () => {
+  const { context } = createDrawerHarness();
+  const cover = { id: 'edition:1', source: 'cover_art_archive', art_kind: 'cover', url: 'https://images.example/1.jpg', album: 'Amber Cedar', year: 2008 };
+  const name = (item) => />([^<]*)<\/span>/.exec(context.buildCoverLookupCard(item, 'remote').split('cover-lookup-art-name"')[1])[1];
+  assert.equal(name(cover), 'Amber Cedar (2008)');
+  assert.equal(name({ ...cover, year: '' }), 'Amber Cedar');
+  assert.equal(name({ ...cover, id: 'release:1' }), 'Amber Cedar');
 });
 
 require('node:test')('a user-owned local cover keeps its selection, and without a pending search nothing is suggested', () => {
@@ -8492,6 +8529,76 @@ require('node:test')('Cover Lookup opens at the top on web and mobile, even with
   }
 });
 
+require('node:test')('Cover Lookup shows the suggested cover once in an opening, and only while the user has not scrolled', () => {
+  const openedLookup = () => {
+    const shown = { suggested: false, scrolls: 0 };
+    const bodyElement = {
+      innerHTML: '', scrollTop: 400, clientHeight: 500,
+      getBoundingClientRect: () => ({ top: 80 }),
+      querySelector: (selector) => (shown.suggested && selector.includes('.is-suggested')
+        ? { scrollIntoView: () => { shown.scrolls += 1; bodyElement.scrollTop = 640; } } : null),
+    };
+    const context = loadHelper({
+      escapeHtml: (value) => String(value || ''),
+      usesMobilePageLayout: () => false,
+      document: {
+        activeElement: null,
+        getElementById: (id) => ({
+          'cover-lookup-modal': { hidden: false },
+          'cover-lookup-modal-body': bodyElement,
+          'cover-lookup-modal-subtitle': { innerHTML: '' },
+          'cover-lookup-modal-status': { textContent: '', classList: { toggle() {} } },
+        }[id] || null),
+      },
+    });
+    context.captureCoverLookupModalScrollAnchor = () => ({ scrollTop: bodyElement.scrollTop, itemKey: '', offsetTop: 0 });
+    context.restoreCoverLookupModalScrollAnchor = () => {};
+    context.state.coverLookup.modal = {
+      album: { album_artist: 'Artist', name: 'Album' }, loading: false,
+      initialScrollPending: true, suggestionScrollPending: true, initialScrollTop: null,
+      localCovers: [], pastedImages: [], otherArt: [], possibleMatches: [],
+    };
+    return { shown, bodyElement, render: () => context.renderCoverLookupModal(), modal: context.state.coverLookup.modal };
+  };
+
+  const known = openedLookup();
+  known.shown.suggested = true;
+  known.render();
+  assert.equal(known.bodyElement.scrollTop, 640, 'a suggestion known at the opening is where it opens');
+  known.render();
+  assert.equal(known.shown.scrolls, 1, 'a later render does not go there again');
+
+  // LOCAL still being read: its cards push the suggestion down, so the opening settles on it again.
+  const settling = openedLookup();
+  settling.shown.suggested = true;
+  settling.modal.localInventoryPending = true;
+  settling.render();
+  settling.modal.localInventoryPending = false;
+  settling.render();
+  settling.render();
+  assert.equal(settling.shown.scrolls, 2);
+
+  const late = openedLookup();
+  late.render();
+  assert.equal(late.bodyElement.scrollTop, 0, 'without a suggestion it opens at the top');
+  late.shown.suggested = true;
+  late.render();
+  assert.equal(late.bodyElement.scrollTop, 640, 'one that arrives later is shown');
+  late.bodyElement.scrollTop = 0;
+  late.render();
+  assert.equal(late.bodyElement.scrollTop, 0, 'once in an opening');
+
+  const scrolled = openedLookup();
+  scrolled.render();
+  scrolled.bodyElement.scrollTop = 120;
+  scrolled.shown.suggested = true;
+  scrolled.render();
+  assert.equal(scrolled.bodyElement.scrollTop, 120, 'a user who has scrolled keeps the place');
+  scrolled.bodyElement.scrollTop = 0;
+  scrolled.render();
+  assert.equal(scrolled.shown.scrolls, 0);
+});
+
 require('node:test')('staged extracted images retain decoded resolution on their cover card', async () => {
   let bitmapClosed = false;
   class TestBlob {
@@ -10154,7 +10261,7 @@ require('node:test')('LOCAL cover delete buttons use the shared Button disabled 
   const button = () => ({ disabled: false, attributes: {}, setAttribute(name, value) { this.attributes[name] = value; } });
   const deleteButtons = [button(), button()];
   const save = button();
-  const overlay = { querySelectorAll: (selector) => (selector === '[data-delete-local-cover]' ? deleteButtons : []) };
+  const overlay = { querySelectorAll: (selector) => (selector.includes('[data-delete-local-cover]') ? deleteButtons : []) };
   const context = loadHelper({
     document: {
       getElementById: (id) => ({ 'cover-lookup-modal': overlay, 'cover-lookup-save-remote-button': save }[id] || null),

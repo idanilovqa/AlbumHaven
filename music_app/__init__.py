@@ -591,6 +591,7 @@ def create_asgi_app():
         schedule_startup_backfill,
     )
     from music_app.services.album_research_worker import start_album_research_worker, stop_album_research_worker
+    from music_app.services.cover_judgment_worker import start_cover_judgment_worker, stop_cover_judgment_worker
     from music_app.services.musicbrainz_enrichment_worker import (
         start_musicbrainz_enrichment_worker,
         stop_musicbrainz_enrichment_worker,
@@ -830,6 +831,7 @@ def create_asgi_app():
         _app.state.library_watch_supervisor = None
         _app.state.musicbrainz_enrichment_worker = None
         _app.state.album_research_worker = None
+        _app.state.cover_judgment_worker = None
         _app.state.musicbrainz_enrichment_api_service = None
         _app.state.musicbrainz_corrections_writer = None
         _app.state.edits_queue_decision_runner = None
@@ -956,6 +958,7 @@ def create_asgi_app():
                     if lastfm_started
                     else None,
                 ),
+                ("cover check worker", lambda: stop_cover_judgment_worker(_app)),
                 ("album research worker", lambda: stop_album_research_worker(_app)),
                 ("title translation worker", lambda: stop_title_translation_worker(_app)),
                 (
@@ -1026,6 +1029,7 @@ def create_asgi_app():
             start_musicbrainz_enrichment_worker(_app)
             start_album_research_worker(_app)
             start_title_translation_worker(_app)
+            start_cover_judgment_worker(_app)
             # A measured album's CUE sheet is written by the corrections writer (one_file_sheet_requests).
             start_one_file_levels_worker(_app, on_measured=lambda album_key: request_sheets([album_key]))
             start_sound_lookup_worker(_app)

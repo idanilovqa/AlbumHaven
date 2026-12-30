@@ -33,7 +33,7 @@ from tests.py.test_musicbrainz_album_info import BAND, GROUP as INFO_GROUP, Clie
 from tests.py.test_musicbrainz_artist_undecided_postgres import ARTISTS, GERMAN, _suggestion
 from tests.py.test_musicbrainz_corrections_postgres import _credit, _decide, _medium, _store_release
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
-from tests.py.test_route_library_sql_scans_postgres import _Library
+from tests.py.test_route_library_sql_scans_postgres import _add_remote, _Library
 
 SMALL, PRODUCTION = 20, 1000
 # Every list a route pages through holds more than two pages at both sizes, so a page is a page in each.
@@ -696,6 +696,68 @@ def _read_biographies(library) -> None:
         assert answer["biography"] and answer["biography"]["text"] == body, (artist, answer)
 
 
+# Cover Look Up -------------------------------------------------------------------------------------------------------
+
+_COVER_TASK = "/utilities/cover-lookup/task"
+
+
+def _finished_cover_search(library) -> None:
+    """One finished search of the selected album, the only one at both library sizes, in the store and in this process."""
+    from music_app.services.cover_lookup_tasks import reset_cover_lookup_runtime_state
+
+    reset_cover_lookup_runtime_state()
+    library.execute("delete from ops.cover_lookup_tasks")
+    library.state["cover_task"] = _add_remote(library)
+
+
+def _finished_and_acted_on(library) -> None:
+    _finished_cover_search(library)
+    _mark_acted_on(library)
+
+
+def _mark_acted_on(library) -> None:
+    task_id = library.state["cover_task"]
+    answer = library.json("POST", f"{_COVER_TASK}/{task_id}/mark-action-taken")
+    assert answer["task"]["id"] == task_id and [task["id"] for task in answer["tasks"]] == [task_id], answer
+
+
+def _clear_cover_task(library) -> None:
+    answer = library.json("POST", f"{_COVER_TASK}/{library.state['cover_task']}/clear")
+    assert (answer["removed_count"], answer["tasks"]) == (1, []), answer
+
+
+def _clear_completed_cover_tasks(library) -> None:
+    answer = library.json("POST", "/utilities/cover-lookup/tasks/clear-completed", json_body={})
+    assert (answer["removed_count"], answer["tasks"]) == (1, []), answer
+
+
+def _covers_are_checked(library) -> None:
+    """The switch is on and the server has a key, an invented one: the route only puts the album first in line, and
+    no worker runs in this app."""
+    library.app.state.config.update(ALBUM_HAVEN_CLAUDE_API_KEY_1="invented", MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED=True)
+    library.execute("insert into app.cover_check_settings (enabled, approved_at, album_limit, cost_limit_usd)"
+                    " values (true, now(), 1, 1) on conflict (singleton) do update set enabled = excluded.enabled,"
+                    " approved_at = excluded.approved_at, album_limit = 1, album_count = 0, cost_limit_usd = 1, used_up = null")
+    library.execute("update library.album_cover_states set state = 'confirmed', priority = 1 where album_id = %s", library.album_id)
+
+
+def _check_cover(library) -> None:
+    assert library.json("POST", "/utilities/cover-lookup/check", json_body={"album": library.album_payload()}) == {"ok": True}
+
+
+def _every_cover_was_changed(library) -> None:
+    """Every album has one cover the app changed by itself: the list grows with the library, a page of it does not."""
+    library.execute("delete from library.album_cover_changes where library_id = %s", library.library_id)
+    library.execute("insert into library.album_cover_changes (library_id, album_id, kind, reason, kept_cover_path, new_cover_path)"
+                    " select library_id, id, 'recorded_later', 'Replaced by the cover check.', 'kept', 'new'"
+                    " from library.local_albums where library_id = %s", library.library_id)
+
+
+def _read_cover_changes(library) -> None:
+    page = library.json("GET", "/utilities/cover-lookup/changes", query={"limit": 10})
+    assert len(page["changes"]) == 10 and page["next_before"] == page["changes"][-1]["id"]
+
+
 def _every_artist_on_discogs(library) -> None:
     """Every artist has its Discogs identity, whose own page lists two members no local artist is. The selected
     artist lists three members and an alias, and one sibling's page names it as a member of that band."""
@@ -730,87 +792,6 @@ def _artist_relationships(library) -> None:
     assert {item["kind"]: item["names"] for item in answer["lists"]} == {
         "members": ["Member 1", "Member 2"], "former_members": ["Member 3"], "groups": ["Artist 0000"],
         "aliases": ["Selected Alias"]}, answer
-
-
-# Song pages ----------------------------------------------------------------------------------------------------------
-
-def _songs_identified(library) -> None:
-    """Every track is a recording of its own that performs a work of its own; every album has asked for tag proposals
-    and holds an inferred work link with its flag. One other album has the song the selected track is corrected to,
-    as a recording MusicBrainz links to no work."""
-    from music_app.services.track_identity_postgres import WORK_LINK_MISSING
-
-    if library.state.pop("song_corrected", False):
-        with isolatedPostgres._connect(library.fixture.setup_url) as connection:
-            inferred = connection.execute("select work_mbid::text as work from library.inferred_recording_works"
-                                          " where recording_mbid = %s", (recording_id(2),)).fetchone()
-        assert inferred == {"work": work_id(1)}, "the correction did not reach the song's other recording"
-    mirror = SongsMirror()
-    suite = work(2, "Harbour Suite")
-    mirror.add("recording", recording(1, "Harbour Song", works=[
-        work(1, "Harbour Song", relations=[relation("parts", "work", suite, direction="backward")])]))
-    library.app.state.song_pages_client = mirror.client
-    params = {"library_id": library.library_id, "now": NOW, "band": SONG_BAND, "other": recording_id(2)}
-    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
-        connection.execute(
-            """
-            create temporary table scan_songs on commit drop as
-            select tracks.id as track_id, tracks.album_id, albums.album_key,
-                   case when albums.title = 'Album 0000' then %(other)s::uuid
-                        else md5('scan recording' || tracks.id)::uuid end as recording_mbid,
-                   case when albums.title <> 'Album 0000' then md5('scan work' || tracks.id)::uuid end as work_mbid
-            from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id
-            where tracks.library_id = %(library_id)s
-            """, params)
-        connection.execute(
-            "insert into integration.musicbrainz_recordings (mbid, title, title_key, length_ms, artist_mbid,"
-            " works_checked_at, refreshed_at) select recording_mbid,"
-            " case when work_mbid is null then 'Harbour Song' else 'Song ' || track_id end,"
-            " case when work_mbid is null then 'harbour song' else 'song ' || track_id end, 200000,"
-            " case when work_mbid is null then %(band)s::uuid else md5('scan band' || album_id)::uuid end, %(now)s, %(now)s"
-            " from scan_songs on conflict (mbid) do nothing", params)
-        connection.execute(
-            "insert into integration.musicbrainz_works (mbid, title, refreshed_at) select work_mbid, 'Work ' || track_id,"
-            " %(now)s from scan_songs where work_mbid is not null on conflict (mbid) do nothing", params)
-        connection.execute(
-            "insert into integration.musicbrainz_recording_works (recording_mbid, work_mbid)"
-            " select recording_mbid, work_mbid from scan_songs where work_mbid is not null on conflict do nothing")
-        connection.execute(
-            "insert into library.local_track_identities (track_id, library_id, state, recording_mbid, matcher_version,"
-            " observed_at) select track_id, %(library_id)s, 'matched', recording_mbid, 1, %(now)s from scan_songs"
-            " on conflict (track_id) do nothing", params)
-        connection.execute(
-            "insert into library.inferred_recording_works (library_id, recording_mbid, work_mbid, basis,"
-            " evidence_recording_mbid, evidence_count, inferred_at) select %(library_id)s, recording_mbid, work_mbid,"
-            " array['same_artist', 'same_title'], recording_mbid, 1, %(now)s from scan_songs where work_mbid is not null"
-            " on conflict do nothing", params)
-        connection.execute(
-            "insert into library.track_identity_tag_requests (album_id, library_id, requested_at)"
-            " select distinct album_id, %(library_id)s::bigint, %(now)s::timestamptz from scan_songs on conflict do nothing",
-            params)
-        connection.execute(
-            "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
-            " select distinct %(library_id)s::bigint, 'album', album_key, 'automatic', %(reason)s from scan_songs"
-            " on conflict (library_id, album_key, source, reason) where target_kind = 'album' do nothing",
-            {**params, "reason": WORK_LINK_MISSING})
-    isolatedPostgres.settle_maintenance(library.fixture.setup_url)
-
-
-def _propose_song_tags(library) -> None:
-    assert library.json("POST", f"/api/songs/{library.track_id}/tag-proposals") == {"status": "requested"}
-
-
-def _read_song(library) -> None:
-    page = library.json("GET", f"/api/songs/{library.track_id}")
-    assert page["recording"] and page["works"]
-
-
-def _correct_song(library) -> None:
-    """The owner names the track's recording, then takes the choice back: the route's two requests."""
-    path = f"/api/songs/{library.track_id}/recording"
-    assert library.json("PUT", path, json_body={"recording": recording_id(1)}) == {"status": "saved"}
-    assert library.json("PUT", path, json_body={"clear": True}) == {"status": "saved"}
-    library.state["song_corrected"] = True
 
 
 # Album types and subsections ------------------------------------------------------------------------------------------
@@ -934,6 +915,87 @@ def _submit_contributions(library) -> None:
         assert (item["kind"], item["state"], item["view"]) == (kind, "submitted", "submitted"), item
 
 
+# Song pages ----------------------------------------------------------------------------------------------------------
+
+def _songs_identified(library) -> None:
+    """Every track is a recording of its own that performs a work of its own; every album has asked for tag proposals
+    and holds an inferred work link with its flag. One other album has the song the selected track is corrected to,
+    as a recording MusicBrainz links to no work."""
+    from music_app.services.track_identity_postgres import WORK_LINK_MISSING
+
+    if library.state.pop("song_corrected", False):
+        with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+            inferred = connection.execute("select work_mbid::text as work from library.inferred_recording_works"
+                                          " where recording_mbid = %s", (recording_id(2),)).fetchone()
+        assert inferred == {"work": work_id(1)}, "the correction did not reach the song's other recording"
+    mirror = SongsMirror()
+    suite = work(2, "Harbour Suite")
+    mirror.add("recording", recording(1, "Harbour Song", works=[
+        work(1, "Harbour Song", relations=[relation("parts", "work", suite, direction="backward")])]))
+    library.app.state.song_pages_client = mirror.client
+    params = {"library_id": library.library_id, "now": NOW, "band": SONG_BAND, "other": recording_id(2)}
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute(
+            """
+            create temporary table scan_songs on commit drop as
+            select tracks.id as track_id, tracks.album_id, albums.album_key,
+                   case when albums.title = 'Album 0000' then %(other)s::uuid
+                        else md5('scan recording' || tracks.id)::uuid end as recording_mbid,
+                   case when albums.title <> 'Album 0000' then md5('scan work' || tracks.id)::uuid end as work_mbid
+            from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id
+            where tracks.library_id = %(library_id)s
+            """, params)
+        connection.execute(
+            "insert into integration.musicbrainz_recordings (mbid, title, title_key, length_ms, artist_mbid,"
+            " works_checked_at, refreshed_at) select recording_mbid,"
+            " case when work_mbid is null then 'Harbour Song' else 'Song ' || track_id end,"
+            " case when work_mbid is null then 'harbour song' else 'song ' || track_id end, 200000,"
+            " case when work_mbid is null then %(band)s::uuid else md5('scan band' || album_id)::uuid end, %(now)s, %(now)s"
+            " from scan_songs on conflict (mbid) do nothing", params)
+        connection.execute(
+            "insert into integration.musicbrainz_works (mbid, title, refreshed_at) select work_mbid, 'Work ' || track_id,"
+            " %(now)s from scan_songs where work_mbid is not null on conflict (mbid) do nothing", params)
+        connection.execute(
+            "insert into integration.musicbrainz_recording_works (recording_mbid, work_mbid)"
+            " select recording_mbid, work_mbid from scan_songs where work_mbid is not null on conflict do nothing")
+        connection.execute(
+            "insert into library.local_track_identities (track_id, library_id, state, recording_mbid, matcher_version,"
+            " observed_at) select track_id, %(library_id)s, 'matched', recording_mbid, 1, %(now)s from scan_songs"
+            " on conflict (track_id) do nothing", params)
+        connection.execute(
+            "insert into library.inferred_recording_works (library_id, recording_mbid, work_mbid, basis,"
+            " evidence_recording_mbid, evidence_count, inferred_at) select %(library_id)s, recording_mbid, work_mbid,"
+            " array['same_artist', 'same_title'], recording_mbid, 1, %(now)s from scan_songs where work_mbid is not null"
+            " on conflict do nothing", params)
+        connection.execute(
+            "insert into library.track_identity_tag_requests (album_id, library_id, requested_at)"
+            " select distinct album_id, %(library_id)s::bigint, %(now)s::timestamptz from scan_songs on conflict do nothing",
+            params)
+        connection.execute(
+            "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
+            " select distinct %(library_id)s::bigint, 'album', album_key, 'automatic', %(reason)s from scan_songs"
+            " on conflict (library_id, album_key, source, reason) where target_kind = 'album' do nothing",
+            {**params, "reason": WORK_LINK_MISSING})
+    isolatedPostgres.settle_maintenance(library.fixture.setup_url)
+
+
+def _propose_song_tags(library) -> None:
+    assert library.json("POST", f"/api/songs/{library.track_id}/tag-proposals") == {"status": "requested"}
+
+
+def _read_song(library) -> None:
+    page = library.json("GET", f"/api/songs/{library.track_id}")
+    assert page["recording"] and page["works"]
+
+
+def _correct_song(library) -> None:
+    """The owner names the track's recording, then takes the choice back: the route's two requests."""
+    path = f"/api/songs/{library.track_id}/recording"
+    assert library.json("PUT", path, json_body={"recording": recording_id(1)}) == {"status": "saved"}
+    assert library.json("PUT", path, json_body={"clear": True}) == {"status": "saved"}
+    library.state["song_corrected"] = True
+
+
 _RETURN_KEY, _MADE = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 
 
@@ -1021,13 +1083,17 @@ GROUPS = {
     "biography": {
         "py:routes/artist_biography_asgi.py#read_biography": (_biographies, _read_biographies),
     },
+    "covers": {
+        "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_task_mark_action_taken": (
+            _finished_cover_search, _mark_acted_on),
+        "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_task_clear": (_finished_cover_search, _clear_cover_task),
+        "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_tasks_clear_completed": (
+            _finished_and_acted_on, _clear_completed_cover_tasks),
+        "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_check": (_covers_are_checked, _check_cover),
+        "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_changes": (_every_cover_was_changed, _read_cover_changes),
+    },
     "artist info": {
         "py:routes/discogs_artist_asgi.py#read_artist_relationships": (_every_artist_on_discogs, _artist_relationships),
-    },
-    "songs": {
-        "py:routes/song_pages_asgi.py#read_song": (_songs_identified, _read_song),
-        "py:routes/song_pages_asgi.py#propose_song_tags": (_songs_identified, _propose_song_tags),
-        "py:routes/song_pages_asgi.py#set_song_recording": (_songs_identified, _correct_song),
     },
     "album_types": {
         "py:routes/artist_sections_asgi.py#put_album_types": (_customized, _choose_types),
@@ -1039,6 +1105,11 @@ GROUPS = {
             _everything_is_missing, _submit_contributions),
         "py:routes/musicbrainz_contributions_asgi.py#contribution_returned": (
             _opened_with_a_return_address, _return_from_musicbrainz),
+    },
+    "songs": {
+        "py:routes/song_pages_asgi.py#read_song": (_songs_identified, _read_song),
+        "py:routes/song_pages_asgi.py#propose_song_tags": (_songs_identified, _propose_song_tags),
+        "py:routes/song_pages_asgi.py#set_song_recording": (_songs_identified, _correct_song),
     },
     "series": {"py:routes/api_read_asgi_routes.py#series_tree": (_nothing, _series_tree)},
 }

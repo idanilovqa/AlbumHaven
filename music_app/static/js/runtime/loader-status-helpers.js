@@ -115,11 +115,11 @@ function buildLoaderStatusLines(data, options = {}) {
       detail: `${count(data.file_identity_backfill_checked)} of ${count(data.file_identity_backfill_total)}`,
     });
   }
-  // Migration 0560: the one-time pass over the tracks' MusicBrainz recordings, in idle time.
+  // Migrations 0560 and 0725: the one-time pass over the albums' MusicBrainz recordings and credits, in idle time.
   if (data.track_identity_backfill_in_progress) {
     const count = (value) => Number(value || 0).toLocaleString('en-US');
     lines.push({
-      title: 'Finding songs on MusicBrainz',
+      title: 'Finding songs and credits on MusicBrainz',
       detail: `${count(data.track_identity_backfill_checked)} of ${count(data.track_identity_backfill_total)} albums`,
     });
   }

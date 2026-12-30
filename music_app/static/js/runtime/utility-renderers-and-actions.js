@@ -22,6 +22,13 @@ function showProblematicDetail(pane, key, html) {
   renderedProblematicDetails.set(pane, { key, html, node: pane.firstElementChild });
 }
 
+// A part of the shown detail was drawn anew in its place: the detail counts as shown with it, so the next render of the
+// same entry leaves it all in place.
+function keepProblematicDetailShown(pane, before, after) {
+  const shown = renderedProblematicDetails.get(pane);
+  if (shown?.html.includes(before)) shown.html = shown.html.replace(before, () => after);
+}
+
 function disposeProblematicFilesVirtualList() {
   problematicFilesVirtualList?.dispose?.();
   problematicFilesVirtualList = null;

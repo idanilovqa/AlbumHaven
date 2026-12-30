@@ -176,7 +176,7 @@ class ProviderError(Exception):
 
 
 class ResearchStopped(Exception):
-    """The application is shutting down."""
+    """The application is shutting down, or the approval to ask has ended."""
 
 
 class ResearchProvider(Protocol):

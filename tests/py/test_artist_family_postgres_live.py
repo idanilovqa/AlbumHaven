@@ -678,8 +678,9 @@ def test_the_albums_own_lineup_decides_who_of_the_band_is_on_it(matched):
     def read(performers, lineup_credits, taken_roles=()):
         """What the track identity reader stores with a release it has read."""
         with matched.connect(matched.url) as connection:
-            store_release_performers(connection, release=release, performers=performers, taken_roles=taken_roles,
-                                     lineup_credits=lineup_credits, now=datetime.now(timezone.utc))
+            store_release_performers(connection, release=release, taken_roles=taken_roles,
+                                     lineup_credits=lineup_credits, now=datetime.now(timezone.utc), performers=[
+                                         {"mbid": person, "guest": False, "tracks": 3} for person in performers])
             connection.commit()
 
     assert _keep_lineups(matched)[(album, ADA)] == ("not_on", "web_lineup"), "an unread release decides nothing"

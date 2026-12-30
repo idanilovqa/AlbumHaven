@@ -205,6 +205,63 @@ def test_covers_chosen_differently_keep_the_parts_apart_and_the_same_cover_joins
         connection.rollback()
 
 
+def _artbox(*paths, by_app):
+    """What an album's row says of several covers in order: the app's own, or the user's."""
+    return {"selected_covers": [{"selection_id": str(uuid4()), "kind": "local", "path": path} for path in paths],
+            "selected_covers_revision": 1, "cover_revision": "a" * 64,
+            **({"cover_selection_origin": "automatic", "selected_covers_by": "app"} if by_app else
+               {"cover_selection_origin": "user", "cover_selection_provenance": "explicit"})}
+
+
+def _set_cover(connection, library_id, key, cover_path, metadata):
+    connection.execute("update library.local_albums set cover_path = %s, metadata = metadata || %s"
+                       " where library_id = %s and album_key = %s", (cover_path, Jsonb(metadata), library_id, key))
+
+
+def _shown_cover(connection, library_id, key):
+    row = connection.execute("select cover_path, metadata from library.local_albums where library_id = %s"
+                             " and album_key = %s", (library_id, key)).fetchone()
+    return row["cover_path"], {name: value for name, value in row["metadata"].items() if "cover" in name}
+
+
+def test_a_parts_chosen_cover_is_the_joined_albums_first_cover_in_place_of_the_apps_own_artbox(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    chosen = {"cover_selection_origin": "user", "cover_selection_provenance": "explicit", "cover_revision": "b" * 64}
+    gone = {**chosen, "absent_cover": {"path": "/covers/chosen.jpg", "cover_revision": "b" * 64, "local_cover_width": 900}}
+    for cover_path, metadata in (("/covers/chosen.jpg", {**chosen, "local_cover_width": 900, "local_cover_height": 890}),
+                                 (None, gone)):  # A chosen file that is gone for now stays the choice, with its place.
+        with isolatedPostgres._connect(setup_url) as connection:
+            part_key, _release = _joined_by_one_release(connection, library_id, solenium)
+            _set_cover(connection, library_id, key, "/covers/app-one.jpg",
+                       {**_artbox("/covers/app-one.jpg", "/covers/app-two.jpg", by_app=True),
+                        "local_cover_width": 1400, "local_cover_height": 1400})
+            _set_cover(connection, library_id, part_key, cover_path, metadata)
+            refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+            assert _family(connection, library_id, key) == {key: 19}, "one album again"
+            assert _shown_cover(connection, library_id, key) == (cover_path, metadata), "the choice, and nothing of the app's"
+            connection.rollback()
+
+
+def test_a_join_never_touches_an_artbox_the_user_saved(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    own = _artbox("/covers/mine-one.jpg", "/covers/mine-two.jpg", by_app=False)
+    for parts_cover, joined in (({"cover_selection_origin": "automatic"}, True),
+                                ({"cover_selection_origin": "user", "cover_selection_provenance": "explicit"}, False)):
+        with isolatedPostgres._connect(setup_url) as connection:
+            part_key, _release = _joined_by_one_release(connection, library_id, solenium)
+            _set_cover(connection, library_id, key, "/covers/mine-one.jpg", own)
+            _set_cover(connection, library_id, part_key, "/covers/parts.jpg", parts_cover)
+            refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+            family = _family(connection, library_id, key)
+            assert family == {key: 19} if joined else sorted(family.values()) == [9, 10]
+            assert _shown_cover(connection, library_id, key) == ("/covers/mine-one.jpg", own)
+            connection.rollback()
+
+
 def _cover(connection, library_id, key, *, cover_path, url=None):
     metadata = {"cover_selection_origin": "user", **({"remote_cover_url": url} if url else {})}
     connection.execute("update library.local_albums set cover_path = %s, metadata = metadata || %s"

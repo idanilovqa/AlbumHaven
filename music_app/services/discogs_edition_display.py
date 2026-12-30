@@ -28,12 +28,20 @@ def album_edition_sql(album: str) -> str:
       where edition.library_id = {album}.library_id and edition.album_key = {album}.album_key)"""
 
 
+def shown_release_id_sql(album: str) -> str:
+    """The id of the Discogs release Album Details links and takes its facts from: the certain release the Edits Queue
+    compares, else the edition that matched."""
+    return f"""coalesce({discogs_release_id_sql(album)}, (
+          select edition.discogs_release_id from library.local_album_discogs_editions edition
+          where edition.library_id = {album}.library_id and edition.album_key = {album}.album_key
+            and edition.state = 'matched'))"""
+
+
 def shown_release_sql(album: str) -> str:
-    """The Discogs release Album Details links and names the label of: the certain release the Edits Queue
-    compares, else the edition that matched. {"id", "labels", "bonus"}, or null. ``bonus``: the files of the album
+    """That release (``shown_release_id_sql``): {"id", "bonus"}, or null. ``bonus``: the files of the album
     that are bonus tracks from another edition than the one shown, [{"path", "discogs_release_id"}]."""
     return f"""(
-      select jsonb_build_object('id', release.id, 'labels', release.labels, 'bonus', (
+      select jsonb_build_object('id', release.id, 'bonus', (
                select jsonb_agg(jsonb_build_object('path', files.private_path,
                                                    'discogs_release_id', held.value -> 'id'))
                from jsonb_array_elements(edition.bonus) held(value)

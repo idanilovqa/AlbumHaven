@@ -122,6 +122,11 @@ function albumLinkAnswer(album) {
 }
 
 function buildAlbumLinkHtml(album) {
+  const content = buildAlbumLinkContentHtml(album);
+  return content && `<div class="musicbrainz-manual-resolution musicbrainz-info" data-album-link="${escapeHtml(album.musicbrainz_album_key)}">${content}</div>`;
+}
+
+function buildAlbumLinkContentHtml(album) {
   // An account that may not connect anything has no panel: neither a list that would be empty nor buttons that refuse.
   if (!canConnectAlbums()) return '';
   const link = albumLinkOf(album);
@@ -142,7 +147,7 @@ function buildAlbumLinkHtml(album) {
   const confirm = (label) => `<div class="utility-detected-actions">${ButtonComponent.renderButton({ label, attributes: { 'data-album-link-confirm': '1' } })}</div>`;
   const few = told.status === 'few_fit' && told.fit;
   const warning = few ? `${ALBUM_PAGE_FEW_FIT}.` : told.status === 'differs' ? told.message : '';
-  return `<div class="musicbrainz-manual-resolution musicbrainz-info" data-album-link="${escapeHtml(album.musicbrainz_album_key)}">
+  return `
     ${buildAlbumResourcesHtml(album, busy)}
     ${buildAlbumLinkFieldHtml({ id: 'problematic-album-link', value, disabled: sending, attributes: { 'data-album-link-value': '1' },
     actionHtml: musicBrainzInfoFieldActionHtml(value),
@@ -153,7 +158,7 @@ function buildAlbumLinkHtml(album) {
     ${warning ? buildOnPageAlertHtml({ severity: 'warning', role: 'status', message: warning }) : ''}
     ${few ? albumResearchPagesTableHtml([{ ...link, fit: told.fit }], { id: 'problematic-album-link-page', label: 'Your page' }) : ''}
     ${warning ? confirm('Connect anyway') : told.status === 'failed' && isPage && albumLinkCanConnect(album) ? confirm('Keep as a link') : ''}
-  </div>`;
+  `;
 }
 
 // Not in a closed Problematic Files: its detail stays in the page, hidden.
@@ -181,6 +186,25 @@ function applyAlbumLink(album, { resources = [], ...link }, typed, said = '') {
   showAlbumLink(album);
 }
 
+// What the panel alone shows needs no new detail around it. ``before``: what the panel was drawn with.
+function showAlbumResources(album, before) {
+  const { detail } = getUtilityModalElements();
+  const panel = isAlbumLinkShown(album.musicbrainz_album_key) && detail.querySelector('[data-album-link]');
+  if (!panel) return;
+  const field = panel.contains(document.activeElement) && document.activeElement.matches('[data-album-link-value]') ? document.activeElement : null;
+  const cursor = field && [field.selectionStart, field.selectionEnd];
+  const after = buildAlbumLinkContentHtml(album);
+  panel.innerHTML = after;
+  panel.hidden = !after;
+  keepProblematicDetailShown(detail, before, after);
+  if (field) {
+    const shown = document.getElementById(field.id);
+    shown?.focus({ preventScroll: true });
+    shown?.setSelectionRange(...cursor);
+  }
+  followAlbumLink(album);
+}
+
 // The album's resources, read once when its panel opens.
 const loadedAlbumResources = new Set();
 const ALBUM_RESOURCE_READ_AGAIN_MS = 30000;
@@ -193,13 +217,15 @@ function loadAlbumResources(album) {
   void readAlbumPage(albumKey).then(({ resources = [], ...link }) => {
     const shown = isAlbumLinkShown(albumKey) ? selectedProblematicItem() : null;
     const target = shown?.musicbrainz_album_key === albumKey ? shown : album;
+    const before = buildAlbumLinkContentHtml(target);
     target.musicbrainz_resources = resources;
     target.musicbrainz_resources_unread = undefined;
     target.musicbrainz_link = link;
-    showAlbumLink(target);
+    showAlbumResources(target, before);
   }).catch(() => {
+    const before = buildAlbumLinkContentHtml(album);
     album.musicbrainz_resources_unread = Date.now();  // Not "none": the album may have some.
-    showAlbumLink(album);
+    showAlbumResources(album, before);
   }).finally(() => loadedAlbumResources.delete(albumKey));
 }
 

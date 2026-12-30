@@ -485,6 +485,12 @@
   height: 13px;
 }
 .cover-lookup-art-card {
+  /* The selected cover's frame and mark have the player's colour, taken as the radio buttons take it. Where the player
+     names no ink for it, the mark's sign is black on a light colour and white on a dark one. */
+  --cover-lookup-selected: var(--appearance-play, var(--appearance-accent, var(--accent, #34ca78)));
+  --cover-lookup-selected-ink: var(--appearance-play-ink, oklch(from var(--cover-lookup-selected) clamp(0, (0.62 - l) * 1000, 1) 0 0));
+  /* Scrolled to, a card keeps clear of the header and the actions with its glow. */
+  scroll-margin-block: 16px;
   position: relative;
   width: 100%;
   padding: 8px;
@@ -497,8 +503,8 @@
   overflow: hidden;
 }
 .cover-lookup-art-card.is-active {
-  border-color: #60a5fa;
-  outline: 3px solid #60a5fa;
+  border-color: var(--cover-lookup-selected);
+  outline: 3px solid var(--cover-lookup-selected);
   outline-offset: -2px;
   box-shadow: none;
 }
@@ -508,7 +514,7 @@
   cursor: not-allowed;
 }
 /* Owner (2026-11-09, reconfirmed 2026-11-15): the suggested cover glows with a steady green pulse
-   (Small bug fixes' version). A suggested cover the user selects keeps the blue selection frame
+   (Small bug fixes' version). A suggested cover the user selects keeps the solid selection frame
    with the pulsing green ring outside it (INT-028). Reduced motion keeps the frames still. */
 .cover-lookup-art-card.is-suggested {
   border-color: var(--appearance-success, var(--success, #52d7aa));
@@ -519,8 +525,8 @@
   50% { box-shadow: 0 0 16px color-mix(in srgb, var(--appearance-success, var(--success, #52d7aa)) 58%, transparent); }
 }
 .cover-lookup-art-card.is-suggested.is-active {
-  border-color: #60a5fa;
-  outline-color: #60a5fa;
+  border-color: var(--cover-lookup-selected);
+  outline-color: var(--cover-lookup-selected);
   box-shadow: 0 0 0 3px var(--appearance-success, var(--success, #52d7aa));
   animation: cover-lookup-suggested-active-pulse 1.8s ease-in-out infinite;
 }
@@ -737,6 +743,17 @@
   align-items: center;
   gap: 6px;
 }
+.cover-lookup-art-check-result {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+.cover-lookup-art-check-reason {
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 .cover-lookup-art-action-label {
   color: rgba(57, 116, 188, 0.92);
   font-size: 0.72rem;
@@ -762,8 +779,9 @@
 .cover-lookup-art-check {
   left: 8px;
   bottom: 8px;
-  background: rgba(37,99,235,0.92);
-  color: white;
+  background: var(--cover-lookup-selected);
+  color: var(--cover-lookup-selected-ink);
+  font-weight: 700;
   z-index: 2;
 }
 /* Delete reads like the app's destructive buttons (owner, 11-16): a hollow red ring and glyph on a dark

@@ -5,13 +5,25 @@ ours. Each queued album is worked out from stored facts only: a handful of keyed
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence, Set
 from datetime import datetime
 from typing import Any
 
-from music_app.services.album_lineup import discogs_lineup, member_roles, presences
+from music_app.services.album_lineup import (
+    GIVEN,
+    NONE,
+    NOT_ASKED,
+    discogs_lineup,
+    held_roles,
+    in_lineup,
+    keep_own_roles,
+    member_roles,
+    presences,
+    web_performer,
+)
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_release_credits import release_credits
 from music_app.services.musicbrainz_artist_family import GUEST_ATTRIBUTES
@@ -31,18 +43,22 @@ PROGRESS_EVERY_SECONDS = 15.0
 MAX_ATTEMPTS = 3
 
 
-def store_release_performers(connection, *, release: str, performers: Sequence[str], lineup_credits: int,
-                             taken_roles: Sequence[str], now: datetime) -> None:
-    """Replace who performs on one release, inside the transaction that stores the release's recordings."""
-    params = {"release": release, "lineup_credits": lineup_credits, "now": now, "artists": list(performers),
-              "taken_roles": list(taken_roles)}
+def store_release_performers(connection, *, release: str, performers: Sequence[Mapping[str, object]],
+                             lineup_credits: int, taken_roles: Sequence[str], now: datetime) -> None:
+    """Replace who performs on one release (as ``release_performers`` gives them), inside the transaction that stores
+    the release's recordings."""
+    params = {"release": release, "lineup_credits": lineup_credits, "now": now, "taken_roles": list(taken_roles),
+              "performers": json.dumps(list(performers))}
     connection.execute("delete from integration.musicbrainz_release_performers"
                        " where release_mbid = %(release)s::uuid", params)
     # The read's row last: its trigger queues the albums of this release, which then find the performers.
     connection.execute("""
         with performers as (
-          insert into integration.musicbrainz_release_performers (release_mbid, artist_mbid)
-          select %(release)s::uuid, artist from unnest(%(artists)s::uuid[]) as found(artist)
+          insert into integration.musicbrainz_release_performers
+            (release_mbid, artist_mbid, guest, track_count)
+          select %(release)s::uuid, (found.performer ->> 'mbid')::uuid, (found.performer ->> 'guest')::boolean,
+                 (found.performer ->> 'tracks')::integer
+          from jsonb_array_elements(%(performers)s::jsonb) as found(performer)
         )
         insert into integration.musicbrainz_release_performer_reads
           (release_mbid, read_at, lineup_credits, taken_roles)
@@ -127,6 +143,33 @@ class AlbumMemberPresence:
         return {"processed": bool(kept), "state": "succeeded" if kept else "idle", "job_kind": JOB_KIND}
 
 
+def _discogs_lineup(release: Mapping[str, object]) -> dict[str, object] | None:
+    # A heading of the track list has no position and is no track.
+    return discogs_lineup(release_credits(release), tracks=sum(
+        bool(track.get("position")) for track in release["tracks"] or [] if isinstance(track, Mapping)))
+
+
+def _web_names(pages: Sequence[Mapping[str, object]]) -> set[str]:
+    """The name keys of the people the pages' lineups name as performers."""
+    return {name_match_key(str(person["name"])) for page in pages for person in page["lineup"]
+            if isinstance(person, Mapping) and str(person.get("name") or "").strip()
+            and web_performer(person.get("role"))} - {""}
+
+
+def _source_answers(connection, album: Mapping[str, object], params: Mapping[str, object], *, read: bool,
+                    discogs: Mapping[str, object] | None, web_names: Set[str]) -> dict[str, str]:
+    """What each source says of the album's lineup. ``read``: its Discogs release was read whole."""
+    asked = _row_mapping(connection.execute(_ASKED, params).fetchone())
+    return {
+        "musicbrainz": _answer(album["lineup_credits"], asked["musicbrainz_asked"]),
+        "discogs": _answer(discogs is not None and discogs["given"], read or asked["discogs_lacks"]),
+        "web": _answer(web_names or any(map(web_performer, asked["web_roles"])), asked["web_asked"])}
+
+
+def _answer(lineup: object, asked: object) -> str:
+    return GIVEN if lineup else NONE if asked else NOT_ASKED
+
+
 # What the one-time fill still has waiting: the queue rows the migration itself wrote, by the queue's key.
 _FILL_PROGRESS = _active_library_cte() + """
     , fill as (
@@ -175,7 +218,8 @@ _QUEUE_AGAIN = """
 
 
 def keep_album(connection, *, library_id: int, album_key: str, bands: dict[str, dict] | None = None) -> None:
-    """Work one album out and write what changed. ``bands``: the members already read in this step, by band."""
+    """Work one album out and write what changed: who of its band is on it, and what each source says of its lineup.
+    ``bands``: the members already read in this step, by band."""
     params: dict[str, object] = {"library_id": library_id, "album_key": album_key}
     album = connection.execute(_ALBUM, params).fetchone()
     album = _row_mapping(album) if album is not None else None
@@ -185,32 +229,29 @@ def keep_album(connection, *, library_id: int, album_key: str, bands: dict[str, 
         if album["band"] not in bands:
             bands[album["band"]] = _members(connection, album["band"])
         members = bands[album["band"]]
+    release, discogs, web_names = None, None, set()
+    if album:
+        release = connection.execute(_DISCOGS_RELEASE, params).fetchone()
+        discogs = _discogs_lineup(_row_mapping(release)) if release is not None else None
+        web_names = _web_names([_row_mapping(row) for row in connection.execute(_WEB_LINEUPS, params).fetchall()])
     answers: dict[str, tuple[str, str]] = {}
     if members:
         musicbrainz = None
         if album["lineup_credits"]:
-            musicbrainz = {"roles": set(album["taken_roles"]), "ids": {
-                str(_row_mapping(row)["artist_mbid"]) for row in connection.execute(
-                    "select artist_mbid::text as artist_mbid from integration.musicbrainz_release_performers"
-                    " where release_mbid = %(release)s::uuid", {"release": album["release_mbid"]}).fetchall()}}
-
-        def discogs():
-            release = connection.execute(_DISCOGS_RELEASE, params).fetchone()
-            if release is None:
-                return None
-            release = _row_mapping(release)
-            return discogs_lineup(release_credits(release), tracks=len(release["tracks"] or []))
-
-        def web_names():
-            return {name_match_key(str(person.get("name") or ""))
-                    for row in connection.execute(_WEB_LINEUPS, params).fetchall()
-                    for person in _row_mapping(row)["lineup"] if isinstance(person, Mapping)} or None
-
+            performers = [_row_mapping(row) for row in connection.execute(
+                _PERFORMERS, {"release": album["release_mbid"]}).fetchall()]
+            musicbrainz = {"roles": set(album["taken_roles"]),
+                           "ids": {str(performer["artist_mbid"]) for performer in performers},
+                           "lineup": {str(performer["artist_mbid"]) for performer in performers
+                                      if in_lineup(performer, int(performer["tracks"]))}}
         answers = presences(members, musicbrainz=musicbrainz, discogs=discogs, web_names=web_names,
                             year=album["year"])
     connection.execute(_STORE, {**params, "members": list(answers),
                                 "states": [state for state, _source in answers.values()],
                                 "sources": [source for _state, source in answers.values()]})
+    if album:
+        connection.execute(_STORE_SOURCES, {**params, **_source_answers(
+            connection, album, params, read=release is not None, discogs=discogs, web_names=web_names)})
 
 
 def _members(connection, band: object) -> dict[str, dict[str, object]]:
@@ -218,16 +259,15 @@ def _members(connection, band: object) -> dict[str, dict[str, object]]:
     "spans"}``, with the ids and names of every other name of the same person and their one-of-a-band roles."""
     rows = [_row_mapping(row) for row in connection.execute(
         _MEMBERS, {"band": str(band), "guest": sorted(GUEST_ATTRIBUTES), "limit": MAX_BAND_MEMBERS}).fetchall()]
-    members = {str(row["person"]): {"mbids": {str(row["person"])}, "discogs_ids": set(), "names": set(),
-                                    "roles": member_roles([attribute for given in row["attributes"] for attribute in given]),
-                                    "spans": row["spans"]}
-               for row in rows}
+    members = {}
+    for row in rows:
+        attributes = [attribute for given in row["attributes"] for attribute in given]
+        members[str(row["person"])] = {
+            "mbids": {str(row["person"])}, "discogs_ids": set(), "names": set(), "spans": row["spans"],
+            "roles": member_roles(attributes), "held": held_roles(attributes)}
     if not members:
         return {}
-    # A band may have two keyboard players at once: the role is one member's own only when one member has it.
-    if sum("keyboards" in member["roles"] for member in members.values()) > 1:
-        for member in members.values():
-            member["roles"].discard("keyboards")
+    keep_own_roles(members)
     for row in map(_row_mapping, connection.execute(_SAME_PERSON, {"persons": list(members)}).fetchall()):
         member = members[str(row["person"])]
         member["mbids"].add(str(row["mbid"]))
@@ -258,6 +298,15 @@ _ALBUM = """
     left join integration.musicbrainz_family_artists remote
       on remote.mbid = coalesce(identities.artist_mbid, matches.artist_mbid)
     where albums.library_id = %(library_id)s and albums.album_key = %(album_key)s
+"""
+
+# Who the release credits, each with how many tracks the release has (its stored track list, by its key).
+_PERFORMERS = """
+    select performers.artist_mbid::text as artist_mbid, performers.guest, performers.track_count, total.tracks
+    from integration.musicbrainz_release_performers performers
+    cross join (select count(*) as tracks from integration.musicbrainz_release_recordings tracks
+                where tracks.release_mbid = %(release)s::uuid) total
+    where performers.release_mbid = %(release)s::uuid
 """
 
 # A membership is on the band's page (backward) or on the member's (forward); a guest's is none.
@@ -296,24 +345,83 @@ _SAME_PERSON = """
       on artist.mbid = every.mbid or artist.merged_into = every.mbid
 """
 
-# The album's Discogs release with its stored credits (0405): its matched edition, else the release its artist's or
-# its own Discogs lookup found. Keyed reads; a release stored before credits were kept says nothing.
+_DISCOGS_RELEASE_ID = f"""coalesce({discogs_release_id_sql("albums")},
+      (select edition.discogs_release_id from library.local_album_discogs_editions edition
+       where edition.library_id = albums.library_id and edition.album_key = albums.album_key
+         and edition.state = 'matched'))"""
+
+# The album's Discogs release with its stored credits (0405), the one Album Details shows: the release its artist's or
+# its own Discogs lookup found, else its matched edition. Keyed reads; a release stored before credits were kept says
+# nothing.
 _DISCOGS_RELEASE = """
     select releases.extraartists, releases.tracks
     from library.local_albums albums
-    join integration.discogs_releases releases on releases.id = coalesce(
-      (select edition.discogs_release_id from library.local_album_discogs_editions edition
-       where edition.library_id = albums.library_id and edition.album_key = albums.album_key
-         and edition.state = 'matched'),
-      """ + discogs_release_id_sql("albums") + """)
+    join integration.discogs_releases releases on releases.id = """ + _DISCOGS_RELEASE_ID + """
     where albums.library_id = %(library_id)s and albums.album_key = %(album_key)s and releases.details_version >= 1
 """
 
-# Only a page whose track list is proven to be this album's speaks for its lineup.
+# Only a page whose track list is proven to be this album's speaks for its lineup, and none the library owner refused.
 _WEB_LINEUPS = """
     select lineup from library.web_release_pages
-    where library_id = %(library_id)s and album_key = %(album_key)s and proves_album
+    where library_id = %(library_id)s and album_key = %(album_key)s and proves_album and rejected_at is null
       and jsonb_array_length(lineup) > 0
+"""
+
+# Which sources have answered for the album, so that their silence means they have no lineup; whatever waits, was never
+# asked or failed has not. Keyed reads only.
+# MusicBrainz: the album's release was read, or its search ended without the album (or without its artist). A copy, a
+# search cut short and an album known only by its release group are not answered.
+# Discogs: every release of the title was compared and none is the album (0537); one that is the album is read in
+# _DISCOGS_RELEASE. The web: the research question about the album has its last answer, or a free step found its page.
+# ``web_roles``: the roles of the people pages credit on the album, from pages that list this very album.
+_ASKED = f"""
+    select coalesce(case decided.state when 'release' then exists (
+                      select 1 from integration.musicbrainz_release_performer_reads reads
+                      where reads.release_mbid = decided.release_mbid)
+                    when 'unresolved' then decided.diagnostic in (
+                      'no_title_match', 'tracks_differ', 'title_only', 'artist_differs')
+                    when 'release_group' then false
+                    else exists (select 1 from library.local_artist_musicbrainz_matches matches
+                                 where matches.library_id = albums.library_id
+                                   and matches.local_artist_id = albums.artist_id and matches.state = 'not_found') end,
+                    false) as musicbrainz_asked,
+           {_DISCOGS_RELEASE_ID} is null and exists (
+             select 1 from library.local_album_discogs_editions edition
+             where edition.library_id = albums.library_id and edition.album_key = albums.album_key
+               and edition.discogs_lacks is not null and not edition.search_outdated) as discogs_lacks,
+           not exists (select 1 from library.research_queue waiting
+                       where waiting.library_id = albums.library_id and waiting.album_key = albums.album_key
+                         and waiting.subject_kind = 'album' and waiting.priority > 0)
+             and (exists (select 1 from library.research_answers answers
+                          where answers.library_id = albums.library_id and answers.album_key = albums.album_key
+                            and answers.subject_kind = 'album' and answers.is_current and answers.about = 'album'
+                            and not answers.second_opinion_due
+                            and (answers.verdict in ('same', 'not_same') or answers.round >= 2
+                                 and answers.later_looked_at is not null))
+                  or exists (select 1 from library.web_release_pages pages
+                             where pages.library_id = albums.library_id and pages.album_key = albums.album_key
+                               and pages.proves_album and pages.rejected_at is null)) as web_asked,
+           array(select distinct facts.role from library.web_facts facts
+                 where facts.library_id = albums.library_id and facts.album_key = albums.album_key
+                   and facts.field = 'person' and facts.confidence = 'high'
+                   and not exists (select 1 from library.web_release_pages refused
+                                   where refused.library_id = facts.library_id and refused.album_key = facts.album_key
+                                     and md5(refused.url) = md5(facts.url) and refused.rejected_at is not null))
+             as web_roles
+    from library.local_albums albums
+    left join library.local_album_musicbrainz_releases decided
+      on decided.library_id = albums.library_id and decided.album_key = albums.album_key
+    where albums.library_id = %(library_id)s and albums.album_key = %(album_key)s
+"""
+
+_STORE_SOURCES = """
+    insert into library.album_lineup_sources (library_id, album_key, musicbrainz, discogs, web)
+    select albums.library_id, albums.album_key, %(musicbrainz)s, %(discogs)s, %(web)s from library.local_albums albums
+    where albums.library_id = %(library_id)s and albums.album_key = %(album_key)s
+    on conflict (library_id, album_key) do update
+    set musicbrainz = excluded.musicbrainz, discogs = excluded.discogs, web = excluded.web
+    where (album_lineup_sources.musicbrainz, album_lineup_sources.discogs, album_lineup_sources.web)
+      is distinct from (excluded.musicbrainz, excluded.discogs, excluded.web)
 """
 
 _STORE = """

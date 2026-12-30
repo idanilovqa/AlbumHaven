@@ -42,7 +42,7 @@ def test_a_downloaded_cover_records_its_provider_per_file():
     assert len(connection.calls) == 1
     sql, params = connection.calls[0]
     assert "local_cover_provenance_record" in sql and "on conflict (library_id, path) do update" in sql
-    assert params == (1, "/music/Album/cover.jpg", "discogs", "Discogs", TASK, "c1", None)
+    assert params == (1, "/music/Album/cover.jpg", "discogs", "Discogs", TASK, "c1", None, None)
 
 
 class RoundTripConnection(Connection):
@@ -54,9 +54,9 @@ class RoundTripConnection(Connection):
 
     def execute(self, sql, params=()):
         if "local_cover_provenance_record" in sql:
-            library_id, path, source, label, _task, _candidate, album_url = params
+            library_id, path, source, label, _task, _candidate, album_url, edition = params
             self.table[(library_id, path)] = {
-                "path": path, "source": source, "source_label": label, "album_url": album_url,
+                "path": path, "source": source, "source_label": label, "album_url": album_url, "edition": edition,
             }
             self.rows = []
         else:
@@ -76,7 +76,7 @@ def test_a_downloaded_covers_album_page_round_trips_and_older_rows_keep_none():
             "/music/Album/cover.jpg": {"source": "apple", "source_label": "Apple Music",
                                        "album_url": " https://music.apple.com/us/album/test/1 "},
             "/music/Album/cover-2.jpg": {"source": "deezer", "album_url": "javascript:alert(1)"},
-            "/music/Album/cover-3.jpg": {"source": "discogs"},
+            "/music/Album/cover-3.jpg": {"source": "discogs", "edition": "1993, Japan"},
         },
         connect=lambda _url: connection,
     )
@@ -89,7 +89,7 @@ def test_a_downloaded_covers_album_page_round_trips_and_older_rows_keep_none():
         "/music/Album/cover.jpg": {"source": "apple", "source_label": "Apple Music",
                                    "album_url": "https://music.apple.com/us/album/test/1"},
         "/music/Album/cover-2.jpg": {"source": "deezer", "source_label": ""},
-        "/music/Album/cover-3.jpg": {"source": "discogs", "source_label": ""},
+        "/music/Album/cover-3.jpg": {"source": "discogs", "source_label": "", "edition": "1993, Japan"},
     }
 
 

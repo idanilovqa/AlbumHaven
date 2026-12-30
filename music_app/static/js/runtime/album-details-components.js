@@ -147,6 +147,7 @@ function resolveAlbumDetailsCoverSlots(source) {
     ...(slot?.kind ? { kind: String(slot.kind) } : {}),
     ...(slot?.source ? { source: String(slot.source) } : {}),
     ...(slot?.album_url ? { albumUrl: String(slot.album_url) } : {}),
+    ...(slot?.edition ? { edition: String(slot.edition) } : {}),
     imageUrl: String(slot?.imageUrl || slot?.image_url || ''),
     // The picture Cover Look Up's card already decoded for this file, right after it was saved.
     ...(slot?.previewUrl || slot?.preview_url ? { previewUrl: String(slot.previewUrl || slot.preview_url) } : {}),
@@ -1060,21 +1061,6 @@ function buildAlbumDetailsBonusDiscHtml(album, { inline = false } = {}) {
     : `<div class="album-details-series" data-album-details-bonus-disc><div class="section-split-label">Bonus disc of</div><span class="album-details-series__names">${text}</span></div>`;
 }
 
-// The label of the album's Discogs release, each a link to its Discogs page, in the Series lines' shape.
-function buildAlbumDetailsLabelsHtml(album, { inline = false } = {}) {
-  const labels = (Array.isArray(album?.discogs_labels) ? album.discogs_labels : []).filter((label) => label?.name);
-  if (!labels.length) return '';
-  const names = labels.map((label) => {
-    const name = [label.name, label.catno].filter(Boolean).join(' · ');
-    return ButtonComponent.renderExternalServiceLink({ service: 'discogs', href: `https://www.discogs.com/label/${label.id}`, subject: name, text: name })
-      || `<span>${escapeHtml(name)}</span>`;
-  }).join('');
-  const title = labels.length === 1 ? 'Label' : 'Labels';
-  return inline
-    ? `<div class="album-details-series album-details-series--inline" data-album-details-labels><span class="album-details-series__label">${title}:</span> <span class="album-details-series__names">${names}</span></div>`
-    : `<div class="album-details-series" data-album-details-labels><div class="section-split-label">${title}</div><span class="album-details-series__names">${names}</span></div>`;
-}
-
 // What this album could add to MusicBrainz, for whoever prepares its edits (Delivery 8).
 function buildAlbumDetailsContributeHtml(album) {
   const button = typeof buildContributionButtonHtml === 'function' ? buildContributionButtonHtml('album_key', album?.key) : '';
@@ -1083,13 +1069,58 @@ function buildAlbumDetailsContributeHtml(album) {
 
 // Web: under the cover. Phone: below the track table; the header never grows.
 function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
-  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc], #track-modal [data-album-details-labels], #track-modal [data-album-details-contribute]')
+  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc], #track-modal [data-album-details-contribute]')
     .forEach((block) => block.remove());
   const html = buildAlbumDetailsBonusDiscHtml(album, { inline: !mobile }) + buildAlbumDetailsSeriesHtml(album, { inline: !mobile })
-    + buildAlbumDetailsLabelsHtml(album, { inline: !mobile }) + buildAlbumDetailsContributeHtml(album);
+    + buildAlbumDetailsContributeHtml(album);
   if (!html) return;
   if (mobile) list?.insertAdjacentHTML('afterend', html);
   else cover?.insertAdjacentHTML('beforeend', html);
+}
+
+// What is known of the album besides its tracks (services/album_details_facts.py), in this order.
+const ALBUM_DETAILS_FACTS = Object.freeze([['lineup', 'Lineup'], ['guests', 'Guests'], ['credits', 'Credits'],
+  ['did_you_know', 'Did you know'], ['release', 'Release']]);
+const ALBUM_DETAILS_FACT_LINES = 8;
+
+// Each section in the Series lines' shape; a longer list folds the rest, and trivia is one closed fold.
+function buildAlbumDetailsFactsHtml(album, { inline = false } = {}) {
+  const line = (item) => {
+    const source = buildAlbumServiceLinkHtml(item);
+    return `<span class="album-details-series__link">${escapeHtml(item.text)}</span>${source && `<span class="album-details-facts__source">${source}</span>`}`;
+  };
+  const fold = (className, summaryHtml, items) => buildCompactDataTableDisclosure({
+    className: `musicbrainz-info__more ${className}`, summaryHtml, contentHtml: items.map(line).join('') });
+  return ALBUM_DETAILS_FACTS.map(([key, name]) => {
+    const items = album?.facts?.[key] || [];
+    if (!items.length) return '';
+    const folded = key === 'did_you_know';
+    const label = inline ? `<span class="album-details-series__label">${name}${folded ? '' : ':'}</span>`
+      : `<span class="section-split-label">${name}</span>`;
+    const rest = items.slice(ALBUM_DETAILS_FACT_LINES);
+    const body = folded ? fold('album-details-facts__fold', label, items)
+      : `${label}<span class="album-details-series__names">${items.slice(0, ALBUM_DETAILS_FACT_LINES).map(line).join('')}${rest.length ? fold('album-details-facts__more', `${rest.length} more`, rest) : ''}</span>`;
+    return `<div class="album-details-series" data-album-details-fact="${key}">${body}</div>`;
+  }).join('');
+}
+
+// Below the tracks, and last there: in the track list on the web, which scrolls by itself, after it on a phone. A
+// re-render with the same facts puts the same block back, so a fold the user opened stays open.
+let albumDetailsFacts = { shown: '', block: null };
+function syncAlbumDetailsFacts(album, { list, mobile } = {}) {
+  const html = buildAlbumDetailsFactsHtml(album, { inline: !mobile });
+  const shown = html && JSON.stringify([album.key, mobile, html]);
+  if (shown !== albumDetailsFacts.shown) {
+    albumDetailsFacts.block?.remove();
+    albumDetailsFacts = { shown, block: html ? document.createElement('div') : null };
+    if (html) {
+      albumDetailsFacts.block.className = `album-details-facts${mobile ? '' : ' album-details-facts--columns'}`;
+      albumDetailsFacts.block.innerHTML = html;
+    }
+  }
+  const { block } = albumDetailsFacts;
+  const place = mobile ? list?.parentElement : list;
+  if (block && place && place.lastElementChild !== block) place.append(block);
 }
 
 // Phone: the album's genres under the cover, in Centered cover under the album's text there (every one that fits,
@@ -1222,7 +1253,9 @@ function syncMobileAlbumComposition(album) {
   }
   // Here rather than at render time: album details render before the phone page is presented,
   // and this also runs after presentation and on every breakpoint change (approved 1B / 4A).
-  syncAlbumDetailsSeries(album, { cover, list: document.getElementById('track-modal-list'), mobile });
+  const list = document.getElementById('track-modal-list');
+  syncAlbumDetailsSeries(album, { cover, list, mobile });
+  syncAlbumDetailsFacts(album, { list, mobile });
   syncAlbumDetailsGenres(album, { host: inline && layout === 'editorial_canvas' ? overview : cover, mobile });
   if (typeof fitMetadataPillLists === 'function') fitMetadataPillLists(overlay);
   if (mobile) {

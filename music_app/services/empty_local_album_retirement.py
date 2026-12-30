@@ -34,6 +34,15 @@ ALBUM_CHILD_TABLES = frozenset(
         "library.local_album_cover_candidate_snapshots",
         "library.cover_lookup_pasted_images",
         "library.album_cover_save_orders",
+        # What the app found out about the album's cover and its other editions (0700, 0703), looked at anew for a successor.
+        "library.album_cover_states",
+        "library.album_cover_pictures",
+        # The covers the app changed by itself on this album (0722): a record of this row's cover, which goes with it.
+        "library.album_cover_changes",
+        "library.album_cover_verdicts",
+        "library.album_cover_pair_verdicts",
+        "library.album_edition_checks",
+        "library.album_edition_pictures",
         # What the album could contribute to MusicBrainz (Delivery 8), remade from its answers.
         "library.musicbrainz_contribution_items",
         # Derived from the album's own saved cover selection (0381); it goes with the album.
@@ -286,6 +295,13 @@ CARRIED_TABLES = (
                  when=f"(held.state <> 'waiting' or held.free_signature is not null) and (not vacated.joined or {_most_files_asked('album_asked_at')})"),
     CarriedTable("library.genre_gaps", copied=("lacks", "found_at", "asked_at"), gives_way="own.asked_at is null",
                  when=f"held.asked_at is not null and (not vacated.joined or {_most_files_asked('genre_asked_at')})"),
+    # An answer names the pictures and the album it is about, so it says nothing wrong of an album with other files or names.
+    CarriedTable("library.album_cover_verdicts", keys=("md5({}signature)",), copied=(
+        "signature", "names_signature", "same_album", "verdict", "reason", "marked", "nothing_against", "second_opinion_due",
+        "provider", "model", "judged_at", "weighed_hint", "clearly_wrong", "paper_strip", "second_look", "seen", "reread_at")),
+    CarriedTable("library.album_cover_pair_verdicts", keys=("md5({}first_signature)", "md5({}second_signature)"), copied=(
+        "first_signature", "second_signature", "names_signature", "same_album", "verdict", "original", "cleaner", "reason",
+        "second_opinion_due", "question_version", "provider", "model", "judged_at", "paper_strip")),
 )
 
 

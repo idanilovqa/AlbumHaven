@@ -84,12 +84,18 @@ UNCLEAR_RECORDING_REASONS = ("title_conflict", "length_conflict", "credit_confli
                              "recording_missing", "provider_exhausted")
 # The album's lookup finished and neither MusicBrainz nor Discogs gives it a type; 0600 stores and marks it.
 UNKNOWN_TYPE_LABEL = "MBID: Unknown album type"
+# MusicBrainz, Discogs and the web were each asked about the album and none names a performer on it but guests; 0626
+# keeps that per album and marks it. A source not asked yet says nothing.
+LINEUP_UNKNOWN_LABEL = "MBID: Lineup unknown"
+# The cover check found it wrong, did not replace it and suggests another (0716). One chosen in the app is told by itself.
+WRONG_COVER_LABEL = "Cover looks wrong"
 LABELS = frozenset({MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
                     ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
                     BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL, LACKS_ALBUM_LABEL, LACKS_EDITION_LABEL,
-                    MATCH_NOT_CONFIRMED_LABEL, UNCLEAR_RECORDINGS_LABEL, UNKNOWN_TYPE_LABEL})
+                    MATCH_NOT_CONFIRMED_LABEL, UNCLEAR_RECORDINGS_LABEL, UNKNOWN_TYPE_LABEL, WRONG_COVER_LABEL,
+                    LINEUP_UNKNOWN_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
@@ -97,11 +103,15 @@ _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz
                  "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
                  "musicbrainz_one_file", "musicbrainz_edition_missing", "musicbrainz_edition_parts",
                  "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions", "discogs_lacks", "musicbrainz_research",
-                 "musicbrainz_web_facts", "musicbrainz_web_match", "musicbrainz_link", "musicbrainz_unclear_recordings")
+                 "musicbrainz_web_facts", "musicbrainz_web_match", "musicbrainz_link", "musicbrainz_unclear_recordings",
+                 "cover_doubt")
 # Whether a persisted index item (``item``) carries a label or a label's field, as ``label_item`` wrote them.
 ITEM_LABELLED_SQL = """(item ?| %(musicbrainz_label_fields)s::text[]
       or item -> 'problem_reasons' ?| %(musicbrainz_labels)s::text[])"""
-ITEM_LABELLED_PARAMETERS = {"musicbrainz_label_fields": list(_LABEL_FIELDS),
+# The link an album without a certain match offers, and the key it is sent with, are no label: the page keeps both from
+# the album's row, so its detail needs no read for them.
+_LINK_FIELDS = frozenset({"musicbrainz_album_key", "musicbrainz_link"})
+ITEM_LABELLED_PARAMETERS = {"musicbrainz_label_fields": [field for field in _LABEL_FIELDS if field not in _LINK_FIELDS],
                             "musicbrainz_labels": sorted({*LABELS, *RETIRED_LABELS})}
 _CORRECTION_FIELDS = ("correction_count", "auto_count", "review_count", "review_whole")
 
@@ -409,6 +419,13 @@ _BONUS_DISC_OF_SQL = """
 """
 
 # An album's labels, each read by key (0191's flag index, 0288's, 0196's and 0259's primary keys).
+# The cover the album shows was found wrong and another is suggested for it (its state row's primary key, 0716 marks
+# it). A cover the check is only not sure about is no problem here: its answer stays with the cover's state.
+_WRONG_COVER_SQL = """
+    select coalesce(covers.suggested_because, '') as reason
+    from library.album_cover_states covers
+    where covers.album_id = albums.id and not library.cover_is_chosen(albums.metadata)
+      and coalesce(covers.suggested_over = library.shown_cover_key(albums.cover_path, albums.metadata), false)"""
 # The album's decided release or its Discogs release (a found lookup, a kept fallback) is a rare edition, with the
 # releases the matcher suggests for the album in rank order (0427's primary key). Primary-key and per-album lookups
 # only (0450 marks the album when any of them changes, 0430 when its suggestions do).
@@ -577,6 +594,12 @@ _UNCLEAR_RECORDINGS_SQL = f"""
       having count(*) > 0
 """
 
+# By the row's key.
+_LINEUP_UNKNOWN_SQL = """
+      select 1 from library.album_lineup_sources lineup
+      where lineup.library_id = albums.library_id and lineup.album_key = albums.album_key and lineup.unknown
+"""
+
 _ALBUM_LABELS_ROW_SQL = f"""
     select albums.id as album_id, albums.album_key, albums.title as album_title, albums.release_year as year,
            albums.cover_path, artists.id as local_artist_id, artists.name as artist_name,
@@ -652,6 +675,10 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(unknown_type)s::text, 5 from library.local_album_types types
                where types.album_id = albums.id and types.album_type = 'unknown'
+               union
+               select %(wrong_cover)s::text, 6 where wrong_cover.reason is not null
+               union
+               select %(lineup_unknown)s::text, 7 where exists ({_LINEUP_UNKNOWN_SQL})
              ) found group by found.label order by min(found.position)) as labels,
            undecided.evidence as artist_undecided, unlinked.suggestions as unlinked_suggestions,
            gaps.release_mbid as gaps_release_mbid, gaps.missing_tracks, gaps.missing_discs, bonus.main as bonus_disc_of,
@@ -675,6 +702,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
                    where groups.library_id = albums.library_id and groups.album_key = albums.album_key
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole,
+           wrong_cover.reason as cover_doubt,
            remote_lengths.rows as remote_length_rows, remote_lengths.total as remote_length_total,
            exists (select 1 from library.musicbrainz_contribution_flags flags
                    where flags.library_id = albums.library_id and flags.album_key = albums.album_key
@@ -702,6 +730,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_BONUS_DISC_OF_SQL}) bonus on true
     left join lateral ({_TRACKS_TO_COMBINE_SQL}) combined on true
     left join lateral ({_RARE_EDITION_SQL}) rare on true
+    left join lateral ({_WRONG_COVER_SQL}) wrong_cover on true
     left join lateral ({_ONE_FILE_SQL}) one_file on true
     left join lateral ({_EDITION_MISSING_SQL}) edition_missing on true
     left join lateral ({_EDITION_PARTS_SQL}) edition_parts on true
@@ -735,6 +764,7 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists ({_BONUS_DISC_OF_SQL})
       or exists ({_TRACKS_TO_COMBINE_SQL})
       or exists ({_RARE_EDITION_SQL})
+      or exists ({_WRONG_COVER_SQL})
       or exists ({_ONE_FILE_SQL})
       or exists ({_EDITION_MISSING_SQL})
       or exists ({_EDITION_PARTS_SQL})
@@ -743,6 +773,7 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists ({_RESEARCH_SQL})
       or exists ({_WEB_MATCH_SQL})
       or exists ({_UNCLEAR_RECORDINGS_SQL})
+      or exists ({_LINEUP_UNKNOWN_SQL})
       or exists (select 1 from library.local_album_types types
                  where types.album_id = albums.id and types.album_type = 'unknown'))
 """
@@ -766,7 +797,9 @@ LABEL_PARAMETERS = {"not_found": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, "extra": EXT
                     "bonus_disc": BONUS_DISC_LABEL, "lengths_differ": LENGTHS_DIFFER_LABEL,
                     "lacks_album": LACKS_ALBUM_LABEL, "lacks_edition": LACKS_EDITION_LABEL,
                     "match_not_confirmed": MATCH_NOT_CONFIRMED_LABEL,
-                    "unclear": UNCLEAR_RECORDINGS_LABEL, "unknown_type": UNKNOWN_TYPE_LABEL}
+                    "unclear": UNCLEAR_RECORDINGS_LABEL, "unknown_type": UNKNOWN_TYPE_LABEL,
+                    "wrong_cover": WRONG_COVER_LABEL,
+                    "lineup_unknown": LINEUP_UNKNOWN_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:
@@ -893,8 +926,10 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
     into, its tracks repeating one title and one length, and its tracks several files hold as parts; each with the
     release's MusicBrainz page; the album whose edition holds it as a bonus disc; and the releases suggested in place
     of a rare edition; what album research said when it could not settle the album; and the web page that proves it with
-    a difference; and how the album stands with a page its owner gives."""
+    a difference; how the album stands with a page its owner gives; and what the cover check doubts."""
     details: dict[str, object] = {}
+    if doubt := album.get("cover_doubt"):
+        details["cover_doubt"] = str(doubt)
     if gaps := edition_gaps(album):
         details["musicbrainz_edition_gaps"] = gaps
     for field, prefix in (("musicbrainz_edition_mapping", "mapping"), ("musicbrainz_copied_lengths", "copied"),

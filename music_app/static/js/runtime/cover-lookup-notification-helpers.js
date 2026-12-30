@@ -16,7 +16,8 @@ function formatCoverLookupTaskElapsedLabel(task, nowMs = Date.now()) {
   const status = String(task?.status || '').trim();
   const isActive = ['pending', 'running'].includes(status);
   const isTerminal = isCoverLookupTaskCompleted(task);
-  if (!isActive && !isTerminal) return '';
+  // A cover that looks wrong is told at once: there was no lookup to time.
+  if ((!isActive && !isTerminal) || task.result_kind === 'wrong-cover') return '';
 
   const startedAtMs = Date.parse(String(task?.created_at || '').trim());
   if (!Number.isFinite(startedAtMs)) return '';

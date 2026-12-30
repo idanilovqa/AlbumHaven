@@ -415,12 +415,81 @@ test('a Problematic Files album with one thing to contribute opens it, one with 
     'GET /api/contributions/about?album_key=none': { body: { items: [] } },
   });
   const { log } = context;
+  const shown = [];
   for (const key of ['one', 'more', 'none']) {
     assert.equal(context.handleContributionEvent(click({ 'data-contribute': 'album_key', 'data-contribute-value': key })), true);
     await settle();
+    shown.push(text(context.els.detail.innerHTML));
   }
+  assert.match(shown[0], /Tide 4 Lantern Choir .*Title /);
+  assert.match(shown[1], /Tide 4.*Tide 5/);
+  assert.match(shown[2], /Show everything Nothing to add or fix on MusicBrainz here\./);
   assert.deepEqual(log.dialogs, [], 'no window opens over Settings');
-  assert.deepEqual(log.toasts, ['Nothing to add or fix on MusicBrainz here.']);
+  assert.deepEqual(log.toasts, []);
+});
+
+test('from Problematic Files the tab is on screen at the click, before the server has answered anything', async () => {
+  const answers = {};
+  const waits = (name) => () => new Promise((resolve) => { answers[name] = resolve; });
+  const context = loadContext({
+    'GET /api/contributions/about?album_key=one': waits('about'),
+    'GET /api/contributions/4': waits('item'),
+    'GET /api/contributions?view=open': { body: { items: [row(1)], next: null, counts: { add_release: 1 }, most_counted: 1000 } },
+  });
+  const { log, els, state } = context;
+  const requests = () => log.requests.map(([key]) => key);
+  state.utility.activeTab = 'problematic-files';
+  context.setUtilityActiveTab = (tab) => { state.utility.activeTab = tab; return tab; };
+  context.renderUtilityModalContent = () => context.renderUtilityContributions();
+  context.handleContributionEvent(click({ 'data-contribute': 'album_key', 'data-contribute-value': 'one' }));
+  // Nothing was awaited: this is what the click itself drew.
+  assert.equal(state.utility.activeTab, 'contributions');
+  assert.match(text(els.detail.innerHTML), /MusicBrainz editor .*Show everything Loading…/);
+  answers.about({ body: { items: [row(4)] } });
+  await settle();
+  assert.match(text(els.detail.innerHTML), /Tide 4 Lantern Choir .*Loading…/);
+  assert.deepEqual(requests(), ['GET /api/contributions/about?album_key=one', 'GET /api/contributions/4'], 'the whole list is not read behind it');
+  answers.item({ body: { ...row(4), chosen_fields: null, draft: RELEASE_DRAFT } });
+  await settle();
+  assert.match(els.detail.innerHTML, /value="Quiet Tide"/);
+  context.handleContributionEvent(click({ 'data-contribution-back': '1' }));
+  await settle();
+  assert.match(text(els.detail.innerHTML), /Tide 1/);
+  assert.equal(requests().at(-1), 'GET /api/contributions?view=open');
+});
+
+test('an album whose contributions cannot be read says so in the tab and is asked for again, and a late answer takes no view over', async () => {
+  let answer = { status: 503, body: { detail: 'Unavailable.' } };
+  let release;
+  const context = loadContext({
+    'GET /api/contributions?view=open': { body: { items: [row(1), row(2)], next: null, counts: { add_release: 2 }, most_counted: 1000 } },
+    'GET /api/contributions/about?album_key=one': () => answer,
+    'GET /api/contributions/about?album_key=late': () => new Promise((resolve) => { release = resolve; }),
+  });
+  const { els, state } = context;
+  await context.loadUtilityContributions();
+  await context.openContributionsAbout('album_key', 'one');
+  assert.match(text(els.detail.innerHTML), /Unavailable\. Try again/);
+  assert.doesNotMatch(text(els.detail.innerHTML), /Nothing to add|Loading/);
+  answer = { body: { items: [row(4), row(5)] } };
+  context.handleContributionEvent(click({ 'data-contributions-retry': '1' }));
+  await settle();
+  assert.match(text(els.detail.innerHTML), /Tide 4.*Tide 5/);
+
+  void context.openContributionsAbout('album_key', 'late');
+  context.handleContributionEvent(click({ 'data-contributions-all': '1' }));
+  release({ body: { items: [row(6)] } });
+  await settle();
+  assert.match(text(els.detail.innerHTML), /Tide 1.*Tide 2/, 'the whole list, which the user chose since');
+
+  // Another tab was chosen while it was read: it stays, and the rows wait in their own.
+  void context.openContributionsAbout('album_key', 'late');
+  state.utility.activeTab = 'appearance';
+  els.detail.innerHTML = 'Appearance';
+  release({ body: { items: [row(6)] } });
+  await settle();
+  assert.equal(els.detail.innerHTML, 'Appearance');
+  assert.equal(state.utility.activeTab, 'appearance');
 });
 
 // The review takes the list's place in Settings.

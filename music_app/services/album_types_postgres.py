@@ -38,13 +38,18 @@ _TYPES_SQL = _active_library_cte() + """
      and albums.album_key = any(%(album_keys)s::text[])
     join library.local_album_types types on types.album_id = albums.id;
 """
+# The same row as a column of Album Details' one statement (``_album_musicbrainz_detail``), beside its ``album``.
+ALBUM_TYPE_COLUMN = """(
+      select jsonb_build_object('album_type', types.album_type, 'release_key', types.release_key, 'source', types.source)
+      from library.local_album_types types where types.album_id = album.id)"""
 
 
 def _database_url(config: Mapping[str, object]) -> str:
     return str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
 
 
-def _type_fields(row: Mapping[str, object]) -> dict[str, object]:
+def type_fields(row: Mapping[str, object]) -> dict[str, object]:
+    """What a payload says of an album's stored type (``album_type``, ``release_key``, ``source``)."""
     fields = {"type_key": row["album_type"], "release_key": row["release_key"]}
     return {**fields, "type_chosen": True} if row["source"] == "user" else fields
 
@@ -90,7 +95,7 @@ def project_album_types(config: Mapping[str, object], payload: object, *,
         with (connect or pooled_connection)(database_url) as connection:
             types = {}
             if albums:
-                types = {str(row["album_key"]): _type_fields(row) for row in map(_row_mapping, connection.execute(
+                types = {str(row["album_key"]): type_fields(row) for row in map(_row_mapping, connection.execute(
                     _TYPES_SQL, {"album_keys": sorted({str(album["key"]) for album in albums})}).fetchall())}
             keys = {name: local_inventory_identity_key(name) for name in _view_artists(payload)} if artist else {}
             layouts = read_layouts(connection, sorted(set(keys.values()))) if keys else {}
@@ -107,8 +112,8 @@ def project_album_types(config: Mapping[str, object], payload: object, *,
 
 def project_album_type(config: Mapping[str, object], album: object, *,
                        connect: Callable[[str], Any] | None = None) -> object:
-    """Add its stored type to one album's own payload (Album Details, a Problematic Files detail), with one keyed
-    read. An entry that is no album of the library, or a failed read, leaves the payload as it is."""
+    """Add its stored type to a Problematic Files detail, with one keyed read; Album Details reads it with its other
+    blocks (``ALBUM_TYPE_COLUMN``). An entry that is no album of the library, or a failed read, leaves the payload as it is."""
     key = str(album.get("key") or "") if isinstance(album, MutableMapping) else ""
     database_url = _database_url(config)
     if not key or not database_url:
@@ -120,7 +125,7 @@ def project_album_type(config: Mapping[str, object], album: object, *,
         _LOGGER.warning("An album was sent without its type (%s).", type(error).__name__)
         return album
     for row in map(_row_mapping, rows):
-        album.update(_type_fields(row))
+        album.update(type_fields(row))
     return album
 
 
@@ -147,6 +152,10 @@ _CHOOSE_SQL = """
     on conflict (album_id) do update
       set album_type = excluded.album_type, chosen_by = excluded.chosen_by, chosen_at = now();
 """
+_STORED_SQL = """
+    select album_id, album_type, release_key, source from library.local_album_types
+    where album_id = any(%(album_ids)s::bigint[]);
+"""
 
 
 def choose_album_types(config: Mapping[str, object], choices: Mapping[str, str | None], *, account_id: int,
@@ -167,5 +176,6 @@ def choose_album_types(config: Mapping[str, object], choices: Mapping[str, str |
             if chosen:
                 connection.execute(_CHOOSE_SQL, {**params, "album_ids": [album_id for album_id, _type in chosen],
                                                  "album_types": [album_type for _id, album_type in chosen]})
-            return {str(row["album_key"]): _type_fields(row)
-                    for row in map(_row_mapping, connection.execute(_TYPES_SQL, params).fetchall())}
+            stored = {row["album_id"]: type_fields(row) for row in map(_row_mapping, connection.execute(
+                _STORED_SQL, {"album_ids": list(ids.values())}).fetchall())}
+            return {key: stored[album_id] for key, album_id in ids.items() if album_id in stored}

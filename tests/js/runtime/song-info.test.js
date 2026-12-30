@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const { createInteractionCounter, measureScalePair } = require('../helpers/bounded-interaction-counter');
 
 const root = path.join(__dirname, '../../../music_app/static/js');
 const RECORDING = '11111111-1111-4111-8111-111111111111';
@@ -213,6 +214,41 @@ test('each opened song listens on its own page, so a save never reaches a song s
   assert.equal(shared.listeners, 0);
   // One for clicks, one for what is typed into the link field.
   assert.deepEqual(drawn.map((own) => own.listeners), [2, 2]);
+});
+
+// A song page names at most 100 versions. A keystroke that names a recording draws its badge, one that names none
+// clears it, and one in another field does nothing.
+test('bounded interaction: typing in the link field redraws only its own badge, however many versions the song shows', async () => {
+  await measureScalePair({ id: 'js:runtime/song-info.js#openSongInfo', small: 1, large: 100,
+    budgets: { requests: 0, domQueries: 7, domMutations: 2, nodesCreated: 1 },
+    growth: { metric: 'domQueries', largeMinusSmallMax: 0 },
+    run: async (versions) => {
+      const [version] = page().versions;
+      const shown = page({ can_review: true, version_count: versions,
+        versions: Array.from({ length: versions }, (_item, index) => ({ ...version, track_id: 100 + index, album_key: `k${index}` })) });
+      const context = loadContext({ 'GET /api/songs/7': { status: 200, body: shown } });
+      const counter = createInteractionCounter();
+      await context.openSongInfo('7');
+      const listeners = {};
+      context.dialogs[0].onMount({ firstElementChild: { addEventListener: (name, run) => { listeners[name] = run; } } });
+
+      let badge = '';
+      const open = { get innerHTML() { return badge; }, set innerHTML(html) {
+        badge = html; counter.count('domMutations'); counter.count('nodesCreated', (html.match(/<a /g) || []).length); } };
+      const field = { getAttribute: () => 'musicbrainz-recording', querySelector: () => { counter.count('domQueries'); return open; } };
+      const input = (own, value) => ({ value, matches: () => { counter.count('domQueries'); return own; },
+        closest: () => { counter.count('domQueries'); return field; } });
+      const calls = context.calls.length;
+      return counter.measure(() => {
+        listeners.input({ target: input(true, RECORDING) });
+        assert.match(badge, new RegExp(`href="https://musicbrainz.org/recording/${RECORDING}"`));
+        listeners.input({ target: input(true, 'harbour') });
+        assert.equal(badge, '');
+        listeners.input({ target: input(false, RECORDING) });
+        assert.equal(badge, '', 'another field draws nothing here');
+        counter.count('requests', context.calls.length - calls);
+      });
+    } });
 });
 
 test('an answer that arrives after its dialog was closed, or while another dialog is open, opens nothing', async () => {

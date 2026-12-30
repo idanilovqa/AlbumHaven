@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
-from music_app.services.album_one_copy_postgres import read_one_copy
+from music_app.services.album_one_copy_postgres import read_one_copy_now
 from music_app.services.album_page_requests_postgres import STILL_ASKED_SQL, drop_request
 from music_app.services.album_given_page import BY_CHOICE, BY_PASTE, FACTS_ONLY
 from music_app.services.album_research_links import artists_own
@@ -139,10 +139,7 @@ class AlbumWebPageRepository:
         copy, its song's)], as ids. ``file_count``: all files.
         Nobody who waits for the answer waits for the duplicate results: out of date, the files tell copies apart."""
         with self._connect(self._database_url) as connection:
-            row = connection.execute("select id from library.local_albums where library_id = %s and album_key = %s", (library_id, album_key)).fetchone()
-            albums = read_one_copy(connection, library_id, [row["id"]] if row else [], now=datetime.now(timezone.utc),
-                                   waiting_since={}, refresh_failed=True)
-        album = next(iter(albums.values()), {"tracks": [], "copies": [], "unpaired": []})
+            album = read_one_copy_now(connection, library_id, album_key) or {"tracks": [], "copies": [], "unpaired": []}
         return {"tracks": album["tracks"], "copies": [(track["id"], song["id"]) for track, song in album["copies"]],
                 "file_count": sum(len(album[part]) for part in ("tracks", "copies", "unpaired"))}
 

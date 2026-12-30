@@ -27,8 +27,9 @@ const CONTRIBUTION_EMPTY = { open: 'Nothing to add or fix.', submitted: 'Nothing
   applied: 'Nothing you submitted has reached MusicBrainz yet.' };
 const CONTRIBUTION_STATES = { prepared: 'Prepared', opened: 'Opened' };
 const contributions = { view: 'open', kinds: [], items: [], next: null, counts: null, mostCounted: 1000, loading: false, failed: '', load: 0, filling: null,
-  // `about`: the rows of one album or artist, shown in place of the list; `review`: the row whose review is open.
-  about: null, review: null, footer: false, searched: '' };
+  // `about`: the rows of one album or artist, shown in place of the list, and `asked` how reading them stands;
+  // `review`: the row whose review is open.
+  about: null, asked: null, review: null, footer: false, searched: '' };
 // The shortest text that narrows the list, as the server's SEARCH_FROM.
 const CONTRIBUTION_SEARCH_FROM = 2;
 const CONTRIBUTION_SEARCH_EMPTY = 'Nothing here matches the search.';
@@ -142,13 +143,14 @@ function mountContributionList(detail) {
 }
 
 function buildContributionListHtml() {
-  const { view, loading, failed, filling, about } = contributions;
+  const { view, filling, about } = contributions;
+  const { loading, failed } = about ? contributions.asked : contributions;
   const items = about || contributions.items;
   const next = about ? null : contributions.next;
   const paged = !about && typeof window !== 'undefined' && window.ProblematicFilesVirtualList;
   const body = items.length ? buildContributionTableHtml('contributions', paged ? [] : items)
-    : failed ? '' : `<div class="utility-empty-state">${loading || !contributions.counts ? 'Loading…'
-      : contributions.searched ? CONTRIBUTION_SEARCH_EMPTY : CONTRIBUTION_EMPTY[view]}</div>`;
+    : failed ? '' : `<div class="utility-empty-state">${loading || (!about && !contributions.counts) ? 'Loading…'
+      : about ? 'Nothing to add or fix on MusicBrainz here.' : contributions.searched ? CONTRIBUTION_SEARCH_EMPTY : CONTRIBUTION_EMPTY[view]}</div>`;
   return `<div class="contributions">
     ${buildUtilitySectionHeading('MusicBrainz editor')}
     <p class="utility-detail-meta">Album Haven prepares an edit and opens MusicBrainz. You check it and submit it there, with your own account.</p>
@@ -240,7 +242,8 @@ async function loadContributionPage({ more = false } = {}) {
     contributions.failed = error.message;
   }
   contributions.loading = false;
-  renderOpenContributions();
+  // A review or one album's rows shown meanwhile stay as they are, with what the user typed.
+  if (!contributions.review && !contributions.about) renderOpenContributions();
 }
 
 function loadUtilityContributions() {
@@ -559,7 +562,8 @@ function closeContributionReview() {
   const { review } = contributions;
   if (!review) return;
   contributions.review = null;
-  renderOpenContributions();
+  // The list is read once it is what the user goes back to.
+  if (contributions.counts || contributions.about || contributions.loading) renderOpenContributions(); else void loadContributionPage();
   const detail = getUtilityModalElements().detail;
   if (detail) detail.scrollTop = review.scroll;
 }
@@ -587,20 +591,29 @@ function showContributionsTab() {
   if (state.utility.activeTab === 'contributions') { renderOpenContributions(); return true; }
   if (setUtilityActiveTab('contributions') !== 'contributions') return false;
   renderUtilityModalContent();
-  if (!contributions.counts && !contributions.loading) void loadContributionPage();
   return true;
 }
 
+// The tab is on screen at the click; what the album or artist has is read by key and takes its place after.
 async function openContributionsAbout(by, value) {
-  let items;
+  const waiting = [];
+  const asked = { by, value, loading: true, failed: '' };
+  Object.assign(contributions, { about: waiting, asked, review: null });
+  if (!showContributionsTab()) { contributions.about = null; return; }
+  let items = waiting;
   try { ({ items } = await readContributions(`/api/contributions/about?${new URLSearchParams({ [by]: value })}`)); } catch (error) {
-    showToast(error.message, 'error', 3600);
+    asked.failed = error.message;
+  }
+  // The user went on to the whole list or to another album since.
+  if (contributions.about !== waiting) return;
+  asked.loading = false;
+  if (items.length === 1 && items[0].view === 'open' && state.utility.activeTab === 'contributions') {
+    contributions.about = null;
+    await openContributionReview(items[0].id, items[0]);
     return;
   }
-  if (!items.length) { showToast('Nothing to add or fix on MusicBrainz here.', 'info', 2800); return; }
-  if (items.length === 1 && items[0].view === 'open') { await openContributionReview(items[0].id, items[0]); return; }
-  Object.assign(contributions, { about: items, review: null });
-  showContributionsTab();
+  contributions.about = items;
+  renderOpenContributions();
 }
 
 // --- Clicks --------------------------------------------------------------------------------------------------------
@@ -637,7 +650,10 @@ function handleContributionEvent(event, items = contributions.about || contribut
     void openContributionsAbout(about.dataset.contribute, about.dataset.contributeValue);
     return true;
   }
-  if (target?.closest?.('[data-contributions-retry]')) { void loadContributionPage(); return true; }
+  if (target?.closest?.('[data-contributions-retry]')) {
+    if (contributions.about) void openContributionsAbout(contributions.asked.by, contributions.asked.value); else void loadContributionPage();
+    return true;
+  }
   const review = target?.closest?.('[data-contribution-review]');
   if (review) {
     const id = Number(review.dataset.contributionReview);

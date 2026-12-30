@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from music_app.services.album_copies_wait import CopiesOutOfDate
-from music_app.services.album_one_copy_postgres import keep_one_copy, mark_copies, read_one_copy
+from music_app.services.album_one_copy_postgres import keep_one_copy, mark_copies, read_one_copy, read_one_copy_now
 from music_app.services.problematic_index import queue_maintenance as _QUEUE_THE_PASS
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 
@@ -127,6 +127,27 @@ def test_the_reading_costs_one_statement_and_only_the_albums_asked_for(library):
 
         albums = read_one_copy(Counted(), row["library_id"], [row["id"], row["id"], 0], now=NOW, waiting_since={}, refresh_failed=False)
     assert list(albums) == [row["id"]] and len(statements) == 1
+
+
+def test_an_album_read_by_its_key_is_the_same_reading_in_one_statement_and_waits_for_nothing(library):
+    library.seed(*_copy(library, "2001 - Harbour"), *_copy(library, "Harbour (again)"))
+    _evaluate(library)
+    with _connect(library) as connection:
+        row = connection.execute("select id, library_id, album_key from library.local_albums where title = 'Harbour'").fetchone()
+        statements = []
+
+        class Counted:
+            def execute(self, *args):
+                statements.append(args)
+                return connection.execute(*args)
+
+        by_id = read_one_copy(connection, row["library_id"], [row["id"]], now=NOW, waiting_since={}, refresh_failed=True)[row["id"]]
+        assert read_one_copy_now(Counted(), row["library_id"], row["album_key"]) == by_id and len(statements) == 1
+        assert read_one_copy_now(connection, row["library_id"], "no such album") is None
+    with _connect(library, setup=True) as connection:
+        connection.execute("update library.album_duplicate_results_state set status = 'building'")
+    with _connect(library) as connection:
+        _once(read_one_copy_now(connection, row["library_id"], row["album_key"]))
 
 
 def _job(connection):

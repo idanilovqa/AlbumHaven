@@ -1081,3 +1081,12 @@ relation publication looks each name and connection key up through these indexes
 the albums it publishes; with fast update, every lookup also read all that was written since the last
 vacuum, so a journal replay's batches slowed until autovacuum ran. It changes no rows. Each index is locked
 exclusively until the migration commits. For rollback, the setting can stay.
+
+Migration `0904_match_changed_files_without_comparing_each_with_each.sql` makes the four
+`library.local_track_files` UPDATE triggers of 0321 and 0360 match a statement's old rows with its new ones by a
+full join. A session keeps the plan of a trigger's first call; planned for one row or none, the plain join compared
+each old row with each new one in every later statement of that session. The marks stay the same. It replaces only
+the join in the definition the database holds (the text-correction function is written whole, over the body of 0321
+alone), leaves a function
+that already matches this way as it is, and stops at one it does not recognise. It changes no rows. Rollback: the
+functions of 0321 and 0360.

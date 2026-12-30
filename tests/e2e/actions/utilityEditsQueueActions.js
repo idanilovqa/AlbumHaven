@@ -339,22 +339,23 @@ export class UtilityEditsQueueActions {
     await expect(this.utilityEditsQueueTab.manualEditRows).toHaveCount(0, { timeout: options.timeout || 30000 });
   }
 
-  // Notes every "Loading" line Settings shows on the Edits Queue tab, in each frame until the returned function is called.
+  // Notes every "Loading" line Settings shows on the Edits Queue tab, in each frame for a minute at most; the returned
+  // function gives those seen so far.
   async watchLoadingLines() {
-    const { page } = this.utilityEditsQueueTab;
+    const { page, selectors } = this.utilityEditsQueueTab;
     // parity-check: allow-read-only-measurement-evaluate -- read the words on screen frame by frame
-    const watch = await page.evaluateHandle(() => {
-      const held = { lines: new Set(), going: true };
+    const watch = await page.evaluateHandle((shownTab) => {
+      const held = { lines: new Set(), until: performance.now() + 60000 };
       const look = () => {
-        const settings = document.querySelector('#utility-modal[data-active-tab="edits-queue"]');
+        const settings = document.querySelector(shownTab);
         (settings?.innerText.match(/^.*Loading.*$/gmu) || []).forEach((line) => held.lines.add(line.trim()));
-        if (held.going) requestAnimationFrame(look);
+        if (performance.now() < held.until) requestAnimationFrame(look);
       };
       requestAnimationFrame(look);
       return held;
-    });
-    // parity-check: allow-read-only-measurement-evaluate -- end the reading above
-    return () => watch.evaluate((held) => { held.going = false; return [...held.lines]; });
+    }, selectors.shownTab);
+    // parity-check: allow-read-only-measurement-evaluate -- give what the reading above noted
+    return () => watch.evaluate((held) => [...held.lines]);
   }
 
   // The page has loaded, with no "unavailable" alert.

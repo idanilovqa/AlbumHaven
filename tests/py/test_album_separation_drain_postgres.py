@@ -124,6 +124,30 @@ def test_a_change_committed_while_a_batch_runs_stays_queued(library):  # noqa: F
         assert other["id"] in _due(connection, library_id), "the other writer's change is not lost"
 
 
+def test_a_change_committed_between_the_read_and_the_clear_stays_queued(library):  # noqa: F811
+    """The marks of an album that stays as it is are cleared without the publication locks: a write may commit after
+    the batch read them. Its mark is a row of its own, and only the marks read are cleared."""
+    setup_url, library_id, _root_id, albums = library
+    other = albums["Other 000"]
+    marks = "select count(*) as marks from library.album_separation_due where library_id = %s and album_id = %s"
+    with isolatedPostgres._connect(setup_url) as connection, isolatedPostgres._connect(setup_url) as writer:
+        written = []
+
+        def look_then_another_writer(_connection, _library, album_ids, _config):
+            assert other["id"] not in album_ids, "read as an album that can not separate"
+            writer.execute("update library.local_tracks set title = title || ' (saved)' where album_id = %s",
+                           (other["id"],))
+            writer.commit()
+            written.append(writer.execute(marks, (library_id, other["id"])).fetchone()["marks"])
+            writer.commit()
+            return set(), set()
+
+        separation.drain_batch(connection, OFF, look=look_then_another_writer)
+        assert written == [2], "the mark that was read, and the write's own"
+        assert _due(connection, library_id) == {other["id"]}, "every mark read is cleared, the write's stays"
+        assert connection.execute(marks, (library_id, other["id"])).fetchone()["marks"] == 1
+
+
 def test_a_scan_and_a_look_up_that_mark_the_same_albums_in_another_order_never_wait_for_each_other(library):  # noqa: F811
     """Each writer's transaction marks one album with its first statement and the other's with its second. A full
     rescan ended with "deadlock detected" when both wrote one row for each album."""

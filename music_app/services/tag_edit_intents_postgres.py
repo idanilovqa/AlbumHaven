@@ -318,6 +318,19 @@ class PostgresTagEditIntentRepository:
                 "paths": sorted(numbers), "numbers": _jsonb(dict(numbers)), "also_missed": also_missed}).fetchall()
         return {str(_row_mapping(row)["private_path"]) for row in rows}
 
+    def files_saved_since(self, intent_id: str) -> set[str]:
+        """The record's files that a later save took up; one that ended with its files put back does not count."""
+        with self._connect_to_database() as connection:
+            rows = connection.execute(_files_saved_since_sql(), {"intent_id": str(intent_id)}).fetchall()
+        return {str(_row_mapping(row)["path"]) for row in rows}
+
+    def exceptions_set_since(self, intent_id: str) -> dict[str, dict[str, object]]:
+        """The exception overrides of the record's files that were written after the record, by path."""
+        with self._connect_to_database() as connection:
+            rows = [_row_mapping(row) for row in connection.execute(
+                _exceptions_set_since_sql(), {"intent_id": str(intent_id)}).fetchall()]
+        return {str(row["path"]): dict(row["override_payload"] or {}) for row in rows}
+
     def _connect_to_database(self) -> Any:
         return self._connect(self._required_database_url())
 
@@ -641,6 +654,38 @@ def _files_known_at_sql() -> str:
         where files.private_path = any(%(paths)s::text[])
           and files.file_volume_id || ':' || files.file_object_id = %(numbers)s::jsonb ->> files.private_path
           and (%(also_missed)s or files.scan_cache_stale is false)
+    """
+
+
+def _files_saved_since_sql() -> str:
+    return """
+        select change ->> 'path' as path
+        from library.tag_edit_intents record
+        cross join lateral jsonb_array_elements(record.changes) change
+        where record.id = %(intent_id)s::uuid
+          and exists (
+            select 1 from library.tag_edit_intents later
+            where later.changes @> jsonb_build_array(jsonb_build_object('path', change ->> 'path'))
+              and later.created_at > record.created_at and later.id <> record.id
+              and later.status <> 'rolled_back')
+    """
+
+
+def _exceptions_set_since_sql() -> str:
+    return """
+        select change ->> 'path' as path, overrides.override_payload
+        from library.tag_edit_intents record
+        cross join lateral jsonb_array_elements(record.changes) change
+        join library.exception_overrides overrides
+          on overrides.track_key = change ->> 'path' and overrides.updated_at > record.created_at
+        join library.libraries
+          on library.libraries.id = overrides.library_id
+         and library.libraries.name = 'Local Library'
+         and library.libraries.library_kind = 'local'
+        join app.bootstrap_owners
+          on app.bootstrap_owners.account_id = library.libraries.owner_account_id
+         and app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+        where record.id = %(intent_id)s::uuid
     """
 
 

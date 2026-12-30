@@ -23,8 +23,10 @@ def reconcile_tag_edit_intents(
     mark_recovery_failed: Callable[[str, object], None],
     resolve_path: Callable[[str], Path] = Path,
     leave_files_alone: Callable[[dict[str, object], dict[str, str]], None] | None = None,
+    files_saved_since: Callable[[str], set[str]] = lambda _intent_id: set(),
 ) -> dict[str, int]:
-    """Resolve unfinished intents from real files without trusting UI state."""
+    """Resolve unfinished intents from real files without trusting UI state. A file that a later save took up
+    never gets this record's old tags back, not even where both saves asked for the same value."""
     summary = {
         "completed": 0,
         "rolled_back": 0,
@@ -94,8 +96,11 @@ def reconcile_tag_edit_intents(
             if left_alone:
                 # The save failed as a whole: its other files get their old tags back, and the record stays open.
                 old_values = _physical_values(changes, "old_values")
-                for path, states in states_by_path.items():
-                    if path not in left_alone and "requested" in states and "external" not in states:
+                put_back = [path for path, states in states_by_path.items()
+                            if path not in left_alone and "requested" in states and "external" not in states]
+                saved_since = files_saved_since(intent_id) if put_back else set()
+                for path in put_back:
+                    if path not in saved_since:
                         restore_physical_values(path, old_values[path])
                 leave_files_alone(intent, left_alone)
                 summary["left_alone"] = summary.get("left_alone", 0) + 1
@@ -133,6 +138,12 @@ def reconcile_tag_edit_intents(
                 }
                 exception_source = "old_values"
                 last_error = None
+            elif any("requested" in states_by_path[path]
+                     for path in files_saved_since(intent_id).intersection(states_by_path)):
+                resolution_status = "reconciled_external"
+                resolved_values = observed
+                exception_source = "old_values"
+                last_error = "A later save took up a file of this tag edit; its files stay as they are."
             else:
                 resolution_status = "rolled_back"
                 resolved_values = _physical_values(changes, "old_values")
@@ -161,6 +172,21 @@ def reconcile_tag_edit_intents(
             mark_recovery_failed(intent_id, exc)
             summary["failed"] += 1
     return summary
+
+
+def _newer_exception(
+    change: Mapping[str, object], *current: Mapping[str, object] | None,
+) -> dict[str, str] | None:
+    """The file's exception where it is neither the one the save found nor the one it asked for: chosen since."""
+    from music_app.services.metadata import normalize_exception_value
+
+    def values(source: Mapping[str, object]) -> dict[str, str]:
+        return {field: _text(normalize_exception_value(source.get(field)) if field == "exception_type"
+                             else source.get(field))
+                for field in ("exception_type", "custom_collection_name") if field in change["requested_values"]}
+
+    known = (values(change["old_values"]), values(change["requested_values"]))
+    return next((held for held in map(values, filter(None, current)) if held not in known), None)
 
 
 def _file_not_opened(error: BaseException) -> bool:
@@ -390,6 +416,7 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent, *, a
         intent_id = _text(intent.get("id"))
         changed_entries: dict[str, dict[str, object]] = {}
         recorded_changes = _normalized_changes(intent.get("changes"))
+        exceptions_since = repository.exceptions_set_since(intent_id) if exception_updates else {}
         for change in recorded_changes:
             path = str(change["path"])
             baseline_entry = file_cache.get(path)
@@ -406,7 +433,12 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent, *, a
                 resolved_entry = {**baseline_entry, **refreshed_entry}
             else:
                 resolved_entry = dict(baseline_entry)
-            if path in exception_updates:
+            if path in exception_updates and (
+                newer := _newer_exception(change, exceptions_since.get(path), baseline_entry)
+            ) is not None:
+                del exception_updates[path]
+                resolved_entry.update({field: value or None for field, value in newer.items()})
+            elif path in exception_updates:
                 override = exception_updates[path]
                 if isinstance(override, dict):
                     resolved_entry["exception_type"] = override.get("exception_type") or None
@@ -487,6 +519,7 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent, *, a
         mark_recovery_failed=mark_recovery_failed,
         resolve_path=resolved_recovery_paths.__getitem__,
         leave_files_alone=leave_files_alone,
+        files_saved_since=repository.files_saved_since,
     )
     summary["failed"] += preflight_failures
     logger.info(

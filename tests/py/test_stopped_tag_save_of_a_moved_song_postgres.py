@@ -16,8 +16,8 @@ from mutagen.flac import FLAC
 from tests.py.test_isolated_postgres_live import _finish_live_reconciliation, watcher_repair_inventory  # noqa: F401
 from tests.py.test_missing_album_reachability_postgres import _scan
 from tests.py.test_moved_song_keeps_its_users_data_postgres import (  # noqa: F401 (live fixture)
-    ALBUM, SONG, _connect, _entries, _read_plays, _read_preference, _rename, _reconcile, _save_play, _save_preference,
-    _seed, _song_row, _write_song, library,
+    ALBUM, SONG, _connect, _entries, _read_plays, _read_preference, _rename, _reconcile, _save_exception, _save_play,
+    _save_preference, _seed, _song_row, _write_song, library,
 )
 from tests.py.test_queued_tag_save_of_renamed_songs_postgres import own_waiting_saves  # noqa: F401 (every test)
 
@@ -171,6 +171,58 @@ def test_live_a_stopped_save_waits_for_its_drive_and_is_finished_when_it_is_back
     assert _recover(library)["completed"] == 1
     assert _records(library) == [("completed", paths)]
     assert (FLAC(folder / SONG)["title"], FLAC(folder / SECOND)["title"]) == (["New"], ["Second"])
+
+
+def test_live_a_waiting_save_never_replaces_what_another_program_wrote_since(library):  # noqa: F811
+    folder = _seed(library, library.roots[0], "Owner/Old Folder")
+    _stop_in_a_save(library, folder, "album", "New Album")
+    moved = _rename(folder)
+    assert _recover(library)["waiting"] == 1
+    song = FLAC(moved / SONG)
+    song["album"] = "Newer Album"
+    song.save()
+
+    _find_the_move(library)
+
+    assert _settled(library) == [("reconciled_external", sorted(str(moved / name) for name in (SONG, SECOND)))]
+    assert (FLAC(moved / SONG)["album"], FLAC(moved / SECOND)["album"]) == (["Newer Album"], [ALBUM])
+
+
+@pytest.mark.parametrize("newer", ["Newer Album", "New Album"], ids=["another value", "the same value again"])
+def test_live_a_save_finished_late_never_replaces_a_newer_save(library, newer):  # noqa: F811
+    """The page said "not saved", so the user saves again, here one song of the two."""
+    from music_app.services.library_roots import library_root_cache_identity
+    from music_app.services.metadata import apply_text_repairs_to_file
+    from music_app.services.tag_edit_intents_postgres import PostgresTagEditIntentRepository
+
+    folder = _seed(library, library.roots[0], "Owner/Old Folder")
+    _stop_in_a_save(library, folder, "album", "New Album")
+    with _connect(library) as connection:
+        stopped = str(connection.execute("select id from library.tag_edit_intents").fetchone()["id"])
+    root = Path(library.roots[0]["path"])
+    away = root.rename(root.with_name(root.name + " unplugged"))
+    try:
+        _recover(library)
+    finally:
+        away.rename(root)
+    repository = PostgresTagEditIntentRepository(library.config)
+    assert repository.request_status(stopped) == "recovery_failed"
+    assert repository.files_saved_since(stopped) == set() and repository.exceptions_set_since(stopped) == {}
+
+    song = str(folder / SONG)
+    later = repository.prepare_intent(
+        library_root_identity=library_root_cache_identity(library.config),
+        changes=[{"path": song, "old_values": {"album": ALBUM}, "requested_values": {"album": newer}}])
+    apply_text_repairs_to_file(folder / SONG, {"album": newer})
+    repository.mark_terminal(later, status="completed")
+    _save_exception(library, song)
+    assert repository.files_saved_since(stopped) == {song}
+    assert set(repository.exceptions_set_since(stopped)) == {song}
+
+    _recover(library)
+
+    assert repository.request_status(stopped) == "reconciled_external"
+    assert (FLAC(folder / SONG)["album"], FLAC(folder / SECOND)["album"]) == ([newer], [ALBUM])
 
 
 def test_live_a_record_that_is_being_saved_is_not_changed_by_a_move(library):  # noqa: F811

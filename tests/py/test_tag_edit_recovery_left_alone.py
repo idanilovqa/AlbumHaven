@@ -36,6 +36,7 @@ class _Library:
              "file_before": file_stamp(str(path)), "file_number": file_number(file_identity(path, path.stat()))}
             for path in self.paths
         ]}
+        self.saved_since = set()
         library = self
 
         class Repository:
@@ -47,6 +48,9 @@ class _Library:
 
             def claim_unfinished_intent(self, _intent_id, **_kwargs):
                 return nullcontext(library.record)
+
+            def files_saved_since(self, _intent_id):
+                return {str(library.root / name) for name in library.saved_since}
 
             def files_known_at(self, _numbers, *, also_missed):
                 assert not also_missed, "at a start"
@@ -242,6 +246,17 @@ def test_a_left_alone_file_that_was_removed_leaves_the_record(monkeypatch, tmp_p
     library.paths[0].unlink()
 
     assert library.recover()["rolled_back"] == 1
+
+
+def test_a_file_saved_again_since_does_not_get_its_old_tags_back_beside_one_left_alone(monkeypatch, tmp_path):
+    library = _Library(monkeypatch, tmp_path, ["01.mp3", "02.mp3", "03.mp3"])
+    library.stopped_while_writing("01.mp3", "New")
+    library.stopped_while_writing("02.mp3", "New")
+    library.stopped_while_writing("03.mp3", "Ol")
+    library.saved_since = {"01.mp3"}
+
+    assert library.recover()["left_alone"] == 1
+    assert [name for name, _values in library.written] == ["02.mp3"]
 
 
 def test_the_catch_up_after_a_failed_save_does_not_try_again_and_again(monkeypatch):

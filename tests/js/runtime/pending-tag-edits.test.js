@@ -89,6 +89,35 @@ test('a save the server reports as rolled back stays in the queue as failed and 
   assert.equal(timers.length, 0, 'a failed save waits for Retry or Discard');
 });
 
+test('a failed save the server finishes later leaves the Edit Queue, unsent and without a second message', async () => {
+  const { api, requests, calls, runNext, timers } = loadPendingTagEdits({
+    answers: [
+      known(true, 'recovery_failed'), new Error('network down'), known(true, 'recovery_failed'), known(true, 'completed'),
+    ],
+  });
+  api.add({ id: SAVE_ID, payload, album: { name: 'Album' } });
+  for (let pass = 0; pass < 3; pass += 1) {
+    await runNext();
+    assert.equal(api.list()[0].state, 'failed');
+  }
+  await runNext();
+  assert.equal(api.list().length, 0);
+  assert.equal(calls.toasts.length, 1);
+  assert.equal(timers.length, 0);
+  assert.ok(requests.every(([, url]) => url === STATUS_URL), 'it is never sent again');
+});
+
+test('an old failed save the server may finish is asked about once per page load', async () => {
+  const stored = [{ id: SAVE_ID, payload, album: { name: 'Album' }, state: 'failed', may_finish: true, created_at: 1 }];
+  const open = loadPendingTagEdits({ answers: [known(true, 'recovery_failed')], stored });
+  await open.runNext();
+  assert.equal(open.api.list()[0].state, 'failed');
+  assert.equal(open.timers.length, 0);
+  const finished = loadPendingTagEdits({ answers: [known(true, 'completed')], stored });
+  await finished.runNext();
+  assert.equal(finished.api.list().length, 0);
+});
+
 test('a save still running or already received keeps waiting; no answer keeps it and backs off', async () => {
   const { api, requests, runNext } = loadPendingTagEdits({
     answers: [

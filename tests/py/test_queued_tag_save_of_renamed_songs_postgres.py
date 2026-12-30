@@ -464,8 +464,8 @@ def test_live_recovery_settles_a_save_whose_every_file_is_gone(songs):
     assert summary["waiting"] == 1 and summary["failed"] == 0, summary
     assert records == [("recovery_failed", 2)], "its page has an answer, as before"
 
-    _rows(route.setup_url, "update library.local_track_files set scan_cache_stale = true where private_path = any(%s)",
-          ([first, second],))
+    _rows(route.setup_url, "update library.local_track_files set metadata = jsonb_set(metadata, '{scan_cache,stale}',"
+                           " 'true') where private_path = any(%s)", ([first, second],))
     summary, records = start()
     assert summary["rolled_back"] == 1 and summary["failed"] == 0, summary
     assert records == [("rolled_back", 2)]

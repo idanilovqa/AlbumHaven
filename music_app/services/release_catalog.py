@@ -153,9 +153,12 @@ on conflict (edition_key, shop) do update set
 _SHOP_LIST_SQL = """
 select link.id, link.edition_key, link.shop, link.url, link.identity_key, link.artist, link.title, link.format,
        link.edition_name, link.release_date, link.listed_date, link.image_url <> '' as has_image, link.preorder, link.price, link.currency,
+       round(link.price / asked.per_euro * dollar.per_euro, 2) as price_usd,
        album.id as release_id, coalesce(album.cover_url, '') <> '' as has_cover
 from integration.release_shop_links link
 left join integration.release_catalog album on album.identity_key = link.identity_key
+left join integration.exchange_rates asked on asked.currency = link.currency
+left join integration.exchange_rates dollar on dollar.currency = 'USD'
 where (
     (link.site_id is null and not exists (
        select 1 from integration.release_site_switches off
@@ -401,7 +404,8 @@ class PostgresReleaseCatalog:
                 edition = editions[key] = {"format": row["format"], "name": row["edition_name"], "shops": []}
                 album["editions"].append(edition)
             edition["shops"].append({"shop": row["shop"], "url": row["url"],
-                                     "price": str(row["price"]) if row["price"] else "", "currency": row["currency"]})
+                                     "price": str(row["price"]) if row["price"] else "", "currency": row["currency"],
+                                     "price_usd": str(row["price_usd"]) if row["price_usd"] else ""})
         return list(albums.values())
 
     # --- reviews and a member's own sites ----------------------------------------------------------------------
@@ -873,6 +877,18 @@ class PostgresReleaseCatalog:
                 """,
                 (message_id, sender, received_at, found),
             )
+
+    def keep_exchange_rates(self, day: str, rates: Mapping[str, str]) -> int:
+        with self._connection() as connection:
+            return connection.execute(
+                """
+                insert into integration.exchange_rates (currency, per_euro, rate_date)
+                select currency, per_euro::numeric, %(day)s::date
+                from unnest(%(currencies)s::text[], %(rates)s::text[]) as given(currency, per_euro)
+                on conflict (currency) do update set per_euro = excluded.per_euro, rate_date = excluded.rate_date
+                """,
+                {"day": day, "currencies": list(rates), "rates": list(rates.values())},
+            ).rowcount
 
     def record_refresh(self, source: str, *, status: str, error_class: str = "", item_count: int = 0) -> None:
         with self._connection() as connection:

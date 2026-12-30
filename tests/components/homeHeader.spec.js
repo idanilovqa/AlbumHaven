@@ -17,7 +17,7 @@ const album = (number, seconds) => ({ key: `local::${number}`, name: `Album ${nu
 async function openHome(page, { width, name = 'Listener' }) {
   await page.setViewportSize({ width, height: 844 });
   await page.route('http://home.test/home/shop-editions', route => route.fulfill({ json: { ok: true, albums: [
-    { artist: 'Gypsum Quay', title: 'Salt', release_id: 7, date: '2027-01-20', image_url: '/gone.jpg', preorder: true, editions: [{ format: 'LP', name: 'LP', shops: [{ shop: 'Burning Shed', url: 'https://example.test/a', price: '22.99', currency: 'EUR' }] }] },
+    { artist: 'Gypsum Quay', title: 'Salt', release_id: 7, date: '2027-01-20', image_url: '/gone.jpg', preorder: true, editions: [{ format: 'LP', name: 'LP', shops: [{ shop: 'Burning Shed', url: 'https://example.test/a', price: '22.99', currency: 'EUR', price_usd: '24.36' }] }] },
     { artist: 'Gypsum Quay', title: 'Lime', date: '2027-01-21', image_url: '', preorder: true, editions: [{ format: 'CD', name: 'CD', shops: [{ shop: 'Just For Kicks', url: 'https://example.test/b' }] }] },
   ] } }));
   await page.route('http://home.test/gone.jpg', route => route.fulfill({ status: 502, body: '' }));
@@ -118,7 +118,8 @@ for (const width of [1660, 1100, 390]) {
     await vinyl.click();
     await expect(vinyl).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.home-shop-album')).toHaveCount(1);
-    await expect(page.locator('.home-shop-tag')).toHaveText(['€22.99Burning Shed']);
+    await expect(page.locator('.home-shop-tag')).toHaveAttribute('title', 'Open at Burning Shed, which asks €22.99');
+    await expect(page.locator('.home-shop-tag')).toHaveText(['≈ $24.36Burning Shed']);
     const album = await page.locator('.home-shop-album').boundingBox();
     const host = await page.locator('#mobile-home').boundingBox();
     expect(album.width).toBeLessThanOrEqual(880);

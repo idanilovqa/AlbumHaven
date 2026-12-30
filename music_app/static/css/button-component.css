@@ -124,6 +124,41 @@ user-select: none;
 }
 .ui-filter-pill__label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
+/* Coloured labels: each kind has a colour of its own (ui-tone--<name>), the same on a filter and on a card. A filter
+   that is not chosen is a tint of it; the chosen one is filled. */
+.ui-tone { --label-tone: #667085; }
+.ui-tone--prog { --label-tone: #7350d8; }
+.ui-tone--metal { --label-tone: #b93a34; }
+.ui-tone--rock { --label-tone: #b95a17; }
+.ui-tone--folk { --label-tone: #8d6c1a; }
+.ui-tone--world { --label-tone: #177a6e; }
+.ui-tone--jazz { --label-tone: #2f6cc4; }
+.ui-tone--electronic { --label-tone: #ae3594; }
+.ui-tone--pop { --label-tone: #c43e6a; }
+.ui-tone--vinyl { --label-tone: #a8402f; }
+.ui-tone--cd { --label-tone: #3a72b0; }
+.ui-tone--blu-ray-dvd { --label-tone: #4a54c9; }
+.ui-tone--pre-order { --label-tone: #96650f; }
+.ui-tone--out-now { --label-tone: #177a6e; }
+:root .ui-filter-pill.ui-tone {
+--dropdown-item-hover-background: color-mix(in srgb, var(--label-tone) 58%, transparent);
+flex: 0 0 auto; width: auto; height: 28px; padding: 0 12px; border: 0; border-radius: 8px;
+background: color-mix(in srgb, var(--label-tone) 34%, transparent);
+color: color-mix(in srgb, var(--label-tone) 32%, #fff);
+font-size: 12.5px; font-weight: 700; letter-spacing: .01em;
+}
+:root .ui-filter-pill.ui-tone.is-active {
+--dropdown-item-hover-background: linear-gradient(180deg, color-mix(in srgb, var(--label-tone) 86%, #fff), var(--label-tone));
+background: linear-gradient(180deg, color-mix(in srgb, var(--label-tone) 86%, #fff), var(--label-tone)); color: #fff;
+}
+.ui-metadata-pill--genre.ui-tone { border-color: transparent; border-radius: 6px; background: color-mix(in srgb, var(--label-tone) 40%, transparent); color: color-mix(in srgb, var(--label-tone) 28%, #fff); }
+:root[data-appearance-mode='light'] :is(.ui-filter-pill.ui-tone:not(.is-active), .ui-metadata-pill--genre.ui-tone) { background: color-mix(in srgb, var(--label-tone) 16%, transparent); color: color-mix(in srgb, var(--label-tone) 82%, #000); }
+@media (max-width: 900px) {
+:root .ui-filter-pill.ui-tone { height: 34px; padding: 0 14px; }
+/* On a phone it lies on a picture and needs its full colour. */
+:root .ui-metadata-pill--genre.ui-tone--on-picture { background: var(--label-tone); color: #fff; }
+}
+
 /* Shared app-bar-style specialization for compact icon actions. */
 .action-button {
 box-sizing: border-box;

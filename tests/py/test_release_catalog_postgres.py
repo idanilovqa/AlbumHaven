@@ -169,7 +169,8 @@ def test_the_same_edition_at_two_shops_is_one_line_with_two_links(catalog, owned
         "artist": artist, "title": "Shop Album", "format": "LP", "edition_name": edition, "release_date": TODAY + timedelta(days=3),
         "listed_date": TODAY, "image_url": "https://cdn.example/a.jpg", "preorder": True, **more,
     }
-    catalog.upsert_shop_links([link("one", "black"), link("two", "black", price="24.90", currency="USD"), link("one", "gold")])
+    catalog.upsert_shop_links([link("one", "black"), link("two", "black", price="24.90", currency="USD"), link("one", "gold"),
+                               link("three", "blue", price="20.00", currency="EUR")])
     catalog.upsert_shop_links([link("one", "black")])  # seen again: still one row
     albums = [album for album in catalog.shop_editions(account_id=owned["adder"]) if album["artist"] == artist]
     assert len(albums) == 1
@@ -177,7 +178,11 @@ def test_the_same_edition_at_two_shops_is_one_line_with_two_links(catalog, owned
     assert (album["date"], album["listed_date"], album["preorder"]) == ((TODAY + timedelta(days=3)).isoformat(), TODAY.isoformat(), True)
     assert album["image_url"].startswith("/home/shop-editions/") and album["image_url"].endswith("/image")
     assert sorted((edition["name"], sorted(shop["shop"] for shop in edition["shops"])) for edition in album["editions"]) == [
-        ("black", ["one", "two"]), ("gold", ["one"])]
+        ("black", ["one", "two"]), ("blue", ["three"]), ("gold", ["one"])]
+    catalog.keep_exchange_rates("2026-12-30", {"EUR": "1", "USD": "1.10"})
+    [album] = [listed for listed in catalog.shop_editions(account_id=owned["adder"]) if listed["artist"] == artist]
+    dollars = {shop["shop"]: shop["price_usd"] for edition in album["editions"] for shop in edition["shops"] if shop["price"]}
+    assert dollars == {"two": "24.90", "three": "22.00"}
     prices = {shop["shop"]: (shop["price"], shop["currency"]) for edition in album["editions"] if edition["name"] == "black" for shop in edition["shops"]}
     assert float(prices["two"][0]) == 24.9 and prices["two"][1] == "USD" and not prices["one"][0]
 
@@ -418,7 +423,7 @@ def test_an_album_two_sources_name_differently_is_shown_once_with_its_source(cat
 def _row(url, release_id):
     with isolatedPostgres._connect(url) as connection:
         return connection.execute(
-            """select c.*, a.identity as artist_identity, extract(day from c.lookup_due_at - now() + interval '1 hour')::int as days
+            """select c.*, a.identity as artist_identity, floor(extract(epoch from c.lookup_due_at - now() + interval '1 hour') / 86400)::int as days
                from integration.release_catalog c left join integration.release_artists a on a.id = c.artist_id
                where c.id = %s""", (release_id,)).fetchone()
 

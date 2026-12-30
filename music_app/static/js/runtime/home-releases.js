@@ -164,18 +164,32 @@ function showHomeNoPicture(image) {
   artbox.dataset.albumArtboxState = 'empty';
   image.outerHTML = buildMissingAlbumMarkHtml();
 }
-// A filter of Home is a divider card of a record crate: the chosen one stands up in front.
-function buildHomeFilterPillHtml(label, selected, dataAttributes) {
-  return buildFilterPillHtml({ label, selected, className: 'home-crate-card', dataAttributes });
+// A label's colour is its own wherever it stands: on a filter and on a card (button-component.css, ui-tone).
+function homeLabelTone(label) {
+  return `ui-tone ui-tone--${String(label).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
 }
-// The shop's price on its tag, in the shop's own currency (owner, 2026-12-30).
-function buildHomeShopPriceHtml({ price, currency }) {
+function buildHomeFilterPillHtml(label, selected, dataAttributes) {
+  return buildFilterPillHtml({ label, selected, className: homeLabelTone(label), dataAttributes });
+}
+function formatHomePrice(price, currency) {
   if (!(Number(price) > 0) || !/^[A-Z]{3}$/.test(String(currency || ''))) return '';
-  return `<b class="home-shop-tag__price">${escapeHtml(new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(Number(price)))}</b>`;
+  return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(Number(price));
+}
+// Prices are printed in US dollars (owner, 2026-12-30), by the day's rate where the shop asks another currency; the
+// tag's tooltip then says what the shop itself asks. Without a rate the shop's own price is printed.
+function homeShopPrice({ price, currency, price_usd: dollars }) {
+  const asked = formatHomePrice(price, currency);
+  const converted = currency === 'USD' ? '' : formatHomePrice(dollars, 'USD');
+  return { shown: converted ? `≈ ${converted}` : asked, asked: converted ? asked : '' };
+}
+function buildHomeShopTagHtml(shop) {
+  const { shown, asked } = homeShopPrice(shop);
+  const name = String(shop.shop || '') || 'the shop';
+  return `<a class="home-shop-tag" href="${escapeHtml(shop.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(asked ? `Open at ${name}, which asks ${asked}` : `Open at ${name}`)}">${shown ? `<b class="home-shop-tag__price">${escapeHtml(shown)}</b>` : ''}${escapeHtml(shop.shop || 'Shop')}</a>`;
 }
 // The album's genre under its artist, and the site it comes from at the card's bottom, as on Reviews (owner, 2026-12-30).
 function buildHomeGenreHtml(genre) {
-  return genre ? `<div class="home-card-genre"><span class="ui-metadata-pill ui-metadata-pill--genre">${escapeHtml(genre)}</span></div>` : '';
+  return genre ? `<div class="home-card-genre"><span class="ui-metadata-pill ui-metadata-pill--genre ui-tone--on-picture ${homeLabelTone(genre)}">${escapeHtml(genre)}</span></div>` : '';
 }
 function buildHomeSourceFootHtml(release) {
   if (!release.source) return '';
@@ -212,7 +226,7 @@ function buildHomeReleaseCardHtml(release) {
 function buildHomeGenrePillsHtml(sectionState) {
   if (!sectionState.genres.length) return '';
   const pill = (label, selected, genre) => buildHomeFilterPillHtml(label, selected, { 'home-release-genre': genre });
-  return `<div class="home-section-bar home-crate home-release-genres" role="group" aria-label="Genres">${pill('All', !sectionState.selected.length, '')}${sectionState.genres.map(genre => pill(genre, sectionState.selected.includes(genre), genre)).join('')}</div>`;
+  return `<div class="home-section-bar home-labels home-release-genres" role="group" aria-label="Genres">${pill('All', !sectionState.selected.length, '')}${sectionState.genres.map(genre => pill(genre, sectionState.selected.includes(genre), genre)).join('')}</div>`;
 }
 function renderHomeReleases(section) {
   const panel = homeReleasesState.host?.querySelector(`[data-home-section="${section}"]`);
@@ -499,7 +513,7 @@ function buildHomeShopAlbumHtml(album, scope = '') {
   const editions = album.editions.map((edition, index) => {
     const name = plain(edition.name) === plain(edition.format) ? '' : edition.name;
     const links = (Array.isArray(edition.shops) ? edition.shops : []).filter(shop => /^https?:\/\//i.test(String(shop.url || '')))
-      .map(shop => `<a class="home-shop-tag" href="${escapeHtml(shop.url)}" target="_blank" rel="noopener noreferrer" title="Open at ${escapeHtml(shop.shop || 'the shop')}">${buildHomeShopPriceHtml(shop)}${escapeHtml(shop.shop || 'Shop')}</a>`).join('');
+      .map(buildHomeShopTagHtml).join('');
     return `<li class="home-shop-edition"${!expanded && index >= HOME_SHOP_VISIBLE_EDITIONS ? ' hidden' : ''}><span class="home-shop-edition__format">${escapeHtml(edition.format || '')}</span><span class="home-shop-edition__name">${escapeHtml(name || '')}</span><span class="home-shop-edition__shops">${links}</span></li>`;
   }).join('');
   const more = album.editions.length - HOME_SHOP_VISIBLE_EDITIONS;
@@ -518,7 +532,7 @@ function buildHomeSectionControlsHtml() {
 function buildHomeShopControlsHtml() {
   const { shops } = homeReleasesState;
   const pill = (label, selected, name, value) => buildHomeFilterPillHtml(label, selected, { [name]: value });
-  return `${buildHomeSearchHtml('shops', 'Search shop editions')}${buildHomeDropdownHtml({ id: 'home-shop-sort', menuId: 'home-shop-sort-menu', label: 'Sort shop editions', icon: 'sort', value: homeChoiceLabel(HOME_SHOP_SORTS, shops.sort) })}<div class="home-shop-controls__filters home-crate" role="group" aria-label="Format">${HOME_SHOP_FORMATS.map(([key, label]) => pill(label, shops.format === key, 'home-shop-format', key)).join('')}</div><div class="home-shop-controls__filters home-crate" role="group" aria-label="Availability">${pill('Pre-order', shops.availability === 'preorder', 'home-shop-availability', 'preorder')}${pill('Out now', shops.availability === 'out', 'home-shop-availability', 'out')}</div>`;
+  return `${buildHomeSearchHtml('shops', 'Search shop editions')}${buildHomeDropdownHtml({ id: 'home-shop-sort', menuId: 'home-shop-sort-menu', label: 'Sort shop editions', icon: 'sort', value: homeChoiceLabel(HOME_SHOP_SORTS, shops.sort) })}<div class="home-shop-controls__filters" role="group" aria-label="Format">${HOME_SHOP_FORMATS.map(([key, label]) => pill(label, shops.format === key, 'home-shop-format', key)).join('')}</div><div class="home-shop-controls__filters" role="group" aria-label="Availability">${pill('Pre-order', shops.availability === 'preorder', 'home-shop-availability', 'preorder')}${pill('Out now', shops.availability === 'out', 'home-shop-availability', 'out')}</div>`;
 }
 // A changed sort or filter: its control shows it, and the list follows.
 function refreshHomeShops() {

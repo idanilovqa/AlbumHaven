@@ -154,6 +154,9 @@
     "app.virtual_artist_snapshots": {
       "account": "account_id"
     },
+    "integration.exchange_rates": {
+      "kind": "global"
+    },
     "integration.lastfm_loved_tracks": {
       "owner": [
         [
@@ -205,13 +208,22 @@
     "integration.recent_lastfm_reads": {
       "account": "account_id"
     },
+    "integration.release_artists": {
+      "kind": "global"
+    },
     "integration.release_catalog": {
+      "kind": "global"
+    },
+    "integration.release_covers": {
       "kind": "global"
     },
     "integration.release_member_site_members": {
       "account": "account_id"
     },
     "integration.release_member_sites": {
+      "kind": "global"
+    },
+    "integration.release_names": {
       "kind": "global"
     },
     "integration.release_newsletter_mail": {

@@ -16,22 +16,18 @@
 .home-card-separator { --separator-tone: color-mix(in srgb, #d8ae5e 60%, var(--muted, currentColor)); position: relative; height: 1px; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--separator-tone) 65%, transparent) 50%, transparent); }
 .home-card-separator::after { content: ''; position: absolute; top: 50%; left: 50%; width: 5px; height: 5px; background: var(--separator-tone); transform: translate(-50%, -50%) rotate(45deg); }
 
-/* Filters are the divider cards of a record crate (owner, 2026-12-30: no template pills): cut top corners, a stripe of
-   print, standing on the crate's edge. The chosen card is pulled up and shows its paper. */
-.home-crate { --crate-edge: color-mix(in srgb, #d8ae5e 45%, var(--border)); display: flex; align-items: flex-end; gap: 3px; background: linear-gradient(90deg, var(--crate-edge), transparent) bottom / 100% 1px no-repeat; }
-.home-section-bar.home-crate { gap: 3px; flex-wrap: nowrap; min-height: 34px; overflow-x: auto; scrollbar-width: none; }
-.mobile-home .home-crate-card {
-  flex: 0 0 auto; width: auto; min-height: 0; height: 26px; padding: 0 14px; border: 0; border-radius: 0;
-  background: linear-gradient(180deg, var(--crate-edge) 0 2px, color-mix(in srgb, var(--text) 9%, var(--bg, #0d0d0d)) 2px); clip-path: polygon(7px 0, calc(100% - 7px) 0, 100% 100%, 0 100%);
-  color: var(--muted, currentColor); font-size: 12px; font-weight: 600; letter-spacing: .02em; transition: height .14s ease, color .14s ease;
-}
-.mobile-home .home-crate-card:is(:hover, :focus-visible) { height: 29px; color: var(--text); }
-.mobile-home .home-crate-card.is-active { height: 32px; background: linear-gradient(180deg, #a8483c 0 3px, #cdb98f 3px); color: #2b2214; font-weight: 750; }
-@media (prefers-reduced-motion: reduce) { .mobile-home .home-crate-card { transition: none; } }
+/* Filters: one row of the shared coloured labels, scrolled sideways where they do not fit. */
+.home-section-bar.home-labels { flex-wrap: nowrap; gap: 6px; overflow-x: auto; scrollbar-width: none; }
 /* While a section with a search is shown, the row that holds it stays at the top. */
 .mobile-home > .gallery-bar.home-bar-stays { position: sticky; top: var(--home-bar-gone, 0); background: var(--app-surface); }
 .home-card-genre { margin: 5px 0 8px; }
-@media (max-width: 900px) { .home-card-genre { grid-column: 1 / -1; grid-row: 4; margin: 2px 0; } .mobile-home .home-crate-card { height: 34px; } .mobile-home .home-crate-card.is-active { height: 40px; } .home-section-bar.home-crate { min-height: 42px; } }
+/* On a phone the text under a cover never grows taller than the cover: the genre lies on the picture's corner. */
+@media (max-width: 900px) {
+  .home-card-genre { position: absolute; z-index: 2; bottom: calc(100% + 6px); left: 6px; margin: 0; }
+  .mobile-home .home-review-card :is(.track-count, .album-length, .gallery-card__status-group) { display: none; }
+  .home-review-foot { padding-top: 3px; }
+  .home-review-card .home-review-verdict { grid-row: 3; grid-column: 1 / -1; margin: 0; font-size: 12px; line-height: 1.15; }
+}
 
 .home-release-group { margin: 0 0 22px; }
 .home-release-date { display: flex; align-items: center; gap: 12px; margin: 0 0 12px; font-size: 13px; font-weight: 650; }

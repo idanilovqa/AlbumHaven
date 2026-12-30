@@ -34,7 +34,8 @@ from music_app.services.release_review_features import featured_albums
 from music_app.services.release_review_pages import article_text, page_verdict, verdict_score
 from music_app.services.release_reviews import names_several_albums
 from music_app.services.release_shops import (
-    JUST_FOR_KICKS, SHOPIFY_SHOPS, WOOCOMMERCE_SHOPS, just_for_kicks_links, shopify_links, woocommerce_links,
+    EXCHANGE_RATES_URL, JUST_FOR_KICKS, SHOPIFY_SHOPS, WOOCOMMERCE_SHOPS, exchange_rates, just_for_kicks_links, shopify_links,
+    woocommerce_links,
 )
 
 RELEASE_REFRESH_JOB_KIND = "releases.refresh"
@@ -424,6 +425,12 @@ def refresh_releases(
         return catalog.upsert_shop_links(links.values())
 
     source("shop:Just For Kicks", just_for_kicks)
+
+    def shop_exchange_rates() -> int:
+        read = exchange_rates(fetch_text(EXCHANGE_RATES_URL))
+        return catalog.keep_exchange_rates(read["day"], read["rates"])
+
+    source("exchange-rates", shop_exchange_rates)
 
     def member_sites() -> int:
         """The sites members added. One site's failure is recorded on that site and never stops the next."""

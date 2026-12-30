@@ -91,6 +91,18 @@ def _format_of(edition: str) -> str:
     return ""
 
 
+EXCHANGE_RATES_URL = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
+
+
+def exchange_rates(document: str) -> dict[str, object]:
+    """The European Central Bank's daily file: its day, and how much of each currency one euro buys."""
+    day = re.search(r"time=['\"](\d{4}-\d{2}-\d{2})['\"]", document)
+    rates = dict(re.findall(r"currency=['\"]([A-Z]{3})['\"] rate=['\"](\d+(?:\.\d+)?)['\"]", document))
+    if day is None or "USD" not in rates:
+        raise ValueError("The exchange-rate file no longer reads as rates.")
+    return {"day": day[1], "rates": {"EUR": "1", **rates}}
+
+
 def _lowest_price(prices: Iterable[object]) -> str | None:
     """The lowest price above nothing, as '22.99'."""
     amounts = [float(price) for price in prices if re.fullmatch(r"\d{1,6}(?:\.\d+)?", str(price or "")) and float(price) > 0]

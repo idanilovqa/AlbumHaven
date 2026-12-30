@@ -423,6 +423,13 @@ def test_a_refused_newsletter_waits_for_the_next_run_and_three_refusals_end_the_
     assert recorded == [] and outcome["newsletter-albums"] == "refused"
 
 
+def test_the_days_exchange_rates_are_read_from_the_central_banks_file():
+    document = """<Cube><Cube time='2026-12-30'><Cube currency='USD' rate='1.0597'/><Cube currency='NOK' rate='10.6225'/></Cube></Cube>"""
+    assert release_refresh.exchange_rates(document) == {"day": "2026-12-30", "rates": {"EUR": "1", "USD": "1.0597", "NOK": "10.6225"}}
+    with pytest.raises(ValueError):
+        release_refresh.exchange_rates("<html>moved</html>")
+
+
 def test_one_failing_or_refusing_source_does_not_stop_the_others():
     class Catalog(_SettledCatalog):
         def __init__(self):

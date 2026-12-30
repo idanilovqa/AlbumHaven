@@ -21,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 from music_app.services.discogs_edition_scoring import (
     FIT_RANK,
+    edition_comparison,
     edition_differences,
     edition_order,
     may_be_one_file,
@@ -555,7 +556,9 @@ def _answer(search: _Search) -> dict[str, object]:
         "asked": search.asked, "seen": search.closest(), "compared": search.compared,
         "closest": closest and {
             "id": int(closest["id"]), "title": str(closest["title"])[:_SEEN_TEXT], "artist": _credit(closest),
-            "year": closest.get("year"), "differs": edition_differences(search.album, closest)[1]}}
+            "year": closest.get("year"), **edition_comparison(search.album, closest),
+            "fits": suggestion_evidence(search.album, search.names, artist=_credit(closest), release=closest,
+                                        year=closest.get("released") or closest.get("year")) or []}}
     if left:
         answer["left"] = {"tasks": left, "read": sorted(search.read), "listed": sorted(search.listed),
                           "linked": search.linked, "blocked": search.blocked, "searched": searched,

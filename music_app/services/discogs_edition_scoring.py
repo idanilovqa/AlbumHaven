@@ -42,6 +42,9 @@ _SAME_LENGTH_SECONDS = 2
 # One file's length against a whole release's: gaps and transfers differ by less.
 _ONE_FILE_SHARE = 0.05
 _TITLES_NAMED = 5
+# Tracks that differ, stored beside the closest edition: a release that shares almost nothing is told in words.
+_ROWS_KEPT = 60
+_ROW_TEXT = 200
 
 # Points a release earns; the tracks carry most of them. They add up to 100.
 _SONGS, _COMPLETE, _LENGTHS = 30, 12, 22
@@ -316,30 +319,55 @@ def may_be_one_file(album: dict[str, object], release: dict[str, object]) -> boo
     return not seconds or not all(lengths) or abs(seconds - whole) <= _ONE_FILE_SHARE * whole
 
 
-def edition_differences(album: dict[str, object], release: dict[str, object]) -> tuple[tuple[int, int], list[str]]:
-    """How close a release that does not fit is, larger is closer, and what differs: tracks, lengths, discs. Read the
-    way that holds most of the files."""
-    local = marked_files(album.get("tracks") or [], album.get("title"))
+def _nearest_reading(local, release) -> tuple | None:
+    """(how close, tracks, pairing) of the release read the way that holds most of the files."""
     best = None
     for _disc, _joined, tracks in _readings(release.get("tracks") or []):
         paired = pair_discogs_tracks(local, tracks)
         near = len(paired["pairing"]), -len(paired["missing"])
         if best is None or near > best[0]:
             best = near, tracks, paired
+    return best
+
+
+def edition_differences(album: dict[str, object], release: dict[str, object]) -> tuple[tuple[int, int], list[str]]:
+    """How close a release that does not fit is, larger is closer, and what differs: tracks, lengths, discs."""
+    near, differs, _own, _rows = _compared(album, release)
+    return near, differs
+
+
+def edition_comparison(album: dict[str, object], release: dict[str, object]) -> dict[str, object]:
+    """``differs``: what ``edition_differences`` says, for a release shown beside the files. ``tracks``: the same track
+    by track, each file or release track that differs once, in the files' order: {"position", "title", "seconds",
+    "remote_position", "remote_title", "remote_seconds", "change"}, the change being "absent" (the release lacks the
+    file), "missing" (the files lack the track), "length", "position" or "title". Titles are compared only where the
+    order agrees. Empty when more differ than are kept. ``album_differs``: what differs of the album, not of a track."""
+    _near, differs, own, rows = _compared(album, release)
+    return {"differs": differs, "album_differs": own, "tracks": rows if len(rows) <= _ROWS_KEPT else []}
+
+
+def _compared(album, release) -> tuple[tuple[int, int], list[str], list[str], list[dict[str, object]]]:
+    """(how close, everything that differs, what differs of the album alone, what differs track by track)."""
+    local = marked_files(album.get("tracks") or [], album.get("title"))
+    best = _nearest_reading(local, release)
     if best is None:
-        return (0, 0), ["Discogs lists no tracks for it"]
+        none = ["Discogs lists no tracks for it"]
+        return (0, 0), none, none, []
     near, tracks, paired = best
-    places, listed = Counter(), {}
+    places, listed, track_places = Counter(), {}, {}
     for track in tracks:
         places[track["disc"]] += 1
         listed[(track["disc"], places[track["disc"]])] = track
+        track_places[id(track)] = track["disc"], places[track["disc"]]
     missing = [listed[(item["release_disc"], item["release_position"])] for item in paired["missing"]]
     whole = whole_performance(local, album.get("title")) | whole_performance(tracks, *_album_names(release, tracks))
-    absent, other_lengths = [], []
-    for file in (local[index] for index in paired["unpaired"]):
+    absent, other_lengths, changes = [], [], _paired_changes(local, listed, paired)
+    for index in paired["unpaired"]:
+        file = local[index]
         same = next((track for track in missing if track.get("length") and file.get("duration_seconds")
                      and same_track_title(file.get("title"), track.get("title"))
                      and may_pair(file, track) and not one_sided_performance(file, track, whole)), None)
+        changes[index] = ("absent", None) if same is None else ("length", same)
         if same is None:
             absent.append(file)
             continue
@@ -347,7 +375,8 @@ def edition_differences(album: dict[str, object], release: dict[str, object]) ->
         other_lengths.append(f"{file.get('title')} (yours {_clock(float(file['duration_seconds']))}, "
                              f"there {_clock(same['length'] / 1000)})")
     signals = album_signals({**album, "tracks": local}, {"tracks": tracks})
-    texts = ["Its title names another part"] if _another_part(album, release, signals) else []
+    own = ["Its title names another part"] if _another_part(album, release, signals) else []
+    texts = list(own)
     if absent:
         texts.append(f"{len(absent)} of your {_count(len(local))} {'is' if len(absent) == 1 else 'are'} not on it: "
                      + _named([str(file.get("title") or "untitled") for file in absent]))
@@ -359,8 +388,40 @@ def edition_differences(album: dict[str, object], release: dict[str, object]) ->
     discs = len({track["disc"] for track in release["tracks"]})
     ours = len({file.get("disc_number") or 1 for file in local})
     if discs != ours:
-        texts.append(f"It has {discs} disc{'' if discs == 1 else 's'}, your album {ours}")
-    return near, texts or ["Its tracks are other recordings"]
+        own.append(f"It has {discs} disc{'' if discs == 1 else 's'}, your album {ours}")
+        texts.append(own[-1])
+
+    def place(disc: object, number: object) -> str:
+        return "" if not number else f"{disc}-{number}" if max(discs, ours) > 1 else str(number)
+
+    def row(file: dict[str, object] | None, track: dict[str, object] | None, change: str) -> dict[str, object]:
+        return {"position": place(file.get("disc_number") or 1, file.get("track_number")) if file else "",
+                "title": str(file.get("title") or "")[:_ROW_TEXT] if file else "",
+                "seconds": round(float(file.get("duration_seconds") or 0)) if file else 0,
+                "remote_position": place(*track_places[id(track)]) if track else "",
+                "remote_title": str(track.get("title") or "")[:_ROW_TEXT] if track else "",
+                "remote_seconds": round((track.get("length") or 0) / 1000) if track else 0, "change": change}
+
+    rows = [row(local[index], track, change) for index, (change, track) in sorted(changes.items())]
+    rows += [row(None, track, "missing") for track in missing]
+    return near, texts or ["Its tracks are other recordings"], own, rows
+
+
+def _paired_changes(local, listed, paired) -> dict[int, tuple[str, dict[str, object]]]:
+    """{the file's index: (change, its track)} of the files the release holds at another place or under another title.
+    One kind alone: where the order differs, titles are not compared."""
+    unpaired, changes = set(paired["unpaired"]), {}
+    one_disc = len({disc for disc, _place in listed}) == 1
+    # A pairing lists its pairs in the files' own order.
+    for index, pair in zip((index for index in range(len(local)) if index not in unpaired), paired["pairing"]):
+        at = pair["release_disc"], pair["release_position"]
+        if paired["quality"] == "reordered":
+            # One disc of a set is compared as an album of its own.
+            if pair["track_number"] and (pair["track_number"] != at[1] or not one_disc and pair["disc_number"] != at[0]):
+                changes[index] = "position", listed[at]
+        elif not pair["joined"] and fold(local[index].get("title")) != fold(listed[at].get("title")):
+            changes[index] = "title", listed[at]
+    return changes
 
 
 def suggestion_evidence(album: dict[str, object], names: tuple[str, ...], *, artist: object,

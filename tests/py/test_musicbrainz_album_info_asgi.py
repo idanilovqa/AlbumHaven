@@ -49,6 +49,7 @@ class ArtistClient(Client):
 def _app(repository, client=None, actor=None):
     app = app_for(actor or actor_with(REVIEW), LookupService())
     app.state.musicbrainz_album_info_repository, app.state.album_connected_resources = repository, Resources()
+    app.state.album_suggested_matches = Suggested()
     app.state.musicbrainz_album_info_client = client or ArtistClient(
         groups={GROUP: _group()}, releases={RELEASE: _release()})
     return app
@@ -234,6 +235,13 @@ class Resources:
         self.chosen.append(values)
 
 
+class Suggested:
+    """The releases suggested for the album, asked for with its artist and year."""
+    def list(self, *, library_id, album_key, artist, year):
+        assert (library_id, album_key, artist, year) == (3, "ark", "Harbourline", 1998)
+        return [{"reference": f"https://musicbrainz.org/release/{RELEASE}", "release_mbid": RELEASE, "comparison": None}]
+
+
 class Corrections:
     def __init__(self):
         self.calls = []
@@ -320,7 +328,8 @@ def test_a_page_without_a_list_is_left_to_claude_and_wakes_the_worker():
     assert _connect(app) == (200, {"status": "asking"})
     assert (requests.asked[0]["url"], requests.asked[0]["account_id"], app.state.album_research_worker.woken) == (URL, 7, 1)
     assert not requests.kept and not app.state.album_web_page_repository.chosen
-    assert request(app, "GET", f"{PATH}/web-page?album_key=ark")[1]["state"] == "asking"
+    link = request(app, "GET", f"{PATH}/web-page?album_key=ark")[1]
+    assert (link["state"], [match["release_mbid"] for match in link["matches"]]) == ("asking", [RELEASE])
 
 
 def test_a_host_of_a_private_network_is_never_told_to_claude():

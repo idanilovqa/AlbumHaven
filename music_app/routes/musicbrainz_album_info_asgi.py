@@ -27,6 +27,7 @@ from music_app.services.album_page_requests_postgres import AlbumPageRequests
 from music_app.services.album_research_check import web_address
 from music_app.services.album_research_keys import has_claude_key
 from music_app.services.album_research_pages import public_address
+from music_app.services.album_suggested_matches import SuggestedMatches
 from music_app.services.album_web_page import AlbumWebPageRepository
 from music_app.services.musicbrainz_album_info import artist_line, verify_reference
 from music_app.services.musicbrainz_correction_kinds import ARTIST_RENAME_KIND, KINDS
@@ -77,9 +78,13 @@ def verify_album_web_page(request: Request, body: dict):
 @router.get("/web-page")
 def read_album_web_page(request: Request, album_key: str = ""):
     """How the album stands with the page its owner gave, ``{state, url, message, fit, connected}``, and ``resources``, every
-    source it is connected to (``album_connected_resources``). Two keyed reads; asks nobody."""
-    album = {"library_id": _context(request, album_key, _actor_id(request, album_key))["library_id"], "album_key": album_key}
-    return _guarded(request, "read", lambda: {**_page_requests(request).link(**album), "resources": _resources(request).list(**album)})
+    source it is connected to (``album_connected_resources``), and ``matches``, the MusicBrainz releases suggested for it,
+    each beside its files (``album_suggested_matches``). Keyed reads; asks nobody."""
+    context = _context(request, album_key, _actor_id(request, album_key))
+    album = {"library_id": context["library_id"], "album_key": album_key}
+    return _guarded(request, "read", lambda: {
+        **_page_requests(request).link(**album), "resources": _resources(request).list(**album),
+        "matches": _suggested(request).list(**album, artist=context["local_artist"], year=context["album"]["year"])})
 
 
 @router.post("/web-page/paste")
@@ -299,6 +304,10 @@ def _web_pages(request: Request) -> AlbumWebPageRepository:
 
 def _resources(request: Request) -> ConnectedResources:
     return getattr(request.app.state, "album_connected_resources", None) or ConnectedResources(request.app.state.config)
+
+
+def _suggested(request: Request) -> SuggestedMatches:
+    return getattr(request.app.state, "album_suggested_matches", None) or SuggestedMatches(request.app.state.config)
 
 
 def _corrections(request: Request):

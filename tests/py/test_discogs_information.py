@@ -50,36 +50,60 @@ def test_how_an_edition_stands_to_the_musicbrainz_match(decision, fit, note):
 
 
 RELEASE = {"id": 600, "title": "Tidewater", "year": "1998"}
+REASONS = [{"key": "tracks", "agrees": True, "text": "All 9 tracks agree"},
+           {"key": "missing", "agrees": False, "text": "It lists 1 track you do not have"},
+           {"key": "country", "agrees": False, "text": "Released in UK"}]
 LABELS = [{"id": 31, "name": "Quiet Label", "catno": "QL-1"}, {"id": 32, "name": "Own", "catno": None}]
 
 
 @pytest.mark.parametrize("known,shown", [
-    # MusicBrainz's release says it all, another country included: a value that differs is not a fact it lacks.
-    ({"date": "1998-03-10", "country": "DE", "barcode": "0999999999990", "formats": True},
-     {"barcode": None, "released": None, "country": None, "formats": []}),
-    ({}, {"barcode": "0600000000017", "released": "1998-03-09", "country": "UK", "formats": ["2 × CD", "DVD"]}),
+    # A barcode or date that differs is not one MusicBrainz's release lacks.
+    ({"date": "1998-03-10", "barcode": "0999999999990"}, {"barcode": None, "released": None}),
+    ({}, {"barcode": "0600000000017", "released": "1998-03-09"}),
     # Only the year is known there: the day is new. Another year is a difference, not a missing fact.
-    ({"date": "1998", "country": "UK"}, {"barcode": "0600000000017", "released": "1998-03-09", "country": None,
-                                         "formats": ["2 × CD", "DVD"]}),
-    ({"date": "1999"}, {"barcode": "0600000000017", "released": None, "country": "UK", "formats": ["2 × CD", "DVD"]}),
+    ({"date": "1998"}, {"barcode": "0600000000017", "released": "1998-03-09"}),
+    ({"date": "1999"}, {"barcode": "0600000000017", "released": None}),
 ])
-def test_a_settled_musicbrainz_release_leaves_the_link_and_the_facts_it_lacks(known, shown):
-    stored = {**STORED, "reasons": [{"key": "country", "agrees": False, "text": "Released in UK"}],
-              "others": [{"id": 601, "title": "Tidewater"}]}
+def test_a_settled_musicbrainz_release_leaves_out_its_own_date_and_barcode_and_the_other_editions(known, shown):
+    stored = {**STORED, "reasons": REASONS, "others": [{"id": 601, "title": "Tidewater"}]}
     info = edition_info(stored, decision={"state": "release", "exact": True, "release": known})
-    assert info["release"] == {**RELEASE, "labels": LABELS, **shown}
-    assert (info["reasons"], info["others"]) == ([], [])
+    # Label, format and country always: the sheet reads the same for every album.
+    assert info["release"] == {**RELEASE, "labels": LABELS, "country": "UK", "formats": ["2 × CD", "DVD"], **shown}
+    assert (info["matches_on"], info["differs"], info["notes"], info["others"]) == (["Track titles"], [], [], [])
+
+
+def test_an_edition_matches_only_on_what_of_the_files_was_compared():
+    def said(*reasons):
+        info = edition_info({**STORED, "reasons": [dict(zip(("key", "agrees", "text"), reason)) for reason in reasons]})
+        return info["matches_on"], info["differs"], info["notes"]
+
+    tracks, lengths = ("tracks", True, "All 9 tracks agree"), ("lengths", True, "Track lengths agree")
+    whole = ["Track titles", "Number of tracks", "Track lengths"]
+    assert said(tracks, lengths) == (whole, [], [])
+    # MusicBrainz's facts about an edition: files tell none of them.
+    assert said(tracks, lengths, *((key, agrees, key) for key in ("barcode", "year", "country", "format", "linked")
+                                   for agrees in (True, False))) == (whole, [], [])
+    assert said(tracks, ("catno", True, "in your folder name"), ("label", True, "in your folder name")) == (
+        ["Track titles", "Number of tracks", "Catalogue number", "Label"], [], [])
+    # The lengths alone proved the tracks; tracks are missing; karaoke copies or bonus tracks were not counted.
+    assert said(tracks, ("titles", None, "Titled otherwise"), lengths) == (
+        ["Number of tracks", "Track lengths"], [], ["Titled otherwise"])
+    assert said(tracks, ("missing", False, "It lists 2 more"))[:2] == (["Track titles"], ["It lists 2 more"])
+    assert said(tracks, ("copies", None, "1 copy is not counted")) == (["Track titles"], [], ["1 copy is not counted"])
+    assert said(tracks, ("bonus", None, "1 more is a bonus track")) == (["Track titles"], [], [])
+    assert said(("tracks", False, "7 of 9 are on it"), ("lengths", None, "No lengths"), ("joined", True, "Parts are one file")) == (
+        [], ["7 of 9 are on it"], ["No lengths", "Parts are one file"])
 
 
 def test_a_year_alone_is_no_release_date_and_an_unsettled_album_keeps_its_marks_and_editions():
-    reasons, others = [{"key": "country", "agrees": False, "text": "Released in UK"}], [{"id": 601, "title": "Tidewater"}]
-    stored = {**STORED, "released": "1998", "reasons": reasons, "others": others}
-    known = {"date": "1998-03-10", "country": "DE", "barcode": "0999999999990", "formats": True}
+    others = [{"id": 601, "title": "Tidewater"}]
+    stored = {**STORED, "released": "1998", "reasons": REASONS, "others": others}
+    known = {"date": "1998-03-10", "barcode": "0999999999990"}
     for state in (None, "release_group", "unresolved"):
         info = edition_info(stored, decision={"state": state, "release": known})
         assert info["release"] == {**RELEASE, "labels": LABELS, "barcode": "0600000000017", "released": None,
                                    "country": "UK", "formats": ["2 × CD", "DVD"]}
-        assert (info["reasons"], info["others"]) == (reasons, others)
+        assert (info["differs"], info["others"]) == (["It lists 1 track you do not have"], others)
 
 
 def test_an_album_without_an_answer_waits_only_when_its_comparison_is_queued():

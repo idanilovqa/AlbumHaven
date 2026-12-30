@@ -107,18 +107,6 @@ function musicBrainzInfoStoredValue({ release }) {
   return release ? release.release_mbid || release.release_group_mbid : '';
 }
 
-// The album's Discogs release. "Matches on" names only what was compared and agreed.
-function buildMusicBrainzInfoDiscogsHtml(release) {
-  if (!release) return '';
-  return buildUtilitySectionFold('Discogs', buildFactSheetHtml({ id: 'musicbrainz-info-discogs', label: 'Discogs release', facts: [
-    ['Release', `${musicBrainzInfoLinkHtml('discogs', 'release', release.id, release.title)}${release.year ? `<small>${escapeHtml(release.year)}</small>` : ''}`],
-    ['Label', (release.labels || []).map(({ name, catno }) => `<span>${escapeHtml(name)}${catno ? ` <small>${escapeHtml(catno)}</small>` : ''}</span>`).join('')],
-    ['Format', (release.formats || []).map((format) => `<span>${escapeHtml(format)}</span>`).join('')],
-    ['Country', release.country ? escapeHtml(release.country) : ''],
-    ['Matches on', (release.matches_on || []).map((label) => buildStatusBadgeHtml({ label, size: 'compact' })).join('')],
-  ] }));
-}
-
 function buildMusicBrainzAlbumInfoHtml(info, value = null) {
   const release = info.release;
   const stored = musicBrainzInfoStoredValue(info);
@@ -134,8 +122,7 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
     <div class="musicbrainz-info__result" data-musicbrainz-info-result>${musicBrainzInfoStoredHtml(info)}</div>
     ${['not_found', 'several_releases'].includes(info.sound) ? musicBrainzInfoLineHtml([soundLookupText(info.sound)]) : ''}
     ${release ? '' : musicBrainzInfoSuggestionsHtml(info.suggestions || [])}</div>`)}
-    ${info.discogs_edition ? buildDiscogsEditionHtml(info.discogs_edition, info.discogs_release)
-    : buildMusicBrainzInfoDiscogsHtml(info.discogs_release)}
+    ${buildDiscogsInfoHtml(info.discogs_edition, info.discogs_release)}
     ${buildAlbumRemoteResourcesHtml(info)}
     ${info.research ? `${buildUtilitySectionHeading('Album research')}${buildAlbumResearchHtml(info.research)}` : ''}
     ${info.artist_research ? `${buildUtilitySectionHeading('Artist research')}${buildAlbumResearchHtml(info.artist_research)}` : ''}

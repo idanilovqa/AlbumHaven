@@ -27,6 +27,8 @@ _NAME_FIELDS = frozenset(
     {"artist", "artist_display", "album_artist", "display_artist", "selected_artist", "group_label"})
 # Rows that name track artists, which carry no label.
 _UNLABELED_FIELDS = frozenset({"tracks", "non_album_tracks", "library_non_album_tracks"})
+# Album Details' rows, there twice (its list block): of a row's many values, only its credit line names artists.
+_TRACK_ROWS = "track_rows"
 # Values of a response that hold no rows.
 _PLAIN_VALUES = frozenset({str, int, float, bool, type(None)})
 
@@ -100,6 +102,9 @@ def _artist_names(payload: object) -> tuple[set[str], list[Mapping[str, object]]
                         names.add(nested)
                         if field == "display_artist":
                             shown_for.append(value)
+                elif field == _TRACK_ROWS:
+                    names.update([part["artist"] for row in nested or () for part in row.get("secondary_credit") or ()
+                                  if part.get("artist")])
                 elif kind not in _PLAIN_VALUES and field not in _UNLABELED_FIELDS:
                     pending.append(nested)
             # An artist shown by its MusicBrainz name instead of its tag.

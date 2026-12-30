@@ -234,6 +234,12 @@ MUSICBRAINZ_ARTIST_FIXTURES = {
     "0e2e0001-0000-4000-8000-000000000085": ("Oriel Vantongeren", "NL"),
     # The artist of MUSICBRAINZ_CORRECTED_RELEASES.
     "0e2e0001-0000-4000-8000-000000000080": ("Imre Pellworth", "HU"),
+    # The artists of MUSICBRAINZ_DISC_JOIN_RELEASES.
+    "0e2e0001-0000-4000-8000-000000000090": ("Halvard Quince", "NO"),
+    "0e2e0001-0000-4000-8000-000000000091": ("Ivo Tarnwick", "GB"),
+    "0e2e0001-0000-4000-8000-000000000092": ("Jonna Reefling", "SE"),
+    "0e2e0001-0000-4000-8000-000000000093": ("Kester Valemont", "NZ"),
+    "0e2e0001-0000-4000-8000-000000000094": ("Lumi Strandvik", "FI"),
 }
 MUSICBRAINZ_HYDRATION_MBID = "0e2e0001-0000-4000-8000-000000000013"
 MUSICBRAINZ_OUTAGE_MBID = "0e2e0001-0000-4000-8000-000000000014"
@@ -304,9 +310,22 @@ MUSICBRAINZ_CORRECTED_RELEASES = {
     83: ("Imre Pellworth", "Winter Ledger", (
         ("Frost on the Tally", 23), ("Seventeen Candles Short", 29), ("The Clerk's Refrain", 26), ("Carry the One", 33))),
 }
+# A release of two discs whose local albums are its discs, a folder each (FTC-MBID-078), and one of each artist whose
+# albums wait to be matched behind it; the songs are those of tests/e2e/helpers/discJoinFixture.js.
+MUSICBRAINZ_DISC_JOIN_RELEASES = {
+    90: ("Halvard Quince", "Slate Harbour Nocturnes", (
+        ("Anchor Bell", 20), ("The Tin Meridian", 26), ("Heron Weather", 32), ("Lamp Oil Hymn", 23),
+        ("Farewell to Oster Quay", 29))),
+    91: ("Ivo Tarnwick", "Gravel Almanac", (("Ditch Lily", 20), ("Second Hand Moon", 24))),
+    92: ("Jonna Reefling", "Kelp and Copper", (("Undertow Letter", 21), ("Low Glass", 25))),
+    93: ("Kester Valemont", "The Milk Train", (("Platform Nine Frost", 22), ("Churn", 26))),
+    94: ("Lumi Strandvik", "Birch Telegraph", (("White Relay", 23), ("Snowed Under Ada", 27))),
+}
 # What such a release has otherwise than _musicbrainz_song_release gives it: the number of its artist and of its release
-# group where they are not its own, its date, its group's first date and its note.
+# group where they are not its own, its date, its group's first date, its note, and how many songs its first disc has
+# when it has two.
 MUSICBRAINZ_SONG_RELEASE_DETAILS = {
+    90: {"first_disc": 3},
     80: {"date": "1987-03-02", "first": "1987-03-02"},
     81: {"artist": 80, "date": "2004-09-13", "first": "1993-06-07", "note": "2004 remix"},
     82: {"artist": 80, "date": "1991-10-21", "first": "1991-10-21"},
@@ -315,7 +334,7 @@ MUSICBRAINZ_SONG_RELEASE_DETAILS = {
 }
 # The releases an artist's own list names.
 MUSICBRAINZ_LISTED_RELEASES = {**MUSICBRAINZ_OTHER_TITLE_RELEASES, **MUSICBRAINZ_CORRECTED_RELEASES,
-                               **MUSICBRAINZ_SPOKEN_BITS_RELEASES}
+                               **MUSICBRAINZ_SPOKEN_BITS_RELEASES, **MUSICBRAINZ_DISC_JOIN_RELEASES}
 MUSICBRAINZ_SONG_RELEASES = {**MUSICBRAINZ_UNTAGGED_RELEASES, **MUSICBRAINZ_OTHER_ARTIST_RELEASES,
                              **MUSICBRAINZ_LISTED_RELEASES}
 MUSICBRAINZ_HYDRATION_HEARTBEAT_SECONDS = 5.0
@@ -5198,6 +5217,8 @@ def _musicbrainz_song_release(number: int) -> dict[str, Any]:
     details = MUSICBRAINZ_SONG_RELEASE_DETAILS.get(number, {})
     credit = [{"name": artist, "joinphrase": "", "artist": {
         "id": f"0e2e0001-0000-4000-8000-{details.get('artist', number):012d}", "name": artist, "sort-name": artist}}]
+    first = details.get("first_disc", len(songs))
+    discs = [(before, part) for before, part in ((0, songs[:first]), (first, songs[first:])) if part]
     return {
         "id": f"0e2e0001-0000-4000-8000-{200 + number:012d}", "title": title, "date": details.get("date", "1998-05-04"),
         "disambiguation": details.get("note", ""),
@@ -5206,12 +5227,13 @@ def _musicbrainz_song_release(number: int) -> dict[str, Any]:
                           "primary-type": "Album", "secondary-types": [],
                           "first-release-date": details.get("first", "1998-05-04"),
                           "genres": [], "tags": [], "relations": [], "artist-credit": credit},
-        "media": [{"position": 1, "format": "CD", "track-count": len(songs), "tracks": [
-            {"id": f"0e2e0001-0000-4000-8000-{number * 1000 + place:012d}", "position": place, "number": str(place),
-             "title": song, "length": seconds * 1000, "artist-credit": credit,
-             "recording": {"id": f"0e2e0001-0000-4000-9000-{number * 1000 + place:012d}", "title": song,
+        "media": [{"position": disc, "format": "CD", "track-count": len(part), "tracks": [
+            {"id": f"0e2e0001-0000-4000-8000-{number * 1000 + before + place:012d}", "position": place,
+             "number": str(place), "title": song, "length": seconds * 1000, "artist-credit": credit,
+             "recording": {"id": f"0e2e0001-0000-4000-9000-{number * 1000 + before + place:012d}", "title": song,
                            "length": seconds * 1000}}
-            for place, (song, seconds) in enumerate(songs, start=1)]}],
+            for place, (song, seconds) in enumerate(part, start=1)]}
+            for disc, (before, part) in enumerate(discs, start=1)],
     }
 
 

@@ -1,0 +1,87 @@
+import { expect, test } from '../support/baseFixtures.js';
+import { BEHIND, TWO_DISCS, holdJoinDecision, queueJobsBehindTheHeldJoin, watchJoin } from '../helpers/discJoinFixture.js';
+import { createTaggedAlbums, removeTaggedAlbums } from '../helpers/taggedAlbumsFixture.js';
+import { GalleryStructureFrames } from '../poms/galleryStructureFrames.js';
+
+// How long a join the matcher makes takes to reach an open gallery page, and what the page shows meanwhile. The app's
+// own matcher finds the release at the fixture MusicBrainz. Its answer is held until the page is open and watched, and
+// until the jobs of four more artists wait behind it, as in a library that is being matched.
+const { albums, artist, release, title } = TWO_DISCS;
+const APART = JSON.stringify(albums.map(({ album, songs }) => [album, songs.length]));
+const JOINED = JSON.stringify([[title, albums.flatMap(({ songs }) => songs).length]]);
+const JOINED_WITHIN = 150000;
+let fixture = null;
+let decision = null;
+
+test.afterEach(async ({ appBarActions, galleryActions, managedAppLifecycle }) => {
+  await decision?.dispose();
+  decision = null;
+  if (!fixture) return;
+  try {
+    await managedAppLifecycle.stop();
+    await removeTaggedAlbums(fixture);
+  } finally {
+    fixture = null;
+    await managedAppLifecycle.restart();
+    await galleryActions.goto();
+    await galleryActions.waitForGalleryReady();
+    await appBarActions.triggerFullRescanAndWait();
+    await appBarActions.waitForScanAndCoverRefreshIdle();
+  }
+});
+
+// The page's cards with their numbers of songs, by name.
+const cardsOf = ({ sections }) => JSON.stringify(sections.flatMap(({ blocks }) => blocks.flatMap((block) => block.albums))
+  .sort(([left], [right]) => left.localeCompare(right)));
+
+test('FTC-MBID-078 two folders the matcher finds to be the two discs of one release become one card on the open gallery page, with no half-joined frame between', { tag: '@area:album-details' }, async ({
+  page, appBarActions, galleryActions, managedAppLifecycle, stepLogger,
+}) => {
+  test.setTimeout(600000);
+  await managedAppLifecycle.stop();
+  try {
+    fixture = await createTaggedAlbums('disc-join-time', [...albums, ...BEHIND]);
+    decision = await holdJoinDecision();
+  } finally {
+    await managedAppLifecycle.restart();
+  }
+  await galleryActions.goto();
+  await galleryActions.waitForGalleryReady();
+  await appBarActions.triggerFullRescanAndWait();
+  await appBarActions.waitForScanAndCoverRefreshIdle();
+
+  const frames = new GalleryStructureFrames(page);
+  await stepLogger.step('The open gallery page of the artist shows the two folders as two cards', async () => {
+    await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(artist)}`);
+    await galleryActions.waitForGalleryReady();
+    await expect(galleryActions.galleryPage.albumCard.cards).toHaveCount(albums.length);
+    await frames.start({ atOnce: true });
+    expect(cardsOf((await frames.read()).frames[0])).toBe(APART);
+  });
+
+  const joined = await stepLogger.step('The matcher stores its decision, and the page shows one card without a reload', async () => {
+    expect(await queueJobsBehindTheHeldJoin()).toBe(BEHIND.length);
+    const watched = await watchJoin(release, { seconds: JOINED_WITHIN / 1000 });
+    await decision.release();
+    decision = null;
+    await expect.poll(async () => cardsOf((await frames.read()).frames.at(-1)), { timeout: JOINED_WITHIN, intervals: [250] })
+      .toBe(JOINED);
+    return watched.seen;
+  });
+
+  // Nothing goes back on it afterwards.
+  await page.waitForTimeout(5000);
+  const { frames: seen, startedAt } = await frames.stop();
+  const shown = seen.map((frame) => (
+    { cards: cardsOf(frame), afterDecisionMs: Math.round(startedAt + frame.at - joined.decided) }));
+  const card = shown.find(({ cards }) => cards === JOINED);
+  console.log(`[disc-join-time] ${JSON.stringify({ decisionToAppliedMs: Math.round(joined.applied - joined.decided),
+    decisionToCardMs: card.afterDecisionMs, jobsBehindWhenApplied: joined.behind, frames: shown })}`);
+  await stepLogger.step('The join did not wait for the jobs behind it', async () => {
+    expect(joined.behind).toBeGreaterThan(1);
+  });
+  await stepLogger.step('Every frame shows the two cards or the one, and none goes back', async () => {
+    const states = shown.map(({ cards }) => cards).filter((cards, index, all) => cards !== all[index - 1]);
+    expect(states, JSON.stringify(shown)).toEqual([APART, JOINED]);
+  });
+});

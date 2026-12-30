@@ -7,7 +7,7 @@ Handing over everything is the oracle here: after a catch-up, such a pass must f
 from __future__ import annotations
 
 import logging
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait as futures_wait
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +15,9 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from music_app.services import foreground_requests, library_reachability, library_roots, postgres_connections
+from music_app.services import (
+    cache, foreground_requests, library_reachability, library_roots, postgres_connections, save_tasks,
+)
 from music_app.services.cache import persist_cover_selection_in_shared_transaction
 from music_app.services.cover_workflow import cover_revision_for_path
 from music_app.services.library import build_albums_from_file_cache
@@ -27,8 +29,10 @@ from music_app.services.library_watch_host import LibraryWatchHost
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
 from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter, shared_scan_cache_connection
 from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+from music_app.services.targeted_reconciliation_scheduler import LibraryCatchUpRootsFailedError
 from tests.e2e.support import isolatedPostgres
 from tests.py import test_edits_always_save_postgres as tests_of_saves
+from tests.py.test_catch_up_file_reservation import reserving_to_read
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 - the isolated library
 
 _ROOT_ID = "repair-main"
@@ -50,9 +54,16 @@ class Library:
             fixture.config, connect=isolatedPostgres._connect, build_albums=self._build_albums)
         monkeypatch.setattr(library_roots, "get_library_roots", lambda _config: [fixture.roots[0]])
         monkeypatch.setattr(library_reachability, "folder_is_readable", lambda path: Path(path).is_dir())
+        monkeypatch.setattr(save_tasks, "_media_write_database_url", fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"])
+        self.before_reserving = lambda: None
         self.reconciler = TargetedLibraryReconciler(
             fixture.config, repository=self.adapter, root_definitions=fixture.roots,
-            metadata_reader=self._read, wait=lambda _seconds: None)
+            metadata_reader=self._read, wait=lambda _seconds: None, reservation_acquirer=self._reserve)
+
+    def _reserve(self, keys):
+        if not reserving_to_read():
+            self.before_reserving()
+        return save_tasks.acquire_structural_tag_edit_reservation(keys, caller="watcher")
 
     def _build_albums(self, entries, *args, **kwargs):
         self.built.append(len(entries))
@@ -77,6 +88,26 @@ class Library:
     def retag(self, path: str, **tags) -> None:
         self.tags[path].update(tags)
         Path(path).write_bytes(Path(path).read_bytes() + b" retagged")
+
+    def save_title(self, path: str, title: str) -> None:
+        """One track's title, as a tag save does it: reserve, write the file, publish, release."""
+        album = f"{self.tags[path]['album_artist']}::{self.tags[path]['album']}".casefold()
+        with foreground_requests.foreground_request():
+            reservation = save_tasks.acquire_structural_tag_edit_reservation(
+                save_tasks.structural_tag_edit_resource_keys(album, {path}), caller="tag_edit")
+            try:
+                self.save_reserved(path, title)
+            finally:
+                reservation.release()
+
+    def save_reserved(self, path: str, title: str) -> None:
+        previous = self.adapter.load_file_entries({path})
+        self.retag(path, title=title)
+        stat = Path(path).stat()
+        cache.persist_structural_tag_edit_for_config(
+            self.fixture.config, changed_paths={path}, previous_file_entries=previous,
+            updated_file_entries={path: {**previous[path], "title": title, "mtime": stat.st_mtime, "size": stat.st_size}},
+            changed_field_names={"title"})
 
     def scan(self) -> None:
         self.fixture.seed(*(self._read(path) for path in self.tags))
@@ -284,8 +315,6 @@ def test_a_deleted_arrival_the_warning_kept_is_removed_by_the_next_catch_up(arri
 
 
 def test_an_unreachable_root_removes_nothing(arrivals):
-    from music_app.services.targeted_reconciliation_scheduler import LibraryCatchUpRootsFailedError
-
     paths = {arrivals.add_arrival(f"Owner/Album {number}/01.flac", album=f"Album {number}") for number in range(2)}
     arrivals.scan()
     away = arrivals.root.with_name("Unplugged")
@@ -347,35 +376,169 @@ def test_a_file_that_comes_back_before_the_publication_stays(library, monkeypatc
     assert {row["private_path"] for row in library.rows()["files"] if row["scan_cache_stale"]} == {gone}
 
 
-def test_a_cover_the_app_found_while_a_catch_up_read_stays(library, monkeypatch):
-    """The catch-up had read the older cover, and handed the album over although nothing in it had changed."""
+@pytest.mark.parametrize("when", ["before the reservation", "before the publication"])
+@pytest.mark.parametrize("retagged", [False, True], ids=["album unchanged", "album retagged outside"])
+@pytest.mark.parametrize("origin", ["automatic", "user"])
+def test_a_cover_saved_while_a_catch_up_read_stays(library, monkeypatch, origin, retagged, when):
+    """The catch-up had read the older cover, and handed the album over: always at first, then if it had changed."""
     tests_of_saves._hold_background_owners(monkeypatch)
-    track = library.add("Owner/Untouched/01.flac", album="Untouched")
+    track = library.add("Owner/Album/01.flac", album="Album")
     changed = library.add("Owner/Changed/01.flac", album="Changed")
-    library.picture("Owner/Untouched/cover.png")
+    library.picture("Owner/Album/cover.png")
     library.scan()
     library.retag(changed, title="Changed Outside")
+    if retagged:
+        library.retag(track, title="Retagged Outside")
     publish, saved = library.adapter.persist_targeted_inventory_mutation, []
 
+    def save_a_cover():
+        found = Path(library.picture("Owner/Album/found.png", "blue"))
+        options = {"cover_revision": cover_revision_for_path(found), "cover_selection_origin": origin,
+                   "local_cover_width": 600, "local_cover_height": 600}
+        if origin == "user":
+            cache.persist_cover_selection_for_tracks_for_config(
+                library.fixture.config, {track}, found, explicit_selection=True, **options)
+        else:
+            with shared_scan_cache_connection(library.fixture.config):
+                persist_cover_selection_in_shared_transaction(
+                    library.fixture.config, {track}, found, automatic_file_write=True, reject_if_user_controlled=True,
+                    **options)
+        saved.append(_covers(library, "Album", track))
+
     def save_a_cover_then_publish(**mutation):
-        found = library.picture("Owner/Untouched/found.png", "blue")
-        with shared_scan_cache_connection(library.fixture.config):
-            persist_cover_selection_in_shared_transaction(
-                library.fixture.config, {track}, Path(found), cover_revision=cover_revision_for_path(Path(found)),
-                cover_selection_origin="automatic", automatic_file_write=True, reject_if_user_controlled=True,
-                local_cover_width=600, local_cover_height=600)
-        saved.append(_covers(library, "Untouched", track))
+        save_a_cover()
         return publish(**mutation)
 
-    monkeypatch.setattr(library.adapter, "persist_targeted_inventory_mutation", save_a_cover_then_publish)
+    if when == "before the reservation":
+        library.before_reserving = save_a_cover
+    else:
+        monkeypatch.setattr(library.adapter, "persist_targeted_inventory_mutation", save_a_cover_then_publish)
     try:
         library.catch_up()
     finally:
         postgres_connections.close_pools()
 
     assert [Path(cover).name for cover, _revision in saved[0]] == ["found.png", "found.png"]
-    assert _covers(library, "Untouched", track) == saved[0]
-    assert "Changed Outside" in {row["title"] for row in library.rows()["files"]}
+    assert _covers(library, "Album", track) == saved[0]
+    titles = {row["title"] for row in library.rows()["files"]}
+    assert "Changed Outside" in titles and ("Retagged Outside" in titles) == retagged
+
+
+def _titles(library):
+    return {row["private_path"]: row["title"] for row in library.rows()["files"]}
+
+
+def test_a_tag_save_of_another_album_does_not_wait_for_a_catch_up(library, monkeypatch):
+    """The catch-up held every file of the root until it had published, so this save waited for its end."""
+    tests_of_saves._hold_background_owners(monkeypatch)
+    changed = library.add("Owner/Changed/01.flac", album="Changed")
+    other = library.add("Owner/Other/01.flac", album="Other")
+    library.scan()
+    library.retag(changed, title="Changed Outside")
+    publish, saves = library.adapter.persist_targeted_inventory_mutation, []
+
+    def save_then_publish(**mutation):
+        saves.append(background.submit(library.save_title, other, "Saved By The User"))
+        ended, _running = futures_wait(saves, timeout=30)
+        saves.append(bool(ended))
+        return publish(**mutation)
+
+    monkeypatch.setattr(library.adapter, "persist_targeted_inventory_mutation", save_then_publish)
+    try:
+        with ThreadPoolExecutor(1) as background:
+            library.catch_up()
+            saves[0].result()
+        assert saves[1], "the save waited for the catch-up"
+        assert _titles(library) == {changed: "Changed Outside", other: "Saved By The User"}
+        library.catch_up()
+        assert _titles(library) == {changed: "Changed Outside", other: "Saved By The User"}
+    finally:
+        postgres_connections.close_pools()
+
+
+def test_a_tag_save_in_an_album_the_catch_up_will_publish_is_kept(library, monkeypatch):
+    """Saved after the catch-up read the album and before it held its files."""
+    tests_of_saves._hold_background_owners(monkeypatch)
+    saved = library.add("Owner/Album/01.flac", album="Album")
+    beside = library.add("Owner/Album/02.flac", album="Album", track_number=2)
+    library.scan()
+    for path in (saved, beside):
+        library.retag(path, title="Changed Outside")
+
+    def save_once():
+        library.before_reserving = lambda: None
+        library.save_title(saved, "Saved By The User")
+
+    library.before_reserving = save_once
+    try:
+        library.catch_up()
+        assert _titles(library) == {saved: "Saved By The User", beside: "Changed Outside"}
+    finally:
+        postgres_connections.close_pools()
+
+
+def test_a_save_and_a_catch_up_of_the_same_two_albums_both_end(library, monkeypatch):
+    """Each asks for all its files at once and holds none while it waits, and the catch-up gives a folder back before
+    it asks for the next: so neither can hold what the other waits for."""
+    tests_of_saves._hold_background_owners(monkeypatch)
+    first = library.add("Owner/One/01.flac", album="One")
+    second = library.add("Owner/Two/01.flac", album="Two")
+    library.scan()
+    for path in (first, second):
+        library.retag(path, title="Changed Outside")
+    keys = save_tasks.structural_tag_edit_resource_keys(None, {first, second})
+    read, saves = library.reconciler._metadata_reader, []
+
+    def save_both():
+        """The files of both albums, held at once, beginning with the one the catch-up reads last."""
+        reservation = save_tasks.acquire_structural_tag_edit_reservation(keys, caller="tag_edit")
+        try:
+            for path in (second, first):
+                library.save_reserved(path, "Saved By The User")
+        finally:
+            reservation.release()
+
+    def read_and_save(path):
+        # The catch-up holds the first album here, and the save asks for both.
+        if not saves:
+            saves.append(background.submit(save_both))
+            futures_wait(saves, timeout=1)
+        return read(path)
+
+    library.reconciler._metadata_reader = read_and_save
+    try:
+        with ThreadPoolExecutor(2) as background:
+            catching_up = background.submit(library.catch_up)
+            ended, running = futures_wait([catching_up], timeout=60)
+            assert not running
+            catching_up.result()
+            saves[0].result(timeout=60)
+        assert _titles(library) == {first: "Saved By The User", second: "Saved By The User"}
+    finally:
+        postgres_connections.close_pools()
+
+
+def test_a_save_in_one_of_two_albums_of_a_folder_leaves_both_as_handing_over_everything_would(library, monkeypatch):
+    tests_of_saves._hold_background_owners(monkeypatch)
+    changed = library.add("Owner/Shared/01.flac", album="Shared A")
+    saved = library.add("Owner/Shared/02.flac", album="Shared B")
+    library.picture("Owner/Shared/cover.png", "green")
+    library.scan()
+    library.retag(changed, title="Changed Outside")
+
+    def save_once():
+        library.before_reserving = lambda: None
+        library.save_title(saved, "Saved By The User")
+
+    library.before_reserving = save_once
+    try:
+        library.catch_up()
+        after = library.rows()
+        assert _titles(library) == {changed: "Changed Outside", saved: "Saved By The User"}
+        library.hand_over_everything()
+        assert library.rows() == after
+    finally:
+        postgres_connections.close_pools()
 
 
 def _covers(library, album, track):
@@ -383,6 +546,38 @@ def _covers(library, album, track):
     entries = PostgresLibraryBrowseRepository(library.fixture.config).build_track_file_entries_by_paths({track})
     return [(row["cover_path"], row["cover_revision"]) for row in (
         *(row for row in library.rows()["albums"] if row["title"] == album), entries[track])]
+
+
+def test_a_renamed_song_that_is_still_locked_stays_with_its_albums_rating(library):
+    """Its old name was published as missing while its new file could not be read."""
+    old = library.add("Owner/Renamed/01.flac", album="Renamed")
+    library.scan()
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute("""insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
+            select owner.account_id, album.library_id, album.album_key, 8, 'explicit_import'
+            from app.bootstrap_owners owner, library.local_albums album where album.album_key = 'owner::renamed'""")
+    before = library.rows()
+    new = str(Path(old).with_name("01 New Name.flac"))
+    Path(old).rename(new)
+    library.tags[new] = {**library.tags.pop(old), "path": new}
+    read = library.reconciler._metadata_reader
+
+    def locked(_path):
+        raise PermissionError("in use")
+
+    library.reconciler._metadata_reader = locked
+    with pytest.raises(LibraryCatchUpRootsFailedError):
+        library.catch_up()
+    assert library.rows() == before
+
+    library.reconciler._metadata_reader = read
+    library.catch_up()
+
+    assert [(row["private_path"], row["scan_cache_stale"], row["album_key"]) for row in library.rows()["files"]] == sorted(
+        [(old, True, "owner::renamed"), (new, False, "owner::renamed")])
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        assert [tuple(row.values()) for row in connection.execute("select album_key, rating from app.album_ratings")] == [
+            ("owner::renamed", 8)]
 
 
 def test_a_catch_up_with_nothing_changed_publishes_nothing(library):

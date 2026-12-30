@@ -461,7 +461,7 @@ def test_the_journal_catch_up_leaves_a_root_with_known_problems_to_its_whole_roo
     assert sorted(problem.root_id for problem in problems) == ["bad", "d-music", "n-music"]
 
 
-def _whole_root_catch_up(monkeypatch, catch_up_library_roots):
+def _whole_root_catch_up(monkeypatch, catch_up_library_roots, remembered=None):
     """The supervisor's whole-root catch-up, as the journal catch-up calls it."""
     from music_app.services import library_watch_host
     from music_app.services import (
@@ -489,6 +489,7 @@ def _whole_root_catch_up(monkeypatch, catch_up_library_roots):
     library_watch_host.start_library_watch_supervisor(
         runtime, targeted_reconciler=None, catch_up_library_roots=catch_up_library_roots,
         persist_library_watch_problem=None,
+        remember_failed_root_recovery=(remembered if remembered is not None else []).append,
     )
     return captured["reconcile_whole_roots"]
 
@@ -526,10 +527,12 @@ def test_a_failed_whole_root_catch_up_marks_only_the_roots_it_caught_up(monkeypa
             raise LibraryCatchUpRootsFailedError(failed=frozenset({"soulseek"}), unavailable=frozenset())
         raise RuntimeError("database unavailable")
 
+    remembered = []
     with pytest.raises(supervision.LibraryRootCatchUpError) as failed:
-        _whole_root_catch_up(monkeypatch, catch_up_library_roots)(frozenset({"soulseek", "hoard"}))
+        _whole_root_catch_up(monkeypatch, catch_up_library_roots, remembered)(frozenset({"soulseek", "hoard"}))
 
     assert failed.value.root_ids == frozenset(marked)
+    assert remembered == [frozenset(marked)], "the recovery lane repeats exactly these"
 
 
 def _threaded_supervisor(catch_up, missed):

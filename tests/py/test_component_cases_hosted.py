@@ -14,10 +14,12 @@ ARTIFACTS = ROOT / "test-results" / "playwright-artifacts"
 pytestmark = pytest.mark.skipif(os.environ.get("GITHUB_ACTIONS") != "true", reason="Runs on a hosted runner only.")
 
 
-def _shown(capsys, label, *command, env=None, timeout=1500):
+def _shown(capsys, label, *command, env=None, timeout=1500, kept=None):
     done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=timeout, env={**os.environ, **(env or {})})
-    text = f"\n===== {label}: {'GREEN' if done.returncode == 0 else 'RED'}\n{done.stdout[-9000:]}{done.stderr[-1500:]}"
+    output = done.stdout[-14000:] if kept is None else "\n".join(
+        line[:400] for line in done.stdout.splitlines() if line.strip().startswith(kept))
+    text = f"\n===== {label}: {'GREEN' if done.returncode == 0 else 'RED'}\n{output}{done.stderr[-1500:]}"
     with capsys.disabled():
         print(text.encode("ascii", "replace").decode(), flush=True)
     return done.returncode
@@ -47,6 +49,6 @@ def test_the_edits_queues_component_cases(capsys):
 
 
 def test_the_node_cases(capsys):
-    assert _shown(capsys, "node", "node", "--test", "--test-reporter=dot",
+    assert _shown(capsys, "node", "node", "--test", "--test-reporter=tap",
                   "tests/js/runtime/musicbrainz-corrections.test.js", "tests/js/validate-functional-shards.test.js",
-                  "tests/js/ci-plan-functional.test.js") == 0
+                  "tests/js/ci-plan-functional.test.js", kept=("not ok", "error:", "# pass", "# fail")) == 0

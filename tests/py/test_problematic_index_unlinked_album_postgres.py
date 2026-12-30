@@ -148,3 +148,30 @@ def test_live_an_album_left_undecided_with_candidates_is_listed_until_it_is_deci
     _sql(fixture, "delete from library.local_album_musicbrainz_release_suggestions where album_key = %(album_key)s",
          dict(quiet))
     assert "musicbrainz_release_candidates" not in _by_name(_page(fixture))["Quiet Album"]
+
+
+def test_live_an_album_listed_for_another_problem_shows_suggestions_too_weak_to_list_it_alone(labelled_library):
+    """From the stored item to the opened details: its own problem stays the only reason, and the list is there."""
+    from music_app.services.musicbrainz_album_info_postgres import MusicBrainzAlbumInfoPostgresRepository
+
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    reasons = _by_name(_page(fixture))["Quiet Album"]["problem_reasons"]
+    assert reasons and not [reason for reason in reasons if reason == CORRECTION or reason.startswith("MBID")], \
+        "a problem of its files lists it"
+
+    _suggest(fixture, quiet)
+    _sql(fixture, "update library.local_album_musicbrainz_release_suggestions set tracks_agree = 2, track_count = 9"
+                  " where album_key = %(album_key)s", dict(quiet))
+
+    item = _by_name(_page(fixture))["Quiet Album"]
+    assert item["problem_reasons"] == reasons
+    assert item["musicbrainz_release_candidates"] == {"album_key": quiet["album_key"], "count": 1}
+    detail = fixture.repository._indexed_initial_detail(item)
+    assert CORRECTION not in detail["problem_reasons"]
+    assert detail["musicbrainz_release_candidates"] == item["musicbrainz_release_candidates"]
+    [owner] = _sql(fixture, "select account_id from app.bootstrap_owners where owner_key = 'local-bootstrap-owner'")
+    read = MusicBrainzAlbumInfoPostgresRepository({"ALBUM_HAVEN_APP_DATABASE_URL": fixture.database_url}).read(
+        album_key=detail["musicbrainz_release_candidates"]["album_key"], actor_account_id=owner["account_id"])
+    assert [(row["release_group_mbid"], row["title"], row["tracks_agree"], row["track_count"])
+            for row in read["suggestions"]] == [(GROUP, "Lanterns Over Water", 2, 9)]

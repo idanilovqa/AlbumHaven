@@ -187,6 +187,18 @@ test('an undecided album without another label shows Data Correction Needed once
   assert.doesNotMatch(loadContext(other).context.buildMusicBrainzAlbumProblemDetail(other), /Data Correction Needed/);
 });
 
+test('an album listed for a problem of its files shows its suggested releases under it, without a label for them', async () => {
+  const row = { ...undecidedItem(['Missing year']), key: 'album-7', entity_kind: undefined };
+  const { context } = loadContext(row);
+  context.fetch = async () => ({ ok: true, json: async () => ({ suggestions: CANDIDATES }) });
+  const opened = context.withRowMusicBrainzLabels(row, { key: 'album-7', problem_reasons: ['Missing year'], detail_loaded: true });
+
+  await context.loadMusicBrainzReleaseCandidates(opened.musicbrainz_release_candidates);
+
+  assert.match(context.buildMusicBrainzAlbumSectionsHtml(opened), /<strong>Lanterns Over Water<\/strong>/);
+  assert.doesNotMatch(context.buildMusicBrainzLabelRowHtml(opened), /Data Correction Needed/);
+});
+
 test('suggested releases that cannot be read say so, and a saved match reads them anew', async () => {
   const item = undecidedItem();
   const { context, events } = loadContext(item);

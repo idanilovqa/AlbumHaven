@@ -46,6 +46,7 @@ from music_app.services.storage_devices import file_identity, volume_reuses_file
 
 _LOGGER = logging.getLogger("music_app")
 _Result = TypeVar("_Result")
+_FILES_PER_READ = 1_000
 
 # The rows each new path may have moved from: the row at the path a move reported, else the rows holding the file's
 # identity under another path. With each, the record the new path already has. Every lookup is by key.
@@ -394,15 +395,16 @@ def reads_moved_pictures(publish: Callable[..., _Result]) -> Callable[..., _Resu
 
 
 def pictures_of_moves(connection: Any, incoming: Iterable[Mapping[str, object]]) -> dict[str, PictureRead]:
-    """What a full scan reads before it takes the lock: the pictures that decide for the moves it knows of. One
-    keyed query of the files it will write; it publishes a whole library, so it never runs twice for a picture."""
+    """What a full scan reads before it takes the lock: the pictures that decide for the moves it knows of. Keyed
+    reads of the files it will write; it publishes a whole library, so it never runs twice for a picture."""
     files = [
         {"new_path": str(row["private_path"]), "file_volume_id": row["file_volume_id"],
          "file_object_id": str(row["file_object_id"])}
         for row in incoming if row.get("file_volume_id") is not None and row.get("file_object_id") is not None
     ]
-    return pictures_of(connection, [_mapping(row) for row in connection.execute(
-        _CHOSEN_MOVES_SQL, {"incoming": json.dumps(files)}).fetchall()] if files else [])
+    return pictures_of(connection, [
+        _mapping(row) for start in range(0, len(files), _FILES_PER_READ) for row in connection.execute(
+            _CHOSEN_MOVES_SQL, {"incoming": json.dumps(files[start:start + _FILES_PER_READ])}).fetchall()])
 
 
 def pictures_of(connection: Any, moved: list[Mapping[str, Any]]) -> dict[str, PictureRead]:

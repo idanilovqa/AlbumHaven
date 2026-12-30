@@ -15,7 +15,7 @@ import pytest
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 from tests.py.test_missing_album_reachability_postgres import _scan
 from tests.py.test_moved_song_keeps_its_users_data_postgres import (  # noqa: F401 (live fixture)
-    SONG, _choose_cover, _connect, _entries, _reconcile, _seed, _song_row, library,
+    SONG, _choose_cover, _connect, _entries, _read_preference, _reconcile, _save_preference, _seed, _song_row, library,
 )
 from tests.py.test_shared_folder_cover_choice_postgres import _jpeg, _sha
 
@@ -254,3 +254,44 @@ def test_live_a_full_scan_publishes_once_and_reads_one_picture_of_the_moved_albu
     after = _album(library, new)
     assert after["cover_path"] == (None if swapped else str(new / "chosen.jpg"))
     assert after["metadata"]["cover_selection_origin"] == "user"
+
+
+def _save_the_title(library, path):  # noqa: F811
+    before = library.adapter.load_file_entries({path})
+    library.adapter.persist_structural_tag_edit(
+        changed_paths={path}, previous_file_entries=before,
+        updated_file_entries={path: {**before[path], "title": "Saved"}}, changed_field_names={"title"})
+
+
+def _publish_what_the_watcher_read(library, path):  # noqa: F811
+    entry = library.adapter.load_file_entries({path})[path]
+    library.adapter.persist_targeted_inventory_mutation(
+        root_id=library.roots[0]["id"], active_file_entries={path: {**entry, "title": "Saved"}}, caller="reconciliation")
+
+
+@pytest.mark.parametrize("change", [_save_the_title, _publish_what_the_watcher_read])
+def test_live_a_save_between_a_scans_comparison_and_its_lock_is_not_overwritten(library, monkeypatch, change):  # noqa: F811
+    """The scan compares its rows before the lock. Under it, the inventory's revision proves that nobody wrote since;
+    otherwise the scan writes nothing, and its owner repeats it with what is stored now."""
+    from music_app.services import scan_cache_persistence
+
+    folder = _seed(library, library.roots[0], "Owner/Old Folder")
+    path = str(folder / SONG)
+    scanned = [{**entry, "title": "Scanned"} for entry in _entries(library.roots[0], folder)]
+    look = scan_cache_persistence.pictures_of_moves
+
+    def save_after_the_comparison(connection, rows):
+        assert path in {row["private_path"] for row in rows}, "the scan means to write this song"
+        change(library, path)
+        _save_preference(library, path, rating=4)
+        return look(connection, rows)
+
+    monkeypatch.setattr(scan_cache_persistence, "pictures_of_moves", save_after_the_comparison)
+    with pytest.raises(scan_cache_persistence.ScanCacheInventorySuperseded):
+        _scan(library, scanned)
+
+    with _connect(library) as connection:
+        titles = [row["title"] for row in connection.execute(
+            "select title from library.local_tracks where track_key = %s", (path,)).fetchall()]
+    assert titles == ["Saved"] and library.adapter.load_file_entries({path})[path]["title"] == "Saved"
+    assert _read_preference("rating")(library, path) == 4

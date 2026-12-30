@@ -61973,7 +61973,8 @@ function buildNowPlayingPayload(track, session = null) {
     title: String(track.title || ''),
     artist: String(track.artist || ''),
     album: String(track.album || ''),
-    album_artist: String(track.artist || ''),
+    // A song taken over from another player, or saved before albums' artists were, names none.
+    album_artist: String(track.albumArtist || track.artist || ''),
     ...(!isCueTrack ? { cover_ref: String(track.coverRef || '') } : {}),
     duration_seconds: Math.round((Number(activeSession?.duration_seconds || getPlayerPlaybackSnapshot().duration || 0) || 0) * 1000) / 1000,
     started_at: String(activeSession?.started_at || isoNow()),
@@ -62242,6 +62243,7 @@ function createListenSession(track) {
         : {}),
       title: String(track.title || ''),
       artist: String(track.artist || ''),
+      ...(track.albumArtist ? { albumArtist: String(track.albumArtist) } : {}),
       album: String(track.album || ''),
       coverRef: String(track.coverRef || ''),
       trackNumber: String(track.trackNumber || ''),

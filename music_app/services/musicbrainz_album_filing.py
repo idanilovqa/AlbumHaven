@@ -97,15 +97,16 @@ _INSERT_ARTIST_SQL = """
     returning id;
 """
 
-# The album's owner credits, each with its artist as a filed credit keeps it.
+# The album's owner credits, each with its artist as a filed credit keeps it. The artist is looked up by its key, not
+# joined: planning a join reads both ends of the artists' index on top.
 _OWNERS_SQL = f"""
     select credits.id, credits.metadata ? '{FILED}' as filed,
-           jsonb_build_object('id', artists.id, 'artist_key', artists.artist_key, 'name', artists.name,
-                              'sort_name', artists.sort_name) as artist
+           (select jsonb_build_object('id', artists.id, 'artist_key', artists.artist_key, 'name', artists.name,
+                                      'sort_name', artists.sort_name)
+            from library.local_artists artists where artists.id = credits.artist_id) as artist
     from library.local_album_featured_artists credits
-    join library.local_artists artists on artists.id = credits.artist_id
     where credits.album_id = %(album_id)s and credits.featured_kind = 'owner'
-    order by artists.id;
+    order by credits.artist_id;
 """
 
 _FILED_METADATA_SQL = f"jsonb_build_object('source', 'runtime_scan_cache', '{FILED}', %(kept)s::jsonb)"

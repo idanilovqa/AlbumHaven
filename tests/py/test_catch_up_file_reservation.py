@@ -98,6 +98,9 @@ class Library:
     def load_file_entries(self, paths):
         return {path: dict(self.stored[path]) for path in paths if path in self.stored}
 
+    def load_folder_entries(self, paths, **_gone):
+        return self.load_file_entries(paths), False
+
     def load_cover_mutation_revision(self):
         return self.revision
 

@@ -28,6 +28,8 @@ CLAIM_FOR = timedelta(minutes=15)
 # Artists the library no longer has any use for that one step takes off the list before it gives way.
 UNWANTED_PER_STEP = 25
 LINKS_JOB_KIND = "artist_family_links"
+# A member's Discogs page read this long ago still names the member's bands.
+DISCOGS_PAGE_FRESH_FOR = timedelta(days=90)
 FIRST_FAILURE_REST = timedelta(hours=1)
 LONGEST_FAILURE_REST = timedelta(days=30)
 
@@ -51,7 +53,8 @@ def library_has_artist_sql(mbid: str) -> str:
 
 class ArtistFamilyLinks:
     """Keeps the links MusicBrainz and Discogs give between artists of the library (0623), which the duplicate check
-    reads: one queued artist per call, from stored facts only. One worker lane at a time."""
+    reads: one queued artist per call, from stored facts only. Asks for the Discogs pages of the artist's members
+    (0634), which another step reads. One worker lane at a time."""
 
     def __init__(self, config, *, connect: Callable[[str], Any] | None = None) -> None:
         self._database_url = str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
@@ -85,13 +88,28 @@ class ArtistFamilyLinks:
                     return {"processed": False, "state": "idle"}
                 queued = _row_mapping(row)
                 claimed.update(queued)
-                linked = derived_family_links(connection, library_id=queued["library_id"],
-                                              local_artist_id=queued["local_artist_id"])
+                linked, people = derived_family_links(connection, library_id=queued["library_id"],
+                                                      local_artist_id=queued["local_artist_id"])
                 connection.execute(_STORE_LINKS, {
                     **queued, "derived": list(DERIVED_SOURCES.values()), "related": list(linked),
                     "sources": [DERIVED_SOURCES[source] for source in linked.values()]})
+                if people:
+                    connection.execute(_WANT_DISCOGS_PAGES, {"people": people, "fresh": DISCOGS_PAGE_FRESH_FOR})
         return {"processed": True, "state": "succeeded", "job_kind": LINKS_JOB_KIND}
 
+
+# The Discogs pages of the family's members nobody has read, or not for long (0634). A page asked for already keeps
+# its turn; one the library's own artist has is read with its identity.
+_WANT_DISCOGS_PAGES = """
+    insert into integration.discogs_family_people (discogs_artist_id, due_at)
+    select wanted.id, now() from unnest(%(people)s::bigint[]) as wanted(id)
+    where not exists (
+        select 1 from integration.discogs_artists known
+        where known.id = wanted.id and known.relationships_read_at > now() - %(fresh)s)
+    order by wanted.id
+    on conflict (discogs_artist_id) do update set due_at = excluded.due_at
+    where discogs_family_people.due_at is null and discogs_family_people.read_at <= now() - %(fresh)s
+"""
 
 _CLAIM_LINKS = """
     with lane as materialized (

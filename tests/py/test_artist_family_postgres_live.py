@@ -1,5 +1,5 @@
 """Artist Family from MusicBrainz and artists' biographies on real isolated PostgreSQL (0620, 0621, 0623, 0630,
-0633), from the match to the page's payload. Every artist is invented."""
+0633, 0634, 0635), from the match to the page's payload. Every artist is invented."""
 from __future__ import annotations
 
 import json
@@ -14,6 +14,12 @@ from music_app.services.album_lineup_postgres import AlbumMemberPresence, store_
 from music_app.services.artist_biography import ArtistBiographyProcessor
 from music_app.services.artist_biography_postgres import ArtistBiographyPostgresRepository, read_artist_biography
 from music_app.services.artist_family_cards import _FACTS, _FIND_PERSON, load_artist_family
+from music_app.services.artist_family_discogs import _BANDS
+from music_app.services.artist_family_discogs_pages import (
+    _CLAIM as _CLAIM_PAGE,
+    FamilyDiscogsPagesProcessor,
+    FamilyDiscogsPagesRepository,
+)
 from music_app.services.artist_family_postgres import load_selected_artist_family_projection
 from music_app.services.musicbrainz_artist_family import ArtistFamilyProcessor
 from music_app.services.musicbrainz_artist_family_postgres import ArtistFamilyLinks, ArtistFamilyPostgresRepository
@@ -330,6 +336,140 @@ def test_a_discogs_addition_is_a_link_of_its_own_source_that_goes_with_its_fact(
     matched.sql("delete from integration.discogs_artist_relationships")
     assert matched.queued() == {"Velnar", "Hand Linked"}
     assert matched.keep_links() == MUSICBRAINZ_LINKS
+
+
+def test_the_bands_on_a_members_discogs_page_are_family_once_the_worker_has_read_it(matched, monkeypatch):
+    """Bo Falk, a member of Velnar and of Tidewater, is of two more bands only Discogs knows of. One is in the library."""
+    monkeypatch.setitem(PAGES, BO, {**PAGES[BO], "relations": [
+        *PAGES[BO]["relations"], {"type": "discogs", "url": {"resource": "https://www.discogs.com/artist/82"}}]})
+    listed = {"id": 82, "name": "Bo Falk", "aliases": [], "members": [], "groups": [
+        {"id": 90, "name": "Unheard", "active": True}, {"id": 91, "name": "Harbour Lights", "active": False},
+        {"id": 92, "name": "Old Harbour (2)", "active": False}, {"id": 93, "name": "Harbour Symphony Orchestra", "active": True}]}
+    asked = []
+
+    class Discogs:
+        def artist(self, artist_id):
+            asked.append(artist_id)
+            return {"classification": "complete", "artist": listed}
+
+    pages = FamilyDiscogsPagesRepository(matched.config, connect=matched.connect)
+    reader = FamilyDiscogsPagesProcessor(repository=pages, discogs=Discogs(), now=lambda: matched.now, rests=lambda: False)
+    matched.sql("insert into integration.discogs_family_people_fill (last_queue_id) values (0)", url=matched.setup_url)
+    matched.read_all()
+    _discogs_identity(matched, "Unheard", 90)
+    assert matched.keep_links() == MUSICBRAINZ_LINKS, "nothing is known of his other bands yet"
+    assert pages.fill_progress() == {"looking": False, "total": 1, "waiting": 1}
+
+    assert reader.process_next(worker_id="w")["processed"] and asked == [82]
+    assert not reader.process_next(worker_id="w")["processed"] and asked == [82]
+    assert pages.fill_progress() is None
+    assert matched.sql("select completed_at from integration.discogs_family_people_fill")[0]["completed_at"]
+    assert matched.queued() == {"Velnar", "Tidewater", "Unheard"}, "MusicBrainz's pages of the bands name him"
+    cards = _cards(matched.view())
+    assert (cards["Unheard"]["reasons"], cards["Unheard"]["artists"]) == (["Bo Falk: member"], ["Unheard"])
+    assert (cards["Harbour Lights"]["reasons"], cards["Harbour Lights"]["in_library"]) == (["Bo Falk: former member"], False)
+    assert cards["Old Harbour"]["source"] == "musicbrainz" and "Harbour Symphony Orchestra" not in cards
+    assert len([name for name in cards if name.startswith("Old Harbour")]) == 1
+    assert matched.keep_links() - MUSICBRAINZ_LINKS == {
+        ("Velnar", "Unheard", "discogs_family"), ("Tidewater", "Unheard", "discogs_family")}
+    assert not matched.sql("select 1 from integration.discogs_family_people where due_at is not null"), \
+        "a page just read is not asked for again"
+
+    # A band the library comes to know later: the other bands of its members are worked out again too.
+    _discogs_identity(matched, "Quill", 91)
+    assert matched.queued() == {"Quill", "Unheard", "Velnar", "Tidewater"}
+    assert ("Velnar", "Quill", "discogs_family") in matched.keep_links()
+
+    # By key, whatever is stored.
+    with matched.connect(matched.setup_url) as connection:
+        connection.execute("set local enable_seqscan = off")
+        bands = str(connection.execute("explain (format json) " + _BANDS,
+                                       {"people": [82], "library_id": matched.library_id}).fetchone())
+        due = str(connection.execute("explain (format json) " + _CLAIM_PAGE,
+                                     {"now": matched.now, "until": matched.now}).fetchone())
+        connection.rollback()
+    for index in ("discogs_artist_relationships_related_idx", "local_artist_discogs_identities_artist_idx",
+                  "musicbrainz_family_artists_discogs_idx"):
+        assert index in bands, (index, bands)
+    assert "discogs_family_people_due_idx" in due
+
+
+def test_a_membership_musicbrainz_lacks_is_a_problematic_files_entry_until_musicbrainz_has_it(matched, monkeypatch):
+    """Discogs lists Ada Birk as a former member of Velnar, which MusicBrainz knows, and of Tidewater, which it does not."""
+    from music_app.services import library_browse_postgres as browse, missing_relationships, problematic_index
+    from tests.py.test_problematic_albums import _ready_problematic_index
+
+    def links_discogs(artist, discogs_id, *more):
+        page = PAGES[artist]
+        monkeypatch.setitem(PAGES, artist, {**page, "relations": [*page["relations"], *more, {
+            "type": "discogs", "url": {"resource": f"https://www.discogs.com/artist/{discogs_id}"}}]})
+
+    def marked():
+        return {row["source_identity"] for row in matched.sql(
+            "select source_identity from library.problematic_dirty_cue_sources where source_kind = 'artist_relationship'")}
+
+    def lists(owner=True):
+        page = repository.build_problematic_files_page(limit=50, musicbrainz_owner=owner)
+        assert page["projection_cache_status"] == "indexed"
+        return ([item for item in page["items"] if item.get("entity_kind") == "musicbrainz_relationship"],
+                "MBID: Missing relationship" in page["problem_reason_types"])
+
+    def discogs_says(*bands):
+        matched.sql("delete from integration.discogs_artist_relationships where discogs_artist_id = 82", url=matched.setup_url)
+        for position, (band, name) in enumerate(bands, start=1):
+            matched.sql("insert into integration.discogs_artist_relationships (discogs_artist_id, kind,"
+                        " related_discogs_artist_id, name, active, position) values (82, 'group', %s, %s, false, %s)",
+                        (band, name, position), url=matched.setup_url)
+
+    links_discogs(ADA, 82)
+    links_discogs(TIDE, 90)
+    _ready_problematic_index(matched.url)
+    problematic_index.wait_for_background_work()
+    monkeypatch.setattr(problematic_index, "queue_maintenance", lambda _repository: None)
+    repository = browse.PostgresLibraryBrowseRepository({
+        "ALBUM_HAVEN_APP_DATABASE_URL": matched.url, problematic_index.ENABLED_KEY: "1"})
+    matched.sql("insert into integration.discogs_artists (id, name, refreshed_at) values (82, 'Ada Birk', now())",
+                url=matched.setup_url)
+    bands = ((77, "Velnar"), (90, "Tidewater"))
+    discogs_says(*bands)
+    assert marked() == set(), "no MusicBrainz page is read yet"
+    matched.read_all()
+    assert marked() == {"90:82"}, "the pages mark the pair they leave open, and no other"
+
+    assert lists() == ([], False) and marked() == set(), "held back: the mark goes and nothing is listed"
+    monkeypatch.setattr(missing_relationships, "LISTED", True)
+    discogs_says(*bands)
+    assert marked() == {"90:82"}
+    [item], filtered = lists()
+    assert filtered and marked() == set()
+    assert (item["key"], item["name"], item["album_artist"], item["problem_reasons"]) == (
+        "missing-relationship::90:82", "Tidewater", "Ada Birk", ["MBID: Missing relationship"])
+    assert item["relationship"] == {
+        "band": {"name": "Tidewater", "musicbrainz_url": f"https://musicbrainz.org/artist/{TIDE}",
+                 "discogs_url": "https://www.discogs.com/artist/90"},
+        "member": {"name": "Ada Birk", "musicbrainz_url": f"https://musicbrainz.org/artist/{ADA}",
+                   "discogs_url": "https://www.discogs.com/artist/82"}, "former": True}
+    assert lists(owner=False) == ([], False), "the library owner's alone"
+    with matched.connect(matched.url) as connection:
+        [filled] = missing_relationships.relationship_items(connection, matched.library_id)
+    assert filled["key"] == item["key"], "the backfill finds it too"
+
+    def read_again(artist):
+        matched.sql("update integration.musicbrainz_family_artists set due_at = %s where mbid = %s", (matched.now, artist))
+        matched.read_all()
+
+    # A second MusicBrainz artist with the same Discogs page: which of the two is meant is no longer certain.
+    matched.sql("insert into integration.musicbrainz_family_artists (mbid, name, discogs_artist_id, read_at, complete)"
+                " values (%s, 'Another Ada', 82, now(), true)", (mbid(60),), url=matched.setup_url)
+    assert marked() == {"90:82"} and lists() == ([], False)
+    matched.sql("delete from integration.musicbrainz_family_artists where mbid = %s", (mbid(60),), url=matched.setup_url)
+    read_again(ADA)
+    assert [found["key"] for found in lists()[0]] == [item["key"]]
+
+    # Somebody adds it to MusicBrainz: the next read of the page takes the entry away.
+    links_discogs(ADA, 82, wire(4, "member of band", "forward", "Tidewater"))
+    read_again(ADA)
+    assert marked() == {"90:82"} and lists() == ([], False)
 
 
 def _joined_again_per_row(plan, inner=False):

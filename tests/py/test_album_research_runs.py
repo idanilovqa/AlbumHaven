@@ -84,7 +84,7 @@ def test_a_key_left_out_of_the_tasks_order_neither_pays_nor_sets_the_least_limit
 
 def test_only_the_run_for_new_albums_begins_without_albums():
     class Repository:
-        add_waiting = lambda self: ("waiting", {})  # noqa: E731
+        add_waiting = lambda self, group=None: (f"waiting {group}" if group else "waiting", {})  # noqa: E731
         add_again = lambda self, group: (f"again {group}", {})  # noqa: E731
         add_genres_again = lambda self: ("genres again", {})  # noqa: E731
         add_tags = lambda self: ("tags", {})  # noqa: E731
@@ -95,6 +95,7 @@ def test_only_the_run_for_new_albums_begins_without_albums():
         "albums": ["waiting"], "new_albums": [], "deep_search": ["open after 2"], "independent_look": ["open after 3"], "tags": ["tags"], "genres": ["genres"],
         "again_unmatched": ["again unmatched"], "again_doubtful_matches": ["again doubtful_matches"], "again_extra_tracks": ["again extra_tracks"],
         "again_genres": ["genres again"]}
+    assert run_items("albums", Repository(), "extra_tracks") == (("waiting extra_tracks", {}),)
 
 
 def test_a_switch_whose_question_no_key_can_pay_for_gets_no_first_run():

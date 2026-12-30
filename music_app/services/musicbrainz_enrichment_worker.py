@@ -237,7 +237,7 @@ class MusicBrainzEnrichmentChain:
     loose tracks, each matched by itself (0761), then the Discogs fallback
     for artists MusicBrainz lacks, then the Discogs lookups of single albums (each queued once its
     artist's albums are decided), then the Wikipedia introductions of the library's series, then the artists'
-    MusicBrainz relationships and biographies (Delivery 7), then the recordings and works of the albums' tracks
+    MusicBrainz relationships and biographies and their members' Discogs pages (Delivery 7), then the recordings and works of the albums' tracks
     (Delivery 5), and last of all every album's best Discogs edition (Delivery 4), in one enrichment queue. While Discogs asks for a rest, its steps are skipped. What an open song page
     asked for goes first, then the family links of artists whose facts changed and the lineups of albums whose facts changed, then the library owner's manual
     lookups (S5): each step gives waiting lookups their job
@@ -256,7 +256,7 @@ class MusicBrainzEnrichmentChain:
                  now: Callable[[], datetime] | None = None, series_processor=None, decision_passes=None,
                  album_discogs_processor=None, discogs_identity_processor=None, discogs_editions_processor=None,
                  discogs_rests: Callable[[], bool] | None = None, track_identity_processor=None,
-                 family_processor=None, biography_processor=None, family_links=None,
+                 family_processor=None, biography_processor=None, family_links=None, family_discogs_processor=None,
                  album_presence=None, discogs_lane: str | None = None, lone_lane: bool = False,
                  loose_tracks_processor=None, untagged_folders_processor=None,
                  store_latin_readings: Callable[[], object] | None = None) -> None:
@@ -271,8 +271,9 @@ class MusicBrainzEnrichmentChain:
         self._album_discogs = album_discogs_processor
         self._discogs_identity = discogs_identity_processor
         self._discogs_editions = discogs_editions_processor
+        self._family_discogs = family_discogs_processor
         self._asking_discogs = (fallback_processor, album_discogs_processor, discogs_identity_processor,
-                                discogs_editions_processor)
+                                discogs_editions_processor, family_discogs_processor)
         self._discogs_rests = discogs_rests or (lambda: False)
         self._series = series_processor
         self._family = family_processor
@@ -352,7 +353,7 @@ class MusicBrainzEnrichmentChain:
             return self._after_albums(result)
         for idle_step in (self._decision_passes, self._fallback, self._album_discogs, self._discogs_identity,
                           self._untagged_folders, self._loose_tracks, self._series, self._family, self._biographies,
-                          self._track_identity, self._discogs_editions):
+                          self._family_discogs, self._track_identity, self._discogs_editions):
             asks_discogs = idle_step in self._asking_discogs
             if idle_step is not None and not (asks_discogs and self._discogs_rests()):
                 result = idle_step.process_next(worker_id=worker_id)
@@ -439,6 +440,7 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object], progres
         album_discogs_processor=_album_discogs_processor(config, discogs),
         discogs_identity_processor=_discogs_identity_processor(config, discogs),
         discogs_editions_processor=_discogs_editions_processor(config, client, discogs),
+        family_discogs_processor=_family_discogs_processor(config, discogs, progress),
         discogs_rests=discogs_rests,
         loose_tracks_processor=_loose_tracks_processor(config, client),
         untagged_folders_processor=_untagged_folders_processor(config, client),
@@ -507,6 +509,15 @@ def _album_discogs_processor(config: Mapping[str, object], discogs):
     from music_app.services.musicbrainz_album_discogs_lookup_postgres import AlbumDiscogsLookupPostgresRepository
 
     return AlbumDiscogsLookupProcessor(repository=AlbumDiscogsLookupPostgresRepository(config), discogs=discogs)
+
+
+def _family_discogs_processor(config: Mapping[str, object], discogs, progress):
+    if discogs is None:
+        return None
+    from music_app.services.artist_family_discogs_pages import FamilyDiscogsPagesProcessor, FamilyDiscogsPagesRepository
+
+    return FamilyDiscogsPagesProcessor(repository=FamilyDiscogsPagesRepository(config), discogs=discogs,
+                                       progress=progress)
 
 
 def _discogs_identity_processor(config: Mapping[str, object], discogs):

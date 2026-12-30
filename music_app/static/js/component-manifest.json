@@ -1442,6 +1442,7 @@
         "js/runtime/playback-control-cluster.js",
         "js/runtime/player-and-waveform.js",
         "js/runtime/problematic-album-helpers.js",
+        "js/runtime/problematic-detail-builders.js",
         "js/runtime/render-markup-helpers.js",
         "js/runtime/response-state-helpers.js",
         "js/runtime/session-csrf-fetch.js",
@@ -1463,7 +1464,8 @@
         "js/button-component.js",
         "js/runtime/alert-components.js",
         "js/runtime/compact-data-table.js",
-        "js/runtime/markup-format-helpers.js"
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/utility-list-builders.js"
       ],
       "hostReads": []
     },

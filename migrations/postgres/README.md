@@ -1176,3 +1176,26 @@ and changes no stored row. An album that gets its artist asks for that artist's 
 be read, now or later, the trigger ends after one read by key and writes nothing. It holds that row with a share lock, so
 the family worker cannot put the artist aside before the album is stored. Rollback: create the function again as 0620
 has it.
+
+## 0634: the Discogs pages of bands' members
+
+Migration `0634_read_the_discogs_pages_of_family_members.sql` lets a band Discogs says a member belongs to be family of
+the member's other bands. `integration.discogs_family_people` lists the members whose own Discogs page is wanted: the
+step that keeps an artist's family links (0623) asks for them, and the enrichment worker reads one per call, one request
+each, when nothing else waits for Discogs. `library.queue_discogs_family_links` also queues the bands whose MusicBrainz
+page names the person of a page, and a new trigger on `library.local_artist_discogs_identities` queues the other bands of
+the members of a band that gets its Discogs identity. An index finds a MusicBrainz artist by its Discogs page. Every
+artist whose family is known is worked out once more; `integration.discogs_family_people_fill` counts that one-time fill
+for the Library status line. No other stored row changes. Rollback: drop the trigger
+`artist_family_links_discogs_people` with its function, create `library.queue_discogs_family_links` again as 0623 has it,
+drop the two tables and the index.
+
+## 0635: memberships MusicBrainz lacks
+
+Migration `0635_list_relationships_musicbrainz_lacks.sql` lets Problematic Files list a membership Discogs states and
+MusicBrainz lacks, one entry per band and member. `library.missing_artist_relationships` decides which pairs those are:
+each of the two is the Discogs page of exactly one MusicBrainz artist whose page was read to its end, and neither page
+names the other. Four triggers mark a pair when a Discogs page, a MusicBrainz page or an artist's match changes it; the
+marks lie in `library.problematic_dirty_cue_sources` (0376) with the source kind `artist_relationship`. The migration
+changes no stored row, and the app lists no pair until its own switch is on. Rollback: drop the four triggers and the
+six functions, and delete the marks of that source kind.

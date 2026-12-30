@@ -129,14 +129,19 @@ async function openInfoWindow(page, width, options = null) {
   const modal = read('music_app/templates/partials/app-form-modal.html').replace(/{%[^]*?%}|{{[^]*?}}/g, '');
   await mount(page, modal, { width, height: 844 });
   await page.addStyleTag({ path: path.join(root, 'music_app/static/css/dialog-component.css') });
-  await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/browser-dialog-helpers.js') });
+  for (const file of ['runtime/browser-dialog-helpers.js', 'runtime/album-page-link.js', 'runtime/musicbrainz-album-info.js']) {
+    await page.addScriptTag({ path: path.join(root, 'music_app/static/js', file) });
+  }
   await page.evaluate(({ long, plain }) => {
     if (plain) { void showAppFormDialog(plain); return; }
     const mbid = (n) => `0e2e0001-0000-4000-8000-0000000001${n}`;
     const info = { album: { album_key: 'k1', title: long, artist: 'Harbourline' }, revision: 'r1', unlinked: false,
       identity: { artist_mbid: mbid(10), name: `Harbourline and ${long}`, disambiguation: 'Swedish trio' },
       release: { state: 'release', release_group_mbid: mbid(11), release_mbid: mbid(12), title: long, year: 1998 },
-      discogs_release: { id: 9100901, title: `${long}_${'Unbroken'.repeat(12)}`, year: 1998 }, suggestions: [], sound: null };
+      discogs_release: { id: 9100901, title: `${long}_${'Unbroken'.repeat(12)}`, year: 1998, labels: [{ name: 'Pier Records', catno: 'PR 7' }],
+        formats: ['CD, Album'], country: 'Sweden', matches_on: ['Track titles', 'Track lengths'] }, suggestions: [], sound: null,
+      resources: [{ source: 'discogs', url: 'https://www.discogs.com/release/9100901', site: 'Discogs', title: long, how: 'found by the app', removable: false },
+        { source: 'web', url: 'https://shop.example/lights', site: 'shop.example', title: 'Harbour Lights', how: 'added by you', removable: true }] };
     window.fetch = async () => ({ ok: true, status: 200, json: async () => info });
     void openMusicBrainzAlbumInfo('k1');
   }, { long: LONG, plain: options });
@@ -176,6 +181,33 @@ for (const width of [1440, 390]) {
     await expect(page.locator('#stand-in-resources')).toBeVisible();
     await expect(page.locator('#app-form-submit')).toBeVisible();
     await expect(page.locator('#app-form-cancel')).toBeVisible();
+  });
+}
+
+for (const width of [1440, 390]) {
+  test(`MusicBrainz Info at ${width} px: sections fold, a sheet's names share one column, a resource is one line`, async ({ page }) => {
+    const dialog = await openInfoWindow(page, width);
+    const discogs = dialog.locator('details.utility-section-fold').filter({ has: page.getByRole('heading', { name: 'Discogs', exact: true }) });
+    await expect(discogs.locator('.fact-sheet__name')).toHaveText(['Release', 'Label', 'Format', 'Country', 'Matches on']);
+    const lefts = await discogs.locator('.fact-sheet__value').evaluateAll((values) => values.map((value) => Math.round(value.getBoundingClientRect().left)));
+    expect(new Set(lefts).size).toBe(1);
+    // The chevron stands left of the name.
+    const [chevron, name] = await discogs.locator('summary').evaluate((summary) => ['svg', 'h4'].map((part) => summary.querySelector(part).getBoundingClientRect().left));
+    expect(chevron).toBeLessThan(name);
+    await discogs.locator('summary').click();
+    await expect(discogs.locator('.fact-sheet')).toBeHidden();
+
+    const row = dialog.locator('[data-album-resource="1"]');
+    const shown = await row.evaluate((node) => ['.ui-status-badge', '[data-album-resource-open]', '[data-album-resource-remove]'].map((part) => {
+      const box = node.querySelector(part).getBoundingClientRect();
+      return { left: box.left, middle: box.top + box.height / 2 };
+    }));
+    shown.slice(1).forEach((box, index) => {
+      expect(box.left).toBeGreaterThan(shown[index].left);
+      expect(Math.abs(box.middle - shown[0].middle)).toBeLessThanOrEqual(2);
+    });
+    await expect(row.locator('a')).toHaveCount(0);
+    await expect(dialog.locator('[data-album-resource="0"] [data-album-resource-remove]')).toHaveCount(0);
   });
 }
 

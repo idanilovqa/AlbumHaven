@@ -139,6 +139,14 @@ function buildLoaderStatusLines(data, options = {}) {
       detail: `${count(data.album_lineup_fill_checked)} of ${count(data.album_lineup_fill_total)} albums`,
     });
   }
+  // Migration 0634: the one-time pass over the Discogs pages of bands' members, in idle time.
+  if (data.family_discogs_fill_in_progress) {
+    const count = (value) => Number(value || 0).toLocaleString('en-US');
+    lines.push({
+      title: 'Finding members\' other bands on Discogs',
+      detail: `${count(data.family_discogs_fill_checked)} of ${count(data.family_discogs_fill_total)} people`,
+    });
+  }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {
     const currentFolder = String(data.covers_current_folder_name || '');
     lines.push({

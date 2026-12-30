@@ -67,8 +67,9 @@ test('FTC-MBID-058 a release found by the songs\' sound waits in the Edits Queue
   await stepLogger.step('The album is under the release\'s band, and MusicBrainz Info shows the release', async () => {
     await openArtist(pasted.artist.name);
     await musicBrainzInfoActions.open(scenes.pasted, EDIT);
-    expect((await musicBrainzInfoActions.read()).lines).toEqual([
-      `Release: ${pasted.title} (${pasted.year})`, `This album belongs to ${pasted.artist.name}`, pasted.title]);
+    const { facts, lines } = await musicBrainzInfoActions.read();
+    expect(facts).toEqual([`Release: ${pasted.title} ${pasted.year}`, `Artist: ${pasted.artist.name}`]);
+    expect(lines).toEqual([pasted.title]);
     await musicBrainzInfoActions.closeDialog();
   });
 });

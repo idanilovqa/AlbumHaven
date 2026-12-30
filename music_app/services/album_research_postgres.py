@@ -130,6 +130,7 @@ _WAITING_SQL = f"""
 _ADD_WAITING_SQL = _BOOTSTRAP_LIBRARY_SQL + """
     insert into ops.ai_run_items (run_id, item_key)
     select %(run_id)s, queue.album_key """ + _WAITING_SQL + """
+      and (%(group)s::int is null or states.research_group = %(group)s::int)
     order by queue.priority, queue.id limit %(item_limit)s
     on conflict do nothing
 """
@@ -1024,9 +1025,9 @@ class AlbumResearchPostgresRepository:
         """The album is in another group by now: its entry follows."""
         self._write(("select library.requeue_album_research(%(library_id)s, %(album_key)s)", entry))
 
-    def add_waiting(self) -> tuple[str, dict[str, object]]:
-        """The statement that puts what waits in the switched groups into a run (``AiRuns.start``)."""
-        return _ADD_WAITING_SQL, {}
+    def add_waiting(self, group: str | None = None) -> tuple[str, dict[str, object]]:
+        """The statement that puts what waits in the switched groups, or in one of them, into a run (``AiRuns.start``)."""
+        return _ADD_WAITING_SQL, {"group": GROUPS[group] if group else None}
 
     def add_again(self, group: str) -> tuple[str, dict[str, object]]:
         """The same for the group's albums that were asked about and changed since or that no page proves; it queues them again."""

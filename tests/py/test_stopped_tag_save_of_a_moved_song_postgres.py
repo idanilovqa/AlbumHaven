@@ -19,7 +19,7 @@ from tests.py.test_moved_song_keeps_its_users_data_postgres import (  # noqa: F4
     ALBUM, SONG, _connect, _entries, _read_plays, _read_preference, _rename, _reconcile, _save_play, _save_preference,
     _seed, _song_row, _write_song, library,
 )
-from tests.py.test_queued_tag_save_of_renamed_songs_postgres import no_save_left_waiting  # noqa: F401 (every test)
+from tests.py.test_queued_tag_save_of_renamed_songs_postgres import own_waiting_saves  # noqa: F401 (every test)
 
 SECOND = "02 Second.flac"
 
@@ -88,7 +88,7 @@ def _records(library):  # noqa: F811
 def _settled(library):  # noqa: F811
     """The catch-up settles it on its own thread."""
     for _attempt in range(100):
-        if all(status != "prepared" for status, _paths in _records(library)):
+        if all(status not in ("prepared", "recovery_failed") for status, _paths in _records(library)):
             break
         time.sleep(0.1)
     return _records(library)
@@ -145,10 +145,32 @@ def test_live_a_stopped_save_of_deleted_songs_ends_at_the_start_after_they_were_
     shutil.rmtree(folder)
 
     assert _recover(library)["waiting"] == 1
+    assert _records(library) == [("recovery_failed", paths)], "its page has an answer, as before"
     _find_the_move(library)
-    assert _records(library) == [("prepared", paths)], "the songs may still turn up elsewhere"
+    assert _records(library) == [("recovery_failed", paths)], "the songs may still turn up elsewhere"
     assert _recover(library)["rolled_back"] == 1
     assert _records(library) == [("rolled_back", paths)]
+
+
+def test_live_a_stopped_save_waits_for_its_drive_and_is_finished_when_it_is_back(library):  # noqa: F811
+    folder = _seed(library, library.roots[0], "Owner/Old Folder")
+    _stop_in_a_save(library, folder, "title", "New")
+    paths = sorted(str(folder / name) for name in (SONG, SECOND))
+    root = Path(library.roots[0]["path"])
+    away = root.rename(root.with_name(root.name + " unplugged"))
+    files = {path: path.read_bytes() for path in away.rglob("*.flac")}
+    try:
+        for _start in range(2):
+            summary = _recover(library)
+            assert summary["completed"] == summary["rolled_back"] == 0
+            assert _records(library) == [("recovery_failed", paths)]
+        assert files == {path: path.read_bytes() for path in away.rglob("*.flac")}, "nothing is written"
+    finally:
+        away.rename(root)
+
+    assert _recover(library)["completed"] == 1
+    assert _records(library) == [("completed", paths)]
+    assert (FLAC(folder / SONG)["title"], FLAC(folder / SECOND)["title"]) == (["New"], ["Second"])
 
 
 def test_live_a_record_that_is_being_saved_is_not_changed_by_a_move(library):  # noqa: F811

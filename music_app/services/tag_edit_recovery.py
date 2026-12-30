@@ -327,6 +327,10 @@ def _reconcile_claimed_tag_edit_intent(runtime, repository, claimed_intent, *, a
     if _songs_may_have_moved(changes, resolved_recovery_paths, set(unsaved_paths), repository, at_start=at_start):
         # The record takes the songs' new paths when the library finds them (moved_track_files), and is settled then.
         logger.info("Tag edit recovery waits for the library to find %s moved file(s)", len(changes))
+        if claimed_intent.get("status") != "recovery_failed":
+            # Its page shows the edit until the save has an answer, and this can take until the next start.
+            repository.mark_recovery_failed(
+                str(claimed_intent["id"]), "None of its files is at its place. The library may still find them elsewhere.")
         return {"completed": 0, "rolled_back": 0, "reconciled_external": 0, "failed": 0, "waiting": 1}
     # A file renamed since the save lies elsewhere, and its path holds another song: that one is never written.
     replaced = _paths_holding_another_song(

@@ -83,13 +83,13 @@ def _nine_seconds(tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def no_save_left_waiting():
+def own_waiting_saves(monkeypatch):
     """A save that waits for the library waits in this process, and a later test's publication would look at it."""
     from music_app.services import tag_edit_catch_up
 
+    monkeypatch.setattr(tag_edit_catch_up, "_WAITING", {})
     yield
     tag_edit_catch_up._EXECUTOR.submit(lambda: None).result(timeout=60)
-    tag_edit_catch_up._WAITING.clear()
 
 
 @pytest.fixture(params=("other-length", "same-length"))
@@ -462,7 +462,7 @@ def test_live_recovery_settles_a_save_whose_every_file_is_gone(songs):
 
     summary, records = start()
     assert summary["waiting"] == 1 and summary["failed"] == 0, summary
-    assert records == [("prepared", 2)]
+    assert records == [("recovery_failed", 2)], "its page has an answer, as before"
 
     _rows(route.setup_url, "update library.local_track_files set scan_cache_stale = true where private_path = any(%s)",
           ([first, second],))

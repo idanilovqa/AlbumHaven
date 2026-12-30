@@ -919,6 +919,7 @@ def test_a_catch_up_that_keeps_failing_backs_off_instead_of_retrying_every_half_
     from music_app.services import tag_edit_catch_up
 
     attempts = []
+    monkeypatch.setattr(tag_edit_catch_up, "_WAITING", {})  # only this test's save is counted
     monkeypatch.setattr(tag_edit_catch_up, "_reconcile_intent", lambda intent_id, *, config: attempts.append(intent_id) or {
         "completed": 0, "rolled_back": 0, "reconciled_external": 0, "failed": 1})
     timers = []
@@ -943,4 +944,3 @@ def test_a_catch_up_that_keeps_failing_backs_off_instead_of_retrying_every_half_
     assert timers == list(tag_edit_catch_up._RETRY_DELAYS)
     clock[0] += 30
     assert tag_edit_catch_up.retry_waiting_catch_ups() == 0
-    tag_edit_catch_up._WAITING.pop("missing-file-intent", None)

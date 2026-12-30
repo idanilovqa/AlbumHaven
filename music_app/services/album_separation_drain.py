@@ -10,10 +10,11 @@ while it writes albums whose decision changed, a few at a time. An album
 whose songs lie in one folder, with no parts and no join to look after, cannot separate: a batch clears up to
 ``TAKE_ALBUMS`` of those by one keyed read, and decides the families of at most ``BATCH_ALBUMS`` others
 (album_separation_postgres), publishes the albums whose parts changed, and clears the marks it read and those its own
-moves made. A transaction that changed albums raises the inventory revision, so an open page shows them as after a
-save. Every transaction marks an album by a row of its own (0945), so no writer waits for another, and a mark
-made meanwhile stays for the next batch. A family MusicBrainz or Discogs is still working on is
-set waiting, which the pass does not read: the end of a matching job of any album in the family, a change
+moves made. The first changed albums raise the inventory revision in their transaction, so an open page shows them as
+after a save; a longer pass raises it for the rest every ``ANNOUNCE_SECONDS`` and at its end (_OpenPages). Every
+transaction marks an album by a row of its own (0945), so no writer waits for another, and a mark made meanwhile
+stays for the next batch. A family MusicBrainz or Discogs is still working on is set waiting, which the pass does
+not read: the end of a matching job of any album in the family, a change
 of its artist's MusicBrainz match or an album's identity, a new decision, or a source switched off makes the
 whole family due again (0464), by a mark that a batch in flight neither clears nor parks.
 Between batches the pass steps aside for requests in flight, then rests as long as the batch worked.
@@ -24,7 +25,7 @@ import functools
 import logging
 import os
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from threading import Lock
 from typing import Any
 
@@ -39,6 +40,8 @@ TAKE_ALBUMS = 500
 LOCKED_ALBUMS = 10
 # A batch's rest, as long as its work, ends here.
 REST_MAX_SECONDS = 1.0
+# An announcement makes every open page read its gallery again: a long pass makes one at most this often.
+ANNOUNCE_SECONDS = 3.0
 JOB_KIND = "album.separation_drain"
 REASON = "album_separation_drain"
 # On unless set to 0 (tests: a pass queued by one test's scan must not run inside another's measurement).
@@ -156,13 +159,60 @@ def albums_to_write(connection: Any, library_id: int, album_ids: list[int],
     return changing | bonus_joins_to_write(connection, library_id, album_ids), waiting
 
 
+class _OpenPages:
+    """What one pass tells the open pages: the inventory revision, raised (its trigger notes the change, 0189) and
+    announced as a gallery catch-up batch is: with `announce_in` inside the transaction (the worker's NOTIFY), else to
+    this process's library once it is committed. Changes between two announcements are owed to the next one."""
+
+    def __init__(self, config: Mapping[str, object], announce_in: Callable[[Any, int], None] | None = None) -> None:
+        self._config, self._announce_in = config, announce_in
+        self._owed: dict[str, None] = {}
+        self._next_at = 0.0
+
+    def due(self) -> bool:
+        return time.monotonic() >= self._next_at
+
+    def owe(self, album_keys: Iterable[str]) -> None:
+        self._owed.update(dict.fromkeys(album_keys))
+
+    def raise_revision(self, connection: Any) -> int:
+        """In the caller's transaction, under the inventory lock; `told` follows its commit."""
+        from music_app.services.scan_cache_persistence import _increment_inventory_mutation_revision_sql
+
+        revision = int(connection.execute(
+            _increment_inventory_mutation_revision_sql()).fetchone()["inventory_mutation_revision"])
+        if self._announce_in is not None:
+            self._announce_in(connection, revision)
+        return revision
+
+    def told(self, revision: int) -> None:
+        from music_app.services.gallery_membership_catch_up import ANNOUNCE_CONFIG_KEY
+
+        album_keys, self._owed = tuple(self._owed), {}
+        self._next_at = time.monotonic() + ANNOUNCE_SECONDS
+        announce = self._config.get(ANNOUNCE_CONFIG_KEY)
+        if self._announce_in is None and callable(announce):
+            announce(revision, album_keys)
+
+    def settle(self, connection: Any, *, last: bool) -> None:
+        """Between transactions: what is owed, once it is due or nothing more will follow."""
+        from music_app.services.relation_projection_postgres import inventory_publication_advisory_lock_sql
+
+        if not self._owed or not (last or self.due()):
+            return
+        connection.execute(inventory_publication_advisory_lock_sql(caller="album_separation"))
+        revision = self.raise_revision(connection)
+        connection.commit()
+        self.told(revision)
+
+
 def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = BATCH_ALBUMS,
-                refresh=None, publish=None, look=None,
-                announce_in: Callable[[Any, int], None] | None = None) -> dict[str, int] | None:
+                refresh=None, publish=None, look=None, pages: _OpenPages | None = None) -> dict[str, int] | None:
     """One batch, committed here; its counts, or None when no album is due (or the library is not ready to publish,
     which leaves the rows for a later pass). Every save waits for the publication locks, so the batch is read, and
     the marks of the albums it leaves as they are cleared, without them. Only albums whose decision changes something
-    are decided again under the locks, LOCKED_ALBUMS in a transaction."""
+    are decided again under the locks, LOCKED_ALBUMS in a transaction. `pages` is the pass's own; a batch without one
+    tells the open pages of all its changes."""
     from music_app.services import relation_projection_postgres as relations
     from music_app.services.scoped_relation_projection import _CONTEXT, _first_row
 
@@ -190,15 +240,17 @@ def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = B
         connection.execute(_WAIT_SQL, {"library_id": library_id, "waiting_ids": sorted(waiting - changing)})
     connection.commit()
     changed, held_ms, ordered = 0, 0.0, sorted(changing)
+    batch_pages = pages or _OpenPages(config)
     try:
         for start in range(0, len(ordered), LOCKED_ALBUMS):
             step = _write_albums(connection, config, library_id, ordered[start:start + LOCKED_ALBUMS], marks,
-                                 refresh=refresh, publish=publish, announce_in=announce_in)
+                                 refresh=refresh, publish=publish, pages=batch_pages)
             changed, held_ms = changed + step[0], max(held_ms, step[1])
     except relations.RelationReconciliationRequired:
         connection.rollback()
         _LOGGER.info("Album separation waits for the relation index; the queued albums stay queued.")
         return None
+    batch_pages.settle(connection, last=pages is None or remaining <= len(marks))
     _LOGGER.info("Album separation batch albums=%s decided=%s changed=%s waiting=%s locked=%s held_ms=%.0f",
                  len(marks), len(album_ids), changed, len(waiting), len(ordered), held_ms)
     return {"albums": len(marks), "changed": changed, "waiting": len(waiting),
@@ -211,16 +263,12 @@ def _read_marks(marks: Mapping[int, list], album_ids: list[int]) -> dict[str, li
 
 
 def _write_albums(connection: Any, config: Mapping[str, object], library_id: int, album_ids: list[int],
-                  marks: Mapping[int, list], *, refresh, publish, announce_in=None) -> tuple[int, float]:
+                  marks: Mapping[int, list], *, refresh, publish, pages: _OpenPages) -> tuple[int, float]:
     """Decide the albums again under the publication locks, in one transaction committed here: another writer may have
-    changed them since they were read. The number of changed albums, and the milliseconds the locks were held.
-    Changed albums are announced as a gallery catch-up batch is: with `announce_in` inside the transaction (the
-    worker's NOTIFY), else to this process's library once they are committed."""
+    changed them since they were read. The number of changed albums, and the milliseconds the locks were held."""
     from music_app.services import relation_projection_postgres as relations
     from music_app.services.album_bonus_join_apply import apply_bonus_joins
     from music_app.services.album_separation_postgres import refresh_album_separation_parts
-    from music_app.services.gallery_membership_catch_up import ANNOUNCE_CONFIG_KEY
-    from music_app.services.scan_cache_persistence import _increment_inventory_mutation_revision_sql
     from music_app.services.scoped_relation_projection import (
         _CONTEXT, _first_row, publish_affected_relation_projection)
 
@@ -232,6 +280,7 @@ def _write_albums(connection: Any, config: Mapping[str, object], library_id: int
         connection.rollback()
         return 0, 0.0
     outcome: dict[str, object] = {}
+    revision = None
     changed = (refresh or refresh_album_separation_parts)(connection, library_id, album_ids, config, outcome)
     changed = (*changed, *apply_bonus_joins(connection, library_id, album_ids))
     if changed:
@@ -239,11 +288,8 @@ def _write_albums(connection: Any, config: Mapping[str, object], library_id: int
             _CHANGED_ALBUMS_SQL, {"library_id": library_id, "album_keys": list(changed)}).fetchall()]
         (publish or publish_affected_relation_projection)(
             connection, album_ids=published, album_keys=list(changed), reason=REASON, config=config, context=context)
-        # After the gallery's own rows, as a catch-up batch takes them. Its trigger tells every open page (0189).
-        revision = int(_first_row(connection.execute(
-            _increment_inventory_mutation_revision_sql()))["inventory_mutation_revision"])
-        if announce_in is not None:
-            announce_in(connection, revision)
+        if pages.due():  # After the gallery's own rows, as a catch-up batch takes them.
+            revision = pages.raise_revision(connection)
     waiting_keys = sorted(key for key, reason in dict(outcome.get("held") or {}).items() if reason == "waiting")
     waiting_ids = sorted(set(album_ids) & {int(row["id"]) for row in connection.execute(
         _FAMILY_ALBUMS_SQL, {"library_id": library_id, "base_keys": waiting_keys}).fetchall()}) if waiting_keys else []
@@ -252,9 +298,9 @@ def _write_albums(connection: Any, config: Mapping[str, object], library_id: int
         connection.execute(_WAIT_SQL, {"library_id": library_id, "waiting_ids": waiting_ids})
     connection.commit()
     held_ms = (time.perf_counter() - held_from) * 1000
-    announce = config.get(ANNOUNCE_CONFIG_KEY)
-    if changed and announce_in is None and callable(announce):
-        announce(revision, tuple(changed))
+    pages.owe(changed)
+    if revision is not None:
+        pages.told(revision)
     return len(changed), held_ms
 
 
@@ -428,17 +474,28 @@ def drain(config: Mapping[str, object], *, connect=None, report: Callable[[dict[
     totals = {"albums": 0, "changed": 0, "batches": 0}
     with connector(str(config.get("ALBUM_HAVEN_APP_DATABASE_URL") or "")) as connection:
         wake_for_switched_off_sources(connection, config)
-        started = time.perf_counter()
-        while (step := drain_batch(connection, config, limit=limit, announce_in=announce_in)) is not None:
-            worked = time.perf_counter() - started
-            totals["albums"] += step["albums"]
-            totals["changed"] += step["changed"]
-            totals["batches"] += 1
-            report({**step, "done": totals["albums"]})
-            checkpoint()
-            step_aside()
-            time.sleep(min(worked, REST_MAX_SECONDS))
+        pages = _OpenPages(config, announce_in)
+        try:
             started = time.perf_counter()
+            while (step := drain_batch(connection, config, limit=limit, pages=pages)) is not None:
+                worked = time.perf_counter() - started
+                totals["albums"] += step["albums"]
+                totals["changed"] += step["changed"]
+                totals["batches"] += 1
+                report({**step, "done": totals["albums"]})
+                checkpoint()
+                step_aside()
+                time.sleep(min(worked, REST_MAX_SECONDS))
+                started = time.perf_counter()
+        except BaseException:
+            # A stopped or failed pass still tells of the albums it committed; its own error is the one raised.
+            try:
+                connection.rollback()
+                pages.settle(connection, last=True)
+            except Exception:
+                _LOGGER.warning("Open pages were not told of the last albums the pass changed.", exc_info=True)
+            raise
+        pages.settle(connection, last=True)
     if totals["changed"]:
         # A part takes over its album's release: the Edits Queue compares it with that.
         from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain

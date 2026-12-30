@@ -484,7 +484,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-499:] == [
+    assert migration_names[-506:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -862,12 +862,14 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0573_keep_the_year_and_kind_of_related_recordings.sql",
         "0574_drop_the_track_identity_marks_of_a_removed_album.sql",
         "0575_apply_track_identity_tags_by_themselves.sql",
+        "0576_match_changed_track_identities_without_comparing_each_with_each.sql",
         "0600_create_local_album_types.sql",
         "0601_create_artist_subsections.sql",
         "0602_choose_album_types_in_turn.sql",
         "0605_name_an_unknown_type_only_when_matched.sql",
         "0606_mark_only_matched_albums_of_unknown_type.sql",
         "0607_read_an_album_type_once.sql",
+        "0608_match_changed_discogs_releases_once.sql",
         "0620_create_musicbrainz_artist_family.sql",
         "0621_create_artist_biographies.sql",
         "0622_remove_folder_family_sections.sql",
@@ -879,6 +881,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0628_queue_lineups_when_the_original_year_changes.sql",
         "0629_queue_discogs_biography_when_a_match_ends.sql",
         "0630_skip_a_family_already_due.sql",
+        "0633_compare_discogs_relationships_without_a_join.sql",
         "0650_create_musicbrainz_contribution_items.sql",
         "0651_return_new_musicbrainz_releases.sql",
         "0652_let_the_app_forget_release_recording_reads.sql",
@@ -888,6 +891,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0657_list_a_chosen_type_musicbrainz_has_otherwise.sql",
         "0658_index_contribution_items_for_search.sql",
         "0659_read_an_albums_contributions_once.sql",
+        "0660_match_changed_contribution_rows_once.sql",
         "0700_create_cover_judgments.sql",
         "0701_queue_existing_cover_checks.sql",
         "0702_mark_doubtful_covers_for_problematic_index.sql",
@@ -982,7 +986,10 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0972_try_failed_musicbrainz_writes_again.sql",
         "0973_let_an_unlink_refuse_one_release_only.sql",
         "0978_ask_again_albums_beside_a_group_of_their_year.sql",
+        "0979_mark_corrections_of_changed_songs_once.sql",
         "0980_keep_both_parts_of_the_label_and_correction_functions.sql",
+        "0981_let_lookup_requests_follow_a_renamed_album.sql",
+        "0982_match_changed_rows_without_comparing_each_with_each.sql",
         "0983_look_on_for_albums_that_refuse_one_release.sql",
     ]
 

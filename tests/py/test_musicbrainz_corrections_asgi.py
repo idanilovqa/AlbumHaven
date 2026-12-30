@@ -454,7 +454,7 @@ def test_the_edits_queue_lists_kinds_and_pages_albums_without_private_fields():
     assert kinds["settings"] == {"auto_submit_bulks": True, "next_run_at": NOW.isoformat()}
     assert [album["album_key"] for album in page["albums"]] == ["album-1"]
     assert json.loads(page["next_after"]) == ["lumor ïvel", "album-1"]
-    assert "sort_title" not in page["albums"][0]
+    assert page["albums"][0]["sort_title"] == "lumor ïvel", "a redone change is placed by it"
     # The Source column links the release; "all 12 tracks" needs the album's track count.
     assert {field: page["albums"][0][field] for field in ("release_mbid", "discogs_release_id", "track_count")} == {
         "release_mbid": "00000000-0000-4000-8000-0000000000c2", "discogs_release_id": None, "track_count": 12}
@@ -517,7 +517,7 @@ def test_one_read_opens_the_edits_queue_with_each_open_kinds_first_page_and_a_co
     page = queue["pages"]["case"]
     assert [album["album_key"] for album in page["albums"]] == ["album-0", "album-1"]
     assert json.loads(page["next_after"]) == ["lumor ïvel", "album-1"]
-    assert "private" not in page["albums"][0]["rows"][0] and "sort_title" not in page["albums"][0]
+    assert "private" not in page["albums"][0]["rows"][0]
     _status, every = request(app(corrections=Corrections()), "GET", "/api/musicbrainz/corrections/edits?section=applied")
     assert list(every["pages"]) == ["case", "spacing"]
     assert request(app(), "GET", f"/api/musicbrainz/corrections/edits?collapsed={'x' * 1025}")[0] == 400

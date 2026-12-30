@@ -3,9 +3,13 @@ Problematic Files index (real Postgres), with each track and why; a stored track
 stops being such a case marks its album, and one stored again unchanged marks nothing (0564)."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from music_app.services import musicbrainz_problem_labels as labels
+from tests.e2e.support import isolatedPostgres
 from tests.py.test_problematic_index_musicbrainz_labels_postgres import (  # noqa: F401 (live fixtures)
     _album,
     _by_name,
@@ -57,6 +61,72 @@ def test_live_tracks_with_an_unclear_recording_label_their_album_and_only_a_chan
     assert _marked(fixture, album)
     assert labels.UNCLEAR_RECORDINGS_LABEL not in _by_name(_page(fixture)).get("Plain Album", {}).get(
         "problem_reasons", [])
+
+
+# Plans the statement %s inside a trigger, where the changed rows can be read, and keeps the plan for the session.
+_PLAN_IN_A_TRIGGER = """
+    create function library.plan_of_changed_rows() returns trigger language plpgsql set search_path = pg_catalog as $plan$
+    declare
+      plan json;
+    begin
+      execute 'explain (format json) ' || %s into plan;
+      perform set_config('album_haven_test.plan', plan::text, false);
+      return null;
+    end $plan$;
+    create trigger plan_of_changed_rows after update on library.local_track_identities
+      referencing old table as old_rows new table as new_rows
+      for each statement execute function library.plan_of_changed_rows();
+"""
+
+
+def _rows_joined_by(node):
+    """How the plan joins the old rows with the new ones, and which changed rows are read below ``node``."""
+    read, joins = {node.get("Tuplestore Name")} - {None}, []
+    for child in node.get("Plans", []):
+        below, found = _rows_joined_by(child)
+        read, joins = read | below, joins + found
+    if read == {"old_rows", "new_rows"} and not joins and "Join Type" in node:
+        joins = [(node["Node Type"], node["Join Type"])]
+    return read, joins
+
+
+def _join_after_one_changed_row(connection, track_id):
+    """The join that a session keeps for the trigger's update statement after an update of one row."""
+    definition = connection.execute("select pg_get_functiondef('library.mark_unclear_recording_albums()'"
+                                    "::regprocedure) as text").fetchone()["text"]
+    statement = definition.rsplit("for selected in", 1)[1].split("loop perform", 1)[0]
+    with connection.transaction(force_rollback=True):
+        connection.execute(_PLAN_IN_A_TRIGGER.replace("%s", f"$statement${statement}$statement$"))
+        connection.execute("update library.local_track_identities set reason = 'title_conflict' where track_id = %s",
+                           (track_id,))
+        plan = json.loads(connection.execute("select current_setting('album_haven_test.plan') as plan").fetchone()["plan"])
+    return _rows_joined_by(plan[0]["Plan"])
+
+
+def test_changed_rows_are_matched_once_whatever_the_session_updated_first(labelled_library):
+    """0576: a session keeps the plan of its first update, so the one made for a single row has to suit any number."""
+    fixture = labelled_library
+    album = _album(fixture, "Plain Album")
+    _sql(fixture, _STORE, {**album, "reason": "length_conflict"})
+    both = {"old_rows", "new_rows"}
+    [before] = (Path(__file__).resolve().parents[2] / "migrations" / "postgres").glob("0568_*.sql")
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        track_id = connection.execute("select min(track_id) as id from library.local_track_identities").fetchone()["id"]
+        read, [(_node, join_type)] = _join_after_one_changed_row(connection, track_id)
+        assert (read, join_type) == (both, "Full")
+        # The function before it compared each old row with each new one.
+        connection.execute(before.read_text(encoding="utf-8"))
+        assert _join_after_one_changed_row(connection, track_id) == (both, [("Nested Loop", "Inner")])
+        connection.rollback()
+
+        # The same session, one row and then all of them: the album is marked each time.
+        change = "update library.local_track_identities set reason = %s where track_id = any(%s)"
+        tracks = [row["track_id"] for row in connection.execute("select track_id from library.local_track_identities")]
+        for reason, changed in (("title_conflict", [track_id]), ("credit_conflict", tracks)):
+            _clear_marks(fixture)
+            connection.execute(change, (reason, changed))
+            connection.commit()
+            assert _marked(fixture, album)
 
 
 _RECORDING = "0000000a-0000-4000-8000-00000000000%d"

@@ -1222,7 +1222,7 @@ test('the longest browser task of each measured interaction is a report row at i
   const times = require('../ci/performance-times.json');
   const fixtures = fs.readFileSync(path.join(__dirname, '../e2e/support/performanceFixtures.js'), 'utf8');
   const ids = rules.heldFromLowering.ids;
-  assert.equal(ids.length, 25);
+  assert.equal(ids.length, 26);
   assert.deepEqual(Object.keys(times).filter((id) => id.endsWith('LongTaskMs')).sort(), [...ids].sort());
   const limit = { targetMs: 0, graceMs: 200, hardCeilingMs: 200 };
   for (const id of ids) {

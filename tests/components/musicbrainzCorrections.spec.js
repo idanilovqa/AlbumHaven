@@ -1834,7 +1834,7 @@ for (const [name, viewport] of VIEWPORTS) {
             const { top, bottom } = node.getBoundingClientRect();
             return Math.min(bottom, screen.bottom, innerHeight) - Math.max(top, screen.top, 0);
           };
-          const place = (id, node) => [id, Math.round(node.getBoundingClientRect().top)];
+          const place = (id, node) => [id, node.getBoundingClientRect().top];
           const seen = (selector) => [...document.querySelectorAll(selector)].filter((node) => onScreen(node) > 0);
           return {
             rows: seen('[data-edits-queue-row]').map((node) => place(node.dataset.editsQueueRow, node)),
@@ -1863,7 +1863,15 @@ for (const [name, viewport] of VIEWPORTS) {
     const expectStill = (looks, where) => {
       expect(looks[0].rows.length, `${where}: rows are on the screen when the drawing ends`).toBeGreaterThan(0);
       expect(looks[0].empty, `${where}: and no empty stretch`).toBeLessThanOrEqual(1);
-      looks.slice(1).forEach((look, frame) => expect(look, `${where}: painted frame ${frame + 1} shows the same at the same place`).toEqual(looks[0]));
+      // Places are fractions of a pixel, and a scroll rounds them: what stays within a pixel has not moved.
+      const names = ({ rows, headings }) => [...rows, ...headings].map(([id]) => id);
+      const places = ({ rows, headings }) => [...rows, ...headings].map(([, top]) => top);
+      looks.slice(1).forEach((look, frame) => {
+        expect(names(look), `${where}: painted frame ${frame + 1} shows the same`).toEqual(names(looks[0]));
+        const moved = Math.max(...places(look).map((top, index) => Math.abs(top - places(looks[0])[index])));
+        expect(moved, `${where}: at the same place in painted frame ${frame + 1}`).toBeLessThan(1);
+        expect(look.empty, `${where}: with no empty stretch in painted frame ${frame + 1}`).toBeLessThanOrEqual(1);
+      });
     };
 
     const atTop = await page.evaluate(() => drawAnew());

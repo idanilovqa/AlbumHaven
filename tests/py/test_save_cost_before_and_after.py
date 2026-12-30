@@ -22,12 +22,14 @@ ROUNDS, WARM = 3, 1
 # Every order of the three sides once: each side is first, second and third equally often.
 ORDERS = (("released", "now"),) * 3
 TEXT = "SAVE_COST_RELEASED_TEXT"
+MEMORY = "SAVE_COST_MEMORY"
+SAMPLED, PAUSE_SECONDS = (1, 2, 10, 50, 100, 150, 200), 130
 PLANS = "SAVE_COST_PLANS"
 SAVES = {"album renamed, no answer": ("all", {"album": "Copper Morning"}, None),
          "artist of all, continue": ("all", {"artist": "Lumo Duo"}, "continue")}
 
 
-def test_a_save_and_an_approval_before_and_after(tmp_path):
+def _places(tmp_path):
     root = Path(__file__).parents[2]
     places = {"now": root}
     for side, sha in SIDES.items():
@@ -37,6 +39,30 @@ def test_a_save_and_an_approval_before_and_after(tmp_path):
                      ["-C", str(places[side]), "-c", "core.longpaths=true", "checkout", "-q", "--detach", sha]):
             subprocess.run(["git", *step], check=True, timeout=600)
         (places[side] / "tests" / "py" / Path(__file__).name).write_bytes(Path(__file__).read_bytes())
+    return places
+
+
+def _one_run(place, basetemp, **settings):
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", f"tests/py/{Path(__file__).name}::test_one_run", "-q", "-x", f"--basetemp={basetemp}"],
+        cwd=place, env={**os.environ, **settings}, timeout=2400, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        encoding="utf-8", errors="replace")
+
+
+def test_what_a_save_connection_keeps_and_gains(tmp_path):
+    """The private memory of the one connection saves use, after up to 200 of them, and what a save costs on it after a
+    pause, beside the first save of a new connection."""
+    places = _places(tmp_path)
+    for turn, side in enumerate(("released", "now", "now", "released")):
+        out = tmp_path / f"memory{turn}.json"
+        run = _one_run(places[side], tmp_path / f"memory{turn}", **{OUT: str(out), MEMORY: "on"})
+        assert run.returncode == 0, f"{side}, turn {turn}:\n{run.stdout[-9000:]}"
+        for line in json.loads(out.read_text(encoding="utf-8")):
+            _say(f"MEMORY {side}, turn {turn} | {line}")
+
+
+def test_a_save_and_an_approval_before_and_after(tmp_path):
+    places = _places(tmp_path)
     found = {side: [] for side in ("released", "now")}
     renames = {side: [] for side in found}
     for turn, side in enumerate(side for order in ORDERS for side in order):
@@ -163,7 +189,7 @@ def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
     from tests.e2e.support import isolatedPostgres
     from tests.py.test_edits_always_save_postgres import _hold_background_owners
 
-    counted, planned = {"n": 0, "texts": {}}, {"case": None, "busy": False, "lines": [], "keys": [], "first": [], "text": None}
+    counted, planned = {"n": 0, "texts": {}}, {"case": None, "busy": False, "lines": [], "keys": [], "first": [], "text": None, "saver": None}
 
     def plan(cursor, args):
         """The statement's plan with its real times, taken back before the statement itself runs."""
@@ -193,6 +219,8 @@ def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
             if planned["case"] and not planned["busy"]:
                 plan(self, args)
             counted["n"] += 1
+            if args and isinstance(args[0], str) and "as separate_release_key;" in args[0]:
+                planned["saver"] = self.connection
             begun = time.perf_counter()
             try:
                 return _run(self, *args, **kwargs)
@@ -292,6 +320,59 @@ def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
         finally:
             lease.release()
         state.update(updated)
+
+    def on_one_connection():
+        """What the saves' own connection holds after 1 to 200 saves of four kinds, and its save after a pause."""
+        def private_mb(pid):
+            found = subprocess.run(["powershell", "-NoProfile", "-Command", f"(Get-Process -Id {pid}).PrivateMemorySize64"],
+                                   check=True, capture_output=True, text=True, timeout=60)
+            return int(found.stdout.strip()) / 1048576
+
+        def rename(number):
+            counted.update(n=0, texts={})
+            begun = time.perf_counter()
+            save(songs[title], {"album": title if number % 2 else "Copper Morning"}, None)
+            whole = 1000 * (time.perf_counter() - begun)
+            main = next(ms for text, (ms, _times) in counted["texts"].items()
+                        if "as separate_release_key;" in " ".join(text.split()))
+            return f"main statement {main:.1f} ms, whole save {whole:.1f} ms"
+
+        lines, title = [], f"Harbour {min(SIZES.values())}"
+        band = f"Band {title}"
+        kinds = (("all", {"album": "Copper Morning"}, {"album": title}), ("all", {"artist": "Lumo Duo"}, {"artist": band}),
+                 ("all", {"album_artist": "Lumo Duo"}, {"album_artist": band}), ("one", {"artist": "Lumo Duo"}, {"artist": band}))
+        with postgres_connections.user_save_connections():
+            postgres_connections.close_pools()
+            lines.append(f"first rename of a new connection: {rename(0)}")
+            pid = planned["saver"].info.backend_pid
+            lines.append(f"after 1 save | {private_mb(pid):.1f} MB")
+            rename(1)
+            for number in range(2, max(SAMPLED)):
+                which, there, back = kinds[number // 2 % len(kinds)]
+                save(songs[title] if which == "all" else songs[title][:1], back if number % 2 else there, None)
+                queued.run_owners()
+                if number + 1 in SAMPLED:
+                    same = "the same" if planned["saver"].info.backend_pid == pid else "ANOTHER"
+                    kept = planned["saver"].execute("select count(*) as n, count(distinct statement) as texts"
+                                                    " from pg_prepared_statements").fetchone()
+                    planned["saver"].rollback()
+                    lines.append(f"after {number + 1} saves | {private_mb(planned['saver'].info.backend_pid):.1f} MB"
+                                 f" | {kept['n']} statements kept | {same} connection")
+            time.sleep(PAUSE_SECONDS)
+            lines.append(f"rename after a pause of {PAUSE_SECONDS} s: {rename(0)}"
+                         f" | {'the same' if planned['saver'].info.backend_pid == pid else 'another'} connection")
+            rename(1)
+            postgres_connections.close_pools()
+            lines.append(f"first rename of a new connection, again: {rename(0)}")
+            rename(1)
+        return lines
+
+    if os.environ.get(MEMORY):
+        Path(os.environ[OUT]).write_text(json.dumps(on_one_connection()), encoding="utf-8")
+        setup.close()
+        isolatedPostgres.quiesce_background_executors()
+        postgres_connections.close_pools()
+        return
 
     def renamed_in_a_new_session(plans):
         """The time of the main statement of ten saves that rename an album of 12 songs and back, from a session's first."""

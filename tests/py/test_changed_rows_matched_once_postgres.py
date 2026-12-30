@@ -66,8 +66,9 @@ def many_files():
         connection.close()
 
 
-def _compared_rows(connection, token) -> dict[str, int]:
-    """Row pairs each joining step of the triggers compared and dropped, after a first update of one file."""
+def _compared_rows(connection, token, first) -> dict[str, int]:
+    """Row pairs each joining step of the triggers compared and dropped, after a first update of the files
+    ``first`` names."""
     plans = []
     connection.add_notice_handler(lambda notice: plans.append(notice.message_primary))
     connection.execute("load 'auto_explain'")
@@ -77,7 +78,7 @@ def _compared_rows(connection, token) -> dict[str, int]:
         "auto_explain.log_level": "notice", "client_min_messages": "notice",
     }.items():
         connection.execute("select set_config(%s, %s, true)", (name, value))
-    connection.execute(CHANGED_FILES, (f"/{token}1",))
+    connection.execute(CHANGED_FILES, (f"/{token}{first}",))
     plans.clear()
     connection.execute(CHANGED_FILES, (f"/{token}%",))
     compared: dict[str, int] = {}
@@ -101,8 +102,10 @@ def _compared_rows(connection, token) -> dict[str, int]:
     return compared
 
 
-def test_many_changed_files_are_matched_once_after_an_update_of_one(many_files):
-    compared = _compared_rows(*many_files)
+# New files fire the triggers with no row: their upsert updates nothing.
+@pytest.mark.parametrize("first", ("1", "none"), ids=("one file", "no file"))
+def test_many_changed_files_are_matched_once_whatever_was_updated_first(many_files, first):
+    compared = _compared_rows(*many_files, first)
 
     # Each row against each other is a million pairs.
     assert {name: pairs for name, pairs in compared.items() if pairs > ROWS} == {}

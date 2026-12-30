@@ -190,8 +190,7 @@ export class UtilityLoopsActions {
 
   async pressSpaceBeforeLoopOwnership(groupTitle, options = {}) {
     await expect(this.utilityLoopsTab.loopEntryCard.detailTitle).toHaveText(groupTitle);
-    // A NavigationTree button owns native Space activation. Click noninteractive
-    // heading text, then use the body shortcut without claiming a saved loop.
+    // Click noninteractive heading text, then use the body shortcut without claiming a saved loop.
     await this.utilityLoopsTab.loopEntryCard.detailTitle.click();
     const neutralControl = this.utilityLoopsTab.neutralKeyboardTarget;
     await neutralControl.focus();
@@ -214,8 +213,7 @@ export class UtilityLoopsActions {
 
   async pressNeutralSpaceForOwnedLoop(groupTitle, loopId, expected, options = {}) {
     await expect(this.utilityLoopsTab.loopEntryCard.detailTitle).toHaveText(groupTitle);
-    // A NavigationTree button owns native Space activation. Click noninteractive
-    // heading text, then use the body shortcut without claiming a saved loop.
+    // Click noninteractive heading text, then use the body shortcut without claiming a saved loop.
     await this.utilityLoopsTab.loopEntryCard.detailTitle.click();
     const neutralControl = this.utilityLoopsTab.neutralKeyboardTarget;
     await neutralControl.focus();
@@ -228,8 +226,7 @@ export class UtilityLoopsActions {
 
   async pressNeutralSpaceAfterGlobalReclaim(groupTitle, loopId, expectedLoop, options = {}) {
     await expect(this.utilityLoopsTab.loopEntryCard.detailTitle).toHaveText(groupTitle);
-    // A NavigationTree button owns native Space activation. Click noninteractive
-    // heading text, then use the body shortcut without claiming a saved loop.
+    // Click noninteractive heading text, then use the body shortcut without claiming a saved loop.
     await this.utilityLoopsTab.loopEntryCard.detailTitle.click();
     const neutralControl = this.utilityLoopsTab.neutralKeyboardTarget;
     await neutralControl.focus();
@@ -243,8 +240,7 @@ export class UtilityLoopsActions {
 
   async pressSpaceAfterLoopOwnershipReset(groupTitle, options = {}) {
     await expect(this.utilityLoopsTab.loopEntryCard.detailTitle).toHaveText(groupTitle);
-    // A NavigationTree button owns native Space activation. Click noninteractive
-    // heading text, then use the body shortcut without claiming a saved loop.
+    // Click noninteractive heading text, then use the body shortcut without claiming a saved loop.
     await this.utilityLoopsTab.loopEntryCard.detailTitle.click();
     const neutralControl = this.utilityLoopsTab.neutralKeyboardTarget;
     await neutralControl.focus();

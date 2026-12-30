@@ -40,6 +40,15 @@ VERDICT_LENGTH = 40
 ARTIST_WORDS = 6
 _LIST = re.compile(r"\b(?:best of|top \d+|albums of|of the (?:year|month|week)|year[- ]end)\b", re.I)
 
+# "Triple Feature – Artist, Artist, Artist": one article about several albums.
+_COUNT = r"(?:two|three|four|five|six|seven|eight|nine|ten|\d{1,2})"
+_FEATURE = re.compile(
+    r"^(?:the\s+)?(?:(?:double|triple|quadruple|quad|multi)[\s-]+(?:feature|review|header)s?"
+    rf"|{_COUNT}\s+(?:(?:new|short|quick|mini)\s+)?(?:albums?|records?|eps?|reviews)"
+    r"|several\s+albums|(?:mini|short|quick)[\s-]+reviews|(?:album\s+)?reviews?[\s-]+round-?up|round-?up)\b", re.I)
+FEATURE_LABEL_END = re.compile(r"\s*(?:\s[-–—]|:|\|)\s+")
+SEVERAL_ALBUMS = "Several albums"
+
 
 @dataclass(frozen=True)
 class Review:
@@ -84,6 +93,17 @@ def review_subject(headline: str) -> tuple[str, str, bool] | None:
     return artist, named[2].strip(" '\"‘’“”-–—"), said or dated
 
 
+def names_several_albums(headline: str) -> bool:
+    return bool(_FEATURE.match(" ".join(plain_text(headline).split())))
+
+
+def _feature_subject(headline: str) -> tuple[str, str, bool] | None:
+    """An article about several albums stands under one name until its page was read and each album has its own row."""
+    line = " ".join(plain_text(headline).split())
+    label = FEATURE_LABEL_END.search(line) if names_several_albums(line) else None
+    return (SEVERAL_ALBUMS, line[label.end():].strip(), True) if label and line[label.end():].strip() else None
+
+
 def filed_subject(headline: str, categories: str) -> tuple[str, str] | None:
     """The artist and album of a review whose headline is a sentence ("Artist Finds a New Voice on ‘Title’"): the title
     is what it quotes, the artist the one the site files it under. None when that leaves a doubt."""
@@ -124,14 +144,15 @@ def post_review(
     feed: Mapping[str, str], entry: Mapping[str, str], body: str, posted: date, *, every_post: bool,
 ) -> Review | None:
     link = entry.get("link", "").strip()
-    subject = review_subject(entry.get("title", ""))
+    several = _feature_subject(entry.get("title", ""))
+    subject = several or review_subject(entry.get("title", ""))
     if subject is None and every_post:
         filed = filed_subject(entry.get("title", ""), entry.get("categories", ""))
         subject = (*filed, True) if filed else None
     if subject is None or not link.startswith(("https://", "http://")):
         return None
     artist, title, marked = subject
-    verdict = review_verdict(plain_text(body))
+    verdict = "" if several else review_verdict(plain_text(body))
     if not (marked or every_post or verdict):
         return None
     image = entry.get("image", "").strip()

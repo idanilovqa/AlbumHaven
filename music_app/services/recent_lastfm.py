@@ -36,7 +36,18 @@ on conflict (account_id, library_id) do update set checked_at = now()
 returning read_to
 """
 
-# Of whoever has opened Home and is connected to Last.fm, the account unread the longest, when it is due. It counts as
+# A connected account is read before it ever opens Home.
+_ADD_CONNECTED_SQL = """
+insert into integration.recent_lastfm_reads (account_id, library_id, checked_at)
+select member.account_id, min(member.library_id), 'epoch'
+from integration.lastfm_sessions s join library.library_memberships member on member.account_id = s.account_id
+where s.is_active and not exists (
+    select 1 from integration.recent_lastfm_reads reads where reads.account_id = s.account_id)
+group by member.account_id
+on conflict (account_id, library_id) do nothing
+"""
+
+# Of whoever is connected to Last.fm, the account unread the longest, when it is due. It counts as
 # tried at once, so one that fails never keeps the others waiting, and stays free for the read itself to claim.
 _NEXT_ACCOUNT_SQL = """
 update integration.recent_lastfm_reads due set checked_at = now() - make_interval(secs => %(wait)s)
@@ -131,6 +142,7 @@ class RecentLastfmPlays:
 
     def next_account(self) -> tuple[int, int] | None:
         with self._connect(self._database_url) as connection:
+            connection.execute(_ADD_CONNECTED_SQL)
             row = connection.execute(
                 _NEXT_ACCOUNT_SQL, {"wait": MIN_SECONDS_BETWEEN_READS + 1, "interval": READ_INTERVAL_SECONDS}).fetchone()
         return (row["account_id"], row["library_id"]) if row else None

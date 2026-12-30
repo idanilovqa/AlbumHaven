@@ -14,6 +14,7 @@ from typing import Any
 from music_app.services.added_release_gallery import load_finished_wants, publish_added_release
 from music_app.services.postgres_connections import pooled_connection as _connect
 from music_app.services.release_identity import release_identity_key
+from music_app.services.release_reviews import SEVERAL_ALBUMS, names_several_albums
 
 GENRES = ("Prog", "Metal", "Rock", "Folk", "World", "Jazz", "Electronic", "Pop")
 NEW_RELEASE_DAYS = 365
@@ -200,6 +201,17 @@ where (integration.release_reviews.artist, integration.release_reviews.title, in
                                   is distinct from (excluded.verdict, excluded.score::smallint))
 """
 
+# One album of an article that reviews several.
+_REVIEW_PART_SQL = """
+insert into integration.release_reviews
+  (source, site_id, site_name, url, identity_key, artist, title, verdict, score, score_by, image_url, posted, page_checked_at)
+select article.source, article.site_id, article.site_name, %(url)s, %(identity_key)s, %(artist)s, %(title)s, %(verdict)s,
+       %(score)s::smallint, case when %(score)s::smallint is null then '' else 'site' end, %(image_url)s, article.posted, now()
+from integration.release_reviews article where article.id = %(id)s
+on conflict (source, url) do update set verdict = excluded.verdict, score = excluded.score, score_by = excluded.score_by,
+  image_url = excluded.image_url, seen_at = now()
+"""
+
 # The albums only a shop or a review names, as catalogue rows of their own: they open, take a cover and can be added
 # like any other release, and are listed nowhere. Their facts are looked up afterwards.
 _PAGE_ROWS_SQL = """
@@ -207,7 +219,7 @@ with named as (
   select distinct on (identity_key) identity_key, artist, title, released, date_precision from (
     select review.identity_key, review.artist, review.title, review.posted as released, 'year' as date_precision, 1 as rank
     from integration.release_reviews review
-    where not exists (select 1 from integration.release_catalog known where known.identity_key = review.identity_key)
+    where review.artist <> %(several)s and not exists (select 1 from integration.release_catalog known where known.identity_key = review.identity_key)
     union all
     select link.identity_key, link.artist, link.title, coalesce(link.release_date, link.listed_date, current_date),
            case when link.release_date > current_date then 'day' else 'year' end, 0
@@ -655,7 +667,7 @@ class PostgresReleaseCatalog:
         count = 0
         with self._connection() as connection:
             for link in links:
-                count += connection.execute(_SHOP_UPSERT_SQL, {"site_id": None, **link}).rowcount
+                count += connection.execute(_SHOP_UPSERT_SQL, {"site_id": None, "price": None, "currency": "", **link}).rowcount
             connection.execute(
                 "delete from integration.release_shop_links where seen_at < now() - make_interval(days => %s)",
                 (SHOP_LINK_KEEP_DAYS,),
@@ -666,6 +678,10 @@ class PostgresReleaseCatalog:
         count = 0
         with self._connection() as connection:
             for review in reviews:
+                if names_several_albums(review.artist) and connection.execute(
+                    "select 1 from integration.release_reviews where source = %s and starts_with(url, %s || '#') limit 1",
+                    (review.source, review.url)).fetchone():
+                    continue  # its albums are listed one by one
                 count += connection.execute(_REVIEW_UPSERT_SQL, {
                     "source": review.source, "site_id": site_id, "site_name": review.site_name, "url": review.url,
                     "identity_key": review.identity_key, "artist": review.artist, "title": review.title,
@@ -678,10 +694,22 @@ class PostgresReleaseCatalog:
         """Reviews without a rating whose own page may print one and was not read yet, the newest first."""
         with self._connection() as connection:
             rows = connection.execute(
-                """select id, url, site_id from integration.release_reviews
-                   where page_checked_at is null and verdict = '' and (source = any(%s) or site_id is not null)
-                   order by posted desc, id desc limit %s""", (list(sources), limit)).fetchall()
+                """select id, url, site_id, artist, title from integration.release_reviews
+                   where page_checked_at is null and verdict = ''
+                     and (source = any(%s) or site_id is not null or artist = %s)
+                   order by posted desc, id desc limit %s""", (list(sources), SEVERAL_ALBUMS, limit)).fetchall()
         return [dict(row) for row in rows]
+
+    def split_review(self, review_id: int, parts: Iterable[Mapping[str, object]]) -> None:
+        """An article's own row gives way to one for each album it reviews. With none told apart it stays, read."""
+        with self._connection() as connection:
+            for part in parts:
+                connection.execute(_REVIEW_PART_SQL, {**part, "id": review_id})
+            connection.execute(
+                """delete from integration.release_reviews article where article.id = %(id)s and exists (
+                     select 1 from integration.release_reviews part
+                     where part.source = article.source and starts_with(part.url, article.url || '#'))""", {"id": review_id})
+            connection.execute("update integration.release_reviews set page_checked_at = now() where id = %s", (review_id,))
 
     def save_page_verdict(self, review_id: int, verdict: str, score: int | None) -> None:
         with self._connection() as connection:
@@ -698,9 +726,9 @@ class PostgresReleaseCatalog:
         with self._connection() as connection:
             rows = connection.execute(
                 """select id, url, site_id, artist, title from integration.release_reviews
-                   where estimate_checked_at is null and verdict = '' and score is null
+                   where estimate_checked_at is null and verdict = '' and score is null and artist <> %s
                      and (page_checked_at is not null or not (source = any(%s) or site_id is not null))
-                   order by posted desc, id desc limit %s""", (list(rated_on_page), limit)).fetchall()
+                   order by posted desc, id desc limit %s""", (SEVERAL_ALBUMS, list(rated_on_page), limit)).fetchall()
         return [dict(row) for row in rows]
 
     def save_estimate(self, review_id: int, estimate: tuple[str, int] | None) -> None:
@@ -736,7 +764,7 @@ class PostgresReleaseCatalog:
 
     def add_page_rows(self) -> int:
         with self._connection() as connection:
-            return connection.execute(_PAGE_ROWS_SQL).rowcount
+            return connection.execute(_PAGE_ROWS_SQL, {"several": SEVERAL_ALBUMS}).rowcount
 
     def pages_needing_facts(self, limit: int) -> list[dict[str, object]]:
         with self._connection() as connection:

@@ -89,8 +89,9 @@ def register(registry: Registry) -> None:
     # New and upcoming releases: one daily read of the feeds; each run queues the next (a failed run is not
     # retried, tomorrow's reads the same feeds).
     registry.add_kind(JobKind(RELEASE_REFRESH_JOB_KIND, "integrations", run_release_refresh_job, max_attempts=1))
-    # Their covers, round by round, so a card never waits for the site its cover lives on.
-    registry.add_kind(JobKind(RELEASE_COVERS_JOB_KIND, "integrations", run_release_covers_job, max_attempts=1))
+    # Their covers, round by round, so a card never waits for the site its cover lives on. A round takes minutes: on
+    # a lane of its own it holds up neither the plays from Last.fm nor the daily read.
+    registry.add_kind(JobKind(RELEASE_COVERS_JOB_KIND, "maintenance", run_release_covers_job, max_attempts=1))
     # The gallery membership catch-up after a restore (0344), batch by batch from its cursor row.
     registry.add_kind(JobKind(CATCH_UP_JOB_KIND, "projections", run_catch_up_job))
     # The Problematic Files pass: the backfill when no ready index exists, then every marked album.

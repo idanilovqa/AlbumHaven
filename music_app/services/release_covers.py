@@ -6,7 +6,7 @@ through the albums in small rounds, the listed ones first, and comes back at onc
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes, remote_cover_card_preview
 from music_app.services.cover_refresh_provider import AutomaticCoverSearchRun, search_primary_remote_cover
@@ -16,7 +16,7 @@ from music_app.services.release_catalog import PostgresReleaseCatalog
 RELEASE_COVERS_JOB_KIND = "releases.covers"
 SEARCHES_PER_ROUND = 24
 PICTURES_PER_ROUND = 48
-AT_ONCE = 6
+AT_ONCE = 12  # the Cover Art Archive answers slowly, so waiting, not work, fills a round
 NEXT_ROUND_SECONDS = 5
 IDLE_SECONDS = 15 * 60
 
@@ -50,26 +50,32 @@ def store_release_covers(
         other = find_cover(album["artist"], album["title"], (), fetch=fetch, search=search)
         return (True, other) if other and other != album["url"] and store(other) else (False, "")
 
-    worked = 0
-    with ThreadPoolExecutor(AT_ONCE, thread_name_prefix="release-cover") as pool:
-        def batches(albums):
-            for start in range(0, len(albums), AT_ONCE):
-                checkpoint()
-                yield albums[start:start + AT_ONCE]
+    def store_album_picture(album: Mapping[str, object]) -> Callable[[], None]:
+        stored, other = picture(album)
+        return lambda: catalog.save_picture_stored(album["id"], stored=stored, other_url=other)
 
-        for batch in batches(catalog.pictures_to_store(PICTURES_PER_ROUND)):
-            for album, (stored, other) in zip(batch, pool.map(picture, batch)):
-                catalog.save_picture_stored(album["id"], stored=stored, other_url=other)
-                worked += 1
-        for batch in batches(catalog.shop_pictures_to_store(PICTURES_PER_ROUND)):
-            for link, stored in zip(batch, pool.map(lambda link: store(link["url"]), batch)):
-                catalog.save_shop_picture_stored(link["id"], stored=stored)
-                worked += 1
-        for batch in batches(catalog.releases_needing_covers(SEARCHES_PER_ROUND)):
-            for album, url in zip(batch, pool.map(find, batch)):
-                catalog.save_cover(album["id"], url)
-                worked += 1
-    return worked
+    def store_shop_picture(link: Mapping[str, object]) -> Callable[[], None]:
+        stored = store(link["url"])
+        return lambda: catalog.save_shop_picture_stored(link["id"], stored=stored)
+
+    def find_missing(album: Mapping[str, object]) -> Callable[[], None]:
+        url = find(album)
+        return lambda: catalog.save_cover(album["id"], url)
+
+    work = [(store_album_picture, album) for album in catalog.pictures_to_store(PICTURES_PER_ROUND)]
+    work += [(find_missing, album) for album in catalog.releases_needing_covers(SEARCHES_PER_ROUND)]
+    work += [(store_shop_picture, link) for link in catalog.shop_pictures_to_store(PICTURES_PER_ROUND)]
+    with ThreadPoolExecutor(AT_ONCE, thread_name_prefix="release-cover") as pool:
+        waiting = [pool.submit(step, item) for step, item in work]
+        try:
+            # Each is saved as it arrives, so a slow site holds up only its own picture.
+            for done in as_completed(waiting):
+                checkpoint()
+                done.result()()
+        except BaseException:
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+    return len(work)
 
 
 def run_release_covers_job(context) -> None:

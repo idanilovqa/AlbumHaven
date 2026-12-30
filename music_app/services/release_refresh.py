@@ -30,8 +30,11 @@ from music_app.services.release_identity import artist_identity, core_title, dat
 from music_app.services.release_mentions import Post, candidate_titles, mentioned_albums, names_artist
 from music_app.services.release_newsletters import Mail, newsletter_mailbox, read_new_mail
 from music_app.services.release_review_archives import read_archives
+from music_app.services.release_review_banners import banner_rating, banner_addresses, page_banner_rating
 from music_app.services.release_review_estimates import estimated_rating, estimates_client
+from music_app.services.release_review_features import featured_albums
 from music_app.services.release_review_pages import article_text, page_verdict, verdict_score
+from music_app.services.release_reviews import names_several_albums
 from music_app.services.release_shops import (
     JUST_FOR_KICKS, SHOPIFY_SHOPS, WOOCOMMERCE_SHOPS, just_for_kicks_links, shopify_links, woocommerce_links,
 )
@@ -49,7 +52,8 @@ NEWSLETTER_REFUSALS_PER_RUN = 3
 ANNOUNCED_ALBUMS_PER_RUN = 80
 NEW_ALBUM_DAYS = 365
 # Sites that print a rating on the review's page and not in the feed.
-RATED_ON_PAGE = ("feed:NME Album Reviews", "feed:Rolling Stone Album Reviews", "feed:Clash Album Reviews")
+RATED_ON_PAGE = ("feed:NME Album Reviews", "feed:Rolling Stone Album Reviews", "feed:Clash Album Reviews",
+                 "feed:The Prog Mind")
 REVIEW_PAGES_PER_RUN = 300
 # Each costs a paid question to Claude; older reviews follow over the next days.
 REVIEW_ESTIMATES_PER_RUN = 100
@@ -468,6 +472,21 @@ def refresh_releases(
     source("review-archives", lambda: read_archives(
         catalog, fetch_text, today, pause=lambda: pause(_SOURCE_PAUSE_SECONDS), checkpoint=checkpoint, progress=progress))
 
+    def fetch_picture(url: str) -> bytes | None:
+        return fetch_remote_cover_bytes(url, user_agent=user_agent)[0]
+
+    def split_feature(review: Mapping[str, object], document: str) -> int:
+        """One review for each album of an article that reviews several, in place of the article's own."""
+        parts = []
+        for album in featured_albums(f"{review['artist']} – {review['title']}", document):
+            banners = banner_addresses(album.part)
+            verdict = album.verdict or (banner_rating(fetch_picture(banners[0]) or b"") if len(banners) == 1 else "")
+            parts.append({"artist": album.artist, "title": album.title, "verdict": verdict, "score": verdict_score(verdict),
+                          "image_url": album.image_url, "url": f"{review['url']}#{album.anchor}",
+                          "identity_key": release_identity_key(album.artist, album.title)})
+        catalog.split_review(review["id"], parts)
+        return sum(bool(part["verdict"]) for part in parts)
+
     def review_pages() -> int:
         """The rating a review's page prints and its feed leaves out."""
         rated = 0
@@ -476,7 +495,11 @@ def refresh_releases(
             pause(1.0)
             try:
                 read = fetch_site_text if review["site_id"] else fetch_text
-                verdict = page_verdict(read(review["url"]))
+                document = read(review["url"])
+                if names_several_albums(review["artist"]):
+                    rated += split_feature(review, document)
+                    continue
+                verdict = page_verdict(document) or page_banner_rating(document, fetch_picture)
             except SourceRefused:
                 raise
             except Exception:  # a page that is gone says nothing about the next one
@@ -506,9 +529,6 @@ def refresh_releases(
     estimates_key = str(config.get("ALBUM_HAVEN_ANTHROPIC_API_KEY") or "").strip()
     if estimates_key:
         source("review-estimates", review_estimates)
-
-    def fetch_picture(url: str) -> bytes | None:
-        return fetch_remote_cover_bytes(url, user_agent=user_agent)[0]
 
     source("album-pages", catalog.add_page_rows)
 

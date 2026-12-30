@@ -5,6 +5,7 @@ Each test owns its rows through a unique artist name, so tests never see each ot
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -164,7 +165,7 @@ def test_the_same_edition_at_two_shops_is_one_line_with_two_links(catalog, owned
         "artist": artist, "title": "Shop Album", "format": "LP", "edition_name": edition, "release_date": TODAY + timedelta(days=3),
         "listed_date": TODAY, "image_url": "https://cdn.example/a.jpg", "preorder": True, **more,
     }
-    catalog.upsert_shop_links([link("one", "black"), link("two", "black"), link("one", "gold")])
+    catalog.upsert_shop_links([link("one", "black"), link("two", "black", price="24.90", currency="USD"), link("one", "gold")])
     catalog.upsert_shop_links([link("one", "black")])  # seen again: still one row
     albums = [album for album in catalog.shop_editions(account_id=owned["adder"]) if album["artist"] == artist]
     assert len(albums) == 1
@@ -173,6 +174,8 @@ def test_the_same_edition_at_two_shops_is_one_line_with_two_links(catalog, owned
     assert album["image_url"].startswith("/home/shop-editions/") and album["image_url"].endswith("/image")
     assert sorted((edition["name"], sorted(shop["shop"] for shop in edition["shops"])) for edition in album["editions"]) == [
         ("black", ["one", "two"]), ("gold", ["one"])]
+    prices = {shop["shop"]: (shop["price"], shop["currency"]) for edition in album["editions"] if edition["name"] == "black" for shop in edition["shops"]}
+    assert float(prices["two"][0]) == 24.9 and prices["two"][1] == "USD" and not prices["one"][0]
 
 
 def test_a_newsletter_is_read_again_only_when_due_and_never_more_than_three_times(catalog, runtime_url):
@@ -378,6 +381,34 @@ def test_a_reviewed_album_gets_a_page_of_its_own_which_no_release_list_shows(cat
     # Announced later, it is an ordinary release.
     catalog.upsert_releases([_release(artist, "Only Reviewed", TODAY + timedelta(days=20))])
     assert [row["title"] for row in _mine(catalog.list_releases(tab="upcoming", genres=[], today=TODAY, **scope), artist)] == ["Only Reviewed"]
+
+
+def test_an_article_about_several_albums_gives_way_to_one_review_for_each(catalog, owned):
+    artist, account = owned["artist"], owned["adder"]
+    article = replace(_review(artist, f"{artist}, Someone Else", "", TODAY), artist="Several albums")
+    catalog.upsert_reviews([article])
+    [row] = [row for row in catalog.reviews_to_check([], 1000) if row["url"] == article.url]
+    parts = [{"artist": artist, "title": title, "verdict": verdict, "score": score, "image_url": "",
+              "url": f"{article.url}#{title.lower()}", "identity_key": release_identity_key(artist, title)}
+             for title, verdict, score in (("One", "9 / 10", 90), ("Two", "", None))]
+    catalog.split_review(row["id"], parts)
+    catalog.upsert_reviews([article])  # the feed still lists the article
+    shown = catalog.list_reviews(account_id=account, query=artist)["reviews"]
+    assert sorted((review["artist"], review["title"], review["verdict"]) for review in shown) == [
+        (artist, "One", "9 / 10"), (artist, "Two", "")]
+    assert not [row for row in catalog.reviews_to_check([], 1000) if row["url"] == article.url]
+
+
+def test_an_album_two_sources_name_differently_is_shown_once_with_its_source(catalog, owned):
+    artist, today = owned["artist"], date.today()
+    day = today + timedelta(days=9)
+    scope = {"account_id": owned["adder"], "library_id": owned["library"], "may_remove": False}
+    catalog.upsert_releases([_release(artist, "1126", day, source="MusicBrainz"), _release(artist, f"{artist} 1126", day),
+                             _release(artist, "1127", day)])
+    catalog.hide_doubles()
+    shown = _mine(catalog.list_releases(tab="upcoming", genres=[], today=today, **scope), artist)
+    assert sorted(row["title"] for row in shown) == ["1126", "1127"]
+    assert next(row for row in shown if row["title"] == "1126")["source"] == "MusicBrainz"
 
 
 def test_a_wanted_album_that_comes_out_is_announced_until_dismissed(catalog, owned, monkeypatch):

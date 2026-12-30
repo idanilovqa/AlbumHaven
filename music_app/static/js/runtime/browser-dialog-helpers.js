@@ -135,6 +135,14 @@ function showBrowserConfirm(message) {
   return Boolean(target.confirm(String(message || '')));
 }
 
+// Marks the page as having a window open. Returns what takes the mark back, unless a window under this one had set it.
+function markWindowOpen() {
+  const classes = document.body?.classList;
+  const marked = classes?.contains?.('modal-open');
+  classes?.add?.('modal-open');
+  return () => { if (!marked) classes?.remove?.('modal-open'); };
+}
+
 let activeAppConfirmDialog = null;
 
 function showAppConfirmDialog(options = {}) {
@@ -156,11 +164,13 @@ function showAppConfirmDialog(options = {}) {
   let resolveDialog;
   const promise = new Promise(resolve => { resolveDialog = resolve; });
   activeAppConfirmDialog = { promise };
+  let releaseWindowMark = () => {};
   const finish = accepted => {
     if (activeAppConfirmDialog?.promise !== promise) return;
     listeners.forEach(([element, name, handler]) => element?.removeEventListener?.(name, handler));
     modal.hidden = true;
     activeAppConfirmDialog = null;
+    releaseWindowMark();
     resolveDialog(Boolean(accepted));
     previousFocus?.focus?.();
   };
@@ -195,7 +205,7 @@ function showAppConfirmDialog(options = {}) {
   acceptButton.classList?.toggle?.('ui-button--destructive', Boolean(options.danger));
   modal.style.zIndex = '140';
   modal.hidden = false;
-  document.body?.classList?.add?.('modal-open');
+  releaseWindowMark = markWindowOpen();
   cancelButton.focus?.();
   return promise;
 }
@@ -322,6 +332,7 @@ function showLoopDeleteConfirmDialog(loopName = '') {
     resolveDialog = resolve;
   });
   activeLoopDeleteConfirmDialog = { promise };
+  let releaseWindowMark = () => {};
 
   const finish = (accepted) => {
     if (activeLoopDeleteConfirmDialog?.promise !== promise) return;
@@ -330,6 +341,7 @@ function showLoopDeleteConfirmDialog(loopName = '') {
     });
     modal.hidden = true;
     activeLoopDeleteConfirmDialog = null;
+    releaseWindowMark();
     resolveDialog(Boolean(accepted));
     previousFocus?.focus?.();
   };
@@ -363,7 +375,7 @@ function showLoopDeleteConfirmDialog(loopName = '') {
   text.textContent = `Remove "${name}"? This will delete the saved loop file.`;
   modal.style.zIndex = '125';
   modal.hidden = false;
-  document.body?.classList?.add?.('modal-open');
+  releaseWindowMark = markWindowOpen();
   cancelButton.focus?.();
   return promise;
 }

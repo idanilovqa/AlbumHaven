@@ -402,6 +402,83 @@ def test_an_original_year_later_than_the_tag_is_never_proposed():
     assert _rows(album) == []
 
 
+@pytest.mark.parametrize("tag,released", [("[01]", "[dialogue]"), ("01", "[конферанс]"), ("1", "[Dialog]")])
+def test_a_song_titled_with_its_number_shows_a_spoken_bit_and_its_file_keeps_the_number(tag, released):
+    album = _album([tag, "Sail Out", "Low Tide", "Quay Dusk"], [released, "Sail Out", "Low Tide", "Quay Dusk"],
+                   pairing=ORDER_EXACT)
+    [row] = compare_album(album)["rows"]
+    assert (row["field"], row["track_number"], row["current_value"], row["proposed_value"]) == ("title", 1, tag, "[dialogue]")
+    assert (row["kind"], row["mode"], row["shown_only"]) == ("placeholder", "auto", True)
+
+
+def test_spoken_bits_show_at_once_on_an_album_whose_other_titles_wait():
+    album = _album(["[01]", "Sail Out", "[03]", "Quay Dusk"], ["[dialogue]", "Harbour Lantern", "[dialogue]", "Quay Dusk"],
+                   pairing=ORDER_EXACT)
+    modes = {row[1:3]: row[4] for row in _rows(album)}
+    assert modes == {(1, "[dialogue]"): "auto", (2, "Harbour Lantern"): "review", (3, "[dialogue]"): "auto"}
+
+
+def test_a_spoken_bit_is_found_by_the_stored_pairing_not_by_its_place():
+    # The album lacks the release's third song: its "[03]" is the release's fourth, and what stands third is a song.
+    album = _album(["Sail Out", "Low Tide", "[03]", "Quay Dusk"],
+                   ["Sail Out", "Low Tide", "Harbour Lantern", "[dialogue]", "Quay Dusk"],
+                   pairing={"match_quality": "partial", "pairing": {
+                       (1, 1): (1, 1), (1, 2): (1, 2), (1, 3): (1, 4), (1, 4): (1, 5)}})
+    assert [row[1:3] + row[4:] for row in _rows(album) if row[0] == "title"] == [(3, "[dialogue]", "auto")]
+
+
+def test_spoken_bits_numbered_by_their_rank_show_too():
+    # On the first disc by their rank, on the second by their rank over the release and by their own place.
+    album = _album(["Sail Out", "[01]", "Low Tide", "02"], ["Sail Out", "[dialogue]", "Low Tide", "[конферанс]"], pairing=ORDER_EXACT)
+    second = ["[03]", "Quay Dusk", "[3]", "[02]", "[06]"]
+    album["tracks"] += [{"disc_number": 2, "track_number": index, "title": title, "artist": "Band"}
+                        for index, title in enumerate(second, start=1)]
+    album["media"].append({"position": 2, "tracks": [
+        {"position": index, "title": title, "artist_credit": [{"name": "Band"}]}
+        for index, title in enumerate(["[dialogue]", "Quay Dusk", "[dialogue]", "[dialogue]", "[dialogue]"], start=1)]})
+    shown = [(row["disc_number"], row["track_number"], row["current_value"]) for row in compare_album(album)["rows"]
+             if row["proposed_value"] == "[dialogue]"]
+    # The second disc's fourth is its third spoken bit and the release's fifth: "[02]" is neither.
+    assert shown == [(1, 2, "[01]"), (1, 4, "02"), (2, 1, "[03]"), (2, 3, "[3]"), (2, 5, "[06]")]
+
+
+def _half_spoken(songs, released, **extra):
+    """Every other song a spoken bit, numbered by its rank."""
+    tags, titles = [], []
+    for rank, (song, title) in enumerate(zip(songs, released), start=1):
+        tags += [f"[{rank:02d}]", song]
+        titles += ["[dialogue]", title]
+    return _album(tags, titles, pairing=ORDER_EXACT, certain_match=True, group_known=True,
+                  proposals=[_proposal("year", "2006", "1998", "original_year")], **extra)
+
+
+def test_spoken_bits_never_send_an_album_to_review_whole():
+    album = _half_spoken(["Sail Out", "Low Tide", "Quay Dusk", "Harbour lantern"],
+                         ["Sail Out", "Low Tide", "Quay Dusk", "Harbour Lantern"])
+    album["title"], album["release_title"] = "Bell Rope", "Bell Rope Sessions"
+    result = compare_album(album)
+    assert result["review_whole"] is False
+    assert {(row["field"], row["track_number"], row["mode"]) for row in result["rows"]} == {
+        ("title", 1, "auto"), ("title", 3, "auto"), ("title", 5, "auto"), ("title", 7, "auto"), ("title", 8, "auto"),
+        ("album", 0, "auto"), ("year", 0, "auto")}
+
+
+def test_spoken_bits_do_not_hide_songs_with_other_titles_from_the_guard():
+    # Two songs of four have another title: half of the songs, whatever number of spoken bits stands between them.
+    result = compare_album(_half_spoken(["Sail Out", "Low Tide", "Quay Dusk", "Bell Rope"],
+                                        ["Sail Out", "Harbour Lantern", "Winter Ledger", "Bell Rope"]))
+    assert result["review_whole"] is True
+    assert {row["track_number"]: row["mode"] for row in result["rows"] if row["field"] == "title"} == {
+        1: "auto", 3: "auto", 4: "review", 5: "auto", 6: "review", 7: "auto"}
+
+
+@pytest.mark.parametrize("tag,released", [
+    ("Talk", "[dialogue]"), ("07", "[dialogue]"), ("Track 01", "[dialogue]"), ("[01]", "[silence]"), ("[01]", "[untitled]")])
+def test_no_other_title_becomes_a_spoken_bit(tag, released):
+    album = _album([tag, "Sail Out"], [released, "Sail Out"], pairing=ORDER_EXACT)
+    assert [row for row in _rows(album) if row[0] == "title"] == []
+
+
 @pytest.mark.parametrize("special", ["[untitled]", "[silence]", "[unknown]", "[data track]", "[no title]"])
 def test_a_musicbrainz_special_purpose_value_is_never_proposed(special):
     # MusicBrainz writes "[untitled]" or "[silence]" where a track has no real title: not a value.

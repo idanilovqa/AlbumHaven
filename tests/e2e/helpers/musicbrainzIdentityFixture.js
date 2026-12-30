@@ -533,7 +533,7 @@ async function undecidedHarbourline(fixture) {
   ]);
 }
 
-// These cases match their album themselves, once their own files are scanned: nothing is seeded before the app
+// These cases seed or match their album themselves, once the app runs: nothing is seeded before it
 // starts. They are listed so their app runs with the MusicBrainz workers on, as every "musicbrainz:" case's does.
 const seedsItself = async () => {};
 
@@ -545,6 +545,8 @@ const CASES = {
   'FTC-MBID-052': seedsItself,
   'FTC-MBID-061': seedsItself,
   'FTC-MBID-010': seedsItself,
+  'FTC-MBID-017': seedsItself,
+  'FTC-MBID-018': seedsItself,
   'FTC-MBID-036': seedsItself,
   'FTC-MBID-055': seedsItself,
   'FTC-MBID-063': seedsItself,

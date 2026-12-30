@@ -68512,6 +68512,10 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
 
       const displayTitle = String(track.display_title || trackRow?.title || track.title || '').trim();
 
+      const latinForm = displayTitle === String(trackRow?.title || '').trim()
+        ? { text: trackRow?.title_transliteration, language: trackRow?.title_transliteration_language }
+        : { text: track.display_title_transliteration, language: track.display_title_transliteration_language };
+
 
       const taggedSecondary = trackRow
         ? String(trackRow.secondary_artist || '').trim()
@@ -68541,11 +68545,9 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
 
         secondaryCredit: trackRow && secondaryArtist === String(trackRow.secondary_artist || '').trim() ? trackRow.secondary_credit || null : null,
 
-
-        titleTransliteration: displayTitle === String(trackRow?.title || '').trim()
-          && (typeof latinFormShown !== 'function' || latinFormShown(trackRow?.title_transliteration_language))
-          ? String(trackRow?.title_transliteration || '').trim() : '',
-        titleTransliterationLanguage: String(trackRow?.title_transliteration_language || ''),
+        titleTransliteration: typeof latinFormShown !== 'function' || latinFormShown(latinForm.language)
+          ? String(latinForm.text || '').trim() : '',
+        titleTransliterationLanguage: String(latinForm.language || ''),
 
         titleTranslation: displayTitle === String(trackRow?.title || '').trim()
           ? String(trackRow?.title_translation || '').trim() : '',
@@ -72382,7 +72384,7 @@ function albumCardHtml(album, options = {}) {
     artistCredit: album.artist_credit_links,
     year: displayYear,
     genres: album?.musicbrainz_genres,
-    artistRomanized: galleryRomanizedArtistName(album.album_artist),
+    artistRomanized: galleryRomanizedArtistName(album.display_artist || album.album_artist),
     ratingHtml: ratingMarkup,
     trackCount: summary.trackCount,
     lengthDisplay: summary.lengthDisplay,
@@ -72436,7 +72438,7 @@ function getAlbumCardRenderKey(album) {
     Array.isArray(album?.musicbrainz_genres) ? album.musicbrainz_genres : [],
     String(album?.card_edition || ''),
     String(album?.title_latin || ''),
-    galleryRomanizedArtistName(album?.album_artist),
+    galleryRomanizedArtistName(album?.display_artist || album?.album_artist),
     getAlbumCardRating(album),
     Number(summary.trackCount || 0),
     String(summary.lengthDisplay || ''),

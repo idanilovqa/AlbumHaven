@@ -3339,7 +3339,7 @@ def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
 
 
 # The read that starts a retirement, answered with an emptied album that holds every kind of carried state.
-_EMPTIED_HOLDING_ALL = [{"holds_album_rating": True, "holds_disc_rating": True, "holds_artist_identity": True}]
+_EMPTIED_HOLDING_ALL = [{"id": 5, "holds_album_rating": True, "holds_disc_rating": True, "holds_artist_identity": True}]
 
 
 def _move(vacated, successor):
@@ -3349,9 +3349,9 @@ def _move(vacated, successor):
 @pytest.mark.parametrize("vacated_batches, expected", [
     (
         [[_move(7, 9), _move(3, 4)], [_move(7, 9), _move(3, 5)]],
-        {"album_ids": [3, 7], "successor_ids": [None, 9]},
+        {"album_ids": [3, 3, 7], "successor_ids": [4, 5, 9], "split_ids": [3]},
     ),
-    ([[_move(3, None)], []], {"album_ids": [3], "successor_ids": [None]}),
+    ([[_move(3, None)], []], {"album_ids": [3], "successor_ids": [None], "split_ids": []}),
     ([[], []], None),
 ])
 def test_track_upsert_retires_only_vacated_albums_in_same_connection(
@@ -3395,11 +3395,13 @@ def test_retirement_carries_ratings_then_deletes_every_vacated_album_left_empty(
                                  or SimpleNamespace(fetchall=lambda: _EMPTIED_HOLDING_ALL if len(executed) == 1 else []))
     retirement.retire_vacated_local_albums(connection, [(5, 8)])
 
-    # First what the emptied albums hold, then the ratings it would drop, for Log History (none here, so no entry).
-    (read_sql, _), (dropped_sql, _), (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _), (delete_sql, params) = executed
-    for sql in (read_sql, dropped_sql):
+    # First what the emptied albums hold and which choices (none here), then the ratings it would drop, for Log History
+    # (none here, so no entry). The read of the choices deletes only an album that holds nothing.
+    ((read_sql, _), (choices_sql, _), (dropped_sql, _), (carry_sql, _), (disc_carry_sql, _), (identity_carry_sql, _),
+     (delete_sql, params)) = executed
+    for sql in (read_sql, choices_sql, dropped_sql):
         assert _normalized_sql(retirement.RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL) in _normalized_sql(sql)
-    assert params == {"album_ids": [5], "successor_ids": [8]}
+    assert params == {"album_ids": [5], "successor_ids": [8], "split_ids": []}
     carry, disc_carry = _normalized_sql(carry_sql), _normalized_sql(disc_carry_sql)
     identity_carry, delete = _normalized_sql(identity_carry_sql), _normalized_sql(delete_sql)
     assert "on conflict (library_id, album_key, account_id) do nothing" in carry

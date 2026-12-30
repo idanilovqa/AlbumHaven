@@ -18,6 +18,8 @@ search also finds a track by its Latin form folded like a query (0255, latin_sea
 An album title gets its Latin form the same way, from the installed fallback by the same
 evidence (0256): phone album rows show it under the title (approved b3-1d3) and
 search finds the album by its folded key.
+
+A corrected title shows its own Latin form: the title in the tags where that is one, else the form above.
 """
 from __future__ import annotations
 
@@ -372,6 +374,16 @@ def track_transliterations(tracks: Iterable[Mapping[str, object]], *, stored: Ma
     return shown
 
 
+def _tag_or_latin_form(tag: object, title: object, latin: str | None) -> str | None:
+    """The Latin form beside a corrected title: the tag it replaces where that is the title in Latin letters (as
+    ``latin`` spells it, or as it reads), so that a known spelling stays on the screen, else ``latin``."""
+    text = str(tag or "").strip()
+    if not _has(text, _LATIN) or needs_transliteration(text) or _reads_in_latin(title, text):
+        return latin
+    key = _latin_reading_key(text)
+    return text if key and latin and key == _latin_reading_key(latin) or romaji_reads_as(text, title) else latin
+
+
 def album_title_transliteration(title: object, *, stored: Mapping[str, object] | None = None) -> str | None:
     """The Latin form to show under an album title that needs one: the installed fallback,
     reading ideographs by the album's evidence.
@@ -412,7 +424,11 @@ def apply_track_transliterations(connection: Any, album: dict[str, object] | Non
     ``track_translations``) where its title needs one. The stored MusicBrainz forms are read, in one
     keyed statement, only for an album that has such a title."""
     rows = [row for row in (album or {}).get("track_rows") or [] if isinstance(row, dict)]
-    if not album_id or not any(needs_transliteration(row.get("title")) for row in rows):
+    # A song's corrected title, by its file: shown in place of the tag's, so with a Latin form of its own.
+    corrected = {str(track.get("path") or track.get("cue_segment_ref") or ""): track
+                 for track in (album or {}).get("tracks") or []
+                 if isinstance(track, dict) and needs_transliteration(track.get("display_title"))}
+    if not album_id or not corrected and not any(needs_transliteration(row.get("title")) for row in rows):
         return album
     stored = stored_transliteration(connection, album_id)
     shown = track_transliterations(rows, stored=stored)
@@ -427,7 +443,31 @@ def apply_track_transliterations(connection: Any, album: dict[str, object] | Non
         if latin:
             row["title_transliteration"] = latin
             row["title_transliteration_language"] = latin_form_language(row.get("title"), reading=reading)
+    if corrected:
+        _apply_corrected_transliterations(rows, corrected, stored=stored, untagged=untagged)
     return album
+
+
+def _row_file(row: Mapping[str, object]) -> str:
+    return str(row.get("path") or row.get("track_ref") or "")
+
+
+def _apply_corrected_transliterations(rows: list[dict[str, object]], corrected: Mapping[str, dict[str, object]], *,
+                                      stored: Mapping[str, object] | None, untagged: int) -> None:
+    """Name each corrected title's Latin form on its track (``display_title_transliteration``)."""
+    shown_rows = [{**row, "title": track["display_title"]} if (track := corrected.get(_row_file(row))) else row
+                  for row in rows]
+    shown = track_transliterations(shown_rows, stored=stored)
+    reading = _album_reading(stored)
+    for row in rows:
+        track = corrected.get(_row_file(row))
+        if track is None:
+            continue
+        place = (local_disc_number(row.get("disc_number"), untagged), int(row.get("track_number") or 0))
+        if latin := _tag_or_latin_form(row.get("title"), track["display_title"], shown.get(place)):
+            track["display_title_transliteration"] = latin
+            track["display_title_transliteration_language"] = latin_form_language(track["display_title"],
+                                                                                  reading=reading)
 
 
 # A character beyond Latin, Cyrillic and general punctuation: the refreshes' coarse test for a
@@ -542,23 +582,30 @@ def refresh_latin_titles(connection: Any, *, library_ids: list[int], limit: int)
     return [str(album["album_key"]) for album in albums]
 
 
-# Albums whose title may need a Latin form and no row for it (the partial index), or with a row
+# Albums whose shown title (the corrected one, else the tag's) may need a Latin form and no row for it (the partial
+# indexes, 0256 and 0775), or with a row
 # whose title, release decision, MusicBrainz answer or reading evidence changed since it was
 # made (compared as stored values, never clocks). As for tracks (0255).
 _DUE_LATIN_ALBUM_TITLES_SQL = f"""
     with due as (
       select albums.id as album_id from library.local_albums albums
       where albums.library_id = any(%(library_ids)s) and albums.title ~ '{_BEYOND_LATIN}'
+        and coalesce(albums.corrected_title, albums.title) ~ '{_BEYOND_LATIN}'
+        and not exists (select 1 from library.local_album_latin_titles latin where latin.album_id = albums.id)
+      union
+      select albums.id from library.local_albums albums
+      where albums.library_id = any(%(library_ids)s) and albums.corrected_title ~ '{_BEYOND_LATIN}'
         and not exists (select 1 from library.local_album_latin_titles latin where latin.album_id = albums.id)
       union
       select albums.id from library.local_album_latin_titles latin
       join library.local_albums albums on albums.id = latin.album_id{_EVIDENCE_JOINS}
       where latin.library_id = any(%(library_ids)s)
-        and (latin.source_title is distinct from albums.title
+        and (latin.source_title is distinct from coalesce(albums.corrected_title, albums.title)
              or latin.source_updated_at is distinct from {_SOURCE_UPDATED_AT}
              or latin.reading_evidence is distinct from {_READING_EVIDENCE})
     )
-    select albums.id as album_id, albums.library_id, albums.album_key, albums.title,
+    select albums.id as album_id, albums.library_id, albums.album_key,
+           coalesce(albums.corrected_title, albums.title) as title, albums.title as tag_title,
            {_SOURCE_UPDATED_AT} as source_updated_at, {_READING_EVIDENCE} as reading_evidence
     from due
     join library.local_albums albums on albums.id = due.album_id{_EVIDENCE_JOINS}
@@ -581,8 +628,8 @@ def refresh_album_latin_titles(connection: Any, *, library_ids: list[int], limit
             connection.execute("delete from library.local_album_latin_titles where album_id = %(album_id)s",
                                {"album_id": album["album_id"]})
             continue
-        latin = album_title_transliteration(
-            title, stored=stored_transliteration(connection, album["album_id"])) \
+        latin = _tag_or_latin_form(album.get("tag_title"), title, album_title_transliteration(
+            title, stored=stored_transliteration(connection, album["album_id"]))) \
             if needs_transliteration(title) else None
         key = latin_search_key(latin) or None
         connection.execute(

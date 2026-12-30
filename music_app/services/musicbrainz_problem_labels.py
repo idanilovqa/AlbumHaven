@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
+from music_app.services.musicbrainz_unlink_rules import suggestions_only_sql
 from music_app.services.musicbrainz_client import VIDEO_FORMATS, artist_url, release_group_url, release_url
 from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
 from music_app.services.musicbrainz_corrections_postgres import NEEDED_SECTION
@@ -351,6 +352,7 @@ _UNLINKED_SUGGESTIONS_SQL = f"""
         on suggestions.library_id = unlinks.library_id and suggestions.album_key = unlinks.album_key
       left join integration.musicbrainz_release_groups groups on groups.mbid = suggestions.release_group_mbid
       where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key
+        and {suggestions_only_sql("unlinks")}
       group by unlinks.album_key
 """
 
@@ -594,7 +596,8 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists (select 1 from library.local_album_artist_suggestions suggestions
                  where suggestions.library_id = albums.library_id and suggestions.album_key = albums.album_key)
       or exists (select 1 from library.local_album_release_unlinks unlinks
-                 where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key)
+                 where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key
+                   and {suggestions_only_sql("unlinks")})
       or exists (select 1 from ({_EDITION_GAPS_SQL}) gaps
                  where jsonb_array_length(gaps.missing_tracks) + jsonb_array_length(gaps.missing_discs) > 0)
       or exists ({_EDITION_MAPPING_SQL})

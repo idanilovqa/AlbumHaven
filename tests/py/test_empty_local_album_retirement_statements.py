@@ -6,23 +6,26 @@ from music_app.services.empty_local_album_retirement import retire_vacated_local
 from music_app.services import emptied_album_choices
 from music_app.services.emptied_album_choices import KINDS
 
-NO_CHOICE = {"id": 41, "successor_key": "owner::next", **{kind.holds: False for kind in KINDS}}
+NO_CHOICE = {"id": 41, "successor_key": "owner::next", "successor_artist_id": 7, **{kind.holds: False for kind in KINDS}}
 NOTHING = {"holds_album_rating": False, "holds_disc_rating": False, "holds_artist_identity": False}
 
 
 class _Connection:
     def __init__(self, emptied, choices=()):
-        self.reads, self.statements = [emptied, list(choices) or [NO_CHOICE for _row in emptied]], []
+        choices = list(choices) or [{**NO_CHOICE, "id": 41 - place} for place in range(len(emptied))]
+        emptied = [{**row, "id": choice["id"]} for row, choice in zip(emptied, choices)]
+        self.reads, self.statements = [emptied, choices], []
 
     def execute(self, sql, _parameters=None):
         self.statements.append(" ".join(sql.split()))
         rows = self.reads.pop(0) if self.reads else []
-        return type("Cursor", (), {"fetchall": lambda _self: rows})()
+        return type("Cursor", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: None})()
 
 
 @pytest.mark.parametrize(("emptied", "expected"), [
     ([], []),
-    ([NOTHING], ["delete from library.local_albums"]),
+    # The read of its choices deletes an album that holds nothing.
+    ([NOTHING], []),
     ([{**NOTHING, "holds_artist_identity": True}],
      ["insert into library.local_album_artist_identities", "delete from library.local_albums"]),
     ([{**NOTHING, "holds_album_rating": True}],
@@ -37,7 +40,9 @@ def test_a_retirement_runs_only_the_statements_the_emptied_albums_need(emptied, 
     assert read.startswith("select exists")
     assert not any(kind.held in read for kind in KINDS), "the read every move makes asks for no other choice"
     if emptied:
-        assert rest.pop(0).startswith("select album.id, successor.album_key as successor_key, exists")
+        choices = rest.pop(0)
+        assert choices.startswith("with emptied as materialized ( select album.id, successor.album_key as successor_key")
+        assert "delete from library.local_albums" in choices
     assert len(rest) == len(expected)
     assert all(statement.startswith(start) for statement, start in zip(rest, expected)), rest
 
@@ -51,6 +56,18 @@ def test_an_album_that_holds_every_kind_of_choice_costs_twenty_statements_howeve
                                  [{**everything, "id": album} for album in range(albums)])
         retire_vacated_local_albums(connection, [(album, 1000 + album) for album in range(albums)])
         assert len(connection.statements) == 20
+
+
+def test_songs_that_went_to_several_albums_cost_one_statement_more_however_many_the_albums():
+    """The one that queues their artists to be matched again, as the release was picked by hand."""
+    everything = {**dict.fromkeys(NO_CHOICE, True), "holds_release_unlink": False, "successor_artist_id": 7}
+    for albums, parts in ((1, 2), (1, 250), (25, 10)):
+        moves = [(album, 1000 * (album + 1) + part) for album in range(albums) for part in range(parts)]
+        connection = _Connection([dict.fromkeys(NOTHING, True)] * len(moves), [
+            {**everything, "id": album, "successor_key": f"owner::{successor}"} for album, successor in moves])
+        retire_vacated_local_albums(connection, moves)
+        assert len(connection.statements) == 21
+        assert sum("insert into ops.metadata_enrichment_jobs" in sent for sent in connection.statements) == 1
 
 
 @pytest.mark.parametrize("held", [("holds_chosen_cover",), ("holds_chosen_cover", "holds_additional_artwork")])

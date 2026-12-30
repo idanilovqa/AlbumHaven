@@ -10,8 +10,8 @@ A row with no track of any state is retired whatever it holds: the rows that han
 or, for rows keyed by its album key, by library.delete_retired_album_key_rows
 (migration 0431). Before that, a move carries the album's ratings (album and
 disc), its MusicBrainz artist identity and what a person decided about it
-(emptied_album_choices) to the one successor row every moved track went to,
-unless the successor already holds its own. A row that still
+(emptied_album_choices) to each successor row its tracks went to, unless the
+successor already holds its own. A row that still
 holds a track, such as an album whose files are all missing ("Album not
 found"), is never touched here.
 """
@@ -21,8 +21,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from music_app.services.album_part_carry_over import _DISC_RAW_SQL, DISC_KEY_SQL
 from music_app.services.edit_tag_timings import persistence_stage
-from music_app.services.emptied_album_choices import HOLDS_SQL, UNUSED_MARKS_SQL, carry_choices
+from music_app.services.emptied_album_choices import HOLDS_SQL, KINDS, UNUSED_MARKS_SQL, carry_choices
 
 # Every table whose foreign key to library.local_albums cascades with the row. Retiring an empty album deletes
 # them all, the choices a person made on it included; a move carries those to the
@@ -127,8 +128,8 @@ _CARRIED_TABLES = (
     ("library.local_album_artist_identities", "holds_artist_identity", (), "artist_mbid",
      ("decision_source", "evidence", "tag_differs", "matcher_version", "created_at", "updated_at")),
 )
-# Vacated rows (alias `album`) with no track left, with their single successor row (alias `successor`),
-# when there is one.
+# Vacated rows (alias `album`) with no track left, once with each successor row (alias `successor`), or once without
+# any.
 _VACATED_ALBUMS_SQL = f"""
     from unnest(%(album_ids)s::bigint[], %(successor_ids)s::bigint[])
       as move(album_id, successor_id)
@@ -139,23 +140,43 @@ _VACATED_ALBUMS_SQL = f"""
 
 
 # The albums a move emptied, and which state each holds: one read, all that a move which left tracks behind costs.
-_EMPTIED_ALBUMS_SQL = "select " + ", ".join(
+_EMPTIED_ALBUMS_SQL = "select " + "".join(
     f"exists (select 1 from {table} as state where state.library_id = album.library_id"
-    f" and state.album_key = album.album_key) as {holds}"
+    f" and state.album_key = album.album_key) as {holds}, "
     for table, holds, *_carried in _CARRIED_TABLES
-) + _VACATED_ALBUMS_SQL
-# Then, only when there is one: which of the other choices each holds.
-_EMPTIED_CHOICES_SQL = f"select album.id, successor.album_key as successor_key, {HOLDS_SQL}" + _VACATED_ALBUMS_SQL
+) + "album.id" + _VACATED_ALBUMS_SQL
+# Then, only when there is one: which of the other choices each holds. An album that holds none, and nothing of the
+# read before (%(bare_ids)s), has nothing to carry and goes in the same statement.
+_CHOICES_HELD = tuple(kind.holds for kind in KINDS)
+_EMPTIED_CHOICES_SQL = f"""with emptied as materialized (
+      select album.id, successor.album_key as successor_key, successor.artist_id as successor_artist_id, {HOLDS_SQL}
+      {_VACATED_ALBUMS_SQL}
+    ), gone as (
+      delete from library.local_albums as retired using emptied
+      where retired.id = emptied.id and emptied.id = any(%(bare_ids)s::bigint[])
+        and not ({" or ".join(f"emptied.{holds}" for holds in _CHOICES_HELD)})
+    )
+    select * from emptied"""
 
 
-# The ratings a retirement drops, as nobody can be asked: those of an album whose tracks went to several albums
-# (no successor is guessed), and those the successor holds differently for the same account (and disc): another
+def _holds_disc_sql(album_id: str, disc_key: str) -> str:
+    """Whether a song on the album ``album_id`` is of the disc ``disc_key``."""
+    return f"""exists (select 1 from library.local_tracks as tracks
+                      left join library.local_track_files as files on files.track_id = tracks.id
+                      {_DISC_RAW_SQL}
+                      where tracks.album_id = {album_id} and {DISC_KEY_SQL} = {disc_key})"""
+
+
+# The tracks of the row (alias `vacated`) went to several albums. A disc rating goes to the one with the disc's songs.
+_SPLIT_SQL = "vacated.id = any(%(split_ids)s::bigint[])"
+# The ratings a retirement drops, as nobody can be asked: those of an album whose tracks went to no album, of a disc
+# none of several took, and those a successor holds differently for the same account (and disc): another
 # rating, or a row left with none (not rated, by hand), which the carry keeps.
 _DROPPED_RATINGS_SQL = f"""
-    select vacated.library_id, vacated.title, artists.name as artist, dropped.disc_key, dropped.rating,
-           kept.rating as kept_rating, kept.held is not null as kept_held, vacated.successor_key is null as several
-    from (select album.library_id, album.album_key, album.title, album.artist_id,
-                 successor.album_key as successor_key
+    select vacated.library_id, vacated.id, vacated.title, artists.name as artist, dropped.account_id, dropped.disc_key,
+           dropped.rating, kept.rating as kept_rating, kept.held is not null as kept_held, taken.nobody
+    from (select album.library_id, album.id, album.album_key, album.title, album.artist_id,
+                 successor.id as successor_id, successor.album_key as successor_key
           {_VACATED_ALBUMS_SQL}) as vacated
     left join library.local_artists artists on artists.id = vacated.artist_id
     cross join lateral (
@@ -174,20 +195,36 @@ _DROPPED_RATINGS_SQL = f"""
       where dropped.disc_key is not null and library_id = vacated.library_id and album_key = vacated.successor_key
         and account_id = dropped.account_id and disc_key = dropped.disc_key
     ) as kept on true
-    where vacated.successor_key is null or kept.held and kept.rating is distinct from dropped.rating
+    cross join lateral (
+      select case when vacated.successor_key is null then true
+                  when dropped.disc_key is null or not {_SPLIT_SQL} then false
+                  else not exists (
+                    select 1 from unnest(%(album_ids)s::bigint[], %(successor_ids)s::bigint[]) as other(album_id, id)
+                    where other.album_id = vacated.id and {_holds_disc_sql("other.id", "dropped.disc_key")})
+             end as nobody,
+             case when dropped.disc_key is null or not {_SPLIT_SQL} then true
+                  else {_holds_disc_sql("vacated.successor_id", "dropped.disc_key")} end as here
+    ) as taken
+    where taken.nobody or taken.here and kept.held and kept.rating is distinct from dropped.rating
     order by vacated.library_id, vacated.title, dropped.disc_key nulls first
 """
 
 
 def _log_dropped_ratings(connection: Any, parameters: Mapping[str, object]) -> None:
     """One Log History entry for each rating the retirement drops: the album, the rating dropped and the one
-    that stayed. Written in the retirement's transaction."""
+    that stayed (once for a disc none of several albums took). Written in the retirement's transaction."""
     from music_app.services.log_history_postgres import append_many
 
     entries: dict[int, list[dict[str, object]]] = {}
+    nobodys: set[tuple[object, ...]] = set()
     for row in connection.execute(_DROPPED_RATINGS_SQL, parameters).fetchall():
+        if row["nobody"]:
+            rating = (row["id"], row["account_id"], row["disc_key"])
+            if rating in nobodys:
+                continue
+            nobodys.add(rating)
         subject = f"Disc {row['disc_key']} rating" if row["disc_key"] else "Rating"
-        stayed = ("no single album took its files" if row["several"]
+        stayed = ("no single album took its files" if row["nobody"]
                   else f"{row['kept_rating']} stayed on the album its files joined" if row["kept_rating"] is not None
                   else "the album its files joined is marked not rated")
         entries.setdefault(int(row["library_id"]), []).append({
@@ -204,34 +241,38 @@ def retire_vacated_local_albums(
     moves: Iterable[tuple[int, int | None]],
 ) -> None:
     """Retire album rows that tracks moved out of and left empty, after carrying their ratings, artist identity
-    and what a person decided about them to a single successor.
+    and what a person decided about them to each successor.
 
     `moves` pairs each vacated album id with the album id a track moved to
     (None when it left the album without a new one). Call inside the
     publication transaction that made those moves.
 
-    One statement when no album was emptied; for an emptied one three, and one more for each kind of state it holds,
-    with one for its ratings to be logged and one that finds the other choices dropped (carry_choices).
+    One statement when no album was emptied; two for emptied ones that hold nothing. Else one more for the delete and
+    one for each kind of state held, with one for its ratings to be logged, one that finds the other choices dropped
+    (carry_choices) and one that queues the albums a split left to be matched again.
     """
     successors: dict[int, set[int | None]] = {}
     for album_id, successor_id in moves:
         successors.setdefault(int(album_id), set()).add(successor_id)
     if not successors:
         return
-    album_ids = sorted(successors)
+    # One row for each successor; one without, for an album whose tracks all left without a new one.
+    rows = [(album_id, target) for album_id in sorted(successors)
+            for target in sorted(filter(None, successors[album_id])) or [None]]
     parameters = {
-        "album_ids": album_ids,
-        "successor_ids": [
-            next(iter(targets)) if len(targets) == 1 else None
-            for targets in (successors[album_id] for album_id in album_ids)
-        ],
+        "album_ids": [album_id for album_id, _target in rows],
+        "successor_ids": [target for _album_id, target in rows],
     }
     emptied = connection.execute(_EMPTIED_ALBUMS_SQL, parameters).fetchall()
     if not emptied:
         return
-    choices = connection.execute(_EMPTIED_CHOICES_SQL, parameters).fetchall()
-    carry_choices(connection, choices, [
-        (row["id"], row["successor_key"]) for row in choices if row["successor_key"]])
+    bare = {row["id"] for row in emptied if not any(row[holds] for _table, holds, *_carried in _CARRIED_TABLES)}
+    choices = connection.execute(_EMPTIED_CHOICES_SQL, {**parameters, "bare_ids": sorted(bare)}).fetchall()
+    if {row["id"] for row in emptied} <= bare and not any(row[holds] for row in choices for holds in _CHOICES_HELD):
+        return
+    carry_choices(connection, choices)
+    parameters["split_ids"] = [album_id for album_id, targets in sorted(successors.items())
+                               if len(targets - {None}) > 1]
     if any(row["holds_album_rating"] or row["holds_disc_rating"] for row in emptied):
         _log_dropped_ratings(connection, parameters)
     for table, holds, keys, value, copied in _CARRIED_TABLES:
@@ -242,18 +283,22 @@ def retire_vacated_local_albums(
             continue
         columns = ", ".join((*keys, value, *copied))
         source_columns = ", ".join(f"state.{column}" for column in (*keys, value, *copied))
+        # Whose album it is by itself, each of several albums is asked again; a disc rating goes with the disc's songs.
+        only = {"holds_artist_identity": f"and not {_SPLIT_SQL}",
+                "holds_disc_rating": f"""and case when {_SPLIT_SQL}
+                  then {_holds_disc_sql("vacated.successor_id", "state.disc_key")} else true end"""}.get(holds, "")
         conflict_columns = "".join(f", {key}" for key in keys)
         connection.execute(
             f"""
             insert into {table} (library_id, album_key, {columns})
             select state.library_id, vacated.successor_key, {source_columns}
-            from (select album.library_id, album.album_key,
-                         successor.album_key as successor_key
+            from (select album.id, album.library_id, album.album_key,
+                         successor.id as successor_id, successor.album_key as successor_key
                   {_VACATED_ALBUMS_SQL}) as vacated
             join {table} as state
               on state.library_id = vacated.library_id
              and state.album_key = vacated.album_key
-            where vacated.successor_key is not null
+            where vacated.successor_key is not null {only}
             on conflict (library_id, album_key{conflict_columns}) do nothing
             """,
             parameters,
@@ -262,7 +307,7 @@ def retire_vacated_local_albums(
     if any(row["holds_separate_release"] for row in choices):
         marks = (f"with vacated as (select album.id, album.library_id, album.album_key {_VACATED_ALBUMS_SQL}),"
                  f" {UNUSED_MARKS_SQL}")
-        parameters["emptied_ids"] = [row["id"] for row in choices]
+        parameters["emptied_ids"] = sorted({row["id"] for row in choices})
     connection.execute(
         f"""
         {marks}

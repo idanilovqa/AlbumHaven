@@ -195,6 +195,27 @@ def test_only_the_albums_a_write_touches_are_refreshed_and_only_a_change_is_writ
     assert after[0] > before[0] and after[1] == before[1]
 
 
+def test_an_answer_stored_again_as_it_was_refreshes_nothing_and_a_changed_one_does(library):
+    album, group = _typed(library, "Album"), _group(library, "EP")
+    # A type that is gone comes back only with a refresh.
+    _sql(library, "delete from library.local_album_types where album_id = %s", (album.id,))
+    _decide(library, album, album.group)
+    assert _stored(library, album) is None
+    for change, expected in (((group, ()), "ep"), ((group, ("box_set_discs",)), "boxset"), ((None, ()), "unknown")):
+        _decide(library, album, change[0], signals=change[1])
+        assert _stored(library, album)[0] == expected
+    release = _discogs(library, album, [{"name": "CD", "descriptions": ["Single"]}])
+    assert _stored(library, album)[0] == "single"
+    _sql(library, "delete from library.local_album_types where album_id = %s", (album.id,))
+    _sql(library, "update library.local_album_discogs_lookups set observed_at = now() where discogs_release_id = %s", (release,))
+    assert _stored(library, album) is None
+    # A lookup that ran out of its budget is unfinished, so the album waits for its type again.
+    other = _album(library)
+    _decide(library, other)
+    _decide(library, other, diagnostic="budget_exhausted")
+    assert _stored(library, other) is None
+
+
 def test_a_matched_album_becoming_and_leaving_unknown_is_marked_for_problematic_files_with_its_label(library):
     from tests.py.test_musicbrainz_release_identity_postgres import _album_labels
 

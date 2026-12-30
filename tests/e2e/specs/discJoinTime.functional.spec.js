@@ -53,6 +53,15 @@ test('FTC-MBID-078 two folders the matcher finds to be the two discs of one rele
 
   // What the page asked for its gallery, and what it was answered.
   const answers = [];
+  // What following the changes costs the page and the app: every answer it reads for them, with its time and size.
+  const reads = [];
+  page.on('requestfinished', async (request) => {
+    const [, path] = /(\/view-data|\/status|\/library\/artist-tree)(?:\?|$)/u.exec(request.url()) || [];
+    if (!path) return;
+    const at = Date.now();
+    const sizes = await request.sizes().catch(() => null);
+    reads.push({ at, path, ms: Math.round(request.timing().responseEnd), bytes: sizes?.responseBodySize });
+  });
   page.on('response', async (response) => {
     if (!/\/view-data\?/u.test(response.url())) return;
     const at = Date.now();
@@ -88,6 +97,8 @@ test('FTC-MBID-078 two folders the matcher finds to be the two discs of one rele
   const card = shown.find(({ cards }) => cards === JOINED);
   console.log(`[disc-join-frames] ${JSON.stringify(seen.map((frame) => (
     { ...frame, at: Math.round(startedAt + frame.at - joined.decided) })))}`);
+  console.log(`[disc-join-reads] ${JSON.stringify(reads.map((read) => (
+    { ...read, at: Math.round(read.at - joined.decided) })))}`);
   console.log(`[disc-join-answers] ${JSON.stringify(answers.map((answer) => (
     { ...answer, at: Math.round(answer.at - joined.decided) })))}`);
   console.log(`[disc-join-time] ${JSON.stringify({ decisionToAppliedMs: Math.round(joined.applied - joined.decided),

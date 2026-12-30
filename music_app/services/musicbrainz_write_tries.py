@@ -96,21 +96,25 @@ _START_PICKED_SQL = _active_library_cte() + """
       join library.local_tracks tracks on tracks.id = picked.track_id and tracks.library_id = active_library.library_id
     )""" + _STARTED + "select item from tried"
 # Written, or nothing left to write: an item whose changes were tried goes; one with others keeps those. ``rows`` left
-# out: all of them were.
+# out: all of them were. Each read of the table names the items itself (done_items): by its key, whatever the planner
+# takes ``done`` to hold.
 _DONE = """
     done as materialized (
       select * from jsonb_to_recordset(%(done)s::jsonb) as done(item text, rows jsonb)
+    ), held as materialized (
+      select item, rows from library.musicbrainz_write_tries where item = any(%(done_items)s::text[])
     ), others as materialized (
-      select tries.item, jsonb_agg(other.change) as rows
-      from done join library.musicbrainz_write_tries tries on tries.item = done.item
-      cross join lateral jsonb_array_elements(tries.rows) as other(change)
+      select held.item, jsonb_agg(other.change) as rows
+      from done join held on held.item = done.item
+      cross join lateral jsonb_array_elements(held.rows) as other(change)
       where not done.rows @> jsonb_build_array(other.change)
-      group by tries.item
+      group by held.item
     ), kept as (
-      update library.musicbrainz_write_tries tries set rows = others.rows from others where tries.item = others.item
+      update library.musicbrainz_write_tries tries set rows = others.rows from others
+      where tries.item = others.item and tries.item = any(%(done_items)s::text[])
     ), gone as (
       delete from library.musicbrainz_write_tries tries using done
-      where tries.item = done.item and (done.rows is null or tries.rows is not null)
+      where tries.item = done.item and tries.item = any(%(done_items)s::text[]) and (done.rows is null or tries.rows is not null)
         and not exists (select 1 from others where others.item = done.item)
     )
 """
@@ -167,8 +171,9 @@ _FAILED_SQL = """
 _WAIT_SQL = "update library.musicbrainz_write_tries set next_at = %(until)s::timestamptz where item = any(%(items)s::text[])"
 
 
-def _done(done: Mapping[str, list[dict[str, object]] | None]) -> str:
-    return json.dumps([{"item": item, **({} if rows is None else {"rows": rows})} for item, rows in done.items()])
+def _done(done: Mapping[str, list[dict[str, object]] | None]) -> dict[str, object]:
+    return {"done_items": list(done), "done": json.dumps(
+        [{"item": item, **({} if rows is None else {"rows": rows})} for item, rows in done.items()])}
 
 
 class WriteTries:
@@ -208,7 +213,7 @@ class WriteTries:
     def due(self, *, now: datetime, limit: int,
             done: Mapping[str, list[dict[str, object]] | None]) -> list[dict[str, object]]:
         """The items due; those ``done`` since the last look are taken off with it."""
-        return self._run(_DUE_SQL, {"now": now, "limit": int(limit), "done": _done(done), "done_items": list(done)})
+        return self._run(_DUE_SQL, {"now": now, "limit": int(limit), **_done(done)})
 
     def failed(self, *, library_id: int, album_id: int | None = None, track_id: int | None = None, account_id: int,
                rows: list[dict[str, object]], tried: list[dict[str, object]], reason: str,
@@ -224,7 +229,7 @@ class WriteTries:
 
     def done(self, done: Mapping[str, list[dict[str, object]] | None]) -> None:
         """Each item written, with the changes that were tried (None: every one it has)."""
-        self._run(_DONE_SQL, {"done": _done(done)}, read=False)
+        self._run(_DONE_SQL, _done(done), read=False)
 
     def wait(self, items: Iterable[str], *, until: datetime | None) -> None:
         """Not tried before ``until`` (None: not again by itself); no try is counted."""

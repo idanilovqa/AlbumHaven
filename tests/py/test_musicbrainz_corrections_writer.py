@@ -2225,8 +2225,8 @@ def test_an_app_that_stops_before_the_next_look_writes_no_loose_track_twice(
     loose_edits.owed.append(_loose_due())
     _run(_writer(monkeypatch, Repository({})), actor_account_id=7, total_rows=1)
     assert len(saves) == 1 and tries.left == []
-    tries.items["track:7"] = _again("track:7", album_id=None, track_id=7, attempts=0, rows=[
-        {"field": "title", "current_value": "Harbuor Glass", "proposed_value": "Harbour Glass"}])
+    tries.items["track:7"] = _again("track:7", album_id=None, track_id=7, attempts=0, rows=None) | {
+        "rows": [{"field": "title", "current_value": "Harbuor Glass", "proposed_value": "Harbour Glass"}]}
     loose_edits.owed.clear()  # Written: nothing is owed.
     _retry(_writer(monkeypatch, Repository({})))
     assert len(saves) == 1 and tries.items == {}

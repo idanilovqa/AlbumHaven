@@ -21,7 +21,7 @@ from music_app.services.album_ratings_postgres import valid_tag_rating_sql
 from music_app.services.release_identity import artist_identity, release_identity_key
 
 ADDED_RELEASE_KEY_PREFIX = "added-release::"
-# The search command that shows the want list: every added album, released or in the library or not, until it is removed or finished.
+# The search command that shows a member's own want list: every album they added, released or in the library or not, until it is removed or finished.
 WANT_LIST_QUERY = ":want"
 
 _BOOTSTRAP_LIBRARY_SQL = """(
@@ -33,10 +33,10 @@ _BOOTSTRAP_LIBRARY_SQL = """(
 # The library's own spelling of the artist (local_artists_release_key_idx), so an added album stands under the artist
 # the library already has.
 _ADDED_RELEASES_SQL = """
-select added.library_id, c.id as added_release_id, c.identity_key, c.artist, c.title, c.release_date, c.date_precision,
-       c.release_type, c.track_count, c.length_seconds, c.cover_url <> '' as has_cover,
+select added.library_id, {account} as account_id, c.id as added_release_id, c.identity_key, c.artist, c.title,
+       c.release_date, c.date_precision, c.release_type, c.track_count, c.length_seconds, c.cover_url <> '' as has_cover,
        same_artist.name as local_artist_name, {titles} as local_titles
-from library.added_releases added
+from {table} added
 join integration.release_catalog c on c.id = added.release_id
 left join lateral (
   select min(artists.name) as name, array_agg(artists.id) as ids from library.local_artists artists
@@ -55,31 +55,39 @@ _LOCAL_TITLES_SQL = """array(
     where tracks.album_id = albums.id))"""
 
 
-# The titles that artist has albums of which the member who wanted this one is finished with (owner, 2026-12-29):
-# rated, and at least half of the songs played since it was added. Plays and ratings are each member's own: only those
-# of the member who added the album count. The files' rating tag is the library owner's, where the app has no rating row.
+# The titles of that artist's albums which the member who wants this one is finished with (owner, 2026-12-29):
+# rated, and at least half of the songs played since it was added. Plays and ratings are each member's own. The files'
+# rating tag is the library owner's, where the app has no rating row.
 _FINISHED_TITLES_SQL = f"""array(
   select albums.title from library.local_albums albums
   join library.libraries home on home.id = albums.library_id
   where albums.artist_id = any(same_artist.ids)
     and coalesce(
       (select ratings.rating is not null from app.album_ratings ratings
-       where ratings.account_id = added.added_by_account_id and ratings.library_id = home.id
+       where ratings.account_id = added.account_id and ratings.library_id = home.id
          and ratings.album_key = albums.album_key),
-      home.owner_account_id = added.added_by_account_id
+      home.owner_account_id = added.account_id
         and ({valid_tag_rating_sql("albums.metadata -> 'tag_album_rating'")}) is not null)
     and (
       select count(*) > 0 and 2 * count(*) filter (where exists (
           select 1 from integration.listen_history heard
-          where heard.track_id = tracks.id and heard.account_id = added.added_by_account_id
+          where heard.track_id = tracks.id and heard.account_id = added.account_id
             and heard.played_at >= added.added_at
             and (heard.measured_listened_seconds is null or heard.measured_listened_seconds > 0)
         ) or exists (
           select 1 from integration.recent_lastfm_plays heard
-          where heard.track_id = tracks.id and heard.account_id = added.added_by_account_id
+          where heard.track_id = tracks.id and heard.account_id = added.account_id
             and heard.played_at >= extract(epoch from added.added_at)
         )) >= count(*)
       from library.local_tracks tracks where tracks.album_id = albums.id))"""
+
+
+def _added_sql(*, titles: str = "null::text[]", only: str = "", wants: bool = False) -> str:
+    """The albums the library's gallery shows, or its members' wants."""
+    return _ADDED_RELEASES_SQL.format(
+        library=_BOOTSTRAP_LIBRARY_SQL, titles=titles, only=only,
+        table="library.release_wants" if wants else "library.added_releases",
+        account="added.account_id" if wants else "null::bigint")
 
 
 def is_want_list_query(query: object) -> bool:
@@ -140,8 +148,8 @@ def load_publishable_added_rows(
     if release_ids == []:
         return []
     rows = connection.execute(
-        _ADDED_RELEASES_SQL.format(
-            library=_BOOTSTRAP_LIBRARY_SQL, titles=_LOCAL_TITLES_SQL,
+        _added_sql(
+            titles=_LOCAL_TITLES_SQL,
             only="" if release_ids is None else "and added.release_id = any(%(release_ids)s::bigint[])"),
         {} if release_ids is None else {"release_ids": release_ids},
     ).fetchall()
@@ -155,36 +163,34 @@ def load_published_added_rows(connection: Any, album_keys: Iterable[str]) -> lis
     if not release_ids:
         return []
     rows = connection.execute(
-        _ADDED_RELEASES_SQL.format(library=_BOOTSTRAP_LIBRARY_SQL, titles="null::text[]",
-                                   only="and added.release_id = any(%(release_ids)s::bigint[])"),
+        _added_sql(only="and added.release_id = any(%(release_ids)s::bigint[])"),
         {"release_ids": release_ids},
     ).fetchall()
     return [_gallery_row(row) for row in rows]
 
 
-def load_want_list_rows(connection: Any) -> list[dict[str, object]]:
-    """Every album the library's members added and are not finished with, the ones it holds as files included."""
-    return [_gallery_row(row) for row in _wanted_rows(connection) if not held_by_the_library(row)]
+def load_want_list_rows(connection: Any, account_id: int | None) -> list[dict[str, object]]:
+    """The albums this member wants and is not finished with, the ones the library holds as files included."""
+    if account_id is None:
+        return []
+    rows = connection.execute(
+        _added_sql(titles=_FINISHED_TITLES_SQL, only="and added.account_id = %(account_id)s", wants=True),
+        {"account_id": account_id}).fetchall()
+    return [_gallery_row(row) for row in rows if not held_by_the_library(row)]
 
 
-def load_finished_wants(connection: Any) -> list[tuple[int, int]]:
-    """(library, release) of each added album its member has listened to and rated."""
-    return [(int(row["library_id"]), int(row["added_release_id"]))
-            for row in _wanted_rows(connection) if held_by_the_library(row)]
-
-
-def _wanted_rows(connection: Any) -> list[Mapping[str, Any]]:
-    """Every added album, with the titles its member is finished with."""
-    return connection.execute(
-        _ADDED_RELEASES_SQL.format(library=_BOOTSTRAP_LIBRARY_SQL, titles=_FINISHED_TITLES_SQL, only="")).fetchall()
+def load_finished_wants(connection: Any) -> list[tuple[int, int, int]]:
+    """(library, member, release) of each want whose album its member has listened to and rated."""
+    rows = connection.execute(_added_sql(titles=_FINISHED_TITLES_SQL, wants=True)).fetchall()
+    return [(int(row["library_id"]), int(row["account_id"]), int(row["added_release_id"]))
+            for row in rows if held_by_the_library(row)]
 
 
 def load_scope_added_rows(connection: Any, *, scope_key: str) -> list[dict[str, object]]:
     """Every added album the scope's stored membership lists, for a search to match: the library's added albums by
     their primary key, each looked up once in the membership by its album key."""
     rows = connection.execute(
-        _ADDED_RELEASES_SQL.format(
-            library=_BOOTSTRAP_LIBRARY_SQL, titles="null::text[]",
+        _added_sql(
             only=f"""and exists (select 1 from library.gallery_membership_entries entries
                 where entries.library_id = added.library_id and entries.scope_key = %(scope_key)s
                   and entries.album_key = '{ADDED_RELEASE_KEY_PREFIX}' || added.release_id)"""),

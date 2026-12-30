@@ -123,11 +123,11 @@ async def add_release_to_library(request: Request, release_id: int) -> JSONRespo
 
 @router.get("/home/released-albums")
 async def home_released_albums(request: Request) -> JSONResponse:
-    library_id, _account_id, _may_remove = _scope(request, "library.releases.read")
+    library_id, account_id, _may_remove = _scope(request, "library.releases.read")
     if library_id is None:
         return JSONResponse({"ok": False, "error": "library_required"}, status_code=400, headers=_NO_STORE)
     try:
-        albums = await run_in_threadpool(_catalog(request).released_albums, library_id, date.today())
+        albums = await run_in_threadpool(_catalog(request).released_albums, library_id, account_id, date.today())
     except Exception as error:
         return await _unavailable(error)
     return JSONResponse({"ok": True, "albums": albums}, headers=_NO_STORE)
@@ -135,11 +135,11 @@ async def home_released_albums(request: Request) -> JSONResponse:
 
 @router.delete("/home/released-albums/{release_id:int}")
 async def dismiss_home_released_album(request: Request, release_id: int) -> JSONResponse:
-    library_id, _account_id, _may_remove = _scope(request, "library.releases.add")
+    library_id, account_id, _may_remove = _scope(request, "library.releases.add")
     if library_id is None:
         return JSONResponse({"ok": False, "error": "library_required"}, status_code=400, headers=_NO_STORE)
     try:
-        await run_in_threadpool(_catalog(request).dismiss_released_album, release_id, library_id)
+        await run_in_threadpool(_catalog(request).dismiss_released_album, release_id, library_id, account_id)
     except Exception as error:
         return await _unavailable(error)
     return JSONResponse({"ok": True}, headers=_NO_STORE)
@@ -147,7 +147,7 @@ async def dismiss_home_released_album(request: Request, release_id: int) -> JSON
 
 @router.delete("/home/releases/{release_id:int}/library")
 async def remove_release_from_library(request: Request, release_id: int) -> JSONResponse:
-    # Taking back an album you added needs only the add action; someone else's needs the removal action.
+    # Taking an album off your own want list needs only the add action; one only others want needs the removal action.
     library_id, account_id, may_remove = _scope(request, "library.releases.add")
     if library_id is None:
         return JSONResponse({"ok": False, "error": "library_required"}, status_code=400, headers=_NO_STORE)

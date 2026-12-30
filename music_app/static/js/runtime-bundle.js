@@ -78105,14 +78105,16 @@ function releaseListName() {
 }
 function showHomeReleaseMenu(x, y, id, release = findHomeRelease(id)) {
   if (!release) return false;
-  const item = release.added === true
-    ? (release.can_remove === true ? ['remove', `Remove from ${releaseListName()}`] : null)
-    : (homeReleasesAllowed('add') ? ['add', 'Add to Library'] : null);
-  if (!item) { hideHomeReleaseMenu(); return false; }
+
+  const items = [
+    release.added !== true && homeReleasesAllowed('add') ? ['add', 'Add to Library'] : null,
+    release.can_remove === true ? ['remove', `Remove from ${releaseListName()}`] : null,
+  ].filter(Boolean);
+  if (!items.length) { hideHomeReleaseMenu(); return false; }
   if (typeof hideAlbumCardContextMenu === 'function') hideAlbumCardContextMenu();
   const menu = ensureHomeReleaseMenu();
   menu.dataset.homeReleaseId = String(Number(id));
-  menu.innerHTML = `<button type="button" class="album-card-context-menu-item" data-home-release-action="${item[0]}">${item[1]}</button>`;
+  menu.innerHTML = items.map(([action, label]) => `<button type="button" class="album-card-context-menu-item" data-home-release-action="${action}">${label}</button>`).join('');
   menu.hidden = false;
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideHomeReleaseMenu);
   recordPointerMenuScrollOrigin(menu, x, y);
@@ -78543,7 +78545,7 @@ async function showAddedReleaseMenu(x, y, id) {
   try {
 
     const { release } = await fetchHomeJson(`/home/releases/${encodeURIComponent(id)}`);
-    if (request === addedReleaseGesture.menuRequest && release?.added === true) showHomeReleaseMenu(x, y, id, release);
+    if (request === addedReleaseGesture.menuRequest && release) showHomeReleaseMenu(x, y, id, release);
   } catch (_error) {
     if (request === addedReleaseGesture.menuRequest) showToast('Unable to load this release.', 'error', 3200);
   }

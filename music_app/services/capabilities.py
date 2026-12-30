@@ -33,7 +33,7 @@ CAPABILITY_ACTIONS = MappingProxyType({
         "library.covers.upload", "library.covers.link",
         "library.covers.tasks.read", "library.covers.tasks.manage",
     }),
-    # library.releases.remove: taking out an album another member added (owner decision 2026-12-26).
+    # library.releases.remove: taking out an album only other members want (owner decision 2026-12-26).
     "delete": frozenset({"library.inventory.manage", "library.covers.delete", "library.releases.remove"}),
     "admin": frozenset({
         "accounts.read", "accounts.create", "accounts.manage",

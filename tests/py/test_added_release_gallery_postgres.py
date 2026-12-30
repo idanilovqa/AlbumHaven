@@ -65,10 +65,11 @@ def _shown_in(fixture, release_id):
         (f"added-release::{release_id}",))}
 
 
-def _browse(fixture):
+def _browse(fixture, account_id=None):
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
-    return PostgresLibraryBrowseRepository(fixture.config)
+    return PostgresLibraryBrowseRepository(
+        fixture.config, account_id=account_id or _scope(fixture)["account_id"])
 
 
 def _albums(payload):
@@ -183,7 +184,8 @@ def test_live_an_album_its_member_has_played_and_rated_leaves_the_want_list(libr
     key = f"added-release::{release_id}"
     catalog = PostgresReleaseCatalog(library.config)
     assert catalog.add_to_library(release_id, library_id=scope["library_id"], account_id=account) is True
-    wanted = lambda: key in _albums(_browse(library).build_search_payload(query_params={"q": ":want"}))  # noqa: E731
+    wanted = lambda: key in _albums(  # noqa: E731
+        _browse(library, account).build_search_payload(query_params={"q": ":want"}))
 
     def rate(rating, by=account):
         with isolatedPostgres._connect(library.setup_url) as connection:
@@ -203,6 +205,7 @@ def test_live_an_album_its_member_has_played_and_rated_leaves_the_want_list(libr
     rate(None)
     rate(9, by=other)
     play(owned["tracks"], timedelta(minutes=1), by=other)
+    assert key not in _albums(_browse(library, other).build_search_payload(query_params={"q": ":want"}))
     assert wanted() and catalog.remove_finished_wants() == 0, "someone else's plays and rating are not this member's"
     rate(8)
     play(owned["tracks"], timedelta(days=-2))

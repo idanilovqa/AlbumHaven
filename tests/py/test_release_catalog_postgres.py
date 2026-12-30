@@ -107,26 +107,32 @@ def test_new_and_upcoming_split_at_today_and_an_album_from_two_feeds_is_stored_o
         catalog.list_releases(tab="everything", genres=[], **scope)
 
 
-def test_added_album_is_seen_by_the_library_and_removed_only_by_its_adder_or_with_the_removal_action(catalog, owned):
+def test_each_member_has_their_own_want_and_only_the_removal_action_takes_out_what_others_want(catalog, owned):
     artist = owned["artist"]
     catalog.upsert_releases([_release(artist, "Wanted", TODAY + timedelta(days=10))])
     scope = {"library_id": owned["library"], "today": TODAY}
     release_id = _mine(catalog.list_releases(tab="upcoming", genres=[], account_id=owned["adder"], may_remove=False, **scope), artist)[0]["id"]
 
     assert catalog.add_to_library(release_id, library_id=owned["library"], account_id=owned["adder"]) is True
-    assert catalog.add_to_library(release_id, library_id=owned["library"], account_id=owned["other"]) is True  # stays the adder's
     assert catalog.add_to_library(-1, library_id=owned["library"], account_id=owned["adder"]) is False
 
     as_adder = catalog.release(release_id, library_id=owned["library"], account_id=owned["adder"], may_remove=False)
     as_other = catalog.release(release_id, library_id=owned["library"], account_id=owned["other"], may_remove=False)
     as_manager = catalog.release(release_id, library_id=owned["library"], account_id=owned["other"], may_remove=True)
     assert (as_adder["added"], as_adder["can_remove"]) == (True, True)
-    assert (as_other["added"], as_other["can_remove"]) == (True, False)
-    assert as_manager["can_remove"] is True
+    assert (as_other["added"], as_other["can_remove"]) == (False, False)
+    assert (as_manager["added"], as_manager["can_remove"]) == (False, True)
 
     remove = lambda account, may: catalog.remove_from_library(  # noqa: E731
         release_id, library_id=owned["library"], account_id=account, may_remove=may)
+    added = lambda account: catalog.release(  # noqa: E731
+        release_id, library_id=owned["library"], account_id=account, may_remove=False)["added"]
     assert remove(owned["other"], False) == "forbidden"
+    # Taking an album off your own list, also with the removal action, leaves it on everyone else's.
+    assert catalog.add_to_library(release_id, library_id=owned["library"], account_id=owned["other"]) is True
+    assert (added(owned["adder"]), added(owned["other"])) == (True, True)
+    assert remove(owned["other"], True) == "removed"
+    assert (added(owned["adder"]), added(owned["other"])) == (True, False)
     assert remove(owned["other"], True) == "removed"
     assert remove(owned["adder"], False) == "absent"
     assert catalog.release(release_id, library_id=owned["library"], account_id=owned["adder"], may_remove=False)["added"] is False
@@ -384,8 +390,9 @@ def test_a_wanted_album_that_comes_out_is_announced_until_dismissed(catalog, own
             "select id, title from integration.release_catalog where artist = %s", (artist,)).fetchall()}
     for release_id in ids.values():
         assert catalog.add_to_library(release_id, library_id=library, account_id=account)
-    assert catalog.released_albums(library, date.today()) == []
+    assert catalog.released_albums(library, account, date.today()) == []
     # An album that was out when it was added is no news.
-    assert [album["title"] for album in catalog.released_albums(library, soon)] == ["Soon"]
-    catalog.dismiss_released_album(ids["Soon"], library)
-    assert catalog.released_albums(library, soon) == []
+    assert [album["title"] for album in catalog.released_albums(library, account, soon)] == ["Soon"]
+    assert catalog.released_albums(library, owned["other"], soon) == [], "the notice is for whoever wants it"
+    catalog.dismiss_released_album(ids["Soon"], library, account)
+    assert catalog.released_albums(library, account, soon) == []

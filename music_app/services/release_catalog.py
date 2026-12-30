@@ -30,9 +30,11 @@ NEWSLETTER_READ_AGAIN_DAYS = 10
 _LIST_SQL = """
 select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.label,
        c.track_count, c.length_seconds, c.cover_url <> '' as has_cover,
-       added.release_id is not null as added, added.added_by_account_id
+       mine.release_id is not null as added, listed.release_id is not null as listed
 from integration.release_catalog c
-left join library.added_releases added on added.release_id = c.id and added.library_id = %(library_id)s
+left join library.release_wants mine on mine.release_id = c.id and mine.library_id = %(library_id)s
+ and mine.account_id = %(account_id)s
+left join library.added_releases listed on listed.release_id = c.id and listed.library_id = %(library_id)s
 where c.hidden_reason = '' and c.release_date >= %(from)s and c.release_date < %(until)s
   and (%(genres)s::text[] is null or c.genre = any(%(genres)s::text[]))
 order by c.release_date {direction}, c.artist, c.title, c.id
@@ -42,10 +44,12 @@ limit %(limit)s
 _DETAIL_SQL = """
 select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.label,
        c.track_count, c.length_seconds, c.cover_url <> '' as has_cover, c.tracks,
-       added.release_id is not null as added, added.added_by_account_id,
+       mine.release_id is not null as added, listed.release_id is not null as listed,
        c.hidden_reason <> 'page' or c.details_checked_at is not null as facts_known
 from integration.release_catalog c
-left join library.added_releases added on added.release_id = c.id and added.library_id = %(library_id)s
+left join library.release_wants mine on mine.release_id = c.id and mine.library_id = %(library_id)s
+ and mine.account_id = %(account_id)s
+left join library.added_releases listed on listed.release_id = c.id and listed.library_id = %(library_id)s
 where c.id = %(id)s
 """
 
@@ -136,10 +140,12 @@ _REVIEW_LIST_SQL = f"""
 select review.id, review.site_name, review.url, review.artist, review.title, review.verdict, review.score,
        review.score_by, review.posted, review.identity_key,
        album.id as release_id, coalesce(album.cover_url, '') <> '' as has_cover, album.release_date, album.date_precision,
-       added.release_id is not null as added, added.added_by_account_id
+       mine.release_id is not null as added, listed.release_id is not null as listed
 from integration.release_reviews review
 left join integration.release_catalog album on album.identity_key = review.identity_key
-left join library.added_releases added on added.release_id = album.id and added.library_id = %(library_id)s
+left join library.release_wants mine on mine.release_id = album.id and mine.library_id = %(library_id)s
+ and mine.account_id = %(account_id)s
+left join library.added_releases listed on listed.release_id = album.id and listed.library_id = %(library_id)s
 where {_REVIEW_VISIBLE}
   {{filters}}
 order by {{order}}
@@ -225,19 +231,21 @@ def _review_payload(row: Mapping[str, Any]) -> dict[str, object]:
     }
 
 
-def _release_payload(row: Mapping[str, Any], *, account_id: int, may_remove: bool) -> dict[str, object]:
+def _may_take_out(row: Mapping[str, Any], may_remove: bool) -> bool:
+    """A member's own want is theirs to take back; what only others want needs the removal action."""
+    return bool(row["added"] or (may_remove and row["listed"]))
+
+
+def _release_payload(row: Mapping[str, Any], *, may_remove: bool) -> dict[str, object]:
     release_id = int(row["id"])
     cover = f"/home/releases/{release_id}/cover" if row["has_cover"] else ""
-    added = bool(row["added"])
     return {
         "id": release_id, "artist": row["artist"], "title": row["title"],
         "date": row["release_date"].isoformat(), "date_precision": row["date_precision"],
         "type": row["release_type"], "genre": row["genre"], "label": row["label"],
         "track_count": row["track_count"], "length_seconds": row["length_seconds"],
         "cover_thumbnail_url": f"{cover}?size=thumb" if cover else "", "cover_url": cover,
-        "added": added,
-        # Whoever added an album may take it back; anyone else needs the removal action.
-        "can_remove": added and (may_remove or row["added_by_account_id"] == account_id),
+        "added": bool(row["added"]), "can_remove": _may_take_out(row, may_remove),
     }
 
 
@@ -262,7 +270,7 @@ class PostgresReleaseCatalog:
         chosen = [genre for genre in genres if genre in GENRES]
         upcoming = tab == "upcoming"
         parameters = {
-            "library_id": library_id, "genres": chosen or None, "limit": RELEASE_PAGE_LIMIT,
+            "library_id": library_id, "account_id": account_id, "genres": chosen or None, "limit": RELEASE_PAGE_LIMIT,
             "from": today if upcoming else today - timedelta(days=NEW_RELEASE_DAYS),
             "until": date.max if upcoming else today,
         }
@@ -270,14 +278,15 @@ class PostgresReleaseCatalog:
             rows = connection.execute(
                 _LIST_SQL.format(direction="asc" if upcoming else "desc"), parameters
             ).fetchall()
-        return [_release_payload(row, account_id=account_id, may_remove=may_remove) for row in rows]
+        return [_release_payload(row, may_remove=may_remove) for row in rows]
 
     def release(self, release_id: int, *, library_id: int, account_id: int, may_remove: bool) -> dict[str, object] | None:
         with self._connection() as connection:
-            row = connection.execute(_DETAIL_SQL, {"id": release_id, "library_id": library_id}).fetchone()
+            row = connection.execute(_DETAIL_SQL, {
+                "id": release_id, "library_id": library_id, "account_id": account_id}).fetchone()
         if row is None:
             return None
-        payload = _release_payload(row, account_id=account_id, may_remove=may_remove)
+        payload = _release_payload(row, may_remove=may_remove)
         payload["tracks"] = row["tracks"] if isinstance(row["tracks"], list) else []
         payload["facts_known"] = row["facts_known"]
         return payload
@@ -354,7 +363,7 @@ class PostgresReleaseCatalog:
             local = _local_album_keys(connection, rows, library_id)
         return {"more": more, "reviews": [{
             **_review_payload(row), "release_id": row["release_id"], "album_key": local.get(row["identity_key"], ""),
-            "added": row["added"], "can_remove": row["added"] and (may_remove or row["added_by_account_id"] == account_id),
+            "added": row["added"], "can_remove": _may_take_out(row, may_remove),
             "release_date": row["release_date"].isoformat() if row["date_precision"] == "day" else "",
             "image_url": f"/home/releases/{row['release_id']}/cover?size=thumb" if row["has_cover"] else "",
         } for row in rows]}
@@ -472,8 +481,8 @@ class PostgresReleaseCatalog:
     # --- Add to Library ----------------------------------------------------------------------------------------
 
     def add_to_library(self, release_id: int, *, library_id: int, account_id: int) -> bool:
-        """False when the release does not exist. Adding one that is already there keeps who added it.
-        The library's gallery shows the album with this commit (`added_release_gallery`)."""
+        """Puts the release on this member's want list; False when it does not exist. The library's gallery shows
+        the album with this commit (`added_release_gallery`)."""
         with self._connection() as connection:
             row = connection.execute(
                 """
@@ -485,55 +494,67 @@ class PostgresReleaseCatalog:
                 (library_id, account_id, release_id),
             ).fetchone()
             if row is not None:
+                connection.execute(
+                    "insert into library.release_wants (library_id, account_id, release_id) values (%s, %s, %s)"
+                    " on conflict do nothing", (library_id, account_id, release_id))
                 publish_added_release(connection, self._config, library_id, release_id)
         return row is not None
 
     def remove_from_library(self, release_id: int, *, library_id: int, account_id: int, may_remove: bool) -> str:
-        """'removed', 'absent' (nothing to remove) or 'forbidden' (someone else's, without the removal action)."""
+        """Takes the release off this member's want list, or, when only others want it, off everyone's.
+        'removed', 'absent' (nothing to remove) or 'forbidden' (only others want it, without the removal action)."""
         with self._connection() as connection:
-            row = connection.execute(
-                """
-                delete from library.added_releases
-                where library_id = %s and release_id = %s and (%s or added_by_account_id = %s)
-                returning release_id
-                """,
-                (library_id, release_id, may_remove, account_id),
-            ).fetchone()
-            if row is not None:
-                publish_added_release(connection, self._config, library_id, release_id)
-                return "removed"
-            still_there = connection.execute(
-                "select 1 from library.added_releases where library_id = %s and release_id = %s",
+            # The lock makes a member adding the album meanwhile wait, so theirs is never the want that is lost.
+            if connection.execute(
+                "select 1 from library.added_releases where library_id = %s and release_id = %s for update",
                 (library_id, release_id),
-            ).fetchone()
-        return "forbidden" if still_there else "absent"
+            ).fetchone() is None:
+                return "absent"
+            own = connection.execute(
+                "delete from library.release_wants where library_id = %s and account_id = %s and release_id = %s",
+                (library_id, account_id, release_id),
+            ).rowcount
+            if not own and not may_remove:
+                return "forbidden"
+            self._drop_unwanted(connection, library_id, release_id, whoever_wants_it=not own)
+        return "removed"
+
+    def _drop_unwanted(
+        self, connection: Any, library_id: int, release_id: int, *, whoever_wants_it: bool = False,
+    ) -> None:
+        """The library's gallery stops showing an album nobody wants any more."""
+        if connection.execute(
+            """
+            delete from library.added_releases added
+            where added.library_id = %s and added.release_id = %s and (%s or not exists (
+              select 1 from library.release_wants wants
+              where wants.library_id = added.library_id and wants.release_id = added.release_id))
+            """,
+            (library_id, release_id, whoever_wants_it),
+        ).rowcount:
+            publish_added_release(connection, self._config, library_id, release_id)
 
     def remove_finished_wants(self) -> int:
-        """Takes the albums their member has listened to and rated off the want list."""
-        removed = 0
+        """Takes the albums a member has listened to and rated off that member's want list."""
         with self._connection() as connection:
-            for library_id, release_id in load_finished_wants(connection):
-                if connection.execute(
-                    "delete from library.added_releases where library_id = %s and release_id = %s",
-                    (library_id, release_id),
-                ).rowcount:
-                    publish_added_release(connection, self._config, library_id, release_id)
-                    removed += 1
-        return removed
+            finished = load_finished_wants(connection)
+        return sum(
+            self.remove_from_library(release_id, library_id=library_id, account_id=account_id, may_remove=False)
+            == "removed" for library_id, account_id, release_id in finished)
 
-    def released_albums(self, library_id: int, today: date) -> list[dict[str, object]]:
-        """The wanted albums that came out since they were added, until their notice is dismissed."""
+    def released_albums(self, library_id: int, account_id: int, today: date) -> list[dict[str, object]]:
+        """The albums this member wants that came out since they added them, until their notice is dismissed."""
         with self._connection() as connection:
             rows = connection.execute(
                 """
                 select c.id, c.artist, c.title, c.release_date, c.cover_url <> '' as has_cover
-                from library.added_releases added
+                from library.release_wants added
                 join integration.release_catalog c on c.id = added.release_id
-                where added.library_id = %s and added.released_seen_at is null and c.date_precision = 'day'
+                where added.library_id = %s and added.account_id = %s and added.released_seen_at is null and c.date_precision = 'day'
                   and c.release_date <= %s and c.release_date > added.added_at::date
                 order by c.release_date desc, c.id limit 20
                 """,
-                (library_id, today),
+                (library_id, account_id, today),
             ).fetchall()
         return [{
             "id": int(row["id"]), "artist": row["artist"], "title": row["title"],
@@ -541,11 +562,12 @@ class PostgresReleaseCatalog:
             "image_url": f"/home/releases/{int(row['id'])}/cover" if row["has_cover"] else "",
         } for row in rows]
 
-    def dismiss_released_album(self, release_id: int, library_id: int) -> None:
+    def dismiss_released_album(self, release_id: int, library_id: int, account_id: int) -> None:
         with self._connection() as connection:
             connection.execute(
-                "update library.added_releases set released_seen_at = now() where library_id = %s and release_id = %s",
-                (library_id, release_id),
+                "update library.release_wants set released_seen_at = now()"
+                " where library_id = %s and account_id = %s and release_id = %s",
+                (library_id, account_id, release_id),
             )
 
     # --- refresh writes ----------------------------------------------------------------------------------------

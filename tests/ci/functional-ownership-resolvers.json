@@ -431,6 +431,9 @@
     "library.added_releases": {
       "account": "added_by_account_id"
     },
+    "library.release_wants": {
+      "account": "account_id"
+    },
     "library.library_memberships": {
       "account": "account_id"
     },

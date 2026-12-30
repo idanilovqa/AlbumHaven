@@ -357,14 +357,16 @@ function releaseListName() {
 }
 function showHomeReleaseMenu(x, y, id, release = findHomeRelease(id)) {
   if (!release) return false;
-  const item = release.added === true
-    ? (release.can_remove === true ? ['remove', `Remove from ${releaseListName()}`] : null)
-    : (homeReleasesAllowed('add') ? ['add', 'Add to Library'] : null);
-  if (!item) { hideHomeReleaseMenu(); return false; }
+  // An album only others want can be added to your own list, and taken out by whoever may remove for everyone.
+  const items = [
+    release.added !== true && homeReleasesAllowed('add') ? ['add', 'Add to Library'] : null,
+    release.can_remove === true ? ['remove', `Remove from ${releaseListName()}`] : null,
+  ].filter(Boolean);
+  if (!items.length) { hideHomeReleaseMenu(); return false; }
   if (typeof hideAlbumCardContextMenu === 'function') hideAlbumCardContextMenu();
   const menu = ensureHomeReleaseMenu();
   menu.dataset.homeReleaseId = String(Number(id));
-  menu.innerHTML = `<button type="button" class="album-card-context-menu-item" data-home-release-action="${item[0]}">${item[1]}</button>`;
+  menu.innerHTML = items.map(([action, label]) => `<button type="button" class="album-card-context-menu-item" data-home-release-action="${action}">${label}</button>`).join('');
   menu.hidden = false;
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(menu, hideHomeReleaseMenu);
   recordPointerMenuScrollOrigin(menu, x, y);
@@ -793,9 +795,9 @@ const addedReleaseGesture = { timer: 0, pointerId: null, x: 0, y: 0, opened: fal
 async function showAddedReleaseMenu(x, y, id) {
   const request = ++addedReleaseGesture.menuRequest;
   try {
-    // Who may remove it is the server's answer for this account, never a part of the shared gallery.
+    // Whose want it is, and who may remove it, is the server's answer for this account, never a part of the shared gallery.
     const { release } = await fetchHomeJson(`/home/releases/${encodeURIComponent(id)}`);
-    if (request === addedReleaseGesture.menuRequest && release?.added === true) showHomeReleaseMenu(x, y, id, release);
+    if (request === addedReleaseGesture.menuRequest && release) showHomeReleaseMenu(x, y, id, release);
   } catch (_error) {
     if (request === addedReleaseGesture.menuRequest) showToast('Unable to load this release.', 'error', 3200);
   }

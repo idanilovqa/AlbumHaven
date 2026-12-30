@@ -569,8 +569,10 @@ class PostgresLibraryBrowseRepository:
         *,
         connect: Callable[[str], Any] | None = None,
         album_ratings_service: Any | None = None,
+        account_id: int | None = None,
     ) -> None:
         self._config = config
+        self._account_id = account_id  # whose want list `:want` shows
         self._database_url = str(config.get(_APP_DATABASE_URL_KEY) or "").strip()
         prewarm_enabled = str(
             config.get(_UTILITY_PROJECTION_PREWARM_CONFIG_KEY, "0")
@@ -4725,12 +4727,12 @@ class PostgresLibraryBrowseRepository:
         ).fetchall())
 
     def _load_want_list_rows(self, *, connection: Any | None = None) -> _SearchPreviewRows:
-        """The want list is the added albums alone; no library album or track is searched."""
+        """A member's want list is the albums they added alone; no library album or track is searched."""
         if connection is None:
             with self._connect_to_database() as owned_connection:
                 return self._load_want_list_rows(connection=owned_connection)
         found = _SearchPreviewRows([])
-        found.missing_album_rows.extend(added_release_gallery.load_want_list_rows(connection))
+        found.missing_album_rows.extend(added_release_gallery.load_want_list_rows(connection, self._account_id))
         return found
 
     def _load_search_rows(

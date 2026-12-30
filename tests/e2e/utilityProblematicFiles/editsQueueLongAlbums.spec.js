@@ -47,6 +47,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       await galleryActions.goto('/');
       await settingsModalAppBarActions.openSettings();
       await utilityTabBarActions.openTab('problematic-files');
+      requests.splice(0);
       const startedAt = startClock();
       await utilityTabBarActions.openTab('edits-queue');
       await utilityEditsQueueActions.waitForFirstChanges();
@@ -124,6 +125,30 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     // A page loaded anew has no filter.
     await open('Load the page again');
     await measureAll(true);
+    // Which calls make the browser lay the page out while Settings opens again, and how large the page is.
+    await page.evaluate(() => {
+      const own = Element.prototype.getBoundingClientRect;
+      window.layoutCalls = {};
+      Element.prototype.getBoundingClientRect = function measured() {
+        const from = performance.now();
+        const box = own.call(this);
+        const took = performance.now() - from;
+        if (took >= 0.5) {
+          const who = new Error().stack.split('\n').slice(2, 5).map((line) => line.trim().split(' ')[1]).join(' < ');
+          const entry = window.layoutCalls[who] || (window.layoutCalls[who] = { calls: 0, ms: 0 });
+          entry.calls += 1;
+          entry.ms = Math.round((entry.ms + took) * 10) / 10;
+        }
+        return box;
+      };
+    });
+    await settingsModalAppBarActions.closeSettings();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('edits-queue');
+    await utilityEditsQueueActions.waitForFirstChanges();
+    console.log(`[edits-queue-timing] layout ${JSON.stringify(await page.evaluate(() => ({ calls: window.layoutCalls,
+      nodes: document.querySelectorAll('*').length, settings: document.querySelectorAll('#utility-modal *').length,
+      gallery: document.querySelectorAll('#albums-scroll *').length })))}`);
     // The earlier page code on the same server and data; the app serves the file as it stands on disk.
     const bundle = 'music_app/static/js/runtime-bundle.js';
     const own = fs.readFileSync(bundle);

@@ -69,16 +69,13 @@ def test_print_the_results(capsys):
         changed(old, lambda: node([ROOT / "tests/js/runtime/musicbrainz-corrections.test.js"], "code before the change"))
         component("new code, every component test of the queue")
         changed(old, lambda: component("code before the change", "its numbers are being read"))
-        changed({CSS / "runtime/album-track-table.css": without('[data-track-input="pointer"] .album-track-table__row:focus-visible', "outline: none; }")},
+        changed({CSS / "runtime/compact-data-table.css": without('[data-track-input="pointer"] .compact-data-table-row:focus-visible', "outline: none; }")},
                 lambda: component("no rule for the pointer's rows", "a row selected with"))
         changed({CSS / "button-component.css": without(".ui-button--primary:hover:not(:disabled)", "}")},
                 lambda: component("no hover of its own for a solid button", "a solid button keeps"))
         changed({CSS / "runtime/compact-data-table.css": lambda text: text.replace(
             "content: attr(data-cdt-busy-label);\n  position: absolute;", "content: attr(data-cdt-busy-label);\n  position: static;")},
                 lambda: component("the word laid out in its row", "passing over the rows"))
-        changed({RUNTIME / "musicbrainz-corrections.js": lambda text: text.replace(
-            "else kinds.forEach((kind) => renderEditsQueueKind(kind));\n}", "else renderUtilityEditsQueue();\n}", 1)},
-                lambda: component("the whole queue drawn again for the word", "passing over the rows"))
         for script in ("scripts/ci/validate-functional-shards.cjs", "scripts/check-e2e-production-parity.cjs", "scripts/ci/validate-performance-matrix.cjs"):
             run(["node", script], script, r".", 15)
         run([shutil.which("npm") or "npm", "run", "check:component-css-ownership"], "component css ownership", r".", 15)

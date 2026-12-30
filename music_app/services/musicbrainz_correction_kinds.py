@@ -229,7 +229,9 @@ def classify(field: str, current: object, proposed: object) -> str:
     if field == "year":
         return "original_year"
     a, b = comparable(current), comparable(proposed)
-    if _placeholder(field, a) and not _placeholder(field, b):
+    # MusicBrainz's own "[untitled]" names nothing either; an approved one still replaces a ripper's word.
+    if _placeholder(field, a) and (not _placeholder(field, b)
+                                   or _SPECIAL_PURPOSE.match(b) and not _SPECIAL_PURPOSE.match(a)):
         return "placeholder"
     if a.casefold() == b.casefold():
         return "case"

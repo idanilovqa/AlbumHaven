@@ -21,7 +21,8 @@ EXPLAINED: dict[str, str] = {}
 
 # Every foreign key whose columns no valid index leads (in any order), to a retired table, to a table whose
 # rows are deleted with a retired row (cascade, any depth), or to a mirror table. The index holds every row, or
-# every row whose one referencing column is set (a reference check never looks for a null).
+# every row where one of the referencing columns is set: a reference check compares each of them with a value, never
+# with a null, so the planner may use such an index for it.
 _UNINDEXED_SQL = """
     with recursive deleted(relation, root) as (
       select parent::regclass::oid, parent from unnest(%(parents)s::text[]) as parent
@@ -50,10 +51,9 @@ _UNINDEXED_SQL = """
         select 1 from pg_index as index
         where index.indrelid = reference.conrelid and index.indisvalid
           and (index.indpred is null
-               or (cardinality(reference.conkey) = 1
-                   and pg_get_expr(index.indpred, index.indrelid) = '(' || (
-                         select attname from pg_attribute
-                         where attrelid = reference.conrelid and attnum = reference.conkey[1]) || ' IS NOT NULL)'))
+               or pg_get_expr(index.indpred, index.indrelid) in (
+                    select '(' || attname || ' IS NOT NULL)' from pg_attribute
+                    where attrelid = reference.conrelid and attnum = any(reference.conkey)))
           and index.indnatts >= cardinality(reference.conkey)
           and (index.indkey::int2[])[0:cardinality(reference.conkey) - 1] @> reference.conkey
           and reference.conkey @> (index.indkey::int2[])[0:cardinality(reference.conkey) - 1])

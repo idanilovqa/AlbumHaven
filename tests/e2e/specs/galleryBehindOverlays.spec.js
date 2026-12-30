@@ -356,52 +356,8 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
     await artistPageSettingsActions.closeNonAlbumTracks();
   });
 
-  // Run-only: Album Details opened with and without the focus, in turns on one machine. The second pass takes each album
-  // the other way round, with its cover already loaded.
   await openGallery('/?surface=albums&all_artists=1', 700);
-  const rounds = await galleryPage.albumDetailsButtons.evaluateAll(async (buttons) => {
-    const overlay = document.getElementById('track-modal');
-    const frame = () => new Promise(done => requestAnimationFrame(done));
-    const until = async (shown, from) => {
-      while (!shown()) {
-        if (performance.now() - from > 5000) return null;
-        await frame();
-      }
-      return Math.round(performance.now() - from);
-    };
-    const real = window.takeWindowFocus;
-    const made = [];
-    for (const pass of ['first', 'again']) {
-      for (const [index, button] of buttons.slice(0, 24).entries()) {
-        if (!button.isConnected) continue;
-        const cure = (index % 2 === 0) === (pass === 'first');
-        window.takeWindowFocus = cure ? real : () => {};
-        const from = performance.now();
-        button.click();
-        const shell = await until(() => !overlay.hidden, from);
-        const songs = await until(() => overlay.querySelector('#track-modal-list button'), from);
-        const focused = overlay.contains(document.activeElement);
-        const cover = await until(() => {
-          const image = overlay.querySelector('#track-modal-cover img');
-          return image?.complete && image.naturalWidth > 0;
-        }, from);
-        overlay.querySelector('[data-close-track-modal]').click();
-        await until(() => overlay.hidden, performance.now());
-        await new Promise(done => setTimeout(done, 150));
-        made.push({ pass, cure, focused, shell, songs, cover });
-      }
-    }
-    window.takeWindowFocus = real;
-    return made;
-  });
-  for (const pass of ['first', 'again']) {
-    for (const cure of [true, false]) {
-      const of = rounds.filter(round => round.pass === pass && round.cure === cure);
-      const sorted = what => of.map(round => round[what]).filter(value => value !== null).sort((a, b) => a - b);
-      const told = Object.fromEntries(['shell', 'songs', 'cover'].map(what => [what, { median: sorted(what)[Math.floor(sorted(what).length / 2)], all: sorted(what).join(' ') }]));
-      console.log(`[window-focus-opening] ${pass} pass, ${cure ? 'with' : 'without'} the cure, ${of.length} openings, ${of.filter(round => round.focused).length} focused: ${JSON.stringify(told)}`);
-    }
-  }
+  await require('../helpers/windowFocusOpening').tellOpeningsWithAndWithoutFocus(page, 'test library');
 
   testArtifacts.queueJsonAttachment('where-tab-went', walked);
   console.log(`[window-focus] ${JSON.stringify(walked)}`);

@@ -143,13 +143,15 @@ async def playback_refs(request: Request) -> JSONResponse:
         timing["tracks"] = len(tracks)
         # A refusal (404) names no track, so the line says whether CUE tracks were asked for.
         timing["cue_tracks"] = sum(isinstance(track, dict) and "cueSegmentRef" in track for track in tracks)
+        # A browser asking only for resume tokens to keep (`prepare: false`) plays none of them now.
+        prepares = payload.get("prepare") is not False
         media: list[Path] = []
         result = await reference_call(request, lambda service: service.issue_batch(
-            request.state.current_actor, tracks, on_media=media.append))
+            request.state.current_actor, tracks, on_media=media.append,
+            **({} if prepares else {"tokens_only": True})))
     # The queue's tracks are what plays next: their MP3 maps are read now, in the background, so a
-    # start or a jump to any of them streams at once instead of scanning the file first. A browser
-    # asking only for resume tokens to keep (`prepare: false`) reads nothing.
-    if payload.get("prepare") is not False:
+    # start or a jump to any of them streams at once instead of scanning the file first.
+    if prepares:
         _prepare_streams(media)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 

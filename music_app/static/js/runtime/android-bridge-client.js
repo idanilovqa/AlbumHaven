@@ -327,6 +327,8 @@ const androidNativePlayback = {
   resyncPending: 0,
   resyncSequence: 0,
   refs: new Map(),
+  // Songs the applied queue was given without, by androidNativeReferenceIdentity.
+  leftOut: new Set(),
   snapshot: { currentTime: 0, duration: 0, paused: true, ended: false, src: '', readyState: 0 },
 };
 
@@ -406,7 +408,8 @@ function androidNativeReferenceIdentity(item) {
 }
 
 // One bounded batch for the references not already held, immediately before the queue reaches
-// Android; a partial batch never does. Each entry is `{ playbackRef, resumeToken }`; the resume
+// Android; a partial batch never does. Each entry is `{ playbackRef, resumeToken }`, or null for a
+// song that is gone (the server refuses a batch of nothing else with 404); the resume
 // token is null when the server issued none. The server prepares the tracks in the order asked,
 // so the one about to play goes first, then those after it, then those before.
 async function requestAndroidNativePlaybackRefs(items, currentIndex = 0) {
@@ -426,6 +429,7 @@ async function requestAndroidNativePlaybackRefs(items, currentIndex = 0) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ protocol: 1, tracks }),
   });
+  if (response.status === 404) return refs;
   if (!response.ok) throw new Error('Playback references are unavailable.');
   const result = await response.json();
   if (result?.protocol !== 1 || !Array.isArray(result.tracks) || result.tracks.length !== tracks.length) {
@@ -433,6 +437,7 @@ async function requestAndroidNativePlaybackRefs(items, currentIndex = 0) {
   }
   const issuedRefs = tracks.map((track, index) => {
     const issued = result.tracks[index];
+    if (issued?.clientKey === track.clientKey && issued.playbackRef === null) return null;
     if (issued?.clientKey !== track.clientKey || typeof issued.playbackRef !== 'string' || !issued.playbackRef) {
       throw new Error('Playback references are unavailable.');
     }
@@ -443,6 +448,7 @@ async function requestAndroidNativePlaybackRefs(items, currentIndex = 0) {
   const expiresAtMs = Date.parse(result.expiresAt);
   missing.forEach(({ index, item, identity }, position) => {
     refs[index] = issuedRefs[position];
+    if (!refs[index]) return;
     // The kept queue and player name songs by resume token (player-saved-tokens.js).
     if (typeof rememberPlaybackResumeToken === 'function') rememberPlaybackResumeToken(String(item.path), issuedRefs[position].resumeToken);
     if (!(expiresAtMs > Date.now())) return;
@@ -452,6 +458,28 @@ async function requestAndroidNativePlaybackRefs(items, currentIndex = 0) {
     if (cache.size > ANDROID_NATIVE_REFERENCE_CACHE_LIMIT) cache.delete(cache.keys().next().value);
   });
   return refs;
+}
+
+// A song without a reference is gone or out of reach: Android gets the queue without it, while the page's
+// queue keeps its place for the next start, which asks for it again.
+function playableAndroidNativeQueueWindow({ items, groups, currentIndex }, refs) {
+  const playable = items.map((_item, index) => index).filter(index => refs[index]);
+  return {
+    items: playable.map(index => items[index]),
+    groups: playable.map(index => groups[index]),
+    refs: playable.map(index => refs[index]),
+    currentIndex: playable.indexOf(currentIndex),
+    leftOut: new Set(items.filter((_item, index) => !refs[index]).map(androidNativeReferenceIdentity)),
+  };
+}
+
+// The page's queue steps pass such a song too, so both agree on what comes next.
+function isLeftOutOfAndroidNativeQueue(track) {
+  return androidNativePlayback.leftOut.has(androidNativeReferenceIdentity(track));
+}
+
+function androidNativeQueueLeavesSongsOut() {
+  return androidNativePlayback.leftOut.size > 0;
 }
 
 // The web's own track identity (`getTrackIdentity`, which decides "same track" for a listen),
@@ -522,6 +550,12 @@ function androidNativeCurrentRole() {
   };
 }
 
+// A pressed song that is gone ends what played, and the player says so on it, as after a browser's refused claim.
+function refuseGoneAndroidNativeTrack(track) {
+  observeAndroidNativeFacade(stopAndroidNativePlayback('unplayable'), 'unplayable-stop-error');
+  if (typeof showUnplayablePlayerTrack === 'function') showUnplayablePlayerTrack(track);
+}
+
 async function startAndroidNativePlaybackTrack(track, {
   startSeconds = 0, autoplay = true, referenceRetry = false, keepCurrent = false, takeover = false,
 } = {}) {
@@ -529,7 +563,7 @@ async function startAndroidNativePlaybackTrack(track, {
   const revision = ++native.revision;
   native.startingRevision = keepCurrent ? 0 : revision;
   native.ownerIntent = Boolean(autoplay);
-  const queueWindow = androidNativeQueueWindow(track);
+  let queueWindow = androidNativeQueueWindow(track);
   // A refused reference may be stale; the retry asks for fresh ones.
   if (referenceRetry) queueWindow.items.forEach(item => native.refs.delete(androidNativeReferenceIdentity(item)));
   let payload;
@@ -537,9 +571,14 @@ async function startAndroidNativePlaybackTrack(track, {
   try {
     const refs = await requestAndroidNativePlaybackRefs(queueWindow.items, queueWindow.currentIndex);
     if (revision !== native.revision) return null;
+    queueWindow = playableAndroidNativeQueueWindow(queueWindow, refs);
+    if (queueWindow.currentIndex < 0) {
+      if (autoplay && !keepCurrent) refuseGoneAndroidNativeTrack(track);
+      throw new Error('Playback track is unavailable.');
+    }
     // A pause or play while the references were fetched decides whether the kept item plays.
     if (keepCurrent) autoplay = !native.snapshot.paused;
-    ({ payload, first } = buildAndroidNativeQueuePayload(revision, queueWindow, refs, startSeconds, autoplay, keepCurrent));
+    ({ payload, first } = buildAndroidNativeQueuePayload(revision, queueWindow, queueWindow.refs, startSeconds, autoplay, keepCurrent));
     // Play while another client plays: Android's claim replaces that client's (playback.claim.takeover).
     if (takeover && autoplay && hasAndroidCapability(ANDROID_NATIVE_TAKEOVER_CAPABILITY)) payload.takeover = true;
     native.holdsQueue = true;
@@ -554,10 +593,16 @@ async function startAndroidNativePlaybackTrack(track, {
   if (revision !== native.revision) return null;
   native.appliedRevision = revision;
   native.items = queueWindow.items.slice(first, first + payload.items.length);
+  native.leftOut = queueWindow.leftOut;
+  state.player.unplayableTrackPath = '';
   saveAndroidNativeAttachment(revision, native.items);
   native.index = payload.currentIndex;
   // Android keeps playing the same item, so its first frame and listen are not new.
-  if (keepCurrent) return androidNativeCurrentRole();
+  if (keepCurrent) {
+    // No state of it follows, and Previous and Next depend on the songs left out.
+    if (typeof updatePlayerUi === 'function') updatePlayerUi();
+    return androidNativeCurrentRole();
+  }
   native.generation += 1;
   native.streamId += 1;
   native.firstFrameNotified = false;
@@ -771,8 +816,10 @@ async function scheduleAndroidNativeContinuity(track, options = {}) {
     // The queue changed under Android; replace the queue around the playing item unless that cannot
     // help. A shell without queue replacement keeps its own queue.
     const queueWindow = androidNativeQueueWindow(current);
+    const following = queueWindow.items.slice(queueWindow.currentIndex + 1)
+      .find(item => !isLeftOutOfAndroidNativeQueue(item));
     if (!hasAndroidCapability(ANDROID_NATIVE_QUEUE_CAPABILITY)
-        || String(queueWindow.items[queueWindow.currentIndex + 1]?.path || '') !== String(track?.path || '')) {
+        || String(following?.path || '') !== String(track?.path || '')) {
       return androidNativeCurrentRole();
     }
     return startAndroidNativePlaybackTrack(current, {

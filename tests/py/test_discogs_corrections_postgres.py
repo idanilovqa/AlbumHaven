@@ -229,6 +229,65 @@ def test_a_version_word_only_a_richer_discogs_release_names_applies_beside_music
     assert ("title", "Song 2 (Live)", "auto", "musicbrainz") in _changes(repository, "rel-cedar")
 
 
+def test_a_match_marked_translated_proposes_its_titles_only_once_the_mark_goes(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    pairing = json.dumps([{"disc_number": 1, "track_number": place, "release_disc": 1, "release_position": place}
+                          for place in (1, 2)])
+
+    def marked(signals):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_album_discogs_lookups set signals = %s::text[]", (signals,))
+        repository.refresh(observed_at=NOW)
+        return {(row["field"], row["proposed_value"]) for row in repository.album_rows(album_key="rel-none")}
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_discogs(connection, DISCOGS, "Nada", "Nobody Else", ["Overtura", "Marcha"])
+        for place, song in enumerate(("Overture", "March"), start=1):
+            connection.execute("update library.local_tracks set title = %s where track_number = %s and album_id ="
+                               " (select id from library.local_albums where album_key = 'rel-none')", (song, place))
+        _lookup(connection, "rel-none", DISCOGS)
+        # Beside a MusicBrainz release, the same match's titles are the richer ones.
+        _store_discogs(connection, DISCOGS + 1, "Amber Cedar", "Amberline", ["Don't Wander", "Song 2 (Harbor Mix)"])
+        _lookup(connection, "rel-cedar", DISCOGS + 1)
+        connection.execute("update library.local_album_discogs_lookups set track_pairing = %s::jsonb", (pairing,))
+
+    titles = {("album", "Nada"), ("title", "Overtura"), ("title", "Marcha")}
+    artists = {("album_artist", "Nobody Else"), ("artist", "Nobody Else")}
+    assert marked(["durations", "translated_titles"]) == artists
+    assert _richer(setup_url, "rel-cedar") == (None, None)
+    # The release and its pairing are the same: the mark going, or coming, is what compares the album again.
+    assert marked(["durations"]) == artists | titles
+    assert _richer(setup_url, "rel-cedar")[1] == json.loads(pairing)
+    assert marked(["durations", "translated_titles"]) == artists
+
+
+def test_a_release_marked_translated_proposes_no_title_as_a_web_page_either(monkeypatch):
+    """Album research keeps the album's Discogs release as a page too, proven by its lengths where the titles say nothing."""
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        _store_discogs(connection, DISCOGS, "Nada", "Nobody Else", ["Overtura", "Marcha"])
+        _lookup(connection, "rel-none", DISCOGS)
+        pairs = [{"local_track_id": track["id"], "disc": 1, "number": track["track_number"], "artist": None} for track in connection.execute(
+            "select tracks.id, tracks.track_number from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id"
+            " where albums.album_key = 'rel-none' order by tracks.track_number").fetchall()]
+        connection.execute(
+            "insert into library.web_release_pages (library_id, album_key, url, site, title, artist, tracks, proves_album, observed_at,"
+            " file_pairs, decided_by, file_count) select library_id, album_key, %s, 'discogs.com', 'Nada', 'Nobody Else', %s::jsonb, true, %s,"
+            " %s::jsonb, 'm', %s from library.local_albums where album_key = 'rel-none'",
+            (f"https://www.discogs.com/release/{DISCOGS}",
+             json.dumps([{"disc": 1, "title": title, "length": 200000} for title in ("Overtura", "Marcha")]), NOW, json.dumps(pairs), len(pairs)))
+
+    def compared(signals):
+        with isolatedPostgres._connect(setup_url) as connection:
+            connection.execute("update library.local_album_discogs_lookups set signals = %s::text[]", (signals,))
+        repository.refresh(observed_at=NOW)
+        return _stored(setup_url, "rel-none")["source"], {row["field"] for row in repository.album_rows(album_key="rel-none")}
+
+    source, fields = compared(["durations", "translated_titles"])
+    assert source == "discogs" and fields and not fields & {"album", "title"}
+    assert compared(["durations"])[0] == "web"
+
+
 def test_a_disc_of_a_discogs_release_takes_its_number_only_beside_another_of_its_discs(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
 

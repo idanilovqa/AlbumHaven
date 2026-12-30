@@ -62,10 +62,11 @@ def test_the_names_of_a_long_answer_are_collected_without_a_call_for_each_of_its
     calls = []
     sys.setprofile(lambda frame, event, _arg: calls.append(frame.f_code.co_name) if event == "call" else None)
     try:
-        names = artist_labels._artist_names({"artists_sidebar": rows, "selected_artist": ""})
+        names, shown_for = artist_labels._artist_names({"artists_sidebar": rows, "selected_artist": ""})
     finally:
         sys.setprofile(None)
     assert names == {f"{kind} {number}" for kind in ("Artist", "Family") for number in range(1000)} | {"Tag", "Shown"}
+    assert shown_for == []
     assert len(calls) < 10, f"{len(calls)} calls for {len(rows)} rows"
 
 
@@ -78,8 +79,9 @@ def test_only_the_named_original_script_artists_are_read_and_an_unmatched_one_an
     assert payload["artist_labels"] == {
         "names": {"早見 航": "Jon Hayami", "唐朝": "Tang Dynasty", "아이유": ""},
         "languages": {"早見 航": "jpn", "唐朝": "zho"}}
-    [(sql, params)] = connection.queries
+    [(sql, params), (_by_tag, tag_params)] = connection.queries
     assert params == {"artist_keys": sorted(["早見 航", "唐朝", "아이유"])}
+    assert tag_params == {"artist_keys": ["唐朝"]}, "the shown name without a label is looked for by its album's tag"
     assert "artists.artist_key = any(%(artist_keys)s::text[])" in sql
     assert "integration.musicbrainz_artist_countries" in sql
 
@@ -91,6 +93,65 @@ def test_the_shown_musicbrainz_name_is_labelled_only_when_it_replaces_the_tag():
     assert shown["artist_labels"]["names"] == {"星門": "Seimon"}
     attach_artist_labels(CONFIG, {"artist_groups": [{"artist": "Seimon", "artist_musicbrainz": {
         "canonical_name": "星門"}}]}, connect=never_connect)
+
+
+class ShownConnection(Connection):
+    """No artist of the library has the shown name; the albums' MusicBrainz artist is read by its id."""
+
+    def execute(self, sql, params=None):
+        result = super().execute(sql, params)
+        if "artist_mbids" not in (params or {}):
+            result.fetchall = lambda: []
+        return result
+
+
+SEIMON = "00000000-0000-4000-8000-0000000000b1"
+
+
+def shown_album(tag, shown="星門", **identity):
+    return {"key": tag, "name": "Lantern", "album_artist": tag, "display_artist": shown,
+            **(identity or {"album_artist_mbid": SEIMON})}
+
+
+def seimon(**names):
+    return {**matched(None, "星門", "JP", [{"name": "Seimon", "locale": "en", "primary": True, "kind": "Artist name"},
+                                          {"name": "Star Gate", "primary": False, "kind": "Artist name"},
+                                          {"name": "Saymon", "primary": False, "kind": "Search hint"}]),
+            "artist_mbid": SEIMON, "sort_name": "Seimon", **names}
+
+
+@pytest.mark.parametrize("tag, latin", [
+    ("Seimon", "Seimon"), ("Seimōn", "Seimōn"), ("Star Gate", "Star Gate"),
+    # A name MusicBrainz does not know the artist by, a search hint and a Cyrillic one give way to its own Latin name.
+    ("Star Gates", "Seimon"), ("Saymon", "Seimon"), ("Сеймон", "Seimon"), ("Ø", "Seimon"),
+])
+def test_a_corrected_name_shows_the_tag_it_replaces_where_that_is_its_latin_form(tag, latin):
+    connection = ShownConnection([seimon()])
+    labels = attach({"albums": [shown_album(tag)]}, connection)["artist_labels"]
+    assert labels == {"names": {"星門": latin}, "languages": {"星門": "jpn"}}
+    [_by_name, (sql, params)] = connection.queries
+    assert params == {"artist_mbids": [SEIMON]} and "remote.mbid = any(%(artist_mbids)s::uuid[])" in sql
+
+
+def test_album_details_names_its_musicbrainz_artist_and_a_thousand_albums_cost_one_more_read():
+    details = {"album": shown_album("Seimon", musicbrainz_artist={"artist_mbid": SEIMON})}
+    assert attach(details, ShownConnection([seimon()]))["artist_labels"]["names"] == {"星門": "Seimon"}
+    # An album without a decision of its own is its tag's artist.
+    connection = Connection([seimon(artist_key="star gate")])
+    details = {"album": shown_album("Star Gate", musicbrainz_artist=None)}
+    assert attach(details, connection)["artist_labels"]["names"] == {"星門": "Star Gate"}
+    assert [params for _sql, params in connection.queries] == [{"artist_keys": ["星門"]}, {"artist_keys": ["star gate"]}]
+    connection = ShownConnection([seimon()])
+    attach({"albums": [shown_album("Star Gate"), *(shown_album("Seimon") for _ in range(999))]}, connection)
+    assert len(connection.queries) == 2
+
+
+def test_a_name_the_albums_artist_does_not_have_and_one_the_library_labels_stay_as_they_are():
+    joint = attach({"albums": [shown_album("Seimon", "星門 & 早見 航")]}, ShownConnection([seimon()]))
+    assert joint["artist_labels"]["names"] == {"星門 & 早見 航": ""}
+    connection = Connection([matched("星門", "Seimon", "JP")])
+    assert attach({"albums": [shown_album("Star Gate")]}, connection)["artist_labels"]["names"] == {"星門": "Seimon"}
+    assert len(connection.queries) == 1, "a name the library labels needs no second read"
 
 
 def test_split_groups_are_read_for_their_own_name_and_another_name_in_parentheses_answers_empty():

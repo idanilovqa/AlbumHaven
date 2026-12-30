@@ -130,12 +130,19 @@
   }
   // The end of a path that fits, cut at its start before a whole character (a grapheme) and led by "…" as text:
   // the path keeps its own order, brackets and direction. `fits` says whether a candidate fits its line.
-  const graphemes = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
-    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+  // The segmenter is made for the first path that is cut: making one takes over 10 ms, too long for the page's start.
+  let graphemes;
+  function splitCharacters(value) {
+    if (graphemes === undefined) {
+      graphemes = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'
+        ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+    }
+    return graphemes ? Array.from(graphemes.segment(value), part => part.segment) : Array.from(value);
+  }
   function cutPathStart(text, fits) {
     const value = String(text || '');
     if (fits(value)) return value;
-    const characters = graphemes ? Array.from(graphemes.segment(value), part => part.segment) : Array.from(value);
+    const characters = splitCharacters(value);
     let low = 1;
     let high = characters.length;
     while (low < high) {

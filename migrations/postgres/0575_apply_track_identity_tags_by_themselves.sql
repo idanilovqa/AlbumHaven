@@ -30,7 +30,8 @@ begin
 end $$;
 
 -- Albums worked out before their tags were compared by themselves are worked out once more, in the background after new
--- and changed ones, from what is stored; the one-time pass counts them. A database without any keeps its pass as it is.
+-- and changed ones, from what is stored; the one-time pass counts them, also for a library made after 0560, which has no
+-- count yet. A library without any such album keeps its pass as it is.
 with again as (
   update library.track_identity_albums queue
   set due_at = now(), in_backfill = true, failure_count = 0, request_number = queue.request_number + 1
@@ -42,7 +43,8 @@ with again as (
 ), counted as (
   select library_id, count(*)::integer as albums from again group by library_id
 )
-update library.track_identity_backfill backfill
-set total = counted.albums + case when backfill.completed_at is null then backfill.total - backfill.checked else 0 end,
-    checked = 0, started_at = now(), completed_at = null
-from counted where counted.library_id = backfill.library_id;
+insert into library.track_identity_backfill as backfill (library_id, total)
+select library_id, albums from counted
+on conflict (library_id) do update
+set total = excluded.total + case when backfill.completed_at is null then backfill.total - backfill.checked else 0 end,
+    checked = 0, started_at = now(), completed_at = null;

@@ -321,7 +321,8 @@ def test_live_a_save_and_a_decision_of_many_that_meet_both_end(watcher_repair_in
     (library,) = _run(fixture, "select library_id from library.local_tracks where id = %s", (track,))
     params = {"library_id": library["library_id"], "track_id": track, "state": "certain", "artist": "Copper Tide",
               "title": "Harbuor Glass", "album": "", "observed_at": NOW, "fields": ["artist"], "states": ["certain"],
-              "current_values": ["old artist"], "proposed_values": ["another artist"]}
+              "current_values": ["old artist"], "proposed_values": ["another artist"],
+              "held": '{"artist": "old artist", "title": "old title"}'}
     decided = []
     save = isolatedPostgres._connect(fixture.setup_url)
     try:

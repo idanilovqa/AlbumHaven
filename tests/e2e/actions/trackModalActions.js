@@ -157,9 +157,8 @@ export class TrackModalActions {
 
   // The release type and every genre of the header (its pill list keeps them all, shown or behind its "…").
   async readReleaseTypeAndGenres() {
-    const { headerGenreList, headerReleaseType } = this.trackModal;
-    const genres = await headerGenreList.count() ? await headerGenreList.first().getAttribute('data-metadata-pill-values') : '[]';
-    return { releaseType: String(await headerReleaseType.first().textContent() || '').trim(), genres: JSON.parse(genres || '[]') };
+    const { headerGenrePills, headerReleaseType } = this.trackModal;
+    return { releaseType: String(await headerReleaseType.first().textContent() || '').trim(), genres: await headerGenrePills.allInnerTexts() };
   }
 
   // The release pages under the album art: each link's label and address.

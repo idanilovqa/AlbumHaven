@@ -1748,6 +1748,18 @@ for (const [name, viewport] of VIEWPORTS) {
     expect(Math.min(...opened), 'every kind shows its first rows').toBeGreaterThan(0);
     expect(opened.reduce((sum, count) => sum + count, 0), `${opened}`).toBeLessThanOrEqual(200);
 
+    // Drawn anew, as when Settings opens again: the page is laid out a few times in all. Kind by kind it was three times
+    // for each: its sample row, its place, and its place again once its rows were in.
+    const session = await page.context().newCDPSession(page);
+    await session.send('Performance.enable');
+    const layouts = async () => (await session.send('Performance.getMetrics')).metrics.find(({ name }) => name === 'LayoutCount').value;
+    const before = await layouts();
+    await page.evaluate(() => { editsQueue.drawn = null; renderUtilityEditsQueue(); });
+    const drawn = await layouts() - before;
+    await session.detach();
+    expect(await mounted(), 'the same rows are drawn').toEqual(opened);
+    expect(drawn, 'layouts of the page while twelve kinds are drawn').toBeLessThanOrEqual(10);
+
     // Down through three kinds, half a screen a frame.
     const scrolled = await page.evaluate(async () => {
       const end = document.querySelectorAll('[data-edits-queue-kind-group]')[3].getBoundingClientRect().top;

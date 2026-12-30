@@ -14,9 +14,9 @@ GROUP = "c6d7e8f9-0a1b-4c2d-8e3f-0123456789cd"
 RELEASE = "d7e8f9a0-1b2c-4d3e-8f4a-0123456789cd"
 
 
-def _seed_matched_album(fixture, decision_source):
+def _seed_matched_album(fixture, decision_source, titles=("Lantern", "Tidewater", "Copper Sky")):
     entries = {}
-    for number, title in enumerate(("Lantern", "Tidewater", "Copper Sky"), start=1):
+    for number, title in enumerate(titles, start=1):
         entry = fixture.entry(f"Brackenfold Choir/2003 - Signal Atlas/{number:02d}. {title}.flac",
                               artist="Brackenfold Choir", album="Signal Atlas")
         entry.update(album_artist="Brackenfold Choir", title=title, track_number=number)
@@ -237,6 +237,36 @@ def test_live_a_new_artist_on_every_song_costs_the_save_no_statement_and_the_com
     assert (one[0], every[0]) == (1, 1), "the save reads the answer, as it does for a save of no song's artist"
     assert (one[2], every[2]) == (1, 3)
     assert every[1] == one[1]
+
+
+def test_live_an_answer_reads_the_album_s_songs_once_however_many_were_edited(watcher_repair_inventory):
+    from music_app.services.musicbrainz_tag_edit_choice import _CHOICE_SQL, _SONG_CHOICE_SQL
+
+    fixture, songs = watcher_repair_inventory, 40
+    entries, album_key = _seed_matched_album(fixture, "automatic", [f"Song {n}" for n in range(1, songs + 1)])
+
+    def answered(sql, choice, **values):
+        """The albums the statement finds, and how many songs and releases it reads for them."""
+        params = {"intent_id": _prepared_intent(fixture, entries, sorted(entries), choice, **values)}
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            albums = connection.execute(sql, params).fetchone()["albums"]
+            plan = connection.execute("explain (analyze, format json) " + sql, params).fetchone()["QUERY PLAN"][0]["Plan"]
+
+        def rows(node, table):
+            own = node["Actual Rows"] * node["Actual Loops"] if node.get("Relation Name") == table else 0
+            return own + sum(rows(child, table) for child in node.get("Plans", ()))
+
+        return [album["album_key"] for album in albums], rows(plan, "local_tracks"), rows(plan, "musicbrainz_releases")
+
+    for sql, choice, values in ((_CHOICE_SQL, "continue", {"album": "Northern Rooms"}),
+                                (_CHOICE_SQL, "unlink", {"artist": "Lumo Duo"}),
+                                (_SONG_CHOICE_SQL, "continue", {"album": "Northern Rooms", "artist": "Lumo Duo"})):
+        found, read, releases = answered(sql, choice, **values)
+        assert (found, releases) == ([album_key], 1)
+        assert read <= 2 * songs, "the edited songs, and the album's songs once"
+    # Nothing of the album is kept for a save of its songs' artist: no release is read.
+    found, _read, releases = answered(_CHOICE_SQL, "continue", artist="Lumo Duo")
+    assert (found, releases) == ([], 0)
 
 
 def _credit_the_songs(fixture):

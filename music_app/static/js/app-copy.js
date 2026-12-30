@@ -11,8 +11,9 @@
 // account is signed in: another account, or none, deletes the copy and loads the page again; no
 // answer makes the copy read-only, with every write hidden, until one comes. Its notice shows only
 // when the server cannot be reached: the device offline ("Offline"), or, online, a check that fails
-// to connect, a gateway failure, or no answer for NO_ANSWER_MS twice in a row ("Server unavailable";
-// owner, 2026-12-06). Never for a slow answer or the server's own 5xx. Each answer lets the runtime
+// to connect, a gateway failure, or no answer for NO_ANSWER_MS twice in a row, while /health gets no
+// answer either ("Server unavailable"; owner, 2026-12-06). Never while the server answers anything,
+// its own 5xx included. Each answer lets the runtime
 // bring the view up to date in place (onServerAnswer). In every tab, however it started, the notice
 // also follows the runtime's reachability (setServerUnreachable).
 (function appCopy(root) {
@@ -20,12 +21,16 @@
 
   const WORKER_URL = '/app-copy-worker.js';
   const ACCOUNT_URL = '/app-copy/account';
+  const HEALTH_URL = '/health';
   const WEB_WORKER_URL = `${WORKER_URL}?mode=web`;
   // While the server cannot be reached, it is asked again every few seconds, each check given up
   // after NO_ANSWER_MS, the runtime's one threshold for no answer (pending-projection-fetch.js), so a
   // tunnel holding the request never stalls the return.
   const RETRY_DELAY_MS = 2500;
   const NO_ANSWER_MS = 10000;
+  // How long /health has when it is asked only after the account check failed, as the runtime's
+  // confirming check (CONFIRM_CHECK_MS).
+  const CONFIRM_CHECK_MS = 2000;
   const WEB_SAVE_INTERVAL_MS = 10 * 60 * 1000;
   // How long the server must stay unreachable before the line shows: a brief network drop, which
   // playback and loading ride out, never flashes it.
@@ -49,6 +54,7 @@
     // The server gave no answer at all within the worker's wait, so it is unreachable already.
     const unanswered = startedFromCopy && marker.getAttribute('data-unanswered') === '1';
     const answerListeners = [];
+    let tellRuntime = null;
     let shell = null;
     let readOnly = false;
     // The runtime's one reachability state: a failed request or probe, a silent playback socket, or
@@ -59,6 +65,8 @@
     let lastCheckSilent = false;
     let answered = false;
     let retryTimer = 0;
+    // The account check on its way; a newer one takes its place.
+    let accountCheck = null;
     // The device came back online while the line showed. Until a check made since then gets through
     // or fails, the line keeps its words: coming online says nothing about the server (run
     // 51309807004: the line said "Can't reach the server" for a moment while the server answered).
@@ -118,6 +126,11 @@
       notice.hidden = !on;
     }
 
+    function isNoticeShown() {
+      const notice = document.getElementById('app-copy-offline-notice');
+      return Boolean(notice) && !notice.hidden;
+    }
+
     function wordNotice(notice = document.getElementById('app-copy-offline-notice')) {
       if (!notice?.setAttribute) return;
       if (reconnecting && navigator.onLine !== false) return;
@@ -132,8 +145,9 @@
 
     // The server is unreachable or answers again, in any tab: the line follows. A short drop never
     // shows it: only a server still unreachable after OFFLINE_NOTICE_GRACE_MS does, and an answer
-    // takes it away at once. A page started from the copy keeps it, and stays read-only, until its
-    // own account check is answered.
+    // takes it away at once. A page started from the copy stays read-only until its own account
+    // check is answered, so it asks again at once: the check from before the answer can hang on, and
+    // the next would come only after it and RETRY_DELAY_MS.
     function setServerUnreachable(on) {
       if (serverUnreachable === on) return;
       serverUnreachable = on;
@@ -144,7 +158,28 @@
           noticeTimer = 0;
           if (serverUnreachable) showNotice(true);
         }, OFFLINE_NOTICE_GRACE_MS);
-      } else if (!startedFromCopy || answered) showNotice(false);
+      } else endNotice();
+    }
+
+    function endNotice() {
+      showNotice(false);
+      if (startedFromCopy && !answered) void confirmAccount();
+    }
+
+    // Any answer the runtime got from the server ends a line it did not ask for itself: the one a copy
+    // starts with, or an account check's.
+    function serverAnswered() {
+      if (navigator.onLine !== false && isNoticeShown()) endNotice();
+    }
+
+    // An answer to this script's own checks: the line goes, one still to come is called off, and the
+    // runtime learns it too, whose own check can still hang from before.
+    function ownCheckAnswered() {
+      clearTimeout(noticeTimer);
+      noticeTimer = 0;
+      serverUnreachable = false;
+      showNotice(false);
+      tellRuntime?.();
     }
 
     // What a check found that went out at reconnect number [sentAt] (reconnects() when it was sent):
@@ -167,37 +202,75 @@
       capabilities()?.setReadOnly?.(on);
     }
 
-    async function confirmAccount() {
+    // Whether the server answers at all, however the account check beside this fares.
+    async function serverAnswers(signal) {
+      try {
+        return !isGatewayFailure(await fetch(HEALTH_URL, { cache: 'no-store', headers: { Accept: 'application/json' }, signal }));
+      } catch (_error) {
+        return false;
+      }
+    }
+
+    async function confirmAccount(isRetry = false) {
       clearTimeout(retryTimer);
+      accountCheck?.abort();
       const sentAt = navigator.onLine !== false ? onlineCount : -1;
       const controller = new AbortController();
+      accountCheck = controller;
       let timedOut = false;
-      const giveUp = setTimeout(() => { timedOut = true; controller.abort(); }, NO_ANSWER_MS);
-      let response;
-      let unreachable = false;
+      let giveUp = setTimeout(() => { timedOut = true; controller.abort(); }, NO_ANSWER_MS);
+      // While the line shows, asking again is one request: whether the server answers at all. Its answer
+      // ends the line without waiting for the account, which is asked for then.
+      if (isRetry && isNoticeShown()) {
+        const answers = await serverAnswers(controller.signal);
+        clearTimeout(giveUp);
+        if (accountCheck !== controller) return;
+        lastCheckSilent = !answers && timedOut;
+        if (answers) {
+          ownCheckAnswered();
+          await confirmAccount();
+          return;
+        }
+        serverCheckSinceOnline(timedOut ? 'silent' : 'down', sentAt);
+        retryTimer = setTimeout(() => confirmAccount(true), RETRY_DELAY_MS);
+        return;
+      }
+      // The page starts with the line, or this check would show it after a silent one: /health is asked too.
+      const health = lastCheckSilent || isNoticeShown() ? serverAnswers(controller.signal) : null;
+      void health?.then((answers) => { if (answers && accountCheck === controller) ownCheckAnswered(); });
+      let response = null;
       try {
         response = await fetch(ACCOUNT_URL, {
           credentials: 'same-origin', cache: 'no-store', redirect: 'manual', headers: { Accept: 'application/json' },
           signal: controller.signal,
         });
-        unreachable = isGatewayFailure(response);
       } catch (_error) {
-        response = null;
-        // No answer for NO_ANSWER_MS counts once the next check gets none either.
-        unreachable = !timedOut || lastCheckSilent;
-      } finally {
-        clearTimeout(giveUp);
+        // No answer: told apart below.
       }
-      lastCheckSilent = timedOut;
-      if (!response || isGatewayFailure(response)) serverCheckSinceOnline(timedOut ? 'silent' : 'down', sentAt);
+      const silent = !response && timedOut;
+      const failed = !response || isGatewayFailure(response);
+      // No answer for NO_ANSWER_MS counts once the next check gets none either; any failure only when
+      // /health fails too.
+      const counts = failed && (!silent || lastCheckSilent);
+      if (!health) {
+        clearTimeout(giveUp);
+        if (counts) giveUp = setTimeout(() => controller.abort(), CONFIRM_CHECK_MS);
+      }
+      const unreachable = counts && !await (health ?? serverAnswers(controller.signal));
+      clearTimeout(giveUp);
+      if (accountCheck !== controller) return;
+      lastCheckSilent = silent;
+      if (!failed || (counts && !unreachable)) ownCheckAnswered();
+      else serverCheckSinceOnline(silent ? 'silent' : 'down', sentAt);
       if (!response || response.status >= 500) {
         // Unconfirmed, the copy stays read-only and asks again; only an unreachable server shows the line.
         setReadOnly(true);
         if (unreachable || navigator.onLine === false) showNotice(true);
-        retryTimer = setTimeout(confirmAccount, RETRY_DELAY_MS);
+        retryTimer = setTimeout(() => confirmAccount(true), RETRY_DELAY_MS);
         return;
       }
       const account = response.ok ? (await response.json().catch(() => null))?.account : null;
+      if (accountCheck !== controller) return;
       if (account !== copyAccount) {
         await leaveCopy();
         return;
@@ -286,7 +359,8 @@
     }
 
     return { startedFromCopy, viewMissing, isReadOnly: () => readOnly, adoptShell, forget, forgetCovers, onServerAnswer,
-      setServerUnreachable, serverCheckSinceOnline, reconnects: () => onlineCount };
+      onOwnCheckAnswered: (listener) => { tellRuntime = listener; },
+      setServerUnreachable, serverAnswered, serverCheckSinceOnline, reconnects: () => onlineCount };
   }
 
   if (typeof module === 'object' && module.exports) module.exports = { createAppCopyClient };

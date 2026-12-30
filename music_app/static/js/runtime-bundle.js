@@ -2311,7 +2311,11 @@ function tellAppCopyReachability(unreachable) {
 }
 
 function noteServerReachable() {
-  if (!serverReachability.unreachable) return;
+  if (!serverReachability.unreachable) {
+
+    if (typeof window !== 'undefined') window.AlbumHavenAppCopy?.serverAnswered?.();
+    return;
+  }
   serverReachability.unreachable = false;
   tellAppCopyReachability(false);
 
@@ -2348,6 +2352,8 @@ function noteServerUnreachable() {
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('offline', () => noteServerUnreachable());
 }
+
+if (typeof window !== 'undefined') window.AlbumHavenAppCopy?.onOwnCheckAnswered?.(noteServerReachable);
 
 function scheduleReachabilityProbe() {
   clearTimeout(serverReachability.timer);

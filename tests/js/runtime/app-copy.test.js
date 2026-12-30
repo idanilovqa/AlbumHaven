@@ -185,7 +185,7 @@ test('IAR-005: unreachable, the copy is read-only with its notice until the serv
   // after the one 10 s no-answer threshold (owner, 2026-12-06). The next one that succeeds needs
   // no reload.
   await timers.at(-1).callback();
-  const retries = timers.filter(timer => timer.delay !== 10000).map(timer => timer.delay);
+  const retries = timers.filter(timer => ![10000, 2000].includes(timer.delay)).map(timer => timer.delay);
   assert.deepEqual(retries, [2500, 2500]);
   assert.ok(timers.some(timer => timer.delay === 10000), 'each check has a 10 s limit');
   online = true;
@@ -228,6 +228,72 @@ for (const [name, answer, offline] of [
   });
 }
 
+test('an account check that fails while the server answers its health check never shows the line, and ends one', async () => {
+  let failure = async () => { throw new TypeError('Failed to fetch'); };
+  let healthy = true;
+  const { client, notice, timers, settle } = setup({
+    androidShell: false, marker: 'cache',
+    answer: url => (url === '/health' && healthy ? { ok: true, status: 200, type: 'basic' } : failure()),
+  });
+  const again = async () => { await timers.filter(({ delay }) => delay === 2500).at(-1).callback(); await settle(); };
+  await settle();
+  assert.equal(notice.hidden, true, 'one dropped request is not the server unavailable');
+  assert.equal(client.isReadOnly(), true);
+  healthy = false;
+  await again();
+  assert.equal(notice.hidden, false, 'both fail');
+  healthy = true;
+  await again();
+  assert.equal(notice.hidden, true);
+  healthy = false;
+  await again();
+  assert.equal(notice.hidden, false);
+  failure = async () => ({ ok: false, status: 503, type: 'basic', headers: jsonHeaders });
+  await again();
+  assert.equal(notice.hidden, true, "the server's own 503 is an answer");
+  assert.equal(client.isReadOnly(), true);
+});
+
+test('a repeated check that finds the server answering asks for the account at once', async () => {
+  let up = false;
+  const { client, env, notice, timers, settle } = setup({
+    androidShell: false, marker: 'cache',
+    answer: async () => {
+      if (!up) throw new TypeError('Failed to fetch');
+      return { ok: true, status: 200, type: 'basic', json: async () => ({ account: 'acct-a' }) };
+    },
+  });
+  await settle();
+  assert.equal(notice.hidden, false);
+  up = true;
+  const before = env.probes;
+  await timers.filter(({ delay }) => delay === 2500).at(-1).callback();
+  assert.equal(notice.hidden, true);
+  assert.equal(client.isReadOnly(), false, 'the account answered too');
+  assert.equal(env.probes - before, 2, 'one /health request, one account check');
+});
+
+test('an account check that keeps failing on an answering server is asked again every 2.5 s, never in a loop', async () => {
+  const { client, env, notice, timers, settle } = setup({
+    androidShell: false, marker: 'cache',
+    answer: async (url) => {
+      if (url === '/health') return { ok: true, status: 200, type: 'basic' };
+      throw new TypeError('Failed to fetch');
+    },
+  });
+  await settle();
+  for (let retry = 0; retry < 10; retry += 1) {
+    const sent = env.probes;
+    const retries = timers.filter(({ delay }) => delay === 2500).length;
+    await timers.filter(({ delay }) => delay === 2500).at(-1).callback();
+    await settle();
+    assert.equal(env.probes - sent, 2, 'the account check, and /health once to tell why it failed');
+    assert.equal(timers.filter(({ delay }) => delay === 2500).length - retries, 1, 'one next retry');
+    assert.equal(notice.hidden, true, 'the server answers: no line');
+  }
+  assert.equal(client.isReadOnly(), true, 'changes stay off until the account answers');
+});
+
 // Owner (2026-12-06): no answer for 10 s, confirmed by the next check getting none either, is the
 // server unavailable; one check with no answer is not.
 test('an account check with no answer for 10 s shows the line only once the next check gets none either', async () => {
@@ -242,7 +308,8 @@ test('an account check with no answer for 10 s shows the line only once the next
     assert.ok(limit, 'the check has a 10 s limit');
     limit.callback();
     assert.equal(env.lastProbe.options.signal.aborted, true);
-    rejects.at(-1)(new DOMException('The operation was aborted.', 'AbortError'));
+    // The account check's, and beside the second one /health's.
+    rejects.splice(0).forEach(reject => reject(new DOMException('The operation was aborted.', 'AbortError')));
     await settle();
   };
   await giveUp();
@@ -435,13 +502,14 @@ test('bounded interaction: an unreachable copy retries one account check per tic
       const before = probes.length;
       const scheduled = timers.length;
       const metrics = await counter.measure(async () => {
+        // While the line shows, each asks only whether the server answers at all; the account comes then.
         for (let retry = 0; retry < 10; retry += 1) await timers.at(-1).callback();
         counter.count('timers', timers.length - scheduled);
       });
       assert.equal(client.isReadOnly(), true);
       assert.deepEqual(env.readOnlyCalls, [false, true], 'the read-only state is set once, not per retry');
       assert.equal(timers.filter(timer => timer.delay !== 10000).at(-1).delay, 2500, 'retries stay at 2.5 s, never a growing wait');
-      assert.equal(env.lastProbe.url, '/app-copy/account');
+      assert.equal(env.lastProbe.url, '/health');
       assert.equal(session.reconciled, 0);
       return { requests: probes.slice(before), metrics };
     },
@@ -514,14 +582,38 @@ test('a page loaded online shows the Offline line once the server stays unreacha
   assert.equal(notice.hidden, true, 'an answer takes it away at once');
 });
 
-test('a page started from the copy keeps its line after the server answers until its account check does', async () => {
-  const { client, notice, timers } = setup({ marker: 'cache', answer: () => new Promise(() => {}) });
+// The line is for a server that cannot be reached: once it answers, the line goes though the account
+// check may still be slow, and that check is asked anew at once.
+test('a page started from the copy drops its line as the server answers and asks for its account again, still read-only', async () => {
+  const { client, env, notice, timers } = setup({ androidShell: false, marker: 'cache', answer: () => new Promise(() => {}) });
 
   client.setServerUnreachable(true);
   timers.filter(({ delay }) => delay === 10000).at(-1).callback();
   client.setServerUnreachable(false);
 
-  assert.equal(notice.hidden, false, 'its own account check is still on its way');
+  assert.equal(notice.hidden, true);
+  assert.equal(client.isReadOnly(), true, 'writes wait for the account');
+  assert.equal(env.probes, 2, 'one new account check');
+  assert.equal(env.lastProbe.url, '/app-copy/account');
+});
+
+test('an account check replaced by a newer one says nothing, whatever it brings', async () => {
+  const answers = [];
+  const { client, env, settle } = setup({
+    androidShell: false, marker: 'cache', answer: () => new Promise((resolve) => { answers.push(resolve); }),
+  });
+  let reconciled = 0;
+  client.onServerAnswer(() => { reconciled += 1; });
+  client.setServerUnreachable(true);
+  client.setServerUnreachable(false);
+  const answer = account => ({ ok: true, status: 200, type: 'basic', json: async () => ({ account }) });
+  answers[0](answer('acct-b'));
+  await settle();
+  assert.equal(env.reloads, 0, 'the older answer is not acted on');
+  answers[1](answer('acct-a'));
+  await settle();
+  assert.equal(reconciled, 1);
+  assert.equal(client.isReadOnly(), false);
 });
 
 // Owner (2026-12-06): "it would be better if message can distinguish between server is unavailable

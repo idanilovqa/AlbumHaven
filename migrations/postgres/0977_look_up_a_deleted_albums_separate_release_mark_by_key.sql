@@ -1,7 +1,8 @@
 -- depends on: 0431_retire_leftover_library_rows.sql
 -- Deleting an album row deletes the marks keyed by its album key (0431). The clean-up of its separate-release mark
--- read every album of the library, whether a mark existed or not: about 9 ms for each deletion in a library of
--- 14,700 albums. The mark is now looked for first, by its key, and other albums are read only when there is one.
+-- joined the marks and the albums in one statement. A session keeps the plan it makes first, and in some sessions
+-- that plan read every album of the library at each deletion, whether a mark existed or not: about 9 ms among 14,700
+-- albums. The mark is now looked for first, by its key, and other albums are read only when there is one.
 --
 -- What is deleted stays the same, and no stored row changes.
 --

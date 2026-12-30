@@ -880,6 +880,20 @@ def test_the_last_relation_mark_function_keeps_the_series_mark_and_the_repeated_
     assert series < skip < body.index("update library.local_relation_dirty_albums dirty")
 
 
+def test_a_deleted_album_reads_other_albums_for_its_separate_release_mark_only_when_there_is_one():
+    """0977 replaces 0431's function. Joined in one statement, some sessions read every album before the marks."""
+    definition = "create or replace function library.delete_retired_album_key_rows("
+    last = [path for path in sorted(MIGRATIONS_DIR.glob("*.sql"))
+            if definition in path.read_text(encoding="utf-8")][-1]
+    body = " ".join(last.read_text(encoding="utf-8").split(definition, 1)[1].split())
+
+    asked = body.index("if exists (select 1 from retired_album_rows as retired join library.separate_releases")
+    assert asked < body.index("then delete from library.separate_releases") < body.index("end if;")
+    tables = ("ops.cover_lookup_tasks as outcomes", "ops.cover_lookup_tasks as notifications",
+              "library.manual_versions", "library.ignored_versions")
+    assert all(f"delete from {table}" in body[:asked] for table in tables)
+
+
 def test_other_edition_migration_adds_the_outcome_its_edition_tracks_and_a_refresh_mark():
     sql = (MIGRATIONS_DIR / "0437_add_musicbrainz_other_edition_leftovers.sql").read_text(encoding="utf-8")
 

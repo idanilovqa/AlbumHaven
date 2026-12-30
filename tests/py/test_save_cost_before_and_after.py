@@ -14,14 +14,14 @@ from pathlib import Path
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 
 # The released version, and this line before the save works out each path once.
-SIDES = {"released": "3d3d92ce1ad25a30934776dc7482217a9cc78a5a", "earlier": "d4881a017b80030339176b32ae0e74d7b03709c8"}
+SIDES = {"released": "3d3d92ce1ad25a30934776dc7482217a9cc78a5a"}
 OUT = "SAVE_COST_OUT"
 NOW = datetime(2026, 12, 28, tzinfo=timezone.utc)
-SIZES = {"12 songs": 12, "150 songs": 150}
+SIZES = {"12 songs": 12}
 ROUNDS, WARM = 3, 1
 # Every order of the three sides once: each side is first, second and third equally often.
-ORDERS = (("released", "earlier", "now"), ("now", "earlier", "released"), ("earlier", "now", "released"),
-          ("released", "now", "earlier"), ("now", "released", "earlier"), ("earlier", "released", "now")) * 2
+ORDERS = (("released", "now"),) * 3
+TEXT = "SAVE_COST_RELEASED_TEXT"
 PLANS = "SAVE_COST_PLANS"
 SAVES = {"album renamed, no answer": ("all", {"album": "Copper Morning"}, None),
          "artist of all, continue": ("all", {"artist": "Lumo Duo"}, "continue")}
@@ -37,7 +37,7 @@ def test_a_save_and_an_approval_before_and_after(tmp_path):
                      ["-C", str(places[side]), "-c", "core.longpaths=true", "checkout", "-q", "--detach", sha]):
             subprocess.run(["git", *step], check=True, timeout=600)
         (places[side] / "tests" / "py" / Path(__file__).name).write_bytes(Path(__file__).read_bytes())
-    found = {side: [] for side in ("released", "earlier", "now")}
+    found = {side: [] for side in ("released", "now")}
     renames = {side: [] for side in found}
     for turn, side in enumerate(side for order in ORDERS for side in order):
         out = tmp_path / f"{turn}.jsonl"
@@ -45,7 +45,7 @@ def test_a_save_and_an_approval_before_and_after(tmp_path):
         run = subprocess.run(
             [sys.executable, "-m", "pytest", f"tests/py/{Path(__file__).name}::test_one_run", "-q", "-x",
              f"--basetemp={tmp_path / f'run{turn}'}"],
-            cwd=places[side], env={**os.environ, OUT: str(out), PLANS: "on" if turn >= 3 * (len(ORDERS) - 1) else ""}, timeout=2400,
+            cwd=places[side], env={**os.environ, OUT: str(out), PLANS: "", TEXT: str(tmp_path / "released-text.json")}, timeout=2400,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
         assert run.returncode == 0, f"{side}, turn {turn}:\n{run.stdout[-9000:]}"
         found[side].append({row["case"]: row for row in map(json.loads, out.read_text(encoding="utf-8").splitlines())})
@@ -54,6 +54,10 @@ def test_a_save_and_an_approval_before_and_after(tmp_path):
             _say(f"PASS {turn} {side} | {case} | {row['statements']} statements, {statistics.median(row['ms']):.1f} ms"
                  f" | {row['note']}")
         renames[side].append(json.loads(Path(f"{out}.renames").read_text(encoding="utf-8")))
+        for name, ms in renames[side][-1]["first"][:25]:
+            _say(f"FIRST {side}, turn {turn} | {name} {ms:.1f} ms")
+        for name, taken in renames[side][-1]["read"].items():
+            _say(f"READ {side}, turn {turn} | {name} | {statistics.median(taken):.2f} ms [{min(taken):.2f} to {max(taken):.2f}]")
         if Path(f"{out}.plans").exists():
             for line in Path(f"{out}.plans").read_text(encoding="utf-8").splitlines():
                 _say(f"PLAN {side} | {line}")
@@ -159,7 +163,7 @@ def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
     from tests.e2e.support import isolatedPostgres
     from tests.py.test_edits_always_save_postgres import _hold_background_owners
 
-    counted, planned = {"n": 0, "texts": {}}, {"case": None, "busy": False, "lines": [], "keys": []}
+    counted, planned = {"n": 0, "texts": {}}, {"case": None, "busy": False, "lines": [], "keys": [], "first": [], "text": None}
 
     def plan(cursor, args):
         """The statement's plan with its real times, taken back before the statement itself runs."""
@@ -173,6 +177,10 @@ def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
                 row = cursor.connection.execute("explain (analyze, format json) " + args[0], *args[1:2]).fetchone()
                 document = (row["QUERY PLAN"] if isinstance(row, dict) else row[0])[0]
             if name == "persist":
+                planned["first"] = planned["first"] or sorted(
+                    ((one["Trigger Name"] if not one["Trigger Name"].startswith("RI_") else f"key check on {one['Relation']}",
+                      one["Time"]) for one in document["Triggers"]), key=lambda one: -one[1])
+                planned["text"] = planned["text"] or (args[0], args[1])
                 keys, others = ([one["Time"] for one in document["Triggers"] if one["Trigger Name"].startswith("RI_") is wanted]
                                 for wanted in (True, False))
                 planned["keys"].append((len(keys), sum(keys), sum(others), document["Planning Time"], document["Execution Time"]))
@@ -302,8 +310,41 @@ def test_one_run(watcher_repair_inventory, monkeypatch):  # noqa: F811
     taken = renamed_in_a_new_session(False)
     renamed_in_a_new_session(True)
     planned["lines"].clear()
+
+    def read_times():
+        """How long the server takes to read the main statement, without planning or running it: this code's text, that
+        text without each part it gained, and the released text on this database."""
+        from psycopg._queries import PostgresQuery
+        from psycopg.adapt import Transformer
+
+        text, params = planned["text"]
+        texts, kept = {"own text": text}, Path(os.environ[TEXT])
+        if MusicBrainzCorrectionService is None:
+            kept.write_text(json.dumps(text), encoding="utf-8")
+        else:
+            texts["the released text here"] = json.loads(kept.read_text(encoding="utf-8"))
+            a, b = text.index("-- What tells whether a move can touch"), text.index("as source_kept_together,")
+            texts["without the keep-together columns"] = text[:a] + text[b + len("as source_kept_together,"):]
+            a = text.index("and case when library.local_album_featured_artists.metadata ? 'filed_by_choice'")
+            b = text.index("validated_source_album.artist_id end", a) + len("validated_source_album.artist_id end")
+            texts["without the filed-by-choice rule"] = text[:a] + text[b:]
+        taken = {name: [] for name in texts}
+        for number in range(23):
+            for name, one_text in texts.items():
+                query = PostgresQuery(Transformer(setup))
+                query.convert(one_text, params)
+                begun = time.perf_counter()
+                result = setup.pgconn.prepare(b"read", query.query, query.types)
+                spent = 1000 * (time.perf_counter() - begun)
+                assert not result.error_message, (name, result.error_message)
+                setup.execute("deallocate read")
+                if number > 2:
+                    taken[name].append(spent)
+        setup.rollback()
+        return taken
+
     with open(f"{os.environ[OUT]}.renames", "w", encoding="utf-8") as out:
-        json.dump({"ms": taken, "keys": planned["keys"][:10]}, out)
+        json.dump({"ms": taken, "keys": planned["keys"][:10], "first": planned["first"], "read": read_times()}, out)
     match(f"Harbour {min(SIZES.values())}", f"Band Harbour {min(SIZES.values())}", 1, min(SIZES.values()))
     if MusicBrainzCorrectionService is not None:
         repository.refresh()

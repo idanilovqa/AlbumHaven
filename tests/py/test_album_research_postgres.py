@@ -33,8 +33,10 @@ from music_app.services.album_page_copies_postgres import AlbumPageCopyStore
 from music_app.services.album_page_requests_postgres import AlbumPageRequests
 from music_app.services.album_web_page import AlbumWebPageRepository
 from music_app.services.musicbrainz_album_discogs_lookup_postgres import SEARCH_VERSION
+from music_app.services.musicbrainz_correction_decision_runs import MusicBrainzCorrectionDecisionRuns
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_VERSION
+from music_app.services.musicbrainz_release_identity_postgres import last_scoped
 from music_app.services.musicbrainz_problem_labels import LABEL_PARAMETERS, album_labels_column, edition_details
 from music_app.services.waited_connections import waited_connection
 from tests.e2e.support import isolatedPostgres
@@ -46,7 +48,8 @@ from tests.py.test_musicbrainz_release_identity_postgres import _album_labels
 NOW = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
 RELEASE = "00000000-0000-4000-8000-0000000000c1"
 GROUP = "00000000-0000-4000-8000-0000000000b1"
-NEWEST = RELEASE_MATCHER_VERSION  # It checks again only what the version before it was not certain of.
+NEWEST = RELEASE_MATCHER_VERSION
+UNCERTAIN = last_scoped("uncertain")  # This version checked again only what the ones before it were not certain of.
 PAGE = {"url": "https://www.progarchives.com/album", "site": "progarchives.com", "title": "Amber Cedar", "artist": "Amberline",
         "year": 1993, "label": "Fixture Records", "lineup": [{"name": "A. Player", "role": "bass", "written": "Bass"}], "proves_album": True,
         "names_tracks": False, "match_kind": "exact", "difference": 0, "match_note": None, "cuts": [], "file_count": 2,
@@ -142,6 +145,17 @@ def _look_up(database, album, release_id=None):
                            " searched_signature, observed_at, search_version) values (%s, %s, %s, %s, 's', %s, %s) on conflict (library_id, album_key) do update"
                            " set state = excluded.state, discogs_release_id = excluded.discogs_release_id",
                            (database.library_id, album.key, "found" if release_id else "not_found", release_id, NOW, SEARCH_VERSION))
+
+
+@pytest.mark.parametrize("title, waits_for", [("Amber Cedar", None), ("Amber Cedar 2", "discogs")])
+def test_an_album_waits_only_for_a_discogs_answer_that_is_asked_for_again(database, album, title, waits_for):
+    """The newest search asks again only for a title that names a part."""
+    _decide(database, album)
+    _look_up(database, album)
+    with database.setup() as connection:
+        connection.execute("update library.local_albums set title = %s where id = %s", (title, album.id))
+        connection.execute("update library.local_album_discogs_lookups set search_version = 4 where album_key = %s", (album.key,))
+    assert database.research.album(database.library_id, album.key)["waits_for"] == waits_for
 
 
 def _forget_look_up(database, album):
@@ -357,23 +371,169 @@ def test_a_proposed_release_waits_in_the_edits_queue_and_leaves_it_with_its_answ
     page = corrections.album_write(album_key=album.key, picked=False)
     assert page["rows"] == []  # Nothing is written before it is approved.
 
-    # A release found by sound waits beside it under the same field: each row keeps its own note.
+    # A release found by sound is stored under the same field, and listed once the proven one is refused: each row
+    # keeps its own note.
+    _found_by_sound(database, album)
+    corrections.refresh(album_ids=[album.id])
+    assert sorted(row["kind"] for row in rows()) == ["research_release", "sound_release"]
+    waiting = _release_rows(corrections, album)
+    assert list(waiting) == ["research_release"]
+    assert waiting["research_release"]["research"]["reason"] == "Every length agrees." and not waiting["research_release"].get("sound")
+    _decide_row(corrections, album, "research_release", "undone")
+    waiting = _release_rows(corrections, album)
+    assert list(waiting) == ["sound_release"]
+    assert not waiting["sound_release"].get("research") and waiting["sound_release"]["sound"]["title"] == "Amber Cedar"
+
+    _decide(database, album, "release", release=RELEASE, group=GROUP)
+    corrections.refresh(album_ids=[album.id])
+    assert not [row for row in rows() if row["field"] == "release"]
+
+
+PROVEN, OTHER_GROUP = "00000000-0000-4000-8000-0000000000c7", "00000000-0000-4000-8000-0000000000b7"
+
+
+def _found_by_sound(database, album):
     with database.runtime() as connection:
         connection.execute(
             "insert into library.sound_lookups (library_id, album_key, result, release_group_mbid, release_group_title,"
             " songs, asked, agreeing, due_at, finished_at) values (%s, %s, 'suggested', %s, 'Amber Cedar', 3, 3, 3, now(), now())",
             (database.library_id, album.key, GROUP))
-    corrections.refresh(album_ids=[album.id])
-    assert sorted(row["kind"] for row in rows()) == ["research_release", "sound_release"]
-    listed = {row["kind"]: row for kind in ("research_release", "sound_release")
-              for found in corrections.kind_pages(section="review", kinds=[kind], after=None, limit=10, rows=50)[kind]["albums"]
-              for row in found["rows"]}
-    assert listed["research_release"]["research"]["reason"] == "Every length agrees." and not listed["research_release"].get("sound")
-    assert not listed["sound_release"].get("research") and listed["sound_release"]["sound"]["title"] == "Amber Cedar"
 
-    _decide(database, album, "release", release=RELEASE, group=GROUP)
+
+def _release_rows(corrections, album):
+    """The album's release rows as the Edits Queue lists and counts them for approval, by kind."""
+    kinds = ["research_release", "sound_release"]
+    listed = [*kinds, "whole_album"]  # Where a doubtful match's rows are listed together.
+    pages = corrections.kind_pages(section="review", kinds=listed, after=None, limit=500, rows=5000)
+    return {row["kind"]: row for kind in listed for found in pages[kind]["albums"] if found["album_key"] == album.key
+            for row in found["rows"] if row["kind"] in kinds}
+
+
+def _decide_row(corrections, album, kind, decision):
+    row = _release_rows(corrections, album)[kind]
+    named = {name: row[name] for name in ("field", "disc_number", "track_number", "current_value", "proposed_value")}
+    assert corrections.decide(decision=decision, from_states=("pending",), actor_account_id=None, observed_at=NOW,
+                              rows=[{"album_key": album.key, **named}]) == 1
+
+
+def _proven(database, album, *, sound_approved=False, group=GROUP, matched=False):
+    """An album, unmatched or matched to RELEASE with doubt, whose songs' sound suggests GROUP, and whose research names
+    the exact release PROVEN."""
+    corrections = MusicBrainzCorrectionDecisionRuns(database.config, connect=database.connect)
+    if matched:
+        _decide(database, album, "release", tier="cautious", release=RELEASE, group=GROUP)
+    else:
+        _decide(database, album)
+    _found_by_sound(database, album)
     corrections.refresh(album_ids=[album.id])
-    assert not [row for row in rows() if row["field"] == "release"]
+    if sound_approved:
+        _decide_row(corrections, album, "sound_release", "approved")
+    _answer(database, album, Checked("same", "Every length agrees.", sources=SOURCES,
+                                     release={"mbid": PROVEN, "group": group, "title": "Amber Cedar (1993)"}))
+    corrections.refresh(album_ids=[album.id])
+    return corrections
+
+
+def test_approving_everything_approves_the_proven_release_and_not_the_one_found_by_sound(database, album):
+    corrections = _proven(database, album)
+    assert list(_release_rows(corrections, album)) == ["research_release"]
+
+    assert corrections.start(action="approve", sections=["review"], actor_account_id=_owner(database),
+                             observed_at=datetime.now(timezone.utc))
+    while corrections.decide_next(observed_at=datetime.now(timezone.utc))[0]:
+        pass
+    with database.runtime() as connection:
+        decided = connection.execute("select proposed_value, decision from library.local_album_musicbrainz_correction_decisions"
+                                     " where album_key = %s and field = 'release'", (album.key,)).fetchall()
+    assert [tuple(row.values()) for row in decided] == [
+        (f"Amber Cedar (1993) · https://musicbrainz.org/release/{PROVEN}", "approved")]
+    rows = _release_rows(corrections, album)
+    assert {kind: row["state"] for kind, row in rows.items()} == {"research_release": "approved"}
+
+
+def test_a_release_found_by_sound_is_listed_again_once_the_answer_is_no_longer_current(database, album):
+    corrections = _proven(database, album)
+    with database.runtime() as connection:
+        connection.execute("update library.research_answers set is_current = false where album_key = %s", (album.key,))
+    corrections.refresh(album_ids=[album.id])
+    assert list(_release_rows(corrections, album)) == ["sound_release"]
+
+
+@pytest.mark.parametrize("saved", [{"state": "release_group"}, {"state": "release", "release": RELEASE}],
+                         ids=["the group alone", "with another edition of it"])
+def test_an_approved_group_stays_the_users_choice_and_the_answer_that_names_its_exact_release_stays(database, album, saved):
+    corrections = _proven(database, album, sound_approved=True)
+    assert {kind: row["state"] for kind, row in _release_rows(corrections, album).items()} == {
+        "research_release": "pending", "sound_release": "approved"}
+
+    # The sound worker saves the group, with an edition where one certainly fits; later passes write the row again.
+    for _again in range(2):
+        _decide(database, album, saved["state"], source="manual", release=saved.get("release"), group=GROUP)
+    corrections.refresh(album_ids=[album.id])
+    assert _current(database, album)["proposed_release_mbid"] == PROVEN
+    assert list(_release_rows(corrections, album)) == ["research_release"]
+
+    # A release picked by hand after that is the newer choice.
+    other = "00000000-0000-4000-8000-0000000000c8"
+    with database.setup() as connection:
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
+                           " values (%s, %s, 'Amber Cedar', %s) on conflict do nothing", (other, GROUP, NOW))
+    _decide(database, album, "release", source="manual", release=other, group=GROUP)
+    assert _current(database, album) is None
+
+
+@pytest.mark.parametrize("decision, state", [("approved", "approved"), ("undone", None)])
+@pytest.mark.parametrize("matched, saved", [(True, None), (False, RELEASE)],
+                         ids=["a doubtful match, then the group alone", "no match, then another edition"])
+def test_a_decision_about_the_proven_release_outlives_the_save_of_its_group(
+        database, album, doubtful, decision, state, matched, saved):
+    corrections = _proven(database, album, sound_approved=True, matched=matched)
+    before = _release_rows(corrections, album)["research_release"]
+    assert before["current_value"] == ("Amber Cedar" if matched else "")
+    _decide_row(corrections, album, "research_release", decision)
+
+    _decide(database, album, "release" if saved else "release_group", source="manual", release=saved, group=GROUP)
+    corrections.refresh(album_ids=[album.id])
+    listed = _release_rows(corrections, album)
+    assert {kind: row["state"] for kind, row in listed.items()} == ({"research_release": state} if state else {})
+    if state:
+        assert listed["research_release"]["current_value"] == ("" if matched else "Amber Cedar")
+        written = corrections.album_write(album_key=album.key, picked=False)["rows"]
+        assert [row["kind"] for row in written] == ["research_release"]
+        # Another release proposed is another question.
+        with database.runtime() as connection:
+            connection.execute("update library.research_answers set proposed_release_mbid = %s where album_key = %s and is_current",
+                               ("00000000-0000-4000-8000-0000000000c9", album.key))
+        corrections.refresh(album_ids=[album.id])
+        assert _release_rows(corrections, album)["research_release"]["state"] == "pending"
+
+
+def test_an_answer_of_another_group_than_the_approved_one_goes_with_it(database, album):
+    corrections = _proven(database, album, sound_approved=True, group=OTHER_GROUP)
+    _decide(database, album, "release_group", source="manual", group=GROUP)
+    corrections.refresh(album_ids=[album.id])
+    assert _current(database, album) is None and _release_rows(corrections, album) == {}
+
+
+def test_a_refused_release_does_not_come_back_with_its_own_group(database, album):
+    corrections = _proven(database, album)
+    _decide_row(corrections, album, "research_release", "undone")
+    _decide_row(corrections, album, "sound_release", "approved")
+    _decide(database, album, "release_group", source="manual", group=GROUP)
+    corrections.refresh(album_ids=[album.id])
+    assert _current(database, album) is None and _release_rows(corrections, album) == {}
+
+
+def test_the_proven_release_saved_ends_its_answer(database, album):
+    corrections = _proven(database, album)
+    with database.setup() as connection:
+        connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, refreshed_at)"
+                           " values (%s, %s, 'Amber Cedar', %s) on conflict do nothing", (PROVEN, GROUP, NOW))
+    _decide_row(corrections, album, "research_release", "approved")
+    assert list(_release_rows(corrections, album)) == ["research_release"]
+    _decide(database, album, "release", source="manual", release=PROVEN, group=GROUP)
+    corrections.refresh(album_ids=[album.id])
+    assert _current(database, album) is None and _release_rows(corrections, album) == {}
 
 
 def test_a_change_while_asked_keeps_the_album_queued_and_a_put_back_waits(database, album):
@@ -1461,7 +1621,7 @@ def test_an_album_waits_for_each_free_step_that_has_not_answered_and_no_run_take
 
     _decide(database, album)
     assert waits() is None
-    change("update library.local_album_musicbrainz_releases set matcher_version = %s where album_key = %s", NEWEST - 1, album.key)
+    change("update library.local_album_musicbrainz_releases set matcher_version = %s where album_key = %s", UNCERTAIN - 1, album.key)
     assert waits() == "matching"
     change("update library.local_album_musicbrainz_releases set matcher_version = %s where album_key = %s", NEWEST, album.key)
     change("insert into integration.album_page_lists (site, state) values ('lists.example', 'loading')")
@@ -1787,7 +1947,7 @@ def test_a_match_the_newest_rules_have_not_made_waits_for_them_unless_they_leave
                                " track_order_differs = %s where album_key = %s", (version, quality, quality == "reordered", album.key))
         found = database.research.album(database.library_id, album.key)
         return found["priority"], found["waits_for"]
-    assert [waits(NEWEST, "reordered"), waits(NEWEST - 1, "reordered"), waits(NEWEST - 1, "order_exact"), waits(6, "order_exact")] == [
+    assert [waits(NEWEST, "reordered"), waits(UNCERTAIN - 1, "reordered"), waits(UNCERTAIN - 1, "order_exact"), waits(6, "order_exact")] == [
         (3, None), (3, "matching"), (3, None), (3, "matching")]
 
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from music_app.services.musicbrainz_decision_places import followed, name_songs, wait_after_undo
+from music_app.services.musicbrainz_decision_places import followed, followed_release, name_songs, wait_after_undo
 
 
 def decision(track, title, proposed, *, said="undone", field="title", track_id=None, disc=1):
@@ -82,3 +82,17 @@ def test_after_an_undo_another_value_for_the_same_place_waits_and_the_undone_one
         ("auto", False), ("review", True), ("review", True),
         ("auto", False),  # the user's tag is another now
         ("auto", False), ("auto", False)]
+
+
+def test_a_decision_about_a_proposed_release_follows_it_to_another_current_release_and_no_other_does():
+    def about(proposed, current="Slate Songs"):
+        return {"album_key": "harbor", "field": "release", "disc_number": 0, "track_number": 0, "current_value": current,
+                "proposed_value": proposed, "decision": "approved", "local_track_id": None}
+    rows = [{"field": "release", "kind": "sound_release", "current_value": "", "proposed_value": "group"},
+            {"field": "release", "kind": "research_release", "current_value": "", "proposed_value": "exact"}]
+
+    moved = followed_release(rows, [about("exact"), about("exact", ""), about("earlier"), about("group")])
+
+    assert [(entry["proposed_value"], entry["current_value"], entry["to_current"]) for entry in moved] == [
+        ("exact", "Slate Songs", "")]
+    assert followed_release(rows[:1], [about("exact")]) == []

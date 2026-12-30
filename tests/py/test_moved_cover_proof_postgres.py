@@ -295,3 +295,41 @@ def test_live_a_save_between_a_scans_comparison_and_its_lock_is_not_overwritten(
             "select title from library.local_tracks where track_key = %s", (path,)).fetchall()]
     assert titles == ["Saved"] and library.adapter.load_file_entries({path})[path]["title"] == "Saved"
     assert _read_preference("rating")(library, path) == 4
+
+
+@pytest.mark.parametrize("way", ["catch_up", "full_rescan"])
+@pytest.mark.parametrize("old_place", ["another album", "the same pictures"])
+def test_live_the_choice_follows_whatever_lies_at_its_old_place(library, way, old_place):  # noqa: F811
+    """The new place decides: the songs and their pictures are there, and the old path may be another album's by now."""
+    from mutagen.flac import FLAC
+
+    old = _seed(library, library.roots[0], "Owner/Old Folder")
+    before = _chosen(library, old)
+    _choose_two(library, old)
+    _list_pictures(library, old)
+    new = _move_songs(old)
+    for name in ("chosen.jpg", SECOND):
+        shutil.copyfile(old / name, new / name)
+    if old_place == "another album":
+        shutil.copyfile(new / SONG, old / "07 Other.flac")
+        other = FLAC(old / "07 Other.flac")
+        other.update({"album": ["Other Album"], "title": ["Other"], "tracknumber": ["7"]})
+        other.save()
+        for name in ("chosen.jpg", SECOND):
+            (old / name).write_bytes(_jpeg("newer", 600))
+
+    if way == "full_rescan":
+        _scan(library, [{**entry, "cover_path": None}
+                        for folder in (new, old) for entry in _entries(library.roots[0], folder)])
+    else:
+        _catch_up(library, old, new)
+
+    after = _album(library, new)
+    assert after["track_id"] == before["track_id"]
+    assert after["cover_path"] == str(new / "chosen.jpg")
+    assert [cover["path"] for cover in after["metadata"]["selected_covers"]] == [
+        str(new / "chosen.jpg"), str(new / SECOND)]
+    if old_place == "another album":
+        others = _song_row(library, str(old / "07 Other.flac"))
+        assert others["album_key"] != after["album_key"]
+        assert others["metadata"].get("cover_selection_origin") != "user"

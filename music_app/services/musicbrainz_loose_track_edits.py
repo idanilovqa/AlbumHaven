@@ -43,6 +43,7 @@ def queue_item(stored: Mapping[str, object]) -> dict[str, object]:
                       "kind": KIND, "mode": "auto" if change["certain"] else "review", "state": change["state"],
                       "source": "musicbrainz", "track_title": str(stored["compared_title"]),
                       "local_track_id": track_id, "asked_at": stored.get("asked_at"),
+                      **({"reason": change["reason"]} if change.get("reason") else {}),
                       **({"found_by": "sound"} if change.get("found_by") == "sound" else {})} for change in changes]}
 
 
@@ -71,10 +72,21 @@ def tag_updates(due: Mapping[str, object]) -> dict[str, dict[str, str]]:
     return {str(due["path"]): {change["field"]: _written(change)[1] for change in due["changes"]}}
 
 
+def held_tags(due: Mapping[str, object]) -> dict[str, str]:
+    """The tags the track's file held when its changes were found or, of an Undo, written: what a write goes over."""
+    return {change["field"]: str(change["proposed_value" if change["put_back"] else "current_value"])
+            for change in due["changes"]}
+
+
 def album_written(due: Mapping[str, object], *, put_back: bool) -> str | None:
     """The album the app writes into the track (``put_back``: takes out of it), None where it does not."""
     return next((str(change["proposed_value"]) for change in due["changes"]
                  if change["field"] == "album" and bool(change["put_back"]) is put_back), None)
+
+
+def to_write(due: Mapping[str, object]) -> list[Mapping[str, object]]:
+    """The due changes that write a new value; the others put an undone one back."""
+    return [change for change in due["changes"] if not change["put_back"]]
 
 
 def history_entries(due: Mapping[str, object]) -> list[dict[str, object]]:

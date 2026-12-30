@@ -303,17 +303,26 @@ _CUE_TAGS_SQL = _active_library_cte() + f"""
     order by sheet.id
 """
 # A bonus-only join (album_bonus_joins, applied by the separation pass) by its record's id; its album is the bonus
-# album, whose row the join keeps.
+# album, whose row the join keeps. Its songs may have been joined to the same album once more since, under another
+# album title (the pass keeps the later join: album_bonus_join_apply, ``superseded``): then the join they are in now.
 _BONUS_JOIN_SQL = _active_library_cte() + f"""
     select joins.id, joins.library_id, joins.bonus_album_key as album_key, joins.state, joins.reason,
            joins.applied_at is not null as applied, {disc_of_release_sql()} as disc_of_release,
            (select albums.metadata ->> 'edition' from library.local_albums albums
              where albums.library_id = joins.library_id and albums.album_key = joins.bonus_album_key) as edition,
            {_album_sql("joined")}
-    from library.album_bonus_joins joins
-    join active_library on active_library.library_id = joins.library_id
+    from library.album_bonus_joins entry
+    join active_library on active_library.library_id = entry.library_id
+    left join lateral (
+      select later.id from library.album_bonus_joins later
+      where later.library_id = entry.library_id and later.main_album_key = entry.main_album_key
+        and later.state = 'joined' and later.applied_at is not null and later.id <> entry.id
+        and entry.bonus_track_ids <@ later.bonus_track_ids and entry.reason is distinct from 'user_apart'
+        and (entry.applied_at is null or (later.applied_at, later.id) > (entry.applied_at, entry.id))
+      order by later.applied_at desc, later.id desc limit 1) standing on true
+    join library.album_bonus_joins joins on joins.id = coalesce(standing.id, entry.id)
     cross join lateral (select joins.library_id, joins.bonus_album_key as album_key) joined
-    where joins.id = %(ids)s[1]
+    where entry.id = %(ids)s[1]
 """
 # The undo's Log History entry and its undone mark, in one statement: no undo without its entry.
 _UNDONE_SQL = f"""
@@ -709,7 +718,7 @@ class HistoryUndo:
             connection.execute(relations.inventory_publication_advisory_lock_sql(caller="musicbrainz_undo"))
             connection.execute(relations.relation_projection_advisory_lock_sql())
             context = _first_row(connection.execute(_CONTEXT))
-            row = _first_row(connection.execute(_TAKE_APART_SQL, {"id": int(record["ids"][0])}))
+            row = _first_row(connection.execute(_TAKE_APART_SQL, {"id": int(record["rows"][0]["id"])}))
             if context is None or row is None:
                 connection.rollback()
                 if context is None:

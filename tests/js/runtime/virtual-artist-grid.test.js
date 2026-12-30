@@ -6649,7 +6649,7 @@ function assertArtistProblemHeader(markup) {
     'the shared alert must follow the existing info action and move only the separator line');
   assert.match(markup, /data-open-musicbrainz-artist-problem="artist-problem-19"/);
   assert.match(markup, /MBID: Multiple matches/);
-  assert.doesNotMatch(markup, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/);
+  assert.doesNotMatch(markup, /ui-metadata-pill|Russia|Heavy Metal|Genre unavailable/i);
 }
 
 test('virtual and fallback artist-header paths render the same exact active identity problem', () => {

@@ -462,3 +462,19 @@ test('after its list leaves the page, the next resize callback releases the obse
   assert.equal(frames, 0, 'no frame is asked for after the list left');
   assert.equal(writes, writesWhileShown, 'nothing is cut again');
 });
+
+test('the script makes its text segmenter for the first path that is cut, not while the page loads', () => {
+  let made = 0;
+  class Segmenter extends Intl.Segmenter {
+    constructor(...options) { super(...options); made += 1; }
+  }
+  const context = { window: {}, Intl: { Segmenter } };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/navigation-tree.js'), 'utf8'), context);
+  const tree = context.window.NavigationTree;
+  assert.equal(made, 0, 'loading makes none');
+  tree.cutPathStart('Short', () => true);
+  assert.equal(made, 0, 'a path that fits needs none');
+  assert.equal(tree.cutPathStart('Cafe\u0301 Noir', text => Array.from(text).length <= 6), '\u2026 Noir');
+  tree.cutPathStart('Harbor Lights', text => text.length <= 6);
+  assert.equal(made, 1, 'one serves every path');
+});

@@ -230,6 +230,8 @@ MUSICBRAINZ_ARTIST_FIXTURES = {
     "0e2e0001-0000-4000-8000-000000000068": ("Corvane Hollow", "FI"),
     # The artist of MUSICBRAINZ_OTHER_ARTIST_RELEASES.
     "0e2e0001-0000-4000-8000-000000000084": ("Tamsin Orrel", "IE"),
+    # The artist of MUSICBRAINZ_SPOKEN_BITS_RELEASES.
+    "0e2e0001-0000-4000-8000-000000000085": ("Oriel Vantongeren", "NL"),
     # The artist of MUSICBRAINZ_CORRECTED_RELEASES.
     "0e2e0001-0000-4000-8000-000000000080": ("Imre Pellworth", "HU"),
 }
@@ -280,6 +282,16 @@ MUSICBRAINZ_OTHER_ARTIST_RELEASES = {
         ("Bellfounder's Waltz", 21), ("Nine Grey Herons", 26), ("The Paper Lighthouse", 31), ("Quarry Lane", 24),
         ("Salt for the Ferryman", 29))),
 }
+# The releases with spoken bits between their songs (FTC-MBID-018); the songs are those of
+# tests/e2e/helpers/spokenBitsAlbumFixture.js.
+MUSICBRAINZ_SPOKEN_BITS_RELEASES = {
+    85: ("Oriel Vantongeren", "The Tollkeeper Broadcast", (
+        ("[dialogue]", 20), ("Kettle on the Landing", 27), ("[конферанс]", 23), ("Six Umbrellas", 31),
+        ("Switchboard Lullaby", 35))),
+    86: ("Oriel Vantongeren", "Nightwatch Exchange", (
+        ("[dialogue]", 22), ("Candle for the Ferryman", 28), ("[конферанс]", 19), ("Paper Weathervane", 33),
+        ("[dialogue]", 25), ("The Lamplighter's Waltz", 37))),
+}
 # The releases of albums whose tags differ from them (FTC-MBID-010); the songs are those of
 # tests/e2e/helpers/correctedAlbumsFixture.js. 82 is the first recording of 83's album.
 MUSICBRAINZ_CORRECTED_RELEASES = {
@@ -299,9 +311,11 @@ MUSICBRAINZ_SONG_RELEASE_DETAILS = {
     81: {"artist": 80, "date": "2004-09-13", "first": "1993-06-07", "note": "2004 remix"},
     82: {"artist": 80, "date": "1991-10-21", "first": "1991-10-21"},
     83: {"artist": 80, "group": 82, "date": "2011-02-14", "first": "1991-10-21", "note": "re-recorded"},
+    86: {"artist": 85},
 }
 # The releases an artist's own list names.
-MUSICBRAINZ_LISTED_RELEASES = {**MUSICBRAINZ_OTHER_TITLE_RELEASES, **MUSICBRAINZ_CORRECTED_RELEASES}
+MUSICBRAINZ_LISTED_RELEASES = {**MUSICBRAINZ_OTHER_TITLE_RELEASES, **MUSICBRAINZ_CORRECTED_RELEASES,
+                               **MUSICBRAINZ_SPOKEN_BITS_RELEASES}
 MUSICBRAINZ_SONG_RELEASES = {**MUSICBRAINZ_UNTAGGED_RELEASES, **MUSICBRAINZ_OTHER_ARTIST_RELEASES,
                              **MUSICBRAINZ_LISTED_RELEASES}
 MUSICBRAINZ_HYDRATION_HEARTBEAT_SECONDS = 5.0

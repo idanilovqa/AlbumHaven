@@ -11,10 +11,11 @@ from tests.py.test_album_research_check import ALBUM, SECONDS, TITLES, _clock
 LINK = "https://en.wikipedia.org/wiki/Amber_Cedar_%28album%29"
 
 
-def _article(tracks=None, *, by="Amberline", title="Amber Cedar"):
-    rows = "".join(f'<tr><th>{n}.</th><td>"{name}"</td><td>Mara Voss</td><td>{_clock(length) if length else ""}</td></tr>'
+def _article(tracks=None, *, by="Amberline", title="Amber Cedar", writer="Mara Voss", said=None):
+    rows = "".join(f'<tr><th>{n}.</th><td>"{name}"</td><td>{writer}</td><td>{_clock(length) if length else ""}</td></tr>'
                    for n, (name, length) in enumerate(tracks or zip(TITLES, SECONDS), 1))
-    return (f"<div><p><i><b>{title}</b></i> is an album by {by}, released in 1993.</p><h2>Track listing</h2><table>{rows}"
+    said = said or f"is an album by {by}, released in 1993."
+    return (f"<div><p><i><b>{title}</b></i> {said}</p><h2>Track listing</h2><table>{rows}"
             "<tr><th>Total length:</th><td>18:07</td></tr></table><h2>References</h2><p>None.</p></div>")
 
 
@@ -54,6 +55,36 @@ def test_an_article_titled_like_the_album_that_lists_the_files_tracks_proves_it(
     _article([("Another", 200), ("Other", 245), ("Songs", 187), ("Of", 301), ("Theirs", 154)]), _article(by="Somebody Else")])
 def test_an_article_with_another_track_list_or_artist_proves_nothing(html):
     assert _look(Wikipedia(html=html)).proven is None
+
+
+@pytest.mark.parametrize("said", [
+    "is an album by Somebody Else, released in 1993.", "is an album, released in 1993.",
+    "is an album by Somebody Else, featuring Amberline.", "is a tribute album to Amberline by Somebody Else.",
+    "is an album by Somebody Else. It was compared to Amberline.", "is an album by the Amberline Orchestra.",
+    "is an album by Somebody Else, released in 1993 by Amberline."])
+def test_an_article_that_does_not_say_the_album_is_the_artists_is_neither_proof_nor_named_wherever_else_the_artist_stands(said):
+    look = _look(Wikipedia(html=_article(writer="Amberline", said=said)))
+
+    assert (look.proven, look.found, look.again) == (None, (), None)
+
+
+@pytest.mark.parametrize("said", [
+    "is the third studio album by American rock band Amberline.", "is an album by the singer, songwriter and guitarist Amberline (born 1950).",
+    "is Amberline's third album, released in 1993 by Slate Records.", "is the first album released by Amberline.",
+    "is a live album recorded by Amberline and Ada North in St. Vale.[1] It was produced by Somebody Else."])
+def test_the_first_sentence_says_whose_album_it_is_in_the_usual_ways(said):
+    assert _look(Wikipedia(html=_article(said=said))).proven["url"] == LINK
+
+
+def test_in_another_language_the_first_sentence_must_name_the_artist():
+    album, found = {**ALBUM, "title": "Янтарный кедр"}, [{"title": "Янтарный кедр"}]
+
+    def proven(said):
+        html = _article(title="Янтарный кедр", writer="Amberline", said=said)
+        return _look(Wikipedia(found=found, html=html, languages=("ru",)), album).proven
+
+    assert proven("— третий альбом группы «Amberline», вышедший в 1993 году.")
+    assert proven("— третий альбом группы «Другие», вышедший в 1993 году.") is None
 
 
 def test_only_an_article_titled_like_the_album_is_opened_so_no_title_word_alone_suggests_one():

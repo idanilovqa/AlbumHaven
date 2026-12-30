@@ -20,13 +20,16 @@ separation pass puts the songs on the main album again. A join that ended for it
 commit, without being matched again: one the matcher decided, apart as "album changed", whose main album still
 exists, whose songs are all on a part album of that main album and are still the songs decided. It is then queued
 as the applied join it was. Any other join that is apart, the user's among them, is left as it is.
+
+Version 4 queues the main album of an applied join whose songs another applied join of that album names too: the
+separation pass ends the earlier one (album_bonus_join_apply, ``superseded``).
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 
 # A new version runs the pass once more.
-VERSION = 3
+VERSION = 4
 PASS = "bonus_joins"
 BATCH_JOINS = 500
 
@@ -62,6 +65,24 @@ _RESTORE_SQL = """
           select main.id, main.title from library.local_albums main
           where main.library_id = joins.library_id and main.album_key = joins.main_album_key)
     where joins.id = any(%(ids)s::bigint[]) and joins.state = 'apart' and joins.reason = 'album_changed'
+"""
+# The next batch's main albums with a song in two applied joins, queued as 0945's functions queue an album.
+_QUEUE_DOUBLED_SQL = """
+    with batch as (
+      select next.id, next.library_id, next.main_album_key, next.bonus_track_ids, next.applied_at
+      from library.album_bonus_joins next
+      where next.library_id = %(library_id)s and next.id > %(after)s order by next.id limit %(limit)s
+    )
+    insert into library.album_separation_due (library_id, album_id)
+    select distinct main.library_id, main.id
+    from batch
+    join library.album_bonus_joins other
+      on other.library_id = batch.library_id and other.main_album_key = batch.main_album_key and other.id <> batch.id
+     and other.applied_at is not null and other.bonus_track_ids && batch.bonus_track_ids
+    join library.local_albums main on main.library_id = batch.library_id and main.album_key = batch.main_album_key
+    where batch.applied_at is not null
+    on conflict (library_id, album_id, marked_xid) do update set waiting = false
+    returning album_id
 """
 
 
@@ -109,9 +130,12 @@ def apply(connection, config: Mapping[str, object], *, report: Callable[[str], N
                 album_separation_drain.queue_drain(config)
             report(f"Done: {result['queued']} stored bonus joins are queued; the pass is marked ready.")
             return {**result, "ready": True}
+        doubled = connection.execute(_QUEUE_DOUBLED_SQL, {
+            "library_id": library_id, "after": int(state["resume_after"]), "limit": int(batch_joins)}).fetchall()
+        queued = int(batch["queued"]) + len(doubled)
         name_main_songs(connection, library_id, int(state["resume_after"]), int(batch["last_id"]))
         progress = passes.advance(connection, library_id, PASS, resume_after=int(batch["last_id"]),
-                                  done=int(batch["seen"]), changed=int(batch["queued"]))
+                                  done=int(batch["seen"]), changed=queued)
         connection.commit()
         report(f"Checked {int(progress['done'])} of {int(progress['total'])} stored bonus joins "
-               f"({int(batch['queued'])} queued in this batch)")
+               f"({queued} queued in this batch)")

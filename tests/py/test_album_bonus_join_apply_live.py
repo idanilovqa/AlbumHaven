@@ -859,3 +859,72 @@ def test_live_a_join_taken_apart_stays_apart_for_an_album_holding_most_of_its_so
         assert apply_bonus_joins(connection, library_id, [renamed["id"], main["id"]]) == ()
         assert _on(connection, bonus["track_ids"]) == {renamed["album_key"]}
         connection.rollback()
+
+
+def _joined_before(connection, library_id, main, bonus):
+    """The bonus songs joined once before as a part album of the main album, which kept its empty row; that join
+    was never ended. Returns the album with the record's id."""
+    row = dict(connection.execute("""insert into library.local_albums (library_id, artist_id, album_key, title)
+        select library_id, artist_id, album_key || '::part::0123456789ab', title from library.local_albums
+        where id = %s returning id, album_key""", (main["id"],)).fetchone())
+    row["join_id"] = connection.execute("""insert into library.album_bonus_joins (library_id, bonus_album_key, state,
+          main_album_key, main_album_id, main_title, main_track_ids, release_mbid, bonus_track_ids, bonus_signature,
+          main_signature, applied_at)
+        select library_id, %s, state, main_album_key, %s, 'Solenium', main_track_ids, release_mbid, bonus_track_ids,
+               bonus_signature, main_signature, now() - interval '1 day'
+        from library.album_bonus_joins where library_id = %s and bonus_album_key = %s returning id""",
+        (row["album_key"], main["id"], library_id, bonus["album_key"])).fetchone()["id"]
+    return row
+
+
+@pytest.mark.parametrize("given", ["the bonus album", "the main album"])
+def test_live_songs_joined_again_under_another_title_are_in_the_later_join_alone(pair, given):
+    """Whichever of the albums the pass is given, the earlier join ends: no song moves, no Log History line says so,
+    its empty album goes and its rating follows the songs to the main album."""
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        if given == "the main album":
+            apply_bonus_joins(connection, library_id, [bonus["id"]])
+        earlier = _joined_before(connection, library_id, main, bonus)
+        _rate(connection, library_id, earlier, 4)
+
+        apply_bonus_joins(connection, library_id, [bonus["id"] if given == "the bonus album" else main["id"]])
+
+        assert _on(connection, bonus["track_ids"]) == {main["album_key"]}
+        stored = _stored(connection, library_id, bonus)
+        assert (stored["state"], stored["applied_at"] is not None) == ("joined", True)
+        ended = _stored(connection, library_id, earlier)
+        assert (ended["state"], ended["reason"], ended["applied_at"]) == ("apart", "album_changed", None)
+        assert _album(connection, library_id, earlier["album_key"]) is None
+        assert _rating(connection, library_id, main) == 4
+        assert len(_logged(connection, library_id, "album_bonus_join")) == 1
+        assert _logged(connection, library_id, "album_bonus_join_ended") == []
+        assert apply_bonus_joins(connection, library_id, [main["id"], bonus["id"]]) == ()
+        connection.rollback()
+
+
+def test_live_the_one_time_pass_queues_the_main_album_of_songs_joined_twice(pair):
+    from music_app.services import album_bonus_join_queue_pass as queue_pass
+    from music_app.services import album_separation_drain
+
+    setup_url, library_id, main, bonus = pair
+    with isolatedPostgres._connect(setup_url) as connection:
+        _record(connection, library_id, main, bonus)
+        apply_bonus_joins(connection, library_id, [bonus["id"]])
+        earlier = _joined_before(connection, library_id, main, bonus)
+        connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+        connection.execute("delete from library.one_time_grouping_passes where pass = 'bonus_joins'")
+        queue_drain, album_separation_drain.queue_drain = album_separation_drain.queue_drain, lambda _config: None
+        try:
+            result = queue_pass.apply(connection, {}, report=lambda _line: None)
+        finally:
+            album_separation_drain.queue_drain = queue_drain
+
+        assert (result["ready"], result["queued"]) == (True, 1)
+        assert [row["album_id"] for row in connection.execute(
+            "select album_id from library.album_separation_due where library_id = %s and not waiting",
+            (library_id,)).fetchall()] == [main["id"]]
+        apply_bonus_joins(connection, library_id, [main["id"]])
+        assert _stored(connection, library_id, earlier)["state"] == "apart"
+        connection.rollback()

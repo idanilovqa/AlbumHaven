@@ -2578,13 +2578,15 @@ async def run_edit_tags_payload(
     request: Request, payload, *, history_scope, started: float | None = None,
     text_correction_writes: Mapping[str, Mapping[str, object]] | None = None,
     request_phases_ms: Mapping[str, float] | None = None, all_or_nothing: bool = False,
+    approved_over: Mapping[str, Mapping[str, object]] | None = None,
 ) -> ResponseValue:
     """The whole Edit Tags pipeline for one payload: reservation, intent,
     media write, save task, History. The route and Library Data Corrections
     (with a request bound only to the app) both run it. ``text_correction_writes``
     is never taken from the payload: the intent carries it to the commit that
     completes the save, recovery included. ``all_or_nothing``, the caller's too: a file that has left the album or
-    cannot be written leaves every file as it was.
+    cannot be written leaves every file as it was. ``approved_over``, the caller's too: the tags each file held when
+    its changes were approved; one that holds others by now refuses the save (code "tags_changed").
 
     Its connections come from the save workload, so a request pool held by
     publications or reads never makes the save wait (6.5, row B3)."""
@@ -2592,7 +2594,7 @@ async def run_edit_tags_payload(
         return await _run_edit_tags_payload(
             request, payload, history_scope=history_scope, started=started,
             text_correction_writes=text_correction_writes, request_phases_ms=request_phases_ms,
-            all_or_nothing=all_or_nothing,
+            all_or_nothing=all_or_nothing, approved_over=approved_over,
         )
 
 
@@ -2600,6 +2602,7 @@ async def _run_edit_tags_payload(
     request: Request, payload, *, history_scope, started: float | None = None,
     text_correction_writes: Mapping[str, Mapping[str, object]] | None = None,
     request_phases_ms: Mapping[str, float] | None = None, all_or_nothing: bool = False,
+    approved_over: Mapping[str, Mapping[str, object]] | None = None,
 ) -> ResponseValue:
     preparation_started = perf_counter()
     request_started = preparation_started if started is None else started
@@ -2762,6 +2765,7 @@ async def _run_edit_tags_payload(
         "structural_edit_fields": set(_STRUCTURAL_EDIT_FIELDS),
         "edit_write_workers": _EDIT_WRITE_WORKERS,
         "all_or_nothing": all_or_nothing,
+        "approved_over": approved_over,
         "save_track_exception_override": set_track_exception_override,
         "save_track_exception_overrides": (
             set_track_exception_overrides

@@ -416,15 +416,34 @@ def test_live_an_album_joined_to_another_keeps_the_others_own_and_gives_no_song_
     assert (joined["answer"], joined["tag source"], joined["request"]) == (held["answer"], held["tag source"], held["request"])
 
 
-def test_live_an_album_whose_files_went_to_several_gives_its_research_to_none(watcher_repair_inventory):
+def test_live_an_album_whose_files_went_to_several_gives_each_part_what_is_true_of_it_and_loses_no_paid_answer(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     source = _seed_edition_album(fixture)
-    _research(fixture, source["album_key"], give=True)
+    held = _research(fixture, source["album_key"], give=True)
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("insert into library.web_facts (library_id, subject_kind, album_key, field, value, url, site, read_at, confidence,"
+                           " provider, model, basis) select library_id, 'release', album_key, 'genre', 'Dub', 'https://shop.example/1',"
+                           " 'shop.example', now(), 'high', 'claude', 'm', 'stated' from library.local_albums where id = %s", (source["id"],))
     first, second = _edition_entries(fixture, "")
 
     fixture.seed(first, {**second, "edition": "Live"})
 
-    assert not any(rows for album in _albums(fixture) for rows in _research(fixture, album["album_key"]).values())
+    parts = {album["edition"]: _research(fixture, album["album_key"]) for album in _albums(fixture)}
+    assert source["id"] not in {album["id"] for album in _albums(fixture)} and set(parts) == {None, "Live"}
+    (after, other) = sorted(parts.values(), key=lambda part: not part["answer"])
+    # One part goes on with the history: every paid answer once, none of them said of the part.
+    assert after["answer"] == sorted(answer.removesuffix(" current") for answer in held["answer"]) and other["answer"] == []
+    assert (after["step"], other["step"]) == (held["step"], [])
+    assert after["page"] == ["https://shop.example/1", "https://wrong.example/1 refused"] and other["page"] == ["https://wrong.example/1 refused"]
+    # Asked before, and another question now: nothing asks about either by itself.
+    assert after["state"] == other["state"] == ["changed"]
+    assert after["copy"] == other["copy"] == held["copy"]
+    # A song's fact goes with the song, a genre to each part, the label to the one that goes on.
+    assert {fact for part in parts.values() for fact in part["fact"]} == {"Ada Lind", "Dub", "Tin Roof"}
+    assert "Ada Lind" in parts[None]["fact"] and "Ada Lind" not in parts["Live"]["fact"]
+    assert "Dub" in after["fact"] and "Dub" in other["fact"] and "Tin Roof" in after["fact"] and "Tin Roof" not in other["fact"]
+    # The given page and the chosen source are a release that no part is for certain.
+    assert not any(part[kind] for part in parts.values() for kind in ("request", "tag source"))
 
 
 def test_live_split_move_retires_a_disc_rated_emptied_album(watcher_repair_inventory):

@@ -76,8 +76,8 @@ test('FTC-MBID-066 an album MusicBrainz lacks has one short tag with one line un
   });
 });
 
-// FTC-MBID-076: the releases a look-up compared for an album it could not decide, read when the album opens.
-test('FTC-MBID-076 an album without a certain match lists its suggested releases with both services\' pages, picking one makes it the album\'s release, and Undo brings the list back', { tag: '@area:problematic-files' }, async ({
+// FTC-MBID-079: the releases a look-up compared for an album it could not decide, read when the album opens.
+test('FTC-MBID-079 an album without a certain match lists its suggested releases with both services\' pages, picking one makes it the album\'s release, and Undo brings the list back', { tag: '@area:problematic-files' }, async ({
   galleryActions,
   musicBrainzInfoActions,
   page,

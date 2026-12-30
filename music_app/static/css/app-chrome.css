@@ -362,6 +362,9 @@ body, .shell-layout { --compact-rail-width: inherit; }
   overflow-anchor: none;
   overscroll-behavior: contain;
 }
+/* Behind a big overlay it keeps its place, and the room of its scroll bar if it has one. */
+.albums-scroll.is-behind-overlay { overflow: hidden; }
+.albums-scroll.is-behind-overlay.has-scroll-bar { scrollbar-gutter: stable; }
 .settings-host .settings-outlet { overflow: hidden; }
 .settings-host .settings-nav { padding: 25px 14px; }
 .settings-host .settings-nav h2 { margin: 0 12px 20px; font-size: 18px; }

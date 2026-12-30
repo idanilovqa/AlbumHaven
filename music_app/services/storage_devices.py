@@ -67,7 +67,44 @@ _FILE_SUPPORTS_OPEN_BY_FILE_ID = 0x01000000
 _UNSTABLE_POSIX_FILESYSTEMS = frozenset({"vfat", "msdos", "exfat", "fat", "fuseblk", "ntfs3", "cifs", "smb3", "9p"})
 # Per volume (st_dev), a property of the mounted filesystem, never app data: one lookup per volume per process.
 _PERSISTENT_FILE_ID_VOLUMES: dict[int, bool] = {}
+# Whether a deleted file's ID may soon be given to a new file. NTFS and ReFS on a local drive count each reuse in
+# the ID itself; any other volume, and a share whose server only calls itself NTFS, may hand the same ID out again.
+_FILE_ID_REUSING_VOLUMES: dict[str, bool] = {}
+_DRIVE_REMOTE = 4
 _SIGNED_64 = 1 << 63
+
+
+def _windows_volume_reuses_file_ids(root: str) -> bool:
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    if kernel32.GetDriveTypeW(root) == _DRIVE_REMOTE:
+        return True
+    name = ctypes.create_unicode_buffer(64)
+    if not kernel32.GetVolumeInformationW(root, None, 0, None, None, None, name, len(name)):
+        return True
+    return name.value.casefold() not in {"ntfs", "refs"}
+
+
+def volume_reuses_file_ids(path: Path | str) -> bool:
+    """Whether the volume of `path` may give a deleted file's ID to another file; one lookup per folder."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+
+    # A folder can be another volume's mount point, so the volume is asked for the folder, once per folder.
+    folder = str(Path(path).parent)
+    if folder not in _FILE_ID_REUSING_VOLUMES:
+        try:
+            root = ctypes.create_unicode_buffer(1024)
+            found = ctypes.WinDLL("kernel32", use_last_error=True).GetVolumePathNameW(folder, root, len(root))
+            answer = not found or _windows_volume_reuses_file_ids(root.value)
+        except Exception:
+            return True
+        if len(_FILE_ID_REUSING_VOLUMES) >= 4096:
+            _FILE_ID_REUSING_VOLUMES.clear()
+        _FILE_ID_REUSING_VOLUMES[folder] = answer
+    return _FILE_ID_REUSING_VOLUMES[folder]
 
 
 def _windows_volume_supports_file_ids(path: Path) -> bool:
@@ -84,13 +121,14 @@ def _windows_volume_supports_file_ids(path: Path) -> bool:
     return bool(flags.value & _FILE_SUPPORTS_OPEN_BY_FILE_ID)
 
 
-def _posix_volume_supports_file_ids(device: int) -> bool:
+def _posix_filesystem(device: int) -> str | None:
+    """The type of the mounted filesystem, or None where the mount table does not name it."""
     # mountinfo names each mount's device ("major:minor") and filesystem type: no mount point is touched.
     try:
         with open("/proc/self/mountinfo", encoding="utf-8") as mounts:
             lines = mounts.read().splitlines()
     except OSError:
-        return True  # no mount table (macOS): APFS and HFS+ keep inode numbers
+        return None  # no mount table (macOS)
     for line in lines:
         fields, _, tail = line.partition(" - ")
         parts = fields.split()
@@ -98,8 +136,12 @@ def _posix_volume_supports_file_ids(device: int) -> bool:
             continue
         major, _, minor = parts[2].partition(":")
         if major.isdigit() and minor.isdigit() and os.makedev(int(major), int(minor)) == device:
-            return tail.split()[0].casefold() not in _UNSTABLE_POSIX_FILESYSTEMS
-    return True
+            return tail.split()[0].casefold()
+    return None
+
+
+def _posix_volume_supports_file_ids(device: int) -> bool:
+    return _posix_filesystem(device) not in _UNSTABLE_POSIX_FILESYSTEMS  # unnamed: APFS and HFS+ keep inode numbers
 
 
 def volume_supports_file_ids(path: Path | str, device: int) -> bool:
@@ -114,6 +156,44 @@ def volume_supports_file_ids(path: Path | str, device: int) -> bool:
         except Exception:
             known = False
         _PERSISTENT_FILE_ID_VOLUMES[device] = known
+    return known
+
+
+# The time of a file on a network drive comes from the computer that has the drive, whose clock may run behind.
+_LOCAL_POSIX_FILESYSTEMS = frozenset({
+    "ext2", "ext3", "ext4", "xfs", "btrfs", "zfs", "f2fs", "tmpfs", "vfat", "msdos", "exfat", "fuseblk", "ntfs3",
+})
+_LOCAL_WINDOWS_DRIVE_TYPES = frozenset({2, 3, 6})  # removable, fixed, RAM disk
+_OWN_CLOCK_VOLUMES: dict[int, bool] = {}  # per volume (st_dev), like _PERSISTENT_FILE_ID_VOLUMES
+
+
+def _windows_volume_is_local(path: Path | str) -> bool:
+    import ctypes
+
+    real = os.path.realpath(path, strict=True)  # a mapped drive or a link shows its network path
+    if real.startswith("\\\\"):
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    root = ctypes.create_unicode_buffer(1024)
+    return bool(kernel32.GetVolumePathNameW(real, root, len(root))) and (
+        kernel32.GetDriveTypeW(root.value) in _LOCAL_WINDOWS_DRIVE_TYPES)
+
+
+def volume_has_this_computers_clock(path: Path | str, device: int) -> bool:
+    """Whether files on the volume `device` (the st_dev of `path`) get their times from this computer's clock; False
+    where that cannot be told. Read once per volume."""
+    if not device:
+        return False
+    known = _OWN_CLOCK_VOLUMES.get(device)
+    if known is None:
+        try:
+            known = (
+                _windows_volume_is_local(path) if sys.platform == "win32"
+                else _posix_filesystem(device) in _LOCAL_POSIX_FILESYSTEMS
+            )
+        except Exception:
+            return False  # perhaps only this once: asked again for the next file
+        _OWN_CLOCK_VOLUMES[device] = known
     return known
 
 

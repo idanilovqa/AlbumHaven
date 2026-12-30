@@ -647,6 +647,7 @@ test('FTC-TAGS-065 a split that leaves a missing file unsaved opens the release 
       const accepted = await tagEditorActions.applyAndReturnAcceptedEdit({
         onBeforeResponse: async () => {
           await expect(tagEditorActions.tagEditor.overlay).toBeHidden();
+          await saveGate.reached();
           fs.renameSync(missingPath, hiddenPath);
           split = true;
           await saveGate.release();
@@ -875,7 +876,10 @@ function partialRemixesSplit({ galleryActions, tagEditorActions, trackModalActio
       const accepted = await tagEditorActions.applyAndReturnAcceptedEdit({
         onBeforeResponse: async () => {
           await expect(tagEditorActions.tagEditor.overlay).toBeHidden();
-          if (leaveMissing) fs.renameSync(missingPath, hiddenPath);
+          if (leaveMissing) {
+            await state.saveGate.reached();
+            fs.renameSync(missingPath, hiddenPath);
+          }
           state.split = true;
           await state.saveGate.release();
           state.saveGate = null;

@@ -36254,7 +36254,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/playerOverlaySpaceShortcut.spec.js",
-    "case": "FTC-PLAYER-014 Space preserves native overlay actions and range playback across Album Details, notifications, and Settings",
+    "case": "FTC-PLAYER-014 Space controls background playback across Album Details, notifications, and Settings",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -39426,6 +39426,30 @@
         "process": "shared"
       }
     }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/galleryBehindOverlays.spec.js",
+    "case": "FTC-MBID-075 the gallery behind Album Details, Settings, Edit Tags, Cover Look Up, Loose Tracks, a full-size cover or a confirmation is not scrolled by wheel, touch, keys or a turn begun before, keeps its place and width, and scrolls again once the last one is closed",
+    "profile": "functional-core",
+    "fixtureScenario": "looseTracks",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "gallery-search:gallery-behind-overlays"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "gallery-behind-an-overlay-is-not-scrolled",
+      "gallery-keeps-place-and-width-through-overlays",
+      "gallery-lock-holds-until-the-last-overlay-closes"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:gallery-behind-overlays"
+    },
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",
@@ -53201,6 +53225,141 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "main-palette-previews-across-five-editors-and-the-app-while-cancel-and-save-retain-account-ownership"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "Space plays or pauses while a button or checkbox has the focus, and leaves the control alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "space-plays-or-pauses-while-a-button-or-checkbox-has-the-focus-and-leaves-the-control-alone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "Space held on a button toggles once and never activates the button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "space-held-on-a-button-toggles-once-and-never-activates-the-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "Space types in a text field, and activates a button while no song is loaded",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "space-types-in-a-text-field-and-activates-a-button-while-no-song-is-loaded"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "a click on the player's art opens the album and leaves no highlight, also after a key",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-click-on-the-player-s-art-opens-the-album-and-leaves-no-highlight-also-after-a-key"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "Enter on the player's art opens the album and keeps the keyboard's place",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "enter-on-the-player-s-art-opens-the-album-and-keeps-the-keyboard-s-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "a click on the player's album link opens the album and leaves no highlight, also after a key",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-click-on-the-player-s-album-link-opens-the-album-and-leaves-no-highlight-also-after-a-key"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "Enter on the player's album link opens the album and keeps the keyboard's place",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "enter-on-the-player-s-album-link-opens-the-album-and-keeps-the-keyboard-s-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "a click on the player's compact art opens the album and leaves no highlight, also after a key",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-click-on-the-player-s-compact-art-opens-the-album-and-leaves-no-highlight-also-after-a-key"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/playerSpaceKey.spec.js",
+    "case": "Enter on the player's compact art opens the album and keeps the keyboard's place",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "enter-on-the-player-s-compact-art-opens-the-album-and-keeps-the-keyboard-s-place"
     ],
     "ownerApproval": "approved"
   },

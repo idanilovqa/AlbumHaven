@@ -37,6 +37,9 @@ pytestmark = pytest.mark.skipif(os.environ.get("GITHUB_ACTIONS") != "true", reas
 
 
 def _service(commit):
+    url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}.git"
+    assert subprocess.run(["git", "fetch", "--no-tags", "--depth=1", url, commit], cwd=ROOT, capture_output=True,
+                          timeout=300).returncode == 0
     source = subprocess.run(["git", "show", f"{commit}:{SERVICE}"], cwd=ROOT, capture_output=True, timeout=60)
     assert source.returncode == 0
     module = types.ModuleType(f"write_tries_{commit[:9]}")

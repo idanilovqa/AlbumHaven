@@ -20,6 +20,13 @@ def _run(*command, **options):
     return subprocess.run(command, cwd=ROOT, capture_output=True, timeout=300, **options)
 
 
+def _fetch(commit):
+    """The runner's checkout holds the tested commit alone: this one and the one before it."""
+    url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}.git"
+    fetched = _run("git", "fetch", "--no-tags", "--depth=2", url, commit)
+    assert fetched.returncode == 0, fetched.stderr[-500:]
+
+
 def _shown(capsys, label, done):
     """The run's code and output, with the lines that name a test or say why it failed."""
     text = (done.stdout + done.stderr).decode("utf-8", "replace")
@@ -36,6 +43,7 @@ def test_the_edits_queues_node_tests(capsys):
         return _shown(capsys, label, _run("node", "--test", "--test-reporter=tap",
                                           "tests/js/runtime/musicbrainz-corrections.test.js"))
 
+    _fetch(BASE)
     base = _run("git", "show", f"{BASE}:{QUEUE}")
     assert base.returncode == 0
     present = (ROOT / QUEUE).read_bytes()
@@ -54,6 +62,7 @@ def test_an_approval_of_a_loose_tracks_change_stands(capsys):
     def live(label):
         return _shown(capsys, label, _run(sys.executable, "-m", "pytest", LIVE, "-q", "-p", "no:cacheprovider"))
 
+    _fetch(APPROVAL_STANDS)
     fix = _run("git", "diff", f"{APPROVAL_STANDS}^", APPROVAL_STANDS, "--", "music_app")
     assert fix.returncode == 0 and fix.stdout
     assert _run("git", "apply", "-R", input=fix.stdout).returncode == 0

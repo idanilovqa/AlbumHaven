@@ -421,13 +421,11 @@ _COVER_DROPPED = ["Cover dropped: the album its files joined has its own."]
 
 @pytest.mark.parametrize(("arriving", "own", "stays", "dropped"), [
     (_web_cover("a", chosen=True), _web_cover("b", chosen=False), "arriving", []),
-    (_web_cover("a", "a2", chosen=True), _web_cover("b", chosen=False), "arriving", []),
     (_web_cover("a", chosen=False), _web_cover("b", chosen=True), "own", []),
     (_web_cover("a", chosen=False), _web_cover("b", chosen=False), "own", []),
     (_web_cover("a", chosen=True), _web_cover("b", chosen=True), "own", _COVER_DROPPED),
-    (_web_cover("a", "a2", chosen=True), _web_cover("a", "a3", chosen=True), "own", _COVER_DROPPED),
-], ids=["chosen_over_old_mark", "chosen_artbox_over_old_mark", "old_mark_under_chosen", "two_old_marks", "two_chosen",
-        "two_artboxes_with_one_first_cover"])
+    (_web_cover("a", chosen=True), _web_cover("a", "a3", chosen=True), "own", _COVER_DROPPED),
+], ids=["chosen_over_old_mark", "old_mark_under_chosen", "two_old_marks", "two_chosen", "chosen_under_an_artbox_it_begins"])
 def test_live_a_cover_really_chosen_wins_over_the_old_mark_and_only_a_choice_is_named_when_dropped(
         watcher_repair_inventory, arriving, own, stays, dropped):  # noqa: F811
     fixture = watcher_repair_inventory
@@ -450,6 +448,35 @@ def test_live_a_cover_really_chosen_wins_over_the_old_mark_and_only_a_choice_is_
     fields = {*arriving, *own}
     assert {name: value for name, value in held.items() if name in fields and value is not None} == expected
     assert _dropped(fixture) == dropped
+
+
+@pytest.mark.parametrize("own", [_web_cover("b", chosen=False), _web_cover("a", "a3", chosen=True)],
+                         ids=["over_old_mark", "over_an_artbox_with_the_same_first_cover"])
+def test_live_a_scan_takes_no_songs_out_of_an_album_with_a_chosen_artbox(watcher_repair_inventory, own):  # noqa: F811
+    """No scan moves the songs of an album whose artbox the user saved, so an artbox never joins another album by one:
+    the scan is refused, and both albums keep their songs and their covers."""
+    from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
+
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    third = {**fixture.entry("Owner/Lantern Fields/03.flac", album="Lantern Fields"), "track_number": 3}
+    fixture.seed(*songs, third)
+    albums = [_album_of(fixture, song["path"])["album_id"] for song in (songs[0], third)]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        for album_id, cover in zip(albums, (_web_cover("a", "a2", chosen=True), own)):
+            connection.execute("update library.local_albums set metadata = metadata || %s where id = %s", (Jsonb(cover), album_id))
+
+    def kept():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return [connection.execute("select id, album_key, metadata from library.local_albums where id = %s", (album_id,)).fetchone()
+                    for album_id in albums]
+    before = kept()
+
+    with pytest.raises(OrderedCoverSelectionConflict):
+        fixture.seed(*_retagged(songs, TITLES["title"]), third)
+
+    assert kept() == before and _dropped(fixture) == []
+    assert [_album_of(fixture, song["path"])["album_id"] for song in (*songs, third)] == [albums[0]] * len(songs) + [albums[1]]
 
 
 def test_live_an_automatic_result_gives_way_to_what_a_person_decided(watcher_repair_inventory):  # noqa: F811

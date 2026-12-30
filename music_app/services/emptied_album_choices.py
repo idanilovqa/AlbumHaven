@@ -26,7 +26,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, NamedTuple
 
 from music_app.services.album_part_carry_over import (
-    ARTWORK_ON_JOIN_SQL, COVER_ON_JOIN_SQL, further_covers_sql, joined_parts_sql)
+    ARTWORK_ON_JOIN_SQL, COVER_ON_JOIN_SQL, joined_parts_sql)
 from music_app.services.musicbrainz_album_filing import FILED
 
 
@@ -363,11 +363,11 @@ KINDS = (
          "(select album.metadata) held where held.metadata ->> 'cover_selection_origin' = 'user'"
          " or library.cover_is_chosen(held.metadata)",
          (COVER_ON_JOIN_SQL,),
-         (("cover", f"""library.cover_is_chosen(part.metadata)
+         (("cover", """library.cover_is_chosen(part.metadata)
         and (library.cover_is_chosen(base.metadata)
-             and (base.cover_path, base.metadata ->> 'remote_cover_url', {further_covers_sql("base.metadata")})
+             and (base.cover_path, base.metadata ->> 'remote_cover_url', library.further_covers(base.metadata))
                  is not distinct from
-                 (part.cover_path, part.metadata ->> 'remote_cover_url', {further_covers_sql("part.metadata")}))
+                 (part.cover_path, part.metadata ->> 'remote_cover_url', library.further_covers(part.metadata)))
             is not true"""),)),
     # Never carried. Without a single successor it is lost when no other album is left under it.
     Kind("holds_separate_release", _MARKED.format("album"), (),

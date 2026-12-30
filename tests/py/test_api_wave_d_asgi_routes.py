@@ -3353,7 +3353,7 @@ def test_asgi_cover_check_asks_for_one_album_and_says_why_it_is_refused(app, mon
 
     assert ask() == (200, {"ok": True})
     status, body = ask()
-    assert status == 409 and "you chose it" in body["error"] and asked == [41, 41]
+    assert status == 409 and "you chose no cover" in body["error"] and asked == [41, 41]
 
 
 def _as_actor(asgi_app, **changed):
@@ -3385,8 +3385,8 @@ def test_asgi_cover_changes_are_listed_a_page_at_a_time_for_the_current_library_
         asked.append((library_id, before, limit))
         return {"changes": [row], "next_before": 12 if before is None else None}
 
-    def read(asgi_app, query=""):
-        status, _headers, body = _run_asgi_request(asgi_app, "GET", f"{path}{query}")
+    def read(asgi_app, **query):
+        status, _headers, body = _run_asgi_request(asgi_app, "GET", path, query=query)
         return status, _decode_json(body)
 
     monkeypatch.setattr(cover_changes, "applied_cover_changes", page)
@@ -3395,14 +3395,14 @@ def test_asgi_cover_changes_are_listed_a_page_at_a_time_for_the_current_library_
     owner = _make_wave_d_app(app)
 
     assert read(owner) == (200, {"changes": [row], "next_before": 12})
-    assert read(owner, "?before=12&limit=100") == (200, {"changes": [row], "next_before": None})
+    assert read(owner, before=12, limit=100) == (200, {"changes": [row], "next_before": None})
     assert asked == [(1, None, 50), (1, 12, 100)] and not any("path" in name for name in row)
     # A page is at most 100 rows, and starts before a row that can exist.
-    for query in ("?limit=0", "?limit=101", "?before=0"):
-        assert read(owner, query) == (400, {"detail": "Invalid page."})
-    assert read(owner, "?before=first")[0] == 422 and len(asked) == 2
+    for query in ({"limit": 0}, {"limit": 101}, {"before": 0}):
+        assert read(owner, **query) == (400, {"detail": "Invalid page."})
+    assert read(owner, before="first")[0] == 422 and len(asked) == 2
     # The library is the one the session is in: a request cannot name another.
-    assert read(owner, "?library_id=2")[0] == 200 and asked.pop() == (1, None, 50)
+    assert read(owner, library_id=2)[0] == 200 and asked.pop() == (1, None, 50)
     in_another = _as_actor(_make_wave_d_app(app), current_library_id=2,
                            library_relationships=(LibraryRelationship(1, "owner", True), LibraryRelationship(2, "owner", True)))
     assert read(in_another)[0] == 200 and asked.pop() == (2, None, 50)

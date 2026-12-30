@@ -90,10 +90,18 @@ class EditionCoverPostgresRepository(CoverJudgmentPostgresRepository):
 
     def save_main(self, entry: Mapping[str, object], album: Mapping[str, object], main: Mapping[str, object] | None) -> None:
         """The album's main cover (0718), or that none is certain. Not where the album was matched to another release
-        meanwhile: its editions are looked at anew."""
+        meanwhile: its editions are looked at anew. An album without a cover waited for this: its look comes now."""
         self._write(f"update library.album_edition_checks set main_cover = %(main)s::jsonb, main_looked_for = %(group)s {_MINE} and not requeued",
                     {"album_id": entry["album_id"], "worker_id": entry["worker_id"], "group": str(album["release_group_mbid"]),
                      "main": json.dumps(main) if main else None})
+        # On its own: a match locks these two rows in the other order.
+        self._write("""update library.album_cover_states states
+                       set next_attempt_at = least(states.next_attempt_at, now()), requeued = states.lease_owner is not null
+                       from library.album_edition_checks checks, library.local_albums albums
+                       where states.album_id = %(album_id)s and states.state = 'waiting' and not states.by_id_done
+                         and checks.album_id = states.album_id and checks.main_looked_for = %(group)s
+                         and albums.id = states.album_id and nullif(albums.cover_path, '') is null""",
+                    {"album_id": entry["album_id"], "group": str(album["release_group_mbid"])})
 
     def discogs_is_matching(self, album: Mapping[str, object]) -> bool:
         """Whether matching still asks Discogs about any album or artist of the library."""

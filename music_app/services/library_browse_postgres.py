@@ -118,6 +118,7 @@ from music_app.services.track_songs_postgres import (
     ALBUM_MACHINE_TITLE_COLUMN,
     TITLE_LANGUAGES_COLUMN,
     ALBUM_SONGS_COLUMN,
+    ALBUM_TRACKS_CTE,
     apply_english_titles,
     with_work_sections,
 )
@@ -11977,12 +11978,12 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
               where decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1
               union
               select lower(regexp_replace(btrim(name), '\s+', ' ', 'g'))
-              from library.local_tracks corrected
+              from album_tracks corrected
               -- Each name, whole and at "&" and ",": a release joins two guests with them, and a band may hold one.
               cross join lateral unnest(array['\s+(?:feat\.?|featuring|with)\s+|\s*[/;]\s*',
                                              '\s+(?:feat\.?|featuring|with)\s+|\s*[/;,]\s*|\s+&\s+']) split(pattern)
               cross join lateral regexp_split_to_table(corrected.corrected_artist, split.pattern, 'i') name
-              where corrected.album_id = album.id and corrected.corrected_artist is not null
+              where corrected.corrected_artist is not null
             ) as keys, array(
               select distinct (part ->> 'artist_mbid')::uuid
               from album_decision decision
@@ -11995,8 +11996,7 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
               cross join lateral jsonb_array_elements(
                 case when jsonb_typeof(found.credit) = 'array' then found.credit else '[]' end) part
               where part ->> 'artist_mbid' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-                and exists (select 1 from library.local_tracks corrected
-                            where corrected.album_id = album.id and corrected.corrected_artist is not null)
+                and exists (select 1 from album_tracks corrected where corrected.corrected_artist is not null)
             ) as mbids offset 0) credited
       -- The names' artists by key, none read without a name: joined, the planner may walk every artist.
       cross join lateral (
@@ -12153,7 +12153,7 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
             "select library_id from library.local_albums where id = %(album_id)s",
             artist_filter_sql=" and split_match.local_artist_id ="
                               " (select artist_id from library.local_albums where id = %(album_id)s)")
-        + "," + _ALBUM_DECISION_CTE + f"""
+        + "," + _ALBUM_DECISION_CTE + "," + ALBUM_TRACKS_CTE + f"""
         select detail.* from (
           select {_ALBUM_ARTIST_COLUMN} as artist, {_ALBUM_RELEASE_COLUMN} as release,
                  {_ALBUM_PAGES_COLUMN} as pages, {_ALBUM_SERIES_COLUMN} as series,

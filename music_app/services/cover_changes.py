@@ -54,15 +54,18 @@ _LAST_SQL = f"""
     order by changes.id desc limit 1
 """
 # Newest first, by the primary key: a keyset page, with each album's names by its own primary key. The names are those
-# of the list of applied corrections (musicbrainz_corrections_asgi._queue_page).
+# of the list of applied corrections (musicbrainz_corrections_asgi._queue_page). Each lookup is made per row (offset 0): the
+# planner reads rows of its own to weigh a merge of whole tables.
 _PAGE_SQL = f"""
     select {_TOLD}, albums.album_key, coalesce(albums.corrected_title, albums.title) as album_title,
            coalesce(albums.corrected_album_artist, artists.name, albums.metadata ->> 'album_artist', '') as artist_name,
            coalesce(albums.corrected_release_year, albums.release_year) as year
     from library.album_cover_changes changes
-    join library.local_albums albums on albums.id = changes.album_id
-    left join library.local_artists artists on artists.library_id = albums.library_id and artists.id = albums.artist_id
-    left join library.album_cover_states states on states.album_id = changes.album_id
+    cross join lateral (select * from library.local_albums where id = changes.album_id offset 0) albums
+    left join lateral (select name from library.local_artists
+                       where library_id = albums.library_id and id = albums.artist_id offset 0) artists on true
+    left join lateral (select replaced_cover_path from library.album_cover_states
+                       where album_id = changes.album_id offset 0) states on true
     where changes.library_id = %(library_id)s and (%(before)s::bigint is null or changes.id < %(before)s::bigint)
     order by changes.id desc limit %(limit)s
 """

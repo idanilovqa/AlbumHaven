@@ -531,7 +531,8 @@ class _AlbumStep:
             if self._existing:
                 self._keep_for_the_estimate(verdict, by_id)
             if verdict.verdict == WRONG:
-                outcome = self.instead_of_the_wrong_one(replace(verdict, clear=True), by_id)  # The pictures are the second sign.
+                # The pictures are the second sign, not the words: both recordings carry the same ones.
+                outcome = self.instead_of_the_wrong_one(replace(verdict, clear=True, seen=None), by_id)
                 # It stays: named in Cover Look Up with both pages, and nothing on the album's card doubts it.
                 return outcome if outcome.state == CONFIRMED else replace(self._another_recordings(other), nothing_against=True)
         return self._another_recordings(other) if self._album["chosen"] else self._told_of_another_recording(other, by_id)

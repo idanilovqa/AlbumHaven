@@ -38,8 +38,9 @@ class _Connection:
         flat = " ".join(sql.lower().split())
         self.calls.append((flat, params))
         row = None
-        if "select albums.library_id, albums.artist_id as local_artist_id from active_library" in flat:
-            row = self.target and {name: self.target[name] for name in ("library_id", "local_artist_id")}
+        if "select albums.library_id, albums.artist_id as local_artist_id, active_library.owner_account_id from" in flat:
+            row = self.target and {"owner_account_id": 3,
+                                   **{name: self.target[name] for name in ("library_id", "local_artist_id")}}
         elif "as match_state" in flat:
             row = self.target
         elif "insert into library.local_album_artist_identities" in flat:
@@ -86,8 +87,10 @@ def test_the_artist_s_lock_is_taken_before_the_album_is_read_for_the_decision():
     decision = next(n for n, (sql, _p) in enumerate(connection.calls) if "as match_state" in sql)
     assert lock < decision
     decided_by, params = connection.calls[decision]
-    assert "albums.library_id = %(library_id)s" in decided_by and "active_library" not in decided_by
+    assert "albums.library_id = %(library_id)s" in decided_by and "bootstrap_owners" not in decided_by
+    assert "%(owner_account_id)s::bigint as owner_account_id" in decided_by, "the owner is not looked up again"
     assert (params["library_id"], params["album_key"], params["local_artist_id"]) == (1, "ark", 12)
+    assert params["owner_account_id"] == 3
     assert "for update of albums" in decided_by
     assert "library.metadata_matches.review" in decided_by, "the actor is checked in the transaction"
 

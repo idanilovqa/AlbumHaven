@@ -1067,8 +1067,6 @@ function buildAlbumDetailsBonusDiscHtml(album, { inline = false } = {}) {
     : `<div class="album-details-series" data-album-details-bonus-disc><div class="section-split-label">Bonus disc of</div><span class="album-details-series__names">${text}</span></div>`;
 }
 
-}
-
 // Web: under the cover. Phone: below the track table; the header never grows.
 function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
   document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc]')

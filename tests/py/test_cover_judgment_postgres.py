@@ -109,7 +109,11 @@ def library(watcher_repair_inventory):  # noqa: F811
 
     repository = CoverJudgmentPostgresRepository(config)
 
-    def check(calls=None, *, web=None, times=1, read_page=lambda *_a: None, **parts):
+    def check(calls=None, *, web=None, times=1, read_page=lambda *_a: None, fronts_read=True, **parts):
+        if fronts_read:  # As the look at the album's editions leaves it, which finds no main cover here.
+            run("update library.album_edition_checks checks set main_looked_for = decision.release_group_mbid::text"
+                " from library.local_album_musicbrainz_releases decision where decision.library_id = %s and decision.album_key = %s"
+                " and checks.album_id = %s and checks.state = 'waiting' and checks.main_looked_for is null", library_id, key, album_id)
         # Entries queued by this transaction's clock are due a moment later.
         processor = CoverJudgmentProcessor(
             repository=repository, writer=CoverWriter(config, state), calls=calls, **parts,
@@ -1733,80 +1737,120 @@ def test_a_cover_is_written_only_over_the_one_that_was_judged_and_never_over_a_u
         assert (library.row(), library.files()) == before
 
 
-@pytest.mark.parametrize("shown", ["another recording's cover", "no cover"])
-def test_a_users_downloaded_cover_wins_over_a_cover_the_check_writes_between_its_download_and_its_save(library, monkeypatch, shown):
-    """The user picks an online cover: it is downloaded as cover.jpg before the save's transaction. The check, which has
-    already found the folder as it judged it, writes its own cover.jpg right after. The save recognises that file as an
-    automatic write by the proof every automatic writer leaves on the album, puts the user's picture back and is saved."""
-    from music_app.routes import api_wave_d_asgi_routes as routes
+class _OnlinePick:
+    """An online cover the user picks: downloaded as cover.jpg before the save's transaction, as the route does it."""
+
+    def __init__(self, library, monkeypatch):
+        from music_app.routes import api_wave_d_asgi_routes as routes
+        from music_app.services.cover_workflow import prepare_remote_cover_bytes_for_authoritative_write
+
+        image = art("green", 900)
+        self._library, self._routes, self._generation = library, routes, uuid4()
+        self.chosen = prepare_remote_cover_bytes_for_authoritative_write(image)
+        monkeypatch.setattr(routes, "fetch_remote_cover_bytes", lambda _url, config: (image, "image/jpeg"))
+        self.offer()
+
+    def offer(self):
+        run = self._library.run
+        run("delete from library.local_album_cover_candidate_snapshots where album_id = %s", self._library.id)
+        run("insert into library.local_album_cover_candidate_snapshots (album_id, search_generation, search_kind, status, candidates)"
+            " values (%s, %s, 'manual', 'completed', %s::jsonb)", self._library.id, self._generation, json.dumps([{
+                "id": "candidate", "source": "itunes", "source_label": "Apple Music", "art_kind": "cover",
+                "url": "https://img.example.test/chosen.jpg", "width": 900, "height": 900}]))
+
+    def download(self):
+        self.payload = {"expected_revision": 0, "mutation_id": str(uuid4()), "references": [
+            {"kind": "remote", "candidate_id": "candidate", "candidate_generation": str(self._generation)}]}
+        self._downloads = self._routes._download_online_cover_choices(
+            self._library.config, album_id=self._library.id, album_root=self._library.root, payload=self.payload)
+        assert (self._library.root / "cover.jpg").read_bytes() == self.chosen
+
+    def save(self):
+        try:
+            saved = persist_ordered_cover_selection_for_config(
+                self._library.config, track_paths={self._library.track}, album_root=self._library.root,
+                expected_album_id=self._library.id, **self.payload,
+                downloads=self._downloads.paths, settle_written=self._downloads.settle_written)
+        except Exception:
+            self._downloads.undo()
+            raise
+        self._downloads.finish()
+        return saved
+
+
+def _downloaded_right_before_the_checks_write(monkeypatch, pick):
+    """The user's download lands when the check has found the folder as it judged it, right before it writes."""
     from music_app.services import cover_judgment_apply
-    from music_app.services.cover_workflow import prepare_remote_cover_bytes_for_authoritative_write
 
-    replaced = shown == "another recording's cover"
-    if replaced:
-        _anothers_cover_shown(library)
-        stop_cover_checks(library.config)  # No question is asked, so no approval is needed.
-    else:
-        library.matched()
-    old = hashlib.sha256(art("blue", 600)).hexdigest()
-    image, generation = art("green", 900), uuid4()
-    chosen = prepare_remote_cover_bytes_for_authoritative_write(image)
-    monkeypatch.setattr(routes, "fetch_remote_cover_bytes", lambda _url, config: (image, "image/jpeg"))
-    payload = {"expected_revision": 0, "mutation_id": str(uuid4()),
-               "references": [{"kind": "remote", "candidate_id": "candidate", "candidate_generation": str(generation)}]}
+    write, landed = cover_judgment_apply.write_prepared_remote_cover_bytes, []
 
-    def offer_the_candidate():
-        library.run("delete from library.local_album_cover_candidate_snapshots where album_id = %s", library.id)
-        library.run("insert into library.local_album_cover_candidate_snapshots (album_id, search_generation, search_kind, status, candidates)"
-                    " values (%s, %s, 'manual', 'completed', %s::jsonb)", library.id, generation, json.dumps([{
-                        "id": "candidate", "source": "itunes", "source_label": "Apple Music", "art_kind": "cover",
-                        "url": "https://img.example.test/chosen.jpg", "width": 900, "height": 900}]))
-
-    downloads = []
-    write = cover_judgment_apply.write_prepared_remote_cover_bytes
-
-    def write_after_the_users_download(folder, prepared):
-        # Reads only: the check holds its album's row by now.
-        downloads.append(routes._download_online_cover_choices(
-            library.config, album_id=library.id, album_root=library.root, payload=payload))
-        assert (library.root / "cover.jpg").read_bytes() == chosen
+    def write_after_the_download(folder, prepared):
+        if not landed:
+            pick.download()  # Reads only: the check holds its album's row by now.
+            landed.append(folder)
         return write(folder, prepared)
+    monkeypatch.setattr(cover_judgment_apply, "write_prepared_remote_cover_bytes", write_after_the_download)
+    return landed
 
-    monkeypatch.setattr(cover_judgment_apply, "write_prepared_remote_cover_bytes", write_after_the_users_download)
-    offer_the_candidate()
-    if replaced:
-        _own_selected(library)
-    else:
-        library.check(web={FRONT: art("amber")})
-    monkeypatch.setattr(cover_judgment_apply, "write_prepared_remote_cover_bytes", write)
 
-    # The check's write landed: without it this proves nothing.
-    cover, row = library.root / "cover.jpg", library.row()
-    written = cover.read_bytes()
-    assert len(downloads) == 1 and written != chosen and row["metadata"]["cover_selection_origin"] == "automatic"
-    assert row["metadata"]["cover_automatic_write"]["revision"] == row["metadata"]["cover_revision"] == hashlib.sha256(written).hexdigest()
-    assert library.run(_CHANGES, library.id) == [{"changes": 1}]
-    offer_the_candidate()  # The check may have recorded a search of its own.
-
-    saved = persist_ordered_cover_selection_for_config(
-        library.config, track_paths={library.track}, album_root=library.root, expected_album_id=library.id, **payload,
-        downloads=downloads[0].paths, settle_written=downloads[0].settle_written)
-    downloads[0].finish()
-
-    # The user's save is saved, and the album shows the picture the user chose, as chosen.
-    row, files = library.row(), library.files()
-    assert saved["changed"] is True and Path(row["cover_path"]).resolve() == cover.resolve()
-    assert cover.read_bytes() == chosen and row["metadata"]["cover_revision"] == hashlib.sha256(chosen).hexdigest()
+def _shows_the_picked_cover(library, pick):
+    row, cover = library.row(), library.root / "cover.jpg"
+    assert Path(row["cover_path"]).resolve() == cover.resolve() and cover.read_bytes() == pick.chosen
+    assert row["metadata"]["cover_revision"] == hashlib.sha256(pick.chosen).hexdigest()
     assert row["metadata"]["cover_selection_origin"] == "user" and len(row["metadata"]["selected_covers"]) == 1
     assert library.state_of()["state"] == "chosen"
     assert library.run("select 1 from library.album_cover_save_orders where album_id = %s and accepted_order is not null", library.id)
+    # The check does not put its cover in again over the user's.
+    assert not library.check(web={FRONT: art("amber")})[0]["processed"] and cover.read_bytes() == pick.chosen
+
+
+def test_a_users_downloaded_cover_wins_over_a_cover_the_check_writes_between_its_download_and_its_save(library, monkeypatch):
+    """The save recognises the file the check wrote as an automatic write, by the proof every automatic writer leaves on
+    the album, puts the user's picture back and is saved."""
+    library.matched()
+    pick = _OnlinePick(library, monkeypatch)
+    landed = _downloaded_right_before_the_checks_write(monkeypatch, pick)
+    library.check(web={FRONT: art("amber")})
+
+    # The check's write landed: without it this proves nothing.
+    row, written = library.row(), (library.root / "cover.jpg").read_bytes()
+    assert len(landed) == 1 and written != pick.chosen and row["metadata"]["cover_selection_origin"] == "automatic"
+    assert row["metadata"]["cover_automatic_write"]["revision"] == row["metadata"]["cover_revision"] == hashlib.sha256(written).hexdigest()
+    assert library.run(_CHANGES, library.id) == [{"changes": 1}]
+    pick.offer()  # The check may have recorded a search of its own.
+
+    assert pick.save()["changed"] is True
+
+    _shows_the_picked_cover(library, pick)
     # What the app did is told truthfully: its change ended by the user's own choice of another cover.
     assert library.run("select ended_as, ended_at is not null as ended from library.album_cover_changes where album_id = %s",
                        library.id) == [{"ended_as": "replaced_by_user", "ended": True}]
-    if replaced:
-        assert old in files.values()  # The cover the album came with is still a file of its folder.
-    # The check does not put its cover in again over the user's.
-    assert not library.check(web={FRONT: art("amber")})[0]["processed"] and cover.read_bytes() == chosen
+
+
+def test_a_download_that_meets_the_check_replacing_a_cover_leaves_the_album_as_it_was_and_wins_when_tried_again(library, monkeypatch):
+    """Both the download and the check's write keep a copy of the cover they replace. Two copies in one write tell the
+    check that somebody else wrote meanwhile: it takes its write back. The save finds its picture gone and is refused."""
+    from music_app.services.user_cover_choice import ChosenImageChanged
+
+    _anothers_cover_shown(library)
+    stop_cover_checks(library.config)  # No question is asked, so no approval is needed.
+    before = library.row(), library.files()
+    pick = _OnlinePick(library, monkeypatch)
+    landed = _downloaded_right_before_the_checks_write(monkeypatch, pick)
+    _own_selected(library)
+
+    assert len(landed) == 1 and (library.row(), library.files()) == before
+    assert library.run(_CHANGES, library.id) == [{"changes": 0}]
+    pick.offer()  # The check may have recorded a search of its own.
+    with pytest.raises(ChosenImageChanged):
+        pick.save()
+    assert (library.row(), library.files()) == before
+
+    pick.download()
+    assert pick.save()["changed"] is True
+
+    _shows_the_picked_cover(library, pick)
+    assert before[1]["cover.jpg"] in library.files().values()  # The cover the album came with is still in its folder.
 
 
 def test_a_users_save_older_than_the_apps_selection_of_the_albums_own_file_is_refused_readably_and_wins_when_tried_again(library, monkeypatch):
@@ -2914,7 +2958,7 @@ def test_what_was_spent_counts_toward_the_cost_limit_in_later_rounds_too(library
 
 def test_the_switch_and_the_waiting_albums_are_counted(library):
     assert cover_check_settings(library.config) == {"enabled": True, "missing": 1, "unsettled": 0, "asked": 0, "approval": {
-        "albums": 50, "albums_used": 0, "cost_limit_usd": 50.0, "spent_usd": 0.0, "used_up": None}, "existing": ExistingCovers()}
+        "albums": 50, "albums_used": 0, "cost_limit_usd": 50.0, "spent_usd": 0.0, "used_up": None}, "existing": ExistingCovers(), "existing_pass": None}
     stop_cover_checks(library.config)
     assert cover_check_settings(library.config)["enabled"] is False
     # Only the free look is asked for now; a server whose worker does not run looks at nothing.

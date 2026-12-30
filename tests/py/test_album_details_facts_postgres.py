@@ -73,15 +73,22 @@ def test_an_album_says_whether_musicbrainz_was_asked_for_its_release(library):  
     library.album("gone", ["Elsewhere"])
     library.decide("gone", 2)
     assert [read_state(library, key) for key in ("harbour", "gone")] == ["not_asked"] * 2
+
+    def attempts():
+        for _attempt in range(7):
+            library.settle()
+            library.now += timedelta(days=8)
+
     library.settle()
+    assert read_state(library, "harbour") == "asked"
+    assert read_state(library, "gone") == "failed", "MusicBrainz named the release itself: its mirror may be behind"
+    attempts()
+    assert read_state(library, "gone") == "asked", "MusicBrainz does not have it: asked, and nothing to show"
     library.album("silent", ["Nowhere"])
     library.decide("silent", 3)
     library.mirror.down = True
-    for _attempt in range(7):
-        library.settle()
-        library.now += timedelta(days=8)
-    assert read_state(library, "harbour") == "asked"
-    assert read_state(library, "gone") == "asked", "MusicBrainz does not have it: asked, and nothing to show"
+    attempts()
+    assert [read_state(library, key) for key in ("harbour", "gone")] == ["asked"] * 2
     assert read_state(library, "silent") == "failed", "also after the last attempt"
     assert library.query("select release_mbid::text as mbid from integration.musicbrainz_release_performer_reads") == [
         {"mbid": release_id(1)}], "the lineup of the album came with the same request"

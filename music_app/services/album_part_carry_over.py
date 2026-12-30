@@ -230,17 +230,6 @@ _ONE = "unnest(families.albums) one"
 _PAIR = f"from {_ONE} join unnest(families.albums) other on other.id <> one.id"
 
 
-def further_covers_sql(metadata: str) -> str:
-    """The covers after the first in an artbox a person saved, as the pictures they show, in order; null for none.
-    Each save gives a picture an id of its own, so the ids are not compared."""
-    return f"""(select jsonb_agg(coalesce(cover.item ->> 'path', cover.item ->> 'url') order by cover.place)
-        from jsonb_array_elements(case when jsonb_typeof({metadata} -> 'selected_covers') = 'array'
-                                        and {metadata} ->> 'selected_covers_by' is distinct from 'app'
-                                       then {metadata} -> 'selected_covers' else '[]'::jsonb end)
-             with ordinality as cover(item, place)
-        where cover.place > 1)"""
-
-
 # Two albums of the family (a row of `families`) hold different choices a join would have to drop one of: an
 # album rating or disc rating of one account, an artist identity one of them was given by hand, different
 # additional artwork, or different covers the user chose, further covers of an artbox included. Equal choices, and a
@@ -274,7 +263,7 @@ CHOICES_DIFFER_SQL = f"""(
         where artworks.chosen is not null) > 1
     or (select count(distinct jsonb_build_array(one.cover_path, one.metadata ->> 'remote_cover_url',
                                                 one.metadata ->> 'selected_local_cover_source_path',
-                                                {further_covers_sql("one.metadata")}))
+                                                library.further_covers(one.metadata)))
         from {_ONE}
         where library.cover_is_chosen(one.metadata)
            or (one.metadata ->> 'cover_selection_origin' = 'user'

@@ -679,6 +679,15 @@ def test_a_biography_waits_for_the_artists_page_is_stored_with_its_source_and_re
     assert matched.sql(again, (ADA,))[0]["due_at"] < datetime.now(timezone.utc) + timedelta(minutes=1)
 
 
+def _with_a_member_of_its_own(monkeypatch, *more):
+    """Tidewater's page names Cy Drum, who is no member of Velnar: a web page that names Cy Drum gives Tidewater's
+    lineup, and says of the members it leaves out that they are not on the album. ``more``: further members."""
+    monkeypatch.setitem(PAGES, TIDE, {**PAGES[TIDE], "relations": [
+        *PAGES[TIDE]["relations"], *more, wire(8, "member of band", "backward", "Cy Drum", begin="1999")]})
+    monkeypatch.setitem(PAGES, mbid(8), {"id": mbid(8), "name": "Cy Drum", "type": "Person", "relations": [
+        wire(4, "member of band", "forward", "Tidewater", begin="1999")]})
+
+
 def _keep_lineups(family):
     """The worker's step until no album waits: (album, member) -> (state, source)."""
     step = AlbumMemberPresence(family.config, connect=family.connect)
@@ -971,8 +980,7 @@ def test_a_band_page_keeps_an_album_any_shared_member_is_on_and_all_albums_shows
     # Two of the band's members also play in Tidewater.
     monkeypatch.setitem(PAGES, ADA, {**PAGES[ADA], "relations": [
         *PAGES[ADA]["relations"], wire(4, "member of band", "forward", "Tidewater", begin="1999")]})
-    monkeypatch.setitem(PAGES, TIDE, {**PAGES[TIDE], "relations": [
-        *PAGES[TIDE]["relations"], wire(2, "member of band", "backward", "Ada Birk", begin="1999")]})
+    _with_a_member_of_its_own(monkeypatch, wire(2, "member of band", "backward", "Ada Birk", begin="1999"))
     matched.read_all()
     calm = matched.sql("select album_key from library.local_albums where artist_id = %s",
                        (matched.ids["Tidewater"],))[0]["album_key"]
@@ -1001,9 +1009,10 @@ def test_a_band_page_keeps_an_album_any_shared_member_is_on_and_all_albums_shows
     assert page() == (False, (0, 1)), "the choice is the request's, not a stored state"
 
 
-def test_albums_an_artist_is_only_a_guest_on_are_never_family_and_never_counted(matched):
+def test_albums_an_artist_is_only_a_guest_on_are_never_family_and_never_counted(matched, monkeypatch):
     """Tidewater is family of Velnar. It is a guest on an album of Unheard by a corrected credit, which stores nothing,
     and on one of Hand Linked by a stored one: both are on its own page, and nowhere in a family."""
+    _with_a_member_of_its_own(monkeypatch)
     matched.read_all()
     links = matched.keep_links()
 

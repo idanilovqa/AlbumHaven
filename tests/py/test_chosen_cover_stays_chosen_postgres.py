@@ -229,7 +229,7 @@ def test_live_an_absent_ordered_cover_replaced_by_the_user_never_comes_back(chos
         selection, cover_revision=_sha(other.read_bytes()) if primary == "local" else None)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         saved = connection.execute(_persist_ordered_cover_selection_sql(), {
-            "album_id": _albums(fixture)["Chosen Album"]["id"], "expected_revision": 1, "cover_path": path,
+            "album_id": _albums(fixture)["Chosen Album"]["id"], "expected_revision": 1, "cover_path": path, "by_user": True,
             "metadata": _jsonb({**projection, "selected_covers": selection, "selected_covers_revision": 2}),
         }).fetchone()
     assert saved is not None

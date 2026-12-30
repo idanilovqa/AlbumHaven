@@ -196,6 +196,7 @@ def test_0760_queues_the_certain_decisions_the_editions_tag_can_change(monkeypat
             " returning artist_id", (title, json.dumps({"edition": tag} if tag else {}))).fetchall()
         if changed:
             connection.execute(f"update library.local_album_musicbrainz_releases set {changed} where album_key = 'rel-cedar'")
+        connection.commit()  # A migration runs in a transaction of its own: nothing deferred is left from the edit.
         for _again in range(2):  # Never beside a job that waits.
             connection.execute(MIGRATION.read_text(encoding="utf-8"))
         jobs = connection.execute("select local_artist_id, job_kind from ops.metadata_enrichment_jobs"

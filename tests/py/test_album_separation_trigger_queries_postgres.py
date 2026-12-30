@@ -1,4 +1,4 @@
-"""0770 on a throwaway database: 0464's triggers queue and wake the same albums, and ask the queue nothing when a
+"""0770 and 0796 on a throwaway database: 0464's triggers queue and wake the same albums, and ask the queue nothing when a
 statement changed nothing they watch. Synthetic albums only."""
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _trigger_function(migration):
 
 
 BEFORE = _trigger_function("0464_queue_album_separation.sql")
-AFTER = _trigger_function("0770_skip_separation_queries_that_queue_nothing.sql")
+AFTER = _trigger_function("0796_compare_held_albums_again_when_a_cover_choice_changes.sql")
 
 # (table, event, does it change what the trigger watches, statement). Every statement names its albums by
 # %(ids)s, so the same list runs for one album and for several. Rows added here are gone again at the end.

@@ -286,7 +286,7 @@ def test_live_a_cover_cleared_on_purpose_is_not_brought_back(emptied, cleared):
         path, projection = primary_projection([])
         with isolatedPostgres._connect(fixture.setup_url) as connection:
             assert connection.execute(_persist_ordered_cover_selection_sql(), {
-                "album_id": _album(fixture)["id"], "expected_revision": 1, "cover_path": path,
+                "album_id": _album(fixture)["id"], "expected_revision": 1, "cover_path": path, "by_user": True,
                 "metadata": _jsonb({**projection, "selected_covers": [], "selected_covers_revision": 2}),
             }).fetchone()
     else:

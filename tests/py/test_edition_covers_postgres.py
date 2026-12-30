@@ -18,12 +18,13 @@ from music_app.services.album_research_keys import ResearchKey
 from music_app.services.cover_judgment import NOT_SURE, ONE_COVER, OTHER_RELEASE, TWO_COVERS, AlbumNames
 from music_app.services.cover_judgment_apply import CoverWriter
 from music_app.services.cover_judgment_postgres import export_cover_answers, import_cover_answers, with_cover_check
+from music_app.services.cover_workflow import prepare_remote_cover_bytes_for_authoritative_write
 from music_app.services.edition_covers import EditionCoverProcessor
 from music_app.services.edition_covers_postgres import (
     EditionCoverPostgresRepository, approve_edition_covers, edition_cover_settings, stop_edition_covers)
 from music_app.services.local_cover_provenance import load_local_cover_sources
 from tests.py.test_album_main_cover import framed
-from tests.py.test_cover_judgment import RELEASE, Calls, art
+from tests.py.test_cover_judgment import FRONT, RELEASE, Calls, art
 from tests.py.test_edition_covers import art as striped
 from tests.py.test_cover_judgment_postgres import library, watcher_repair_inventory  # noqa: F401
 from tests.py.test_ordered_cover_save_postgres import _open
@@ -140,8 +141,27 @@ def test_a_cover_the_app_put_in_goes_behind_the_main_one_without_a_question(edit
     row = editions.row()
     paths = [Path(item["path"]) for item in row["metadata"]["selected_covers"]]
     assert calls.asked == [] and len(paths) == 2 and row["cover_path"] == str(paths[0])
-    assert paths[0].read_bytes() == picture("blue") and paths[1].read_bytes() == before
+    # A downloaded picture is written as a JPEG of the app's own.
+    assert paths[0].read_bytes() == prepare_remote_cover_bytes_for_authoritative_write(picture("blue")) and paths[1].read_bytes() == before
     assert row["metadata"]["selected_covers_by"] == "app" and editions.edition_state()["state"] == "added"
+
+
+def test_an_album_without_a_cover_waits_for_its_editions_and_gets_its_cover_as_soon_as_they_are_read(editions):
+    def waits():
+        return editions.run("select state, next_attempt_at > now() + interval '1 hour' as later from library.album_cover_states"
+                            " where album_id = %s", editions.id)
+    editions.matched()
+    web = dict.fromkeys((FRONT, URL), art("amber"))
+
+    editions.check(web=web, fronts_read=False)
+    assert editions.row()["cover_path"] is None and waits() == [{"state": "waiting", "later": True}]
+    assert not editions.check(web=web, fronts_read=False)[0]["processed"]
+
+    editions.look(kind="amber")
+
+    assert waits() == [{"state": "waiting", "later": False}]
+    assert editions.check(web=web, fronts_read=False)[0]["processed"]
+    assert editions.row()["cover_path"] == str(editions.root / "cover.jpg")
 
 
 def test_the_main_cover_is_kept_for_the_release_group_it_was_found_in_and_listed_first(editions):
@@ -381,7 +401,7 @@ def test_answers_about_two_pictures_that_were_brought_in_are_not_asked_for_again
     other = editions.run("select signature from library.album_edition_pictures where url = %s", URL)[0]["signature"]
     line = {"kind": "pair", "album_key": editions.key, "first_signature": _signature("amber"), "second_signature": other,
             "names_signature": names.signature, "same_album": names.same_album,
-            "verdict": verdict, "original": None, "cleaner": None, "reason": "The artwork differs.", "second_opinion_due": False, "question_version": 3,
+            "verdict": verdict, "original": None, "cleaner": None, "paper_strip": None, "reason": "The artwork differs.", "second_opinion_due": False, "question_version": 3,
             "provider": "claude", "model": "m", "judged_at": "2026-01-02T03:04:05+00:00"}
     brought_in = [line, {**line, "album_key": "no such album"}]
     assert [import_cover_answers(editions.config, editions.library_id, brought_in) for _ in range(2)] == [1, 0]

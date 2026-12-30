@@ -1886,7 +1886,7 @@ test('Undo write and Undo of a written row send that row alone to its write\'s u
     assert.deepEqual([body.undo_ref, body.held, body.rows.map((entry) => entry.track_number)], ['tags:12', held, [2]]);
     assert.equal(requests.filter(([, url]) => url === QUEUE_URL).length, 0, 'the queue is not read again');
     const now = context.editsQueueListedRows().filter((entry) => entry.album_key === 'night' && entry.track_number === 2);
-    assert.deepEqual(now.map((entry) => [entry.state, entry.section, entry.undo_ref, entry.id.startsWith('written:')]),
+    assert.deepEqual(Array.from(now, (entry) => [entry.state, entry.section, entry.undo_ref, entry.id.startsWith('written:')]),
       [[state, held ? 'review' : 'applied', undefined, false]]);
     assert.equal(context.editsQueueWhereText(now[0]), held ? 'App: new \u00b7 File: old' : 'App: old \u00b7 File: old');
   }
@@ -3957,7 +3957,7 @@ test('a loose track\'s title is listed under Loose Tracks by its track, counted 
   const html = detail.innerHTML;
 
   assert.match(text(html), /Loose Tracks 1 track, 2 changes/);
-  assert.match(text(html), /Year none → 1998 Applied Undo/, 'each corrected tag is a row of its own');
+  assert.match(text(html), /Year · Applied none → 1998 Applied Undo/, 'each corrected tag is a row of its own');
   const shown = shownRow(html, 'Harbuor Glass');
   assert.match(shown, /data-cdt-column="artist"[^>]*>Copper Tide</);
   assert.match(shown, /data-cdt-column="album"[^>]*></, 'a file that names no album shows none');

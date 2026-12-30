@@ -873,7 +873,7 @@ function editsQueueTableRow(row, { moves = false } = {}) {
           + `<div class="edits-queue-row-line edits-queue-row-change">${source}<span class="edits-queue-row-change__text">${change}</span></div>`
         : `<div class="edits-queue-row-line edits-queue-row-title"><span class="edits-queue-row-title__text">`
           + `${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</span>${source}</div>`
-          + `<div class="edits-queue-row-line edits-queue-row-change edits-queue-row-change--field"><span class="edits-queue-row-field">${phoneField}</span>`
+          + `<div class="edits-queue-row-line edits-queue-row-change--field"><span class="edits-queue-row-field">${phoneField}</span>`
           + `<span class="edits-queue-row-change__text">${change}</span></div>`,
       actions: buildEditsQueueRowActionsHtml(row) } };
 }

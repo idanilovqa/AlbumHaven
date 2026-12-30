@@ -4,11 +4,12 @@ Such an album still records its choice (the user's origin and the bytes' revisio
 was. This pass looks once in the album's own folder, and in its disc folders, for a file that holds exactly those
 bytes and shows it again. Nothing else counts: no such file leaves the album as it is.
 
-It runs in the background after start-up, never on a request, and waits while a library scan runs. The disk is
-read with no database connection held. An album is marked as looked at only when each of its folders answered; the
-others are tried again every hour for a day, then at the next start. An album without a live song file has no folder
-to look in: it keeps no pass going, and a start after its files came back looks once. When no emptied choice is left
-at all, the library records that and no later start looks.
+It runs in the background after start-up, never on a request. It waits while a library scan runs, and before
+each batch and album until no request is in flight (30 seconds at most). The disk is read with no database connection
+held. An album is marked as looked at only when each of its folders answered; the others are tried again every hour
+for a day, then at the next start. An album without a live song file has no folder to look in: it keeps no pass
+going, and a start after its files came back looks once. When no emptied choice is left at all, the library records
+that and no later start looks.
 A cover chosen or given up in the meantime wins: every write requires the state that was read.
 """
 from __future__ import annotations
@@ -20,6 +21,7 @@ import os
 from pathlib import Path
 import threading
 
+from music_app.services import foreground_requests
 from music_app.services.album_local_membership import physical_album_folder, physical_album_root
 
 _LOGGER = logging.getLogger("music_app")
@@ -154,6 +156,7 @@ class EmptiedCoverReturn:
         """One pass over the albums still to look at: seconds until the next one, or None when this start is done."""
         if self._scan_running():
             return SCAN_WAIT_SECONDS
+        foreground_requests.wait_between_requests(self._stop)
         self._passes += 1
         with self._connection() as connection:
             library = connection.execute(_LIBRARY_SQL).fetchone()
@@ -161,12 +164,14 @@ class EmptiedCoverReturn:
             return None
         silent = after = 0
         while True:
+            foreground_requests.wait_between_requests(self._stop)
             with self._connection() as connection:
                 albums = connection.execute(
                     _ALBUMS_SQL, {"library_id": library["id"], "after": after, "limit": BATCH_SIZE},
                 ).fetchall()
             found, missing = [], []
             for album in albums:
+                foreground_requests.wait_between_requests(self._stop)
                 if self._stop.is_set():
                     break
                 settled, answered = self._look(album)

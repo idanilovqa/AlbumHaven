@@ -25,6 +25,7 @@ from music_app.services.musicbrainz_lookup_queue_postgres import (
     MANUAL_LOOKUP_PRIORITY,
     MusicBrainzLookupQueuePostgresRepository,
 )
+from music_app.services.musicbrainz_refused_data import CLASSIFICATION, REFUSED, refusal_text
 from music_app.services.musicbrainz_release_identity import MusicBrainzAlbumReleaseProcessor
 from music_app.services.musicbrainz_decision_passes import OneTimeDecisionPasses
 from music_app.services.musicbrainz_release_identity_postgres import (
@@ -87,14 +88,22 @@ class MusicBrainzEnrichmentWorker:
             "rate_limited": 0,
         }
         lanes = lane_ids(self._worker_id, self._concurrency)
-        await asyncio.gather(*(self._run_lane(worker_id, summary) for worker_id in lanes))
+        failed: list[Exception] = []
+        await asyncio.gather(*(self._run_lane(worker_id, summary, failed) for worker_id in lanes))
+        if failed:
+            raise failed[0]
         return summary
 
-    async def _run_lane(self, worker_id: str, summary: dict[str, int]) -> None:
+    async def _run_lane(self, worker_id: str, summary: dict[str, int], failed: list[Exception]) -> None:
+        """A step that fails ends the pass once every other lane has ended the job it is at; none takes another."""
         for _index in range(self._batch_size):
-            if self._stopping.is_set() or summary["rate_limited"]:
+            if self._stopping.is_set() or summary["rate_limited"] or failed:
                 break
-            result = await self._process_next(worker_id)
+            try:
+                result = await self._process_next(worker_id)
+            except Exception as error:
+                failed.append(error)
+                break
             if not result.get("processed"):
                 break
             summary["processed"] += 1
@@ -117,7 +126,23 @@ class MusicBrainzEnrichmentWorker:
                     await asyncio.to_thread(self._leases.renew, worker_id=worker_id, now=datetime.now(timezone.utc))
                 except Exception as error:
                     self._logger.warning(f"MusicBrainz job lease was not renewed ({type(error).__name__}).")
-            return step.result()
+            try:
+                return step.result()
+            except REFUSED as error:
+                return await self._end_refused(worker_id, error)
+
+    async def _end_refused(self, worker_id: str, error: Exception) -> dict[str, object]:
+        """The database refused what the step stores: its job ends and names the rule, and the lane goes on. A step
+        that holds no job has none to end, and its error ends the pass as any other does."""
+        ended = [] if self._leases is None else await asyncio.to_thread(
+            self._leases.end, worker_id=worker_id, now=datetime.now(timezone.utc), classification=CLASSIFICATION,
+            safe_error=refusal_text(error))
+        if not ended:
+            raise error
+        for job in ended:
+            self._logger.warning(f"Enrichment job {job['id']} ({job['job_kind']}) ended: the database refused what it "
+                                 f"stores ({refusal_text(error)}).")
+        return {"processed": True, "state": "exhausted", "classification": CLASSIFICATION, "job_id": ended[0]["id"]}
 
     def start(self) -> None:
         if self.task is None and not self._stopping.is_set():

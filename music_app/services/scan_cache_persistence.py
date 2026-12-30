@@ -74,6 +74,7 @@ from music_app.services.album_separation_postgres import (
     record_edit_tags_keep_together,
 )
 from music_app.services.empty_local_album_retirement import HOLDS_ALBUM_IDENTITY_SQL, retire_vacated_local_albums
+from music_app.services.emptied_album_choices import follow_renamed_album
 from music_app.services.library import (
     _is_various_artist,
     _album_bucket_metadata,
@@ -1355,9 +1356,11 @@ class PostgresScanCacheAdapter:
         """`load_file_entries` of a pass's files and, in the same statement, whether an album that holds a stored file
         at one of them, at a path that is gone or in a folder that is gone has a cover the user chose."""
         ranges = _folder_ranges(("", folder) for folder in gone_folders)
+        in_gone_folder = tuple(ranges["lower_bounds"])  # such a file is found with its folder
         with self._connect_to_database() as connection:
             rows = [_row_mapping(row) for row in connection.execute(_load_folder_entries_sql(), {
-                "source": _SOURCE, "paths": sorted(paths), "touched_paths": sorted({*paths, *gone_paths}),
+                "source": _SOURCE, "paths": sorted(paths),
+                "touched_paths": sorted(path for path in {*paths, *gone_paths} if not path.startswith(in_gone_folder)),
                 "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"],
             }).fetchall()]
         entries = dict(
@@ -3585,6 +3588,9 @@ class PostgresScanCacheAdapter:
                     vacated_album_moves.append((source_album_id, destination_album_id))
                 elif source_album_key in retired_album_keys:
                     retire_vacated_local_albums(connection, [(source_album_id, destination_album_id)])
+            elif source_album_id and source_album_key != destination_album_key:
+                with persistence_stage("renamed_album_choices"):
+                    follow_renamed_album(connection, source_album_id, source_album_key)
             if before_commit is not None:
                 before_commit(connection)
             if commit_guard is not None:
@@ -11591,14 +11597,15 @@ def _load_file_entries_sql(
 
 
 def _load_folder_entries_sql() -> str:
-    """The stored entries at %(paths)s, each with ``touches_user_covers``; one row without a path when none is stored."""
+    """The stored entries at %(paths)s, each with ``touches_user_covers``; one row without a path when none is stored.
+    In no order: sorted or stored first, a whole root's rows are written to disk."""
+    entries, _order, _end = _load_file_entries_sql(targeted_paths=True).partition(
+        "order by library.local_track_files.private_path;")
     return f"""
-        with stored as materialized (
-          {_load_file_entries_sql(targeted_paths=True).rstrip().removesuffix(";")}
-        ), chosen as materialized (
+        with chosen as materialized (
           select exists({_load_kept_user_covers_sql(by_files=True)}) as touches_user_covers
         )
-        select chosen.touches_user_covers, stored.* from chosen left join stored on true;
+        select chosen.touches_user_covers, stored.* from chosen left join ({entries}) stored on true;
     """
 
 

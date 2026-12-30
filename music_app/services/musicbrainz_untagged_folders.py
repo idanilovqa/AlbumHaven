@@ -245,7 +245,7 @@ class UntaggedFolderProcessor:
     def process_next(self, *, worker_id: str, min_priority: int | None = None) -> dict[str, object]:
         """With ``min_priority`` only the folders just decided on, and nothing is queued."""
         from music_app.services.enrichment_job_leases import RENEWED_LEASE
-        from music_app.services.musicbrainz_enrichment import retry_delay
+        from music_app.services.musicbrainz_refused_data import CLASSIFICATION, REFUSED, refusal_text
 
         def claim():
             return self._jobs.claim_due_job(worker_id=worker_id, now=self._now(), lease_duration=RENEWED_LEASE,
@@ -268,6 +268,19 @@ class UntaggedFolderProcessor:
             return {"processed": True, "state": state, "classification": classification}
 
         folder = self._jobs.load(int(job["untagged_folder_id"]))
+        try:
+            return self._ask(folder, job, finish)
+        except REFUSED as error:
+            # This folder's match alone is left out; it is asked again when its songs change or after the usual time.
+            logging.getLogger(__name__).warning("The match of untagged folder %s was refused by the database and left "
+                                                "out: %s.", folder["id"], refusal_text(error))
+            self._jobs.asked(folder, observed_at=self._now())
+            return finish("exhausted", CLASSIFICATION, safe_error=refusal_text(error))
+
+    def _ask(self, folder: dict[str, object] | None, job: Mapping[str, object], finish) -> dict[str, object]:
+        """The claimed folder: asked where it changed, what is found stored, its songs grouped, its job finished."""
+        from music_app.services.musicbrainz_enrichment import retry_delay
+
         if not folder:
             return finish("succeeded", "folder_gone")
         if not folder["songs"]:

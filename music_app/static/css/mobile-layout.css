@@ -464,7 +464,6 @@
   .cover-lookup-modal.is-mobile-sheet.is-sheet-closing { animation: bottom-sheet-backdrop-exit 260ms ease-in forwards; }
 }
 @media (max-width: 900px) {
-  :is(button, a, [role="button"], .album-track-table__row) { -webkit-tap-highlight-color: transparent; }
   .gallery-bar :is(.action-button, .gallery-action-button, .gallery-info-button) { display: inline-grid; place-items: center; box-sizing: border-box; margin-block: 0; padding: 0; line-height: 0; flex-shrink: 0; }
   /* A header action the view leaves out (Artist Family outside an artist gallery) is not drawn. */
   .gallery-bar .gallery-action-button[hidden] { display: none; }

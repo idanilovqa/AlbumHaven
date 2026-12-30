@@ -416,6 +416,29 @@ verifyLoopDeleteConfirmDialogContract().catch((error) => {
   });
 });
 
+require('node:test')('a confirmation takes the page\'s open-window mark with it, unless a window under it had set it', () => {
+  const element = () => {
+    const listeners = {};
+    return { hidden: true, style: {}, textContent: '', addEventListener(name, handler) { listeners[name] = handler; }, removeEventListener() {},
+      focus() {}, click() { listeners.click({ target: this }); } };
+  };
+  for (const [name, show] of [['app-confirm', 'showAppConfirmDialog'], ['loop-delete-confirm', 'showLoopDeleteConfirmDialog']]) {
+    for (const button of ['cancel', 'accept']) {
+      for (const windowUnder of [false, true]) {
+        const els = Object.fromEntries(['modal', 'title', 'text', 'cancel', 'accept'].map((part) => [`${name}-${part}`, element()]));
+        const marks = new Set(windowUnder ? ['modal-open'] : []);
+        const body = { classList: { add: (mark) => marks.add(mark), remove: (mark) => marks.delete(mark), contains: (mark) => marks.has(mark) } };
+        const context = loadHelper({}, { bindOverlayPointerOrigin() {}, document: { getElementById: (id) => els[id] || null, body, activeElement: null } });
+        context[show]({ title: 'Remove it?' });
+        assert.equal(marks.has('modal-open'), true, `${name}: open`);
+        els[`${name}-${button}`].click();
+        assert.equal(els[`${name}-modal`].hidden, true);
+        assert.equal(marks.has('modal-open'), windowUnder, `${name}, ${button}, a window under it: ${windowUnder}`);
+      }
+    }
+  }
+});
+
 require('node:test')('a destructive confirmation shows a red accept button', async () => {
   // Owner 2026-11-16: "Delete copy button in delete copy modal should be red".
   const element = () => {

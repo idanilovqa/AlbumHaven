@@ -608,6 +608,7 @@ async function playTrackFromPayload(track, options = {}) {
     autoplay: shouldAutoplay,
     allowSuspendedAutoplayFallback: options.allowSuspendedAutoplayFallback === true,
     takeover: options.takeover === true,
+    ...(options.restartReason ? { restartReason: options.restartReason } : {}),
   });
   let startedRole;
   let diedWaiting = false;
@@ -694,6 +695,7 @@ function resumePlayerPlaybackFromPageCache(playbackSnapshot) {
     autoplay: true,
     ownershipClaimed: true,
     startSeconds: Number(playbackSnapshot?.currentTime) || 0,
+    restartReason: 'page shown again from the browser cache',
   });
 }
 
@@ -821,7 +823,9 @@ async function handleStreamingPlaybackEnded(event = {}) {
   if (continues) {
     // A locked phone may refuse the new context; stay paused so a tap can resume it. A successor that
     // does not start leaves the claim to the heartbeat, which gives a silent tab's back.
-    await playTrackFromPayload(getNextQueuedTrack(), { allowSuspendedAutoplayFallback: true });
+    await playTrackFromPayload(getNextQueuedTrack(), {
+      allowSuspendedAutoplayFallback: true, restartReason: 'next song could not continue the last one',
+    });
   }
 }
 
@@ -1261,7 +1265,9 @@ function togglePlayerPlayback(options = {}) {
         const held = getPlayerPlaybackSnapshot();
         if (held.mode !== 'error') return early;
         // The stream died while it waited for the server: answered, it starts by itself at its place.
-        return Boolean(await startStreamingTrack(track, { startSeconds: Number(held.currentTime) || 0 }));
+        return Boolean(await startStreamingTrack(track, {
+          startSeconds: Number(held.currentTime) || 0, restartReason: 'stream lost while it waited for the server',
+        }));
       }
       if (startsAfresh) {
         if (typeof cueTrackNeedsPlaybackRef === 'function' && cueTrackNeedsPlaybackRef(track)) {

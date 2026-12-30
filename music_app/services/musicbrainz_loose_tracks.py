@@ -13,6 +13,7 @@ A copy of an album's song asks nothing: it is the song its original is matched t
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Mapping
 
 from music_app.services.filename_evidence import is_placeholder
@@ -374,8 +375,7 @@ class LooseTrackProcessor:
     def process_next(self, *, worker_id: str, min_priority: int | None = None) -> dict[str, object]:
         """With ``min_priority`` only the songs of an album a person looks up, and nothing is queued."""
         from music_app.services.enrichment_job_leases import RENEWED_LEASE
-        from music_app.services.musicbrainz_enrichment import retry_delay
-        from music_app.services.musicbrainz_named_songs import named_by_its_file
+        from music_app.services.musicbrainz_refused_data import CLASSIFICATION, REFUSED, refusal_text
 
         def claim():
             return self._jobs.claim_due_job(worker_id=worker_id, now=self._now(), lease_duration=RENEWED_LEASE,
@@ -394,6 +394,21 @@ class LooseTrackProcessor:
             return {"processed": True, "state": state, "classification": classification}
 
         track = self._jobs.load(job_id=job_id, worker_id=worker_id)
+        try:
+            return self._ask(track, job, finish)
+        except REFUSED as error:
+            # This song alone is left out, and asked again when its file changes. One stored before is asked after the
+            # usual time too.
+            logging.getLogger(__name__).warning("The match of loose track %s was refused by the database and left out: "
+                                                "%s.", track["track_id"], refusal_text(error))
+            self._jobs.asked(track, observed_at=self._now())
+            return finish("exhausted", CLASSIFICATION, safe_error=refusal_text(error))
+
+    def _ask(self, track: dict[str, object] | None, job: Mapping[str, object], finish) -> dict[str, object]:
+        """The claimed song: asked where it needs to be, its match stored, its job finished."""
+        from music_app.services.musicbrainz_enrichment import retry_delay
+        from music_app.services.musicbrainz_named_songs import named_by_its_file
+
         if not track or not track.get("loose"):
             if track:
                 self._jobs.asked(track, observed_at=self._now())

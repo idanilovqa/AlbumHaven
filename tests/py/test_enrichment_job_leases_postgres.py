@@ -113,6 +113,45 @@ def test_a_job_that_outlasts_its_lease_is_processed_once_and_ends_once(monkeypat
     assert bool(seen) is renewing and all(left == timedelta(minutes=10) for left in seen)
 
 
+_TWICE = """create temporary table stored (id integer primary key);
+    insert into stored values (1), (1) on conflict (id) do update set id = excluded.id"""
+
+
+@pytest.mark.parametrize(("refused_sql", "rule"), [
+    ("update ops.metadata_enrichment_jobs set attempt_count = -1",
+     "CheckViolation: metadata_enrichment_jobs_attempt_count_check"),
+    (_TWICE, "CardinalityViolation")], ids=["rule", "one_row_twice"])
+@pytest.mark.parametrize("kind", sorted(REPOSITORIES))
+def test_a_job_whose_data_the_database_refuses_ends_by_its_rule_and_the_lane_goes_on(
+        monkeypatch, caplog, kind, refused_sql, rule):
+    setup_url, repository = _queued(monkeypatch, kind)
+
+    def connect(_url=None):
+        return isolatedPostgres._connect(setup_url)
+
+    class Refused:
+        steps = 0
+
+        def process_next(self, *, worker_id):
+            self.steps += 1
+            if not repository.claim_due_job(worker_id=worker_id, now=_now(), lease_duration=LEASE):
+                return {"processed": False, "state": "idle"}
+            with connect() as connection:  # A real refusal, by the job table itself.
+                connection.execute(refused_sql)
+
+    refused = Refused()
+    summary = asyncio.run(MusicBrainzEnrichmentWorker(
+        processor=refused, worker_id="lease-test",
+        leases=EnrichmentLeaseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url}, connect=connect)).run_once())
+
+    assert (refused.steps, summary["processed"], summary["exhausted"]) == (2, 1, 1), "the lane asked for the next job"
+    job = _job(setup_url)
+    assert (job["state"], job["provider_classification"], job["last_error"], job["lease_owner"]) == (
+        "exhausted", "data_refused", rule, None)
+    assert rule in caplog.text and "Failing row" not in caplog.text
+    assert repository.claim_due_job(worker_id="lease-test", now=_now() + 2 * LEASE, lease_duration=LEASE) is None
+
+
 @pytest.mark.parametrize("kind", sorted(REPOSITORIES))
 def test_a_job_its_lane_gave_up_or_another_process_left_is_claimed_again_once_its_lease_ran_out(monkeypatch, kind):
     setup_url, repository = _queued(monkeypatch, kind)

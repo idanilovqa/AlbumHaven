@@ -16,6 +16,12 @@ export const SERIES_TREE_SERIES = 400;
 export const SERIES_TREE_LISTS = 10;
 export const SERIES_TREE_ALBUMS = 3000;
 
+// A text value for executeFixtureSql, as ASCII: an argument to psql on Windows is read in the ANSI code page, not as
+// UTF-8.
+export const fixtureText = (value) => (
+  `convert_from(decode('${Buffer.from(String(value)).toString('base64')}', 'base64'), 'UTF8')`
+);
+
 export async function executeFixtureSql(sql, environment = process.env) {
   const connection = resolveIsolatedE2ESetupConnection(environment.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL);
   const childEnvironment = { ...environment, PGCLIENTENCODING: 'UTF8' };

@@ -126,7 +126,7 @@ test('FTC-MBID-068 / FTC-MBID-016 an album MusicBrainz has only under another ti
     await expectShown(album, misspelt.tagged);
     await musicBrainzInfoActions.open(album, 'Edit MusicBrainz ID');
     const shown = await musicBrainzInfoActions.read();
-    expect(shown.lines).toEqual([`Release: ${released} (${year})`, `This album belongs to ${artist}`]);
+    expect(shown.lines).toEqual([`Release: ${released} (${year})`, `This album belongs to ${artist}`, released]);
     expect(shown.reference).toBe(release);
     await musicBrainzInfoActions.closeDialog();
   });

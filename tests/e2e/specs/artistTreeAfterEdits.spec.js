@@ -361,9 +361,11 @@ test.describe('Artist tree after searches and Album Artist edits', () => {
     await tagEditorActions.setArtist(renamed);
     await tagEditorActions.setAlbumArtist(renamed);
     // At the click: the tree lists the new artist, Album Details names it, and the album leaves the band's page
-    // with its new artist.
+    // with its new artist. The band's section, alone on its page, has no header: it is the page's artist's.
     await saveAndExpectOneRender(page, tagEditorActions,
-      frame => sectionsOf(frame).map(({ name, blocks }) => [name, blocks.flatMap(({ albums }) => albums)]),
+      frame => sectionsOf(frame).map(({ kind, name, blocks }) => [
+        name || (kind.includes('primary') ? frame.context : name), blocks.flatMap(({ albums }) => albums),
+      ]),
       [[band, [[kept, 2]]]], { adds: renamed, details: renamed });
     expect(await navigationPanelActions.readSidebarArtistAlbumCount(renamed)).toBe(1);
     await trackModalActions.close();

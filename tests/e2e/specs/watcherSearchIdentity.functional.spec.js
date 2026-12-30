@@ -1,7 +1,7 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { NavigationFrameActions } from '../actions/navigationFrameActions.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
-import { featuredOnViolations } from '../helpers/navigationFrameChecks.js';
+import { artistSectionOf, featuredOnViolations } from '../helpers/navigationFrameChecks.js';
 
 // ID-001: a slash inside one band's name.
 const SLASH_BAND = Object.freeze({ artist: 'To/Die/For', album: 'Watcher Slash Identity', year: 2001 });
@@ -310,7 +310,8 @@ test('FTC-SEARCH-NAV-053 Featured On is right on the first painted frame and in 
     { title: 'Featured On', albums: FEATURED_RELEASES.map(({ album }) => album) },
   ];
   const featuredAlbums = FEATURED_RELEASES.map(({ album }) => album);
-  const artistSection = frame => frame.sections.find(section => section.name === FEATURED_ARTIST);
+  // Sharing a folder makes no family: the artist is alone on the page, named by the Gallery bar.
+  const artistSection = frame => (frame.contextName === FEATURED_ARTIST ? artistSectionOf(frame, FEATURED_ARTIST) : undefined);
   let fixture;
   let originalFailure;
   try {

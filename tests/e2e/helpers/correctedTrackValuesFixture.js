@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { resolveIsolatedE2ESetupConnection } from './isolatedPostgresConnection.js';
-import { executeFixtureSql, FIXTURE_LIBRARY_SQL } from './seriesTreeFixture.js';
+import { executeFixtureSql, fixtureText, FIXTURE_LIBRARY_SQL } from './seriesTreeFixture.js';
 
 const { resolvePlaywrightPython } = createRequire(import.meta.url)('../../../scripts/playwright-python.cjs');
 const execFileAsync = promisify(execFile);
@@ -21,8 +21,6 @@ export const CORRECTED_VALUES_ARTIST = 'Album Haven Last.fm Fixture';
 export const OUTSIDE_GUEST = 'Mira Halden';
 
 const sql = (value) => `'${String(value).replaceAll("'", "''")}'`;
-// Accented text as ASCII: an argument to psql on Windows is read in the ANSI code page, not as UTF-8.
-const accents = (value) => `convert_from(decode('${Buffer.from(value).toString('base64')}', 'base64'), 'UTF8')`;
 const PREFIX = 'Corrected Values Fixture';
 // The seeded album: the one decided on the fixture's release group. The application may compare it again at any time
 // and store its rows and comparison anew, so nothing of it is told by a value of its own.
@@ -115,7 +113,7 @@ export async function seedCorrectedTrackValuesFixture({ queued = false } = {}) {
     ), tracks as (
       select tracks.id, tracks.title, tracks.track_number, tracks.duration_seconds,
              coalesce(nullif(tracks.disc_number, 0), 1) as disc,
-             translate(tracks.title, 'aeiouAEIOU', ${accents('áéíóúÁÉÍÓÚ')}) as accented,
+             translate(tracks.title, 'aeiouAEIOU', ${fixtureText('áéíóúÁÉÍÓÚ')}) as accented,
              tagged.name as artist,
              row_number() over (order by tracks.track_number) as n
       from library.local_tracks tracks join album on album.id = tracks.album_id

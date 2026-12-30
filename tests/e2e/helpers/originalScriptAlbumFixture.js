@@ -2,7 +2,7 @@
 // shown beside the Latin tags, seeded into the run's own isolated database. Every row here belongs to the one chosen
 // album or to the "Original Script Fixture" release and artist, and is removed afterwards, even on failure.
 import { CORRECTED_VALUES_ARTIST } from './correctedTrackValuesFixture.js';
-import { executeFixtureSql, FIXTURE_LIBRARY_SQL } from './seriesTreeFixture.js';
+import { executeFixtureSql, fixtureText, FIXTURE_LIBRARY_SQL } from './seriesTreeFixture.js';
 
 export const ORIGINAL_SCRIPT = {
   tagArtist: CORRECTED_VALUES_ARTIST,
@@ -17,8 +17,6 @@ export const ORIGINAL_SCRIPT = {
 };
 
 const sql = (value) => `'${String(value).replaceAll("'", "''")}'`;
-// As ASCII: an argument to psql on Windows is read in the ANSI code page, not as UTF-8.
-const script = (value) => `convert_from(decode('${Buffer.from(value).toString('base64')}', 'base64'), 'UTF8')`;
 const mbid = (part) => `md5('original-script-fixture-${part}')::uuid`;
 const OF_SEEDED_ALBUM = (row) => `exists (
   select 1 from library.local_album_musicbrainz_releases decided
@@ -71,21 +69,21 @@ export async function seedOriginalScriptAlbumFixture() {
       from library.local_tracks tracks join album on album.id = tracks.album_id
     ), artists as (
       insert into integration.musicbrainz_artists (mbid, canonical_name, sort_name, refreshed_at)
-      values (${mbid('artist')}, ${script(artist)}, ${sql(tagArtist)}, now()) returning mbid
+      values (${mbid('artist')}, ${fixtureText(artist)}, ${sql(tagArtist)}, now()) returning mbid
     ), groups as (
       insert into integration.musicbrainz_release_groups (mbid, title, primary_type, refreshed_at)
-      values (${mbid('group')}, ${script(title)}, 'Album', now()) returning mbid
+      values (${mbid('group')}, ${fixtureText(title)}, 'Album', now()) returning mbid
     ), releases as (
       insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, artist_credit, media, refreshed_at)
-      select ${mbid('release')}, groups.mbid, ${script(title)}, credit.of,
+      select ${mbid('release')}, groups.mbid, ${fixtureText(title)}, credit.of,
              jsonb_build_array(jsonb_build_object('position', 1, 'format', 'CD', 'tracks', (
                select jsonb_agg(jsonb_build_object(
                         'position', tracks.track_number,
-                        'title', case tracks.n when 1 then ${script(song)} else tracks.title end,
+                        'title', case tracks.n when 1 then ${fixtureText(song)} else tracks.title end,
                         'length', (tracks.duration_seconds * 1000)::bigint, 'artist_credit', credit.of)
                       order by tracks.track_number) from tracks))), now()
       from groups cross join artists cross join lateral (select jsonb_build_array(jsonb_build_object(
-        'name', ${script(artist)}, 'artist_name', ${script(artist)}, 'join_phrase', '',
+        'name', ${fixtureText(artist)}, 'artist_name', ${fixtureText(artist)}, 'join_phrase', '',
         'artist_mbid', artists.mbid::text)) as of) credit
       returning mbid, release_group_mbid
     ), decisions as (
@@ -99,10 +97,10 @@ export async function seedOriginalScriptAlbumFixture() {
       select album.library_id, album.album_key, artists.mbid, true, ${SEEDED_MATCHER_VERSION}
       from album cross join artists returning album_key
     ), changes as (
-      select 'album_artist' as field, 0 as disc, 0 as track, ${sql(tagArtist)} as tag, ${script(artist)} as shown,
+      select 'album_artist' as field, 0 as disc, 0 as track, ${sql(tagArtist)} as tag, ${fixtureText(artist)} as shown,
              'album_artist_renamed' as kind
-      union all select 'album', 0, 0, album.title, ${script(title)}, 'album_title' from album
-      union all select 'title', tracks.disc, tracks.track_number, tracks.title, ${script(song)}, 'track_title'
+      union all select 'album', 0, 0, album.title, ${fixtureText(title)}, 'album_title' from album
+      union all select 'title', tracks.disc, tracks.track_number, tracks.title, ${fixtureText(song)}, 'track_title'
       from tracks where tracks.n = 1
     ), stored as (
       insert into library.local_album_musicbrainz_correction_rows
@@ -118,10 +116,10 @@ export async function seedOriginalScriptAlbumFixture() {
       from album cross join changes returning field
     ), shown_album as (
       update library.local_albums albums
-      set corrected_title = ${script(title)}, corrected_album_artist = ${script(artist)}
+      set corrected_title = ${fixtureText(title)}, corrected_album_artist = ${fixtureText(artist)}
       from album where albums.id = album.id returning albums.id
     ), shown_song as (
-      update library.local_tracks songs set corrected_title = ${script(song)}
+      update library.local_tracks songs set corrected_title = ${fixtureText(song)}
       from tracks where songs.id = tracks.id and tracks.n = 1 returning songs.id
     )
     select album.title || E'\\n' || (select tracks.title from tracks where tracks.n = 1)

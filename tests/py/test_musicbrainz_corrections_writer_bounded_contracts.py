@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from datetime import timedelta
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -149,11 +150,16 @@ def _measure_writer(library_app, tmp_path, monkeypatch, track_count: int, albums
     from music_app.routes import api_wave_a_asgi_routes
     from music_app.services import edit_state, ignored_repairs, library_browse_postgres
     from music_app.services.metadata import read_editable_tag_values
+    from music_app.services.storage_devices import volume_has_this_computers_clock
 
     monkeypatch.setattr(ignored_repairs, "load_ignored_repair_keys", lambda _config: set())
     monkeypatch.setattr(api_wave_a_asgi_routes, "library_root_cache_identity", lambda _config: "contract-root")
     database, counts = _correction_library(
         library_app, tmp_path / f"musicbrainz-{track_count}-{albums_to_write}", track_count, albums_to_write)
+    # A process asks once per volume whose clock its files' times come from, and that resolves a path: whichever test
+    # is first would count it. An album's write resolves none.
+    first_song = next(iter(database.albums.values()))[0]
+    assert volume_has_this_computers_clock(first_song, os.stat(first_song).st_dev)
     # The real builder even when an earlier size of the same test counted it: each size counts its own calls.
     builder = edit_state.build_albums_from_file_cache
     real_builder = getattr(builder, "__wrapped__", builder)
@@ -243,6 +249,7 @@ def test_musicbrainz_corrections_writer_contract_grows_only_with_the_albums_to_w
 ):
     counts = _measure_writer(library_app, tmp_path, monkeypatch, 2000, albums_to_write)
     assert counts.sql_statements == 6 + 16 * albums_to_write
+    assert counts.path_resolves == 0
     assert counts.membership_rows == 0
 
 

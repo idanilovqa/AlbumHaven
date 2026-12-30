@@ -135,7 +135,7 @@ def _take_place(table: str, chosen: str, unless: str) -> tuple[str, str]:
 
 
 # The Undo of a picked release goes along where that very decision did: each keeps its id, which Log History names.
-# Moved by delete and insert, as the app may not update the table.
+# Moved by delete and insert: these are the rights 0975 grants the app on the table; an update is not among them.
 _TAKEN = joined_parts_sql(f"""join {_RELEASES} chosen on chosen.library_id = part.library_id
       and chosen.album_key = part.album_key and chosen.decision_source = 'manual'
       join {_RELEASES} taken on taken.library_id = base.library_id and taken.album_key = base.album_key

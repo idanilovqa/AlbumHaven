@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from music_app.services import library_browse_postgres as browse, replaced_files_postgres
 from music_app.services.musicbrainz_file_steps import FileStepsPostgres
 from tests.e2e.support import isolatedPostgres
@@ -71,8 +73,10 @@ def test_a_broken_file_taken_out_leaves_nothing_built_behind(library, monkeypatc
     _follows(library, monkeypatch, remove)
 
 
-def test_a_split_or_converted_file_has_the_rules_read_again(monkeypatch):
-    from music_app.services import gallery_projection_postgres
+@pytest.mark.parametrize("step", ["split or conversion", "combined folders"])
+def test_the_other_steps_have_the_rules_read_again(monkeypatch, step):
+    from music_app.services import gallery_projection_postgres, library_roots
+    from music_app.services.album_folder_combine import album_combine_service
     from music_app.services.musicbrainz_one_file_steps import OneFileSteps
 
     url, drained = "postgresql://unused", []
@@ -82,6 +86,11 @@ def test_a_split_or_converted_file_has_the_rules_read_again(monkeypatch):
     monkeypatch.setattr(browse, "_UTILITY_PROJECTION_CACHE", {(url, "rules"): {}, (url, "relation-alias-maps"): {}})
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": url}
 
-    OneFileSteps(config)._queue_drain()
+    if step == "combined folders":
+        monkeypatch.setattr(library_roots, "get_library_roots", lambda _config: [])
+        service = album_combine_service(config, {"hmac": {"secret": "s" * 32, "key_version": 1}})
+    else:
+        service = OneFileSteps(config)
+    service._queue_drain()
 
     assert drained == [config] and set(browse._UTILITY_PROJECTION_CACHE) == {(url, "relation-alias-maps")}

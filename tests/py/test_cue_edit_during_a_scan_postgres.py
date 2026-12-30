@@ -115,7 +115,7 @@ _EDITED = [("First, corrected", 0), ("Second", 12 * _FRAMES)]
 def _scan(fixture, image, *, full, before_its_sheets=lambda: None, after_its_walk=lambda: None):
     """A scan through the real scan state machine and its real end. ``before_its_sheets`` runs in the walk before
     it reads the CUE sheets, ``after_its_walk`` once it has read them."""
-    from music_app.services import scan_state, state as state_service
+    from music_app.services import library_indexing, scan_state, state as state_service
 
     config = {**fixture.config, "CACHE_MAX_AGE_SECONDS": 0}
     library_state = {
@@ -128,6 +128,7 @@ def _scan(fixture, image, *, full, before_its_sheets=lambda: None, after_its_wal
     def walk(*, publication_state, on_entries_ready, **_options):
         publication_state["observed_library_root_ids"] = {root["id"] for root in fixture.roots}
         before_its_sheets()
+        library_indexing.note_known_cue_revisions(publication_state)
         on_entries_ready(image["library_root_id"], {str(Path(image["path"]).parent): {image["path"]: image}},
                          False, frozenset())
         publication_state["_cue_source_candidates"] = _discover(fixture, image)
@@ -205,6 +206,86 @@ def test_live_a_cue_edit_saved_after_the_walk_stays(watcher_repair_inventory, fu
     _scan(fixture, image, full=full, after_its_walk=lambda: _title_and_start_edited(fixture))
 
     assert _shown(fixture) == _EDITED
+
+
+def test_live_a_title_changed_and_changed_back_during_a_scan_stays(watcher_repair_inventory):
+    """The scan reads the sheet between the two edits."""
+    fixture = watcher_repair_inventory
+    image = _library_with_a_sheet(fixture)
+
+    _scan(
+        fixture, image, full=False,
+        before_its_sheets=lambda: _edit(fixture, 0, kind="metadata", fields={"title": "First, corrected"}),
+        after_its_walk=lambda: _edit(fixture, 0, kind="metadata", fields={"title": "First"}),
+    )
+
+    assert _shown(fixture) == [("First", 0), ("Second", 10 * _FRAMES)]
+
+
+def test_live_a_sheet_edited_again_while_the_scan_reads_it_again_stays(watcher_repair_inventory, monkeypatch):
+    """The scan gives way after its second look and says so without naming the sheet."""
+    from music_app.services import library_indexing, scan_cache_persistence
+
+    fixture = watcher_repair_inventory
+    image = _library_with_a_sheet(fixture)
+    read_again = library_indexing.read_cue_source_again
+    looks, lines = [], []
+
+    def edited_after_the_second_look(*arguments, **options):
+        looks.append(1)
+        current = read_again(*arguments, **options)
+        _edit(fixture, 1, kind="metadata", fields={"title": "Second, corrected"})
+        return current
+
+    monkeypatch.setattr(library_indexing, "read_cue_source_again", edited_after_the_second_look)
+    monkeypatch.setattr(scan_cache_persistence._LOGGER, "info",
+                        lambda text, *values, **_options: lines.append(text % values))
+    _scan(fixture, image, full=False, after_its_walk=lambda: _title_and_start_edited(fixture))
+
+    assert _shown(fixture) == [_EDITED[0], ("Second, corrected", 12 * _FRAMES)]
+    assert looks == [1]
+    assert [line for line in lines if "CUE" in line] == [
+        "CUE sheets changed again while the scan stored them; left for the next scan: 1"]
+
+
+def test_live_a_new_sheet_stored_during_a_scan_stays_when_it_is_the_newer_one(watcher_repair_inventory):
+    """The scan reads a sheet's first version, and the watcher stores the next one before the scan's end."""
+    fixture = watcher_repair_inventory
+    image = fixture.entry("Rips/Two Tones/image.flac", album="Two Tones")
+    image["duration_seconds"] = 20
+    fixture.seed(image)
+    sheet = Path(image["path"]).with_name("image.cue")
+    sheet.write_text(_SHEET, encoding="utf-8")
+
+    def stored_by_the_watcher():
+        sheet.write_text(_SHEET.replace('"Second"', '"Second, finished"'), encoding="utf-8")
+        fixture.adapter.reconcile_cue_sources(root_id=fixture.roots[0]["id"], candidates=_discover(fixture, image))
+
+    _scan(fixture, image, full=False, after_its_walk=stored_by_the_watcher)
+
+    assert _shown(fixture) == [("First", 0), ("Second, finished", 10 * _FRAMES)]
+
+
+def test_live_two_copies_of_one_sheet_do_not_count_as_edited_during_a_scan(watcher_repair_inventory):
+    """Storing one copy switches the other off; the scan's own work is no edit."""
+    fixture = watcher_repair_inventory
+    images = [fixture.entry(f"Rips/{folder}/image.flac", album="Two Tones") for folder in ("Copy One", "Copy Two")]
+    for image in images:
+        image["duration_seconds"] = 20
+        Path(image["path"]).with_name("image.cue").write_text(_SHEET, encoding="utf-8")
+    fixture.seed(*images)
+    candidates = tuple(found for image in images for found in _discover(fixture, image))
+    assert len(candidates) == 2
+    root_id = fixture.roots[0]["id"]
+    fixture.adapter.reconcile_cue_sources(root_id=root_id, candidates=candidates)
+    read_again = []
+
+    results = fixture.adapter.reconcile_cue_sources(
+        root_id=root_id, candidates=candidates, known_revisions=fixture.adapter.load_active_cue_revisions(),
+        read_again=lambda candidate: read_again.append(candidate) or (),
+    )
+
+    assert len(results) == 2 and read_again == []
 
 
 def test_live_a_sheet_edited_during_a_scan_can_be_edited_again(watcher_repair_inventory):

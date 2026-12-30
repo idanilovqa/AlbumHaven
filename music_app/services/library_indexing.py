@@ -66,6 +66,7 @@ class CueSourceCandidate:
     media_paths: tuple[Path, ...]
     program: CueProgram
     root_id: str = ""
+    root: Path | None = None
 
 
 def _cue_media_paths(
@@ -183,8 +184,40 @@ def discover_cue_sources(
                 media_paths=media_paths,
                 program=program,
                 root_id=str(root_id or ""),
+                root=resolved_root,
             ))
     return tuple(sorted(candidates, key=lambda candidate: (candidate.source_identity.casefold(), candidate.source_kind)))
+
+
+def read_cue_source_again(
+    candidate: CueSourceCandidate,
+    *,
+    metadata_by_path: Mapping[str, Mapping[str, object]],
+    supported_extensions: set[str] | None,
+) -> tuple[CueSourceCandidate, ...]:
+    """The CUE file a scan read, as it is now; nothing when it is gone or unreadable, or the sheet is an embedded
+    one, whose newer stored version then stays."""
+    if candidate.source_kind != "external" or candidate.root is None:
+        return ()
+    try:
+        return discover_cue_sources(
+            candidate.root,
+            (candidate.root / candidate.source_identity,),
+            metadata_by_path=metadata_by_path,
+            supported_extensions=supported_extensions,
+            root_id=candidate.root_id,
+            root_is_resolved=True,
+        )
+    except OSError:
+        return ()
+
+
+def note_known_cue_revisions(publication_target: dict[str, object]) -> None:
+    """The CUE sheets stored before the scan reads their files. One stored later may be newer than what it reads."""
+    load = publication_target.pop("_load_known_cue_revisions", None)
+    publication_target["_known_cue_revisions"] = load() if callable(load) else None
+
+
 _SCAN_PARTIAL_ALBUM_PUBLISH_INTERVAL_FILES = 1000
 _SCAN_METADATA_PREFETCH_ITEMS = 8
 _SCAN_COOPERATIVE_YIELD_INTERVAL_FILES = 5
@@ -1236,6 +1269,7 @@ def scan_library_file_cache(
     finish_scan_stage(library_state, "metadata")
     cue_source_paths = tuple(library_state.pop("_cue_source_paths", ()))
     cue_candidates: list[CueSourceCandidate] = []
+    note_known_cue_revisions(publication_target)
     for root in roots:
         resolved_root = root.resolve(strict=False)
         matched_root = root_definition_for_path(configured_root_definitions, resolved_root)

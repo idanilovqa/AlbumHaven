@@ -132,7 +132,7 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     for (const [name, size] of [['pc', wide], ['phone-390', { width: 390, height: 844 }]]) {
       await page.setViewportSize(size);
       await utilityProblematicFilesActions.expectReleaseCandidatesWhole();
-      await utilityProblematicFilesActions.savePicture(test.info().outputPath(`release-candidates-${name}.png`));
+      await utilityProblematicFilesActions.savePicture(`test-results/regression-gates/pictures/release-candidates-${name}.png`);
     }
     await page.setViewportSize(wide);
   });

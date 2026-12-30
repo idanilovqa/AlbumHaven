@@ -1010,6 +1010,9 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/compilationTitleSearch.spec.js|FTC-SEARCH-NAV-036 a title-only search selects the artist owning every matching compilation": [
       81.5
     ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/correctedOriginalScript.functional.spec.js|FTC-MBID-017 a name and titles corrected to their original script keep their Latin forms beside them, and search finds the album by both": [
+      16.1
+    ],
     "functional:playwright.config.js|functional|tests/e2e/specs/coverLookup.spec.js|FTC-COVERS-032 current 1200px cover clears stale poor-quality alert": [
       9.8
     ],
@@ -1255,6 +1258,9 @@
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/instantReturnHeldConnections.spec.js|FTC-IAR-W26 when the server holds every connection open, albums already seen open from the device and an album never seen shows 'Server unavailable. Can't reach the server to load the details, try again later' within 10 s of one request, and loads by itself when the server answers again, without a reload": [
       16.6
+    ],
+    "functional:playwright.config.js|functional|tests/e2e/specs/spokenBits.functional.spec.js|FTC-MBID-018 spoken bits tagged with their number alone show as [dialogue], and their files keep the number": [
+      60.0
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/untaggedFolders.functional.spec.js|FTC-MBID-055 a whole folder of untagged songs is an album by the names of its folders and files, also each work of a cycle, which a release corrects and Undo brings back, a folder in doubt is an album once it is a certain or approved release, and one that is no release stays loose": [
       16.6

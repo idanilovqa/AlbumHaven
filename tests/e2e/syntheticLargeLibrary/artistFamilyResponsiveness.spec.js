@@ -393,12 +393,13 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
     // searchGalleryReadyMs above also holds the test's memory sample and its scrolling to the Resonance album. This
     // one is the same search on the page's clock, to the gallery being on screen. Recorded in every run and judged
     // by no budget yet: its ceiling comes from its own recorded runs.
-    const searchGalleryShownMs = await searchShownClock.finish();
+    const { shownMs: searchGalleryShownMs, ...clockReads } = await searchShownClock.finish();
+    stepLogger.note(`[search-shown-clock] ${JSON.stringify({ searchGalleryReadyMs, searchGalleryShownMs, ...clockReads })}`, 2);
     await artistFamilyLocalReport.recordTimingCheckpoint({
       key: 'recorded-measure',
       label: 'Search-loaded Neal Morse gallery shown, from Enter',
       timingMs: searchGalleryShownMs,
-      details: { metricId: 'artist-family-local-managed-chrome.searchGalleryShownMs' },
+      details: { metricId: 'artist-family-local-managed-chrome.searchGalleryShownMs', ...clockReads },
     });
 
     await stepLogger.step('Assert the live Neal Morse family payload came from Postgres and exposed non-empty family context', async () => {

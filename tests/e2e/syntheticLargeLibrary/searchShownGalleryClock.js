@@ -3,9 +3,10 @@
 import { readVisibleGalleryCoverReadiness } from '../actions/galleryActions.js';
 
 // Runs in the page. Between Enter and the app's applied view a frame costs two reads of the app's state; only then
-// is the gallery itself read, so this clock adds next to nothing to a clock the test runs over the same search.
+// is the gallery itself read. A clock the test runs over the same search holds those reads, so they are counted and
+// timed (galleryReads, galleryReadMs).
 export function armSearchShownGalleryClock({ searchInputSelector, gallerySelectors }, galleryShown) {
-  const clock = { submittedAt: null, shownAt: null, galleryReads: 0, stopped: false };
+  const clock = { submittedAt: null, shownAt: null, galleryReads: 0, galleryReadMs: 0, stopped: false };
   const applied = () => typeof state !== 'undefined' && !state.ui?.pendingViewTransition
     && String(state.view?.query || '').trim() === gallerySelectors.shownQuery
     && String(state.view?.selected_artist || '').trim() === gallerySelectors.shownArtist;
@@ -13,8 +14,12 @@ export function armSearchShownGalleryClock({ searchInputSelector, gallerySelecto
     if (clock.stopped) return;
     if (applied()) {
       clock.galleryReads += 1;
-      if (galleryShown(gallerySelectors)) {
-        clock.shownAt = performance.now();
+      const readAt = performance.now();
+      const shown = galleryShown(gallerySelectors);
+      const now = performance.now();
+      clock.galleryReadMs += now - readAt;
+      if (shown) {
+        clock.shownAt = now;
         return;
       }
     }
@@ -31,12 +36,14 @@ export function armSearchShownGalleryClock({ searchInputSelector, gallerySelecto
     finish() {
       clock.stopped = true;
       removeEventListener('keydown', submitted, true);
-      return { submittedAt: clock.submittedAt, shownAt: clock.shownAt, galleryReads: clock.galleryReads };
+      const { submittedAt, shownAt, galleryReads, galleryReadMs } = clock;
+      return { submittedAt, shownAt, galleryReads, galleryReadMs };
     },
   };
 }
 
-// Arm it before the search. `finish` gives the time in ms, and throws when the page never saw Enter or the gallery.
+// Arm it before the search. `finish` gives the time in ms and what its reads took, and throws when the page
+// never saw Enter or the gallery.
 export async function startSearchShownGalleryClock(page, { artist, query, galleryPage, searchToolbar }) {
   const args = {
     searchInputSelector: searchToolbar.inputSelector,
@@ -63,7 +70,7 @@ export async function startSearchShownGalleryClock(page, { artist, query, galler
       if (clock.submittedAt === null || clock.shownAt === null) {
         throw new Error(`The page's clock of the search "${query}" did not end: ${JSON.stringify(clock)}`);
       }
-      return clock.shownAt - clock.submittedAt;
+      return { shownMs: clock.shownAt - clock.submittedAt, galleryReads: clock.galleryReads, galleryReadMs: clock.galleryReadMs };
     },
   };
 }

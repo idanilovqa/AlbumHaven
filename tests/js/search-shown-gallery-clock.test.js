@@ -20,7 +20,10 @@ async function standInPage() {
     requestAnimationFrame: (callback) => page.frames.push(callback),
     addEventListener: (type, listener) => page.listeners.add(listener),
     removeEventListener: (type, listener) => page.listeners.delete(listener),
-    galleryShown: () => page.shown,
+    galleryShown: () => {
+      page.now += 2;
+      return page.shown;
+    },
   });
   vm.runInContext(`(${armSearchShownGalleryClock})(${JSON.stringify({ searchInputSelector: '#field', gallerySelectors: SELECTORS })}, galleryShown)`, context);
   page.state = context.state;
@@ -54,7 +57,7 @@ test('the clock runs from Enter in the search field to the first frame that show
   page.key('Enter', '#field', 80);
   page.frame(90);
   // The gallery is read only once the searched view is applied: at 60 and 75.
-  assert.deepEqual(page.finish(), { submittedAt: 10, shownAt: 75, galleryReads: 2 });
+  assert.deepEqual(page.finish(), { submittedAt: 10, shownAt: 77, galleryReads: 2, galleryReadMs: 4 });
   assert.equal(page.listeners.size, 0);
 });
 
@@ -66,7 +69,7 @@ test('a clock that never saw Enter or the gallery is an error, not a time', asyn
     const clock = await startSearchShownGalleryClock({ evaluate: async () => (calls++ ? stamps : undefined) }, pageObjects);
     return clock.finish();
   };
-  assert.equal(await finishWith({ submittedAt: 10, shownAt: 75 }), 65);
+  assert.deepEqual(await finishWith({ submittedAt: 10, shownAt: 75, galleryReads: 2, galleryReadMs: 4 }), { shownMs: 65, galleryReads: 2, galleryReadMs: 4 });
   await assert.rejects(finishWith({ submittedAt: null, shownAt: null }), /did not end/u);
   await assert.rejects(finishWith({ submittedAt: 10, shownAt: null }), /did not end/u);
 
@@ -81,7 +84,7 @@ test('a clock that never saw Enter or the gallery is an error, not a time', asyn
 
 test('artist-family records the shown gallery beside its unchanged searchGalleryReadyMs', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'e2e', 'syntheticLargeLibrary', 'artistFamilyResponsiveness.spec.js'), 'utf8');
-  assert.match(source, /key: 'recorded-measure',[\s\S]{0,120}?timingMs: searchGalleryShownMs,\s+details: \{ metricId: 'artist-family-local-managed-chrome\.searchGalleryShownMs' \}/u);
+  assert.match(source, /key: 'recorded-measure',[\s\S]{0,120}?timingMs: searchGalleryShownMs,\s+details: \{ metricId: 'artist-family-local-managed-chrome\.searchGalleryShownMs', \.\.\.clockReads \}/u);
   // Armed before the search and read after the older clock has stopped.
   assert.match(source, /await startSearchShownGalleryClock\([\s\S]*?let searchSubmittedAt = 0;[\s\S]*?return Date\.now\(\) - searchSubmittedAt;\s+\},\s+\);[\s\S]*?await searchShownClock\.finish\(\)/u);
 });

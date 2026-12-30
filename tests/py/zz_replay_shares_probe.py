@@ -52,8 +52,7 @@ COUNTING = f"""
 
 
 def test_rows_of_a_patch(monkeypatch):
-    from music_app.services import (
-        gallery_projection_postgres, library_browse_postgres, musicbrainz_corrections_postgres, scoped_relation_projection)
+    from music_app.services import gallery_projection_postgres, library_browse_postgres, scoped_relation_projection
     from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
     out = open(OUT, "a", encoding="utf-8")
     config = {"ALBUM_HAVEN_APP_DATABASE_URL": RUNTIME, "ALBUM_HAVEN_ALBUM_SEPARATION_PASS_ENABLED": "0"}
@@ -61,7 +60,10 @@ def test_rows_of_a_patch(monkeypatch):
     isolatedPostgres.settle_maintenance(SETUP)
     # What a save or the pass queues for later is not part of it.
     monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda *_a, **_k: None, raising=False)
-    monkeypatch.setattr(musicbrainz_corrections_postgres, "request_correction_refresh", lambda *_a, **_k: None, raising=False)
+    if TREE == "head":
+        from music_app.services import musicbrainz_corrections_postgres
+
+        monkeypatch.setattr(musicbrainz_corrections_postgres, "request_correction_refresh", lambda *_a, **_k: None, raising=False)
     with isolatedPostgres._connect(SETUP) as db:
         db.execute("delete from library.local_relation_dirty_albums")
         if TREE == "head":

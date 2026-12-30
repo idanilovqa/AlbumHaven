@@ -24,6 +24,7 @@ class _SettledCatalog:
     def reviews_to_check(self, _sources, _limit): return []
     def reviews_to_estimate(self, _sources, _limit): return []
     def add_page_rows(self): return 0
+    def remove_finished_wants(self): return 0
     def pages_needing_facts(self, _limit): return []
     def releases_needing_covers(self, _limit): return []
 

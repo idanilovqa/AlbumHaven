@@ -11,7 +11,7 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import date, timedelta
 from typing import Any
 
-from music_app.services.added_release_gallery import publish_added_release
+from music_app.services.added_release_gallery import load_finished_wants, publish_added_release
 from music_app.services.postgres_connections import pooled_connection as _connect
 from music_app.services.release_identity import release_identity_key
 
@@ -507,6 +507,19 @@ class PostgresReleaseCatalog:
                 (library_id, release_id),
             ).fetchone()
         return "forbidden" if still_there else "absent"
+
+    def remove_finished_wants(self) -> int:
+        """Takes the albums their member has listened to and rated off the want list."""
+        removed = 0
+        with self._connection() as connection:
+            for library_id, release_id in load_finished_wants(connection):
+                if connection.execute(
+                    "delete from library.added_releases where library_id = %s and release_id = %s",
+                    (library_id, release_id),
+                ).rowcount:
+                    publish_added_release(connection, self._config, library_id, release_id)
+                    removed += 1
+        return removed
 
     def released_albums(self, library_id: int, today: date) -> list[dict[str, object]]:
         """The wanted albums that came out since they were added, until their notice is dismissed."""

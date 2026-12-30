@@ -587,6 +587,7 @@ def refresh_releases(
         return found
 
     source("covers", covers)
+    source("finished-wants", catalog.remove_finished_wants)
     return summary
 
 

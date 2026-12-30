@@ -164,6 +164,46 @@ def test_live_the_library_s_own_copy_of_the_album_is_the_only_one_shown(library,
     assert key not in _albums(_browse(library).build_search_payload(query_params={"q": ":want"}))
 
 
+def test_live_an_album_its_member_has_played_and_rated_leaves_the_want_list(library, release):
+    scope = _scope(library)
+    owned = _rows(library, """select albums.id, albums.album_key, albums.title, artists.name,
+          array(select tracks.id from library.local_tracks tracks where tracks.album_id = albums.id order by tracks.id) as tracks
+        from library.local_albums albums join library.local_artists artists on artists.id = albums.artist_id
+        order by albums.id limit 1""")[0]
+    release_id = release(library, owned["name"], owned["title"])
+    key = f"added-release::{release_id}"
+    catalog = PostgresReleaseCatalog(library.config)
+    _add(library, release_id)
+    wanted = lambda: key in _albums(_browse(library).build_search_payload(query_params={"q": ":want"}))  # noqa: E731
+
+    def rate(rating):
+        with isolatedPostgres._connect(library.setup_url) as connection:
+            connection.execute(
+                """insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
+                   values (%s, %s, %s, %s, 'test') on conflict (account_id, library_id, album_key)
+                   do update set rating = excluded.rating""",
+                (scope["account_id"], scope["library_id"], owned["album_key"], rating))
+
+    def play(tracks, offset):
+        with isolatedPostgres._connect(library.setup_url) as connection:
+            for track_id in tracks:
+                connection.execute(
+                    "insert into integration.listen_history (library_id, account_id, track_id, played_at)"
+                    " values (%s, %s, %s, now() + %s)", (scope["library_id"], scope["account_id"], track_id, offset))
+
+    rate(8)
+    play(owned["tracks"], timedelta(days=-2))
+    assert wanted(), "plays from before it was added do not count"
+    rate(None)
+    play(owned["tracks"][:(len(owned["tracks"]) + 1) // 2], timedelta(minutes=1))
+    assert wanted() and catalog.remove_finished_wants() == 0, "played, not rated"
+    rate(8)
+    assert not wanted()
+    assert catalog.remove_finished_wants() == 1
+    assert _rows(library, f"select 1 from library.added_releases where release_id = {release_id}") == []
+    assert catalog.remove_finished_wants() == 0
+
+
 def test_live_adding_and_removing_one_album_reads_no_more_at_production_library_size(
     watcher_repair_inventory, release, tmp_path, monkeypatch,  # noqa: F811
 ):

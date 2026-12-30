@@ -32,8 +32,30 @@ _EDITABLE_METADATA_FIELDS = frozenset({
 _SHEET_FIELDS = ("album", "album_artist", "year", "genre")
 
 
+_RATINGS = frozenset(str(rating) for rating in range(1, 11))
+
+
 # The shortest a track may become when a moved boundary pushes its neighbours along: one second.
 _MIN_TRACK_FRAMES = 75
+
+
+# One account's own rating of the album a track is in (Edit Tags' Album Rating; empty clears it, and the kept row
+# stops the scan's seed from bringing a file's rating back). Never a correction, nor written into a sheet or a file.
+_RATE_ALBUM_SQL = """/* cue_rate_album */
+    insert into app.album_ratings (account_id, library_id, album_key, rating, provenance)
+    select %s, album.library_id, album.album_key, %s, 'user'
+    from library.local_tracks track join library.local_albums album on album.id = track.album_id
+    where track.id = %s
+    on conflict (account_id, library_id, album_key)
+    do update set rating = excluded.rating, provenance = excluded.provenance, updated_at = now()"""
+_HELD_RATING_SQL = """/* cue_held_rating */
+    select segment.track_id, held.rating
+    from library.cue_track_segments segment
+    join library.local_tracks track on track.id = segment.track_id
+    join library.local_albums album on album.id = track.album_id
+    join app.album_ratings held on held.account_id = %s and held.library_id = album.library_id
+      and held.album_key = album.album_key
+    where segment.program_id = %s order by segment.program_ordinal limit 1"""
 
 
 class CueCorrectionError(ValueError):
@@ -66,10 +88,10 @@ def _with_sheet_fields(entry: Mapping[str, object], sheet_fields: Mapping[str, s
 
 
 def save_sheet_fields_in_background(service: "CueCorrectionService", *, program_id: int,
-                                    sheet_fields: Mapping[str, str]) -> None:
+                                    sheet_fields: Mapping[str, str], rated_by: int | None = None) -> None:
     """The structural save of a sheet's album fields, off the request like an Edit Tags save's finalize."""
     try:
-        service.save_sheet_fields_to_image_album(program_id=program_id, sheet_fields=sheet_fields)
+        service.save_sheet_fields_to_image_album(program_id=program_id, sheet_fields=sheet_fields, rated_by=rated_by)
     except Exception:
         _LOGGER.exception("CUE program %s: its album fields were not saved to its album.", program_id)
 
@@ -282,7 +304,8 @@ class CueCorrectionService:
             corrections.append((row["track_id"], {"fields": {**held, **edited}}))
         return corrections
 
-    def save_sheet_fields_to_image_album(self, *, program_id: int, sheet_fields: Mapping[str, str]) -> None:
+    def save_sheet_fields_to_image_album(self, *, program_id: int, sheet_fields: Mapping[str, str],
+                                         rated_by: int | None = None) -> None:
         """Save a sheet's album fields as an Edit Tags save of its image would, so the change shows on the card,
         in Album Details, search and the artist tree (owner, Sandbox1 2026-12-07: "Any tag change should be
         immediately seen in the app, regardless of the format"). The editor shows it at once optimistically.
@@ -304,6 +327,7 @@ class CueCorrectionService:
                 where s.program_id = %s""",
                 (program_id,),
             ).fetchall()]
+            rated = connection.execute(_HELD_RATING_SQL, (rated_by, program_id)).fetchall() if rated_by else []
         previous = select_scan_cache_adapter(self._config).load_file_entries(set(images))
         updated = {path: _with_sheet_fields(entry, sheet_fields) for path, entry in previous.items()}
         changed = {field for path, entry in updated.items() for field in _SHEET_FIELDS
@@ -330,6 +354,8 @@ class CueCorrectionService:
                 (program_id,),
             ).fetchall()
             retire_vacated_local_albums(connection, {(row["from_album_id"], row["to_album_id"]) for row in moves})
+            for row in rated:  # last, so an album these tracks join never keeps its own rating instead
+                connection.execute(_RATE_ALBUM_SQL, (rated_by, row["rating"], row["track_id"]))
 
         persist_structural_tag_edit_for_config(
             self._config,
@@ -445,6 +471,10 @@ class CueCorrectionService:
             raise CueCorrectionError("Invalid CUE revision.")
 
         sheet_fields: dict[str, str] = {}
+        rates = kind == "metadata" and "album_rating" in payload
+        rating = str(payload.get("album_rating") or "").strip()
+        if rates and rating and rating not in _RATINGS:
+            raise CueCorrectionError("Invalid CUE metadata correction.")
         with self._connect(self._database_url) as connection:
             target = self._target(
                 connection,
@@ -468,7 +498,7 @@ class CueCorrectionService:
                 fields = payload.get("fields")
                 if (
                     not isinstance(fields, Mapping)
-                    or not fields
+                    or not (fields or rates)
                     or not set(fields).issubset(_EDITABLE_METADATA_FIELDS)
                     or any(not isinstance(value, str) or len(value) > 4096 for value in fields.values())
                 ):
@@ -477,7 +507,7 @@ class CueCorrectionService:
                 corrections = self._metadata_corrections(
                     connection, library_id=library_id, target=target, fields=dict(fields),
                     sheet_fields=sheet_fields,
-                )
+                ) if fields else []
 
             correction_id = None
             for track_id, correction_payload in corrections:
@@ -511,12 +541,15 @@ class CueCorrectionService:
                 ).fetchone()
                 if track_id == target["track_id"]:
                     correction_id = row["id"]
+            if rates:
+                connection.execute(_RATE_ALBUM_SQL, (account_id, int(rating) if rating else None, target["track_id"]))
         result = {"ok": True, "correction_id": correction_id}
         if sheet_fields:
             _SHEET_FIELDS_EXECUTOR.submit(
                 save_sheet_fields_in_background, self, program_id=target["program_id"], sheet_fields=sheet_fields,
+                **({"rated_by": account_id} if rates else {}),
             )
-        if self._write_enabled(library_id) and payload.get("write_source") is not False:
+        if corrections and self._write_enabled(library_id) and payload.get("write_source") is not False:
             from music_app.services.cue_external_writer import (
                 CueExternalWriteConflict,
                 CueExternalWriteService,

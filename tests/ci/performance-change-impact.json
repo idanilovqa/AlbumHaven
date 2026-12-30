@@ -606,6 +606,7 @@
         "migrations/postgres/0519_connect_an_album_to_a_given_page.sql",
         "migrations/postgres/0520_keep_copied_track_lists.sql",
         "migrations/postgres/0521_list_connected_resources.sql",
+        "migrations/postgres/0984_mark_albums_of_web_pages_when_their_songs_change.sql",
         "music_app/services/album_connected_resources.py",
         "music_app/services/album_research_postgres.py",
         "music_app/services/album_research_note.py",

@@ -40,6 +40,9 @@ async function mountDetail(page, { width, modalAttributes }, findings, reasons) 
     'music_app/static/js/runtime/album-artbox.js',
     'music_app/static/js/runtime/compact-data-table.js',
     'music_app/static/js/runtime/utility-list-builders.js',
+    // The album's connected resources, which its detail draws too.
+    'music_app/static/js/runtime/album-page-link.js',
+    'music_app/static/js/runtime/musicbrainz-album-info.js',
   ]) {
     await page.addScriptTag({ path: path.join(root, file) });
   }

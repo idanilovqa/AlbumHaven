@@ -3602,6 +3602,7 @@ def test_asgi_selected_artist_page_shapes_without_surface_use_postgres_browse(
         "timeline_at": "2000-05-01",
         "payload_tier": "full",
         "persistence_backend": "postgres",
+        "artist_sections": [],
         "persistence_seam": "library_browse",
         "view_data_source": "postgres_library_browse",
         "inventory_mutation_revision": 0,

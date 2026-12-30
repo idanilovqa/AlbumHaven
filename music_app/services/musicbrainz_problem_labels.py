@@ -82,12 +82,14 @@ MATCH_NOT_CONFIRMED_LABEL = "MBID: Match not confirmed"
 UNCLEAR_RECORDINGS_LABEL = "MBID: Recordings unclear"
 UNCLEAR_RECORDING_REASONS = ("title_conflict", "length_conflict", "credit_conflict", "position_unclear",
                              "recording_missing", "provider_exhausted")
+# The album's lookup finished and neither MusicBrainz nor Discogs gives it a type; 0600 stores and marks it.
+UNKNOWN_TYPE_LABEL = "MBID: Unknown album type"
 LABELS = frozenset({MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
                     ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
                     BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL, LACKS_ALBUM_LABEL, LACKS_EDITION_LABEL,
-                    MATCH_NOT_CONFIRMED_LABEL, UNCLEAR_RECORDINGS_LABEL})
+                    MATCH_NOT_CONFIRMED_LABEL, UNCLEAR_RECORDINGS_LABEL, UNKNOWN_TYPE_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
@@ -647,6 +649,9 @@ _ALBUM_LABELS_ROW_SQL = f"""
                select %(correction)s::text, 3 where unlinked.suggestions is not null
                union
                select %(undecided)s::text, 4 where undecided.evidence is not null
+               union
+               select %(unknown_type)s::text, 5 from library.local_album_types types
+               where types.album_id = albums.id and types.album_type = 'unknown'
              ) found group by found.label order by min(found.position)) as labels,
            undecided.evidence as artist_undecided, unlinked.suggestions as unlinked_suggestions,
            gaps.release_mbid as gaps_release_mbid, gaps.missing_tracks, gaps.missing_discs, bonus.main as bonus_disc_of,
@@ -737,7 +742,9 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists ({DISCOGS_LACKS_SQL})
       or exists ({_RESEARCH_SQL})
       or exists ({_WEB_MATCH_SQL})
-      or exists ({_UNCLEAR_RECORDINGS_SQL}))
+      or exists ({_UNCLEAR_RECORDINGS_SQL})
+      or exists (select 1 from library.local_album_types types
+                 where types.album_id = albums.id and types.album_type = 'unknown'))
 """
 # The library owner's first page counts the albums needing a correction (its filter offers them) in its own statement:
 # the stored totals, one row per group (0260).
@@ -759,7 +766,7 @@ LABEL_PARAMETERS = {"not_found": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, "extra": EXT
                     "bonus_disc": BONUS_DISC_LABEL, "lengths_differ": LENGTHS_DIFFER_LABEL,
                     "lacks_album": LACKS_ALBUM_LABEL, "lacks_edition": LACKS_EDITION_LABEL,
                     "match_not_confirmed": MATCH_NOT_CONFIRMED_LABEL,
-                    "unclear": UNCLEAR_RECORDINGS_LABEL}
+                    "unclear": UNCLEAR_RECORDINGS_LABEL, "unknown_type": UNKNOWN_TYPE_LABEL}
 
 
 def album_labels_column(*, library_id: str, album_id: str) -> str:

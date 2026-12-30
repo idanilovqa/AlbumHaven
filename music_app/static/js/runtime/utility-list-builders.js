@@ -1655,14 +1655,6 @@ function enrichFinalizedAlbumsWithOptimisticModalTracks(finalizedAlbums, optimis
   });
 }
 
-function compareAlbumsWithinGalleryGroup(left, right) {
-  const yearCompare = Number(left?.year ?? 9999) - Number(right?.year ?? 9999);
-  if (yearCompare) return yearCompare;
-  const nameCompare = String(left?.name || '').localeCompare(String(right?.name || ''), undefined, { sensitivity: 'base' });
-  if (nameCompare) return nameCompare;
-  return String(left?.edition || '').localeCompare(String(right?.edition || ''), undefined, { sensitivity: 'base' });
-}
-
 function groupAlbumsForCurrentView(albums) {
   const buckets = new Map();
   (albums || []).forEach((album) => {
@@ -4654,7 +4646,7 @@ const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Match not confirmed', 'MBID: Remot
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
-  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear'];
+  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear', 'MBID: Unknown album type'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -4701,6 +4693,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
     album?.musicbrainz_unclear_recordings ? buildMusicBrainzUnclearRecordingsHtml(album.musicbrainz_unclear_recordings) : '',
     reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
+    reasons.includes('MBID: Unknown album type') ? '<p class="utility-detail-meta">Neither MusicBrainz nor Discogs says what type of release this is. To choose one, open the artist, then Album types, and select Fix beside Unknown type.</p>' : '',
   ].join('');
 }
 

@@ -133,6 +133,9 @@
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
   padding: 6px;
   backdrop-filter: blur(10px);
+  /* A long menu on a short screen scrolls inside itself. */
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
 }
 
 .album-card-context-menu[hidden] {

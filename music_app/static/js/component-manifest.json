@@ -28,12 +28,16 @@
       "js/runtime/album-artbox.js",
       "js/runtime/album-additional-artbox.js",
       "js/runtime/gallery-main-components.js",
+      "js/runtime/gallery-album-types.js",
       "js/runtime/gallery-main-state.js",
       "js/runtime/gallery-card-component.js",
       "js/runtime/album-details-components.js",
       "js/runtime/core-state-and-helpers.js",
       "js/runtime/trigger-anchor.js",
       "js/runtime/search-input.js",
+      "js/runtime/gallery-section-draft.js",
+      "js/runtime/gallery-lane-drag.js",
+      "js/runtime/gallery-section-editor.js",
       "js/runtime/gallery-main-interactions.js",
       "js/runtime/running-line.js",
       "js/runtime/compact-player-helpers.js",
@@ -418,6 +422,7 @@
       ],
       "css": [
         "css/gallery-main.css",
+        "css/gallery-section-editor.css",
         "css/mobile-layout.css",
         "css/runtime/album-artbox-and-gallery-card.css",
         "css/runtime/non-album-and-player.css",
@@ -460,6 +465,25 @@
         "css/runtime/alert-components.css",
         "css/runtime/non-album-and-player.css",
         "css/runtime/track-modal-and-lightbox.css"
+      ],
+      "reads": [
+        "UnfoldingActionButton"
+      ]
+    },
+    "GallerySectionEditor": {
+      "templates": [],
+      "modules": [
+        "js/runtime/gallery-section-draft.js",
+        "js/runtime/gallery-lane-drag.js",
+        "js/runtime/gallery-section-editor.js"
+      ],
+      "selectors": [
+        "gallery-lane",
+        "gallery-lanes",
+        "gallery-lane-group"
+      ],
+      "css": [
+        "css/gallery-section-editor.css"
       ],
       "reads": [
         "UnfoldingActionButton"
@@ -861,8 +885,16 @@
       ],
       "hostReads": []
     },
+    "js/runtime/gallery-album-types.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/markup-format-helpers.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/gallery-main-state.js": {
       "requires": [
+        "js/runtime/gallery-album-types.js",
         "js/runtime/mobile-navigation.js"
       ],
       "hostReads": []
@@ -931,6 +963,38 @@
       ],
       "hostReads": []
     },
+    "js/runtime/gallery-section-draft.js": {
+      "requires": [
+        "js/runtime/gallery-album-types.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/gallery-lane-drag.js": {
+      "requires": [],
+      "hostReads": []
+    },
+    "js/runtime/gallery-section-editor.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/album-artbox.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/browser-dialog-helpers.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-album-types.js",
+        "js/runtime/gallery-card-component.js",
+        "js/runtime/gallery-lane-drag.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/gallery-main-state.js",
+        "js/runtime/gallery-section-draft.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/response-state-helpers.js",
+        "js/runtime/session-csrf-fetch.js",
+        "js/runtime/virtual-artist-grid.js"
+      ],
+      "hostReads": []
+    },
     "js/runtime/gallery-main-interactions.js": {
       "requires": [
         "js/button-component.js",
@@ -939,10 +1003,12 @@
         "js/runtime/browser-navigation-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-album-types.js",
         "js/runtime/gallery-display-preference-helpers.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/gallery-main-state.js",
         "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/gallery-section-editor.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-home.js",
         "js/runtime/mobile-navigation.js",
@@ -1355,6 +1421,7 @@
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/discogs-information.js",
+        "js/runtime/gallery-album-types.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/gallery-refresh-and-status.js",
         "js/runtime/library-settings.js",
@@ -1915,6 +1982,7 @@
         "js/runtime/alert-components.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-album-types.js",
         "js/runtime/gallery-card-component.js",
         "js/runtime/gallery-cover-load-scheduler.js",
         "js/runtime/gallery-cover-preview-cache.js",

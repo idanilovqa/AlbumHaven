@@ -12,7 +12,7 @@ function openMenuOverScrolledGallery() {
   const root = element(0);
   const gallery = element(400, root);
   const card = element(0, gallery);
-  const menu = { ...element(0), id: 'album-card-context-menu', hidden: false, albumContext: {} };
+  const menu = { ...element(0), id: 'album-card-context-menu', hidden: false, albumContext: {}, contains: (node) => node === menu };
   const context = vm.createContext({
     document: {
       scrollingElement: root,

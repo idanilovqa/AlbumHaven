@@ -24,6 +24,7 @@ const viewStateHelperPath = path.join(__dirname, '..', '..', '..', 'music_app', 
 const viewStateHelperSource = fs.readFileSync(viewStateHelperPath, 'utf8');
 const modalHelperPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'modal-and-overlay-helpers.js');
 const modalHelperSource = fs.readFileSync(modalHelperPath, 'utf8');
+const galleryAlbumTypesPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-album-types.js');
 const galleryMainStateHelperPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-main-state.js');
 const galleryMainStateHelperSource = fs.readFileSync(galleryMainStateHelperPath, 'utf8');
 
@@ -352,6 +353,7 @@ function createContext(options = {}) {
   };
 
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync(galleryAlbumTypesPath, 'utf8'), context, { filename: galleryAlbumTypesPath });
   vm.runInContext(galleryMainStateHelperSource, context, { filename: galleryMainStateHelperPath });
   vm.runInContext(helperSource, context, { filename: helperPath });
   return { context, calls };
@@ -4706,7 +4708,7 @@ test('selecting a different tree artist preserves search and resets filters whil
   };
   context.state.gallery.mainState = context.createGalleryMainState({
     sources: { main_library: false, new_arrivals: false, hoard: true },
-    albumTypes: ['compilation'],
+    hiddenAlbumTypes: ['compilation'],
     view: 'covers',
     familyArtists: ['Cosmic Cathedral'],
     familySelectionExplicit: true,
@@ -4733,7 +4735,7 @@ test('selecting a different tree artist preserves search and resets filters whil
   assert.equal(context.state.ui.pendingSearchClearOnBlur, false);
   assert.deepEqual(JSON.parse(JSON.stringify(context.state.gallery.mainState)), {
     sources: { main_library: true, new_arrivals: true, hoard: true },
-    albumTypes: ['studio', 'ep', 'compilation'],
+    hiddenAlbumTypes: [],
     view: 'covers',
     familyArtists: [],
     showFeaturedOn: true,
@@ -7552,6 +7554,7 @@ function sourcesGallery(albums) {
     inventory_mutation_revision: 0,
   }, respond);
   const { context } = handlers;
+  vm.runInContext(fs.readFileSync(galleryAlbumTypesPath, 'utf8'), context, { filename: galleryAlbumTypesPath });
   vm.runInContext(galleryMainStateHelperSource, context, { filename: galleryMainStateHelperPath });
   vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'gallery-main-interactions.js'), 'utf8'), context);
   context.state.gallery.mainState = context.createGalleryMainState({});

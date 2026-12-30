@@ -686,6 +686,7 @@ test('bounded interaction: a navigation without an artist tree renders the tree 
 
 test('the artist tree lists no artist while every gallery source is switched off', () => {
   const context = loadHelpers();
+  vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/gallery-album-types.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/gallery-main-state.js'), 'utf8'), context);
   const view = { artists_sidebar: artists(3) };
   context.state.gallery = { mainState: context.createGalleryMainState({ sources: { main_library: false, hoard: false } }) };

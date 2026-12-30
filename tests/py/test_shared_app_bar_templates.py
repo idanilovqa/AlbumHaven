@@ -226,8 +226,7 @@ def test_gallery_template_hosts_exact_controls_and_album_type_defaults(render):
     assert [choice.attrs["data-gallery-album-type"] for choice in choices] == [
         "studio", "ep", "live", "demo", "compilation", "single",
     ]
-    selected = [choice.attrs["data-gallery-album-type"] for choice in choices if choice.attrs.get("aria-pressed") == "true"]
-    assert selected == ["studio", "ep", "compilation"]
+    assert all(choice.attrs["aria-pressed"] == "true" for choice in choices)
     choices_by_type = {choice.attrs["data-gallery-album-type"]: choice for choice in choices}
     for release_type in ("studio", "ep", "live", "demo", "compilation", "single"):
         assert "disabled" in choices_by_type[release_type].attrs
@@ -238,8 +237,7 @@ def test_gallery_template_hosts_exact_controls_and_album_type_defaults(render):
     assert split_albums.attrs["aria-valuenow"] == "2"
     assert split_albums.attrs["aria-valuetext"] == "Show Split Albums"
     album_types.one("button", **{"data-open-non-album-tracks": "1"})
-    customize = album_types.one("button", **{"data-gallery-customize-preview": "1"})
-    assert "disabled" in customize.attrs or customize.attrs.get("aria-disabled") == "true"
+    assert "hidden" in album_types.one("button", **{"data-gallery-customize": "1"}).attrs, "only an artist's page has sections"
 
 
 @pytest.mark.parametrize("administrator", [False, True])

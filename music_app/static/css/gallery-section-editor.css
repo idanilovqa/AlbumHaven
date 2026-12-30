@@ -1,0 +1,41 @@
+/* The section editor (gallery-section-editor.js): lanes of small gallery cards inside the shared dialog. */
+.gallery-lanes { display: grid; gap: 18px; padding: 8px 0 4px; }
+.gallery-lanes__status { position: sticky; bottom: -4px; min-height: 1.5em; margin: 8px 0 0; padding: 4px 0; background: var(--appearance-panel-background, var(--panel)); color: var(--muted); font-size: .85rem; pointer-events: none; }
+.gallery-lanes__note { margin: 0; color: var(--muted); font-size: .85rem; }
+.gallery-lane-group { min-width: 0; }
+.gallery-lane-group__heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.gallery-lane-group__heading > h4 { margin: 0; font-size: .95rem; }
+.gallery-lane-group__lanes { display: grid; gap: 10px; }
+/* The dotted edge is always there, unseen: a lane never moves when a drag starts. */
+.gallery-lane { min-width: 0; padding: 8px 10px; border: 2px dotted transparent; border-radius: 10px; background: color-mix(in srgb, var(--text) 4%, transparent); transition: background-color 120ms ease, border-color 120ms ease; }
+.gallery-lane[data-gallery-lane-target] { border-color: var(--appearance-interaction-outline, var(--appearance-play, #55c7ff)); }
+.gallery-lane[data-gallery-lane-over] { background: color-mix(in srgb, var(--appearance-interaction-outline, var(--appearance-play, #55c7ff)) 16%, transparent); }
+.gallery-lane__heading { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.gallery-lane__name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.gallery-lane__heading > input { flex: 0 1 280px; }
+.gallery-lane__count { margin-left: auto; color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.gallery-lane__cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 10px; margin-top: 8px; }
+.gallery-lane-ghost { position: fixed; z-index: 10; margin: 0; opacity: .9; pointer-events: none; box-shadow: 0 12px 28px #0008; }
+[data-gallery-lane-card][data-gallery-lane-dragged] { opacity: .35; }
+/* Fix: the albums without a type stay in view beside the types they can go to. */
+.gallery-lanes--types { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); align-items: start; }
+.gallery-lanes--types .gallery-lane-group:first-child { position: sticky; top: 0; }
+.gallery-lanes--types .gallery-lane-group:first-child .gallery-lane__cards { max-height: 52vh; overflow-y: auto; }
+.gallery-lanes--types .gallery-lane-group:last-child > .gallery-lane-group__lanes { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.gallery-lanes--types .gallery-lane-group:last-child .gallery-lane__cards { grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); }
+@media (max-width: 700px) {
+  .gallery-lanes--types { grid-template-columns: minmax(0, 1fr); }
+  /* One column: the albums without a type stay at the top, over the types scrolled under them. */
+  .gallery-lanes--types .gallery-lane-group:first-child { z-index: 1; background: var(--appearance-panel-background, var(--panel)); }
+  .gallery-lanes--types .gallery-lane-group:first-child .gallery-lane__cards { max-height: 30vh; }
+}
+@media (prefers-reduced-motion: reduce) { .gallery-lane { transition: none; } }
+
+/* A gallery card that is picked, not opened (the section editor). */
+.gallery-pick-card { display: grid; align-content: start; gap: 3px; min-width: 0; padding: 4px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: grab; touch-action: pan-y; -webkit-touch-callout: none; user-select: none; }
+.gallery-pick-card:hover { background: var(--dropdown-item-hover-background, var(--appearance-item-hover, color-mix(in srgb, var(--panel) 82%, white 8%))); }
+.gallery-pick-card:focus-visible { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-play, #55c7ff)); outline-offset: 1px; }
+.gallery-pick-card > .album-artbox { border-radius: 5px; pointer-events: none; }
+.gallery-pick-card__title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: .76rem; line-height: 1.25; overflow-wrap: anywhere; }
+.gallery-pick-card__artist { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gallery-pick-card__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; color: var(--muted); font-size: .7rem; }

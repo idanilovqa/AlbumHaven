@@ -865,6 +865,16 @@ function rememberReusableSelectedArtistBrowseView(view) {
   cacheState.reusableSelectedArtistBrowseViewOrder = nextOrder;
 }
 
+// The kept views predate a change saved to their albums or sections: the next visit asks the server.
+function forgetReusableBrowseViews() {
+  const cacheState = getRelatedFilterCacheState();
+  if (!cacheState) return;
+  cacheState.reusableRootBrowseView = null;
+  cacheState.reusableRootBrowseViewSignature = '';
+  cacheState.reusableSelectedArtistBrowseViews = {};
+  cacheState.reusableSelectedArtistBrowseViewOrder = [];
+}
+
 function getReusableSelectedArtistBrowseView(view) {
   const cacheState = getRelatedFilterCacheState();
   if (!cacheState) return null;

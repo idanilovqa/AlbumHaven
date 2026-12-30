@@ -48,7 +48,9 @@ function loadRuntime() {
       return selector === 'label, .tag-editor-exception-field' ? element('label') : null;
     };
   }
-  const byId = { 'tag-editor-form': form, 'tag-editor-album': inputs.album };
+  // A page's menus start closed.
+  const typesMenu = Object.assign(element('div'), { hidden: true });
+  const byId = { 'tag-editor-form': form, 'tag-editor-album': inputs.album, 'gallery-album-types-menu': typesMenu };
   const observer = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
   const context = vm.createContext({
     console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },

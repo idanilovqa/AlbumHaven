@@ -4606,6 +4606,66 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/gallery-lane-drag.js#autoScroll",
+      "action": "requestAnimationFrame timers installed by autoScroll",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#autoScroll:timer:requestAnimationFrame"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-lane-drag.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/gallery-lane-drag.js#bindGalleryLaneDrag",
+      "action": "Drag a card between the section editor's lanes by mouse, pen or touch",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:abort",
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:click",
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:contextmenu",
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:dragstart",
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:keydown",
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:pointercancel",
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:pointerdown",
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:pointermove",
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:pointerup",
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:event:touchmove",
+        "js:music_app/static/js/runtime/gallery-lane-drag.js#bindGalleryLaneDrag:timer:setTimeout"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-lane-drag.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 5,
+        "production": 116
+      },
+      "budgets": {
+        "domMutations": 237,
+        "domQueries": 51,
+        "nodesCreated": 1,
+        "animationFrames": 1,
+        "timers": 0
+      },
+      "growth": {
+        "metric": "domQueries",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-section-editor-bounded.test.js",
+      "testIdentity": "bounded interaction: a lane drag marks each lane once at its start and end, and a move reads one point",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; a drag marks its target lanes once when it starts and once when it ends, and each move reads the one point under the pointer. The lanes are at most an artist's 100 subsections and 16 fixed sections."
+    },
+    {
       "id": "js:runtime/gallery-main-components.js#bindMetadataPillListReveal",
       "action": "Hover or keyboard focus on a genre list's \"…\" opens the rest of that one list; leaving the list closes it",
       "entrypoints": [
@@ -6084,6 +6144,68 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/gallery-section-editor.js#<top-level>",
+      "action": "Save an artist's sections, or the chosen album types, from the section editor",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-section-editor.js#<top-level>:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-section-editor.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/library/artist-sections",
+          "/api/library/album-types"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/gallery-section-editor.js#GallerySectionEditor.mount",
+      "action": "Name, move, delete and add subsections in the section editor",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/gallery-section-editor.js#GallerySectionEditor.mount:event:click",
+        "js:music_app/static/js/runtime/gallery-section-editor.js#GallerySectionEditor.mount:event:input",
+        "js:music_app/static/js/runtime/gallery-section-editor.js#GallerySectionEditor.mount:event:keydown",
+        "js:music_app/static/js/runtime/gallery-section-editor.js#GallerySectionEditor.mount:event:pointerdown",
+        "js:music_app/static/js/runtime/gallery-section-editor.js#GallerySectionEditor.mount:event:scroll"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/gallery-section-editor.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 2000
+      },
+      "budgets": {
+        "itemsVisited": 200,
+        "renderCommits": 0,
+        "domQueries": 0,
+        "domMutations": 2,
+        "outputEmissions": 1
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/gallery-section-editor-bounded.test.js",
+      "testIdentity": "bounded interaction: typing a subsection name reads the subsections, never the albums, and renders nothing",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; typing a name compares the artist's subsections (at most 100) with the saved ones to enable Save, and reads no album."
     },
     {
       "id": "js:runtime/hover-label.js#<top-level>",
@@ -18050,6 +18172,80 @@
       ],
       "workClass": "affected-set",
       "proof": "static"
+    },
+    {
+      "id": "py:routes/artist_sections_asgi.py#put_album_types",
+      "action": "Serve PUT /album-types: keyed writes of the named albums' types",
+      "entrypoints": [
+        "py:music_app/routes/artist_sections_asgi.py#put_album_types:route:PUT /album-types"
+      ],
+      "owners": [
+        "music_app/routes/artist_sections_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "forbiddenWork": [
+        "library-state-scan",
+        "py:music_app/services/library_browse_postgres.py#invalidate_postgres_utility_projection_cache",
+        "py:music_app/services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh",
+        "py:music_app/services/state.py#invalidate_targeted_library_projections"
+      ],
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 29
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit."
+    },
+    {
+      "id": "py:routes/artist_sections_asgi.py#put_artist_sections",
+      "action": "Serve PUT /artist-sections: one artist's sections and its changed placements",
+      "entrypoints": [
+        "py:music_app/routes/artist_sections_asgi.py#put_artist_sections:route:PUT /artist-sections"
+      ],
+      "owners": [
+        "music_app/routes/artist_sections_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "forbiddenWork": [
+        "library-state-scan",
+        "py:music_app/services/library_browse_postgres.py#invalidate_postgres_utility_projection_cache",
+        "py:music_app/services/gallery_projection_postgres.py#schedule_full_gallery_projection_refresh",
+        "py:music_app/services/state.py#invalidate_targeted_library_projections"
+      ],
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 36
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit."
     },
     {
       "id": "py:routes/auth_asgi.py#accept_invitation_continue",

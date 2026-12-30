@@ -761,6 +761,76 @@ def _correct_song(library) -> None:
     library.state["song_corrected"] = True
 
 
+# Album types and subsections ------------------------------------------------------------------------------------------
+
+def _customized(library) -> None:
+    """Every sibling artist has a subsection with its album. The user chose a type for the undecided album, the only
+    one of its artist, whose layout starts again; the selected album's type is unknown."""
+    artist = "select artist_id from library.local_albums where album_key = %s"
+    library.execute("delete from library.artist_section_layouts where local_artist_id = (" + artist + ")", library.split_key)
+    library.execute("delete from library.local_album_type_choices where album_id = %s",
+                    library.album_id)
+    library.execute(
+        "insert into library.local_album_type_choices (album_id, album_type) select id, 'live'"
+        " from library.local_albums where album_key = %s on conflict do nothing", library.split_key)
+    library.execute(
+        "insert into library.artist_section_layouts (library_id, local_artist_id, revision) select library_id, id, 1"
+        " from library.local_artists where library_id = %s and name like 'Artist %%' on conflict do nothing",
+        library.library_id)
+    library.execute(
+        "insert into library.artist_subsections (library_id, local_artist_id, parent_section, name)"
+        " select library_id, local_artist_id, 'live', 'Tours' from library.artist_section_layouts"
+        " where library_id = %s on conflict do nothing", library.library_id)
+    library.execute(
+        "insert into library.artist_subsection_albums (library_id, local_artist_id, release_key, subsection_id)"
+        " select sections.library_id, sections.local_artist_id, 'album:' || albums.id, sections.id"
+        " from library.artist_subsections sections join library.local_albums albums"
+        " on albums.artist_id = sections.local_artist_id where sections.library_id = %s on conflict do nothing",
+        library.library_id)
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        album = connection.execute("select id, artist_id from library.local_albums where album_key = %s",
+                                   (library.split_key,)).fetchone()
+    library.state.update(split_artist=album["artist_id"], split_release=f"album:{album['id']}")
+    isolatedPostgres.settle_maintenance(library.fixture.setup_url)
+
+
+def _choose_types(library) -> None:
+    """One type chosen and one taken back; the album that loses its choice waits for its lookup again."""
+    (chosen,) = library.json("PUT", "/api/library/album-types", json_body={
+        "albums": {library.album_key: "live", library.split_key: None}})["albums"].items()
+    assert chosen[0] == library.album_key and (chosen[1]["type_key"], chosen[1]["type_chosen"]) == ("live", True)
+
+
+def _save_sections(library, revision, sections, albums) -> dict[str, object]:
+    return library.json("PUT", "/api/library/artist-sections", json_body={
+        "artist_id": library.state["split_artist"], "revision": revision, "sections": sections,
+        "albums": albums})["artist_sections"]
+
+
+def _sectioned(library) -> None:
+    """The artist has two subsections: one holds its album and a release the library no longer has."""
+    _customized(library)
+    layout = _save_sections(library, 0, [{"id": "a", "parent": "live", "name": "Tours"},
+                                         {"id": "b", "parent": "live", "name": "Radio"}],
+                            {library.state["split_release"]: "a"})
+    library.execute(
+        "insert into library.artist_subsection_albums (library_id, local_artist_id, release_key, subsection_id)"
+        " select library_id, local_artist_id, 'album:gone', subsection_id from library.artist_subsection_albums"
+        " where local_artist_id = %s", library.state["split_artist"])
+    library.state["sections"] = {section["name"]: section["id"] for section in layout["sections"]}
+    isolatedPostgres.settle_maintenance(library.fixture.setup_url)
+
+
+def _change_sections(library) -> None:
+    """One subsection renamed, one removed, one added; one album moved to the new one, one taken out."""
+    release = library.state["split_release"]
+    layout = _save_sections(library, 1, [{"id": library.state["sections"]["Tours"], "parent": "live", "name": "Stages"},
+                                         {"id": "c", "parent": "live", "name": "Festivals"}],
+                            {release: "c", "album:gone": None})
+    ids = {section["name"]: section["id"] for section in layout["sections"]}
+    assert set(ids) == {"Stages", "Festivals"} and layout["albums"] == {release: ids["Festivals"]}
+
+
 def _nothing(_library) -> None:
     """No setup: the request changes nothing."""
 
@@ -825,6 +895,10 @@ GROUPS = {
         "py:routes/song_pages_asgi.py#read_song": (_songs_identified, _read_song),
         "py:routes/song_pages_asgi.py#propose_song_tags": (_songs_identified, _propose_song_tags),
         "py:routes/song_pages_asgi.py#set_song_recording": (_songs_identified, _correct_song),
+    },
+    "album_types": {
+        "py:routes/artist_sections_asgi.py#put_album_types": (_customized, _choose_types),
+        "py:routes/artist_sections_asgi.py#put_artist_sections": (_sectioned, _change_sections),
     },
     "series": {"py:routes/api_read_asgi_routes.py#series_tree": (_nothing, _series_tree)},
 }

@@ -150,7 +150,7 @@ for (const mobile of [false, true]) test(`Gallery View ${mobile ? 'mobile popup 
   const control = { select() {}, close() { controlCloses++; configured.onClose(); } };
   const api = load('gallery-main-interactions.js', ['updateGalleryMainControls'], {
     document, window: { innerWidth: mobile ? 390 : 1440 },
-    state: { gallery: { mainState: { view: 'cards', sources: {}, albumTypes: [] } }, view: { selected_artist: 'Neal Morse' } },
+    state: { gallery: { mainState: { view: 'cards', sources: {}, hiddenAlbumTypes: [] } }, view: { selected_artist: 'Neal Morse' } },
     normalizeGalleryView: value => value || 'cards', usesMobilePageLayout: () => mobileLayout,
     ...surfaces,
     UnfoldingActionButton: { mount(_root, options) { if (options) { configured = options; cluster.dataset.unfoldDirection = options.direction; } return control; } },

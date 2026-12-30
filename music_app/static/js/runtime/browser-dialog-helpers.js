@@ -53,14 +53,18 @@ function showAppFormDialog(options = {}) {
   };
   // A phone sheet (options.phoneSheet) slides back down through the shared bottom-sheet exit before it settles.
   const sheet = options.phoneSheet === true && !anchor && Number(window.innerWidth || 0) > 0 && Number(window.innerWidth) <= 900;
+  // Nothing is submitted again from a sheet that is already sliding away.
+  let closing = false;
   const close = value => {
-    if (sheet && typeof runBottomSheetExit === 'function' && runBottomSheetExit(modal, () => finish(value))) return;
+    if (sheet && typeof runBottomSheetExit === 'function' && runBottomSheetExit(modal, () => finish(value))) { closing = true; return; }
     finish(value);
   };
   owner.close = () => finish(null);
+  // canDismiss: a form holding unsaved work refuses the X, Escape and the backdrop; its Cancel always closes.
+  const dismiss = () => { if (options.canDismiss?.() !== false) close(null); };
   const apply = async (event, handler = options.onSubmit) => {
     event?.preventDefault?.();
-    if (submit.disabled || options.mode === 'reading') return;
+    if (submit.disabled || closing || options.mode === 'reading') return;
     submitting = true; syncSubmit(); error.textContent = '';
     try { const result = await handler?.(content); if (activeAppFormDialog === owner) close(result ?? true); }
     catch (failure) { if (activeAppFormDialog === owner) error.textContent = failure.message || 'Unable to apply changes.'; }
@@ -122,7 +126,7 @@ function showAppFormDialog(options = {}) {
   listen(cancel, 'click', () => close(null)); listen(submit, 'click', apply);
   if (alternate) listen(alternate, 'click', event => apply(event, options.onAlternate));
   const closeButton = get('close');
-  if (closeButton) listen(closeButton, 'click', () => close(null));
+  if (closeButton) listen(closeButton, 'click', dismiss);
   if (expand) {
     const setExpanded = expanded => {
       modal.classList.toggle('app-form-expanded', expanded);
@@ -134,14 +138,14 @@ function showAppFormDialog(options = {}) {
     listen(expand, 'click', () => setExpanded(!modal.classList.contains('app-form-expanded')));
   }
   listen(modal, 'keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(null); return; }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss(); return; }
     if (event.key !== 'Tab') return;
     const controls = [expand, get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit, alternate].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   });
-  listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) close(null); });
+  listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) dismiss(); });
   options.onMount?.(content, controls);
   (content.querySelectorAll('input, button, textarea, [tabindex="0"]')[0] || cancel).focus();
   return promise;

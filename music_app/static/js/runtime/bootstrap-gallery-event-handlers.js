@@ -850,13 +850,9 @@ function handleSidebarArtistSelectionClick(event) {
   if (primaryArtistChanged && typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
   const activeSearchQuery = String(state.view?.query || '').trim();
   const previousGalleryMainState = state.gallery.mainState;
-  const previousAlbumTypes = new Set(previousGalleryMainState?.albumTypes || ['studio', 'ep', 'compilation']);
   const galleryFiltersWereCustomized = Boolean(previousGalleryMainState && (
     Object.values(previousGalleryMainState.sources || {}).some((enabled) => enabled === false)
-    || previousAlbumTypes.size !== 3
-    || !previousAlbumTypes.has('studio')
-    || !previousAlbumTypes.has('ep')
-    || !previousAlbumTypes.has('compilation')
+    || previousGalleryMainState.hiddenAlbumTypes?.length
     || previousGalleryMainState.familySelectionExplicit === true
     || (previousGalleryMainState.familyArtists || []).length
     || previousGalleryMainState.splitAlbums === 'hide'

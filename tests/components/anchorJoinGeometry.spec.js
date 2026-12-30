@@ -41,6 +41,7 @@ const SCRIPTS = [
   'js/runtime/trigger-anchor.js',
   'js/runtime/account-menu.js',
   'js/runtime/gallery-main-components.js',
+  'js/runtime/gallery-album-types.js',
   'js/runtime/gallery-main-interactions.js',
   'js/runtime/status-ui-helpers.js',
   'js/runtime/browser-dialog-helpers.js',
@@ -100,7 +101,7 @@ async function mountApp(page, width) {
     window.usesMobilePageLayout = () => Number(window.innerWidth) <= 900;
     window.state = {
       status: {}, ui: {}, utility: {},
-      gallery: { mainState: { sources: {}, albumTypes: [], view: 'grid' } },
+      gallery: { mainState: { sources: {}, hiddenAlbumTypes: [], view: 'grid' } },
       view: { selected_artist: 'Harbor Lights', query: '', surface: { active: 'albums' } },
     };
     window.ensureGalleryMainState = () => window.state.gallery.mainState;
@@ -138,9 +139,9 @@ async function mountApp(page, width) {
     const albumTypes = document.createElement('div');
     albumTypes.innerHTML = `<div class="gallery-anchored-menu" id="gallery-album-types-menu" data-anchored-surface="album-types" data-trigger-anchor-context="content" role="group" aria-label="Album types" hidden>
       <span class="gallery-menu-title">Album types</span>
-      ${['Studio', 'EP', 'Live', 'Demo', 'Compilation', 'Single'].map(label => `<button class="gallery-type-choice" type="button" aria-pressed="true"><span aria-hidden="true">✓</span>${label}</button>`).join('')}
+      <div data-gallery-album-type-list></div>
       <div class="gallery-menu-divider"></div>
-      <button class="gallery-menu-action" type="button">Customize</button></div>`;
+      <button class="gallery-menu-action" type="button" data-gallery-customize="1">Customize</button></div>`;
     document.querySelector('#shell-main-surface').appendChild(albumTypes.firstElementChild);
     // Problematic Files search field, as partials/search-input.html renders it with the filter action.
     document.querySelector('[data-problem-filter-host]').innerHTML = `<div class="search-input-wrap search-field">

@@ -71,6 +71,7 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
     project_album_problems_into_problematic_files,
     project_artist_problems_into_problematic_files,
 )
+from music_app.services.album_types_postgres import project_album_types
 from music_app.services.artist_labels import attach_artist_labels
 from music_app.services.musicbrainz_correction_display import project_correction_display
 from music_app.routes.musicbrainz_corrections_asgi import (
@@ -991,6 +992,7 @@ def _view_data_response(request: Request) -> JSONResponse:
         payload = _project_album_payload_for_request(request, payload)
         # Applied MusicBrainz data corrections (D2 S4) on the gallery cards, beside the tag values.
         project_correction_display(_app_config(request), payload)
+        project_album_types(_app_config(request), payload)
         attach_artist_labels(_app_config(request), payload)
         return JSONResponse(
             compact_selected_artist_wire_payload(payload), headers={"Cache-Control": "private, no-store"},

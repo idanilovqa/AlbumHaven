@@ -39,6 +39,7 @@
   <link rel="stylesheet" href="/static/css/settings-navigation.css?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="/static/css/app-chrome.css?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/gallery-main.css') }}?v={{ runtime_asset_version }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/gallery-section-editor.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/runtime/trigger-anchor.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/search-input.css') }}?v={{ runtime_asset_version }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/scrollbar.css') }}?v={{ runtime_asset_version }}">
@@ -217,15 +218,17 @@
 
       <div class="gallery-anchored-menu" id="gallery-album-types-menu" data-anchored-surface="album-types" data-trigger-anchor-context="content" role="group" aria-label="Album types" hidden>
         <span class="gallery-menu-title">Album types</span>
-        {% for value, label in [('studio', 'Studio'), ('ep', 'EP'), ('live', 'Live'), ('demo', 'Demo'), ('compilation', 'Compilation'), ('single', 'Single')] %}
-        <button class="gallery-type-choice" type="button" data-gallery-album-type="{{ value }}" aria-pressed="{{ 'true' if value in ['studio', 'ep', 'compilation'] else 'false' }}" disabled aria-disabled="true"><span aria-hidden="true">✓</span>{{ label }}</button>
-        {% endfor %}
+        <div class="gallery-type-list" data-gallery-album-type-list>
+          {% for value, label in [('studio', 'Studio'), ('ep', 'EP'), ('live', 'Live'), ('demo', 'Demo'), ('compilation', 'Compilation'), ('single', 'Single')] %}
+          <button class="gallery-type-choice" type="button" data-gallery-album-type="{{ value }}" aria-pressed="true" disabled aria-disabled="true"><span aria-hidden="true">✓</span>{{ label }}</button>
+          {% endfor %}
+        </div>
         <div class="gallery-menu-divider"></div>
         <button class="gallery-switch gallery-switch--tri" type="button" role="slider" aria-label="Split albums" aria-valuemin="0" aria-valuemax="2" aria-valuenow="2" aria-valuetext="Show Split Albums" data-gallery-split-albums="1" data-switch-position="2" hidden><span data-gallery-split-albums-label>Show Split Albums</span><span class="gallery-switch__track" aria-hidden="true"><span class="gallery-switch__knob"></span></span></button>
         <button class="gallery-type-choice" type="button" data-gallery-featured-on="1" aria-pressed="true"><span aria-hidden="true">✓</span>Featured On</button>
         <div class="gallery-menu-divider"></div>
         <button class="gallery-menu-action" type="button" data-open-non-album-tracks="1" disabled aria-disabled="true">Non-album tracks</button>
-        <button class="gallery-menu-action" type="button" data-gallery-customize-preview="1" aria-disabled="true">Customize</button>
+        <button class="gallery-menu-action" type="button" data-gallery-customize="1" hidden>Customize</button>
       </div>
 
       {% set show_initial_library_loader = startup_preview.mode == 'empty_shell' %}

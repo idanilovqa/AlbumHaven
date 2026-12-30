@@ -228,6 +228,7 @@ function loadHelpers() {
     context,
     { filename: tagEditorHelperPath },
   );
+  vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'gallery-album-types.js'), 'utf8'), context);
   vm.runInContext(helperSource, context, { filename: helperPath });
   return context;
 }

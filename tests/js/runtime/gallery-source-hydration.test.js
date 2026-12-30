@@ -10,7 +10,7 @@ function loadRuntime() {
     state: { view: {}, ui: {}, gallery: {} },
   };
   vm.createContext(context);
-  for (const file of ['response-state-helpers.js', 'gallery-main-state.js']) {
+  for (const file of ['response-state-helpers.js', 'gallery-album-types.js', 'gallery-main-state.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime', file), 'utf8'), context);
   }
   return context;

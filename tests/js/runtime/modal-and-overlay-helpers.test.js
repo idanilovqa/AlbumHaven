@@ -1530,7 +1530,7 @@ test('artist deferred hydration is shared across query changes because it loads 
 
 test('hiding a loaded source scopes Loose Tracks and its Edit tags collection', async () => {
   const { context } = loadHelper();
-  for (const filename of ['gallery-main-state.js', 'gallery-main-interactions.js']) {
+  for (const filename of ['gallery-album-types.js', 'gallery-main-state.js', 'gallery-main-interactions.js']) {
     vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), filename), 'utf8'), context, { filename });
   }
   // These are the current public non-album payload shape: no root/category field.

@@ -708,7 +708,7 @@ function getGalleryFamilyPanelModel() {
     groups: getGalleryFamilyPanelGroups(),
     filterState: {
       ...mainState,
-      albumTypes: GALLERY_RELEASE_TYPES,
+      hiddenAlbumTypes: [],
       familyArtists: [],
       familySelectionExplicit: false,
     },
@@ -829,6 +829,17 @@ function syncGallerySourcesIndicator(mainState) {
   }
 }
 
+// The type rows follow the loaded view while their menu is open: closed, nothing reads the albums for them.
+function syncGalleryAlbumTypeControls(mainState) {
+  const menu = document.getElementById?.('gallery-album-types-menu');
+  if (menu?.hidden !== false) return;
+  syncGalleryAlbumTypeRows(menu.querySelector('[data-gallery-album-type-list]'), galleryAlbumsInGroups(
+    state.view.primary_artist_groups, state.view.family_artist_groups, state.view.artist_groups,
+  ), mainState.hiddenAlbumTypes);
+  menu.querySelector('[data-gallery-customize]').hidden = !showsGalleryAlbumSections(state.view)
+    || !galleryArtistSections(state.view) || Boolean(state.view.initial_view_partial);
+}
+
 function updateGalleryMainControls() {
   const mainState = ensureGalleryMainState();
   mainState.view = normalizeGalleryView(mainState.view);
@@ -850,11 +861,7 @@ function updateGalleryMainControls() {
     button.setAttribute('aria-checked', mainState.sources[button.dataset.gallerySource] === false ? 'false' : 'true');
   });
   syncGallerySourcesIndicator(mainState);
-  document.querySelectorAll('[data-gallery-album-type]').forEach((button) => {
-    button.setAttribute('aria-pressed', mainState.albumTypes.includes(button.dataset.galleryAlbumType) ? 'true' : 'false');
-    button.disabled = true;
-    button.setAttribute('aria-disabled', 'true');
-  });
+  syncGalleryAlbumTypeControls(mainState);
   document.querySelectorAll('[data-gallery-featured-on]').forEach((button) => {
     button.setAttribute('aria-pressed', mainState.showFeaturedOn === false ? 'false' : 'true');
     button.disabled = false;
@@ -1068,7 +1075,7 @@ function galleryMainChromeToken() {
     view.primary_artist_groups?.length, view.family_artist_groups?.length,
     filters, filters.sources?.main_library, filters.sources?.new_arrivals, filters.sources?.hoard,
     filters.view, filters.showFeaturedOn, filters.showSplitAlbums, filters.familySelectionExplicit,
-    filters.albumTypes, filters.familyArtists, filters.familyArtistOrder,
+    filters.hiddenAlbumTypes, filters.familyArtists, filters.familyArtistOrder,
   ];
 }
 
@@ -1759,7 +1766,11 @@ function handleGalleryMainClick(event) {
     return true;
   }
   const type = event.target.closest?.('[data-gallery-album-type]');
-  if (type) { event.preventDefault(); return true; }
+  if (type) {
+    event.preventDefault();
+    transitionGalleryMain({ type: 'toggle-album-type', albumType: type.dataset.galleryAlbumType });
+    return true;
+  }
   const familyArtist = event.target.closest?.('[data-gallery-family-artist]');
   if (familyArtist) {
     event.preventDefault();
@@ -1780,6 +1791,7 @@ function handleGalleryMainClick(event) {
   if (typeAnchor) {
     event.preventDefault();
     openGalleryMainSurface('album-types', typeAnchor, document.getElementById('gallery-album-types-menu'));
+    syncGalleryAlbumTypeControls(ensureGalleryMainState());
     hydrateDeferredNonAlbumTracksForAlbumTypes();
     return true;
   }
@@ -1817,7 +1829,14 @@ function handleGalleryMainClick(event) {
       .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to read the loose track count.', error));
     return true;
   }
-  if (event.target.closest?.('[data-gallery-customize-preview]')) { event.preventDefault(); return true; }
+  const sectionEditor = event.target.closest?.('[data-gallery-customize], [data-gallery-fix-types]');
+  if (sectionEditor) {
+    event.preventDefault();
+    // Focus goes back to the Album Types button first: the editor returns it there when it closes.
+    closeGalleryMainSurface(true);
+    openGallerySectionEditor(sectionEditor.matches('[data-gallery-fix-types]') ? 'types' : 'sections');
+    return true;
+  }
   const active = galleryMainSurfaceController?.current?.();
   if (active && !active.surface.contains(event.target) && !active.anchor.contains(event.target)) closeGalleryMainSurface(true);
   return false;

@@ -8,6 +8,7 @@ const runtimeRoot = path.join(__dirname, '..', '..', '..', 'music_app', 'static'
 const proposedRuntimeFiles = [
   'album-artbox.js',
   'gallery-main-components.js',
+  'gallery-album-types.js',
   'gallery-main-state.js',
   'gallery-main-interactions.js',
 ];
@@ -493,6 +494,8 @@ test('an open Album Types menu hydrates deferred loose tracks after navigation c
     hidden: true,
     matches: () => false,
     setAttribute() {},
+    dataset: {},
+    querySelector: () => ({ dataset: {} }),
     contains: () => false,
     classList: { add() {}, remove() {} },
   };
@@ -506,7 +509,7 @@ test('an open Album Types menu hydrates deferred loose tracks after navigation c
       body: { appendChild() {} },
     },
   });
-  context.ensureGalleryMainState = () => ({ albumTypes: [], sources: {} });
+  context.ensureGalleryMainState = () => ({ hiddenAlbumTypes: [], sources: {} });
   context.focusGalleryMainSurface = () => {};
   context.hydrateDeferredNonAlbumTracks = async () => { hydrationCount += 1; };
   context.openGalleryMainSurface('album-types', anchor, surface);
@@ -1400,7 +1403,7 @@ test('Artist Family pills disable native dragging while the primary artist stays
 function createStateForContract() {
   return {
     sources: { main_library: true, new_arrivals: true, hoard: true },
-    albumTypes: ['studio', 'ep'],
+    hiddenAlbumTypes: [],
     view: 'cards',
     familyArtists: [],
   };
@@ -1716,7 +1719,7 @@ test('the live Album types menu starts with unavailable loose tracks disabled', 
   );
   assert.match(
     indexTemplateSource,
-    /data-gallery-album-type="\{\{ value \}\}"[^>]*aria-pressed="\{\{ 'true' if value in \['studio', 'ep', 'compilation'\] else 'false' \}\}" disabled aria-disabled="true"/,
+    /data-gallery-album-type="\{\{ value \}\}"[^>]*aria-pressed="true" disabled aria-disabled="true"/,
   );
   assert.match(
     indexTemplateSource,
@@ -1842,16 +1845,12 @@ test('the collapsed Gallery view control hides the inactive icon instead of over
   assert.doesNotMatch(css, /border-left:/);
 });
 
-test('client Gallery state defaults to all sources, Studio plus EP and Compilation, cards, and an unfiltered gallery', () => {
+test('client Gallery state defaults to all sources, every album type, cards, and an unfiltered gallery', () => {
   const context = loadRuntime();
  const createGalleryMainState = requireContract(context, 'createGalleryMainState');
- assert.deepEqual(
-  plain(vm.runInContext('GALLERY_RELEASE_TYPES', context)),
-  ['studio', 'ep', 'live', 'demo', 'compilation', 'single'],
- );
  assert.deepEqual(plain(createGalleryMainState()), {
     sources: { main_library: true, new_arrivals: true, hoard: true },
-    albumTypes: ['studio', 'ep', 'compilation'],
+    hiddenAlbumTypes: [],
     showFeaturedOn: true,
     splitAlbums: 'show',
     view: 'cards',
@@ -1859,14 +1858,12 @@ test('client Gallery state defaults to all sources, Studio plus EP and Compilati
   });
 });
 
-test('explicit release-type choices remain intact instead of acquiring default compilations', () => {
+test('the types turned off are the state\'s own copy', () => {
   const context = loadRuntime();
-  const createGalleryMainState = requireContract(context, 'createGalleryMainState');
-  for (const albumTypes of [[], ['studio', 'ep'], ['compilation']]) {
-    const created = createGalleryMainState({ albumTypes });
-    assert.deepEqual(plain(created.albumTypes), albumTypes);
-    assert.notEqual(created.albumTypes, albumTypes);
-  }
+  const hiddenAlbumTypes = ['live'];
+  const created = requireContract(context, 'createGalleryMainState')({ hiddenAlbumTypes });
+  assert.deepEqual(plain(created.hiddenAlbumTypes), ['live']);
+  assert.notEqual(created.hiddenAlbumTypes, hiddenAlbumTypes);
 });
 
 test('new primary artist navigation resets filters while preserving the display preference', () => {
@@ -1874,7 +1871,7 @@ test('new primary artist navigation resets filters while preserving the display 
   const resetGalleryMainStateForPrimaryArtist = requireContract(context, 'resetGalleryMainStateForPrimaryArtist');
   const reset = resetGalleryMainStateForPrimaryArtist({
     sources: { main_library: false, new_arrivals: true, hoard: false },
-    albumTypes: ['compilation'],
+    hiddenAlbumTypes: ['compilation'],
     view: 'covers',
     familyArtists: ['Neal Morse'],
     familySelectionExplicit: true,
@@ -1882,7 +1879,7 @@ test('new primary artist navigation resets filters while preserving the display 
 
   assert.deepEqual(plain(reset), {
     sources: { main_library: true, new_arrivals: true, hoard: true },
-    albumTypes: ['studio', 'ep', 'compilation'],
+    hiddenAlbumTypes: [],
     showFeaturedOn: true,
     splitAlbums: 'show',
     view: 'covers',
@@ -1890,7 +1887,7 @@ test('new primary artist navigation resets filters while preserving the display 
   });
 });
 
-test('source, featured relationship, unavailable type, view, and family transitions retain durable values', () => {
+test('source, featured relationship, album type, view, and family transitions retain durable values', () => {
   const context = loadRuntime();
   const createGalleryMainState = requireContract(context, 'createGalleryMainState');
   const reduceGalleryMainState = requireContract(context, 'reduceGalleryMainState');
@@ -1902,7 +1899,7 @@ test('source, featured relationship, unavailable type, view, and family transiti
   state = reduceGalleryMainState(state, { type: 'toggle-family-artist', artist: 'Flying Colors' });
   assert.deepEqual(plain(state), {
     sources: { main_library: true, new_arrivals: true, hoard: false },
-    albumTypes: ['studio', 'ep', 'compilation'],
+    hiddenAlbumTypes: ['compilation'],
     showFeaturedOn: false,
     splitAlbums: 'show',
     view: 'covers',
@@ -1920,16 +1917,16 @@ test('Featured On is a relationship facet conjunctive with source and release fi
   const groups = [{
     artist: 'Guest Artist',
     albums: [
-      { key: 'owned-main-studio', artist_relationship: 'owned', release_type: 'studio', source: 'main_library' },
-      { key: 'featured-main-studio', artist_relationship: 'featured', release_type: 'studio', source: 'main_library' },
-      { key: 'featured-hoard-studio', artist_relationship: 'featured', release_type: 'studio', source: 'hoard' },
-      { key: 'featured-main-compilation', artist_relationship: 'featured', release_type: 'compilation', source: 'main_library', is_compilation: true },
+      { key: 'owned-main-studio', artist_relationship: 'owned', type_key: 'studio', source: 'main_library' },
+      { key: 'featured-main-studio', artist_relationship: 'featured', type_key: 'studio', source: 'main_library' },
+      { key: 'featured-hoard-studio', artist_relationship: 'featured', type_key: 'studio', source: 'hoard' },
+      { key: 'featured-main-compilation', artist_relationship: 'featured', type_key: 'compilation', source: 'main_library', is_compilation: true },
     ],
   }];
 
   let filterState = createGalleryMainState({
     sources: { main_library: true, new_arrivals: false, hoard: false },
-    albumTypes: ['studio'],
+    hiddenAlbumTypes: ['compilation'],
   });
   assert.deepEqual(
     plain(filterGalleryModel({ groups, filterState })).groups[0].albums.map(album => album.key),
@@ -1943,7 +1940,7 @@ test('Featured On is a relationship facet conjunctive with source and release fi
   });
 });
 
-test('relationship controls synchronize and dispatch without enabling release-type controls', () => {
+test('relationship and album type controls synchronize and dispatch', () => {
   const featuredAttributes = new Map();
   const featured = {
     dataset: { galleryFeaturedOn: '1' },
@@ -1954,14 +1951,10 @@ test('relationship controls synchronize and dispatch without enabling release-ty
     dataset: { gallerySplitAlbums: '1' },
     setAttribute(name, value) { splitAttributes.set(name, value); },
   };
-  const releaseType = {
-    dataset: { galleryAlbumType: 'studio' },
-    setAttribute() {},
-    disabled: false,
-  };
+  const releaseType = { dataset: { galleryAlbumType: 'studio' } };
   const state = { gallery: { mainState: {
     sources: { main_library: true, new_arrivals: true, hoard: true },
-    albumTypes: ['studio', 'ep'],
+    hiddenAlbumTypes: [],
     showFeaturedOn: false,
     splitAlbums: 'show',
     view: 'cards',
@@ -1976,7 +1969,6 @@ test('relationship controls synchronize and dispatch without enabling release-ty
       querySelectorAll: selector => ({
         '[data-gallery-featured-on]': [featured],
         '[data-gallery-split-albums]': [split],
-        '[data-gallery-album-type]': [releaseType],
       })[selector] || [],
     },
   });
@@ -1985,7 +1977,6 @@ test('relationship controls synchronize and dispatch without enabling release-ty
   assert.equal(splitAttributes.get('aria-valuenow'), '2');
   assert.equal(splitAttributes.get('aria-valuetext'), 'Show Split Albums');
   assert.equal(featured.disabled, false);
-  assert.equal(releaseType.disabled, true);
 
   context.transitionGalleryMain = action => actions.push(action);
   const prevented = [];
@@ -2007,6 +1998,12 @@ test('relationship controls synchronize and dispatch without enabling release-ty
     { type: 'set-split-albums', mode: 'separate' },
   ]);
   assert.equal(prevented.length, 2);
+
+  context.handleGalleryMainClick({
+    preventDefault: () => prevented.push(true),
+    target: { closest: selector => selector === '[data-gallery-album-type]' ? releaseType : null },
+  });
+  assert.deepEqual(plain(actions.at(-1)), { type: 'toggle-album-type', albumType: 'studio' });
 });
 
 test('all-artists Album Types action is inert while library-wide Loose Tracks navigation still opens', () => {
@@ -2083,7 +2080,7 @@ test('Artist Family panel counts remain based on the full family selection', () 
     gallery: {
       mainState: {
         sources: { main_library: true, new_arrivals: true, hoard: true },
-        albumTypes: ['studio', 'ep'],
+        hiddenAlbumTypes: [],
         view: 'cards',
         familyArtists: [],
         familySelectionExplicit: true,
@@ -2107,9 +2104,9 @@ test('Artist Family counts follow Sources but ignore Album type filtering', () =
       primary_artist_groups: [{
         artist: 'Neal Morse',
         albums: [
-          { key: 'studio-main', release_type: 'studio', source: 'main_library' },
-          { key: 'comp-main', release_type: 'compilation', source: 'main_library' },
-          { key: 'studio-hoard', release_type: 'studio', source: 'hoard' },
+          { key: 'studio-main', type_key: 'studio', source: 'main_library' },
+          { key: 'comp-main', type_key: 'compilation', source: 'main_library' },
+          { key: 'studio-hoard', type_key: 'studio', source: 'hoard' },
         ],
       }],
       family_artist_groups: [],
@@ -2117,7 +2114,7 @@ test('Artist Family counts follow Sources but ignore Album type filtering', () =
     gallery: {
       mainState: {
         sources: { main_library: true, new_arrivals: false, hoard: false },
-        albumTypes: ['studio'],
+        hiddenAlbumTypes: ['compilation'],
         view: 'cards',
         familyArtists: [],
       },
@@ -2130,7 +2127,7 @@ test('Artist Family counts follow Sources but ignore Album type filtering', () =
   assert.equal(getFilteredGalleryMainModel().totals.albumCount, 1);
   assert.equal(getGalleryFamilyPanelModel().totals.albumCount, 2);
 
-  state.gallery.mainState.albumTypes = ['compilation'];
+  state.gallery.mainState.hiddenAlbumTypes = ['studio'];
   assert.equal(getFilteredGalleryMainModel().totals.albumCount, 1);
   assert.equal(getGalleryFamilyPanelModel().totals.albumCount, 2);
 
@@ -2155,7 +2152,7 @@ test('Artist Family panel loads the complete known family even when the current 
     gallery: {
       mainState: {
         sources: { main_library: true, new_arrivals: true, hoard: true },
-        albumTypes: ['studio', 'ep'],
+        hiddenAlbumTypes: [],
         view: 'cards',
         familyArtists: [],
       },
@@ -2216,7 +2213,7 @@ test('Artist Family resolves an IR8 member identity to its visible split-release
     gallery: {
       mainState: {
         sources: { main_library: true, new_arrivals: true, hoard: true },
-        albumTypes: ['studio', 'ep'],
+        hiddenAlbumTypes: [],
         view: 'cards',
         familyArtists: [],
       },
@@ -2269,7 +2266,7 @@ test('Artist Family prefers nonempty exact groups over broad album-credit alias 
     gallery: {
       mainState: {
         sources: { main_library: true, new_arrivals: true, hoard: true },
-        albumTypes: ['studio', 'ep'],
+        hiddenAlbumTypes: [],
         view: 'cards',
         familyArtists: [],
       },
@@ -2345,7 +2342,7 @@ test('Artist Family panel uses fixed-width reusable filter pills with optional a
     gallery: {
       mainState: {
         sources: { main_library: true, new_arrivals: true, hoard: true },
-        albumTypes: ['studio', 'ep'],
+        hiddenAlbumTypes: [],
         view: 'cards',
         familyArtists: [],
       },
@@ -2406,34 +2403,16 @@ test('Artist Family panel sends deferred artwork through the shared gallery cove
   assert.equal(panelBody.scrollTop, 12);
 });
 
-test('all unavailable release types remain inert while catalog-backed facts are classified', () => {
+test('the gallery filters by the types left on, and by nothing until one is turned off', () => {
   const context = loadRuntime();
-  const classifyGalleryReleaseType = requireContract(context, 'classifyGalleryReleaseType');
   const createGalleryMainState = requireContract(context, 'createGalleryMainState');
   const reduceGalleryMainState = requireContract(context, 'reduceGalleryMainState');
   const filterGalleryModel = requireContract(context, 'filterGalleryModel');
-  assert.equal(classifyGalleryReleaseType({ release_type: 'studio' }), 'studio');
-  assert.equal(classifyGalleryReleaseType({ release_type: 'album', is_compilation: true }), 'compilation');
-  assert.equal(classifyGalleryReleaseType({ release_type: 'ep', title: 'Definitely Live' }), 'studio');
-  assert.equal(classifyGalleryReleaseType({ title: 'World Tour (Live)' }), 'studio');
-  assert.equal(classifyGalleryReleaseType({ title: 'Early Demos' }), 'studio');
-  assert.equal(classifyGalleryReleaseType({ title: 'Collected Works: Compilation' }), 'studio');
-  assert.equal(classifyGalleryReleaseType({ title: 'Radio Single' }), 'studio');
-  assert.equal(classifyGalleryReleaseType({ title: 'Ordinary Record' }), 'studio');
-
-  assert.deepEqual(plain(createGalleryMainState().albumTypes), ['studio', 'ep', 'compilation']);
   assert.equal(createGalleryMainState().splitAlbums, 'show');
   for (const mode of ['hide', 'separate', 'show']) {
     assert.equal(reduceGalleryMainState(createGalleryMainState(), { type: 'set-split-albums', mode }).splitAlbums, mode);
   }
   assert.equal(reduceGalleryMainState(createGalleryMainState(), { type: 'set-split-albums', mode: 'bogus' }).splitAlbums, 'show');
-  for (const albumType of ['studio', 'live', 'demo', 'compilation', 'ep', 'single']) {
-    const state = createGalleryMainState();
-    assert.deepEqual(
-      plain(reduceGalleryMainState(state, { type: 'toggle-album-type', albumType })),
-      plain(state),
-    );
-  }
 
   const filtered = plain(filterGalleryModel({
     groups: [
@@ -2448,7 +2427,7 @@ test('all unavailable release types remain inert while catalog-backed facts are 
     ],
     filterState: {
       sources: { main_library: true, new_arrivals: true, hoard: true },
-      albumTypes: ['studio', 'ep', 'compilation'],
+      hiddenAlbumTypes: [],
       view: 'cards',
       familyArtists: [],
     },
@@ -2458,6 +2437,17 @@ test('all unavailable release types remain inert while catalog-backed facts are 
     { key: 'family', albums: ['single'] },
   ]);
   assert.deepEqual(filtered.totals, { artistCount: 2, albumCount: 4 });
+
+  const typed = [{ artist: 'Neal Morse', albums: [
+    { key: 'studio', type_key: 'studio' }, { key: 'live', type_key: 'live' }, { key: 'unknown', type_key: 'unknown' }, { key: 'waiting' },
+  ] }];
+  const shown = (filterState) => plain(filterGalleryModel({ groups: typed, filterState })).groups
+    .flatMap((group) => group.albums.map((album) => album.key));
+  const withoutLive = reduceGalleryMainState(createGalleryMainState(), { type: 'toggle-album-type', albumType: 'live' });
+  assert.deepEqual(shown(createGalleryMainState()), ['studio', 'live', 'unknown', 'waiting']);
+  assert.deepEqual(shown(withoutLive), ['studio', 'unknown'], 'an album still waiting for its type is of no chosen type');
+  assert.deepEqual(shown(reduceGalleryMainState(withoutLive, { type: 'toggle-album-type', albumType: 'live' })),
+    ['studio', 'live', 'unknown', 'waiting']);
 
   const withoutSplits = plain(filterGalleryModel({
     groups: [{
@@ -2775,7 +2765,7 @@ test('local Gallery filters preserve the current URL and browser history', () =>
     replaceState: (...args) => historyCalls.push(['replaceState', ...args]),
   };
   applyGalleryClientTransition({
-    state: { sources: { main_library: true }, albumTypes: ['studio', 'ep'], view: 'cards', familyArtists: [] },
+    state: { sources: { main_library: true }, hiddenAlbumTypes: [], view: 'cards', familyArtists: [] },
     action: { type: 'set-view', view: 'covers' },
     location,
     history,
@@ -2791,7 +2781,7 @@ test('enabling a source omitted by a direct category URL requests hidden source 
   const buildGallerySourceHydrationView = requireContract(context, 'buildGallerySourceHydrationView');
   const nextState = {
     sources: { main_library: true, new_arrivals: true, hoard: false },
-    albumTypes: ['studio', 'ep'],
+    hiddenAlbumTypes: [],
     view: 'cards',
     familyArtists: [],
   };
@@ -2829,7 +2819,7 @@ test('source filtering keeps duplicated albums when any provenance category rema
     }],
     filterState: {
       sources: { main_library: false, new_arrivals: false, hoard: true },
-      albumTypes: ['studio', 'ep'],
+      hiddenAlbumTypes: [],
       view: 'cards',
       familyArtists: [],
     },
@@ -2912,8 +2902,7 @@ test('full root gallery summary preserves client-filtered and query totals', () 
   const filtered = { artistCount: 2, albumCount: 3 };
   const filters = [
     { sources: { hoard: false } },
-    { albumTypes: ['studio'] },
-    { albumTypes: ['studio', 'ep'] },
+    { hiddenAlbumTypes: ['live'] },
     { showFeaturedOn: false },
     { familyArtists: ['Artist'] },
     { familySelectionExplicit: true },

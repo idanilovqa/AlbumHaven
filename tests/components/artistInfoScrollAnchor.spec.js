@@ -49,7 +49,7 @@ async function mountGallery(page, { width = 1440, height = 900, playerHeight = 6
     window.cssEscape = value => CSS.escape(value);
     window.usesMobilePageLayout = () => false;
     window.state = {
-      gallery: { mainState: { sources: {}, albumTypes: [], view: 'cards' } },
+      gallery: { mainState: { sources: {}, hiddenAlbumTypes: [], view: 'cards' } },
       view: { selected_artist: '', query: '', surface: { active: 'albums' } },
     };
     window.ensureGalleryMainState = () => window.state.gallery.mainState;
@@ -66,7 +66,7 @@ async function mountGallery(page, { width = 1440, height = 900, playerHeight = 6
     window.scheduleBrowserTimeout = (callback, delay) => setTimeout(callback, delay);
   });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
-  for (const script of ['gallery-main-state.js', 'gallery-main-components.js', 'trigger-anchor.js', 'gallery-main-interactions.js']) {
+  for (const script of ['gallery-album-types.js', 'gallery-main-state.js', 'gallery-main-components.js', 'trigger-anchor.js', 'gallery-main-interactions.js']) {
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', script) });
   }
   // The production virtual grid, which owns the section model and the rendered dividers.

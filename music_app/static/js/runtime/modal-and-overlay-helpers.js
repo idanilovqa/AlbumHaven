@@ -64,7 +64,9 @@ function pointerMenuScrolledSinceOpen(menu, event) {
 
 function hideAlbumCardContextMenuOnScroll(event) {
   const menu = document.getElementById('album-card-context-menu');
-  if (menu && !menu.hidden && (albumCardContextMenuAwaitsShift(menu) || !pointerMenuScrolledSinceOpen(menu, event))) return;
+  // A long menu scrolls inside itself and stays.
+  if (menu && !menu.hidden && (menu.contains(event.target) || albumCardContextMenuAwaitsShift(menu)
+    || !pointerMenuScrolledSinceOpen(menu, event))) return;
   hideAlbumCardContextMenu();
 }
 

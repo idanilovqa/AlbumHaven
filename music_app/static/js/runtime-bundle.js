@@ -3498,12 +3498,9 @@ function showAppFormDialog(options = {}) {
   const closeButton = get('close');
   if (closeButton) listen(closeButton, 'click', () => close(null));
   listen(modal, 'keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(null); return; }
-    if (event.key !== 'Tab') return;
-    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit, alternate].filter(node => node && !node.disabled && !node.hidden);
-    const first = controls[0], last = controls[controls.length - 1];
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(null); }
+
+    if (event.key === 'Tab') keepTabInWindow(event, modal);
   });
   listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) close(null); });
   options.onMount?.(content, controls);
@@ -3528,6 +3525,69 @@ function showBrowserConfirm(message) {
   const target = getBrowserDialogTarget();
   if (typeof target?.confirm !== 'function') return false;
   return Boolean(target.confirm(String(message || '')));
+}
+
+
+
+
+const windowOpeners = new Map();
+
+function focusWindow(overlay) {
+  return [overlay?.querySelector?.('[data-window-focus]'), overlay?.querySelector?.('[role="dialog"]')].some((part) => {
+    if (!part) return false;
+    if (!part.hasAttribute('tabindex')) part.tabIndex = -1;
+    part.focus({ preventScroll: true });
+    return document.activeElement === part;
+  });
+}
+
+function takeWindowFocus(overlay) {
+  const active = document.activeElement;
+  if (overlay.contains(active)) return;
+  windowOpeners.set(overlay, active);
+  focusWindow(overlay);
+}
+
+function giveBackWindowFocus(overlay) {
+  const opener = windowOpeners.get(overlay);
+  windowOpeners.delete(overlay);
+  const active = document.activeElement;
+  if (active && active !== document.body && !overlay.contains(active)) return;
+  if (opener?.isConnected && opener !== document.body && !opener.closest('[hidden], [inert]') && opener.getClientRects().length) {
+    opener.focus({ preventScroll: true });
+    if (document.activeElement === opener) return;
+  }
+  if (isBackgroundOverlayOpen()) focusWindow(getTopmostOpenModal());
+}
+
+function edgeTabStop(area, last) {
+  const nodes = [...area.querySelectorAll('button, [href], input, select, textarea, summary, audio[controls], [contenteditable], [tabindex]')];
+  const isStop = (node) => node.tabIndex >= 0 && !node.disabled && !node.closest('[hidden], [inert]')
+    && node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'
+    && !(node.type === 'radio' && !node.checked && nodes.some(other => other.type === 'radio' && other.name === node.name && other.checked));
+  return last ? nodes.findLast(isStop) : nodes.find(isStop);
+}
+
+
+
+
+function keepTabInWindow(event, overlay = isBackgroundOverlayOpen() ? getTopmostOpenModal() : null) {
+  if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || !overlay) return;
+  const layer = node => Number(getComputedStyle(node).zIndex);
+  const above = [overlay.classList.contains('app-form-anchored') ? '' : '.global-player', '#toast-layer', '#repair-alert']
+    .map(selector => selector && document.querySelector(selector)).filter(part => part && layer(part) > layer(overlay));
+  const back = Boolean(event.shiftKey);
+  const areas = back ? [overlay, ...above].reverse() : [overlay, ...above];
+  const active = document.activeElement;
+  const at = areas.findIndex(area => area.contains(active));
+  if (at < 0 && active && active !== document.body
+    && (!active.closest('#app-shell, .global-player, [aria-modal="true"]') || active.closest('[role="menu"], [role="listbox"]'))) return;
+  if (at >= 0) {
+    const edge = edgeTabStop(areas[at], !back);
+    if (edge && edge !== active && active.compareDocumentPosition(edge) & (back ? 2 : 4)) return;
+  }
+  event.preventDefault();
+  [...areas.slice(at + 1), ...areas.slice(0, at + 1)].map(area => edgeTabStop(area, back)).find(Boolean)?.focus();
 }
 
 
@@ -3574,13 +3634,6 @@ function showAppConfirmDialog(options = {}) {
       event.preventDefault?.();
       event.stopPropagation?.();
       finish(false);
-      return;
-    }
-    if (event?.key !== 'Tab') return;
-    if (event.shiftKey && document.activeElement === cancelButton) {
-      event.preventDefault?.(); acceptButton.focus?.();
-    } else if (!event.shiftKey && document.activeElement === acceptButton) {
-      event.preventDefault?.(); cancelButton.focus?.();
     }
   };
   const handleBackdropClick = event => {
@@ -3668,20 +3721,6 @@ function showLoopNameDialog(options = {}) {
       finish(null);
       return;
     }
-    if (event?.key === 'Tab') {
-      const focusable = [input, cancelButton, submitButton].filter((element) => element && !element.hidden && !element.disabled);
-      if (!focusable.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault?.();
-        last.focus?.();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault?.();
-        first.focus?.();
-      }
-      return;
-    }
     if (event?.key === 'Enter' && !form) submit(event);
   };
 
@@ -3745,15 +3784,6 @@ function showLoopDeleteConfirmDialog(loopName = '') {
       event.preventDefault?.();
       event.stopPropagation?.();
       finish(false);
-      return;
-    }
-    if (event?.key !== 'Tab') return;
-    if (event.shiftKey && document.activeElement === cancelButton) {
-      event.preventDefault?.();
-      acceptButton.focus?.();
-    } else if (!event.shiftKey && document.activeElement === acceptButton) {
-      event.preventDefault?.();
-      cancelButton.focus?.();
     }
   };
   const handleBackdropClick = (event) => {
@@ -19145,6 +19175,7 @@ const BACKGROUND_OVERLAY_IDS = [
 ];
 let desktopLibraryModeRailHideHeld = false;
 let backgroundOverlayWatch = null;
+const openBackgroundOverlays = new Set();
 
 function isBackgroundOverlayOpen() {
   return BACKGROUND_OVERLAY_IDS.some((id) => {
@@ -19166,10 +19197,22 @@ function holdGalleryBehindOverlays() {
   gallery.classList.toggle('is-behind-overlay', held);
 }
 
+
+function moveFocusWithOverlays() {
+  const overlays = BACKGROUND_OVERLAY_IDS.map(id => document.getElementById(id)).filter(Boolean);
+  const closed = overlays.filter(overlay => overlay.hidden && openBackgroundOverlays.delete(overlay));
+  const opened = overlays.filter(overlay => overlay.hidden === false && !openBackgroundOverlays.has(overlay));
+  opened.forEach(overlay => openBackgroundOverlays.add(overlay));
+  if (typeof takeWindowFocus !== 'function' || (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())) return;
+  closed.forEach(overlay => giveBackWindowFocus(overlay));
+  opened.forEach(overlay => takeWindowFocus(overlay));
+}
+
 function installBackgroundOverlayWatch() {
   if (backgroundOverlayWatch || typeof MutationObserver !== 'function') return;
   backgroundOverlayWatch = new MutationObserver(() => {
     holdGalleryBehindOverlays();
+    moveFocusWithOverlays();
     const rail = document.getElementById('shell-navigation-rail');
     if (isBackgroundOverlayOpen()) {
       if (desktopLibraryModeRailHideTimer === null) return;
@@ -29493,22 +29536,12 @@ function attachModalEvents() {
   });
   document.addEventListener('keydown', handleModalEscapeKeydown, true);
   document.addEventListener('keydown', (event) => {
-    const lightboxEls = getLightboxElements();
-    if (!lightboxEls.overlay || lightboxEls.overlay.hidden) return;
-    if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      const controls = Array.from(lightboxEls.overlay.querySelectorAll?.('button, [href], input, select, textarea, [tabindex]') || [])
-        .filter(control => !control.hidden && !control.disabled && control.tabIndex >= 0
-          && !control.closest?.('[hidden], [inert]') && control.getClientRects().length > 0);
-      const first = controls[0];
-      const last = controls[controls.length - 1];
-      if (!first) return;
-      const outside = !lightboxEls.overlay.contains(document.activeElement);
-      if (outside || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-      }
+    if (event.key === 'Tab') {
+      if (typeof keepTabInWindow === 'function') keepTabInWindow(event);
       return;
     }
+    const lightboxEls = getLightboxElements();
+    if (!lightboxEls.overlay || lightboxEls.overlay.hidden) return;
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
       stepLightbox(-1);
@@ -46220,6 +46253,8 @@ function renderUtilityModalShell(options) {
   if (utilityPageFooter && utilityPageFooter.tab !== activeTab) unmountUtilityPageFooter();
   els.overlay?.setAttribute('data-active-tab', activeTab);
   els.overlay?.removeAttribute?.('data-utility-tab-pending');
+
+  if (typeof document !== 'undefined' && document.activeElement?.classList?.contains?.('utility-modal-dialog')) focusWindow(els.overlay);
 
   showUtilitySearchBoxForTab(els.search, activeTab);
   if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {
@@ -84013,7 +84048,8 @@ function handleGalleryBootstrapMouseOut(event) {
 
 function handleGalleryBootstrapFocusIn(event) {
   const albumCard = event.target.closest('.album-card');
-  if (albumCard) {
+
+  if (albumCard && event.target.matches?.(':focus-visible') !== false) {
     scheduleGalleryFocusGlow(albumCard);
   }
   return true;

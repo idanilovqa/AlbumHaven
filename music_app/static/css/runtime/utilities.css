@@ -2339,13 +2339,15 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 .edits-queue-row-title__text { min-width: 0; overflow-wrap: anywhere; }
 /* A phone's change: its field on a line of its own over it. A Move to row has its source icon first instead, the
    change beside it wrapping within its own room. */
-.edits-queue-row-line.edits-queue-row-change { display: flex; align-items: flex-start; gap: 8px; margin-top: 4px; }
+.edits-queue-row-line:is(.edits-queue-row-change, .edits-queue-row-change--field) { display: flex; align-items: flex-start; gap: 8px; margin-top: 4px; }
 .edits-queue-row-change__text { flex: 1 1 0; min-width: 0; }
 .edits-queue-row-line.edits-queue-row-change--field { flex-direction: column; gap: 2px; }
 .edits-queue-row-change--field > .edits-queue-row-change__text { flex: none; max-width: 100%; }
 .edits-queue-change { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; min-width: 0; max-width: 100%; }
-/* What the app shows and the file holds: a line of its own under the change, in every row. */
-.edits-queue-where { display: block; margin-top: 2px; color: var(--muted); }
+/* What the app shows and the file holds: a line of its own under the change, in every row. Both lines are whole pixels
+   high: with rows a part of a pixel taller, what is on screen slips as the list keeps its place. */
+.edits-queue-where { display: block; margin-top: 2px; color: var(--muted); line-height: 18px; }
+[data-edits-queue-row] > [data-cdt-column="change"] > :first-child { vertical-align: top; }
 /* An undone row is dimmed; its Redo is not: every other cell, and beside the button the state's word. */
 .edits-queue-row--undone > [data-cdt-column]:not([data-cdt-column="actions"]),
 .edits-queue-row--undone .edits-queue-row-actions > :not(button) { opacity: .6; }

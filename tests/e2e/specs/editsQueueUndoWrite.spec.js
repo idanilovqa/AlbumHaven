@@ -106,7 +106,10 @@ test('FTC-MBID-077 a written change stays in the Edits Queue as Written: Undo wr
     await galleryActions.goto(`/?surface=albums&artist=${encodeURIComponent(fixture.artist)}`);
     await galleryActions.waitForGalleryReady();
     await galleryActions.selectAlbumDetailsByIdentity({ artist: fixture.artist, album: fixture.album, year: WRITE_UNDO_YEAR });
+    // Each song's play button keeps the file's own tag; its row shows the title.
     await trackModalActions.waitForExactAlbumDetails({ title: `${fixture.artist} • ${fixture.album} • ${WRITE_UNDO_YEAR}`,
-      trackTitles: [HELD.released, UNDONE.tagged] });
+      trackTitles: [HELD.tagged, UNDONE.tagged] });
+    await expect.poll(() => Promise.all([0, 1].map(async (index) => (await trackModalActions.readTrackCreditAt(index)).title)),
+      { timeout: 30_000 }).toEqual([HELD.released, UNDONE.tagged]);
   });
 });

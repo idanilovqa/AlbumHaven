@@ -837,7 +837,7 @@ test('R4: on a phone a folder row reads as one unit (album and field, source bes
 
   // Two lines, not one per part: the album with its field, then the source icon beside the folder it moves from.
   await expect(summary.locator('> *')).toHaveCount(2);
-  await expect(summary.locator('> *').first()).toHaveText('Fixture Avenue · Ember Season · Folder');
+  await expect(summary.locator('> *').first()).toHaveText('Fixture Avenue · Ember Season · Folder · Waiting');
   const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
   // A folder name too long for a phone wraps: the icon sits beside its first line.
   const firstLine = (locator) => locator.evaluate((node) => {
@@ -1019,7 +1019,9 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
       [/Fixture Low Tide.*MP3/s, /1 file\s*→\s*MP3/, OLD_FILES.convert]]) {
       const row = queueRow(detail, album).first();
       await expect(row).toContainText(change);
-      await expect(row.getByText('Applied', { exact: true })).toBeVisible();
+      // A phone has the state's word after the field.
+      await expect(viewport.phone ? row.locator('.edits-queue-row-field').getByText(/ · Applied$/)
+        : row.getByText('Applied', { exact: true })).toBeVisible();
       await expect(row.getByRole('button', { name: /^(Undo|Split|Convert|Approve)$/ })).toHaveCount(0);
       const line = detail.getByText(said, { exact: true });
       await expect(line).toBeInViewport({ ratio: 1 });
@@ -1619,9 +1621,9 @@ test('R27: with a long kind\'s end and the kinds below it on screen, a page arri
       const body = paged ? { albums: longPage(50 * pagesRead), next_after: pagesRead < 17 ? '["x","y"]' : null }
         : { write_count: 0, settings: {}, sections: { review: { kinds: [], pages: {} }, applied: {
           kinds: [{ kind: 'case', albums: 900, rows: 900 }, { kind: 'punctuation', albums: 3, rows: 3 },
-            { kind: 'spacing', albums: 8, rows: 8 }],
+            { kind: 'spacing', albums: 4, rows: 4 }],
           pages: { case: { albums: longPage(0), next_after: '["x","49"]' }, punctuation: short('punctuation', 3),
-            spacing: short('spacing', 8) } } } };
+            spacing: short('spacing', 4) } } } };
       return { ok: true, status: 200, json: async () => body };
     };
     Object.assign(editsQueue, { selected: new Set(), collapsed: new Set() });
@@ -2279,7 +2281,9 @@ test('Flat changes over to its stored order with the next read, and the first ro
   await mountFlatQueue(page, { ready: false });
   await page.locator('[data-edits-queue-view="flat"]').click();
   // Only every third change is loaded with its kind: the stored order puts many rows above the one at the top.
-  await page.locator('#edits-queue-flat [data-edits-queue-row]', { hasText: /Song 90(?!\d)/ }).scrollIntoViewIfNeeded();
+  await page.evaluate(() => editsQueue.lists.get('flat').reveal(editsQueueListRows('flat').find((row) => row.proposed_value === 'Song 90').id));
+  await page.locator('#edits-queue-flat [data-edits-queue-row]', { hasText: /Song 90(?!\d)/ })
+    .evaluate((node) => node.scrollIntoView({ block: 'center' }));
   expect(await page.evaluate(() => editsQueueListRows('flat').length)).toBe(50);
   const first = () => page.evaluate(() => {
     const row = [...document.querySelectorAll('#edits-queue-flat [data-edits-queue-row]')]
@@ -2298,7 +2302,7 @@ test('Flat changes over to its stored order with the next read, and the first ro
     return Number(rows[at + 1].album_key.slice(6)) - Number(rows[at].album_key.slice(6)); }, before.id)).toBe(1);
 
   // A decision draws the list again: it stays there too.
-  await page.locator('#edits-queue-flat [data-edits-queue-row]', { hasText: /Song 70(?!\d)/ }).getByRole('button', { name: 'Undo', exact: true }).click();
+  await page.locator('#edits-queue-flat [data-edits-queue-row]', { hasText: /Song 80(?!\d)/ }).getByRole('button', { name: 'Undo', exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.sent.length)).toBe(1);
   await expect.poll(() => page.evaluate(() => editsQueue.busy)).toBeFalsy();
   expect(await first()).toEqual(before);
@@ -2674,6 +2678,7 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
           under: text.top >= Math.max(from.bottom, to.bottom) - 1 };
       });
       expect(room, song).toEqual({ inside: true, under: true });
+      if (!song.startsWith('The Long')) expect((await row.boundingBox()).height % 1, `${song}: a row of whole pixels`).toBeCloseTo(0, 1);
     }
     if (edges.length) expect(Math.max(...edges) - Math.min(...edges), 'the words line up').toBeLessThanOrEqual(1);
     const drawn = await detail.evaluate((node) => ({ wide: node.scrollWidth, own: node.clientWidth }));

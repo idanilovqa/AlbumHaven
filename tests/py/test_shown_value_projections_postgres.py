@@ -9,7 +9,7 @@ import pytest
 from music_app.services import library_browse_postgres as browse, problematic_index, state
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_corrections_postgres import _corrections, decide_album
+from tests.py.test_musicbrainz_corrections_postgres import _BONUS_ITEM, _bonus_disc, _corrections, _kept_apart, decide_album
 from tests.py.test_musicbrainz_release_identity_postgres import NOW
 
 ALBUM = "rel-cedar"
@@ -95,6 +95,37 @@ def test_the_check_fails_where_a_decision_drops_the_whole_librarys_projections(m
 
     with pytest.raises(AssertionError, match="nothing built of the whole library is dropped"):
         decide_and_look(monkeypatch, drop_all)
+
+
+def _library_wide_sources(setup_url):
+    """What the kept projections are built from: every album, song and file with its place, the Rules and the aliases."""
+    pages = browse.PostgresLibraryBrowseRepository({"ALBUM_HAVEN_APP_DATABASE_URL": setup_url},
+                                                   connect=isolatedPostgres._connect)
+    with isolatedPostgres._connect(setup_url) as connection:
+        songs = connection.execute(
+            "select albums.album_key, tracks.id, tracks.disc_number, tracks.track_number, tracks.title, files.private_path"
+            " from library.local_albums albums left join library.local_tracks tracks on tracks.album_id = albums.id"
+            " left join library.local_track_files files on files.track_id = tracks.id"
+            " order by albums.album_key, tracks.id, files.private_path").fetchall()
+        aliases = pages._load_live_relation_alias_maps(connection=connection)
+    return {"songs": [tuple(row.values()) for row in songs], "aliases": aliases,
+            "rules": browse._utility_rules_projection_payload(pages._load_utility_rules_rows())}
+
+
+def test_undo_and_redo_of_a_bonus_disc_move_no_song_so_what_is_built_of_the_library_still_holds(monkeypatch):
+    # The item's decision only keeps the pair apart or lets it be joined again. Songs change their album when the files
+    # are written, or when Log History takes a joined disc apart: both publish their albums themselves.
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    _bonus_disc(setup_url)
+    repository.refresh(observed_at=NOW)
+    before = _library_wide_sources(setup_url)
+    assert {row[0] for row in before["songs"]} >= {"rel-cedar", "rel-harbor"}
+
+    for decision, state_before, apart in (("undone", "pending", 1), ("redo", "undone", 0)):
+        assert repository.decide(decision=decision, from_states=(state_before,), rows=[_BONUS_ITEM],
+                                 actor_account_id=None, observed_at=NOW) == 1
+        assert len(_kept_apart(setup_url)) == apart, f"{decision} was taken"
+        assert _library_wide_sources(setup_url) == before, f"{decision} moves no song"
 
 
 def test_the_app_follows_changed_shown_values_that_way():

@@ -2695,7 +2695,7 @@ async function showHeldQueue(page, view) {
   await expect(page.locator('[data-edits-queue-row]')).toHaveCount(9);
 }
 
-for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }],
+for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 1000, phone: true }],
   ['a small window (1024 px)', { width: 1024, height: 800 }], ['desktop (1440 px)', { width: 1440, height: 900 }]]) {
   test(`EQ-WRITTEN: every state's row keeps its word and buttons on one line, and says what the app shows and the file holds, on ${name}`, async ({ page }, testInfo) => {
     await mount(page, viewport);
@@ -2808,6 +2808,10 @@ for (const view of ['Grouped', 'Flat']) {
     if (view === 'Flat') await page.getByRole('button', { name: 'Flat', exact: true }).click();
     const rows = page.locator('.compact-data-table-row + [data-edits-queue-row]');
     await expect(rows.first()).toBeVisible();
+    // Evidence only.
+    await page.addStyleTag({ path: path.join(root, 'music_app/static/css/button-component.css') });
+    await require('./appearanceFixture').applyFixtureAppearance(page, { palette_id: 'black', panel_index: 0 });
+    await page.screenshot({ path: test.info().outputPath(`phone-lines-${view}.png`) });
     const { palettes } = require('../../music_app/static/js/appearance-palettes.js');
     for (const palette of palettes) {
       for (let panel = 0; panel < palette.panels.length; panel += 1) {

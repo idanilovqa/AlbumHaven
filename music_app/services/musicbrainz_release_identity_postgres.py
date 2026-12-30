@@ -2155,10 +2155,32 @@ _ALBUM_KEYS_BY_ID = """
 """
 
 
+# _ENQUEUE_ALBUMS for artists the caller names, whatever their albums' decisions: without its reads of the library.
+_ENQUEUE_ARTISTS = _active_library_cte() + """
+    , inserted as (
+      insert into ops.metadata_enrichment_jobs (
+        library_id, local_artist_id, target_kind, job_kind, reason, state, next_attempt_at,
+        created_at, updated_at)
+      select artists.library_id, artists.id, 'artist', %(job_kind)s, %(reason)s, 'queued',
+             %(observed_at)s, %(observed_at)s, %(observed_at)s
+      from active_library
+      join library.local_artists artists on artists.library_id = active_library.library_id
+      left join library.local_artist_musicbrainz_matches matches
+        on matches.library_id = artists.library_id and matches.local_artist_id = artists.id
+      where artists.id = any(%(local_artist_ids)s::bigint[])
+        and """ + _ARTIST_WITH_IDENTITY_SQL + """
+      on conflict (library_id, local_artist_id, job_kind) where state in ('queued', 'leased', 'retry_wait')
+      do nothing
+      returning 1
+    )
+    select count(*)::integer as enqueued from inserted;
+"""
+
+
 def enqueue_artists(connection, local_artist_ids: list[int], *, reason: str, observed_at: datetime) -> int:
     """Queue the artists' albums to be compared, in the caller's transaction: one statement, one job for each artist
     with an identity that has none waiting."""
-    return int(_row_mapping(connection.execute(_ENQUEUE_ALBUMS, _enqueue_params(
+    return int(_row_mapping(connection.execute(_ENQUEUE_ARTISTS, _enqueue_params(
         reason=reason, observed_at=observed_at, force=True, local_artist_ids=local_artist_ids)).fetchone())
         .get("enqueued") or 0)
 

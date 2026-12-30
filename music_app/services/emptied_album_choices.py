@@ -135,19 +135,21 @@ def _take_place(table: str, chosen: str, unless: str) -> tuple[str, str]:
 # On each of several albums, and from then on, an unlink is about its one release (0973): what else the album is
 # matched to stays.
 _ONE_RELEASE = "(" + _SPLIT + " or chosen.only_this_release)"
-_UNLINK_PICKED = f"""(select distinct on (base.id) base.library_id, base.album_key, to_jsonb(chosen) as chosen,
+_UNLINK_PICKED = f"""select distinct on (base.id) base.library_id, base.album_key, to_jsonb(chosen) as chosen,
              chosen.unlinked_release_mbid, chosen.unlinked_release_group_mbid, {_ONE_RELEASE} as one_release
           from {_UNLINKED} and not ({_OWN_RELEASE})
             and case when {_ONE_RELEASE} then true else not {_OTHER_RELEASE} end
-          order by base.id, part.id) as picked"""
-_UNLINK_CARRY = f"""with automatic as (
-        delete from {_RELEASES} as automatic using {_UNLINK_PICKED}
+          order by base.id, part.id"""
+_UNLINK_CARRY = f"""with picked as materialized (
+        {_UNLINK_PICKED}
+      ), automatic as (
+        delete from {_RELEASES} as automatic using picked
         where automatic.library_id = picked.library_id and automatic.album_key = picked.album_key
           and case when picked.one_release then {refused_sql("picked", "automatic")} else true end)
       insert into {_UNLINKS}
       select (jsonb_populate_record(null::{_UNLINKS}, picked.chosen || jsonb_build_object(
                 'album_key', picked.album_key, 'only_this_release', picked.one_release))).*
-      from {_UNLINK_PICKED}
+      from picked
       on conflict do nothing"""
 
 

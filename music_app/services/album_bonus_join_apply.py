@@ -421,6 +421,38 @@ where joins.library_id = ended.library_id and joins.bonus_album_key = ended.bonu
 _MOVE_SQL = "select library.move_album_part_tracks(%(library_id)s, %(track_ids)s::bigint[], %(keys)s::text[]) as key"
 
 
+def _planned(cursor: Any, parameters: Mapping[str, object], ids: list[int], *, reads_only: bool = False):
+    """The records naming the albums, what the pass does for them, and the songs their joins are to name."""
+    sql = _records_sql()
+    if reads_only:
+        sql = sql.replace("\nfor update of joins\n", "\n")
+    records = {str(row["bonus_album_key"]): row
+               for row in cursor.execute(sql, {**parameters, "album_ids": ids}).fetchall()}
+    if renamed := [key for key, record in records.items() if _main_songs_left(record)]:
+        for row in cursor.execute(_RENAMED_TO_SQL, {**parameters, "keys": renamed}).fetchall():
+            records[str(row["bonus_album_key"])]["renamed_to"] = row
+    steps = bonus_join_steps(records.values())
+    return records, steps, _own_songs_to_name(records, steps)
+
+
+def bonus_joins_to_write(connection: Any, library_id: int, album_ids: Iterable[int]) -> set[int]:
+    """Reads only, and locks no record: the given albums apply_bonus_joins would write for."""
+    from psycopg.rows import dict_row
+
+    ids = {int(album_id) for album_id in album_ids}
+    if not ids:
+        return set()
+    with connection.cursor(row_factory=dict_row) as cursor:
+        records, steps, own = _planned(cursor, {"library_id": int(library_id)}, sorted(ids), reads_only=True)
+    found: set[int] = set()
+    for key in {step.bonus_key for step in steps} | {item["bonus_album_key"] for item in own}:
+        named = ids & {records[key]["bonus_album_id"], records[key]["main_album_id"]}
+        if not named:
+            return ids  # Reached through another join's songs: the batch as it was read.
+        found |= named
+    return found
+
+
 def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]) -> tuple[str, ...]:
     """Apply the stored bonus-only joins naming the given albums, in the caller's transaction; returns the album
     keys whose songs moved. One keyed read, a second for a main album that lost all its own songs, and writes only
@@ -436,13 +468,8 @@ def apply_bonus_joins(connection: Any, library_id: int, album_ids: Iterable[int]
         return ()
     parameters = {"library_id": int(library_id)}
     with connection.cursor(row_factory=dict_row) as cursor:
-        records = {str(row["bonus_album_key"]): row for row in cursor.execute(
-            _records_sql(), {**parameters, "album_ids": ids}).fetchall()}
-        if renamed := [key for key, record in records.items() if _main_songs_left(record)]:
-            for row in cursor.execute(_RENAMED_TO_SQL, {**parameters, "keys": renamed}).fetchall():
-                records[str(row["bonus_album_key"])]["renamed_to"] = row
-        steps = bonus_join_steps(records.values())
-        if own := _own_songs_to_name(records, steps):
+        records, steps, own = _planned(cursor, parameters, ids)
+        if own:
             _name_own_songs(cursor, parameters, own)
         if not steps:
             return ()

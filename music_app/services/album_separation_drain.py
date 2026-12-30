@@ -5,7 +5,8 @@ presence, queues the album (library.album_separation_due); so do a MusicBrainz d
 family, and a rating or artist identity of a family that has parts. A Full Rescan that changes nothing queues
 nothing; a first build queues every album once; startup, a library-wide marker and a journal replay never do.
 
-The pass takes the queued albums by key, each batch one short transaction under the publication locks. An album
+The pass takes the queued albums by key, in batches. Saves wait for the publication locks, so a batch holds them only
+while it writes albums whose decision changed, a few at a time. An album
 whose songs lie in one folder, with no parts and no join to look after, cannot separate: a batch clears up to
 ``TAKE_ALBUMS`` of those by one keyed read, and decides the families of at most ``BATCH_ALBUMS`` others
 (album_separation_postgres), publishes the albums whose parts changed, and clears the marks it read and those its own
@@ -33,6 +34,8 @@ _LOGGER = logging.getLogger(__name__)
 BATCH_ALBUMS = 100
 # How many due albums a batch reads to clear those that cannot separate.
 TAKE_ALBUMS = 500
+# How many albums are written in one transaction under the publication locks: a save waits for no more than these.
+LOCKED_ALBUMS = 10
 # A batch's rest, as long as its work, ends here.
 REST_MAX_SECONDS = 1.0
 JOB_KIND = "album.separation_drain"
@@ -98,6 +101,17 @@ _CLEAR_SQL = """
              select * from unnest(%(album_ids)s::bigint[], %(marked_xids)s::text[]))
            or due.marked_xid = pg_current_xact_id())
 """
+# The same without the publication locks, for albums the batch leaves as they are. A mark another writer is deleting is
+# skipped, not waited for: that writer holds the locks, and may next want a mark this statement holds.
+_CLEAR_READ_SQL = """
+    delete from library.album_separation_due due
+    where due.ctid = any(array(
+      select queued.ctid from library.album_separation_due queued
+      where queued.library_id = %(library_id)s and queued.album_id = any(%(album_ids)s::bigint[])
+        and (queued.album_id, queued.marked_xid::text) in (
+          select * from unnest(%(album_ids)s::bigint[], %(marked_xids)s::text[]))
+      for update skip locked))
+"""
 # A family still being matched: out of the pass's reads until its job ends or a decision changes.
 _WAIT_SQL = """
     insert into library.album_separation_due (library_id, album_id, waiting)
@@ -130,21 +144,26 @@ _CHANGED_ALBUMS_SQL = """
 """
 
 
-def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = BATCH_ALBUMS,
-                refresh=None, publish=None) -> dict[str, int] | None:
-    """One batch in one transaction, committed here; its counts, or None when no album is due (or the library
-    is not ready to publish, which leaves the rows for a later pass)."""
-    from music_app.services import relation_projection_postgres as relations
-    from music_app.services.album_bonus_join_apply import apply_bonus_joins
-    from music_app.services.album_separation_postgres import refresh_album_separation_parts
-    from music_app.services.scoped_relation_projection import (
-        _CONTEXT, _first_row, publish_affected_relation_projection)
+def albums_to_write(connection: Any, library_id: int, album_ids: list[int],
+                    config: Mapping[str, object]) -> tuple[set[int], set[int]]:
+    """Reads only: the due albums whose decision changes something stored, and those whose family is still being
+    matched."""
+    from music_app.services.album_bonus_join_apply import bonus_joins_to_write
+    from music_app.services.album_separation_postgres import separations_to_write
 
-    refresh = refresh or refresh_album_separation_parts
-    publish_relations = publish or publish_affected_relation_projection
-    connection.execute(relations.inventory_publication_advisory_lock_sql(caller="album_separation"))
-    connection.execute(relations.relation_projection_advisory_lock_sql())
-    held_from = time.perf_counter()  # every save waits for these two locks: a batch says how long it held them
+    changing, waiting = separations_to_write(connection, library_id, album_ids, config)
+    return changing | bonus_joins_to_write(connection, library_id, album_ids), waiting
+
+
+def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = BATCH_ALBUMS,
+                refresh=None, publish=None, look=None) -> dict[str, int] | None:
+    """One batch, committed here; its counts, or None when no album is due (or the library is not ready to publish,
+    which leaves the rows for a later pass). Every save waits for the publication locks, so the batch is read, and
+    the marks of the albums it leaves as they are cleared, without them. Only albums whose decision changes something
+    are decided again under the locks, LOCKED_ALBUMS in a transaction."""
+    from music_app.services import relation_projection_postgres as relations
+    from music_app.services.scoped_relation_projection import _CONTEXT, _first_row
+
     context = _first_row(connection.execute(_CONTEXT))
     if context is None:
         connection.rollback()
@@ -157,35 +176,71 @@ def drain_batch(connection: Any, config: Mapping[str, object], *, limit: int = B
     remaining = int(taken[0]["remaining"])
     album_ids = [int(row["album_id"]) for row in taken if not row["settled"]][:int(limit)]
     decided = set(album_ids)
-    taken = [row for row in taken if row["settled"] or int(row["album_id"]) in decided]
-    outcome: dict[str, object] = {}
-    changed: tuple[str, ...] = ()
+    marks = {int(row["album_id"]): row["marked_xids"] for row in taken
+             if row["settled"] or int(row["album_id"]) in decided}
+    changing, waiting = set(), set()
+    if album_ids:
+        changing, waiting = (look or albums_to_write)(connection, library_id, album_ids, config)
+    left = sorted(set(marks) - changing)
+    if left:
+        connection.execute(_CLEAR_READ_SQL, {"library_id": library_id, **_read_marks(marks, left)})
+    if waiting - changing:
+        connection.execute(_WAIT_SQL, {"library_id": library_id, "waiting_ids": sorted(waiting - changing)})
+    connection.commit()
+    changed, held_ms, ordered = 0, 0.0, sorted(changing)
     try:
-        if album_ids:
-            changed = refresh(connection, library_id, album_ids, config, outcome)
-            changed = (*changed, *apply_bonus_joins(connection, library_id, album_ids))
-        if changed:
-            published = [int(row["id"]) for row in connection.execute(
-                _CHANGED_ALBUMS_SQL, {"library_id": library_id, "album_keys": list(changed)}).fetchall()]
-            publish_relations(connection, album_ids=published, album_keys=list(changed), reason=REASON, config=config,
-                    context=context)
+        for start in range(0, len(ordered), LOCKED_ALBUMS):
+            step = _write_albums(connection, config, library_id, ordered[start:start + LOCKED_ALBUMS], marks,
+                                 refresh=refresh, publish=publish)
+            changed, held_ms = changed + step[0], max(held_ms, step[1])
     except relations.RelationReconciliationRequired:
         connection.rollback()
         _LOGGER.info("Album separation waits for the relation index; the queued albums stay queued.")
         return None
+    _LOGGER.info("Album separation batch albums=%s decided=%s changed=%s waiting=%s locked=%s held_ms=%.0f",
+                 len(marks), len(album_ids), changed, len(waiting), len(ordered), held_ms)
+    return {"albums": len(marks), "changed": changed, "waiting": len(waiting),
+            "remaining": max(remaining - len(marks), 0)}
+
+
+def _read_marks(marks: Mapping[int, list], album_ids: list[int]) -> dict[str, list]:
+    pairs = [(album_id, str(xid)) for album_id in album_ids for xid in marks[album_id]]
+    return {"album_ids": [album_id for album_id, _xid in pairs], "marked_xids": [xid for _album_id, xid in pairs]}
+
+
+def _write_albums(connection: Any, config: Mapping[str, object], library_id: int, album_ids: list[int],
+                  marks: Mapping[int, list], *, refresh, publish) -> tuple[int, float]:
+    """Decide the albums again under the publication locks, in one transaction committed here: another writer may have
+    changed them since they were read. The number of changed albums, and the milliseconds the locks were held."""
+    from music_app.services import relation_projection_postgres as relations
+    from music_app.services.album_bonus_join_apply import apply_bonus_joins
+    from music_app.services.album_separation_postgres import refresh_album_separation_parts
+    from music_app.services.scoped_relation_projection import (
+        _CONTEXT, _first_row, publish_affected_relation_projection)
+
+    connection.execute(relations.inventory_publication_advisory_lock_sql(caller="album_separation"))
+    held_from = time.perf_counter()  # From the first of the two: a save asks for it first as well.
+    connection.execute(relations.relation_projection_advisory_lock_sql())
+    context = _first_row(connection.execute(_CONTEXT))
+    if context is None or int(context["library_id"]) != library_id:
+        connection.rollback()
+        return 0, 0.0
+    outcome: dict[str, object] = {}
+    changed = (refresh or refresh_album_separation_parts)(connection, library_id, album_ids, config, outcome)
+    changed = (*changed, *apply_bonus_joins(connection, library_id, album_ids))
+    if changed:
+        published = [int(row["id"]) for row in connection.execute(
+            _CHANGED_ALBUMS_SQL, {"library_id": library_id, "album_keys": list(changed)}).fetchall()]
+        (publish or publish_affected_relation_projection)(
+            connection, album_ids=published, album_keys=list(changed), reason=REASON, config=config, context=context)
     waiting_keys = sorted(key for key, reason in dict(outcome.get("held") or {}).items() if reason == "waiting")
-    waiting_ids = sorted(decided & {int(row["id"]) for row in connection.execute(
+    waiting_ids = sorted(set(album_ids) & {int(row["id"]) for row in connection.execute(
         _FAMILY_ALBUMS_SQL, {"library_id": library_id, "base_keys": waiting_keys}).fetchall()}) if waiting_keys else []
-    marks = [(int(row["album_id"]), str(xid)) for row in taken for xid in row["marked_xids"]]
-    connection.execute(_CLEAR_SQL, {"library_id": library_id, "album_ids": [album_id for album_id, _xid in marks],
-                                    "marked_xids": [xid for _album_id, xid in marks]})
+    connection.execute(_CLEAR_SQL, {"library_id": library_id, **_read_marks(marks, album_ids)})
     if waiting_ids:
         connection.execute(_WAIT_SQL, {"library_id": library_id, "waiting_ids": waiting_ids})
     connection.commit()
-    _LOGGER.info("Album separation batch albums=%s decided=%s changed=%s waiting=%s held_ms=%.0f", len(taken),
-                 len(album_ids), len(changed), len(waiting_ids), (time.perf_counter() - held_from) * 1000)
-    return {"albums": len(taken), "changed": len(changed), "waiting": len(waiting_ids),
-            "remaining": max(remaining - len(taken), 0)}
+    return len(changed), (time.perf_counter() - held_from) * 1000
 
 
 # The albums this transaction's own writes queued, of whichever library it wrote: the writer decides them before

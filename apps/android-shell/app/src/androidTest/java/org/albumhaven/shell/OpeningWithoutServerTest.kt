@@ -4,20 +4,29 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.SystemClock
+import android.view.View
+import android.widget.Button
+import android.widget.TextView
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import kotlin.math.abs
 
-/** The start screen's Retry button under a finger, against the real server (see [RealServerPhone]). */
+/**
+ * What the app shows when it is opened and the server is gone, against the real server (see
+ * [RealServerPhone]): the saved library with its line, or, with no saved page, the app's own screen
+ * with Retry. Each case leaves its pictures in the job's reports.
+ */
 @RealServerReturnJob
 @RunWith(AndroidJUnit4::class)
-class StartScreenRetryTest {
+class OpeningWithoutServerTest {
     private val phone = RealServerPhone().start()
     private var scenario: ActivityScenario<ShellActivity>? = null
 
@@ -26,6 +35,79 @@ class StartScreenRetryTest {
         phone.setServerGone(false)
         scenario?.close()
         phone.close()
+    }
+
+    /**
+     * FTC-SHELL-031: the usual opening, from the saved page. The library shows at once, "Server
+     * unavailable" stands in the header with no Retry anywhere, and goes by itself once the server
+     * answers again.
+     */
+    @Test
+    fun ftcShell031ASavedLibraryOpensWithItsLineAndTheLineGoesByItself() {
+        val before = phone.launch().also { scenario = it }
+        // Leaving the screen saves the page.
+        before.moveToState(Lifecycle.State.CREATED)
+        Thread.sleep(SAVE_MS)
+        before.moveToState(Lifecycle.State.RESUMED)
+        phone.waitShowing(before, "the page saved on the phone") { pageSaved(before) }
+        before.close()
+
+        phone.setServerGone(true)
+        val app = phone.launch().also { scenario = it }
+        assertEquals("the page comes from the phone", "cache", phone.js(app, "document.querySelector('meta[name=\"album-haven-app-copy\"]')?.content"))
+        phone.waitShowing(app, "the line in the header") { phone.visible(app, LINE, "Server unavailable") }
+        phone.picture("opening-saved-page")
+        assertFalse("a Retry button", phone.visible(app, "button", "Retry"))
+        assertFalse("the app's own screen", shown(app, R.id.recovery_root))
+
+        phone.setServerGone(false)
+        phone.waitShowing(app, "the line gone by itself", LINE_GOES_MS) { !phone.visible(app, LINE) }
+        phone.picture("opening-saved-page-server-back")
+    }
+
+    /**
+     * FTC-SHELL-032: the opening with no saved page, as the first one or after signing out. The app's
+     * own screen says "Can't connect to the server" with Retry, a press changes nothing around the
+     * button, and once the server is back a tap opens the library.
+     */
+    @Test
+    fun ftcShell032WithoutASavedPageTheAppsOwnRetryOpensTheLibrary() {
+        val before = phone.launch().also { scenario = it }
+        phone.js(before, "AlbumHavenAppCopy.forget().then(() => { window.copyForgotten = true; }); true")
+        phone.waitShowing(before, "the saved page deleted") { phone.js(before, "window.copyForgotten === true") == true }
+        // Gone before the app closes: leaving the screen would save the page anew.
+        phone.setServerGone(true)
+        before.close()
+
+        val app = ActivityScenario.launch(ShellActivity::class.java).also { scenario = it }
+        waitUntil("the app's own screen with Retry", 30_000) { shown(app, R.id.recovery_alert) && shown(app, R.id.recovery_action) }
+        var words = ""
+        var button = Rect()
+        app.onActivity {
+            val retry = it.findViewById<Button>(R.id.recovery_action)
+            words = "${it.findViewById<TextView>(R.id.recovery_alert_title).text} / ${retry.text}"
+            val place = IntArray(2)
+            retry.getLocationOnScreen(place)
+            button = Rect(place[0], place[1], place[0] + retry.width, place[1] + retry.height)
+        }
+        assertEquals("Can\u2019t connect to the server / Retry", words)
+        val resting = phone.picture("opening-no-saved-page")
+        val held = phone.instrumentation.holdScreen(button.centerX(), button.centerY()) {
+            waitUntil("the button pressed", 5_000) {
+                var pressed = false
+                app.onActivity { pressed = it.findViewById<View>(R.id.recovery_action).isPressed }
+                pressed
+            }
+            Thread.sleep(SETTLE_MS)
+            phone.picture("opening-no-saved-page-retry-held")
+        }
+        assertEquals("pixels around the button changed by the press", 0, changedAround(button, resting, held))
+
+        phone.setServerGone(false)
+        assertTrue("tap on Retry", phone.instrumentation.pressScreen(button.centerX(), button.centerY()))
+        // Only Retry shows this; the app's own quiet attempts leave the words standing.
+        waitUntil("Connecting as the answer to the tap", 5_000) { shown(app, R.id.recovery_loading) }
+        phone.waitLibrary(phone.screen(app))
     }
 
     /**
@@ -62,6 +144,18 @@ class StartScreenRetryTest {
         assertTrue("the server was asked ${waited.toLong()} ms after the tap", waited.toLong() in 0..1_000)
         phone.waitShowing(app, "the start screen gone") { phone.js(app, "document.querySelector('[data-startup-progress]').hidden") == true }
     }
+
+    private fun shown(app: ActivityScenario<ShellActivity>, id: Int): Boolean {
+        var shown = false
+        app.onActivity { shown = it.findViewById<View>(id).isShown }
+        return shown
+    }
+
+    /** Whether the phone keeps the page the app opens with; the caches answer later, so the page notes it for the next look. */
+    private fun pageSaved(app: ActivityScenario<ShellActivity>) = phone.js(
+        app,
+        "caches.match(location.origin + '/').then((page) => { window.pageSaved = Boolean(page); }); window.pageSaved === true",
+    ) == true
 
     private fun showFailedStart(app: ActivityScenario<ShellActivity>) {
         phone.js(
@@ -141,7 +235,14 @@ class StartScreenRetryTest {
 
     private companion object {
         const val RETRY = "[data-startup-retry]"
+        const val LINE = "#app-copy-offline-notice"
         const val SETTLE_MS = 250L
+
+        /** Time for the page left to be saved before the app is looked at again. */
+        const val SAVE_MS = 3_000L
+
+        /** The page asks again 2.5 s after each check; the rest is a slow emulator. */
+        const val LINE_GOES_MS = 20_000L
 
         /** What the emulator's drawing may round a colour by. */
         const val COLOUR_ROOM = 4

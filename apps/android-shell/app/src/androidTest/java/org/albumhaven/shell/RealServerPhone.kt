@@ -209,6 +209,8 @@ class RealServerPhone : AutoCloseable {
         pagePath(screen).let { it != null && it != SIGN_IN_PATH } &&
             js(screen, "!!document.querySelector('#player-play') && typeof state !== 'undefined'") == true
 
+    fun waitLibrary(screen: Screen) = waitShowing(screen, "the library with its player") { libraryShown(screen) }
+
     /** Waits for the library to show in a page loaded anew: one without the page's own [mark]. */
     fun waitLibraryLoadedAnew(screen: Screen, mark: String) =
         waitShowing(screen, "the library in a page loaded anew") { libraryShown(screen) && js(screen, "window.$mark === undefined") == true }

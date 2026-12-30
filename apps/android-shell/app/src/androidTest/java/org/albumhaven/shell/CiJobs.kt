@@ -33,7 +33,7 @@ annotation class BatteryJob
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class RealServerJob
 
-/** API 36: returning to the app after songs played away, and the start screen's Retry, against the real server; apart, as with these cases one leg outlasts its 15 minutes. */
+/** API 36: returning to the app after songs played away, and opening it while the server is gone, against the real server; apart, as with these cases one leg outlasts its 15 minutes. */
 @Retention(AnnotationRetention.RUNTIME)
 @Target(AnnotationTarget.CLASS, AnnotationTarget.FUNCTION)
 annotation class RealServerReturnJob

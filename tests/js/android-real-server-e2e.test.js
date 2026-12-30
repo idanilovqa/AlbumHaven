@@ -60,7 +60,7 @@ test('a class after one that lost the phone in airplane mode starts with the net
   const result = run({ airplane: 1 });
   assert.equal(result.status, 0, result.output);
   assert.match(result.adb, /cmd connectivity airplane-mode disable/);
-  assert.match(result.gradle, /class=org\.albumhaven\.shell\.ReturnWhilePlayingTest[\s\S]*class=org\.albumhaven\.shell\.StartScreenRetryTest/);
+  assert.match(result.gradle, /class=org\.albumhaven\.shell\.ReturnWhilePlayingTest[\s\S]*class=org\.albumhaven\.shell\.OpeningWithoutServerTest/);
 });
 
 test('a class whose network does not come back fails by name and is not run', { skip: !hasBash && 'needs bash' }, () => {

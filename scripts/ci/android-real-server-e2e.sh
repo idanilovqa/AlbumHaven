@@ -3,7 +3,7 @@
 # (tests/e2e/support/phase7AuthApp.py --android-handover-media on port $1, its certificate signed by
 # the throwaway CA $3, which only the debug build installed here trusts). The leg $4 names
 # (tests/ci/android-connected-jobs.json): api36-real-server-return runs the returns to the app after
-# songs played away and the start screen's Retry; api36-real-server the rest, the phone alone first;
+# songs played away and opening it while the server is gone; api36-real-server the rest, the phone alone first;
 # then the phone and the web together: the web plays first, and the phone's run starts once it does.
 # api36-real-server-handover, which only the heavy gate android-handover asks for, is that pair alone.
 # Reports of each run are kept under $2.
@@ -134,10 +134,10 @@ run_phone() {
 case "$leg" in
   api36-real-server-return)
     returning=0
-    retry=0
+    opening=0
     run_phone ReturnWhilePlayingTest || returning=$?
-    run_phone StartScreenRetryTest || retry=$?
-    test "$returning" -eq 0 && test "$retry" -eq 0
+    run_phone OpeningWithoutServerTest || opening=$?
+    test "$returning" -eq 0 && test "$opening" -eq 0
     exit
     ;;
   api36-real-server | api36-real-server-handover) ;;

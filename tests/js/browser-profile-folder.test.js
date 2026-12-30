@@ -7,28 +7,32 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 
-const { inBrowserProfileFolder, installBrowserProfileFolder } = require('../e2e/helpers/browserProfileFolder.cjs');
+const { inBrowserProfileFolder, installBrowserProfileFolder, places } = require('../e2e/helpers/browserProfileFolder.cjs');
 const { launchOwnedChrome } = require('../e2e/helpers/ownedChromeLaunch.cjs');
 
 const root = path.join(__dirname, '..', '..');
 const NAMES = ['TEMP', 'TMP', 'GITHUB_ACTIONS', 'RUNNER_TEMP'];
 
-// A hosted Windows runner: the temp folder on the system drive, the runner's own on the work drive.
+// A hosted Windows runner in a gate script: the temp folder and RUNNER_TEMP on the system drive, the checkout on the
+// work drive. A folder stands for the work drive.
 function hostedWindows(t, changes = {}) {
   const saved = Object.fromEntries(NAMES.map((name) => [name, process.env[name]]));
   const platform = Object.getOwnPropertyDescriptor(process, 'platform');
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-profile-folder-'));
-  const values = { TEMP: path.join(folder, 'system'), TMP: path.join(folder, 'system'), GITHUB_ACTIONS: 'true', RUNNER_TEMP: path.join(folder, 'work'), ...changes };
+  const values = { TEMP: path.join(folder, 'system'), TMP: path.join(folder, 'system'), GITHUB_ACTIONS: 'true', RUNNER_TEMP: path.join(folder, 'system', 'gate'), ...changes };
+  const { checkoutDrive } = places;
   t.after(() => {
+    places.checkoutDrive = checkoutDrive;
     Object.defineProperty(process, 'platform', platform);
     for (const name of NAMES) if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
     fs.rmSync(folder, { recursive: true, force: true });
   });
   fs.mkdirSync(path.join(folder, 'system'));
-  fs.mkdirSync(path.join(folder, 'work'));
+  places.checkoutDrive = path.join(folder, 'work', path.sep);
   Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
   for (const [name, value] of Object.entries(values)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
-  return { system: path.join(folder, 'system'), work: path.join(folder, 'work') };
+  const system = path.join(folder, 'system');
+  return { system, work: path.join(folder, 'work', path.relative(path.parse(system).root, system)) };
 }
 
 const place = () => [process.env.TEMP, process.env.TMP];
@@ -74,12 +78,15 @@ test('launches at the same time, and one that fails, leave the temp folder as it
 });
 
 test('anywhere else the profile stays where it is', async (t) => {
-  for (const changes of [{ GITHUB_ACTIONS: undefined }, { RUNNER_TEMP: undefined }]) {
-    await t.test(Object.keys(changes)[0], async (part) => {
-      const { system } = hostedWindows(part, changes);
-      assert.deepEqual(await inBrowserProfileFolder(async () => place()), [system, system]);
-    });
-  }
+  await t.test('not on a hosted runner', async (part) => {
+    const { system } = hostedWindows(part, { GITHUB_ACTIONS: undefined });
+    assert.deepEqual(await inBrowserProfileFolder(async () => place()), [system, system]);
+  });
+  await t.test("the temp folder is on the checkout's drive already", async (part) => {
+    const { system } = hostedWindows(part);
+    places.checkoutDrive = path.parse(system).root.toLowerCase();
+    assert.deepEqual(await inBrowserProfileFolder(async () => place()), [system, system]);
+  });
   await t.test('Linux', async (part) => {
     const { system } = hostedWindows(part);
     Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });

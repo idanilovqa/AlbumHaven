@@ -107,7 +107,8 @@ function listProfiles(tmpdir) {
   }
 }
 
-// Playwright creates the profile folder under os.tmpdir() during launch (browserProfileFolder.cjs says which). A folder another worker
+// Playwright creates the profile folder under os.tmpdir() during launch (browserProfileFolder.cjs says which).
+// A folder another worker
 // created at the same moment may be listed too: only handlers whose browser is already gone are ever
 // stopped, so that costs nothing. Should Playwright rename the folder, no profile is found and close
 // is a plain browser.close() again. The handlers are looked up right after launch, while the test

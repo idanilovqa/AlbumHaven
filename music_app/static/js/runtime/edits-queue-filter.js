@@ -143,7 +143,7 @@ async function openEditsQueueFilter() {
   const { menu } = editsQueueFilterParts();
   if (!menu) return;
   menu.hidden = false;
-  editsQueue.filterNote = 'Loading\u2026';
+  editsQueue.filterNote = EDITS_QUEUE_LOADING_TEXT;
   renderEditsQueueFilter();
   // Read as it opens: the numbers follow every decision and every run.
   const answer = await readEditsQueueJson('/api/musicbrainz/corrections/edits/filter').catch(() => null);

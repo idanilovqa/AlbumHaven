@@ -869,7 +869,7 @@ let editsQueueRowStride = 0;
 let editsQueueTableRoom = 0;
 let editsQueueMeasuredWidth = 0;
 
-// The room a kind's first rows will take, from its counts: "Loading…" holds it, so the queue is as long before the
+// The room a kind's first rows will take, from its counts: the loading line holds it, so the queue is as long before the
 // rows arrive as after, and its scroll bar stays where it is.
 function editsQueueKindRoom(group) {
   if (!editsQueueRowStride || !group) return 0;
@@ -905,7 +905,7 @@ function buildEditsQueueKindTableHtml(group) {
   const body = editsQueueKindPages(group).length ? buildEditsQueueTableHtml(`edits-queue-${group.kind}`,
     MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueOnlySelected(editsQueueShownRows(editsQueueKindRows(group))))
     : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueShowsUnreadable(group.kind) ? ' hidden' : ''}${
-      room ? ` style="min-height: ${room}px"` : ''}>Loading…</div>`;
+      room ? ` style="min-height: ${room}px"` : ''}>${EDITS_QUEUE_LOADING_TEXT}</div>`;
   return `<div data-edits-queue-kind-body="${escapeHtml(group.kind)}">${body}${buildEditsQueueUnreadableSlotHtml(group.kind)}</div>`;
 }
 
@@ -1670,7 +1670,7 @@ function renderEditsQueueKind(kind, { ahead = false, reached = false } = {}) {
     listEditsQueueKindOnceReached(kind, slot, api);
     return;
   }
-  // Listed on the screen under a held scroll bar, the rows take exactly the room "Loading…" held: the queue keeps
+  // Listed on the screen under a held scroll bar, the rows take exactly the room the loading line held: the queue keeps
   // its length, and the bar stays under the hand. The kind takes its own height once the bar is let go.
   const room = api.barHeld?.(slot) ? slot.getBoundingClientRect().height : 0;
   // A kind opened, then scrolled past before its first page arrived.
@@ -1700,7 +1700,7 @@ function keepEditsQueueKindRoom(kind, room, api) {
 }
 
 // A kind whose first rows wait for the scroll bar to be let go (renderEditsQueueKind). The bar may be pulled on to
-// that kind while it is still held: its rows are listed then, and "Loading…" never stays on the screen.
+// that kind while it is still held: its rows are listed then, and the loading line never stays on the screen.
 const editsQueueKindsWaiting = new Map();
 function listEditsQueueKindOnceReached(kind, slot, api) {
   const before = editsQueueKindsWaiting.get(kind);
@@ -1997,7 +1997,7 @@ function mergeEditsQueueKinds() {
 function editsQueuePageRows(page, section) {
   return (page.albums || []).flatMap((album) => (album.rows || []).map((row) => {
     const listed = { ...row, section, album_key: album.album_key, album_title: album.album_title, artist_name: album.artist_name,
-      source: album.source, release_mbid: album.release_mbid, discogs_release_id: album.discogs_release_id,
+      sort_title: album.sort_title, source: album.source, release_mbid: album.release_mbid, discogs_release_id: album.discogs_release_id,
       track_count: album.track_count, folder_name: album.folder_name };
     return { ...listed, id: editsQueueRowId(listed) };
   }));
@@ -2362,7 +2362,7 @@ function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahe
     .then((payload) => {
       if (!payload || !follows()) return;
       const arrived = editsQueuePageRows(payload, section);
-      editsQueue.pages[key] = { rows: [...(more ? previous.rows : []), ...arrived], nextAfter: payload.next_after ?? null,
+      editsQueue.pages[key] = { rows: joinEditsQueueRows(more ? previous.rows : [], arrived), nextAfter: payload.next_after ?? null,
         reached: through && payload.reached === true ? through : null };
       selectEditsQueueArrivedRows(section, kind, arrived);
       renderEditsQueueKind(kind, { ahead });
@@ -2382,8 +2382,9 @@ function readEditsQueueFlatPage(after, through) {
       nextAfter: payload.next_after ?? null, reached: payload.reached === true }));
 }
 
-// An album renamed while the list is read may come again on a later page: the list keeps the row it shows.
-function joinEditsQueueFlatRows(rows, arrived) {
+// An album renamed while the list is read, or a change that moved in it, may come again on a later page: the list keeps
+// the row it shows.
+function joinEditsQueueRows(rows, arrived) {
   const ids = new Set(rows.map((row) => row.id));
   return [...rows, ...arrived.filter((row) => !ids.has(row.id))];
 }
@@ -2405,7 +2406,7 @@ function loadEditsQueueFlatMore({ through = '', asked = Boolean(through) } = {})
   const read = readEditsQueuePage(() => follows() && state.utility.activeTab === 'edits-queue',
     () => readEditsQueueFlatPage(page.nextAfter, through)).then((next) => {
     if (!next || !follows()) return;
-    editsQueue.pages[key] = { rows: joinEditsQueueFlatRows(page.rows, next.rows), nextAfter: next.nextAfter,
+    editsQueue.pages[key] = { rows: joinEditsQueueRows(page.rows, next.rows), nextAfter: next.nextAfter,
       reached: through && next.reached ? through : null };
     if (editsQueue.view === 'flat') renderEditsQueueKind('flat', { ahead: !through });
   }).then(() => endEditsQueuePageRead(key), () => endEditsQueuePageRead(key, true));
@@ -2449,7 +2450,7 @@ async function fillEditsQueueFlat({ asked = false } = {}) {
         filled.delete(key);
         return;
       }
-      page = { rows: joinEditsQueueFlatRows(page.rows, next.rows), nextAfter: next.nextAfter };
+      page = { rows: joinEditsQueueRows(page.rows, next.rows), nextAfter: next.nextAfter };
       if (page.nextAfter === null || !place || next.reached) break;
     }
     // These rows take the place of others: not while the scroll bar is held.
@@ -2665,28 +2666,74 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   }
   chosen.forEach((id) => editsQueue.selected.delete(id));
   if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
-  // A redone change that needed approval waits, approved, in the other section: the list is read again.
-  // So is one undone while the filter shows "Undone", which lists it among the applied ones, and an untagged folder's
-  // album or artist: decided for one song, it is decided for all of them.
+  // Read again: a change that is no longer suggested, one undone while the filter shows "Undone", which lists it among
+  // the applied ones, and an untagged folder's album or artist: decided for one song, it is decided for all of them.
   const moved = (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
-    || (action === 'redo' && (decided < rows.length || rows.some((row) => row.mode !== 'auto')))
+    || (action === 'redo' && decided < rows.length)
     || (action === 'undo' && editsQueue.filter.states.includes('undone') && rows.some((row) => row.section === 'review'));
   if (moved || editsQueueRegroups(rows, ids)) {
     await readEditsQueueAgain();
     return;
   }
-  const next = { approve: 'approved', unapprove: 'pending', undo: 'undone', redo: 'applied' }[action];
   await changeEditsQueueRows((row) => {
     if (!ids.has(row.id)) return [row];
+    const next = action === 'redo' ? editsQueueRedoneState(row)
+      : { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
     // An undone waiting row leaves the queue; an undone automatic one stays in its history.
     // So does one that is no longer the filter's.
-    return (next === 'undone' && row.section === 'review') || !editsQueueFilterKeeps(next) ? [] : [{ ...row, state: next }];
+    if ((next === 'undone' && row.section === 'review') || !editsQueueFilterKeeps(next)) return [];
+    // A redone change that needed approval waits in the other section again.
+    return [{ ...row, state: next, ...(action === 'redo' && next !== 'applied' ? { section: 'review' } : {}) }];
   }, release);
+}
+
+// A redone change as the server stores it: an automatic one is applied again, one that needed approval is approved, and
+// a split or a conversion waits for its own dialog.
+const editsQueueRedoneState = (row) => (row.mode === 'auto' ? 'applied' : ['split', 'convert'].includes(row.field) ? 'pending' : 'approved');
+
+// The order of a kind's page: the server's own name of the album, its key, then the row's place in the album.
+function compareEditsQueueKindRows(left, right) {
+  const order = (row) => [row.sort_title || '', row.album_key, Number(row.disc_number || 0), Number(row.track_number || 0), row.field];
+  const [a, b] = [order(left), order(right)];
+  const index = a.findIndex((value, at) => value !== b[at]);
+  return index < 0 ? 0 : a[index] < b[index] ? -1 : 1;
+}
+
+// The rows now of the other section, from their kind's page of the one to its page of the other: each in its place among
+// the rows read so far (a later page that brings one again adds nothing). The flat list keeps them where they are.
+function moveEditsQueueRowsBetweenSections() {
+  const moved = new Map();
+  EDITS_QUEUE_SECTIONS.forEach((section) => (editsQueue.sections[section] || []).forEach(({ kind }) => {
+    const page = editsQueue.pages[`${section}:${kind}`];
+    const left = (page?.rows || []).filter((row) => row.section !== section);
+    if (!left.length) return;
+    page.rows = page.rows.filter((row) => row.section === section);
+    moved.set(kind, left);
+  }));
+  moved.forEach((rows, kind) => {
+    const [{ section }] = rows;
+    const key = `${section}:${kind}`;
+    if (!(editsQueue.sections[section] || []).some((group) => group.kind === kind)) {
+      // The section's first change of this kind: its numbers follow with the counts.
+      editsQueue.sections[section] = [...(editsQueue.sections[section] || []), { kind, albums: 0, rows: 0 }];
+      editsQueue.pages[key] = { rows: [], nextAfter: null };
+    }
+    const page = editsQueue.pages[key];
+    if (!page) return;
+    const arriving = [...rows].sort(compareEditsQueueKindRows);
+    const listed = page.rows.flatMap((other) => {
+      const after = arriving.findIndex((row) => compareEditsQueueKindRows(row, other) > 0);
+      return [...arriving.splice(0, after < 0 ? arriving.length : after), other];
+    });
+    page.rows = [...listed, ...arriving];
+  });
+  if (moved.size) mergeEditsQueueKinds();
 }
 
 // The loaded rows as `change` returns each (none: it left the queue), every page and the selection of the others kept.
 async function changeEditsQueueRows(change, release = () => {}) {
   Object.values(editsQueue.pages).forEach((page) => { page.rows = page.rows.flatMap(change); });
+  moveEditsQueueRowsBetweenSections();
   // A read of the queue on its way may have started before this change.
   if (editsQueue.loading) editsQueue.outdated = true;
   release();

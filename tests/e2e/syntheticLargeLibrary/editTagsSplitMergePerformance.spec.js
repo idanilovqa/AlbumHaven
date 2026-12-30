@@ -23,7 +23,7 @@ import {
   waitForPostgresBrowseWarmRoot,
 } from '../helpers/realAppBenchmarkHelpers.js';
 import { expectComparableTimings } from '../helpers/timingComparability.js';
-import { performanceTestTimeout } from '../helpers/performanceTestTimeout.js';
+import { pauseBeforeSave, recordSaveAfterPause } from '../helpers/pauseProbe.js';
 
 const CASE_ID = 'FTC-TAGS-031P';
 const UNRELATED_SEARCH_ARTIST = 'Ария';
@@ -60,7 +60,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
     tagEditorActions,
     trackModalActions,
   }) => {
-    test.setTimeout(performanceTestTimeout(20 * 60 * 1000));
+    test.setTimeout(10 * 60 * 1000);
     requirePostgresRuntimeEnv('the repeated Edit Tags split-and-merge benchmark');
 
     const saves = [];
@@ -97,6 +97,7 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
           ...(hiddenAlbum ? [[hiddenAlbum, null]] : []),
         ]),
       });
+      const probe = await pauseBeforeSave(saves.length + 1);
       const startedAt = startClock();
       const result = await tagEditorActions.applyAndWaitForTerminalSavedResponse({ timeout: 120000 });
       const saveMs = record(`${kind}SaveMs`, performance.now() - startedAt);
@@ -141,6 +142,9 @@ test.describe(`${CASE_ID} synthetic-large repeated Edit Tags split and merge`, (
         phaseTimingsMs: result.payload.phase_timings_ms || null,
       };
       saves.push(entry);
+      recordSaveAfterPause(probe, {
+        kind, saveMs, confirmedSaveMs, cardsReadyMs, phases: entry.phaseTimingsMs,
+      });
       await editTagsSplitMergeLocalReport.recordTimingCheckpoint({
         key: `cycle-${cycle}-${kind}-save`,
         label: `Cycle ${cycle} ${kind}: click to terminal success`,

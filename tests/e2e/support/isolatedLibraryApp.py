@@ -6519,6 +6519,9 @@ def main() -> None:
         worker_supervisor = start_worker_supervisor(app.state.config, source=ROOT, stderr_path=worker_log_path)
         import uvicorn
 
+        from tests.e2e.support.pauseProbe import start_in_app
+
+        start_in_app(app.state.config)
         uvicorn.run(handover_reset.asgi(app), host="127.0.0.1", port=args.port, log_level="warning")
     except BaseException as exc:
         original_failure = exc

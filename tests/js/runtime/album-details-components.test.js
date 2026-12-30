@@ -1023,7 +1023,7 @@ test('Did you know is closed under the tables\' section header, escapes its text
   const context = loadComponents();
   context.URL = URL;
   const note = context.buildAlbumDetailsFactsHtml({ facts: { did_you_know: [{ text: 'A <bell>.', provider: 'web', url: 'https://pages.example/a', name: 'pages.example' }] } });
-  assert.match(note, /^<details class="album-track-table__disc album-track-table__disc--collapsible" data-album-details-fact="did_you_know"><summary class="album-track-table__disc-heading" aria-expanded="false"><span class="album-track-table__disc-title">Did you know<\/span><\/summary>/);
+  assert.match(note, /^<details class="album-track-table__disc album-track-table__disc--collapsible" data-heading-edge="flush" data-album-details-fact="did_you_know"><summary class="album-track-table__disc-heading" aria-expanded="false"><span class="album-track-table__disc-title">Did you know<\/span><\/summary>/);
   assert.doesNotMatch(note, /musicbrainz-info__more|album-details-facts__fold/);
   assert.match(note, /A &lt;bell&gt;\./);
   assert.match(note, /href="https:\/\/pages\.example\/a"/);

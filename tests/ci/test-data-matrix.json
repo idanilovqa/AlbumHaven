@@ -78341,7 +78341,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumDetailsFacts.spec.js",
-    "case": "web: two columns below the tracks, Release closes them across the full width whichever facts are missing",
+    "case": "web: two columns below the tracks, then Release and Did you know across the full width whichever facts are missing",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -78356,7 +78356,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumDetailsFacts.spec.js",
-    "case": "phone: one column that ends the page with Release",
+    "case": "phone: one column that ends the page with Did you know",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -78379,6 +78379,261 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "album-details-facts-below-tracks"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "web: role and name stand in two columns down the section, names one per line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-role-and-name-columns"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: role and name stand in two columns down the section, names one per line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-role-and-name-columns"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "web: one thin line parts each row from the next, none stands between the names of a role or after the last row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-lines-part-rows-only"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: one thin line parts each row from the next, none stands between the names of a role or after the last row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-lines-part-rows-only"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "web: a long list's names stand whole beside their role, whose name is level with the first",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-long-list-names-whole"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: a long list's names stand whole beside their role, whose name is level with the first",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-long-list-names-whole"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "web: \"more\" shows the rest in place and goes, \"less\" at its end folds it again, by mouse and keyboard",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-more-and-less"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: \"more\" shows the rest in place and goes, \"less\" at its end folds it again, by mouse and keyboard",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-more-and-less"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "web: Did you know is the last block, left-aligned under the tables' section header, its arrow before the name",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-did-you-know-closed-and-last"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: Did you know is the last block, left-aligned under the tables' section header, its arrow before the name",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-did-you-know-closed-and-last"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "Did you know, the source beside its fact on the web: a line between two facts, whole texts, one edge, and a source a finger or the keyboard reaches",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-told-facts-and-their-source"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "Did you know, the source below its fact on a phone: a line between two facts, whole texts, one edge, and a source a finger or the keyboard reaches",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-told-facts-and-their-source"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: nothing tappable in the block shows the browser's tap highlight",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-no-tap-highlight"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/serviceLinkIconContrast.spec.js",
+    "case": "dark at 1440px: every service icon is readable on the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "service-link-icons-readable-on-both-themes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/serviceLinkIconContrast.spec.js",
+    "case": "dark at 390px: every service icon is readable on the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "service-link-icons-readable-on-both-themes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/serviceLinkIconContrast.spec.js",
+    "case": "light at 1440px: every service icon is readable on the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "service-link-icons-readable-on-both-themes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/serviceLinkIconContrast.spec.js",
+    "case": "light at 390px: every service icon is readable on the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "service-link-icons-readable-on-both-themes"
     ],
     "ownerApproval": "approved"
   },
@@ -132387,6 +132642,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "cover-notice-undo-at-the-right"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistFamilyPanelInsets.spec.js",
+    "case": "a switch of the panel has its knob as far from the track's end when on as from its start when off",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-family-panel-switch-knob-insets-are-equal"
     ],
     "ownerApproval": "approved"
   }

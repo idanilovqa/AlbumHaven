@@ -152,7 +152,8 @@ for (const viewport of SIZES) {
   test(`the albums a series lacks are shown one by one and open on its own page at ${viewport.width}px`, async ({ page }, testInfo) => {
     const { detail, footer } = await mount(page, [{ ...ITEM, kind: 'series_albums', title: 'The Harbour List', artist: '', draft: SERIES_DRAFT }], viewport);
     await detail.locator('[data-contribution-review]').click();
-    await expect(detail.getByText('The Harbour List')).toBeVisible();
+    // The review's own header on a PC, the page's on a phone.
+    await expect(page.locator('.gallery-bar__title:visible')).toHaveText(['The Harbour List']);
     await expect(detail.getByRole('switch', { name: 'Quiet Tide' })).toBeChecked();
     await expect(detail.getByRole('textbox', { name: 'Quiet Tide' })).toHaveValue('Lantern Choir \u2022 Number 18');
     // Only one page lists this one.

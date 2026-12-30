@@ -122,7 +122,7 @@ test('the resources an opened album reads are drawn in its panel alone', async (
   const [[before, after]] = panel.page.kept;
   assert.ok(drawn.includes(before) && after === panel.page.html, 'the shown detail is known to hold the new panel');
   assert.deepEqual([panel.page.renders, panel.page.panels, panel.requests.length], [1, 1, 1]);
-  assert.match(panel.shown(), /^Connected Resources Resource How it got here Actions Amber Cedar lanterns\.example chosen by you/);
+  assert.match(panel.shown(), /^Connected Resources Resource How it got here Actions Amber Cedar lanterns\.example Added by you/);
 });
 
 test('the resources of an album Discogs lacks draw its whole detail: its Apply rests on what is connected', async () => {

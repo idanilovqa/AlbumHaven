@@ -55,9 +55,9 @@ def test_one_request_for_an_album_brings_its_songs_and_its_facts(library):  # no
     library.settle()
     assert library.mirror.requests == [f"release/{release_id(1)}"]
     shown = facts(library, "harbour")
-    assert shown["guests"] == [{"text": "Yusuf Arden – cello (2)"}]
-    assert {"text": "Produced by Lena Frost"} in shown["credits"]
-    assert shown["release"] == [{"text": "Tidewater Records · TWR 021"}]
+    assert shown["guests"] == [{"name": "Yusuf Arden", "roles": "cello", "on": "track 2"}]
+    assert {"label": "Produced by", "names": ["Lena Frost"]} in shown["credits"]
+    assert shown["release"] == [{"label": "Label", "names": ["Tidewater Records"]}], "a catalogue number is its edition's"
     library.query("update library.local_album_musicbrainz_releases set certainty_tier = 'cautious', uncertain_evidence = '{titles}'"
                   " where album_key = 'harbour'")
     assert facts(library, "harbour") == {}, "a release that is less than certain states nothing about the album"
@@ -118,7 +118,7 @@ def test_albums_read_before_are_read_once_more_with_visible_progress(library, be
     library.settle()
     assert library.mirror.requests == [f"release/{release_id(1)}"], "one request for that album"
     assert not library.repository.backfill_progress()["track_identity_backfill_in_progress"]
-    assert facts(library, "harbour")["release"] == [{"text": "Tidewater Records · TWR 021"}]
+    assert facts(library, "harbour")["release"] == [{"label": "Label", "names": ["Tidewater Records"]}]
     # Nothing is left to do: running it again queues nothing.
     migrate(library)
     assert not library.repository.backfill_progress()["track_identity_backfill_in_progress"]
@@ -143,9 +143,9 @@ def test_discogs_and_a_web_page_speak_where_musicbrainz_does_not(library, refuse
         library.query("insert into library.web_release_pages (library_id, album_key, url, site, observed_at, rejected_at)"
                       " values (%s, 'harbour', %s, 'pages.example', %s, %s)", library.library_id, page, NOW, NOW)
     shown = facts(library, "harbour")
-    assert shown.pop("release") == [{"text": "Quiet Label · QL-1"}, {"text": "12 March 2004 · Germany · CD"}]
+    assert shown.pop("release") == [{"label": "Released", "names": ["12 March 2004"]}, {"text": "© 2004 Quiet Label"}]
     assert shown == ({} if refused else {
-        "lineup": [{"text": "Ada Birk – vocals"}],
+        "lineup": [{"name": "Ada Birk", "roles": "vocals", "on": ""}],
         "did_you_know": [{"text": "A harbour bell rings.", "provider": "web", "url": page, "name": "pages.example"}]})
 
 
@@ -165,5 +165,6 @@ def test_a_known_bands_unmarked_outsider_is_a_guest(library):  # noqa: F811
                       " values (%s, 'harbour', %s, 'on', 'musicbrainz_credits')", library.library_id, mbid("9", number))
     library.settle()
     shown = facts(library, "harbour")
-    assert [item["text"] for item in shown["lineup"]] == ["Tomas Vale – guitar", "Petr Sand – drums"]
-    assert [item["text"] for item in shown["guests"]] == ["Clara Voss – violin (1)", "Yusuf Arden – cello (2)"]
+    assert shown["lineup"] == [{"name": "Tomas Vale", "roles": "guitar", "on": ""}, {"name": "Petr Sand", "roles": "drums", "on": ""}]
+    assert shown["guests"] == [{"name": "Clara Voss", "roles": "violin", "on": "track 1"},
+                               {"name": "Yusuf Arden", "roles": "cello", "on": "track 2"}]

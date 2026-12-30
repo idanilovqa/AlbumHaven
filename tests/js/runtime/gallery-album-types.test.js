@@ -37,7 +37,7 @@ test('the menu lists the types the view holds or the user turned off, and Fix or
   assert.deepEqual(chosen.map((row) => row.key), ['studio', 'demo', 'chosen'], 'where a chosen type is changed or taken back');
   const change = context.buildGalleryAlbumTypeRowsHtml(chosen);
   assert.doesNotMatch(change, /data-gallery-album-type="(chosen|unknown)"|disabled/, 'nothing to turn off, so no box');
-  assert.match(change, /Types you chose<\/span><button[^>]*aria-label="Change the types you chose"[^>]*data-gallery-fix-types/);
+  assert.match(change, /Types you chose<\/span><button[^>]*data-gallery-fix-types="1"[^>]*aria-label="Change the types you chose"/);
   const html = context.buildGalleryAlbumTypeRowsHtml(context.galleryAlbumTypeRows([album('c', 'unknown')]));
   assert.equal(html.match(/data-gallery-fix-types/g).length, 1);
   assert.match(html, /data-gallery-album-type="unknown"[\s\S]*data-gallery-fix-types/);

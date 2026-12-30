@@ -39,7 +39,6 @@
     "music_app/services/scan_cache_persistence.py",
     "music_app/services/moved_track_files.py",
     "music_app/services/bulk_save_statistics.py",
-    "music_app/services/moved_track_files.py",
     "music_app/services/deferred_missing_marks.py",
     "migrations/postgres/0321_mark_track_file_updates_per_statement.sql",
     "music_app/services/empty_local_album_retirement.py",
@@ -296,7 +295,6 @@
         "music_app/services/scan_cache_persistence.py",
         "music_app/services/moved_track_files.py",
         "music_app/services/bulk_save_statistics.py",
-        "music_app/services/moved_track_files.py",
         "music_app/services/empty_local_album_retirement.py",
         "music_app/services/missing_album_auto_removal.py",
         "music_app/services/deferred_missing_marks.py",
@@ -594,7 +592,6 @@
         "music_app/services/scan_cache_persistence.py",
         "music_app/services/moved_track_files.py",
         "music_app/services/bulk_save_statistics.py",
-        "music_app/services/moved_track_files.py",
         "music_app/services/duplicate_copy_retirement.py"
       ],
       "targets": [
@@ -799,7 +796,6 @@
         "music_app/services/scan_cache_persistence.py",
         "music_app/services/moved_track_files.py",
         "music_app/services/bulk_save_statistics.py",
-        "music_app/services/moved_track_files.py",
         "music_app/services/scan_state.py",
         "music_app/services/progressive_scan_publication.py",
         "music_app/services/view_search.py",

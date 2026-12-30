@@ -68,7 +68,7 @@ test('FTC-MBID-058 a release found by the songs\' sound waits in the Edits Queue
     await openArtist(pasted.artist.name);
     await musicBrainzInfoActions.open(scenes.pasted, EDIT);
     expect((await musicBrainzInfoActions.read()).lines).toEqual([
-      `Release: ${pasted.title} (${pasted.year})`, `This album belongs to ${pasted.artist.name}`]);
+      `Release: ${pasted.title} (${pasted.year})`, `This album belongs to ${pasted.artist.name}`, pasted.title]);
     await musicBrainzInfoActions.closeDialog();
   });
 });

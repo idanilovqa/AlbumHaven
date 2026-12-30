@@ -3,9 +3,9 @@ range, one row twice): that album, song or folder is left out and its job says w
 goes on. A lost connection, a lock or a deadlock says nothing about the data, nor does a missing column or right, which
 every job would meet: each is raised as before.
 
-An album left out keeps the release it was matched to; one without a release reads as not looked up to the end. Both
-count as asked (``ASKED_FIRST``), so the sweep leaves them until the usual re-check: a week without a release, 30 days
-with one, or a matcher version that asks them again."""
+An album left out keeps the release or release group it was matched to; one without a match reads as not looked up to
+the end. Both count as asked (``ASKED_FIRST``), so the sweep leaves them until the usual re-check: a week without a
+release, 30 days with one, or a matcher version that asks them again."""
 from __future__ import annotations
 
 import logging
@@ -101,7 +101,7 @@ def _named(albums: Iterable[Mapping[str, object]]) -> set[object]:
 
 
 def _marked(outcomes: list[dict[str, object]], refused: Iterable[int], holding: set[int]) -> list[dict[str, object]]:
-    """With the refused albums as asked: one holding a release keeps it."""
+    """With the refused albums as asked: one holding a match keeps it."""
     if not refused:
         return outcomes
     waiting = [{"local_album_id": album_id, "state": "unresolved", "diagnostic": WAITING, "signals": [ASKED_FIRST]}

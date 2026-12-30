@@ -85,12 +85,13 @@ def payable_groups(config: Mapping[str, object]) -> list[str]:
     return [name for name in FIRST_KINDS if least_limit_usd(GENRES if name == GENRES else ALBUMS, config) is not None]
 
 
-def run_items(kind: str, repository: AlbumResearchPostgresRepository) -> Sequence[tuple[str, Mapping[str, object]]]:
-    """What puts the run's items in place when it is approved; nothing for one that takes in albums added later."""
+def run_items(kind: str, repository: AlbumResearchPostgresRepository, group: str | None = None) -> Sequence[tuple[str, Mapping[str, object]]]:
+    """What puts the run's items in place when it is approved; nothing for one that takes in albums added later. ``group``:
+    the only one a run for albums is about."""
     if kind == NEW_ALBUMS:
         return ()
     if kind == ALBUMS:
-        return (repository.add_waiting(),)
+        return (repository.add_waiting(group),)
     if kind in AGAIN_RUNS:
         return (repository.add_again(_AGAIN[kind]),)
     if kind == GENRES_AGAIN:

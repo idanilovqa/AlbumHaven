@@ -5,13 +5,16 @@
 const ALBUM_PAGE_POLL_MS = 3000;
 const ALBUM_PAGE_POLLS = 200;  // Ten minutes; the server goes on after them.
 
-function buildAlbumLinkFieldHtml({ id, value, attributes, actionHtml, disabled = false, buttonHtml = '' }) {
+const ALBUM_LINK_HINT = 'Paste a MusicBrainz release group or release page URL or MBID, or any web page that shows this album.';
+
+function buildAlbumLinkFieldHtml({ id, value, attributes, actionHtml = '', disabled = false, buttonHtml = '',
+  label = 'MusicBrainz release group or release URL or MBID, or a web page', placeholder = 'Paste release group or release URL or MBID, or a web page' }) {
   const marks = Object.entries(attributes).map(([name, mark]) => ` ${name}="${escapeHtml(mark)}"`).join('');
-  return `<label class="musicbrainz-manual-field-label" for="${id}">MusicBrainz release group or release URL or MBID, or a web page</label>
+  return `<label class="musicbrainz-manual-field-label" for="${id}">${escapeHtml(label)}</label>
     <div class="musicbrainz-manual-field-row"><div class="search-field musicbrainz-manual-field">
       <div class="search-field-control ui-input-action">
-        <input id="${id}" type="search" autocomplete="off" spellcheck="false" placeholder="Paste release group or release URL or MBID, or a web page" value="${escapeHtml(value)}"${marks}${disabled ? ' disabled' : ''}>
-        <span class="search-field-action" data-musicbrainz-info-action>${actionHtml}</span>
+        <input id="${id}" type="search" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(placeholder)}" value="${escapeHtml(value)}"${marks}${disabled ? ' disabled' : ''}>
+        ${actionHtml ? `<span class="search-field-action" data-musicbrainz-info-action>${actionHtml}</span>` : ''}
       </div></div>${buttonHtml}</div>`;
 }
 
@@ -49,8 +52,7 @@ async function connectAlbumToRelease(albumKey, reference, confirmed) {
   if (verified.tracklist?.agrees === false && !confirmed) {
     return { status: 'differs', message: `This album has ${verified.tracklist.local_count} tracks; the release lists ${verified.tracklist.remote_count}.` };
   }
-  const { revision } = await readMusicBrainzInfoAnswer(await fetch(`/api/musicbrainz/albums/identity?album_key=${encodeURIComponent(albumKey)}`,
-    { headers: { Accept: 'application/json' } }));
+  const { revision } = await readMusicBrainzAlbumInfo(albumKey);
   return { status: await saveMusicBrainzAlbumInfo(albumKey, revision, { reference }) };
 }
 
@@ -71,39 +73,165 @@ function albumLinkValue(album) {
   return album.musicbrainz_link_ui?.value ?? (link.state ? link.url || '' : '');
 }
 
-function albumResourceRow(resource, index, busy, actions = true) {
-  const title = `<strong>${albumResearchLinkHtml(resource.url, resource.title)}</strong>`;
-  const badge = buildAlbumServiceLinkHtml({ provider: 'web', url: resource.url, name: resource.site, icon: resource.icon })
-    || `<small>${escapeHtml(resource.site || '')}</small>`;
+function albumResourceIconHtml(resource) {
+  return `<span class="album-resource__icon" aria-hidden="true">${/^\/static\/images\/icons\/[\w.-]+$/.test(resource.icon || '')
+    ? `<img src="${resource.icon}" alt="">` : ButtonComponent.renderIconSvg('website')}</span>`;
+}
+
+// One line for one resource: its page is opened by its button alone. ``tagSource``: with the button that takes the album's
+// tags from it.
+function albumResourceRow(resource, index, busy, tagSource) {
   const mark = resource.tag_source ? `<span role="img" aria-label="Tags come from this resource" title="Tags come from this resource, chosen by ${
     resource.tag_source_by === 'you' ? 'you' : 'the app'}">${ButtonComponent.renderIconSvg('check', { className: 'ui-icon--chosen' })}</span>` : '';
-  const use = resource.tag_source || !actions ? '' : ButtonComponent.renderActionButton({ icon: 'check', presentation: 'bare', size: 'small', disabled: busy,
-    ariaLabel: `Take tags from ${resource.title}`, title: 'Take tags from this resource', attributes: { 'data-album-resource-use': String(index) } });
-  const remove = resource.removable && actions ? ButtonComponent.renderActionButton({ icon: 'delete', semantic: 'destructive', presentation: 'bare', size: 'small',
-    disabled: busy, ariaLabel: `Remove ${resource.title}`, title: 'Remove', attributes: { 'data-album-resource-remove': String(index) } }) : '';
+  const button = (action, icon, name, title, options = {}) => ButtonComponent.renderActionButton({ icon, presentation: 'bare', disabled: busy,
+    ariaLabel: name, title, attributes: { [`data-album-resource-${action}`]: String(index) }, ...options });
+  // "found by Claude, not read": who found it is the badge, the rest stands under the name.
+  const [how, more = ''] = String(resource.how || '').split(', ');
+  const actions = [
+    tagSource && !resource.tag_source ? button('use', 'check', `Take tags from ${resource.title}`, 'Take tags from this resource') : '',
+    /^https?:\/\//i.test(resource.url || '') ? button('open', 'external', `Open ${resource.title} on ${resource.site}`, 'Open the page', { disabled: false }) : '',
+    resource.removable ? button('remove', 'close', `Remove ${resource.title}`, 'Remove') : '',
+  ].join('');
   return { key: `resource-${index}`, dataAttributes: { 'album-resource': String(index) }, ariaSelected: resource.tag_source === true, cells: {
-    resource: `<span class="musicbrainz-identity-line"><span class="musicbrainz-info__line">${mark}${title}</span>${badge}</span>`,
-    how: `<span class="musicbrainz-identity-evidence">${escapeHtml(resource.how)}</span>`,
-    ...(actions ? { actions: `<span class="musicbrainz-info__line">${use}${remove}</span>` } : {}),
+    resource: `<span class="album-resource">${albumResourceIconHtml(resource)}<span class="album-resource__text"><span class="musicbrainz-info__line">${mark}<strong>${
+      escapeHtml(resource.title)}</strong></span><small>${escapeHtml([resource.site, more, resource.note].filter(Boolean).join(' · '))}</small></span></span>`,
+    how: how ? `<span class="album-resource__how">${buildStatusBadgeHtml({ label: how.charAt(0).toUpperCase() + how.slice(1), size: 'compact' })}</span>` : '',
+    actions: `<span class="album-resource__actions">${actions}</span>`,
   } };
 }
 
 // Every source the album is connected to. Its heading, then the rows or the one line that says there are none.
-// ``actions`` off: the list alone, where another surface (MusicBrainz Info) shows what its own form changes.
-function buildAlbumResourcesHtml(album, busy, { id = 'problematic-album-resources', actions = true } = {}) {
+// ``tagSource`` off: the plain list of MusicBrainz Info, whose rows keep to one line on a phone too.
+function buildAlbumResourcesHtml(album, busy, { id = 'problematic-album-resources', title = 'Connected Resources', tagSource = true } = {}) {
   const resources = album.musicbrainz_resources;
   const body = resources === undefined
     ? `<p class="musicbrainz-manual-helper" role="status">${album.musicbrainz_resources_unread
       ? 'The connected resources could not be read. Open the album again shortly.' : 'Loading…'}</p>`
     : !resources.length ? '<p class="musicbrainz-info__line">No connected resources yet.</p>'
       : `<div class="utility-detected-table">${buildUtilityCompactTable({
-        id, ariaLabel: 'Connected resources', columns: `minmax(0,1.7fr) minmax(0,1fr)${actions ? ' 72px' : ''}`,
+        id, ariaLabel: title, columns: `minmax(0,1fr) 140px ${tagSource ? 116 : 76}px`, mobileColumns: 'minmax(0,1fr) 96px 76px',
         columnsConfig: [{ key: 'resource', label: 'Resource' }, { key: 'how', label: 'How it got here' },
-          ...(actions ? [{ key: 'actions', label: 'Actions', header: 'screen-reader', action: true }] : [])],
-        headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
-        rows: resources.map((resource, index) => albumResourceRow(resource, index, busy, actions)),
+          { key: 'actions', label: 'Actions', header: 'screen-reader', action: true }],
+        headers: tagSource ? 'visible' : 'screen-reader', density: 'compact', overflow: 'local', mobile: tagSource ? 'stack' : 'grouped', frame: 'outline',
+        rows: resources.map((resource, index) => albumResourceRow(resource, index, busy, tagSource)),
       })}</div>`;
-  return `${buildUtilitySectionHeading('Connected Resources', `${id}-heading`)}${body}`;
+  return `${buildUtilitySectionHeading(title, `${id}-heading`)}${body}`;
+}
+
+function openAlbumResource(resource) {
+  if (/^https?:\/\//i.test(resource?.url || '')) window.open(resource.url, '_blank', 'noopener,noreferrer');
+}
+
+function confirmAlbumResourceRemoval(resource) {
+  return showAppConfirmDialog({ title: 'Remove this page?', acceptLabel: 'Remove', danger: true,
+    message: `${resource.title} (${resource.site}) is taken off this album. It will not be proposed again.` });
+}
+
+// "Remote resources" of MusicBrainz Info: the list, and the field that connects one more page. Both act at once, so the
+// form's Save is about its MusicBrainz release alone.
+function buildAlbumRemoteResourcesHtml(info) {
+  return `<div class="musicbrainz-info__part" data-album-remote-resources>${buildAlbumRemoteResourceListHtml(info, false)}</div>
+    ${buildAlbumLinkFieldHtml({ id: 'musicbrainz-info-page', value: '', attributes: { 'data-album-page-url': '1' },
+    label: 'Connect another page', placeholder: 'Paste a link: Discogs, Bandcamp or any page that shows this album',
+    buttonHtml: ButtonComponent.renderButton({ label: 'Connect', disabled: true, attributes: { 'data-album-page-connect': '1' } }) })}
+    <div class="musicbrainz-manual-helper" role="status" aria-live="polite" data-album-page-helper></div>`;
+}
+
+// The page the album was settled by can be taken off too, whoever found it; how far it fits stands with it.
+function albumRemoteResources({ resources = [], web_page: page }) {
+  return resources.map((resource) => (resource.url !== page?.url ? resource
+    : { ...resource, removable: true, note: resource.note || page.match_note || page.problem }));
+}
+
+function buildAlbumRemoteResourceListHtml(info, busy) {
+  return buildAlbumResourcesHtml({ musicbrainz_resources: albumRemoteResources(info) }, busy,
+    { id: 'musicbrainz-info-resources', title: 'Remote resources', tagSource: false });
+}
+
+// Connects the page; one that does not fit, or cannot be read, only once that is confirmed. Resolves to whether it was
+// connected. ``isOpen``: whether the form that waits for Claude's answer is still there.
+async function connectAlbumPage(albumKey, url, { isOpen, say }) {
+  let answer = await saveMusicBrainzAlbumWebPage(albumKey, { url });
+  if (answer.status === 'asking') {
+    say('Claude is reading this page…');
+    const link = await waitForAlbumPage(albumKey, isOpen);
+    if (!link) throw new Error('Claude is still reading this page. The answer will be shown in Problematic Files.');
+    answer = link.state ? { ...link, status: link.state } : { status: 'saved' };
+  }
+  if (answer.status === 'saved') return true;
+  const few = answer.fit;
+  if (!await showAppConfirmDialog({ title: few ? 'Connect anyway?' : 'Keep it as a link?', acceptLabel: few ? 'Connect anyway' : 'Keep as a link',
+    message: few ? [albumPageFewFitText(few), ...albumResearchMisfits(few).map((misfit) => `${misfit}.`)].join(' ') : answer.message })) return false;
+  await saveMusicBrainzAlbumWebPage(albumKey, { url, confirmed: true });
+  return true;
+}
+
+// ``info``: what the form was opened with, brought up to date after each change. ``takeRelease``: puts a MusicBrainz
+// address into the form's own field.
+function wireAlbumRemoteResources(content, info, albumKey, { takeRelease, onChanged }) {
+  const field = content.querySelector('[data-album-page-url]');
+  const connect = content.querySelector('[data-album-page-connect]');
+  const helper = content.querySelector('[data-album-page-helper]');
+  const list = content.querySelector('[data-album-remote-resources]');
+  let busy = false;
+  const isOpen = () => content.contains(field);
+  const say = (text, failed = false) => { helper.textContent = text; helper.classList.toggle('is-error', failed); };
+  const sync = () => {
+    const value = field.value.trim();
+    ButtonComponent.setDisabled(connect, busy || !(musicBrainzInfoWebUrl(value) || musicBrainzInfoReferenceUrl(value))
+      || (info.resources || []).some((resource) => resource.url === value));
+  };
+  const change = async (reading, work) => {
+    if (busy) return;
+    busy = true; field.disabled = true;
+    say(reading); sync();
+    if (reading) ButtonComponent.setBusy(connect, true);
+    list.innerHTML = buildAlbumRemoteResourceListHtml(info, true);
+    try {
+      const done = await work();
+      if (done && isOpen()) {
+        Object.assign(info, await readMusicBrainzAlbumInfo(albumKey));
+        onChanged();
+      }
+      say('');
+    } catch (error) {
+      say(error?.message || 'The page could not be connected. Try again shortly.', true);
+    }
+    busy = false; field.disabled = false;
+    ButtonComponent.setBusy(connect, false);
+    sync();
+    if (!isOpen()) return;
+    list.innerHTML = buildAlbumRemoteResourceListHtml(info, false);
+  };
+  content.addEventListener('input', (event) => {
+    if (event.target !== field) return;
+    say(''); sync();
+  });
+  content.addEventListener('click', (event) => {
+    const pressed = (name) => event.target.closest?.(`[data-album-${name}]`);
+    const resourceOf = (button) => albumRemoteResources(info)[Number(button.dataset.albumResourceOpen ?? button.dataset.albumResourceRemove)];
+    const open = pressed('resource-open');
+    const remove = pressed('resource-remove');
+    if (open) openAlbumResource(resourceOf(open));
+    else if (remove) {
+      const resource = resourceOf(remove);
+      if (resource?.removable) void change('', async () => await confirmAlbumResourceRemoval(resource)
+        && saveMusicBrainzAlbumWebPage(albumKey, { refuse: resource.url }));
+    } else if (pressed('page-connect')) {
+      const value = field.value.trim();
+      if (musicBrainzInfoReferenceUrl(value)) {
+        field.value = ''; sync();
+        takeRelease(value);
+        say('A MusicBrainz release goes into the field above. Save connects it.');
+      } else if (musicBrainzInfoWebUrl(value)) {
+        void change('Reading the page…', async () => {
+          const connected = await connectAlbumPage(albumKey, value, { isOpen, say });
+          if (connected) field.value = '';
+          return connected;
+        });
+      }
+    }
+  });
 }
 
 function albumLinkCanConnect(album) {
@@ -138,7 +266,7 @@ function buildAlbumLinkHtml(album) {
       : told.status === 'failed' ? told.message
         : told.status === 'saved' || told.status === 'unchanged' ? 'Connected to this MusicBrainz release.'
         : told.status === 'kept' ? told.message
-          : told.status ? '' : `${MUSICBRAINZ_INFO_HINT} Where the app finds no track list on a page, Claude reads it.`;
+          : told.status ? '' : `${ALBUM_LINK_HINT} Where the app finds no track list on a page, Claude reads it.`;
   const confirm = (label) => `<div class="utility-detected-actions">${ButtonComponent.renderButton({ label, attributes: { 'data-album-link-confirm': '1' } })}</div>`;
   const few = told.status === 'few_fit' && told.fit;
   const warning = few ? `${ALBUM_PAGE_FEW_FIT}.` : told.status === 'differs' ? told.message : '';
@@ -305,7 +433,7 @@ async function connectAlbumLink(album, confirmed = false) {
 }
 
 async function removeAlbumLink(album, resource) {
-  if (!resource?.removable || album.musicbrainz_link_ui?.busy) return;
+  if (!resource?.removable || album.musicbrainz_link_ui?.busy || !await confirmAlbumResourceRemoval(resource)) return;
   album.musicbrainz_link_ui = { value: '', busy: true };
   showAlbumLink(album);
   try {
@@ -382,6 +510,7 @@ function handleAlbumLinkEvent(event) {
   else if (pressed('album-link-confirm')) void connectAlbumLink(album, Boolean(albumLinkAnswer(album).status));
   else if (pressed('album-link-paste')) void pasteAlbumInfo(album);
   else if (pressed('album-resource-remove')) void removeAlbumLink(album, album.musicbrainz_resources?.[Number(pressed('album-resource-remove').dataset.albumResourceRemove)]);
+  else if (pressed('album-resource-open')) openAlbumResource(album.musicbrainz_resources?.[Number(pressed('album-resource-open').dataset.albumResourceOpen)]);
   else if (pressed('album-resource-use')) {
     const resource = album.musicbrainz_resources?.[Number(pressed('album-resource-use').dataset.albumResourceUse)];
     if (resource) void chooseAlbumTagSource(album, resource);

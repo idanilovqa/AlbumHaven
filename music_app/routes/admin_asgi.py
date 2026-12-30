@@ -132,9 +132,12 @@ _PREVIEW_STORAGE_ACTIVE_STATES = frozenset({"queued", "running", "cancel_request
 
 @router.get("/admin/server", response_class=HTMLResponse)
 async def admin_server(request: Request) -> Response:
+    from music_app.services.album_research_keys import KEY_LABELS
+
     return await _render_admin(
         request,
         "admin-server.html",
+        ai_keys=[{"provider": name.split(":")[0], "label": label} for name, label in KEY_LABELS.items()],
         allowed_actions=_allowed_actions(request),
         can_browse_server_folders=_can_browse_server_folders(request),
     )
@@ -147,7 +150,7 @@ def get_album_research_spending(request: Request) -> Response:
     from music_app.services.ai_first_runs import FirstRuns
     from music_app.services.ai_notices import AiNotices
     from music_app.services.ai_runs import AiRuns, starts_by_itself
-    from music_app.services.album_research_keys import MONTHLY_CAP_USD, PROVIDER_LABELS, configured_keys
+    from music_app.services.album_research_keys import KEY_LABELS, MONTHLY_CAP_USD, configured_keys
     from music_app.services.album_research_ledger_postgres import ResearchLedger
     from music_app.services.album_research_postgres import AlbumResearchPostgresRepository
     from music_app.services.album_research_runs import run_plans
@@ -169,7 +172,7 @@ def get_album_research_spending(request: Request) -> Response:
         "kind": run["kind"], "state": run["state"], "item_limit": run["item_limit"], "items": run["items"], "finished": run["finished"],
         "cost_limit_usd": float(run["cost_limit_usd"]), "used_usd": float(run["used_usd"]), "held_usd": float(run["held_usd"])} for run in recent],
         "notices": [notice["message"] for notice in notices], "cap_usd": float(MONTHLY_CAP_USD), "keys": [{
-            "name": f"{PROVIDER_LABELS[key['provider']]} key {key['slot']}", "spent_usd": float(key["spent_usd"]),
+            "name": KEY_LABELS[f"{key['provider']}:{key['slot']}"], "spent_usd": float(key["spent_usd"]),
             "call_count": key["call_count"], "paused_reason": key["paused_reason"],
             "paused_until": key["paused_until"].isoformat() if key["paused_until"] else None} for key in months]})
 
@@ -224,14 +227,17 @@ async def update_album_research(request: Request) -> Response:
 
 @router.post("/admin/server/ai-runs")
 async def start_ai_run(request: Request) -> Response:
-    """Approves one run: its kind, how many albums (or tags) at most, and the most it may cost in USD."""
+    """Approves one run: its kind, how many albums (or tags) at most, and the most it may cost in USD. A run for albums can
+    name the one ``group`` it is about; without it, it covers every switched one."""
     from music_app.services.ai_runs import AiRuns
-    from music_app.services.album_research_postgres import AlbumResearchPostgresRepository
-    from music_app.services.album_research_runs import KINDS, least_limit_usd, run_items
+    from music_app.services.album_research_postgres import GROUPS, AlbumResearchPostgresRepository
+    from music_app.services.album_research_runs import ALBUMS, KINDS, least_limit_usd, run_items
 
     payload = await _bounded_json_object(request)
+    group = (payload or {}).get("group")
     kind, items, cost = ((payload or {}).get(name) for name in ("kind", "item_limit", "cost_limit_usd"))
-    if payload is None or set(payload) != {"kind", "item_limit", "cost_limit_usd"} or not isinstance(kind, str) or kind not in KINDS \
+    if payload is None or set(payload) - {"group"} != {"kind", "item_limit", "cost_limit_usd"} or not isinstance(kind, str) or kind not in KINDS \
+            or "group" in payload and (kind != ALBUMS or not isinstance(group, str) or group not in GROUPS) \
             or type(items) is not int or type(cost) is not int or not 0 < items <= 100_000 or not 0 < cost <= 10_000:
         return JSONResponse({"detail": "The number of albums and the cost limit must be whole numbers above zero."}, status_code=400)
     config = _app_config(request)
@@ -243,7 +249,7 @@ async def start_ai_run(request: Request) -> Response:
             return JSONResponse({"detail": f"The cost limit must be at least ${least}: one question can cost that much."}, status_code=400)
         started = await run_in_threadpool(
             AiRuns(config).start, kind, item_limit=items, cost_limit_usd=Decimal(cost),
-            account_id=request.state.current_actor.account_id, items=run_items(kind, AlbumResearchPostgresRepository(config)))
+            account_id=request.state.current_actor.account_id, items=run_items(kind, AlbumResearchPostgresRepository(config), group))
     except Exception:
         return JSONResponse({"detail": "The run could not be started."}, status_code=503)
     if started is None:

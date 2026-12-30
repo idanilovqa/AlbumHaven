@@ -1049,6 +1049,45 @@ test('an album track order is one row with one Approve, its summary and an expan
     [['track_number', 1], ['track_number', 2], ['track_number', 3], ['disc_number', 3]]);
 });
 
+test('the recording, work and credit tags of an album are one row that names them, opens to each and is undone at once', async () => {
+  const tag = (disc, track, field, to, more = {}) => ({ field, disc_number: disc, track_number: track, current_value: '', proposed_value: to,
+    kind: 'track_identity', mode: 'auto', state: 'applied', track_title: `Song ${track}`, ...more });
+  const rows = [[1, 1], [1, 2], [2, 1]].flatMap(([disc, track]) => [tag(disc, track, 'composer', 'A. Writer'),
+    tag(disc, track, 'recording_id', `recording-${disc}-${track}`), tag(disc, track, 'work_id', `work-${disc}-${track}`)]);
+  rows.push(tag(1, 2, 'lyricist', 'B. <Poet>', { current_value: 'B. Poet' }), tag(2, 2, 'work_id', 'work-2-2', { state: 'undone' }));
+  const albums = [{ ...ALBUM, track_count: 4, rows }, { ...ALBUM, album_key: 'second', album_title: 'Second', track_count: 4, rows: rows.slice(0, 1) }];
+  const { context, detail, requests } = queueContext({
+    'GET /api/musicbrainz/corrections/edits?section=applied': { status: 200, body: { ...APPLIED,
+      kinds: [...APPLIED.kinds, { kind: 'track_identity', albums: 2, rows: rows.length + 1 }] } },
+    'GET /api/musicbrainz/corrections/edits/track_identity?section=applied&limit=50': { status: 200, body: { albums, next_after: null } },
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 10 } } });
+  await context.loadUtilityEditsQueue(true);
+  const shown = () => vm.runInContext("editsQueueShownListedRows().filter((entry) => entry.kind === 'track_identity')", context);
+
+  assert.deepEqual(plain(shown().map((row) => [row.album_key, row.state, row.members.length])),
+    [[ALBUM.album_key, 'applied', 10], [ALBUM.album_key, 'undone', 1], ['second', 'applied', 1]], 'an undone one stands apart');
+  const html = detail.innerHTML.slice(detail.innerHTML.indexOf('id="edits-queue-track_identity"'));
+  const first = html.split('data-edits-queue-row="')[1];
+  assert.match(text(first), /3 tracks Recording, work and credits/, 'two discs are counted, not named as a run');
+  const summary = text(first.match(/<summary[\s\S]*?<\/summary>/)[0]);
+  assert.equal(summary, 'Recording ID, Work ID, Composer, Lyricist (1 track)');
+  const changes = [...first.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].map(([, item]) => text(item));
+  assert.equal(changes.length, 20, 'each change, in the desktop cell and in the phone\u2019s');
+  assert.equal(changes[0], '1 · Song 1 Composer none → A. Writer');
+  assert.ok(changes.some((change) => /Lyricist B\. Poet → B\. /.test(change)));
+  assert.doesNotMatch(first, /<Poet>/);
+  // An album with one change shows it as any other row.
+  assert.match(text(html.split('data-edits-queue-row="')[3]), /1 · Song 1 Composer none → A\. Writer/);
+  assert.ok(shown()[0].id.length < 300, 'the row is not named by its every change');
+
+  const before = requests.length;
+  await context.decideEditsQueueRows('undo', shown()[0].members);
+  assert.equal(requests[before][1], '/api/musicbrainz/corrections/rows/undo');
+  assert.equal(requests[before][2].rows.length, 10);
+  assert.deepEqual(plain(shown().map((row) => [row.album_key, row.state, row.members.length])),
+    [[ALBUM.album_key, 'undone', 11], ['second', 'applied', 1]]);
+});
+
 test('a selection larger than one request takes is sent in turns of 500 rows', async () => {
   const { context, requests } = queueContext({
     'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 500 } } });
@@ -3886,13 +3925,13 @@ test('a loose track\'s title is listed under Loose Tracks by its track, counted 
 
 test('the room a kind keeps while it loads is that of the pages the server brings, not of 50 albums', () => {
   const { context } = loadContext({ activeTab: 'edits-queue' });
-  const room = (sections) => {
-    context.counts = sections;
+  const room = (sections, kind = 'case') => {
+    Object.assign(context, { counts: sections, kindRead: kind });
     return vm.runInContext(`(() => {
       [editsQueueRowStride, editsQueueTableRoom] = [40, 30];
       editsQueue.sections = { review: [], applied: [] };
-      Object.entries(counts).forEach(([section, held]) => { editsQueue.sections[section] = [{ kind: 'case', ...held }]; });
-      return editsQueueKindRoom({ kind: 'case', albums: 1, rows: 1, sections: Object.keys(counts) });
+      Object.entries(counts).forEach(([section, held]) => { editsQueue.sections[section] = [{ kind: kindRead, ...held }]; });
+      return editsQueueKindRoom({ kind: kindRead, albums: 1, rows: 1, sections: Object.keys(counts) });
     })()`, context);
   };
   assert.equal(room({ applied: { albums: 2000, rows: 12000 } }), 9 * 6 * 40 + 30, 'the ninth album of six changes ends the page');
@@ -3900,6 +3939,9 @@ test('the room a kind keeps while it loads is that of the pages the server bring
   assert.equal(room({ applied: { albums: 3, rows: 12 } }), 12 * 40 + 30, 'all there is');
   assert.equal(room({ review: { albums: 3, rows: 3 }, applied: { albums: 2000, rows: 12000 } }), (3 + 54) * 40 + 30, 'a page of each section');
   assert.equal(room({ applied: { albums: 0, rows: 0 } }), 0, 'nothing listed keeps no room');
+  assert.equal(room({ applied: { albums: 2000, rows: 80000 } }, 'track_identity'), 10 * 40 + 30, 'one row an album, ten albums of forty changes a page');
   const python = read('music_app/services/musicbrainz_corrections.py').match(/^EDITS_QUEUE_PAGE_ROWS = (\d+)/m)[1];
   assert.equal(vm.runInContext('EDITS_QUEUE_PAGE_ROWS', context), Number(python), 'the server\'s own page');
+  const pages = read('music_app/services/musicbrainz_correction_kinds.py').match(/^IDENTITY_PAGES = (\d+)/m)[1];
+  assert.equal(vm.runInContext('EDITS_QUEUE_IDENTITY_PAGES', context), Number(pages));
 });

@@ -1,0 +1,16 @@
+{# Server-rendered twin of static/js/runtime/compact-data-table.js: the same markup, styled by the same stylesheet, for a table
+   whose rows are fixed and whose numbers a script fills in.
+   columns: {key, label, visibility} each; visibility 'desktop' or 'mobile' as in the script's grouped phone layout. #}
+{% macro data_table_cell(table_id, key, visibility='', role='cell') -%}
+<div role="{{ role }}" data-cdt-column="{{ key }}"{% if visibility %} data-cdt-visibility="{{ visibility }}"{% endif %}{% if role == 'columnheader' %} id="{{ table_id }}-header-{{ key }}"{% if visibility == 'mobile' %} class="sr-only"{% endif %}{% else %} aria-labelledby="{{ table_id }}-header-{{ key }}"{% endif %}>{{ caller() }}</div>
+{%- endmacro %}
+
+{% macro data_table_row(key, attached=false) -%}
+<div role="row" class="compact-data-table-row{% if attached %} compact-data-table-row--full-span compact-data-table-row--attached{% endif %}" data-cdt-row-key="{{ key }}">{% if attached %}<div role="cell" data-cdt-full-span>{{ caller() }}</div>{% else %}{{ caller() }}{% endif %}</div>
+{%- endmacro %}
+
+{% macro compact_data_table(id, label, columns, grid, mobile_grid) -%}
+<div class="compact-data-table" id="{{ id }}" role="table" aria-label="{{ label }}" data-cdt-headers="visible" data-cdt-density="default" data-cdt-overflow="none" data-cdt-mobile="grouped" data-cdt-frame="outline" data-cdt-selection="none" style="--cdt-columns: {{ grid }}; --cdt-mobile-columns: {{ mobile_grid }}"><div role="row" class="compact-data-table-header">
+  {%- for column in columns %}{% call data_table_cell(id, column.key, column.visibility | default(''), 'columnheader') %}{{ column.label }}{% endcall %}{% endfor -%}
+</div><div role="rowgroup" class="compact-data-table-body">{{ caller() }}</div></div>
+{%- endmacro %}

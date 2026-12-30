@@ -222,13 +222,18 @@ function buildSongInfoHtml(page) {
     ${alert}${waiting}
     ${songInfoFactsHtml(page)}
     ${songInfoFileSongsHtml(page)}${songInfoVersionsHtml(page)}${songInfoRecordingRelationsHtml(page)}${covers}${songInfoRelatedHtml(page)}${releases}
-    ${page.can_review && !track.song ? songInfoCorrectionHtml(page) : ''}
+    ${songInfoCorrectable(page) ? songInfoCorrectionHtml(page) : ''}
   </div>`;
+}
+
+// A recording is corrected on the file, not on a song inside it.
+function songInfoCorrectable(page) {
+  return Boolean(page.can_review && !page.track.song);
 }
 
 // A reviewer names the recording of a track: one of those the album's release has (the shared list of suggested
 // links, each with its place and length as evidence), or a pasted one (the shared link field), with one click to
-// each service's search.
+// each service's search. The dialog's footer saves it.
 function songInfoCorrectionHtml(page) {
   const { track } = page;
   return `${buildUtilitySectionHeading('Correct the recording')}${buildDetailSuggestedLinksHtml({
@@ -238,9 +243,7 @@ function songInfoCorrectionHtml(page) {
       evidence: [`Place ${item.disc}.${item.position}`, formatTrackDuration(item.duration_seconds)] })) })}
     ${buildDetailLinkFieldHtml({ id: 'song-info-recording', kind: 'musicbrainz-recording', label: 'MusicBrainz recording URL or MBID',
     placeholder: 'Paste recording URL or MBID', attribute: 'data-song-info-recording' })}
-    ${buildDetailSearchLinksHtml({ artist: track.artist, title: track.title, type: 'recording' })}
-    <div class="song-info__actions">${ButtonComponent.renderButton({ label: 'Save recording', size: 'small', attributes: { 'data-song-info-save': '1' } })}${
-    page.decision_source === 'manual' ? ButtonComponent.renderButton({ label: 'Use automatic match', size: 'small', attributes: { 'data-song-info-clear': '1' } }) : ''}</div>`;
+    ${buildDetailSearchLinksHtml({ artist: track.artist, title: track.title, type: 'recording' })}`;
 }
 
 // Names a song inside a track's file by its number there; a track that is one song needs none.
@@ -275,7 +278,6 @@ async function requestSongInfoDetails(page) {
 
 let songInfoLoad = 0;
 let songInfoDialog = null;
-let songInfoSaving = false;
 
 async function openSongInfo(trackId, song = null) {
   const load = ++songInfoLoad;
@@ -292,19 +294,24 @@ async function openSongInfo(trackId, song = null) {
     // The sub-line under the song's name: artist, album and the track's number.
     description: [page.track.artist, page.track.album_title, page.track.track_number ? `track ${page.track.track_number}` : '',
       page.track.start_seconds == null ? '' : `starts at ${formatTrackDuration(page.track.start_seconds) || '0:00'} in its file`].filter(Boolean).join(' · '),
-    mode: 'reading', expandable: true, phoneSheet: true, contentHtml: buildSongInfoHtml(page),
+    expandable: true, phoneSheet: true, contentHtml: buildSongInfoHtml(page),
+    // A window to read, unless its recording can be corrected: then its footer saves that.
+    ...(songInfoCorrectable(page) ? { submitLabel: 'Save', onSubmit: (content) => saveSongInfoCorrection(content, page),
+      ...(page.decision_source === 'manual' ? { alternateLabel: 'Use automatic match', onAlternate: (content) => saveSongInfoCorrection(content, page, true) } : {}) }
+      : { mode: 'reading' }),
     // Closed by hand: an answer still on its way opens nothing.
     onClose: () => { songInfoLoad += 1; },
     // The dialog's content element outlives it and its first child does not: one listener per page shown.
     onMount: (content) => {
-      content.firstElementChild.addEventListener('click', (event) => handleSongInfoClick(event, content, page));
+      content.firstElementChild.addEventListener('click', (event) => handleSongInfoClick(event, page));
       // A pasted recording shows the badge that opens it, at the field's right.
       content.firstElementChild.addEventListener('input', (event) => { if (event.target?.matches?.('[data-song-info-recording]')) syncDetailLinkField(event.target); });
     } });
   songInfoDialog = activeAppFormDialog;
+  return true;
 }
 
-async function handleSongInfoClick(event, content, page) {
+async function handleSongInfoClick(event, page) {
   const trackId = page.track.track_id;
   const song = event.target.closest?.('[data-open-song-info]');
   const album = event.target.closest?.('[data-song-info-album]');
@@ -315,34 +322,22 @@ async function handleSongInfoClick(event, content, page) {
     else openSongInfoAlbum(album.dataset);
     return;
   }
-  if (event.target.closest?.('[data-song-info-refresh]')) { await openSongInfo(trackId, page.track.song); return; }
-  const clear = event.target.closest?.('[data-song-info-clear]');
-  const save = event.target.closest?.('[data-song-info-save]');
-  // One change at a time: a second click while the first is on its way would race it.
-  if ((!clear && !save) || songInfoSaving) return;
-  songInfoSaving = true;
+  if (event.target.closest?.('[data-song-info-refresh]')) await openSongInfo(trackId, page.track.song);
+}
+
+// The dialog's Save (the pasted recording, else the one picked from the release's), or back to the automatic match.
+// What it throws the dialog says above its buttons, and it lets nothing more be saved while this is on its way.
+async function saveSongInfoCorrection(content, page, automatic = false) {
+  const named = automatic ? '' : content.querySelector('[data-song-info-recording]').value.trim()
+    || content.querySelector('[data-detail-suggestion]:checked')?.value || '';
+  if (!automatic && !named) throw new Error('Pick a recording above or paste one.');
+  const dialog = activeAppFormDialog;
   const helper = content.querySelector('[data-detail-link-helper]');
-  const button = clear || save;
-  // What is saved: the pasted recording, else the one picked from the release's.
-  const named = save ? content.querySelector('[data-song-info-recording]').value.trim()
-    || content.querySelector('[data-detail-suggestion]:checked')?.value || '' : '';
-  if (save && !named) { songInfoSaving = false; helper.textContent = 'Pick a recording above or paste one.'; return; }
-  ButtonComponent.setBusy(button, true);
-  helper.textContent = save ? 'Checking with MusicBrainz…' : '';
-  try {
-    await saveSongInfoRecording(trackId, clear ? { clear: true }
-      : { recording: named });
-    songInfoSaving = false;
-    // Closed meanwhile: it stays closed.
-    if (!button.isConnected) return;
-    await openSongInfo(trackId);
-    // Saved, and the page could not be read again: it stays, and says so.
-    if (button.isConnected) { helper.textContent = 'Saved. Close and open Song info to see it.'; ButtonComponent.setBusy(button, false); }
-  } catch (error) {
-    helper.textContent = error.message;
-    ButtonComponent.setBusy(button, false);
-  } finally {
-    songInfoSaving = false;
+  helper.textContent = automatic ? '' : 'Checking with MusicBrainz…';
+  try { await saveSongInfoRecording(page.track.track_id, automatic ? { clear: true } : { recording: named }); } finally { helper.textContent = ''; }
+  // Closed meanwhile: it stays closed. Otherwise the song is shown again, in this dialog's place.
+  if (activeAppFormDialog === dialog && !await openSongInfo(page.track.track_id) && activeAppFormDialog === dialog) {
+    throw new Error('Saved. Close and open Song info to see it.');
   }
 }
 

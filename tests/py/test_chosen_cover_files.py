@@ -185,6 +185,52 @@ def test_the_search_goes_in_batches_and_stops_between_two_albums_when_the_app_st
         assert (change["file_date"], change["file_size"]) == (moved.stat().st_mtime_ns, moved.stat().st_size)
 
 
+@pytest.mark.parametrize("songs", [10, 1_000])
+@pytest.mark.parametrize(("state", "stats", "listings"), [
+    ("none chosen", 0, 0),
+    ("shown", 1, 0),
+    ("gone", 2, 2 * 2),  # looked at again at the end, as are the library and the album's folder where they are asked
+    ("folder gone", 3, 2 * 2),
+    ("absent", 1, 2),
+    ("absent, two disc folders", 3, 2),
+])
+def test_an_albums_questions_to_the_disk_do_not_grow_with_its_songs(monkeypatch, tmp_path, state, stats, listings, songs):
+    """A tag save of the album can wait while a watcher's pass asks them. A normal album asks none."""
+    from music_app.services import scan_cache_persistence
+
+    album = tmp_path / "Album"
+    folders = [album / "CD1", album / "CD2"] if "disc folders" in state else [album]
+    for folder in folders:
+        folder.mkdir(parents=True)
+    cover = (tmp_path / "Was" if state == "folder gone" else album) / "chosen.jpg"
+    if state == "shown":
+        cover.write_bytes(b"chosen")
+    revision = hashlib.sha256(b"chosen").hexdigest()
+    row = {"id": 1, "album_key": "album", "cover_path": str(cover), "cover_revision": revision}
+    if state.startswith("absent"):
+        row.update(cover_path=None, absent_cover={"path": str(cover), "cover_revision": revision})
+    tracks = [str(folders[number % len(folders)] / f"{number:04d}.flac") for number in range(songs)]
+    asked = {"stat": 0, "scandir": 0}
+    for name in asked:
+        real = getattr(chosen_cover_files.os, name)
+
+        def ask(*args, _real=real, _name=name, **kwargs):
+            asked[_name] += 1
+            return _real(*args, **kwargs)
+
+        monkeypatch.setattr(chosen_cover_files.os, name, ask)
+    proofs = scan_cache_persistence._prove_user_covers(
+        lambda _after: [] if state == "none chosen" else [row], lambda _row: tracks, lambda: [str(tmp_path)],
+        lambda: False)
+    spent = dict(asked)
+    monkeypatch.undo()
+
+    assert spent["stat"] == stats
+    assert spent["scandir"] <= listings
+    assert [bool(proof.change) for proof in proofs.values()] == (
+        [] if state == "none chosen" else [state in ("gone", "folder gone")])
+
+
 def test_a_library_that_goes_silent_after_the_proofs_is_asked_once_more(monkeypatch, tmp_path):
     root = tmp_path / "library"
     (root / "Album").mkdir(parents=True)

@@ -37,6 +37,35 @@ param(
 $ErrorActionPreference = 'Stop'
 $env:PGCLIENTENCODING = 'UTF8'
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
+# Run-only, never merged: the pages come from a bundle of this commit's own sources, and the measured targets run on the
+# commit before the written rows and on this one in turns, before this one's own run below.
+if ($Gate -eq 'focused' -and -not $ListFixtureProfiles -and -not $env:QUEUE_TIMES_ROUND) {
+    $prepare = Join-Path $repositoryRoot 'tests\py\edits_queue_times_prepare.cjs'
+    node $prepare $repositoryRoot 'now'
+    if ($LASTEXITCODE -ne 0) { throw 'The bundle was not built.' }
+    if ($Targets) {
+        $commit = 'adadff3827c48f656efbc99fee03baea64e0e368'
+        $before = Join-Path $env:RUNNER_TEMP 'queue-before'
+        git -C $repositoryRoot fetch --no-tags --depth=1 "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY.git" $commit
+        git -C $repositoryRoot worktree add --detach $before $commit
+        if ($LASTEXITCODE -ne 0) { throw 'The commit before was not checked out.' }
+        New-Item -ItemType Junction -Path (Join-Path $before 'node_modules') -Target (Join-Path $repositoryRoot 'node_modules') | Out-Null
+        node $prepare $before 'before'
+        if ($LASTEXITCODE -ne 0) { throw 'The bundle before was not built.' }
+        foreach ($round in 1..2) {
+            foreach ($tree in $before, $repositoryRoot) {
+                $env:QUEUE_TIMES_ROUND = "$round"
+                Push-Location $tree
+                pwsh -NoProfile -File (Join-Path $tree 'scripts\run-regression-gate.ps1') -Gate focused -Targets $Targets -PostgresMajor $PostgresMajor
+                Write-Host "[queue-times] round $round $(if ($tree -eq $before) { 'before' } else { 'now' }): exit $LASTEXITCODE"
+                Pop-Location
+                $results = Join-Path $tree 'test-results'
+                if (Test-Path -LiteralPath $results) { Move-Item -LiteralPath $results -Destination (Join-Path $env:RUNNER_TEMP "queue-times-$round-$(Split-Path -Leaf $tree)") }
+            }
+        }
+        $env:QUEUE_TIMES_ROUND = ''
+    }
+}
 if ([string]::IsNullOrWhiteSpace($Pgbin)) { $Pgbin = "C:\PostgreSQL\$PostgresMajor\bin" }
 
 $gates = @{

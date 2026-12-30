@@ -101,6 +101,7 @@ const expectedRuntimeOrder = [
   'album-track-table.js',
   'album-track-table-scale.js',
   'utility-list-builders.js',
+  'problematic-detail-builders.js',
   'problem-exclusion-mutations.js',
   'library-settings.js',
   'cover-lookup-notification-helpers.js',

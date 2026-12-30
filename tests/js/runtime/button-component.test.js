@@ -240,9 +240,17 @@ test('external service links render safe plain anchors with a decorative icon sl
     `<a class="ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only" href="https://musicbrainz.org/release/${mbid}" target="_blank" rel="noopener noreferrer" aria-label="Open this release on MusicBrainz" title="MusicBrainz">`
       + '<span class="ui-external-link__icon" aria-hidden="true"></span></a>',
   );
+  // The text-only variant: the name alone, still naming the service to a screen reader.
+  const named = button.renderExternalServiceLink({ service: 'musicbrainz', href: `https://musicbrainz.org/release/${mbid}`, subject: 'Harbour', text: 'Harbour', variant: 'text' });
+  assert.match(named, /aria-label="Open Harbour on MusicBrainz"><span class="ui-external-link__text">Harbour<\/span><\/a>$/);
   assert.match(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/release/4401', variant: 'icon' }),
     /ui-external-link--icon-only[^>]*title="Discogs"><span class="ui-external-link__icon" aria-hidden="true"><\/span><\/a>$/);
-  assert.equal(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/label/4401' }), '');
+  // A label page (an album's label line); other Discogs shapes render nothing.
+  assert.match(button.renderExternalServiceLink({ service: 'discogs', href: 'https://www.discogs.com/label/4401', text: 'Quiet Label' }),
+    /href="https:\/\/www\.discogs\.com\/label\/4401"[^>]*>.*<span class="ui-external-link__text">Quiet Label<\/span><\/a>$/);
+  for (const href of ['https://www.discogs.com/user/4401', 'https://www.discogs.com/label/x', 'https://www.discogs.com/label/4401/edit']) {
+    assert.equal(button.renderExternalServiceLink({ service: 'discogs', href }), '', href);
+  }
   // A MusicBrainz series page, for a series' info panel; other MusicBrainz shapes render nothing.
   assert.match(button.renderExternalServiceLink({ service: 'musicbrainz', href: `https://musicbrainz.org/series/${mbid}`, subject: 'Berlin Trilogy' }),
     new RegExp(`^<a class="ui-external-link ui-external-link--musicbrainz" href="https://musicbrainz\\.org/series/${mbid}"[^>]*aria-label="Open Berlin Trilogy on MusicBrainz">`));
@@ -394,4 +402,16 @@ test('a service badge (icon-only external link) shows no underline or fill on ho
     assert.doesNotMatch(body, /background(-color)?\s*:/, `${selector.trim()} fills on hover`);
   }
   assert.match(css, /\.ui-external-link--icon-only:focus-visible\s*\{[^}]*background-size:\s*100% 2px/);
+});
+
+test('a search link opens the service\u2019s own search for the query, and nothing without one', () => {
+  const button = require(componentPath);
+  const link = (service, type) => button.renderExternalSearchLink({ service, query: 'Harbourline On <Stage> & more', type, size: 'large' });
+  assert.match(link('musicbrainz'), /^<a class="ui-external-link ui-external-link--musicbrainz ui-external-link--search ui-external-link--large" href="https:\/\/musicbrainz\.org\/search\?query=Harbourline%20On%20%3CStage%3E%20%26%20more&amp;type=release_group&amp;method=indexed" target="_blank" rel="noopener noreferrer" aria-label="Search MusicBrainz for Harbourline On &lt;Stage&gt; &amp; more"><span class="ui-external-link__icon" aria-hidden="true"><\/span><span class="ui-external-link__text">MusicBrainz<\/span><\/a>$/);
+  assert.match(link('musicbrainz', 'recording'), /&amp;type=recording&amp;/);
+  assert.match(link('discogs', 'artist'), /href="https:\/\/www\.discogs\.com\/search\/\?q=Harbourline%20On%20%3CStage%3E%20%26%20more&amp;type=artist"/);
+  assert.match(link('google'), /href="https:\/\/www\.google\.com\/search\?q=Harbourline%20On%20%3CStage%3E%20%26%20more"[^>]*><span class="ui-external-link__icon" aria-hidden="true"><\/span><span class="ui-external-link__text">Google</);
+  assert.match(link('yandex'), /href="https:\/\/yandex\.com\/search\/\?text=Harbourline%20On%20%3CStage%3E%20%26%20more"/);
+  assert.equal(button.renderExternalSearchLink({ service: 'google', query: '  ' }), '');
+  assert.throws(() => button.renderExternalSearchLink({ service: 'elsewhere', query: 'x' }), /Unknown search service/);
 });

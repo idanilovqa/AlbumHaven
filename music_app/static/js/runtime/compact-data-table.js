@@ -127,6 +127,17 @@ function buildCompactDataTableDisclosure(config = {}) {
   return `<details${className ? ` class="${className}"` : ''}${config.open ? ' open' : ''}${attributes}><summary class="utility-section-toggle${summaryClassName ? ` ${summaryClassName}` : ''}"${summaryAttributes}><svg class="utility-section-chevron" viewBox="0 0 16 16" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="m5 4 6 4-6 4z"/></svg>${config.summaryHtml || ''}</summary><div${contentClassName ? ` class="${contentClassName}"` : ''}>${config.contentHtml || ''}</div></details>`;
 }
 
+// FactSheet: what is known of one thing (a release), a name and its value in each row, in the table's own frame and rows.
+// ``facts``: [name, value as HTML]; one without a value has no row, and a sheet without rows is not drawn.
+function buildFactSheetHtml({ label, facts = [], id = '' } = {}) {
+  const rows = facts.filter(([, value]) => value).map(([name, value]) => ({ key: name, cells: {
+    fact: `<span class="fact-sheet__name">${escapeHtml(name)}</span>`, value: `<span class="fact-sheet__value">${value}</span>`,
+  } }));
+  return rows.length ? `<div class="fact-sheet">${buildCompactDataTable({ id, ariaLabel: label, headers: 'absent', density: 'default', frame: 'outline',
+    mobile: 'grouped', columns: '104px minmax(0,1fr)', mobileColumns: '84px minmax(0,1fr)',
+    columnsConfig: [{ key: 'fact', label: 'Fact' }, { key: 'value', label: 'Value' }], rows })}</div>` : '';
+}
+
 // One choice of a single-selection table: a native radio (keyboard and form state) drawn as the app's blue
 // selection check, the cover picker's mark, beside the row's label. `attributes` go on the radio.
 function buildCompactDataTableChoice({ name, value, checked = false, labelHtml = '', ariaLabel = '', attributes = {} } = {}) {

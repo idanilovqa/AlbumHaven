@@ -181,6 +181,11 @@ function buildUtilitySectionHeading(title, id = '') {
   return `<h4 class="utility-section-heading"${id ? ` id="${escapeHtml(id)}"` : ''}><span class="utility-detail-section-title">${escapeHtml(title)}</span><span class="gallery-divider__line" aria-hidden="true"></span></h4>`;
 }
 
+// The same heading over a section that folds, its chevron left of the name (partials/section-heading.html, ui_section_fold).
+function buildUtilitySectionFold(title, contentHtml, { open = true } = {}) {
+  return `<details class="utility-section-fold"${open ? ' open' : ''}><summary class="utility-section-heading"><svg class="utility-section-fold__chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m5 4 6 4-6 4z"/></svg><h4 class="utility-detail-section-title">${escapeHtml(title)}</h4><span class="gallery-divider__line" aria-hidden="true"></span></summary><div class="utility-section-fold__body">${contentHtml}</div></details>`;
+}
+
 // A subsection label under a section heading, in the gallery's release-type group style.
 function buildUtilitySubsectionLabel(title, id = '') {
   return `<h5 class="subsection-label"${id ? ` id="${escapeHtml(id)}"` : ''}><span>${escapeHtml(title)}</span></h5>`;

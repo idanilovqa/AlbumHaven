@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from music_app.services.album_research_postgres import current_answer, current_artist_answer, shown_page, web_facts, web_genres
-from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
+from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
 from music_app.services.musicbrainz_album_identity_postgres import ALBUM_REVIEWER_SQL
 from music_app.services.musicbrainz_album_filing import file_album
 from music_app.services.musicbrainz_album_unlink import end_suggestions_only, unlink
@@ -196,6 +196,23 @@ def _revision(state: Mapping[str, object]) -> str:
     return hashlib.sha256(str(state.get("facts") or "").encode("utf-8")).hexdigest()[:32]
 
 
+# What the comparison of the album's tracks with a Discogs release found to agree, in a reader's words.
+_AGREED = {"track_list": "Track titles", "track_count": "Number of tracks", "durations": "Track lengths", "year": "Year"}
+
+
+def discogs_facts(release: Mapping[str, object], signals: Sequence[str]) -> dict[str, object]:
+    """``{labels, formats, country, matches_on}`` of a stored Discogs release. ``matches_on`` names only what was
+    compared (``signals``): never the format, the label or the country, which files do not tell."""
+    # Lengths alone proved the tracks, or a title differs or is translated: then the titles do not agree.
+    apart = {"lengths_only", "renamed_track", "translated_titles"} & set(signals)
+    return {
+        "labels": [{"name": label["name"], "catno": label.get("catno")} for label in release.get("labels") or [] if label.get("name")],
+        "formats": [", ".join([str(item["name"]), *(item.get("descriptions") or [])]) for item in release.get("formats") or [] if item.get("name")],
+        "country": release.get("country"),
+        "matches_on": [label for signal, label in _AGREED.items() if signal in signals and not (apart and signal == "track_list")],
+    }
+
+
 def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> dict[str, object]:
     def text(value: object) -> str | None:
         return str(value) if value is not None else None
@@ -216,7 +233,8 @@ def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> di
                     "year": row["group_year"], "decision_source": row["release_source"]}
         if row.get("release_group_mbid") else None,
         "unlinked": bool(row.get("unlinked")),
-        "discogs_release": {"id": row["discogs_release_id"], "title": row["discogs_title"], "year": row["discogs_year"]}
+        "discogs_release": {"id": row["discogs_release_id"], "title": row["discogs_title"], "year": row["discogs_year"],
+                            **discogs_facts(row.get("discogs_facts") or {}, row.get("discogs_signals") or ())}
         if row.get("discogs_release_id") else None,
         "suggestions": [{"release_group_mbid": text(item["release_group_mbid"]), "title": item["title"],
                          "year": item["year"], "title_agrees": item["title_agrees"],
@@ -268,6 +286,9 @@ _READ_SQL = _active_library_cte(owner=True) + """
                      and """ + suggestions_only_sql("unlinks") + """) as unlinked,
            discogs.discogs_release_id, discogs_release.title as discogs_title,
            discogs_release.release_year as discogs_year,
+           jsonb_build_object('labels', discogs_release.labels, 'formats', discogs_release.formats,
+                              'country', discogs_release.country) as discogs_facts,
+           """ + discogs_edition_sql("albums", "signals") + """ as discogs_signals,
            sound.result as sound_result,
 """ + _facts_sql(f"""(select {_RELEASE_FACTS} from library.local_album_musicbrainz_releases releases
        where releases.library_id = albums.library_id and releases.album_key = albums.album_key)""") + """

@@ -98,7 +98,13 @@ def test_written_tags_are_listed_as_written_and_counted_for_seven_days_and_then_
                if row["state"] == "state_written") == 2
     assert written.service.write_count() == 0, "nothing is left to write"
 
-    written.clock.now = NOW + timedelta(days=7, minutes=61)
+    # The hour it leaves is stored from the database's own time.
+    [leaving] = _rows(written.route.setup_url, """select min(leaves_at) as first, max(leaves_at) as last,
+        min(leaves_at) - now() as first_in, max(leaves_at) - now() as last_in from library.replaced_file_changes""")
+    assert timedelta(days=7) - timedelta(minutes=10) <= leaving["first_in"] <= leaving["last_in"] <= timedelta(days=7, hours=1)
+    written.clock.now = leaving["first"] - timedelta(minutes=1)
+    assert {"album", "title"} <= set(written.listed()), "listed until then"
+    written.clock.now = leaving["last"]
     assert not {"album", "title"} & set(written.listed())
     written.repository.refresh(observed_at=written.clock.now)
     assert _rows(written.route.setup_url, "select 1 from library.replaced_file_changes") == []
@@ -147,8 +153,10 @@ def test_an_album_title_goes_back_with_its_albums_key_and_ends_the_write(written
 
 
 def test_clear_applied_takes_the_written_rows_and_log_history_still_undoes_them_all(written):
-    ref = written.listed()["title"]["undo_ref"]
-    assert written.service.clear_applied(actor_account_id=None) == 2
+    rows = written.listed()
+    ref = rows["title"]["undo_ref"]
+    # With them goes what else was applied: here the name the song's file was given.
+    assert written.service.clear_applied(actor_account_id=None) == sum(row["section"] == "applied" for row in rows.values())
     assert not {"album", "title"} & set(written.listed())
     undone = asyncio.run(HistoryUndo(written.route.config, write_tags=written.writer.put_back_tags).undo(
         ref, actor_account_id=None))

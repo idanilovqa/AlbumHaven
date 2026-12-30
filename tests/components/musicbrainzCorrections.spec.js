@@ -759,7 +759,7 @@ test('R4: on a phone each row is one two-line cell beside Approve and Undo at th
   await expect(summary.locator('> div')).toHaveCount(2);
   await expect(summary.locator('.edits-queue-row-title__text')).toHaveText('Harbor Lights · Night Ferry · 3 · Lantern Sng');
   await expect(summary.locator('> div').first().locator('.ui-external-link')).toHaveCount(1);
-  await expect(summary.locator('> div').nth(1).locator('.edits-queue-row-field')).toHaveText('Title');
+  await expect(summary.locator('> div').nth(1).locator('.edits-queue-row-field')).toHaveText('Title · App: old · File: old');
   await expect(summary.locator('> div').nth(1).locator('.alert-label')).toHaveText('Lantern Song');
   const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
   const [title, icon, field, from] = await Promise.all([summary.locator('.edits-queue-row-title__text'),
@@ -2603,8 +2603,8 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
   ['a small window (1024 px)', { width: 1024, height: 800 }], ['desktop (1440 px)', { width: 1440, height: 900 }]]) {
   test(`EQ-WRITTEN: every state's row keeps its word and buttons on one line, and App and File give way first, on ${name}`, async ({ page }, testInfo) => {
     await mount(page, viewport);
+    await require('./appearanceFixture').applyFixtureAppearance(page, { palette_id: 'black', panel_index: 0 });
     await page.evaluate(() => {
-      Object.assign(document.documentElement.dataset, { appearanceMode: 'dark', appearancePalette: 'solid-black' });
       window.AlbumHavenCapabilities = { ...window.AlbumHavenCapabilities, allows: () => true };
       const row = (number, from, to, given) => {
         const made = { section: 'applied', album_key: 'ferry', album_title: 'Night Ferry', artist_name: 'Harbor Lights', field: 'title',

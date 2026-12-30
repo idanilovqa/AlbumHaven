@@ -252,7 +252,7 @@ test('one page: every kind is a section, each row shows its own state, with no t
   assert.doesNotMatch(applied, /data-edits-queue-row-action="approve"/, 'an automatic change is only undone');
   const waiting = shownRow(html, 'Lumor (Live)');
   assert.match(waiting, /data-edits-queue-row-action="approve"[^>]*aria-pressed="false"/);
-  assert.doesNotMatch(waiting, /ui-status-badge/, 'a waiting change shows its Approve');
+  assert.match(waiting, /ui-status-badge[^>]*>Waiting</, 'its state\'s word stands before its Approve');
   assert.match(html, /id="edits-queue-auto-submit"/);
   assert.match(text(html), /Write to files \(7\)/);
   assert.deepEqual(requests.map(([, url]) => url), [QUEUE_URL], 'one read');
@@ -1936,7 +1936,7 @@ test('a selection\'s Undo write takes its written rows alone, one request for ea
   const { context, sent, settle } = writtenQueue({ status: 200, body: { undone: true } });
   await context.loadUtilityEditsQueue(true);
   assert.doesNotMatch(text(context.buildEditsQueueTopActionsHtml()), /Undo write/, 'only a selection has it');
-  const rows = context.editsQueueShownListedRows();
+  const rows = context.editsQueueShownListedRows().filter((row) => row.section === 'applied');
   assert.equal(rows.length, 4);
   vm.runInContext('editsQueue', context).selected = new Set(rows.map((row) => row.id));
   assert.match(text(context.buildEditsQueueTopActionsHtml()), /Undo selected \(4\) Undo write \(3\)/);
@@ -2420,7 +2420,8 @@ test('an approved one-file row whose write failed says so after its change, and 
   const split = oneFileRow(detail.innerHTML, 'files');
 
   assert.match(text(split), /One file → 3 files Couldn(&#39;|')t write CUE/, 'after its change, clear of the row\'s buttons');
-  assert.doesNotMatch(split.slice(split.indexOf('edits-queue-row-actions')), /ui-status-badge/);
+  assert.deepEqual(split.slice(split.indexOf('edits-queue-row-actions')).match(/ui-status-badge--small">[^<]*/g), ['ui-status-badge--small">Approved'],
+    'the state\'s word alone beside the buttons');
   assert.match(split, /data-edits-queue-row-action="approve"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*data-edits-queue-row-action="approve"/);
   assert.doesNotMatch(detail.innerHTML, /data-edits-queue-top-action="approve"/,
     'with only an album in one file waiting, Approve all has nothing to approve (nor to unapprove)');

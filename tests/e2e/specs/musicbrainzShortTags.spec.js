@@ -129,13 +129,15 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
 
   await stepLogger.step('The list reads whole at PC width and on a phone, the pages\' badges included', async () => {
     const wide = page.viewportSize();
-    for (const [name, size] of [['pc', wide], ['phone-390', { width: 390, height: 844 }]]) {
-      await page.setViewportSize(size);
-      // On a phone the list and the album's details are two pages.
-      await utilityProblematicFilesActions.selectAlbumByTitle(album);
+    const readsWhole = async (name) => {
       await utilityProblematicFilesActions.expectReleaseCandidatesWhole(listed.length);
       await utilityProblematicFilesActions.savePicture(test.info().outputPath(`release-candidates-${name}.png`));
-    }
+    };
+    await readsWhole('pc');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await utilityProblematicFilesActions.openAlbumOnPhone(album);
+    await readsWhole('phone-390');
+    await utilityProblematicFilesActions.returnToListOnPhone();
     await page.setViewportSize(wide);
     await utilityProblematicFilesActions.selectAlbumByTitle(album);
   });

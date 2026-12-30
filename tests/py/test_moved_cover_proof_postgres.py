@@ -165,3 +165,51 @@ def test_live_a_second_picture_needs_a_proof_of_its_own(library, way, second):  
     assert after["cover_path"] == str(new / "chosen.jpg")
     assert [cover["path"] for cover in after["metadata"]["selected_covers"]] == [
         str(new / "chosen.jpg"), str((new if second == "moved" else old) / SECOND)]
+
+
+@pytest.mark.parametrize("way", WAYS)
+@pytest.mark.parametrize("swapped", [False, True], ids=["unchanged", "swapped after the read"])
+def test_live_the_picture_is_read_once_without_the_lock_and_confirmed_under_it(
+        library, monkeypatch, way, swapped):  # noqa: F811
+    from music_app.services import moved_track_files
+    from music_app.services.scan_cache_persistence import _try_inventory_publication_advisory_lock_sql
+
+    old = _seed(library, library.roots[0], "Owner/Old Folder")
+    _chosen(library, old)
+    new = _move_songs(old)
+    shutil.move(old / "chosen.jpg", new / "chosen.jpg")
+    shutil.rmtree(old)
+    read, reads = moved_track_files._read_picture, []
+
+    def read_and_look(path):
+        with _connect(library) as connection:
+            free = all(connection.execute(_try_inventory_publication_advisory_lock_sql()).fetchone().values())
+        found = read(path)
+        reads.append((path, free))
+        if swapped:
+            Path(path).write_bytes(OTHER)
+        return found
+
+    monkeypatch.setattr(moved_track_files, "_read_picture", read_and_look)
+    WAYS[way](library, old, new)
+
+    assert reads == [(str(new / "chosen.jpg"), True)]
+    assert _album(library, new)["cover_path"] == (None if swapped else str(new / "chosen.jpg"))
+
+
+def test_live_songs_without_a_chosen_picture_are_published_in_one_run(library, monkeypatch):  # noqa: F811
+    from music_app.services import moved_track_files, scan_cache_persistence
+
+    runs, adopt = [], scan_cache_persistence.adopt_moved_files
+    monkeypatch.setattr(moved_track_files, "_read_picture", lambda path: pytest.fail("no picture decides here"))
+    monkeypatch.setattr(scan_cache_persistence, "adopt_moved_files",
+                        lambda *args, **kwargs: runs.append(1) or adopt(*args, **kwargs))
+    old = _seed(library, library.roots[0], "Owner/Old Folder")
+    track = _album(library, old)["track_id"]
+    runs.clear()
+    new = _move_songs(old)
+    shutil.rmtree(old)
+
+    _catch_up(library, old, new)
+
+    assert _album(library, new)["track_id"] == track and len(runs) == 1

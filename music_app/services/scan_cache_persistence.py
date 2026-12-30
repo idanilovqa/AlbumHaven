@@ -28,7 +28,9 @@ from music_app.services.file_lock_keys import local_path_key
 from music_app.services.publication_cancellation import NO_CANCELLATION
 from music_app.services.library_reachability import MISSING_DELETED, missing_reasons
 from music_app.services.missing_album_auto_removal import remove_untouched_deleted, untouched_deleted
-from music_app.services.moved_track_files import adopt_moved_files, files_now_elsewhere, reported_sources
+from music_app.services.moved_track_files import (
+    PictureRead, adopt_moved_files, files_now_elsewhere, reads_moved_pictures, reported_sources,
+)
 from music_app.services.album_ratings_postgres import tag_disc_rating_candidates
 from music_app.services.artist_credits import deduplicate_repeated_album_artist_members, track_artist_credit_members
 from music_app.services.cover_mutation import (
@@ -1342,6 +1344,7 @@ class PostgresScanCacheAdapter:
             caller="album_move",
         )
 
+    @reads_moved_pictures
     def persist_targeted_inventory_mutation(
         self,
         *,
@@ -1358,6 +1361,7 @@ class PostgresScanCacheAdapter:
         rebase_under_lock: Callable[[dict[str, dict[str, object]]], dict[str, dict[str, object]]] | None = None,
         still_deleted: Callable[[str], bool] | None = None,
         caller: str = "unnamed",
+        moved_pictures: Mapping[str, PictureRead] | None = None,
     ) -> dict[str, object]:
         """Publish one targeted inventory mutation without rebuilding relations.
 
@@ -1569,7 +1573,8 @@ class PostgresScanCacheAdapter:
                     and stored_identities[path] != (int(entry["file_volume_id"]), int(entry["file_object_id"])))
             ]
             if moved_entries and retirement is None:
-                adopted = adopt_moved_files(connection, moved_entries, reported=reported)
+                adopted = adopt_moved_files(
+                    connection, moved_entries, reported=reported, moved_pictures=moved_pictures)
                 existing_track_paths |= adopted.paths
                 for path, exception in adopted.exceptions.items():
                     file_cache[path] = {**file_cache[path], "exception_type": exception or None}
@@ -3693,6 +3698,7 @@ class PostgresScanCacheAdapter:
                 "Structural tag persistence rejected the edit because the destination album already exists."
             )
 
+    @reads_moved_pictures
     def save_snapshot(
         self,
         file_cache: dict[str, dict[str, object]],
@@ -3714,6 +3720,7 @@ class PostgresScanCacheAdapter:
         completes_root_change: bool = False,
         after_missing_marks: Callable[[int, deferred_missing_marks.MissingMarks], object] | None = None,
         cancellation: Any = NO_CANCELLATION,
+        moved_pictures: Mapping[str, PictureRead] | None = None,
     ) -> dict[str, object] | None:
         """Publish the snapshot; with publish_paths, only the albums those files belong to.
 
@@ -3859,7 +3866,7 @@ class PostgresScanCacheAdapter:
             moved_exceptions = {
                 path: exception or None for path, exception in adopt_moved_files(connection, (
                     {**entry, "path": path} for path, entry in snapshot_file_cache.items() if path in written_paths
-                )).exceptions.items()
+                ), moved_pictures=moved_pictures).exceptions.items()
             }
             if moved_exceptions:
                 snapshot_file_cache = {**snapshot_file_cache, **{

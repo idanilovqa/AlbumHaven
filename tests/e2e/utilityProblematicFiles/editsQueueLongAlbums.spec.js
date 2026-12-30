@@ -181,6 +181,43 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       gallery: document.querySelectorAll('#albums-scroll *').length })))}`);
     }
 
+    // What each layout costs: in the order of the drawing, then of the whole queue at once, then after one pixel changed.
+    await open('Load the page to time single layouts');
+    // parity-check: allow-read-only-measurement-evaluate -- run-only, times the browser's layouts
+    const single = await page.evaluate(() => {
+      const native = Element.prototype.getBoundingClientRect;
+      const calls = [];
+      Element.prototype.getBoundingClientRect = function measured() {
+        const from = performance.now();
+        const box = native.call(this);
+        const ms = performance.now() - from;
+        if (ms >= 0.3) calls.push([Math.round(ms * 10) / 10, this.closest('.compact-data-table')?.id || this.className || this.tagName,
+          document.querySelectorAll('[data-edits-queue-row]').length]);
+        return box;
+      };
+      const draw = () => { calls.length = 0; editsQueue.drawn = null; const from = performance.now(); renderUtilityEditsQueue(); return { ms: Math.round(performance.now() - from), calls: calls.slice() }; };
+      const draws = [draw(), draw(), draw()];
+      Element.prototype.getBoundingClientRect = native;
+      const tables = document.querySelector('.edits-queue-tables');
+      const parent = tables.parentElement;
+      const timed = (change) => Array.from({ length: 5 }, () => {
+        change();
+        const from = performance.now();
+        void parent.offsetHeight;
+        return Math.round((performance.now() - from) * 10) / 10;
+      });
+      const spacers = [...tables.querySelectorAll('[data-problematic-virtual-spacer="after"]')];
+      const grow = (node) => () => { node.style.height = `${node.getBoundingClientRect().height + 1}px`; };
+      const body = tables.querySelector('.compact-data-table-body');
+      const styleOnly = timed(() => {});
+      return { draws, styleOnly,
+        whole: timed(() => { tables.style.display = 'none'; void parent.offsetHeight; tables.style.display = ''; }),
+        firstSpacer: timed(grow(spacers[0])), lastSpacer: timed(grow(spacers.at(-1))),
+        firstListAgain: timed(() => { const rows = [...body.children]; body.replaceChildren(); void parent.offsetHeight; body.append(...rows); }),
+        rows: tables.querySelectorAll('[data-edits-queue-row]').length, lists: spacers.length };
+    });
+    console.log(`[edits-queue-timing] single layouts ${JSON.stringify(single)}`);
+
     const timings = [['cold', cold], ['warm', warm]]
       .map(([label, { elapsedMs }]) => [label, evaluateTimingBudget(elapsedMs, USABLE_BUDGET)]);
     for (const [label, opened] of [['cold', cold], ['warm', warm]]) {

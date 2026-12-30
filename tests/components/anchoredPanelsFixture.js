@@ -197,6 +197,7 @@ async function mountAnchoredPanels(page) {
     window.MUSICBRAINZ_CORRECTION_KINDS = { spacing: 'Spacing only' };
     window.editsQueueUnsavedSaves = window.editsQueueUnsavedRows = window.editsQueueSelectedRows = window.editsQueueSelectedRests = () => [];
     window.editsQueueRestChanges = () => 0;
+    window.EDITS_QUEUE_LOADING_TEXT = 'Loading the Edits Queue\u2026';
     window.readEditsQueueJson = async () => ({ ready: true, choices: [{ key: 'pending', states: ['state_pending'], left: [] }],
       counts: [{ kind: 'spacing', state: 'state_pending', rows: 3, left_rows: 0 }] });
     window.usesMobilePageLayout = () => false;

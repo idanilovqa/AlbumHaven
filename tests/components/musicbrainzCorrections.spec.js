@@ -208,6 +208,7 @@ test('D1: a data correction entry shows its label and its changes with their sta
   await expect(detail.getByRole('button', { name: /Add to queue|Apply changes/ })).toHaveCount(0);
 });
 
+const ALBUM_ARTIST_ROW = `[data-edits-queue-row*='"night ferry","album_artist"']`;
 const queueRow = (detail, text) => detail.getByRole('row').filter({ hasText: text });
 
 test('R4: changes waiting for approval are a table per kind with full album context, the old → new change and one top pair', async ({ page }) => {
@@ -269,7 +270,8 @@ test('R4: holding a row selects it, a click adds another, the top pair relabels 
   const detail = page.locator('#utility-problematic-detail');
   const top = detail.locator('[data-edits-queue-top]');
   const copper = queueRow(detail, 'Copper Hills');
-  const quay = queueRow(detail, 'Quay Choir');
+  // By its change: once it is approved, the album's other rows name the new artist too.
+  const quay = detail.locator(ALBUM_ARTIST_ROW);
 
   await copper.locator('[data-cdt-column="field"]').click();
   await expect(copper).not.toHaveAttribute('aria-selected', 'true');
@@ -2646,8 +2648,9 @@ test('a solid button keeps its colour under the pointer and glows', async ({ pag
 // Redo of an undone change, in the queue and in Problematic Files.
 // Watches every row but the decided ones, in every frame and every change of the page between two, until `stop`: a row
 // that is another node, or a button that is switched off or on, is reported by its text.
-async function watchOtherRows(page, decided) {
-  await page.evaluate((ids) => {
+// `renamed`: rows of a decided row's album, drawn anew with the name it gives; their buttons stay as they are too.
+async function watchOtherRows(page, decided, renamed = []) {
+  await page.evaluate(([ids, named]) => {
     const table = document.querySelector('.edits-queue-tables');
     const others = [...table.querySelectorAll('[data-edits-queue-row]')].filter((row) => !ids.includes(row.dataset.editsQueueRow));
     const off = (row) => [...row.querySelectorAll('button')].map((button) => button.disabled).join();
@@ -2656,19 +2659,20 @@ async function watchOtherRows(page, decided) {
     let frames = 0;
     let going = true;
     const look = () => before.forEach(({ row, id, off: was, html }) => {
-      if (table.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`) !== row) changed.add(`another node: ${row.textContent}`);
-      else if (off(row) !== was || row.querySelector('[data-cdt-column="actions"]').textContent !== html) changed.add(`its buttons: ${row.textContent}`);
+      const now = table.querySelector(`[data-edits-queue-row="${CSS.escape(id)}"]`);
+      if (!now || (now !== row && !named.includes(id))) changed.add(`another node: ${row.textContent}`);
+      else if (off(now) !== was || now.querySelector('[data-cdt-column="actions"]').textContent !== html) changed.add(`its buttons: ${row.textContent}`);
     });
     const observer = new MutationObserver((records) => records.forEach((record) => {
       const own = others.find((row) => row.contains(record.target));
       if (own && record.attributeName === 'disabled') changed.add(`its buttons: ${own.textContent}`);
-      [...record.removedNodes].filter((node) => others.some((row) => node.contains(row))).forEach((node) => changed.add(`taken off: ${node.textContent}`));
+      [...record.removedNodes].filter((node) => others.some((row) => !named.includes(row.dataset.editsQueueRow) && node.contains(row))).forEach((node) => changed.add(`taken off: ${node.textContent}`));
     }));
     observer.observe(document.getElementById('utility-problematic-detail'), { subtree: true, childList: true, attributes: true });
     const sample = () => { look(); frames += 1; if (going) requestAnimationFrame(sample); };
     requestAnimationFrame(sample);
     window.otherRows = () => { going = false; look(); observer.disconnect(); return { rows: others.length, frames, changed: [...changed] }; };
-  }, decided);
+  }, [decided, renamed]);
   return () => page.evaluate(() => window.otherRows());
 }
 
@@ -2893,12 +2897,13 @@ for (const view of ['Grouped', 'Flat']) {
   for (const action of ['Approve', 'Undo']) {
     test(`EQ-DECIDE: in ${view} ${action} on a selection changes the selected rows alone, in every frame`, async ({ page }) => {
       await showHeldQueue(page, view);
-      const [first, second] = [listedRow(page, 'Copper Hills'), listedRow(page, 'Night Ferry', 'Quay Choir')];
+      const [first, second] = [listedRow(page, 'Copper Hills'), page.locator(ALBUM_ARTIST_ROW)];
+      const named = [listedRow(page, 'Lantern Song'), listedRow(page, 'Quay at Dusk')];
       await holdRow(page, first);
       await second.locator('[data-cdt-column="field"]').click();
       const button = page.getByRole('button', { name: `${action} selected (2)`, exact: true });
       const ids = [await first.getAttribute('data-edits-queue-row'), await second.getAttribute('data-edits-queue-row')];
-      const stop = await watchOtherRows(page, ids);
+      const stop = await watchOtherRows(page, ids, action === 'Approve' ? await Promise.all(named.map((row) => row.getAttribute('data-edits-queue-row'))) : []);
 
       await button.click();
       await expect(button).toBeDisabled();
@@ -2909,6 +2914,8 @@ for (const view of ['Grouped', 'Flat']) {
       await expect(page.getByRole('button', { name: 'Undo all', exact: true })).toBeEnabled();
       await settleFrames(page);
 
+      // The album's other songs name the artist the app shows now.
+      for (const row of named) await expect(row.locator('[data-cdt-column="artist"]')).toHaveText(action === 'Approve' ? 'Harbor Lights & Quay Choir' : 'Harbor Lights');
       const seen = await stop();
       expect(seen.rows).toBe(7);
       expect(seen.changed).toEqual([]);

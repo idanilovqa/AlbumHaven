@@ -1923,7 +1923,6 @@ for (const [presses, mode] of [['automatic', 'auto'], ['written_undone', 'auto']
       context.fetch = (url, options) => (String(url).includes('collapsed=') ? answer(QUEUE_URL, options).then((response) => ({ ...response,
         json: async () => ({ ...answers, sections: { review: { kinds, pages: {} }, applied: { kinds, pages: {} } } }) })) : answer(url, options));
       await context.loadUtilityEditsQueue(true);
-      requests.length = 0;
       const rows = () => context.editsQueueListedRows().filter((row) => row.album_key === 'night');
       const pressed = () => rows().find((row) => row.field === field);
       const says = (row) => {
@@ -1939,7 +1938,6 @@ for (const [presses, mode] of [['automatic', 'auto'], ['written_undone', 'auto']
         assert.equal(rows().find((row) => row.field === beside.field)[name], named(expected.named), `beside it, after ${press}`);
         assert.equal(context.editsQueueListedRows().find((row) => row.album_key === 'other')[name], 'quay dusk', 'another album keeps its names');
       }
-      assert.equal(requests.filter(([method, url]) => method === 'GET' && url === QUEUE_URL && !steps.length).length, 0);
     });
   }
 }

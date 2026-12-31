@@ -36,8 +36,8 @@ CASES = (  # name, folders, changed songs in each
     ("0", 0, 0), ("300 in 300 folders", 300, 1), ("300 in 30 folders", 30, 10),
     ("3000 in 3000 folders", 3000, 1), ("3000 in 300 folders", 300, 10),
 )
-ROUNDS = 2
-LAST_START_SECONDS = 200 * 60
+ROUNDS = 4
+LAST_START_SECONDS = 150 * 60
 
 
 def _folder(root: Path, album: int) -> Path:
@@ -235,8 +235,15 @@ def _wait_for_the_scan(page: _Page, finished_scans, before: int, seconds: float 
             if len(states) > before:
                 assert states[-1] == "succeeded" and status["scan_outcome"] == "completed", (states[-1], status["scan_outcome"])
                 return shown_at
+            assert time.time() - shown_at < 60, f"no scan runs and none ended: {_last_state(status, states)}"
         time.sleep(0.25)
-    raise AssertionError("the scan did not end")
+    raise AssertionError(f"the scan did not end: {_last_state(status, finished_scans())}")
+
+
+def _last_state(status: dict, states: list[str]) -> str:
+    shown = {name: status.get(name) for name in (
+        "scan_in_progress", "scan_phase", "scan_outcome", "scan_processed", "scan_total", "scan_elapsed_seconds")}
+    return f"page {shown}, ended scans {states[-3:]}"
 
 
 def _probe_lines(process: str, start: float, end: float) -> list[dict]:
@@ -289,6 +296,7 @@ def test_what_an_ordinary_scan_costs(monkeypatch, tmp_path, capsys):
             "select state from ops.background_jobs where kind = 'library.scan' and finished_at is not null order by id")]
 
     during: dict[tuple[str, str], list[float]] = defaultdict(list)
+    in_batch: dict[tuple[str, str], list[float]] = defaultdict(list)
     without: dict[str, list[float]] = defaultdict(list)
     scans, failures = [], []
     app = _App(tmp_path, runtime_url)
@@ -344,10 +352,19 @@ def test_what_an_ordinary_scan_costs(monkeypatch, tmp_path, capsys):
                     steps[line.get("step") or f"stage {line['stage']}"].append(line["seconds"])
                 elif "lock" in line:
                     holds[line["lock"]].append(line["held_ms"])
+            if now:
+                batches = [(line["at"] - line["held_ms"] / 1000, line["at"]) for line in lines
+                           if line.get("lock") == "scan_batch"]
+                for one in now.times:
+                    if any(one["at"] < end and one["at"] + one["ms"] / 1000 > begin for begin, end in batches):
+                        in_batch[name, one["kind"]].append(one["ms"])
             memory = [line["memory_mb"] for line in lines if "memory_mb" in line]
             all_holds = [held for each in holds.values() for held in each]
+            job = stored("""select extract(epoch from started_at)::float8 as begun, extract(epoch from finished_at)::float8 as done
+                from ops.background_jobs where kind = 'library.scan' and finished_at is not null order by id desc limit 1""")[0]
             scan = {
                 "case": name, "used": used, "seconds": round(ended - started, 1),
+                "job_waited_s": round(job["begun"] - started, 1), "job_ran_s": round(job["done"] - job["begun"], 1),
                 "steps": {step: [len(each), round(sum(each), 2), round(max(each), 2)] for step, each in steps.items()},
                 "lock": {"times": len(all_holds), "longest_ms": max(all_holds, default=0),
                          "sum_ms": round(sum(all_holds))},
@@ -375,10 +392,12 @@ def test_what_an_ordinary_scan_costs(monkeypatch, tmp_path, capsys):
             say("worker log's end:\n" + "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-15:]))
         (RESULTS / "summary.json").write_text(json.dumps({
             "scans": scans, "without_a_scan": without, "failures": failures,
+            "in_batch": [{"case": case, "kind": kind, "ms": each} for (case, kind), each in in_batch.items()],
             "during": [{"case": case, "kind": kind, "ms": each} for (case, kind), each in during.items()],
         }), encoding="utf-8")
         for kind in ("search", "artist", "album", "one-song save, answered", "one-song save, completed"):
             say(f"{kind}: without a scan {_spread(without[kind])}")
             for case in dict.fromkeys(case for case, _kind in during):
-                say(f"{kind}: during {case}: {_spread(during[case, kind])}")
+                say(f"{kind}: during {case}: {_spread(during[case, kind])}; "
+                    f"while a batch held the lock: {_spread(in_batch[case, kind])}")
     assert failures == []

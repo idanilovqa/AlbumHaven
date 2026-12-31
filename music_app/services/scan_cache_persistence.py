@@ -6,6 +6,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cache
 import hashlib
 import json
 import unicodedata
@@ -1388,26 +1389,31 @@ class PostgresScanCacheAdapter:
         stale_paths = {path for stale in stale_by_root.values() for path in stale["paths"]}
         ranges = _folder_ranges(
             (root_id, folder) for root_id, stale in stale_by_root.items() for folder in stale["subtrees"])
-        left, arriving = tuple(ranges["lower_bounds"]), None
+        left, folders = tuple(ranges["lower_bounds"]), {os.path.dirname(path) for path in file_entries}
 
         def read_batch(after: int) -> list[dict[str, object]]:
-            nonlocal arriving
             with self._connect_to_database() as connection:
-                rows = _user_cover_batch(connection, after, by_files=True, params={
+                return _user_cover_batch(connection, after, by_files=True, params={
                     "touched_paths": sorted({*file_entries, *stale_paths}),
                     "lower_bounds": ranges["lower_bounds"], "upper_bounds": ranges["upper_bounds"],
                 })
-                separate_release_keys = _load_separate_release_keys(connection) if rows and arriving is None else ()
-            if rows and arriving is None:  # the songs this publication brings, by the album it puts them in
-                entries = _file_cache_with_inferred_blank_album_memberships(
-                    {path: dict(entry) for path, entry in file_entries.items()})
-                albums = self._build_albums(entries, separate_release_keys)
-                arriving = _track_paths_by_album(_inventory_rows_from_albums(entries, albums)[3])
-            return rows
+
+        @cache
+        def arriving() -> dict[str, list[str]]:
+            """The songs this publication brings, by the album it puts them in."""
+            with self._connect_to_database() as connection:
+                separate_release_keys = _load_separate_release_keys(connection)
+            entries = _file_cache_with_inferred_blank_album_memberships(
+                {path: dict(entry) for path, entry in file_entries.items()})
+            albums = self._build_albums(entries, separate_release_keys)
+            return _track_paths_by_album(_inventory_rows_from_albums(entries, albums)[3])
 
         def track_paths(row: Mapping[str, object]) -> list[str]:
-            return [*arriving.get(str(row["album_key"]), ()), *(
-                path for path in row["live_paths"] if path not in stale_paths and not path.startswith(left))]
+            """Only their folders count, so songs changed where the album already is need not be sorted into albums."""
+            staying = [path for path in row["live_paths"] if path not in stale_paths and not path.startswith(left)]
+            if folders <= {os.path.dirname(path) for path in staying}:
+                return staying
+            return [*arriving().get(str(row["album_key"]), ()), *staying]
 
         def library_roots() -> list[str]:
             with self._connect_to_database() as connection:

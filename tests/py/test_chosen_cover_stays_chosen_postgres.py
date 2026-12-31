@@ -506,6 +506,27 @@ def test_live_songs_that_arrive_in_an_album_leave_its_chosen_cover(chosen, selec
         ).fetchone()["songs"] == 2
 
 
+def test_live_songs_changed_where_they_are_are_not_sorted_into_albums_to_prove_the_cover(chosen, monkeypatch):
+    """A save of the album waits for this pass, so its proof builds albums only for a song from another folder."""
+    fixture, song = chosen
+    folder = Path(song["path"]).parent
+    (folder / "chosen.jpg").write_bytes(CHOSEN)
+    album = _choose(fixture, "older_choice", folder / "chosen.jpg")
+    built, build = [], fixture.adapter._build_albums
+    monkeypatch.setattr(fixture.adapter, "_build_albums", lambda *args: built.append(1) or build(*args))
+
+    def prove(*songs):
+        built.clear()
+        proofs = fixture.adapter._prove_covers_of_changed_files({str(entry["path"]): entry for entry in songs}, {})
+        assert [(key, proof.change) for key, proof in proofs.items()] == [(album["id"], None)]
+        return len(built)
+
+    beside = {**song, "path": str(folder / "02.flac"), "title": "02", "track_number": 2}
+    assert prove({**song, "title": "Changed"}, beside) == 0
+    elsewhere = {**beside, "path": str(folder.with_name("Arriving") / "02.flac")}
+    assert prove(song, elsewhere) == 1
+
+
 _ORDERED = {"selected_covers_revision": 1,
             "selected_covers": [{"selection_id": "a", "kind": "local", "path": "N:/Generated/cover.jpg"}]}
 _REMOTE = {"selection_id": "b", "kind": "remote", "url": "https://example.test/cover.jpg"}

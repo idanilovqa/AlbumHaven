@@ -199,8 +199,10 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
           await page.waitForTimeout(1000);
           const from = await counts();
           const measured = await measureInteractionToPaint(page, come, () => utilityEditsQueueActions.waitForFirstChanges());
+          // parity-check: allow-read-only-measurement-evaluate -- run-only, how many rows are mounted
+          const rows = await page.evaluate(() => document.querySelectorAll('[data-edits-queue-row]').length);
           print(`${name}, ${visit}`, { ms: Math.round(measured.durationMs), longestTaskMs: measured.maxLongTaskMs,
-            longFrames: measured.longFrames, page: since(from, await counts()), rows: await page.locator('[data-edits-queue-row]').count() });
+            longFrames: measured.longFrames, page: since(from, await counts()), rows });
           await page.waitForTimeout(1000);
         }
       } catch (error) {

@@ -25,6 +25,11 @@ IN_LISTS = "the list closed while scrolled down"
 STRIP = "a strip that scrolls sideways"
 
 
+def plain(line):
+    # The console of the hosted machine cannot write every sign a test runner prints.
+    return line[:400].encode("ascii", "replace").decode("ascii")
+
+
 def run(command, name, kept, limit=80, timeout=1500):
     try:
         done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
@@ -33,7 +38,7 @@ def run(command, name, kept, limit=80, timeout=1500):
         code, text = "timeout", ""
     print(f"[edits-queue-run] {name}: exit {code}")
     for line in [line for line in text.splitlines() if re.search(kept, line)][:limit]:
-        print(f"[edits-queue-run]   {line[:400]}")
+        print(f"[edits-queue-run]   {plain(line)}")
     return code, text
 
 
@@ -80,6 +85,7 @@ def test_print_the_results(capsys):
     with capsys.disabled():
         print()
         UNEXPECTED.clear()
+        BEFORE.joinpath("unexpected.json").write_text(json.dumps(["the checks did not run to their end"]), encoding="utf-8")
         node(list(dict.fromkeys(named)), "new code, all files that name a changed file", ["a rare edition says what makes it rare"])
         component("new code, every component test of the queue")
         component("new code, the other tests of the shared list", specs=LIST_SPECS)

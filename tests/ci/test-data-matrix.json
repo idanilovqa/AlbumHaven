@@ -120663,5 +120663,20 @@
       "poll-and-locator-state-look-per-frame-and-topass-is-refused"
     ],
     "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/slowMeasure.spec.js",
+    "case": "a slow measure names the page's own long task or the test's own pause, whichever held it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "slow-measure-names-what-held-it"
+    ],
+    "ownerApproval": "approved"
   }
 ]

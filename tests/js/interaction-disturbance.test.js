@@ -114,7 +114,7 @@ test('a forced collection\'s end is noted in one place, and a helper-timed clock
   assert.deepEqual([record.checkpoints[0].key, record.checkpoints[0].timingMs], ['tree-selection', 83.4]);
   assert.ok(record.checkpoints[0].collectionEndedBeforeStartAtMostMs < 500);
   assert.deepEqual(disturbance.drainClockDisturbances(), {
-    forcedCollections: 0, clocks: [], checkpoints: [], imageResponses: { seen: 0, bodiesRead: 0, bodyReadMs: 0 },
+    forcedCollections: 0, clocks: [], checkpoints: [], imageResponses: { seen: 0, bodiesRead: 0, bodyReadMs: 0 }, slowMeasures: [],
   }, 'a drain starts the next test empty');
   assert.equal(disturbance.lastForcedCollectionEndedAtMs(), null);
 });
@@ -244,4 +244,121 @@ test('a case that checks no cover bytes reads none, and says so when asked for t
     assert.match(spec, /test\.use\(\{ (?:longTaskEvidence: false, )?readsCoverBytes: false \}\);/u, name);
     assert.doesNotMatch(spec, /read(?:DisplayedImage|RemoteCandidate|LocalCoverCard)Evidence/u, name);
   }
+});
+
+// A measure over its target says what the page, the processors and the test's own process did in its time.
+function watchedClock() {
+  let at = 1000;
+  let cpu = [{ busy: 0, idle: 0 }, { busy: 0, idle: 0 }];
+  let used = 0;
+  return {
+    now: () => at,
+    cpus: () => cpu.map(({ busy, idle }) => ({ times: { user: busy, nice: 0, sys: 0, irq: 0, idle } })),
+    usage: () => ({ user: used * 1000, system: 0 }),
+    pass(ms, { busyShare = 0, computed = 0 } = {}) {
+      at += ms;
+      cpu = cpu.map(({ busy, idle }) => ({ busy: busy + ms * busyShare, idle: idle + ms * (1 - busyShare) }));
+      used += computed;
+    },
+  };
+}
+
+test('the watch gives a window its share of busy processors and the longest pause of the test\'s own process', async () => {
+  const { startMomentWatch } = await helper;
+  const clock = watchedClock();
+  const watch = startMomentWatch(clock);
+  try {
+    for (let i = 0; i < 10; i += 1) { clock.pass(20, { busyShare: 0.25 }); watch.tick(); } // until 1,200
+    clock.pass(150, { busyShare: 1, computed: 30 });
+    watch.tick(); // 130 late, until 1,350
+    for (let i = 0; i < 10; i += 1) { clock.pass(20); watch.tick(); } // until 1,550
+    assert.deepEqual(watch.during({ startedAtMs: 1220, endedAtMs: 1340 }), {
+      processors: 2, busyPercent: 100, busyOverMs: 150, testPauseMs: 130, testPauseStartAfterStartMs: 0, testComputedMs: 30,
+    });
+    const quiet = watch.during({ startedAtMs: 1100, endedAtMs: 1200 });
+    assert.deepEqual([quiet.busyPercent, quiet.testPauseMs, quiet.testPauseStartAfterStartMs, quiet.testComputedMs], [25, 0, null, null]);
+    // A pause whose tick is still owed when the window is read counts too.
+    clock.pass(200, { busyShare: 0.5 });
+    assert.equal(watch.during({ startedAtMs: 1560, endedAtMs: 1740 }).testPauseMs, 180);
+  } finally {
+    watch.stop();
+  }
+});
+
+test('each measure over its target gets a line, at its limit or far below it, and one within its target gets none', async (t) => {
+  const { noteTimingCheckpoint, resetClockDisturbances, startMomentWatch, drainClockDisturbances, writeSlowMeasures } = await helper;
+  const { startClock, stopClock, takeEndedClocks } = await import('../e2e/helpers/clockScope.js');
+  let at = 5000;
+  t.mock.method(performance, 'now', () => at);
+  takeEndedClocks();
+  resetClockDisturbances();
+  const watch = startMomentWatch({ now: () => at, cpus: () => [], usage: () => ({ user: 0, system: 0 }) });
+  t.after(watch.stop);
+  const timed = async (ms) => { startClock(); at += ms; await stopClock(); };
+  await timed(300); // 5,000 to 5,300
+  noteTimingCheckpoint('chip-ready', 300);
+  at += 700;
+  await timed(1000); // 6,000 to 7,000
+  at += 400;
+  noteTimingCheckpoint('search-selection', 600); // read by hand inside that clock
+  at += 600;
+  await timed(90);
+  noteTimingCheckpoint('close', 90);
+
+  const lines = [];
+  let reads = 0;
+  // The page's clock is 1,000 ms behind the test's.
+  const page = { evaluate: async () => { reads += 1; return { now: at - 1000, longTasks: [{ startTime: 4100, duration: 80 }, { startTime: 5500, duration: 120 }] }; } };
+  const row = (metricId, checkpointKey, actual, targetMaximum) => ({ metricId, checkpointKey, actual, targetMaximum, hardCeiling: 1200, units: 'ms' });
+  const written = await writeSlowMeasures(page, [
+    row('family.chipMs', 'chip-ready', 300, 200),
+    row('family.searchMs', 'search-selection', 600, 500),
+    row('family.closeMs', 'close', 90, 100),
+    row('family.equalMs', 'close', 100, 100),
+    row('family.elsewhereMs', 'never-noted', 777, 500),
+    { metricId: 'family.memoryBytes', actual: 9, targetMaximum: 1, units: 'bytes' },
+  ], (line) => lines.push(line));
+
+  assert.equal(reads, 1, 'the page is read once');
+  assert.deepEqual(written.map((entry) => entry.metricId), ['family.chipMs', 'family.searchMs', 'family.elsewhereMs']);
+  assert.deepEqual(lines, written.map((entry) => `[slow-measure] ${JSON.stringify(entry)}`));
+  const [chip, search, elsewhere] = written;
+  assert.deepEqual([chip.actualMs, chip.targetMs, chip.limitMs, chip.placedBy, chip.lookedOverMs], [300, 200, 1200, 'its clock', 300]);
+  assert.deepEqual([chip.longTasks, chip.longestTaskMs, chip.longestTaskStartAfterStartMs], [1, 80, 100]);
+  assert.deepEqual([search.placedBy, search.lookedOverMs, search.longTasks, search.longestTaskMs, search.longestTaskStartAfterStartMs], ['the clock around it', 1000, 1, 120, 500]);
+  // Without a place in time nothing is claimed of it.
+  assert.deepEqual(elsewhere, { metricId: 'family.elsewhereMs', actualMs: 777, targetMs: 500, limitMs: 1200, placedBy: null });
+  assert.deepEqual(drainClockDisturbances().slowMeasures, written, 'and the report carries them');
+  takeEndedClocks();
+});
+
+test('a run within its targets never touches the page, and a page that is gone costs no case its own result', async () => {
+  const { noteTimingCheckpoint, resetClockDisturbances, writeSlowMeasures } = await helper;
+  resetClockDisturbances();
+  const page = { evaluate: async () => { throw new Error('Target closed'); } };
+  assert.deepEqual(await writeSlowMeasures({ evaluate: () => assert.fail('read') }, [{ metricId: 'a.b', actual: 1, targetMaximum: 2, units: 'ms' }], () => {}), []);
+  noteTimingCheckpoint('open', 30);
+  const [entry] = await writeSlowMeasures(page, [{ metricId: 'a.b', key: 'open', actual: 30, targetMaximum: 2, units: 'ms' }], () => {});
+  assert.equal(entry.pageUnavailable, 'Target closed');
+  assert.equal(entry.longTasks, undefined);
+});
+
+test('a page opened during the measure, or whose record is full, says what it cannot show', async () => {
+  const { noteTimingCheckpoint, resetClockDisturbances, writeSlowMeasures } = await helper;
+  resetClockDisturbances();
+  await new Promise((resolve) => { setTimeout(resolve, 60); });
+  noteTimingCheckpoint('first-page', 50);
+  const page = { evaluate: async () => ({ now: 20, longTasks: Array.from({ length: 200 }, () => ({ startTime: 1, duration: 60 })) }) };
+  const [entry] = await writeSlowMeasures(page, [{ metricId: 'a.b', key: 'first-page', actual: 50, targetMaximum: 2, units: 'ms' }], () => {});
+  assert.ok(entry.pageBeganAfterStartMs > 0);
+  assert.equal(entry.longTaskRecordFull, true);
+});
+
+test('the synthetic reports write the lines after the case, before anything of its page is gone', () => {
+  const fixtures = read('tests/e2e/support/performanceFixtures.js');
+  assert.match(fixtures, /recordMeasuredTiming\(budget, key, timingMs\) \{\n\s+noteTimingCheckpoint\(key, timingMs\);/u);
+  const lines = fixtures.indexOf('await writeSlowMeasures(page, [');
+  assert.ok(lines > fixtures.indexOf('timingsBeforeFailure: [...measuredTimings.values()]') && lines < fixtures.indexOf('buildSummaryCards(recorder.checkpoints, metricsPayload)'));
+  assert.match(fixtures, /resetClockDisturbances\(\);\n\s+const watch = startMomentWatch\(\);/u);
+  assert.match(fixtures, /\} finally \{\n\s+watch\.stop\(\);/u);
 });

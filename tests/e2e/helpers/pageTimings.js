@@ -4,9 +4,11 @@
 
 // A browser keeps 250 requests unless the page asks for more.
 const PAGE_REQUEST_RECORD_SIZE = 250;
+// And its first 200 long tasks.
+export const PAGE_LONG_TASK_RECORD_SIZE = 200;
 
 // Runs in the page. Long tasks are only handed to an observer, in a task of their own: one short turn collects them.
-async function readPageTimings() {
+export async function readPageTimings() {
   const longTasks = await new Promise((resolve) => {
     const found = [];
     let observer = null;

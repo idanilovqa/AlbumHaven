@@ -906,6 +906,7 @@ test('timings noted before a failure reach the report apart from a completed cas
   const run = async (body) => {
     const published = [];
     const fixture = vm.runInNewContext(`(${source})`, {
+      noteTimingCheckpoint: () => {}, writeSlowMeasures: async () => [],
       evaluateTimingBudget,
       sampleMemoryPoint: async () => ({}),
       createPerformanceCheckpointRecorder: () => ({ checkpoints: [], recordTimingCheckpoint: () => {}, recordTextCheckpoint: () => {} }),
@@ -960,6 +961,7 @@ test('a reported time becomes a judged row of its report as the case completes',
     const published = [];
     const checkpoints = [];
     const fixture = vm.runInNewContext(`(${source})`, {
+      writeSlowMeasures: async () => [],
       evaluateTimingBudget, expectTimingBudget, expect: { soft: judge }, noteTimingCheckpoint: () => {}, sampleMemoryPoint: async () => ({}),
       performanceTimingBudget: (metricId) => ({ metricId, contractName: 'ci', targetMaximum: 100, graceMs: 50, hardCeiling: 150 }),
       createPerformanceCheckpointRecorder: () => ({ checkpoints, recordTimingCheckpoint: (entry) => checkpoints.push(entry) }),

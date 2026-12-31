@@ -1,7 +1,11 @@
 // What else was going on while one timed interaction ran: a diagnosis, never a measure. It starts no clock and
 // ends none, and nothing here is judged; the record says whether a slow interaction met a long task of the page's
 // own main thread, or work the test itself was doing at that moment.
+import os from 'node:os';
 import { performance } from 'node:perf_hooks';
+
+import { endedClocksSoFar } from './clockScope.js';
+import { PAGE_LONG_TASK_RECORD_SIZE, readPageTimings } from './pageTimings.js';
 
 // Listens for the page's long main-thread tasks (50 ms and longer). Call it before the interaction's own start.
 export async function startMainThreadTaskWatch(page) {
@@ -75,7 +79,10 @@ export async function readInteractionDisturbance(watch, window) {
 // The forced garbage collections of one test and the clocks timed around them. Kept in the test's own process and
 // written with its report (rawMetrics.clockDisturbances); nothing here is judged, and noting takes no page call.
 const noImageResponses = () => ({ seen: 0, bodiesRead: 0, bodyReadMs: 0 });
-const disturbances = { lastCollectionEndedAtMs: null, forcedCollections: 0, clocks: [], checkpoints: [], imageResponses: noImageResponses() };
+const disturbances = {
+  lastCollectionEndedAtMs: null, forcedCollections: 0, clocks: [], checkpoints: [], imageResponses: noImageResponses(),
+  places: [], slowMeasures: [],
+};
 // A test without a performance report never drains its list: it is kept short instead of growing with the run.
 const KEPT_NOTES = 2000;
 const keep = (list, note) => {
@@ -105,6 +112,7 @@ export function noteMeasuredClock(clock) {
 // end to this moment, less the value, is the most the collection can have ended before that start (it is less by
 // whatever passed between the clock's end and this call, and negative when a collection ran after the start).
 export function noteTimingCheckpoint(key, timingMs) {
+  keep(disturbances.places, { key, timingMs, ...placeOfNote(timingMs) });
   const sinceMs = sinceForcedCollectionEndMs();
   keep(disturbances.checkpoints, {
     key,
@@ -126,12 +134,145 @@ export function noteImageBodyRead(durationMs) {
 export function resetClockDisturbances() {
   Object.assign(disturbances, {
     lastCollectionEndedAtMs: null, forcedCollections: 0, clocks: [], checkpoints: [], imageResponses: noImageResponses(),
+    places: [], slowMeasures: [],
   });
 }
 
 // The test's list, for its report; the next test starts empty.
 export function drainClockDisturbances() {
-  const { forcedCollections, clocks, checkpoints, imageResponses } = disturbances;
+  const { forcedCollections, clocks, checkpoints, imageResponses, slowMeasures } = disturbances;
   resetClockDisturbances();
-  return { forcedCollections, clocks, checkpoints, imageResponses };
+  return { forcedCollections, clocks, checkpoints, imageResponses, slowMeasures };
+}
+
+// What the processors and the test's own process did all through a test, so that any stretch of it can be looked up
+// afterwards. It asks the page nothing. A tick is late by as long as this process computed or stood still.
+const TICK_MS = 20;
+const LATE_MS = 25;
+const PROCESSORS_EVERY_MS = 100;
+let currentWatch = null;
+
+export function startMomentWatch({ now = () => performance.now(), cpus = os.cpus, usage = process.cpuUsage } = {}) {
+  const readProcessors = () => {
+    const times = cpus().map((processor) => processor.times);
+    const idle = times.reduce((sum, each) => sum + each.idle, 0);
+    const busy = times.reduce((sum, each) => sum + each.user + each.nice + each.sys + each.irq, 0);
+    return { at: now(), processors: times.length, busy, all: busy + idle };
+  };
+  const readings = [readProcessors()];
+  const pauses = [];
+  let last = now();
+  let used = usage();
+  const tick = () => {
+    const at = now();
+    const spent = usage();
+    const lateMs = at - last - TICK_MS;
+    if (lateMs >= LATE_MS) {
+      pauses.push({ from: at - lateMs, to: at, computedMs: (spent.user + spent.system - used.user - used.system) / 1000 });
+    }
+    last = at;
+    used = spent;
+    if (at - readings.at(-1).at >= PROCESSORS_EVERY_MS) readings.push(readProcessors());
+  };
+  const timer = setInterval(tick, TICK_MS);
+  timer.unref();
+  const watch = {
+    tick,
+    during({ startedAtMs, endedAtMs }) {
+      tick(); // a pause still under way counts
+      if (readings.at(-1).at < endedAtMs) readings.push(readProcessors());
+      // The readings around the stretch: it is known no finer than they lie apart.
+      const before = readings.findLast((reading) => reading.at <= startedAtMs) || readings[0];
+      const after = readings.find((reading) => reading.at >= endedAtMs) || readings.at(-1);
+      const all = after.all - before.all;
+      const longest = pauses.filter((pause) => overlaps(pause.from, pause.to, { startMs: startedAtMs, endMs: endedAtMs }))
+        .reduce((best, pause) => (best && best.to - best.from >= pause.to - pause.from ? best : pause), null);
+      return {
+        processors: after.processors,
+        busyPercent: all > 0 ? Math.round(100 * (after.busy - before.busy) / all) : null,
+        busyOverMs: round(after.at - before.at),
+        testPauseMs: longest ? round(longest.to - longest.from) : 0,
+        testPauseStartAfterStartMs: longest ? round(longest.from - startedAtMs) : null,
+        testComputedMs: longest ? round(longest.computedMs) : null,
+      };
+    },
+    stop() {
+      clearInterval(timer);
+      if (currentWatch === watch) currentWatch = null;
+    },
+  };
+  currentWatch = watch;
+  return watch;
+}
+
+// When a measure ran. Its clock is the last one that took as long as its value. A value read inside a longer clock, or by
+// the page, gets that whole clock, for where in it the value lies is not known; one without a clock, the time before its note.
+const clockOf = (timingMs) => endedClocksSoFar().filter((clock) => Math.abs(clock.endedAtMs - clock.startedAtMs - timingMs) <= 2);
+
+function placeOfNote(timingMs) {
+  if (!Number.isFinite(timingMs)) return { placedBy: null };
+  const own = clockOf(timingMs).at(-1);
+  if (own) return { startedAtMs: own.startedAtMs, endedAtMs: own.endedAtMs, placedBy: 'its clock' };
+  const notedAtMs = performance.now();
+  const around = endedClocksSoFar().at(-1);
+  if (!(around?.endedAtMs > notedAtMs - timingMs)) return { startedAtMs: notedAtMs - timingMs, endedAtMs: notedAtMs, placedBy: 'its note' };
+  const startedAtMs = Math.min(around.startedAtMs, around.endedAtMs - timingMs);
+  return { startedAtMs, endedAtMs: around.endedAtMs, placedBy: 'the clock around it' };
+}
+
+function placeOfRow({ checkpointKey, key, metricId, actual }) {
+  const names = [checkpointKey, key, metricId].filter(Boolean);
+  const noted = disturbances.places.findLast((place) => names.includes(place.key) && Math.abs(place.timingMs - actual) < 1);
+  if (noted) return noted;
+  // A row noted nowhere has a place only if one clock alone can be meant.
+  const [clock, another] = clockOf(actual);
+  return clock && !another ? { startedAtMs: clock.startedAtMs, endedAtMs: clock.endedAtMs, placedBy: 'its clock' } : { placedBy: null };
+}
+
+// The page's long tasks from its own record, read once after the case: no listener runs while anything is timed.
+async function readKeptLongTasks(page) {
+  try {
+    // parity-check: allow-read-only-measurement-evaluate -- reads the page's own performance record after the case
+    const { now, longTasks } = await page.evaluate(readPageTimings);
+    return {
+      pageNowMs: now, testNowMs: performance.now(), supported: longTasks !== null,
+      tasks: (longTasks || []).map(({ startTime, duration }) => ({ startMs: startTime, durationMs: duration })),
+    };
+  } catch (error) {
+    return { unavailable: error.message };
+  }
+}
+
+function pageDuring(seen, { startedAtMs, endedAtMs }) {
+  if (seen.unavailable) return { pageUnavailable: seen.unavailable };
+  const { longTasksSupported, longTasks, longestTaskMs, longestTaskStartAfterStartMs } = interactionDisturbance({ seen, startedAtMs, endedAtMs });
+  // A page opened during the measure knows nothing of the time before it, and a full record nothing of what came later.
+  const pageBeganAfterStartMs = round(seen.testNowMs - seen.pageNowMs - startedAtMs);
+  return {
+    ...(longTasksSupported ? { longTasks, longestTaskMs, longestTaskStartAfterStartMs } : { longTasks: null }),
+    ...(pageBeganAfterStartMs > 0 ? { pageBeganAfterStartMs } : {}),
+    ...(seen.tasks.length >= PAGE_LONG_TASK_RECORD_SIZE ? { longTaskRecordFull: true } : {}),
+  };
+}
+
+// One line, in the log and in the report, for each judged time of a case that is over its target, whether or not it is
+// within its limit. `rows` are the report's own. It judges nothing, and within the targets it does not touch the page.
+export async function writeSlowMeasures(page, rows, log = console.log) {
+  const slow = rows.filter((row) => row.units === 'ms' && row.actual > row.targetMaximum);
+  if (!slow.length) return [];
+  const seen = await readKeptLongTasks(page);
+  disturbances.slowMeasures = slow.map((row) => {
+    const { startedAtMs, endedAtMs, placedBy } = placeOfRow(row);
+    return {
+      metricId: row.metricId || row.key,
+      actualMs: round(row.actual), targetMs: row.targetMaximum, limitMs: row.hardCeiling, placedBy,
+      ...(placedBy ? {
+        lookedOverMs: round(endedAtMs - startedAtMs),
+        ...pageDuring(seen, { startedAtMs, endedAtMs }),
+        ...currentWatch?.during({ startedAtMs, endedAtMs }),
+      } : {}),
+    };
+  });
+  for (const entry of disturbances.slowMeasures) log(`[slow-measure] ${JSON.stringify(entry)}`);
+  return disturbances.slowMeasures;
 }

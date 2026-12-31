@@ -7,7 +7,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 const clocks = new AsyncLocalStorage();
 
 // `missedAt` is the start of the last look that failed, in any of the clock's waits.
-const newClock = () => ({ at: callerOfClock(), running: true, verdicts: [], waits: [], missedAt: null });
+const newClock = () => ({
+  at: callerOfClock(), startedAtMs: performance.now(), running: true, verdicts: [], waits: [], missedAt: null,
+});
 
 // The spec line that started a clock, as `file:line`.
 function callerOfClock() {
@@ -20,9 +22,13 @@ function callerOfClock() {
 // most: the page can have been ready since the last look that failed. Whatever else the clock did after that look is in
 // it too, the start of Playwright's verdict among it. It is null when no look failed: the looks then say nothing.
 let endedClocks = [];
-function noteEnd({ at, waits, missedAt }) {
-  endedClocks.push({ at, latestMs: missedAt === null ? null : performance.now() - missedAt, waits });
+function noteEnd({ at, startedAtMs, waits, missedAt }) {
+  const endedAtMs = performance.now();
+  endedClocks.push({ at, startedAtMs, endedAtMs, latestMs: missedAt === null ? null : endedAtMs - missedAt, waits });
 }
+
+// The same clocks, left for the report: what else ran during a measure is looked up by its clock's own times.
+export const endedClocksSoFar = () => endedClocks;
 
 export function takeEndedClocks() {
   const taken = endedClocks;

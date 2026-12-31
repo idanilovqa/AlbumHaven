@@ -341,6 +341,22 @@ def _log_skipped_cue_source(source_identity: str, reason: object) -> None:
     _LOGGER.warning("CUE source skipped: %s (%s)", source_identity or "unnamed CUE source", reason)
 
 
+_ACTIVE_CUE_SHEETS_SQL = """
+    /* cue_active_sheets */
+    select coalesce(nullif(root.metadata ->> 'root_id', ''), root.id::text) as root_id,
+           program.source_kind, program.source_identity, program.revision_sha256,
+           program.source_status = 'offline' as is_offline
+    from app.bootstrap_owners owner
+    join library.libraries lib
+      on lib.owner_account_id = owner.account_id
+     and lib.name = 'Local Library' and lib.library_kind = 'local'
+    join library.library_roots root on root.library_id = lib.id and root.is_active is true
+    join library.cue_programs program
+      on program.library_id = lib.id and program.library_root_id = root.id and program.is_active is true
+    where owner.owner_key = 'local-bootstrap-owner'
+"""
+
+
 # A CUE track belongs to the album of the image it plays, so a sheet whose image has no album cannot persist.
 CUE_AUDIO_WITHOUT_ALBUM = "The audio file this CUE sheet plays has no album in the library."
 
@@ -1108,9 +1124,37 @@ class PostgresScanCacheAdapter:
         new = tuple(track_id for track_id in persisted_ids if track_id not in set(preserved))
         return CueReconciliationResult(tuple(sorted(preserved)), tuple(sorted(new)), retired_ids, revision)
 
+    def load_active_cue_sheets(self) -> dict[tuple[str, str, str], tuple[str, bool]]:
+        """The active CUE sheets by root, kind and place: each one's revision, and whether its file is missing."""
+        with self._connect_to_database() as connection:
+            rows = connection.execute(_ACTIVE_CUE_SHEETS_SQL).fetchall()
+        return {
+            (str(row["root_id"]), str(row["source_kind"]), str(row["source_identity"])):
+                (str(row["revision_sha256"]), bool(row["is_offline"]))
+            for row in map(_row_mapping, rows)
+        }
+
+    def _cue_sheet_under_lock(self, connection, prepared: tuple) -> tuple[str, bool] | None:
+        """One sheet as ``load_active_cue_sheets`` gives it, or None without an active one. Takes the publication
+        lock, so the answer holds until the caller's transaction ends."""
+        root_id, _program, source_kind, source_identity, *_rest = prepared
+        connection.execute(_inventory_publication_advisory_lock_sql(caller="cue"))
+        row = _row_mapping(_first_row(connection.execute(_ACTIVE_CUE_SHEETS_SQL + """
+              and coalesce(nullif(root.metadata ->> 'root_id', ''), root.id::text) = %(root_id)s
+              and program.source_kind = %(source_kind)s and program.source_identity = %(source_identity)s
+        """, {
+            "root_id": root_id, "source_kind": source_kind, "source_identity": source_identity,
+        })))
+        return (str(row["revision_sha256"]), bool(row["is_offline"])) if row else None
+
     def reconcile_cue_sources(
         self, *, root_id: str, candidates: tuple[object, ...], changed_paths: tuple[str, ...] = (),
+        known_sheets: Mapping[tuple[str, str, str], tuple[str, bool] | None] | None = None,
+        read_again: Callable[[object], tuple[object, ...]] | None = None,
     ) -> tuple[CueReconciliationResult, ...]:
+        """Store CUE sheets read from their files. A scan stores its sheets long after reading them, so it passes the
+        sheets it knew before: one stored, removed or gone offline since then is read once more, and left as it is
+        when it changed yet again. The next scan settles that one."""
         prepared = []
         for candidate in candidates:
             try:
@@ -1118,6 +1162,7 @@ class PostgresScanCacheAdapter:
             except ValueError as error:
                 _log_skipped_cue_source(str(getattr(candidate, "source_identity", "") or ""), error)
         written: list[CueReconciliationResult] = []
+        changed_meanwhile: dict[tuple[str, str, str], tuple[str, bool] | None] = {}
         if prepared:
             # One connection writes every program, each in its own transaction. One CUE that cannot be persisted
             # (its audio not indexed in this pass, say) is rolled back and logged; it never fails the pass
@@ -1125,10 +1170,33 @@ class PostgresScanCacheAdapter:
             with self._connect_to_database() as connection:
                 for item in prepared:
                     try:
+                        if known_sheets is not None:
+                            sheet = (item[0], item[2], item[3])
+                            stored = self._cue_sheet_under_lock(connection, item)
+                            # An embedded sheet gets no second look, and storing one of two copies of a sheet
+                            # switches the other off: without an active version it is stored as read.
+                            if stored not in (known_sheets.get(sheet), (item[5], False)) and (
+                                stored is not None or item[2] == "external"
+                            ):
+                                connection.rollback()
+                                changed_meanwhile[sheet] = stored
+                                continue
                         written.append(self._write_cue_program_revision(connection, item))
                     except ValueError as error:
                         connection.rollback()
                         _log_skipped_cue_source(item[3], error)
+        if changed_meanwhile and read_again is None:
+            _LOGGER.info("CUE sheets changed again while the scan stored them; left for the next scan: %d",
+                         len(changed_meanwhile))
+        elif changed_meanwhile:
+            written.extend(self.reconcile_cue_sources(
+                root_id=root_id, known_sheets=changed_meanwhile,
+                candidates=tuple(
+                    current for candidate in candidates
+                    if (str(root_id).strip(), candidate.source_kind, candidate.source_identity) in changed_meanwhile
+                    for current in read_again(candidate)
+                ),
+            ))
         results = tuple(written)
         missing_paths = sorted({
             str(Path(path).resolve(strict=False))

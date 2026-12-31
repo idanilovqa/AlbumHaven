@@ -1,7 +1,7 @@
 // FTC-GALLERY-STARTUP-009 (owner 2026-12-09: "Why is message unable to load library and reload button is
 // still there on the load? How many times I have to ask you to remove them?"). During a normal load only
-// the progress bar shows. A load while the server restarts may say Offline or Server unavailable instead
-// of the bar (or the device copy may finish it at once), and resumes by itself once the server is back.
+// the progress bar shows. A load while the server restarts may say "Can't connect to the server" with Retry
+// (owner 2026-12-22) instead of the bar (or the device copy may finish it at once), and resumes by itself once the server is back.
 // No frame ever shows "Unable to load the library" or a Reload button; after the restart the gallery
 // works: an artist picked in the tree shows its albums with covers. The case stops and starts its own
 // app process.
@@ -13,7 +13,7 @@ import { LIBRARY_PATH, primeCopy } from '../helpers/instantReturnHelpers.js';
 test.use({ serviceWorkers: 'allow' });
 
 const BROKEN_MESSAGE = /Unable to load the library/i;
-const APPROVED_OUTAGE_MESSAGE = /^(?:Server unavailable\.|You're offline\.)/;
+const APPROVED_OUTAGE_TITLE = "Can't connect to the server";
 // The server stays down this long after the load starts, then starts again.
 const SERVER_DOWN_MS = 4000;
 const RESTARTED_LOAD_TIMEOUT_MS = 180_000;
@@ -28,14 +28,14 @@ function expectOnlyTheBarOrAnOutage(samples) {
 }
 
 // Every sampled frame of the startup screen: never the broken text or Reload, only the approved outage
-// wording, and never a message beside the bar. A load the device copy answers may show no frame at all.
+// words with their Retry, and never a message beside the bar. A load the device copy answers may show no frame at all.
 function expectNoBrokenFrame(samples) {
   const shown = samples.filter((sample) => sample.overlayVisible);
   expect(shown.filter((sample) => BROKEN_MESSAGE.test(sample.failureMessage)), 'no frame says the load broke').toEqual([]);
   expect(shown.filter((sample) => sample.reloadVisible), 'no frame offers Reload').toEqual([]);
   expect(
-    shown.filter((sample) => sample.failureMessage && !APPROVED_OUTAGE_MESSAGE.test(sample.failureMessage)),
-    'any message is the approved Offline or Server unavailable wording',
+    shown.filter((sample) => sample.failureMessage && !(sample.failureTitle === APPROVED_OUTAGE_TITLE && sample.retryVisible)),
+    "any message is the approved Can't connect to the server, with Retry",
   ).toEqual([]);
   expect(shown.filter((sample) => sample.failureMessage && sample.barVisible), 'a message never shows beside the bar')
     .toEqual([]);

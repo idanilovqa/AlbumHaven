@@ -789,7 +789,8 @@
       "proof": "contract",
       "requestOwnership": {
         "allowed": [
-          "/app-copy/account"
+          "/app-copy/account",
+          "/health"
         ],
         "forbidden": []
       },
@@ -828,6 +829,28 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:app-copy.js#serverAnswers",
+      "action": "One /health request: in place of a repeated account check while the line shows, else at most one beside or after an account check",
+      "entrypoints": [
+        "js:music_app/static/js/app-copy.js#serverAnswers:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/app-copy.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/health"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:app-copy.js#setServerUnreachable",

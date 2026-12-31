@@ -37,6 +37,7 @@ const PLAIN_TIMES = {
     startedAt: 'an unmeasured load', firstVisibleDecodedStartedAt: 'the page asks its own frames; the browser\'s paint time is judged',
   },
   'notificationHistoryPerformance.spec.js': { notificationCoverLookupStartedAt: 'read inside a measured action' },
+  'searchShownGalleryClock.js': { readAt: 'runs in the page, once per frame: what the page\'s own clock spends on reading' },
 };
 
 const lineOf = (source, index) => source.slice(0, index).split('\n').length;

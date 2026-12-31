@@ -72,10 +72,14 @@ def test_connection_pool_prewarm_is_bounded_to_one_released_lease_per_warm_pool(
         (url, "playback"),
     ]
     assert [pool.options["max_size"] for pool in _FakePool.created] == [4, 8, 4, 4, 4, 8, 2, 4, 4, 4]
-    # Pools start cold; once one succeeded the request pools keep two connections and a save's pools one.
+    # Pools start cold; once one succeeded the request pools keep two connections, the session pool three
+    # and a save's other pools one.
     assert [pool.options["min_size"] for pool in _FakePool.created] == [0] * 10
-    assert [pool.min_size for pool in _FakePool.created] == [2, 2, 2, 2, 2, 1, 1, 1, 1, 1]
-    assert [pool.options["max_lifetime"] for pool in _FakePool.created] == [600] * 5 + [0] + [600] * 4
+    assert [pool.min_size for pool in _FakePool.created] == [2, 2, 2, 2, 2, 3, 1, 1, 1, 1]
+    # A save's own connections, at both depths, live longer: a new one plans the save's large statements again.
+    assert [pool.options["max_lifetime"] for pool in _FakePool.created] == (
+        [600] * 5 + [0] + [3600] * 2 + [600] * 2
+    )
     for pool in _FakePool.created:
         assert pool.options["max_waiting"] == 32
         assert pool.options["timeout"] == 30
@@ -587,6 +591,45 @@ def test_a_request_pool_keeps_its_warm_minimum_open_past_the_idle_timeout(driver
 
     assert {workload: pool.get_stats()["pool_size"] for workload, pool in pools.items()} == dict.fromkeys(pools, 2)
     assert len(_open_connections(driver)) == 8
+
+
+@pytest.mark.parametrize("minutes", [6, 30])
+def test_a_save_after_a_pause_finds_both_its_session_connections_open(driver, minutes):
+    """The job listener keeps one session connection for the app's whole life; a save holds two at once, its
+    media-write reservation's and its intent's lock, each taken on a thread of its own."""
+    stop, listening = threading.Event(), threading.Event()
+
+    def listen():
+        with postgres_connections.session_connection(_URL):
+            listening.set()
+            stop.wait(20)
+
+    def save():
+        with postgres_connections.session_connection(_URL):
+            borrower, outcome = _borrow_in_a_thread(lambda: postgres_connections.session_connection(_URL))
+            borrower.join(5)
+        assert not isinstance(outcome[0], Exception)
+
+    listener = threading.Thread(target=listen, daemon=True)
+    listener.start()
+    try:
+        assert listening.wait(5)
+        save()
+        pool = postgres_connections._pools[(_URL, "session")]
+        _wait_until(lambda: pool.get_stats()["pool_available"] >= 2)
+        # What the pool's own timer runs once per idle period; the pause passes without waiting for it.
+        for _period in range(minutes * 60 // postgres_connections._MAX_IDLE_SECONDS):
+            pool._shrink_pool()
+
+        assert pool.get_stats()["pool_available"] == 2
+        requests = pool.get_stats().get("requests_queued", 0)
+        with postgres_connections.session_connection(_URL):
+            borrower, _outcome = _borrow_in_a_thread(lambda: postgres_connections.session_connection(_URL))
+            borrower.join(5)
+            assert pool.get_stats().get("requests_queued", 0) == requests, "neither lease waited for a connection"
+    finally:
+        stop.set()
+        listener.join(5)
 
 
 def test_a_broken_idle_connection_is_replaced_and_its_replacement_warmed(driver, monkeypatch):

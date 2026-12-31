@@ -99,7 +99,7 @@ def test_an_approval_of_many_albums_held_changes(queue, capsys, albums):
         rows = [dict(row) for row in connection.execute(
             "select distinct on (album_key) library_id, album_key, field, disc_number, track_number, current_value, proposed_value"
             " from library.local_album_musicbrainz_correction_rows where mode = 'auto' and field = 'title' and album_key in"
-            " (select 'page::' || n from generate_series(1, 5500) n where n % 9 <> 0)"
+            " (select 'page::' || n from generate_series(1, 5500) n where n %% 9 <> 0)"
             " order by album_key, id limit %s", (albums,)).fetchall()]
     assert len(rows) == albums
     keys = [row["album_key"] for row in rows]

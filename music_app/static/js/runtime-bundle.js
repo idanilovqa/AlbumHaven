@@ -65972,6 +65972,9 @@ const editsQueueKindRows = (group) => editsQueueKindPages(group).flatMap((page) 
 const EDITS_QUEUE_FLAT_PAGE = 'flat:all';
 const editsQueueReadsFlat = () => editsQueue.view === 'flat' && editsQueue.flatReady && !editsQueue.query;
 const editsQueueFlatPage = () => (editsQueueReadsFlat() ? editsQueue.pages[EDITS_QUEUE_FLAT_PAGE] || null : null);
+
+
+const editsQueueFlatWaits = () => editsQueueReadsFlat() && !editsQueueFlatPage();
 const editsQueueDeviceRows = () => (editsQueue.sections[EDITS_QUEUE_DEVICE] || [])
   .flatMap((group) => editsQueue.pages[`${EDITS_QUEUE_DEVICE}:${group.kind}`]?.rows || []);
 
@@ -66553,12 +66556,15 @@ function holdEditsQueueUnreadRooms() {
 }
 
 
+const buildEditsQueueLoadingHtml = (kind, room = 0) => `<div class="utility-empty-state" data-edits-queue-kind-loading${
+  editsQueueShowsUnreadable(kind) ? ' hidden' : ''}${room ? ` style="min-height: ${room}px"` : ''}>${EDITS_QUEUE_LOADING_TEXT}</div>`;
+
+
 function buildEditsQueueKindTableHtml(group) {
   const room = editsQueueKindRoom(group);
   const body = editsQueueKindPages(group).length ? buildEditsQueueTableHtml(`edits-queue-${group.kind}`,
     MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueOnlySelected(editsQueueShownRows(editsQueueKindRows(group))))
-    : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueShowsUnreadable(group.kind) ? ' hidden' : ''}${
-      room ? ` style="min-height: ${room}px"` : ''}>${EDITS_QUEUE_LOADING_TEXT}</div>`;
+    : buildEditsQueueLoadingHtml(group.kind, room);
   return `<div data-edits-queue-kind-body="${escapeHtml(group.kind)}">${body}${buildEditsQueueUnreadableSlotHtml(group.kind)}</div>`;
 }
 
@@ -66652,7 +66658,7 @@ function editsQueueFlatRows() {
 }
 
 
-const editsQueueFlatCount = (rows) => (editsQueueFlatPage() && !editsQueue.onlySelected
+const editsQueueFlatCount = (rows) => (editsQueueReadsFlat() && !editsQueue.onlySelected
   ? (editsQueue.kinds || []).reduce((sum, group) => sum + group.rows, 0) : rows.length);
 
 const editsQueueChangeCount = (count) => `${count} change${count === 1 ? '' : 's'}`;
@@ -66660,8 +66666,10 @@ const editsQueueChangeCount = (count) => `${count} change${count === 1 ? '' : 's
 function buildEditsQueueFlatHtml() {
   const rows = editsQueueFlatRows();
   return `<div class="utility-detail-meta" data-edits-queue-flat-count>${editsQueueChangeCount(editsQueueFlatCount(rows))}</div>`
-    + buildEditsQueueTableHtml('edits-queue-flat', 'Changes', rows) + buildEditsQueueUnreadableSlotHtml('flat');
+    + (editsQueueFlatWaits() ? buildEditsQueueLoadingHtml('flat') : buildEditsQueueFlatTableHtml(rows)) + buildEditsQueueUnreadableSlotHtml('flat');
 }
+
+const buildEditsQueueFlatTableHtml = (rows) => buildEditsQueueTableHtml('edits-queue-flat', 'Changes', rows);
 
 
 const editsQueueKindCount = (group) => `${group.albums === null ? '' : `${group.albums} ${group.kind === 'loose_track' ? 'track' : 'album'}${
@@ -67311,6 +67319,16 @@ function renderEditsQueueKind(kind, { ahead = false, reached = false } = {}) {
   }
   const group = editsQueueGroup(kind);
   const api = editsQueueVirtualList();
+  const flatLoading = key === 'flat' && api ? detail?.querySelector?.('.edits-queue-tables > [data-edits-queue-kind-loading]') : null;
+  if (flatLoading) {
+
+    if (editsQueueFlatWaits()) return;
+    flatLoading.outerHTML = buildEditsQueueFlatTableHtml([]);
+    mountEditsQueueList('flat');
+    editsQueue.selection?.refreshRows();
+    flashEditsQueueFoundRow();
+    return;
+  }
   const slot = key === 'flat' || !group || !api ? null
     : detail?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(kind)}"]`);
   if (!slot) {
@@ -67591,9 +67609,10 @@ function setEditsQueueRowsSaving(saving) {
 }
 
 function applyEditsQueueCounts(payload) {
+  const shownBefore = editsQueue.query || editsQueue.pagesAskedWith !== editsQueueAskedWith() ? {} : editsQueue.pages;
+  const flatOfKinds = editsQueue.view === 'flat' && !editsQueueReadsFlat() && Object.keys(shownBefore).length > 0;
   applyEditsQueueSections(payload);
   editsQueue.settings = payload.settings || {};
-  const shownBefore = editsQueue.query || editsQueue.pagesAskedWith !== editsQueueAskedWith() ? {} : editsQueue.pages;
   editsQueue.pagesAskedWith = editsQueueAskedWith();
   editsQueue.pages = {};
   editsQueue.filled = new Set();
@@ -67613,6 +67632,11 @@ function applyEditsQueueCounts(payload) {
 
   const flat = shownBefore[EDITS_QUEUE_FLAT_PAGE];
   if (flat) editsQueue.pages[EDITS_QUEUE_FLAT_PAGE] = { rows: flat.rows, nextAfter: null, outdated: true };
+
+  else if (flatOfKinds && editsQueueReadsFlat()) {
+    const rows = Object.values(editsQueue.pages).flatMap((page) => page.rows).sort(compareEditsQueueFlat);
+    editsQueue.pages[EDITS_QUEUE_FLAT_PAGE] = { rows, nextAfter: null, outdated: true };
+  }
   applyEditsQueueUnsavedKind();
   applyEditsQueueWriteState(payload);
 }
@@ -68139,16 +68163,20 @@ async function fillEditsQueueFlat({ asked = false } = {}) {
         return;
       }
       page = { rows: joinEditsQueueRows(page.rows, next.rows), nextAfter: next.nextAfter };
-      if (page.nextAfter === null || !place || next.reached) break;
-    }
+      if (page.nextAfter !== null && place && !next.reached) continue;
 
-    const api = editsQueueVirtualList();
-    if (api?.barHeld?.(editsQueue.drawn?.tables)) {
-      await new Promise((released) => { api.afterBarReleased(released); });
-      if (!wanted()) {
-        filled.delete(key);
-        return;
+      const api = editsQueueVirtualList();
+      if (api?.barHeld?.(editsQueue.drawn?.tables)) {
+        await new Promise((released) => { api.afterBarReleased(released); });
+        if (!wanted()) {
+          filled.delete(key);
+          return;
+        }
       }
+
+      const albumKey = editsQueueFlatPlace()?.albumKey;
+      if (page.nextAfter === null || !albumKey || albumKey === place?.albumKey
+        || page.rows.some((row) => row.album_key === albumKey)) break;
     }
     const place = editsQueueFlatPlace();
     editsQueue.pages[key] = page;

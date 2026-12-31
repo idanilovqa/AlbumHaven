@@ -341,6 +341,10 @@ test('a run within its targets never touches the page, and a page that is gone c
   const [entry] = await writeSlowMeasures(page, [{ metricId: 'a.b', key: 'open', actual: 30, targetMaximum: 2, units: 'ms' }], () => {});
   assert.equal(entry.pageUnavailable, 'Target closed');
   assert.equal(entry.longTasks, undefined);
+  // Only the message's first line is written, and no more than 200 characters of it.
+  const wordy = { evaluate: async () => { throw new Error(`${'x'.repeat(300)}\nat a place`); } };
+  const [cut] = await writeSlowMeasures(wordy, [{ metricId: 'a.b', key: 'open', actual: 30, targetMaximum: 2, units: 'ms' }], () => {});
+  assert.equal(cut.pageUnavailable, 'x'.repeat(200));
 });
 
 test('a page opened during the measure, or whose record is full, says what it cannot show', async () => {

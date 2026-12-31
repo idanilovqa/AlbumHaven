@@ -239,7 +239,8 @@ async function readKeptLongTasks(page) {
       tasks: (longTasks || []).map(({ startTime, duration }) => ({ startMs: startTime, durationMs: duration })),
     };
   } catch (error) {
-    return { unavailable: error.message };
+    // Its first line, cut: the rest can carry addresses and file paths, and this goes into a log.
+    return { unavailable: String(error?.message || error).split(/\r?\n/u)[0].slice(0, 200) };
   }
 }
 

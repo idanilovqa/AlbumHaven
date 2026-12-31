@@ -106,10 +106,14 @@ def _watch_the_aliases() -> None:
         ms = round((perf_counter() - started) * 1000, 2)
         lock = _held.get(id(raw))
         plan = {}
-        if ms > 50 and recorded.asked:  # the call is over: its plan is asked for once more, unmeasured
+        # The app never lets the server keep this read's plan (prepare=False), so planning it again shows the one it had.
+        # A lock held here is held longer by explain_ms, to be taken off its hold.
+        if ms > 50 and recorded.asked:
+            asked = perf_counter()
             rows = connection.execute("explain " + recorded.asked[0], recorded.asked[1], prepare=False).fetchall()
             text = " ".join(str(next(iter(row.values()))) for row in rows)
-            plan = {"plan": re.findall(r"(?:Index (?:Only )?Scan using|Bitmap Index Scan on|Seq Scan on) \w+", text)}
+            plan = {"plan": re.findall(r"(?:Index (?:Only )?Scan using|Bitmap Index Scan on|Seq Scan on) \w+", text),
+                    "explain_ms": round((perf_counter() - asked) * 1000, 2)}
         _write(aliases=len(names), found=len(found), ms=ms, caller=sys._getframe(1).f_code.co_name,
                lock=None if lock is None else lock[2], **plan)
         return found

@@ -527,6 +527,21 @@ def test_live_songs_changed_where_they_are_are_not_sorted_into_albums_to_prove_t
     assert prove(song, elsewhere) == 1
 
 
+def test_live_a_song_retagged_into_the_album_where_it_lies_brings_its_folder(chosen):
+    """Its folder is not new to the album it leaves, but it is to the one whose chosen cover is looked for there."""
+    fixture, song = chosen
+    other = {**fixture.entry("Owner/Other/02.flac", album="Other Album"), "track_number": 2}
+    fixture.seed(song, other)
+    cover = Path(song["path"]).parent / "chosen.jpg"
+    cover.write_bytes(CHOSEN)
+    album = _choose(fixture, "older_choice", cover)
+    moved = shutil.move(cover, Path(other["path"]).with_name(cover.name))
+
+    retagged = {**other, "album": song["album"]}
+    proofs = fixture.adapter._prove_covers_of_changed_files({entry["path"]: entry for entry in (song, retagged)}, {})
+    assert proofs[album["id"]].change["cover_path"] == str(moved)
+
+
 _ORDERED = {"selected_covers_revision": 1,
             "selected_covers": [{"selection_id": "a", "kind": "local", "path": "N:/Generated/cover.jpg"}]}
 _REMOTE = {"selection_id": "b", "kind": "remote", "url": "https://example.test/cover.jpg"}

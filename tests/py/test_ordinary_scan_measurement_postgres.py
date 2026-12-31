@@ -223,14 +223,18 @@ class _User:
                            "ms": (time.perf_counter() - started) * 1000})
 
 
-def _wait_for_the_scan(page: _Page, after: int, seconds: float = 3600) -> float:
-    """Until the scan after generation ``after`` has ended; the moment it did."""
-    deadline = time.monotonic() + seconds
+def _wait_for_the_scan(page: _Page, finished_scans, before: int, seconds: float = 1200) -> float:
+    """Until the page shows no scan and the scan's job after the ``before`` earlier ones has ended; the moment the page
+    showed it. (The page's own scan counter stays at zero here: the worker counts its scans itself.)"""
+    deadline, shown_at = time.monotonic() + seconds, 0.0
     while time.monotonic() < deadline:
         status = page.status()
-        if status["scan_generation"] > after and not status["scan_in_progress"]:
-            assert status["scan_outcome"] == "completed", status["scan_outcome"]
-            return time.time()
+        shown_at = 0.0 if status["scan_in_progress"] else shown_at or time.time()
+        if shown_at:
+            states = finished_scans()
+            if len(states) > before:
+                assert states[-1] == "succeeded" and status["scan_outcome"] == "completed", (states[-1], status["scan_outcome"])
+                return shown_at
         time.sleep(0.25)
     raise AssertionError("the scan did not end")
 
@@ -280,18 +284,18 @@ def test_what_an_ordinary_scan_costs(monkeypatch, tmp_path, capsys):
         with isolatedPostgres._connect(setup_url) as connection:
             return connection.execute(sql, values).fetchall()
 
+    def finished_scans() -> list[str]:
+        return [row["state"] for row in stored(
+            "select state from ops.background_jobs where kind = 'library.scan' and finished_at is not null order by id")]
+
     during: dict[tuple[str, str], list[float]] = defaultdict(list)
     without: dict[str, list[float]] = defaultdict(list)
     scans, failures = [], []
     app = _App(tmp_path, runtime_url)
     try:
-        status = app.page.status()
-        if not status["scan_in_progress"] and not status["scan_generation"]:
-            time.sleep(20)
-            status = app.page.status()
-            if not status["scan_in_progress"] and not status["scan_generation"]:
-                app.page.json("POST", "/refresh-api", {"full_rescan": True})
-        _wait_for_the_scan(app.page, 0)
+        if not finished_scans() and not app.page.status()["scan_in_progress"]:
+            app.page.json("POST", "/refresh-api", {"full_rescan": True})
+        _wait_for_the_scan(app.page, finished_scans, 0)
         files = stored("select count(*) as n from library.local_track_files where not scan_cache_stale")[0]["n"]
         assert files == ALBUMS * SONGS, files
         say("the first scan has stored the library")
@@ -317,19 +321,19 @@ def test_what_an_ordinary_scan_costs(monkeypatch, tmp_path, capsys):
                               [(album, number) for album in chosen for number in range(1, songs + 1)]))
 
         def measure(name: str, used: bool, mark: str, expected: int) -> None:
-            generation = app.page.status()["scan_generation"]
+            before = len(finished_scans())
             now = user(len(scans)) if used else None
             started = time.time()
             app.page.json("POST", "/refresh-api", {})
             if now:
                 with now:
-                    ended = _wait_for_the_scan(app.page, generation)
+                    ended = _wait_for_the_scan(app.page, finished_scans, before)
                 failures.extend(now.failures)
                 for one in now.times:
                     if one["at"] <= ended:
                         during[name, one["kind"]].append(one["ms"])
             else:
-                ended = _wait_for_the_scan(app.page, generation)
+                ended = _wait_for_the_scan(app.page, finished_scans, before)
             found = stored("select count(*) as n from library.local_tracks where title = %s", mark)[0]["n"]
             assert found == expected, f"{name}: {found} changed songs stored, not {expected}"
             time.sleep(2)

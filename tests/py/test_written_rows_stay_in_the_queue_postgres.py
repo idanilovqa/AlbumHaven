@@ -14,6 +14,7 @@ from music_app.services import musicbrainz_corrections_postgres as corrections
 from music_app.services.musicbrainz_corrections import MusicBrainzCorrectionService
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from music_app.services.musicbrainz_history_undo import HistoryUndo
+from music_app.services.musicbrainz_rules_refresh import CAPITALS_REASON
 from tests.e2e.support import isolatedPostgres
 from tests.py.edits_queue_presses import KEYS, PRESSES, row_says
 from tests.py.test_edits_always_save_rows_postgres import (  # noqa: F401 (live fixture)
@@ -26,17 +27,29 @@ from tests.py.test_undone_field_follows_written_title_postgres import CORRECTED,
 SONG = f"{TITLES[0]}!"
 
 
+def _retitle(path, title):
+    from mutagen import id3
+
+    tags = id3.ID3(path)
+    tags.setall("TIT2", [id3.TIT2(encoding=3, text=[title])])
+    tags.save(path)
+
+
 @pytest.fixture
-def written(edit_route, monkeypatch):  # noqa: F811
+def written(edit_route, monkeypatch, request):  # noqa: F811
     """The album's title and its first song's title, written by one Write to files; the written title gives the album
-    another key."""
+    another key. The song's tag and corrected title are the test's own where it names them."""
     route = edit_route
+    tag, title = getattr(request, "param", (TITLES[0], SONG))
     clock = SimpleNamespace(now=NOW)
     monkeypatch.setattr(corrections, "_utc_now", lambda: clock.now)
+    song = next(path for path in route.entries if TITLES[0] in path)
+    if tag != TITLES[0]:
+        _retitle(song, tag)
     _publish(route, *route.entries)
     with isolatedPostgres._connect(route.setup_url) as connection:
         _store_release(connection, BOX, CORRECTED, _credit(ARTIST),
-                       [_medium(1, *((title, ARTIST) for title in (SONG, *TITLES[1:])))])
+                       [_medium(1, *((title, ARTIST) for title in (title, *TITLES[1:])))])
     key = route.album["album_key"]
     _matched(route, key)
     repository = MusicBrainzCorrectionsPostgresRepository(route.config)
@@ -46,8 +59,7 @@ def written(edit_route, monkeypatch):  # noqa: F811
               if row["field"] in ("album", "title")]
     assert sorted(row["field"] for row in picked) == ["album", "title"]
     assert asyncio.run(writer._write_album(key, picked, None)) == 2
-    song = next(path for path in route.entries if TITLES[0] in path)
-    assert (_file_title(song), _tags(route, "TALB")) == (SONG, {CORRECTED})
+    assert (_file_title(song), _tags(route, "TALB")) == (title, {CORRECTED})
     service = MusicBrainzCorrectionService(repository, now=lambda: clock.now)
 
     def album_key():
@@ -129,6 +141,69 @@ def test_undo_write_puts_the_files_old_tag_back_and_the_app_keeps_the_new_title(
     assert written.service.decide_rows(action="approve", section="review", rows=[row], actor_account_id=None) == 1
     _write_due(written)
     assert _file_title(written.song) == SONG, "approved again, it is written again"
+    assert written.listed()["title"]["state"] == "written"
+
+
+@pytest.mark.parametrize("written", [(TITLES[0].lower(), TITLES[0])], indirect=True, ids=["capitals alone"])
+def test_a_change_of_capitals_whose_write_was_undone_is_written_only_once_approved(written):
+    """Such a change applies and is written by itself. Undo write is the user's word against that: neither the next look
+    up, the comparison of rules 24 nor a write of everything takes it as approved."""
+    route, writer = written.route, written.writer
+    route.app.state.config["ALBUM_HAVEN_MB_FILE_WRITES_ENABLED"] = True
+    library_writes_tags(route.setup_url, True)  # what applied by itself is written too
+    [library] = _rows(route.setup_url, "select owner_account_id from library.libraries")
+    owner = library["owner_account_id"]
+    row = written.listed()["title"]
+    assert (row["kind"], row["mode"], row["state"]) == ("case", "auto", "written")
+    assert written.undo(row, held=True) == {"undone": True}
+
+    def waits(after):
+        row = written.listed()["title"]
+        assert (row["state"], row["section"], bool(row["held"]), row["shown"]) == ("pending", "review", True, True), after
+        assert (_file_title(written.song), _shown_title(written)) == (TITLES[0].lower(), TITLES[0]), after
+        due = written.repository.album_write(album_key=written.album_key())["rows"]
+        assert "title" not in [row["field"] for row in due], after
+
+    def write_to_files():
+        writer.start_run(actor_account_id=owner, rows=None, total_rows=max(1, written.repository.rows_to_write()))
+        asyncio.run(writer.write_requested())
+        assert writer.progress()["running"] is False
+
+    def hour_passes():
+        written.clock.now += timedelta(hours=1, minutes=1)
+        run = asyncio.run(writer.auto_submit_if_due())
+        asyncio.run(writer.write_requested())
+        return run
+
+    waits("Undo write")
+
+    with isolatedPostgres._connect(route.setup_url) as connection:
+        connection.execute("update integration.musicbrainz_releases set refreshed_at = refreshed_at + interval '1 day'")
+        connection.execute("update library.local_album_musicbrainz_releases set observed_at = observed_at + interval '1 day'")
+    assert written.repository.refresh(observed_at=written.clock.now) == 1
+    waits("the album is looked up again")
+
+    with isolatedPostgres._connect(route.setup_url) as connection:
+        # As stored under older rules, where such a change waited on some matches.
+        connection.execute("update library.local_album_musicbrainz_correction_rows set mode = 'review' where field = 'title'")
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older rules'")
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute("delete from library.musicbrainz_correction_refresh_runs where reason = %s", (CAPITALS_REASON,))
+    assert written.repository.refresh(observed_at=written.clock.now) == 1
+    assert written.listed()["title"]["mode"] == "auto", "the comparison of rules 24 ran"
+    waits("the comparison of rules 24")
+
+    write_to_files()
+    waits("Write to files")
+    written.service.save_queue_settings(auto_submit_bulks=True, actor_account_id=owner)
+    assert asyncio.run(writer.auto_submit_if_due()) is None  # learns the next hour
+    hour_passes()
+    waits("Auto submit")
+
+    row = {key: written.listed()["title"][key] for key in KEYS}
+    assert written.service.decide_rows(action="approve", section="review", rows=[row], actor_account_id=owner) == 1
+    assert hour_passes()["origin"] == "auto_submit"
+    assert _file_title(written.song) == TITLES[0], "approved, the same hourly write takes it"
     assert written.listed()["title"]["state"] == "written"
 
 

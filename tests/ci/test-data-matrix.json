@@ -118857,6 +118857,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumTrackPlayingSpectrum.spec.js",
+    "case": "a playlist row's spectrum runs around the whole row, not around its number and handle",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-playlist-row-s-spectrum-runs-around-the-whole-row-not-around-its-number-and-handle"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackPlayingSpectrum.spec.js",
     "case": "playing spectrum stays on the row's 2px edge at fixed frames: dark, unscaled",
     "profile": null,
     "setupScope": "suite",

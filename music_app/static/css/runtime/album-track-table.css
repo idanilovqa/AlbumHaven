@@ -65,10 +65,11 @@
   .album-track-table[data-track-song-columns] .album-track-table__secondary { --album-track-secondary-lines: flex; --album-track-secondary-mark: none; }
   .album-track-table[data-track-song-columns] [data-cdt-column="album"] { display: none; }
 }
-/* A playlist's row is moved by the handle left of its number. */
+/* A playlist's row is moved by the handle left of its number. The number's cell takes no position of its own: the
+   playing row's spectrum in it runs around the row, so the handle stands in the cell's padding by its margin. */
 .album-track-table[data-track-movable] .album-track-table__disc { --album-track-number-column: 58px; }
-.album-track-table[data-track-movable] [data-cdt-column="number"] { position: relative; padding-left: 22px; }
-.album-track-table__grip { position: absolute; z-index: 1; inset: -6px auto -6px -8px; display: grid; place-items: center; width: 30px; padding: 0; border: 0 !important; border-radius: 6px; background: none !important; box-shadow: none !important; color: var(--appearance-muted, var(--muted)); opacity: .5; cursor: grab; touch-action: none; }
+.album-track-table[data-track-movable] [data-cdt-column="number"] { padding-left: 22px; }
+.album-track-table__grip { position: absolute; z-index: 1; inset-block: 0; display: grid; place-items: center; width: 30px; margin-left: -30px; padding: 0; border: 0 !important; border-radius: 6px; background: none !important; box-shadow: none !important; color: var(--appearance-muted, var(--muted)); opacity: .5; cursor: grab; touch-action: none; }
 .album-track-table__grip svg { width: 18px; height: 18px; fill: currentColor; }
 .album-track-table__row.is-carried .album-track-table__grip, .album-track-table__grip:focus-visible { color: var(--text); opacity: 1; }
 .album-track-table__grip:focus-visible { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-focus-outline, #55c7ff)); outline-offset: -3px; }

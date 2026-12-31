@@ -16,7 +16,7 @@ const SCALES = [{ name: 'unscaled', pinch: null }, { name: 'pinch-1.6', pinch: 1
 // A pixel the spectrum changes by more than this in any channel counts as lit; softer edges are antialiasing.
 const LIT_CHANNEL_DELTA = 12;
 
-async function mountPlayingRow(page, { theme, pinch }) {
+async function mountPlayingRow(page, { theme, pinch, movable = false }) {
   const colors = THEMES[theme];
   await page.setViewportSize({ width: 560, height: 260 });
   // The phone page outlet is where the pinch size applies (#mobile-page-outlet .album-track-table { zoom }).
@@ -34,12 +34,14 @@ async function mountPlayingRow(page, { theme, pinch }) {
   for (const file of ['button-component.js', 'runtime/compact-data-table.js', 'runtime/player-track-source.js', 'runtime/album-track-table.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
   }
-  await page.locator('#host').evaluate((element) => {
-    element.innerHTML = buildAlbumTrackTableHtml({ groups: [{ tracks: [
+  // saved-lists.js draws a playlist row's handle.
+  if (movable) await page.addScriptTag({ content: `function songGripHtml() { return '<button type="button" class="album-track-table__grip" data-move-song aria-label="Move"><svg viewBox="0 0 24 24"></svg></button>'; }` });
+  await page.locator('#host').evaluate((element, isMovable) => {
+    element.innerHTML = buildAlbumTrackTableHtml({ movable: isMovable, groups: [{ tracks: [
       { path: 'thin.flac', title: 'Thin Low Sine', trackNumber: 1, duration: '0:10', isCurrent: true, isPlaying: true },
       { path: 'bright.flac', title: 'Bright Thick High', trackNumber: 2, duration: '0:10' },
     ] }], totalLength: '20s' });
-  });
+  }, movable);
   const row = page.locator('[data-track-row-path="thin.flac"]');
   await expect(row.locator('.album-track-table__spectrum')).toBeVisible();
   return row;
@@ -119,6 +121,22 @@ test('the stray-light check finds a spectrum that fills the row', async ({ page 
   await freezeAnimations(page, 0.25);
   const light = await strayLight(page, row);
   expect(light.inside).toBeGreaterThan(50);
+});
+
+test("a playlist row's spectrum runs around the whole row, not around its number and handle", async ({ page }) => {
+  // Owner, 12-31: the handle had given the number's cell a position, and the light ran around that cell.
+  const row = await mountPlayingRow(page, { theme: 'dark', pinch: null, movable: true });
+  const [rowBox, light, grip, play] = await Promise.all([
+    row, row.locator('.album-track-table__spectrum'), row.locator('.album-track-table__grip'), row.locator('.album-track-table__play'),
+  ].map(part => part.boundingBox()));
+  expect(light).toEqual(rowBox);
+  for (const fraction of FRAMES) {
+    await freezeAnimations(page, fraction);
+    expect(await strayLight(page, row), `frame ${fraction}`).toMatchObject({ inside: 0, outside: 0 });
+  }
+  expect(grip.x).toBeGreaterThanOrEqual(rowBox.x);
+  expect(grip.x + grip.width).toBeLessThanOrEqual(play.x + 1);
+  expect(grip.height).toBe(rowBox.height);
 });
 
 for (const theme of Object.keys(THEMES)) for (const scale of SCALES) {

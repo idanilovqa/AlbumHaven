@@ -130,6 +130,9 @@ def main(argv: list[str] | None = None) -> int:
     from music_app.worker import build_runner, parse_roles, worker_roles
 
     runtime = _create_asgi_runtime_state()
+    from tests.e2e.support import scanProbe
+
+    scanProbe.install("worker")
     roles = parse_roles(args.roles) if args.roles is not None else worker_roles(runtime.config)
     if not args.normal_priority:
         _lower_priority(logger)

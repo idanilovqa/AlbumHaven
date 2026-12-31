@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
+from fastapi.routing import _endpoint_context_cache
 
 from music_app.services import process_state_registry, runtime_shutdown
 from tests.e2e.support import e2eResetHost
@@ -276,6 +277,9 @@ def test_around_the_apps_own_shutdown_and_start_the_host_reads_no_file_and_no_ro
     from tests.py.bounded_interactions import OperationCounts
     from tests.py.filesystem_operation_counting import count_filesystem_and_media
 
+    # As in a new process: no earlier test's reset has made FastAPI remember the two handlers.
+    for handler in (e2eResetHost.quiesce_for_e2e_reset, e2eResetHost.resume_after_e2e_reset):
+        _endpoint_context_cache.pop(id(handler), None)
     stubs = StubApps()
     process_state_registry.register_process_state("test.owned", lambda: None)
 

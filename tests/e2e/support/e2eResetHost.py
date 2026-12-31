@@ -36,6 +36,7 @@ from starlette.responses import PlainTextResponse
 
 from music_app import create_asgi_app
 from music_app.services.process_state_registry import cancel_timers, reset_process_state
+from music_app.services.route_templates import describe_endpoints
 from music_app.services.runtime_shutdown import drain_registered_executors, reopen_runtime
 
 E2E_RESET_TOKEN_ENV = "ALBUM_HAVEN_E2E_RESET_TOKEN"
@@ -69,6 +70,9 @@ class E2EResetHost:
         self._control = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
         self._control.state.e2e_reset_host = self
         self._control.include_router(e2e_reset_router)
+        # Otherwise the first reset request reads this file, and what a reset is measured to read depends on whether
+        # an earlier one in the process did.
+        describe_endpoints(self._control)
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] == "lifespan":

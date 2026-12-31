@@ -172,7 +172,9 @@ def test_live_a_connected_discogs_page_ends_the_label_and_a_refused_or_unproven_
     fixture, label = labelled_library, LABELS[missing]
     quiet = _album(fixture, "Quiet Album")
     _lacks(fixture, quiet, missing)
-    [account] = _sql(fixture, "insert into app.accounts (display_name) values ('Pages Test') returning id")
+    [account] = _sql(fixture, """insert into app.accounts (display_name, account_kind, username_display,
+        username_normalized, contact_email, contact_email_normalized) values ('Pages Test', 'member', 'pages-test',
+        'pages-test', 'pages-test@example.test', 'pages-test@example.test') returning id""")
     pages = AlbumWebPageRepository({"ALBUM_HAVEN_APP_DATABASE_URL": fixture.database_url})
 
     def connect(url, site, **values):

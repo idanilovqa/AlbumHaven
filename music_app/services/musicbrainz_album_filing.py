@@ -98,7 +98,7 @@ _INSERT_ARTIST_SQL = """
 """
 
 # The album's owner credits, each with its artist as a filed credit keeps it. The artist is looked up by its key, not
-# joined: planning a join reads both ends of the artists' index on top.
+# joined: planning the join reads a row of each table on top.
 _OWNERS_SQL = f"""
     select credits.id, credits.metadata ? '{FILED}' as filed,
            (select jsonb_build_object('id', artists.id, 'artist_key', artists.artist_key, 'name', artists.name,

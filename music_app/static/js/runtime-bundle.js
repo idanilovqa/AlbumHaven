@@ -3498,12 +3498,9 @@ function showAppFormDialog(options = {}) {
   const closeButton = get('close');
   if (closeButton) listen(closeButton, 'click', () => close(null));
   listen(modal, 'keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(null); return; }
-    if (event.key !== 'Tab') return;
-    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit, alternate].filter(node => node && !node.disabled && !node.hidden);
-    const first = controls[0], last = controls[controls.length - 1];
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(null); }
+
+    if (event.key === 'Tab') keepTabInWindow(event, modal);
   });
   listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) close(null); });
   options.onMount?.(content, controls);
@@ -3528,6 +3525,69 @@ function showBrowserConfirm(message) {
   const target = getBrowserDialogTarget();
   if (typeof target?.confirm !== 'function') return false;
   return Boolean(target.confirm(String(message || '')));
+}
+
+
+
+
+const windowOpeners = new Map();
+
+function focusWindow(overlay) {
+  return [overlay?.querySelector?.('[data-window-focus]'), overlay?.querySelector?.('[role="dialog"]')].some((part) => {
+    if (!part) return false;
+    if (!part.hasAttribute('tabindex')) part.tabIndex = -1;
+    part.focus({ preventScroll: true });
+    return document.activeElement === part;
+  });
+}
+
+function takeWindowFocus(overlay) {
+  const active = document.activeElement;
+  if (overlay.contains(active)) return;
+  windowOpeners.set(overlay, active);
+  focusWindow(overlay);
+}
+
+function giveBackWindowFocus(overlay) {
+  const opener = windowOpeners.get(overlay);
+  windowOpeners.delete(overlay);
+  const active = document.activeElement;
+  if (active && active !== document.body && !overlay.contains(active)) return;
+  if (opener?.isConnected && opener !== document.body && !opener.closest('[hidden], [inert]') && opener.getClientRects().length) {
+    opener.focus({ preventScroll: true });
+    if (document.activeElement === opener) return;
+  }
+  if (isBackgroundOverlayOpen()) focusWindow(getTopmostOpenModal());
+}
+
+function edgeTabStop(area, last) {
+  const nodes = [...area.querySelectorAll('button, [href], input, select, textarea, summary, audio[controls], [contenteditable], [tabindex]')];
+  const isStop = (node) => node.tabIndex >= 0 && !node.disabled && !node.closest('[hidden], [inert]')
+    && node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'
+    && !(node.type === 'radio' && !node.checked && nodes.some(other => other.type === 'radio' && other.name === node.name && other.checked));
+  return last ? nodes.findLast(isStop) : nodes.find(isStop);
+}
+
+
+
+
+function keepTabInWindow(event, overlay = isBackgroundOverlayOpen() ? getTopmostOpenModal() : null) {
+  if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || !overlay) return;
+  const layer = node => Number(getComputedStyle(node).zIndex);
+  const above = [overlay.classList.contains('app-form-anchored') ? '' : '.global-player', '#toast-layer', '#repair-alert']
+    .map(selector => selector && document.querySelector(selector)).filter(part => part && layer(part) > layer(overlay));
+  const back = Boolean(event.shiftKey);
+  const areas = back ? [overlay, ...above].reverse() : [overlay, ...above];
+  const active = document.activeElement;
+  const at = areas.findIndex(area => area.contains(active));
+  if (at < 0 && active && active !== document.body
+    && (!active.closest('#app-shell, .global-player, [aria-modal="true"]') || active.closest('[role="menu"], [role="listbox"]'))) return;
+  if (at >= 0) {
+    const edge = edgeTabStop(areas[at], !back);
+    if (edge && edge !== active && active.compareDocumentPosition(edge) & (back ? 2 : 4)) return;
+  }
+  event.preventDefault();
+  [...areas.slice(at + 1), ...areas.slice(0, at + 1)].map(area => edgeTabStop(area, back)).find(Boolean)?.focus();
 }
 
 
@@ -3574,13 +3634,6 @@ function showAppConfirmDialog(options = {}) {
       event.preventDefault?.();
       event.stopPropagation?.();
       finish(false);
-      return;
-    }
-    if (event?.key !== 'Tab') return;
-    if (event.shiftKey && document.activeElement === cancelButton) {
-      event.preventDefault?.(); acceptButton.focus?.();
-    } else if (!event.shiftKey && document.activeElement === acceptButton) {
-      event.preventDefault?.(); cancelButton.focus?.();
     }
   };
   const handleBackdropClick = event => {
@@ -3668,20 +3721,6 @@ function showLoopNameDialog(options = {}) {
       finish(null);
       return;
     }
-    if (event?.key === 'Tab') {
-      const focusable = [input, cancelButton, submitButton].filter((element) => element && !element.hidden && !element.disabled);
-      if (!focusable.length) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault?.();
-        last.focus?.();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault?.();
-        first.focus?.();
-      }
-      return;
-    }
     if (event?.key === 'Enter' && !form) submit(event);
   };
 
@@ -3745,15 +3784,6 @@ function showLoopDeleteConfirmDialog(loopName = '') {
       event.preventDefault?.();
       event.stopPropagation?.();
       finish(false);
-      return;
-    }
-    if (event?.key !== 'Tab') return;
-    if (event.shiftKey && document.activeElement === cancelButton) {
-      event.preventDefault?.();
-      acceptButton.focus?.();
-    } else if (!event.shiftKey && document.activeElement === acceptButton) {
-      event.preventDefault?.();
-      cancelButton.focus?.();
     }
   };
   const handleBackdropClick = (event) => {
@@ -19150,6 +19180,7 @@ const BACKGROUND_OVERLAY_IDS = [
 ];
 let desktopLibraryModeRailHideHeld = false;
 let backgroundOverlayWatch = null;
+const openBackgroundOverlays = new Set();
 
 function isBackgroundOverlayOpen() {
   return BACKGROUND_OVERLAY_IDS.some((id) => {
@@ -19171,10 +19202,22 @@ function holdGalleryBehindOverlays() {
   gallery.classList.toggle('is-behind-overlay', held);
 }
 
+
+function moveFocusWithOverlays() {
+  const overlays = BACKGROUND_OVERLAY_IDS.map(id => document.getElementById(id)).filter(Boolean);
+  const closed = overlays.filter(overlay => overlay.hidden && openBackgroundOverlays.delete(overlay));
+  const opened = overlays.filter(overlay => overlay.hidden === false && !openBackgroundOverlays.has(overlay));
+  opened.forEach(overlay => openBackgroundOverlays.add(overlay));
+  if (typeof takeWindowFocus !== 'function' || (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())) return;
+  closed.forEach(overlay => giveBackWindowFocus(overlay));
+  opened.forEach(overlay => takeWindowFocus(overlay));
+}
+
 function installBackgroundOverlayWatch() {
   if (backgroundOverlayWatch || typeof MutationObserver !== 'function') return;
   backgroundOverlayWatch = new MutationObserver(() => {
     holdGalleryBehindOverlays();
+    moveFocusWithOverlays();
     const rail = document.getElementById('shell-navigation-rail');
     if (isBackgroundOverlayOpen()) {
       if (desktopLibraryModeRailHideTimer === null) return;
@@ -25981,6 +26024,8 @@ function openNonAlbumModal(options = {}) {
       attributes: { 'data-close-non-album-modal': '1' },
     })
     : '';
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  const drawsOverFocus = Boolean(active) && [els.header, els.table].some(part => part?.contains?.(active));
   if (els.header) {
     els.header.innerHTML = buildLooseTracksPageHeaderHtml({
       title,
@@ -26026,6 +26071,9 @@ function openNonAlbumModal(options = {}) {
   const scroller = samePage ? null : els.table.closest?.('.non-album-modal-table-wrap');
   if (scroller) scroller.scrollTop = 0;
   els.overlay.hidden = false;
+
+  if (drawsOverFocus && typeof focusWindow === 'function' && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())
+    && document.activeElement === document.body) focusWindow(els.overlay);
   if (!hydrationPending) readMissingLooseTrackProblemFlags(looseTracks);
 
 
@@ -29498,22 +29546,12 @@ function attachModalEvents() {
   });
   document.addEventListener('keydown', handleModalEscapeKeydown, true);
   document.addEventListener('keydown', (event) => {
-    const lightboxEls = getLightboxElements();
-    if (!lightboxEls.overlay || lightboxEls.overlay.hidden) return;
-    if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      const controls = Array.from(lightboxEls.overlay.querySelectorAll?.('button, [href], input, select, textarea, [tabindex]') || [])
-        .filter(control => !control.hidden && !control.disabled && control.tabIndex >= 0
-          && !control.closest?.('[hidden], [inert]') && control.getClientRects().length > 0);
-      const first = controls[0];
-      const last = controls[controls.length - 1];
-      if (!first) return;
-      const outside = !lightboxEls.overlay.contains(document.activeElement);
-      if (outside || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-      }
+    if (event.key === 'Tab') {
+      if (typeof keepTabInWindow === 'function') keepTabInWindow(event);
       return;
     }
+    const lightboxEls = getLightboxElements();
+    if (!lightboxEls.overlay || lightboxEls.overlay.hidden) return;
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
       stepLightbox(-1);
@@ -44614,22 +44652,40 @@ function mountAlertsAppearanceEditor(detail) {
     markScrollHost();
     const scrollListenerOptions = { passive: true, capture: !scrollsItself };
     let forcedOffset = null;
-    const getStride = () => (
-      horizontal ? Math.min(240, Math.max(1, Number(list.clientWidth) * 0.78)) + 8 : rowStride
-    );
+
+    let knownPlace = null;
+
+    let seenPlace = null;
+
+    let stripStride = 9;
+    const getStride = () => {
+      if (!horizontal) return rowStride;
+      const width = Number(list.clientWidth);
+      if (width) stripStride = Math.min(240, Math.max(1, width * 0.78)) + 8;
+      return stripStride;
+    };
 
 
 
 
     const readViewport = () => {
+      if (knownPlace) return knownPlace;
       if (forcedOffset !== null) return { offset: forcedOffset, viewport: Number(global.innerHeight) };
+
+
+
+
+      const known = (width, height, place) => {
+        if (!seenPlace || width !== 0 || height !== 0) seenPlace = place;
+        return seenPlace;
+      };
       if (scrollsItself) {
-        return horizontal
-          ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
-          : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
+        const width = Number(list.clientWidth), height = Number(list.clientHeight);
+        return known(width, height, horizontal ? { offset: Number(list.scrollLeft), viewport: width }
+          : { offset: Number(list.scrollTop), viewport: height });
       }
-      const { top } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
-      return { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
+      const { top, width, height } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
+      return known(width, height, { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) });
     };
     const mountedRange = ({ offset, viewport, reach = viewport }) => (
       calculateRange({ count: items.length, offset, viewport: reach, stride: getStride(), overscan }));
@@ -44789,6 +44845,8 @@ function mountAlertsAppearanceEditor(detail) {
       for (const [key, value] of Object.entries(metadata)) {
         if (list.dataset[key] !== value) list.dataset[key] = value;
       }
+
+      if (knownPlace) return;
       if (remeasures > 0) {
         const settled = mountedRange(readViewport());
         if (settled.start !== range.start || settled.end !== range.end) {
@@ -44925,10 +44983,37 @@ function mountAlertsAppearanceEditor(detail) {
 
     const moved = () => schedule();
 
-    return { render, reveal, sync, moved, dispose };
+
+    const drawsAlone = () => scrollsItself || Boolean(scrolledDown(list));
+    const holdRoom = (nextItems) => {
+      items = nextItems;
+      list.replaceChildren(before, after);
+      spaceRows(0, items.length * getStride(), false);
+      spacerGeometry = `0:${items.length * getStride()}:false`;
+    };
+    const readPlace = () => { knownPlace = readViewport(); };
+    const mountAtPlace = () => {
+      renderPass(0, false);
+      knownPlace = null;
+    };
+
+    return { render, reveal, sync, moved, dispose, drawsAlone, holdRoom, readPlace, mountAtPlace };
   }
 
-  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, keepRowsPlace, readAheadExtent, visibleBottom };
+
+
+
+
+  function renderTogether(draws) {
+    if (draws.length > 1 && !draws.some(({ list }) => list.drawsAlone())) {
+      draws.forEach(({ list, items }) => list.holdRoom(items));
+      draws.forEach(({ list }) => list.readPlace());
+      draws.forEach(({ list }) => list.mountAtPlace());
+    }
+    draws.forEach(({ list, items }) => list.render(items, ''));
+  }
+
+  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, keepRowsPlace, readAheadExtent, renderTogether, visibleBottom };
 }(window));
 
 // END js/runtime/problematic-files-virtual-list.js
@@ -45245,6 +45330,13 @@ function disposeProblematicFilesVirtualList() {
 
 function syncProblematicFilesVirtualWindow() {
   problematicFilesVirtualList?.sync?.();
+}
+
+
+
+function placeUtilityListsOnOpening() {
+  if (state.utility.activeTab === 'problematic-files') problematicFilesVirtualList?.moved?.();
+  else if (state.utility.activeTab === 'edits-queue' && typeof moveEditsQueueLists === 'function') moveEditsQueueLists();
 }
 
 function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
@@ -46342,6 +46434,8 @@ function renderUtilityModalShell(options) {
   if (utilityPageFooter && utilityPageFooter.tab !== activeTab) unmountUtilityPageFooter();
   els.overlay?.setAttribute('data-active-tab', activeTab);
   els.overlay?.removeAttribute?.('data-utility-tab-pending');
+
+  if (typeof document !== 'undefined' && document.activeElement?.classList?.contains?.('utility-modal-dialog')) focusWindow(els.overlay);
 
   showUtilitySearchBoxForTab(els.search, activeTab);
   if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {
@@ -50190,6 +50284,7 @@ function openUtilityModal({ resetSearch = false, resetSelection = true, forceLoa
     clearBrowserTimeout(state.utility.pendingOpenLoadTimer);
     state.utility.pendingOpenLoadTimer = 0;
   }
+  if (typeof placeUtilityListsOnOpening === 'function') placeUtilityListsOnOpening();
   utilityOpenGeneration += 1;
   scheduleUtilityModalOpenWorkAfterPaint(utilityOpenGeneration, forceLoad);
 }
@@ -62812,7 +62907,7 @@ function renderUtilityEditsQueue() {
     keepEditsQueueFlatPlace(place);
   }
   else {
-    (editsQueue.kinds || []).forEach((group) => mountEditsQueueList(group.kind));
+    mountEditsQueueLists((editsQueue.kinds || []).map((group) => group.kind));
     sampleEditsQueueRow(tables);
   }
   watchEditsQueueUnreadKinds(tables);
@@ -62894,7 +62989,7 @@ function measureEditsQueueItem(body, html) {
   const before = body.children?.length || 0;
   body.insertAdjacentHTML('beforeend', html + html);
   const probes = [...(body.children || [])].slice(before);
-  const height = probes.slice(probes.length / 2).reduce((sum, node) => sum + node.getBoundingClientRect().height, 0);
+  const height = () => probes.slice(probes.length / 2).reduce((sum, node) => sum + node.getBoundingClientRect().height, 0);
   return { height, remove: () => probes.forEach((node) => node.remove()) };
 }
 
@@ -62911,7 +63006,7 @@ function sampleEditsQueueRow(tables) {
   const row = { id, section: 'applied', state: 'applied', kind: 'case', field: 'title', artist_name: 'a', album_title: 'a',
     track_number: 1, track_title: 'a', current_value: 'a', proposed_value: 'A', members: [] };
   const item = measureEditsQueueItem(body, buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id, rows: editsQueueTableRows(row) }));
-  editsQueueRowStride = item.height;
+  editsQueueRowStride = item.height();
   editsQueueTableRoom = table.getBoundingClientRect().height - body.getBoundingClientRect().height;
   table.remove();
   holdEditsQueueUnreadRooms();
@@ -62919,31 +63014,49 @@ function sampleEditsQueueRow(tables) {
 
 
 
-function mountEditsQueueList(key) {
+const mountEditsQueueList = (key) => mountEditsQueueLists([key]);
+
+
+
+function mountEditsQueueLists(keys) {
+  const samples = keys.map(sampleEditsQueueList).filter(Boolean);
+  let measured = false;
+  samples.forEach((sample) => {
+
+    const height = sample.item.height();
+    sample.rowStride = height || editsQueueRowStride || undefined;
+    const shown = sample.table.getBoundingClientRect();
+    if (sample.key === 'flat' || !height || Math.abs(shown.width - editsQueueMeasuredWidth) < 1) return;
+    editsQueueMeasuredWidth = shown.width;
+    editsQueueTableRoom = shown.height - sample.body.getBoundingClientRect().height;
+    editsQueueRowStride = sample.rowStride;
+    measured = true;
+  });
+  samples.forEach((sample) => sample.item.remove());
+  if (measured) holdEditsQueueUnreadRooms();
+  const draws = samples.map((sample) => ({ list: createEditsQueueList(sample), items: sample.items }));
+  if (draws.length > 1) editsQueueVirtualList().renderTogether(draws);
+  else draws.forEach(({ list, items }) => list.render(items, ''));
+}
+
+
+function sampleEditsQueueList(key) {
   const api = editsQueueVirtualList();
   const group = key === 'flat' ? null : editsQueueGroup(key);
   const table = getUtilityModalElements().detail?.querySelector?.(`#edits-queue-${key}`);
   const body = table?.querySelector?.('.compact-data-table-body');
   if (!api || !body || editsQueue.lists.has(key)
-    || (key !== 'flat' && (!group || !editsQueueKindPages(group).length || !editsQueueKindOpen(key)))) return;
+    || (key !== 'flat' && (!group || !editsQueueKindPages(group).length || !editsQueueKindOpen(key)))) return null;
   const tableId = table.id;
   const items = editsQueueListRows(key);
 
   const renderRow = (row) => buildCompactDataTableRowsHtml({ ...EDITS_QUEUE_TABLE, id: tableId, rows: editsQueueTableRows(row) });
 
-  const item = measureEditsQueueItem(body, items.length ? renderRow(items[0]) : '');
-  const rowStride = item.height || undefined;
-  const shown = table.getBoundingClientRect();
-  const measures = key !== 'flat' && rowStride && Math.abs(shown.width - editsQueueMeasuredWidth) >= 1;
-  if (measures) {
-    editsQueueMeasuredWidth = shown.width;
-    editsQueueTableRoom = shown.height - body.getBoundingClientRect().height;
-  }
-  item.remove();
-  if (measures) {
-    editsQueueRowStride = rowStride;
-    holdEditsQueueUnreadRooms();
-  }
+  return { key, table, body, items, renderRow, item: measureEditsQueueItem(body, items.length ? renderRow(items[0]) : '') };
+}
+
+function createEditsQueueList({ key, body, renderRow, rowStride }) {
+  const api = editsQueueVirtualList();
   const list = api.create({
     list: body,
     rowStride,
@@ -62972,7 +63085,7 @@ function mountEditsQueueList(key) {
     },
   });
   editsQueue.lists.set(key, list);
-  list.render(items, '');
+  return list;
 }
 
 function editsQueueListRows(key) {
@@ -84258,7 +84371,8 @@ function handleGalleryBootstrapMouseOut(event) {
 
 function handleGalleryBootstrapFocusIn(event) {
   const albumCard = event.target.closest('.album-card');
-  if (albumCard) {
+
+  if (albumCard && event.target.matches?.(':focus-visible') !== false) {
     scheduleGalleryFocusGlow(albumCard);
   }
   return true;

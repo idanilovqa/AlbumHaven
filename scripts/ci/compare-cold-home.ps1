@@ -81,7 +81,7 @@ for ($index = 0; $index -lt $order.Count; $index++) {
     $code = Invoke-Shard $version "turn-$turn" @{
         Targets = 'selected-artist'
         Browser = 'chrome'
-        PerformanceContract = 'ci'
+        PerformanceContract = 'local'
         LibraryImage = Join-Path $work "library-$version"
     }
     Write-Host '::endgroup::'
@@ -93,6 +93,10 @@ for ($index = 0; $index -lt $order.Count; $index++) {
     foreach ($part in @('playwright-performance-targets', 'playwright-artifacts')) {
         $results = Join-Path $roots[$version] "test-results\$part"
         if (Test-Path -LiteralPath $results) { Move-Item -LiteralPath $results -Destination $kept }
+    }
+    # A version whose first turn never measured has a fault in this script or its setup: stop before the other turns.
+    if ($index -lt 2 -and -not (Test-Path -LiteralPath (Join-Path $kept 'playwright-performance-targets\selected-artist\history\selectedArtistColdLocal'))) {
+        throw "Turn $turn measured nothing; its log says why."
     }
 }
 $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8

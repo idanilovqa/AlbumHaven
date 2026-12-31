@@ -712,6 +712,8 @@
       "requires": [
         "js/runtime/mobile-navigation.js",
         "js/runtime/modal-and-overlay-helpers.js",
+        "js/runtime/shell-navigation-drawer.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
         "js/runtime/trigger-anchor.js"
       ],
       "hostReads": []
@@ -1001,6 +1003,7 @@
     "js/runtime/shell-navigation-drawer.js": {
       "requires": [
         "js/navigation-tree.js",
+        "js/runtime/browser-dialog-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/client-preferences-helpers.js",
         "js/runtime/compact-player-controller.js",
@@ -1136,6 +1139,7 @@
         "js/runtime/album-track-table.js",
         "js/runtime/appearance-backgrounds-bridge.js",
         "js/runtime/bootstrap-gallery-event-handlers.js",
+        "js/runtime/browser-dialog-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/cover-lookup-modal-and-drawer.js",
@@ -1455,6 +1459,7 @@
         "js/runtime/alert-components.js",
         "js/runtime/android-settings.js",
         "js/runtime/appearance-backgrounds-bridge.js",
+        "js/runtime/browser-dialog-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/gallery-cover-preview-cache.js",

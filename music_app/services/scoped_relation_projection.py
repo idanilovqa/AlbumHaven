@@ -425,8 +425,11 @@ def _load_affected_component(connection, library_id, old, new, cancel_requested,
             select * from library.local_relation_album_facts
             where library_id = (select library_id from searched) and album_id = any(array({holding}))""",
             (library_id, sorted(batch))).fetchall()
+        # A round that only finds albums already held, as they are, leaves the views as they were built.
+        grown = views is None or any(component.get(row['album_id']) != row for row in related)
         component.update((row['album_id'], row) for row in related)
-        views, legacy_views = built_views()
+        if grown:
+            views, legacy_views = built_views()
         for policy_views in filter(None, (views, legacy_views)):
             for canonical, aliases in policy_views['canonical_to_aliases'].items():
                 if names.intersection([canonical, *aliases]):

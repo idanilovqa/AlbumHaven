@@ -320,7 +320,7 @@ class IndexedFactsConnection:
                 self.rows = rows
             def fetchall(self):
                 return self.rows
-        if 'local_relation_projection_entries' in sql:
+        if 'local_relation_projection_entries' in sql or 'local_relation_compatibility_entries' in sql:
             _, names, connections = params
             return Cursor([row for row in self.entries
                            if row['section'] in {'canonical_to_aliases', 'family_to_artists'}

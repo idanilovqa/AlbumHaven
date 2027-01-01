@@ -924,10 +924,13 @@ test('a row decision sends the row by its change, updates it in place and reread
   const { context, detail, requests } = queueContext({
     'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 1 } },
     'POST /api/musicbrainz/corrections/rows/unapprove': { status: 200, body: { decided: 1 } },
-    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 1 } } });
+    'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 1 } },
+    'POST /api/musicbrainz/corrections/rows/redo': { status: 200, body: { decided: 1 } } });
   await context.loadUtilityEditsQueue(true);
   const before = requests.length;
   const row = () => vm.runInContext("editsQueueListedRows().find((entry) => entry.kind === 'album_artist_renamed')", context);
+  const place = () => vm.runInContext('editsQueueListedRows().map((entry) => entry.id)', context).indexOf(row().id);
+  const stood = place();
 
   await context.decideEditsQueueRows('approve', [row()]);
   assert.equal(row().state, 'approved');
@@ -935,10 +938,17 @@ test('a row decision sends the row by its change, updates it in place and reread
   await context.decideEditsQueueRows('unapprove', [row()]);
   assert.equal(row().state, 'pending');
   await context.decideEditsQueueRows('undo', [row()]);
-  assert.equal(row(), undefined, 'an undone waiting row leaves the queue');
+  assert.deepEqual([row().state, row().section], ['undone', 'review'], 'an undone waiting row keeps its place');
+  assert.match(detail.innerHTML, /data-edits-queue-row-action="redo"/);
+  const sent = requests.slice(before);
+  // A filter that no longer lists the new state takes the row only with the next read of the queue.
+  vm.runInContext("editsQueue.filter.states = ['pending']", context);
+  await context.decideEditsQueueRows('redo', [row()]);
+  vm.runInContext('editsQueue.filter.states = []', context);
+  assert.deepEqual([row().state, row().section, place()], ['approved', 'review', stood], 'redone, it keeps its place too');
   const counts = countsOnlyUrl('all', ['album_artist_renamed', 'case', 'edition_suffix', 'whole_album']);
 
-  assert.deepEqual(requests.slice(before).map(([method, url, body]) => [method, url, body]), [
+  assert.deepEqual(sent.map(([method, url, body]) => [method, url, body]), [
     ['POST', '/api/musicbrainz/corrections/rows/approve', { section: 'review', rows: [picked(ARTIST_ROW)] }],
     ['GET', counts, undefined],
     ['POST', '/api/musicbrainz/corrections/rows/unapprove', { section: 'review', rows: [picked(ARTIST_ROW)] }],
@@ -946,6 +956,8 @@ test('a row decision sends the row by its change, updates it in place and reread
     ['POST', '/api/musicbrainz/corrections/rows/undo', { section: 'review', rows: [picked(ARTIST_ROW)] }],
     ['GET', counts, undefined],
   ]);
+  assert.deepEqual(requests.slice(before + sent.length)[0].slice(0, 3),
+    ['POST', '/api/musicbrainz/corrections/rows/redo', { section: 'review', rows: [picked(ARTIST_ROW)] }]);
 });
 
 test('a row of an album track order decides and updates the whole order, under its kind label', async () => {

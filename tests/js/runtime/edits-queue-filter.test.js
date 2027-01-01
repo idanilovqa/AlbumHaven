@@ -67,12 +67,12 @@ test('each number is what its choice shows with what is chosen in the other part
   assert.equal(numbers().states.find(([key]) => key === 'to_write')[2], 12);
 });
 
-test('a change undone while it waited counts under Undone, and in a section only with Undone chosen', () => {
+test('a change undone while it waited counts under Undone and, as every listed change, under its kind', () => {
   const { run, value } = page();
   run("editsQueue.choices.find(({ key }) => key === 'undone').states.push('state_undone_waited')");
   run("editsQueue.filterCounts.push({ state: 'state_undone_waited', kind: 'case', rows: 2, left_rows: 0 })");
   const count = (part, name) => value('editsQueueFilterCounts()')[part].find(([key]) => key === name)[2];
-  assert.deepEqual([count('states', 'undone'), count('kinds', 'case')], [2, 9]);
+  assert.deepEqual([count('states', 'undone'), count('kinds', 'case')], [2, 11]);
   run("editsQueue.filter = { states: ['undone'], kinds: [] }");
   assert.equal(count('kinds', 'case'), 2);
 });

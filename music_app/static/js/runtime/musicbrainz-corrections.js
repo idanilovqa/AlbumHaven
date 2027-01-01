@@ -2687,12 +2687,10 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   chosen.forEach((id) => editsQueue.selected.delete(id));
   if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
   const place = await placed;
-  // Read again: a change that is no longer suggested, a redone one whose place is not known, one undone while the filter
-  // shows "Undone", which lists it among the applied ones, and an untagged folder's album or artist: decided for one
-  // song, it is decided for all of them.
+  // Read again: a change that is no longer suggested, a redone one whose place is not known, and an untagged folder's
+  // album or artist: decided for one song, it is decided for all of them.
   const moved = (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
-    || (action === 'redo' && (decided < rows.length || place === null))
-    || (action === 'undo' && editsQueue.filter.states.includes('undone') && rows.some((row) => row.section === 'review'));
+    || (action === 'redo' && (decided < rows.length || place === null));
   if (moved || editsQueueRegroups(rows, ids)) {
     await readEditsQueueAgain();
     return;
@@ -2701,11 +2699,13 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
     if (!ids.has(row.id)) return [row];
     const next = action === 'redo' ? editsQueueRedoneState(row)
       : { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
-    // An undone waiting row leaves the queue; an undone automatic one stays in its history.
-    // So does one that is no longer the filter's.
-    if ((next === 'undone' && row.section === 'review') || !editsQueueFilterKeeps(next)) return [];
-    // A redone change that needed approval waits in the other section again.
-    return [{ ...row, state: next, ...(action === 'redo' && next !== 'applied' ? { section: 'review' } : {}) }];
+    // A decided row keeps its place with its new state and button, also where the filter no longer lists that state:
+    // the filter takes it with the next read of the queue. A redone change that needed approval waits again; one
+    // undone before it stood under the waiting ones moves there.
+    // A loose track's undone change is listed with the applied ones, whatever it was before.
+    const section = action === 'redo' && next !== 'applied' ? 'review'
+      : next === 'undone' && row.kind === 'loose_track' ? 'applied' : row.section;
+    return [{ ...row, state: next, section }];
   }, release, place);
 }
 
@@ -2717,7 +2717,7 @@ const editsQueueRedoneState = (row) => (row.mode === 'auto' ? 'applied' : ['spli
 // after its own one (`before`), read by the place of its album. False: the change moves nowhere, or stands beside
 // others of its album. Null: rows of several albums or kinds to place; the queue is read again for those.
 async function readEditsQueueRedonePlace(rows) {
-  const moving = rows.filter((row) => editsQueueRedoneState(row) !== 'applied' && editsQueueFilterKeeps(editsQueueRedoneState(row)));
+  const moving = rows.filter((row) => editsQueueRedoneState(row) !== 'applied' && row.section !== 'review');
   if (!moving.length) return false;
   if (moving.some((row) => row.album_key !== moving[0].album_key)) return null;
   const [kind, ...others] = [...new Set(moving.map((row) => row.kind))].filter((name) => {

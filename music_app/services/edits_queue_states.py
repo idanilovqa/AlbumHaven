@@ -13,13 +13,13 @@ APPLIED, CHOSEN, APPLIED_SHOWN = "state_applied", "state_chosen", "state_applied
 # HELD (its write was taken back, it waits again) is stored by nothing yet: "Undo write" of a written change will
 # store it. Its name stands in 0961's check and under "Approval needed" so that neither is rewritten then.
 WRITTEN, UNDONE, HELD = "state_written", "state_undone", "state_held"
-# Undone while it waited for approval: it left the queue, which lists it only under the filter's "Undone".
+# Undone while it waited for approval: it stays listed as undone where it was, under the waiting changes.
 UNDONE_WAITED = "state_undone_waited"
 FAILED_APPROVED, FAILED_APPLIED, FAILED_CHOSEN = "state_failed_approved", "state_failed_applied", "state_failed_chosen"
 # The queue's section that lists each stored state.
 SECTION_OF = {PENDING: "review", APPROVED: "review", APPROVED_SHOWN: "review", HELD: "review", FAILED_APPROVED: "review",
               APPLIED: "applied", CHOSEN: "applied", APPLIED_SHOWN: "applied", WRITTEN: "applied", UNDONE: "applied",
-              UNDONE_WAITED: "applied",
+              UNDONE_WAITED: "review",
               FAILED_APPLIED: "applied", FAILED_CHOSEN: "applied"}
 STORED_STATES = tuple(SECTION_OF)
 # The stored states of the changes a decision takes, by the state the queue shows them in (its actions name those).
@@ -98,7 +98,7 @@ def queue_filter(states: Collection[str], left: Collection[str], kinds: Collecti
     state that is not one."""
     if not {*states, *left} <= set(STORED_STATES) or not set(left) <= set(states):
         raise ValueError("an unknown state")
-    return QueueFilter(tuple(state for state in STORED_STATES if (state in states if states else state != UNDONE_WAITED)),
+    return QueueFilter(tuple(state for state in STORED_STATES if not states or state in states),
                        tuple(dict.fromkeys(kinds)) or None, tuple(dict.fromkeys(left)))
 
 

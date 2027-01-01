@@ -55,6 +55,23 @@ def test_a_featured_or_duet_credit_names_two_artists_and_does_not_count():
     assert credited_artist(None, [_album(1, AMBERLINE), _album(2, AMBERLINE, (OTHER, "Guest"))]) is None
 
 
+def test_the_artist_every_album_credits_under_the_local_name_is_it_whoever_is_credited_beside():
+    # A composer's albums credit the orchestra and its conductor too, the same on each.
+    players = ((OTHER, "Harbour Philharmonic"), ("00000000-0000-4000-8000-0000000000a3", "Ilse Varn"))
+    albums = [_album(1, AMBERLINE, *players), _album(2, AMBERLINE, *players)]
+    assert credited_artist(None, albums) is None, "without the local name the credit names three"
+    found = credited_artist(_automatic("manual_review"), albums, "Amberline")
+    assert found["artist_mbid"] == AMBER and [item["local_album_id"] for item in found["album_evidence"]] == [1, 2]
+    assert credited_artist(None, [_album(1, AMBERLINE), _album(2, AMBERLINE, (OTHER, "Guest"))],
+                           "Amberline")["artist_mbid"] == AMBER
+
+    # Not one of them, and not two of them, is the artist under another name.
+    assert credited_artist(None, albums, "Someone Else") is None
+    assert credited_artist(None, [_album(1, AMBERLINE, (OTHER, "Amberline"))], "Amberline") is None
+    assert credited_artist(None, [_album(1, AMBERLINE, *players), _album(2, *players)], "Amberline") is None
+    assert credited_artist(None, albums, "Amberline & Harbour Philharmonic") is None, "a collaboration is its parts"
+
+
 def test_no_credited_album_or_various_artists_is_no_evidence():
     assert credited_artist(None, []) is None
     assert credited_artist(None, [_album(1)]) is None

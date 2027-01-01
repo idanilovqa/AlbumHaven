@@ -79,7 +79,7 @@ def _saver(config, root, begin, ended, answers):
     answers.put((dict(took), failed))
 
 
-def _reader(config, answers):
+def _reader(config, answers, stored=ALBUMS):
     """A page opened right after the scan, by a process that has no connection and no plan yet."""
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
@@ -88,7 +88,7 @@ def _reader(config, answers):
         begun = perf_counter()
         sum(range(1_000_000))
         took["this computer, no database"].append(round((perf_counter() - begun) * 1000))
-        album = (number * 997 + 13) % ALBUMS
+        album = (number * 997 + 13) % stored
         for name, action in (
             ("album search", lambda: browse.build_search_payload(
                 query_params={"q": f"Album {album:05d}", "surface": "albums"})),

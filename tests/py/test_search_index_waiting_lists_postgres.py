@@ -77,7 +77,8 @@ def test_how_long_the_waiting_lists_may_grow(watcher_repair_inventory, capsys, m
                 print(f"[waiting-list] {perf_counter() - began:6.0f} s  {name}: {text}", flush=True)
 
         answers, took = spawn.Queue(), []
-        reader = spawn.Process(target=times._reader, args=(fixture.config, answers), daemon=True)
+        # Only albums of the first 200 batches: the others are not stored yet when it starts.
+        reader = spawn.Process(target=times._reader, args=(fixture.config, answers, 9_000), daemon=True)
 
         def storing(adapter, *args, took=took, reader=reader, **kwargs):
             begun = perf_counter()

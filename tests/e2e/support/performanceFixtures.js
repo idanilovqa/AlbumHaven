@@ -997,6 +997,13 @@ export const test = base.extend({
     if (!payload) {
       return;
     }
+    // Trial only, never merged: every start's times, for the comparison of the three ways in poolProbe.py.
+    const { benchmarkValidation, timingsBeforeFailure } = payload.rawMetrics || {};
+    console.log(`[pool-values] ${JSON.stringify({
+      start: Number(process.env.PLAYWRIGHT_PERF_VERIFICATION_ATTEMPT || 1),
+      values: Object.fromEntries([...(benchmarkValidation?.results || []), ...(timingsBeforeFailure || [])]
+        .filter((row) => row.units === 'ms').map((row) => [row.key, Math.round(row.actual * 10) / 10])),
+    })}`);
     // A diagnosis beside the rows: the forced collections of this test against the clocks timed around them.
     payload = { ...payload, rawMetrics: { ...payload.rawMetrics, clockDisturbances: drainClockDisturbances() } };
 

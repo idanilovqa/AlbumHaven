@@ -6379,6 +6379,7 @@ def main() -> None:
     worker_supervisor = None
     worker_killed = False
     database_preparation_started = False
+    pool_probe = None
     database_lock = IsolatedDatabaseOwnershipLock(database_url=setup_database_url)
     try:
         install_shutdown_handlers()
@@ -6484,6 +6485,9 @@ def main() -> None:
         assert_production_runtime_configuration(
             _runtime_config(), temp_root, fixture_media_root=fixture_media_root
         )
+        from tests.e2e.support import poolProbe  # trial only, never merged
+
+        pool_probe = poolProbe.install()
         app = create_asgi_app()
         _prepare_timing("app-created")
         from tests.e2e.support.playback_handover_reset import PlaybackHandoverReset
@@ -6525,6 +6529,8 @@ def main() -> None:
         raise
     finally:
         _shutdown_timing("server-stopped")
+        if pool_probe is not None:
+            pool_probe.write()
         if worker_supervisor is not None:
             try:
                 # The runner allows this whole process 15 s to stop, so the worker gets 8 s. A worker still inside

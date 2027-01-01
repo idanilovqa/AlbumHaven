@@ -633,7 +633,7 @@ try {
             # The runner restores a target's own starting state (cold-start) and keeps the login from its children.
             if ($env:ALBUM_HAVEN_PERFORMANCE_IMAGE_KEY) { $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $imageClonerUrl }
             try {
-                & $nodePath $performanceRunner "--test=$($unitTargets -join ',')" @grepArgument --headless "--browser=$Browser" --prepared-fixture @measuredTimeoutArgument "--performance-contract=$PerformanceContract"
+                & $nodePath $performanceRunner "--test=$($unitTargets -join ',')" @grepArgument --headless "--browser=$Browser" --prepared-fixture @measuredTimeoutArgument "--repeat-count=37" "--performance-contract=$PerformanceContract"
                 $targetExitCode = $LASTEXITCODE
             } finally {
                 $env:ALBUM_HAVEN_PERFORMANCE_IMAGE_CLONER_URL = $null

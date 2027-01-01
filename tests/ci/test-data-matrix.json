@@ -88158,6 +88158,31 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzAlbumInfo.spec.js",
+    "case": "FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown ID, warns of another track count, saves nothing over a change made meanwhile, and a choice unlinked since cannot be undone",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:album-info-edits-019"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-album-info-refuses-another-page-and-an-unknown-id",
+      "mbid-album-info-track-count-warning",
+      "mbid-album-info-changed-meanwhile-saves-nothing",
+      "mbid-album-info-unlink-by-empty-field",
+      "mbid-release-choice-undo-refused-once-changed"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-album-info-edits"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/soundLookups.spec.js",
     "case": "FTC-MBID-058 a release found by the songs' sound waits in the Edits Queue, is the album's once approved, and MusicBrainz Info says where nothing or several were found",
     "profile": "functional-core",

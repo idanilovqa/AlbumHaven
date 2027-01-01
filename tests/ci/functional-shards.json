@@ -3960,6 +3960,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzAlbumInfo.spec.js",
+      "case": "FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown ID, warns of another track count, saves nothing over a change made meanwhile, and a choice unlinked since cannot be undone",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/soundLookups.spec.js",
       "case": "FTC-MBID-058 a release found by the songs' sound waits in the Edits Queue, is the album's once approved, and MusicBrainz Info says where nothing or several were found",
       "area": "album-details",

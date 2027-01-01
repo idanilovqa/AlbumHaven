@@ -791,8 +791,11 @@ def _undone_row(library) -> None:
     _decided("undo")(library)
 
 
-# An Undo and a Redo also tell Log History: each press within the limit of the route's own entry.
+# An Undo and a Redo also tell Log History: an Undo within the limit of the route's own entry.
 # The approval is measured beside them, statement by statement, so what the two read beyond it is on the page.
+# A Redo has a limit of its own: it also finds the decision it takes back and where the redone change stands. The
+# route's entry holds one limit for the route, so this one stands here; its growth stays the entry's (none).
+_REDO_SCANNED_ROWS = 53
 _UNDO_AND_REDO = {"approve": (_waiting_row, _decided("approve")), "undo": (_waiting_row, _decided("undo")),
                   "redo": (_undone_row, _decided("redo"))}
 
@@ -811,12 +814,13 @@ def test_an_undo_and_a_redo_press_read_within_the_decisions_own_limit_at_product
                   f"sql_statements={counts.sql_statements}; largest reads: {largest_reads(counts)}")
     failures = []
     for press in _UNDO_AND_REDO:
+        budgets = {**(entry.get("budgets") or {}), **({"scanned_rows": _REDO_SCANNED_ROWS} if press == "redo" else {})}
         try:
             measure_scale_pair(
                 interaction_id=interaction_id, small=SMALL, large=PRODUCTION,
-                run=lambda size, press=press: results[size][press], budgets=entry.get("budgets") or {},
+                run=lambda size, press=press: results[size][press], budgets=budgets,
                 growth=(growth.get("metric"), growth.get("largeMinusSmallMax")), small_reads_by_key=True,
-                registry={"interactions": [entry]})
+                registry={"interactions": [{**entry, "budgets": budgets}]})
         except AssertionError as error:
             failures.append(f"{press}: {error}")
     assert not failures, "\n".join(failures)

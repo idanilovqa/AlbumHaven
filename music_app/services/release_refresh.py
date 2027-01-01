@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, timedelta
 
@@ -24,6 +25,7 @@ from music_app.services.release_feeds import FEEDS, read_posts
 from music_app.services.release_member_sites import fetch_public_text, check_member_site
 from music_app.services.release_genres import filter_genres, genre_for_tags, is_excluded as _is_excluded, known_genres, shown_genres
 from music_app.services.release_identity import artist_identity, core_title, date_precision, release_identity_key
+from music_app.services.release_calendars import CALENDARS
 from music_app.services.release_mentions import Post, candidate_titles, mentioned_albums, names_artist
 from music_app.services.release_newsletters import Mail, newsletter_mailbox, read_new_mail
 from music_app.services.release_review_archives import read_archives
@@ -41,12 +43,14 @@ RELEASE_REFRESH_JOB_KIND = "releases.refresh"
 REFRESH_INTERVAL_SECONDS = 24 * 60 * 60
 LISTENBRAINZ_API = "https://api.listenbrainz.org/1"
 FRESH_RELEASE_DAYS = 90  # the most the ListenBrainz endpoint serves each way
-# A released album needs this many ListenBrainz listeners of its artist; an announced one is always kept.
-PAST_RELEASE_MIN_LISTENERS = 3500
+# Of an artist near the library, an album no source names: at most this many, so one who re-issues a whole catalogue in a
+# week does not fill the page.
+UNNAMED_ALBUMS_PER_ARTIST = 2
 # Titles from newsletters asked of MusicBrainz in one run; the mails left over wait for the next one.
 NEWSLETTER_TITLES_PER_RUN = 120
 NEWSLETTER_REFUSALS_PER_RUN = 3
 ANNOUNCED_ALBUMS_PER_RUN = 80
+CALENDAR_ALBUMS_PER_RUN = 300
 NEW_ALBUM_DAYS = 365
 # Sites that print a rating on the review's page and not in the feed.
 RATED_ON_PAGE = ("feed:NME Album Reviews", "feed:Rolling Stone Album Reviews", "feed:Clash Album Reviews",
@@ -94,11 +98,11 @@ def http_json(url: str, *, user_agent: str, body: object | None = None, timeout:
 
 def listenbrainz_releases(
     fetch: Callable[..., object], today: date, posts: Iterable[Post] = (),
+    listed: Mapping[str, str] | None = None, near: Callable[[Iterable[str]], set[str]] = lambda _names: set(),
 ) -> list[dict[str, object]]:
-    """Albums and EPs released or announced around today, each with a genre; everything else is left out.
-
-    An album a post names is kept however few listeners its artist has, and takes the post's genre when its
-    artist has no tags.
+    """Albums and EPs released or announced around today, each with a genre, that are worth listing (owner, 2027-01-01):
+    a post or an album calendar (``listed``: identity key to genre) names them, or their artist is near the library.
+    A named album takes its source's genre when its artist has no tags.
     """
     query = urllib.parse.urlencode({
         "days": FRESH_RELEASE_DAYS, "past": "true", "future": "true", "sort": "release_date",
@@ -119,17 +123,19 @@ def listenbrainz_releases(
         {"id": group, "artist": release["artist_credit_name"], "title": release["release_name"]}
         for group, release in by_group.items()
     ))
-    artists = sorted({release["artist_mbids"][0] for release in by_group.values()})
-    listeners: dict[str, int] = {}
-    for start in range(0, len(artists), 1000):
-        for row in fetch(f"{LISTENBRAINZ_API}/popularity/artist", body={"artist_mbids": artists[start:start + 1000]}) or []:
-            listeners[row["artist_mbid"]] = int(row.get("total_user_count") or 0)
-    today_text = today.isoformat()
-    kept = [
-        release for release in by_group.values()
-        if release["release_date"] >= today_text or release["release_group_mbid"] in named
-        or listeners.get(release["artist_mbids"][0], 0) >= PAST_RELEASE_MIN_LISTENERS
-    ]
+    for group, release in by_group.items():
+        genre = (listed or {}).get(release_identity_key(release["artist_credit_name"], release["release_name"]))
+        if genre is not None:
+            named[group] = named.get(group) or genre
+    close = near({release["artist_credit_name"] for release in by_group.values()})
+    kept, unnamed = [], Counter()
+    for group, release in sorted(by_group.items(), key=lambda item: str(item[1].get("release_date") or ""), reverse=True):
+        if group not in named:
+            artist = release["artist_credit_name"]
+            unnamed[artist] += 1
+            if artist not in close or unnamed[artist] > UNNAMED_ALBUMS_PER_ARTIST:
+                continue
+        kept.append(release)
     wanted = sorted({release["artist_mbids"][0] for release in kept})
     artist_tags: dict[str, list[str]] = {}
     for start in range(0, len(wanted), 40):
@@ -220,7 +226,7 @@ def _tag_names(item: Mapping[str, object]) -> list[str]:
 
 def announced_release(
     album: Announcement, musicbrainz: Callable[[str, str], Mapping[str, object] | None],
-    discogs: Callable[[str, str], Mapping[str, object]] | None, today: date,
+    discogs: Callable[[str, str], Mapping[str, object]] | None, today: date, *, needs_genre: bool = True,
 ) -> dict[str, object] | None:
     """A news post's album after asking MusicBrainz and then Discogs about it; None when it should not be shown.
 
@@ -275,7 +281,9 @@ def announced_release(
     release["genre_names"] = shown_genres(known_genres(tags)) or None
     release["genre"] = genre_for_tags(tags) or ("" if _is_excluded(tags) else album.genre)
     release["filter_genres"] = filter_genres(tags, release["genre"])
-    return release if release["genre"] and release["release_date"] >= since else None
+    # A calendar's album is listed before anybody tagged it; the lookups that follow find its genre.
+    wanted = release["genre"] or not (needs_genre or _is_excluded(tags))
+    return release if wanted and release["release_date"] >= since else None
 
 
 # --- MusicBrainz track lists ------------------------------------------------------------------------------------
@@ -340,7 +348,21 @@ def refresh_releases(
     if mailbox is not None:
         source("newsletters", read_newsletters)
 
-    source("listenbrainz", lambda: catalog.upsert_releases(listenbrainz_releases(fetch, today, posts)) or 0)
+    calendar: dict[str, Announcement] = {}
+
+    def read_calendar(read: Callable[..., list[Announcement]]) -> int:
+        found = read(fetch_text, today)
+        for album in found:
+            calendar.setdefault(album.identity_key, album)
+        return len(found)
+
+    for name, read in CALENDARS:
+        source(f"calendar:{name}", lambda read=read: read_calendar(read))
+    if config.get("LASTFM_API_KEY") and config.get("LASTFM_API_ROOT"):
+        source("similar-artists", lambda: catalog.near_artists.read_similar(config, fetch, checkpoint=checkpoint, pause=pause))
+
+    source("listenbrainz", lambda: catalog.upsert_releases(listenbrainz_releases(
+        fetch, today, posts, {key: album.genre for key, album in calendar.items()}, catalog.near_artists.near)) or 0)
 
     def search_musicbrainz(entity: str, query: str):
         payload, metadata = musicbrainz_http.get_json(
@@ -374,6 +396,22 @@ def refresh_releases(
 
     if announced:
         source("news-albums", news_albums)
+
+    def calendar_albums() -> int:
+        """A calendar's albums nothing listed yet, the ones nearest to today first."""
+        known = catalog.listed_keys(calendar)
+        waiting = sorted((album for key, album in calendar.items() if key not in known),
+                         key=lambda album: abs((album.release_date - today).days))
+        added = 0
+        for album in waiting[:CALENDAR_ALBUMS_PER_RUN]:
+            checkpoint()
+            release = announced_release(album, search_musicbrainz, discogs, today, needs_genre=False)
+            if release is not None:
+                added += catalog.upsert_releases([release])
+        return added
+
+    if calendar:
+        source("calendar-albums", calendar_albums)
 
     def newsletter_albums() -> int:
         asked = added = refused = 0
@@ -509,6 +547,7 @@ def refresh_releases(
 
     # What is new here is looked up by the covers job (release_met_albums).
     source("doubles", catalog.hide_doubles)
+    source("near-artists", catalog.near_artists.mark_listed)
     source("finished-wants", catalog.remove_finished_wants)
     return summary
 

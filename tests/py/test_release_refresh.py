@@ -1,13 +1,14 @@
 """The release feeds' reading rules: which albums are kept, their genre, one identity per album, shop editions."""
 from __future__ import annotations
 
+import json
 import logging
 from datetime import date
 from email.message import EmailMessage
 
 import pytest
 
-from music_app.services import release_refresh, release_review_archives
+from music_app.services import release_calendars, release_near_artists, release_refresh, release_review_archives
 from music_app.services.release_catalog import GENRES
 from music_app.services.release_feeds import FEEDS, read_posts
 from music_app.services.release_announcements import announced_album
@@ -19,6 +20,11 @@ from music_app.services.release_newsletters import SENDERS, Mail, newsletter_mai
 TODAY = date(2026, 12, 26)
 
 
+class _NoNearArtists:
+    def near(self, _names): return set()
+    def mark_listed(self): return 0
+
+
 class _SettledCatalog:
     """The later steps have nothing to do: archives read, ratings, album pages and covers known."""
     def archive_states(self): return {name: {"finished_at": TODAY} for name in release_review_archives.ARCHIVES}
@@ -27,6 +33,8 @@ class _SettledCatalog:
     def add_page_rows(self): return 0
     def remove_finished_wants(self): return 0
     def hide_doubles(self): return 0
+    def listed_keys(self, keys): return set(keys)
+    near_artists = _NoNearArtists()
 
 
 def _release(group: str, artist: str, name: str, day: str, **changes) -> dict:
@@ -60,6 +68,7 @@ def test_same_album_from_two_feeds_has_one_identity_and_different_albums_do_not(
 
 
 def test_listenbrainz_keeps_albums_and_eps_with_a_wanted_genre_only():
+    """Of artists near the library; who is not near needs a source that names the album (owner, 2027-01-01)."""
     releases = [
         _release("g1", "Airbag", "While Evading Attackers", "2027-01-15"),
         _release("g2", "Known", "Out Now", "2026-12-01"),
@@ -71,10 +80,15 @@ def test_listenbrainz_keeps_albums_and_eps_with_a_wanted_genre_only():
         _release("g8", "Various Artists", "Sampler", "2027-01-24"),
         _release("g9", "Month Only", "Later", "2027-02", caa_id=None),
     ]
-    listeners = {"artist-Known": 5000, "artist-Obscure": 10}
+    listeners = {}
     tags = {"artist-Airbag": ["progressive rock"], "artist-Known": ["heavy metal"], "artist-Obscure": ["rock"],
             "artist-Rapper": ["hip hop", "rock"], "artist-Month Only": ["afrobeat"]}
-    result = {row["title"]: row for row in release_refresh.listenbrainz_releases(_fetch(releases, listeners, tags), TODAY)}
+    asked = []
+    def near(names):
+        asked.append(set(names))
+        return asked[-1] - {"Obscure"}
+    result = {row["title"]: row for row in release_refresh.listenbrainz_releases(_fetch(releases, listeners, tags), TODAY, near=near)}
+    assert len(asked) == 1, "the library is asked once for all artists"
     assert set(result) == {"While Evading Attackers", "Out Now", "Later"}
     upcoming = result["While Evading Attackers"]
     assert (upcoming["genre"], upcoming["release_date"], upcoming["date_precision"]) == ("Prog", date(2027, 1, 15), "day")
@@ -392,7 +406,8 @@ def test_one_run_reads_each_source_once_and_looks_up_a_bounded_number_of_albums(
         catalog=Catalog(), fetch=lambda _url, body=None: {}, fetch_text=lambda url: (texts.append(url), "<rss/>")[1],
         read_mail=lambda *_args, **_kwargs: mails, today=TODAY, pause=lambda _seconds: None)
     # The feeds, two shops' pages and the day's exchange rates.
-    assert len(texts) == len(set(texts)) == len(FEEDS) + 3
+    assert len([url for url in texts if "wikipedia" not in url and "apple" not in url]) == len(FEEDS) + 3
+    assert len(texts) == len(set(texts))
     titles = [url for url in lookups if "/release-group?" in url]
     assert 0 < len(titles) <= release_refresh.NEWSLETTER_TITLES_PER_RUN and recorded == ["<0>"]
     assert lookups == titles, "albums are looked up by the covers job, not by the daily read"
@@ -490,3 +505,79 @@ def test_one_failing_or_refusing_source_does_not_stop_the_others():
     assert asked == ["https://gone.example/feed", "https://blog.example/feed"]
     assert catalog.read == {1: ("unreadable", "The site could not be read last time."), 2: ("ok", "")}
     assert catalog.reviews == [(2, "Low Water")] and catalog.recorded["member-sites"] == "ok"
+
+
+def test_musicbrainz_alone_lists_nobody_and_a_reissued_catalogue_does_not_fill_the_page():
+    """Owner (2027-01-01): no flood of records nobody named."""
+    releases = [_release("g0", "Nobody Here", "Silvery Dimensions", "2026-12-20"),
+                _release("g1", "Listed Demo", "Named By Wikipedia", "2027-02-01"),
+                *[_release(f"d{n}", "Drone Demo", f"Old Tape {n}", f"2026-12-{10 + n}") for n in range(9)]]
+    tags = {f"artist-{name}": ["ambient", "rock"] for name in ("Nobody Here", "Listed Demo", "Drone Demo")}
+    result = release_refresh.listenbrainz_releases(
+        _fetch(releases, {}, tags), TODAY, (), {release_identity_key("Listed Demo", "Named by Wikipedia"): ""}, lambda _names: {"Drone Demo"})
+    assert sorted(row["title"] for row in result) == ["Named By Wikipedia", "Old Tape 7", "Old Tape 8"]
+
+
+_WIKI_TABLE = """intro
+{| class="wikitable plainrowheaders"
+|+ List of albums to be released in January 2027
+|-
+!
+! scope="col" | Release date
+! scope="col"| Artist
+|-
+!
+! rowspan="2" scope="row" style="text-align: center;" | January<br>8
+| [[Carissa's Wierd]]
+| ''[[Somewhere Further Than Far Away]]''
+|
+| [[Nettwerk Music Group|Nettwerk]]
+| <ref>{{cite web |title=One | Two}}</ref>
+|-
+|
+| [[Diamante (musician)|Diamante]]
+| ''Supernova''
+|
+|-
+! scope="row"| January<br>9
+| Band Demo<!-- hidden -->
+| ''Live at Home''
+|-
+! scope="row"| TBA
+| [[Someone]]
+| ''[[Undated (album)|Undated]]'' || Pop
+|}
+"""
+
+
+def test_wikipedias_list_gives_each_album_its_day_and_leaves_out_concerts():
+    pages = {"https://en.wikipedia.org/wiki/List_of_2026_albums?action=raw": "* [[List of 2026 albums (July–December)]]\n* [[List of 2026 albums (January–June)]]"}
+    asked = []
+    def fetch(url):
+        asked.append(url)
+        return pages.get(url, _WIKI_TABLE if "2026_albums_(July" in url else "")
+    albums = release_calendars.read_wikipedia(fetch, TODAY)
+    assert [(album.release_date.month, album.release_date.day, album.artist, album.title) for album in albums] == []
+    assert len(asked) == 2 and "January" not in asked[1], "a half year long past is not read"
+    rows = list(release_calendars.wikipedia_albums(_WIKI_TABLE, 2027))
+    assert rows[:2] == [(date(2027, 1, 8), "Carissa's Wierd", "Somewhere Further Than Far Away"), (date(2027, 1, 8), "Diamante", "Supernova")]
+    listed = release_calendars.read_wikipedia(lambda _url: _WIKI_TABLE, date(2027, 1, 5))
+    assert {album.title for album in listed} >= {"Supernova"} and "Live at Home" not in {album.title for album in listed}
+
+
+def test_the_most_played_chart_lends_its_genre_and_skips_what_is_left_out():
+    def album(artist, name, day, genre): return {"artistName": artist, "name": name, "releaseDate": day, "genres": [{"name": genre}, {"name": "Music"}]}
+    chart = json.dumps({"feed": {"results": [
+        album("Singer Demo", "New Songs", "2026-12-18", "Pop"), album("Rapper Demo", "Bars", "2026-12-18", "Hip-Hop/Rap"),
+        album("Old Demo", "Hits", "1999-01-01", "Pop"), album("Various Artists", "Party", "2026-12-18", "Pop")]}})
+    assert [(found.artist, found.title, found.genre) for found in release_calendars.read_most_played(lambda _url: chart, TODAY)] == [
+        ("Singer Demo", "New Songs", "Pop")]
+
+
+def test_last_fm_names_the_artists_close_enough():
+    asked = []
+    def fetch(url):
+        asked.append(url)
+        return {"similarartists": {"artist": [{"name": "Close", "match": "0.8"}, {"name": "Far", "match": "0.05"}]}}
+    assert release_near_artists.similar_artists("https://last.example/", "k", "Steven Wilson", fetch) == [("Close", 0.8)]
+    assert "artist=Steven+Wilson" in asked[0]

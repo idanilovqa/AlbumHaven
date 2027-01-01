@@ -12,6 +12,7 @@ from typing import Any
 
 from music_app.services.added_release_gallery import load_finished_wants, publish_added_release
 from music_app.services.postgres_connections import pooled_connection as _connect
+from music_app.services.release_near_artists import NearArtists
 from music_app.services.release_identity import release_identity_key
 from music_app.services.release_met_albums import PostgresMetAlbums
 from music_app.services.release_reviews import SEVERAL_ALBUMS, names_several_albums
@@ -49,7 +50,7 @@ left join library.added_releases listed on listed.release_id = c.id and listed.l
 where c.hidden_reason = '' and c.release_date >= %(from)s and c.release_date < %(until)s
   -- An album is under every filter its exact genres belong to; one nobody knows closer is under its main genre.
   and (%(genres)s::text[] is null or coalesce(nullif(c.filter_genres, '{{}}'), array[c.genre]) && %(genres)s::text[])
-order by c.release_date {direction}, c.artist, c.title, c.id
+order by c.release_date {direction}, c.near_library desc, c.artist, c.title, c.id
 limit %(limit)s
 """
 
@@ -691,6 +692,18 @@ class PostgresReleaseCatalog:
                 (list(identity_keys),),
             ).fetchall()
         return {row["identity_key"] for row in rows}
+
+    def listed_keys(self, identity_keys: Iterable[str]) -> set[str]:
+        """Those of these albums that New and Upcoming already list, or that were taken out of them."""
+        with self._connection() as connection:
+            rows = connection.execute(
+                "select identity_key from integration.release_catalog where identity_key = any(%s) and hidden_reason <> 'page'",
+                (list(identity_keys),)).fetchall()
+        return {row["identity_key"] for row in rows}
+
+    @property
+    def near_artists(self) -> NearArtists:
+        return NearArtists(self._connection)
 
     def upsert_shop_links(self, links: Iterable[Mapping[str, object]]) -> int:
         count = 0

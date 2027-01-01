@@ -30,6 +30,8 @@ export class UtilityLogHistoryTab extends BasePage {
     // Undo of the selected entry's write, and the badge that takes its place.
     this.undoWriteButton = page.locator('#utility-problematic-detail [data-log-history-action="undo-write"]');
     this.undoneBadge = page.locator('#utility-problematic-detail .utility-log-toolbar .ui-status-badge', { hasText: /^Undone$/ });
+    // Why the selected entry's write cannot be undone, beside its disabled Undo.
+    this.undoRefusal = page.locator('#utility-problematic-detail .utility-log-toolbar .on-page-alert');
     this.emptySnapshot = this.console.getByText('No events in this snapshot.', { exact: true });
     this.detailTitle = page.locator('#utility-problematic-detail .utility-log-toolbar > h3');
     this.refresh = page.locator('#utility-modal-footer [data-log-history-action="refresh"]');

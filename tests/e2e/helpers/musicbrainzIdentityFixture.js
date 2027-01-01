@@ -380,6 +380,17 @@ export async function createMusicBrainzIdentityFixture() {
         select count(*) from updated`));
       if (changed !== tracks.length) throw new Error(`Expected ${tracks.length} tracks for ${albumKey}, changed ${changed}`);
     },
+    /** Leaves the album its first ``count`` songs. */
+    async albumKeepsTracks(artist, albumKey, count) {
+      const left = Number(await sql(`with gone as (delete from library.local_tracks tracks using library.local_albums albums
+          where albums.library_id = ${artist.library} and albums.album_key = ${literal(albumKey)}
+            and tracks.album_id = albums.id and tracks.track_number > ${Number(count)} returning 1)
+        select (select count(*) from library.local_tracks tracks join library.local_albums albums
+                  on albums.id = tracks.album_id
+                where albums.library_id = ${artist.library} and albums.album_key = ${literal(albumKey)})
+               - (select count(*) from gone)`));
+      if (left !== Number(count)) throw new Error(`Expected ${count} songs left for ${albumKey}, found ${left}`);
+    },
     /** Gives the artist's album these track titles, in track order; the lengths stay. */
     async albumTitles(artistName, albumTitle, titles) {
       const album = await localAlbum(artistName, albumTitle);
@@ -702,6 +713,17 @@ const CASES = {
       tracks.map(([title, seconds]) => [title === misspelt.shown ? misspelt.tag : title, seconds]));
     await fixture.albumsDecided(artist, band.mbid);
   },
+  // MusicBrainz Info's refusals and a choice taken back (musicbrainzAlbumInfo.spec.js): two undecided albums of one
+  // band, one with fewer songs than the release the stand-in serves, one with exactly its songs.
+  'FTC-MBID-019': async (fixture) => {
+    const { source, band, scenes, shortCount } = MUSICBRAINZ_INFO_EDITS;
+    const { tracks } = MUSICBRAINZ_INFO.pasted;
+    const artist = await fixture.infoAlbums(source, band.name, Object.values(scenes), band);
+    await fixture.albumTracks(artist, artist.keys[scenes.short], tracks.slice(0, shortCount));
+    await fixture.albumKeepsTracks(artist, artist.keys[scenes.short], shortCount);
+    await fixture.albumTracks(artist, artist.keys[scenes.chosen], tracks);
+    await fixture.albumsDecided(artist, band.mbid);
+  },
   // Look-ups by sound (soundLookups.spec.js): of three undecided albums of one band, one's songs are on a release, one's
   // on several, and one's on none.
   'FTC-MBID-058': async (fixture) => {
@@ -857,6 +879,15 @@ export const MUSICBRAINZ_INFO = {
     // One song's tag as the files have it: the Edits Queue lists it once the release is saved.
     misspelt: { tag: 'Last ferry Out', shown: 'Last Ferry Out' },
   },
+};
+
+// FTC-MBID-019: an album with fewer songs than the stand-in's release, one with exactly its songs, and an ID the
+// stand-in does not know.
+export const MUSICBRAINZ_INFO_EDITS = {
+  source: 'Soundtrack Signal Guest', band: MUSICBRAINZ_INFO.band,
+  scenes: { short: 'Breakwater Sessions', chosen: 'Lanterns on the Quay' },
+  shortCount: 12,
+  unknown: '0e2e0001-0000-4000-8000-0000000009f9',
 };
 
 // FTC-MBID-079: the first candidate is the release the app's MusicBrainz stand-in serves (MUSICBRAINZ_INFO.pasted).

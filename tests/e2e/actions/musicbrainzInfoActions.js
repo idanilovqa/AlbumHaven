@@ -16,6 +16,36 @@ export class MusicBrainzInfoActions {
     await expect(this.dialog.reference).toBeVisible();
   }
 
+  // Opens it as ``open`` does and gives the key of the album it asked for.
+  async openNamingAlbum(albumName, label) {
+    const asked = this.dialog.page.waitForRequest((request) => request.method() === 'GET'
+      && new URL(request.url()).pathname === '/api/musicbrainz/albums/identity');
+    await this.open(albumName, label);
+    return new URL((await asked).url()).searchParams.get('album_key');
+  }
+
+  // Another session saves ``reference`` for the album and unlinks it again while this window stays open.
+  async changeElsewhere(albumKey, reference) {
+    expect(await this.dialog.saveAndUnlinkElsewhere(albumKey, reference), 'both saves elsewhere are taken')
+      .toEqual([200, 200]);
+  }
+
+  // Presses Save and waits for its refusal: the reason shows, the window stays open and nothing says "saved".
+  async expectSaveRefused(reason) {
+    await expect(this.dialog.save).toBeEnabled();
+    await this.dialog.save.click();
+    await expect(this.dialog.saveError).toHaveText(reason, { timeout: 30000 });
+    await expect(this.dialog.dialog).toBeVisible();
+    await expect(this.dialog.savedToast).toHaveCount(0);
+  }
+
+  // Empties the field, which the helper says unlinks the album, and saves.
+  async unlinkByEmptyField(notice) {
+    await this.dialog.reference.fill('');
+    await expect(this.dialog.helper).toHaveText(notice);
+    await this.saveAndWait();
+  }
+
   async read() {
     return {
       headings: (await this.dialog.headings.allTextContents()).map(text), // the names, not their CSS letter case

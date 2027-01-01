@@ -1,9 +1,9 @@
 // MusicBrainz Info (MusicBrainz Delivery 2, U8), through the real UI: the album menu's dialog shows
 // each album's stored release, its suggested release groups or none, and its Discogs release; a
 // pasted release is verified with the provider, saved, and files the album under its credited band.
-// The seed (musicbrainzIdentityFixture.js, FTC-MBID-009) runs before the app starts.
+// The seeds (musicbrainzIdentityFixture.js, FTC-MBID-009 and FTC-MBID-019) run before the app starts.
 import { expect, test } from '../support/baseFixtures.js';
-import { MUSICBRAINZ_INFO } from '../helpers/musicbrainzIdentityFixture.js';
+import { MUSICBRAINZ_INFO, MUSICBRAINZ_INFO_EDITS } from '../helpers/musicbrainzIdentityFixture.js';
 
 const { band, scenes, stored, suggestions, discogs, pasted } = MUSICBRAINZ_INFO;
 const BAND = `${band.name} (${band.disambiguation})`;
@@ -12,6 +12,11 @@ const EDIT = 'Edit MusicBrainz ID';
 const NO_RELEASE = 'No release group matched this album';
 const HINT = 'Paste a MusicBrainz release group or release page URL or MBID.';
 const REFUSED = 'Enter a MusicBrainz release group or release URL or MBID.';
+const WRONG_PAGE = 'That is not a release group or release. Paste a release group or release page.';
+const UNKNOWN_ID = 'MusicBrainz has no release group or release with that ID.';
+const UNLINKS = 'Saving with an empty field unlinks this album from MusicBrainz.';
+const CHANGED = 'This album changed, so nothing was saved. Open MusicBrainz Info again.';
+const CHOSEN_AGAIN = 'This album\'s release was changed again since, so this choice cannot be undone.';
 const title = ({ title: name, year }) => `${name} (${year})`;
 
 async function openArtist({ galleryActions, searchToolbarActions }, artist) {
@@ -119,5 +124,63 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
     await utilityTabBarActions.openTab('edits-queue');
     await utilityEditsQueueActions.waitForUsable('case');
     await utilityEditsQueueActions.expectChangeState('case', scenes.pasted, pasted.misspelt.shown, 'Applied');
+  });
+});
+
+test('FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown ID, warns of another track count, saves nothing over a change made meanwhile, and a choice unlinked since cannot be undone', { tag: '@area:album-details' }, async ({
+  galleryActions, musicBrainzInfoActions, searchToolbarActions, settingsModalAppBarActions, stepLogger,
+  utilityLogHistoryActions, utilityTabBarActions,
+}) => {
+  const { scenes, shortCount, unknown } = MUSICBRAINZ_INFO_EDITS;
+  const unlinked = { headings: ['Add MusicBrainz release'], alerts: [NO_RELEASE], reference: '', saveEnabled: false };
+  await openArtist({ galleryActions, searchToolbarActions }, band.name);
+  const shortAlbum = await musicBrainzInfoActions.openNamingAlbum(scenes.short, ADD);
+
+  await stepLogger.step('A page of another kind and an ID MusicBrainz does not know are refused, each with its reason', async () => {
+    await musicBrainzInfoActions.expectRefused(`https://musicbrainz.org/artist/${pasted.artist.mbid}`, WRONG_PAGE);
+    await musicBrainzInfoActions.expectRefused(unknown, UNKNOWN_ID);
+    expect(await musicBrainzInfoActions.read(), 'neither left a release in the window').toEqual(expect.objectContaining({
+      lines: [`This album belongs to ${BAND}`], alerts: [NO_RELEASE], saveEnabled: false }));
+  });
+
+  await stepLogger.step('A release with another number of tracks warns with both counts and can still be saved', async () => {
+    await musicBrainzInfoActions.paste(pasted.release, title(pasted));
+    const shown = await musicBrainzInfoActions.read();
+    expect(shown.lines[0]).toBe(`Release: ${title(pasted)}`);
+    expect(shown.alerts).toEqual([NO_RELEASE,
+      `This album has ${shortCount} tracks; the release lists ${pasted.tracks.length}. Saving still links it.`]);
+    expect(shown.saveEnabled).toBe(true);
+  });
+
+  await stepLogger.step('Saved over a change made meanwhile, it says so, stays open and saves nothing', async () => {
+    await musicBrainzInfoActions.changeElsewhere(shortAlbum, pasted.release);
+    await musicBrainzInfoActions.expectSaveRefused(CHANGED);
+    await musicBrainzInfoActions.closeDialog();
+    await musicBrainzInfoActions.open(scenes.short, ADD);
+    expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining(unlinked));
+    await musicBrainzInfoActions.closeDialog();
+  });
+
+  await stepLogger.step('A saved release is taken away by saving an empty field, and the album asks for one again', async () => {
+    await musicBrainzInfoActions.open(scenes.chosen, ADD);
+    await musicBrainzInfoActions.paste(pasted.release, title(pasted));
+    await musicBrainzInfoActions.saveAndWait();
+    await openArtist({ galleryActions, searchToolbarActions }, pasted.artist.name);
+    await musicBrainzInfoActions.open(scenes.chosen, EDIT);
+    expect((await musicBrainzInfoActions.read()).reference).toBe(pasted.release);
+    await musicBrainzInfoActions.unlinkByEmptyField(UNLINKS);
+    // Unlinked, it is its own band's album again, and its menu asks for an ID.
+    await openArtist({ galleryActions, searchToolbarActions }, band.name);
+    await musicBrainzInfoActions.open(scenes.chosen, ADD);
+    expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining(unlinked));
+    await musicBrainzInfoActions.closeDialog();
+  });
+
+  await stepLogger.step('Log History offers no Undo of that choice and says the release changed again since', async () => {
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('log-history');
+    await utilityLogHistoryActions.waitForReady();
+    await utilityLogHistoryActions.selectEntryByAction('MusicBrainz release chosen', { timeout: 60000 });
+    await utilityLogHistoryActions.expectUndoRefused(CHOSEN_AGAIN);
   });
 });

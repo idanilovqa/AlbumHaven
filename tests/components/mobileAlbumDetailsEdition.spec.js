@@ -66,6 +66,48 @@ for (const width of [320, 390]) for (const layout of ['classic_bar', 'stacked_ba
   });
 }
 
+// 60 characters: too long for a phone's width.
+const LONG_EDITION = 'Thirtieth Anniversary Super Deluxe Collector Edition Remixed';
+
+for (const width of [320, 390]) {
+  test(`a long edition's one tab ends in an ellipsis on one line inside the screen, and its title holds the name, at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    expect(LONG_EDITION).toHaveLength(60);
+    await openAlbum(page, 'classic_bar', LONG_EDITION);
+    const tab = page.locator('#track-modal-tabs [role="tab"]');
+    await expect(tab).toHaveText(`${LONG_EDITION} - 1994`);
+    await expect(tab).toHaveAttribute('title', `${LONG_EDITION} - 1994`);
+    await expect(tab).toBeVisible();
+    const box = await tab.evaluate((node) => {
+      const own = node.getBoundingClientRect(); const style = getComputedStyle(node); const list = node.parentElement;
+      const range = document.createRange(); range.selectNodeContents(node);
+      return { left: own.left, right: own.right, cut: node.scrollWidth > node.clientWidth, ends: style.textOverflow, lines: new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size,
+        sideways: list.scrollWidth - list.clientWidth, pageCut: document.documentElement.scrollWidth > innerWidth };
+    });
+    expect(box.left).toBeGreaterThanOrEqual(0);
+    expect(box.right, 'the tab ends inside the screen').toBeLessThanOrEqual(width);
+    expect(box).toMatchObject({ cut: true, ends: 'ellipsis', lines: 1, pageCut: false });
+    expect(box.sideways, 'the row does not scroll sideways').toBeLessThanOrEqual(0);
+  });
+}
+
+test('with several editions the row scrolls sideways and shows the selected tab when the album opens', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  await openAlbum(page, 'classic_bar', 'Deluxe Edition');
+  const shown = await page.evaluate((long) => {
+    const release = (key, edition) => ({ key, name: 'Quiet Harbour', edition, album_artist: 'Example Band', year: '1994', tracks: [] });
+    state.modalReleases = [{ ...release('first', ''), tabLabel: 'Original - 1994' }, release('second', long), release('third', `${long} Two`)];
+    state.modalReleaseIndex = 2;
+    renderTrackModalTabs({ tabs: document.getElementById('track-modal-tabs') });
+    const list = document.querySelector('#track-modal-tabs .in-page-tabs');
+    const [tab, row] = [list.querySelector('[aria-selected="true"]').getBoundingClientRect(), list.getBoundingClientRect()];
+    return { tabs: list.children.length, scrolls: list.scrollWidth > list.clientWidth, scrolled: list.scrollLeft, startsInRow: tab.left >= row.left - 1 && tab.left < row.right,
+      shrunk: [...list.children].some((node) => node.scrollWidth > node.clientWidth), titled: [...list.children].some((node) => node.title) };
+  }, LONG_EDITION);
+  expect(shown).toMatchObject({ tabs: 3, scrolls: true, startsInRow: true, shrunk: false, titled: false });
+  expect(shown.scrolled, 'the row was scrolled to the selected tab').toBeGreaterThan(0);
+});
+
 test('a phone list row shortens a long title before its edition', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 720 });
   await openPage(page, '<main id="list"></main>');

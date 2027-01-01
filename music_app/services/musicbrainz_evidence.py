@@ -468,6 +468,10 @@ _CYRILLIC_NUMBER_WORDS.update({fold(word): 10 * index for index, word in enumera
 _CYRILLIC_NUMBER_WORDS[fold("сто")] = 100
 
 
+# German umlauts as a keyboard without them writes them.
+_SPELLED_OUT = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "Ä": "Ae", "Ö": "Oe", "Ü": "Ue"})
+
+
 def title_keys(title: object, artist_names: tuple[str, ...] = ()) -> set[str]:
     """Comparison keys for an album title.
 
@@ -476,10 +480,12 @@ def title_keys(title: object, artist_names: tuple[str, ...] = ()) -> set[str]:
     title of its own ("22 Strings/Cordes"); edition suffixes and subtitles are also
     tried without; a leading or trailing band name is dropped ("Agamemnon Part I &
     II" and "Part I & II") or read as its initials ("RTJ3"); number words read as
-    digits ("Up to Thirty"); spacing is ignored ("Seim A New" and "Seim Anew").
+    digits ("Up to Thirty"); spacing is ignored ("Seim A New" and "Seim Anew"); a title with umlauts is also read
+    with each spelled out ("Nebelhörner" and "Nebelhoerner"), never the other way round: "ue" is seldom an umlaut.
     """
     raw = str(title or "")
     bases = {raw, repaired(raw) or raw}
+    bases |= {base.translate(_SPELLED_OUT) for base in bases}
     bases |= {_DISC_MARKER.sub("", base) for base in bases} - {""}
     bases |= {" ".join(_SOUNDTRACK_WORDS.sub(" ", _DISC_PREFIX.sub("", base)).split()) for base in bases} - {""}
     bases |= {_MUSIC_FROM.sub("", base) for base in bases}

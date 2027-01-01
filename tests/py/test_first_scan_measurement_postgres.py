@@ -75,8 +75,13 @@ def test_what_a_first_scan_costs(monkeypatch, tmp_path, capsys):
         try:
             watcher.start()
             open_page = _OpenPage(app.page)
-            if not finished_scans() and not app.page.status()["scan_in_progress"]:
-                app.page.json("POST", "/refresh-api", {"full_rescan": True})
+            waited_until = time.monotonic() + 60  # the app starts the first scan of an empty library by itself
+            while not stored("select 1 as one from ops.background_jobs where kind = 'library.scan' limit 1"):
+                if time.monotonic() > waited_until:
+                    asked, answer = app.page.request("POST", "/refresh-api", b"{}", **{"Content-Type": "application/json"})
+                    assert asked in (200, 409), (asked, answer[:200])  # 409: it has just begun by itself
+                    break
+                time.sleep(0.1)
             _wait_for_the_scan(app.page, finished_scans, 0)
             quiet_since, deadline = None, time.monotonic() + 600
             while quiet_since is None or time.time() - quiet_since < 5:
@@ -97,7 +102,7 @@ def test_what_a_first_scan_costs(monkeypatch, tmp_path, capsys):
         counts = stored("select (select count(*) from library.local_track_files where not scan_cache_stale) as files,"
                         " (select count(*) from library.local_albums) as albums")[0]
         assert (counts["files"], counts["albums"]) == (ALBUMS * SONGS, ALBUMS), dict(counts)
-        jobs = stored("""select extract(epoch from started_at)::float8 as begun, extract(epoch from finished_at)::float8 as done
+        jobs = stored("""select payload, extract(epoch from started_at)::float8 as begun, extract(epoch from finished_at)::float8 as done
             from ops.background_jobs where kind = 'library.scan' order by id""")
         assert len(jobs) == 1, f"{len(jobs)} scans ran"
         started, done = jobs[0]["begun"], jobs[0]["done"]
@@ -111,7 +116,8 @@ def test_what_a_first_scan_costs(monkeypatch, tmp_path, capsys):
                 steps[line.get("step") or f"stage {line['stage']}"].append(line["seconds"])
         batches = holds.get("scan_batch", [])
         scan = {
-            "size": size, "first shown_s": round(seen[SHOWN] - started, 1) if SHOWN in seen else None,
+            "size": size, "kind": [bool(jobs[0]["payload"].get("force")), jobs[0]["payload"].get("scan_mode")],
+            "first shown_s": round(seen[SHOWN] - started, 1) if SHOWN in seen else None,
             "scan_s": round(done - started, 1), "caught_up_s": round(quiet_since - started, 1),
             "batches": len(batches), "batch_lock_ms": round(sum(batches)), "longest_batch_ms": max(batches, default=0),
             "all_locks_ms": {caller: [len(each), round(max(each)), round(sum(each))] for caller, each in holds.items()},
@@ -128,6 +134,7 @@ def test_what_a_first_scan_costs(monkeypatch, tmp_path, capsys):
                 say("a pair left out for time")
                 break
             scans.append({size: first_scan(size) for size in pair})
+            assert scans[-1][50]["kind"] == scans[-1][200]["kind"], "the pair ran two kinds of scan"
     finally:
         (RESULTS / "first-scans.json").write_text(json.dumps(scans), encoding="utf-8")
         for what in ("first shown_s", "scan_s", "caught_up_s", "batches", "batch_lock_ms", "longest_batch_ms"):

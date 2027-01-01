@@ -5511,7 +5511,7 @@ test('missing album details lead with the warning and expose only the authorized
   );
   assert.match(elements.missingWarning.innerHTML, /data-remove-missing-album="1"/);
   assert.match(elements.missingWarning.innerHTML, />Remove from library</);
-  assert.match(elements.missingWarning.innerHTML, />Keep</);
+  assert.doesNotMatch(elements.missingWarning.innerHTML, />Keep</);
   assert.equal(elements.folder.hidden, false);
   assert.equal(elements.editTags.hidden, false);
   assert.doesNotMatch(

@@ -2354,6 +2354,16 @@ _CLEAR_DECISION_SQL = """
 _QUEUE_STATE_SQL = f"""case when correction.mode = 'review' and exists (
       select 1 from library.local_album_musicbrainz_correction_decisions decision
       where {_DECISION_MATCH} and decision.decision = 'approved') then 'approved' else ({_STATE_SQL}) end"""
+# The same state where the row's one decision is joined as ``own_decision`` (its primary key is _DECISION_MATCH): one
+# read of the decision in place of the three above.
+_JOINED_QUEUE_STATE_SQL = f"""case
+        when correction.mode = 'review' and own_decision.decision = 'approved' then 'approved'
+        when {_WRITTEN_SQL} then 'written'
+        when own_decision.decision = 'approved' then 'applied'
+        when {KEPT_SQL} then 'kept'
+        when own_decision.decision in ('undone', 'skipped') then 'undone'
+        when correction.mode = 'auto' then 'applied'
+        else 'pending' end"""
 _DECIDED_AT_SQL = f"""(select decision.decided_at from library.local_album_musicbrainz_correction_decisions decision
         where {_DECISION_MATCH})"""
 # The rows the library owner picked, each named by its change, in one of the given states, and no other field of the
@@ -2393,6 +2403,10 @@ _CHOSEN_ROWS_SQL = _active_library_cte(known=True) + f"""
       where named.album_key = any(%(album_keys)s::text[])
     ), chosen as ({_CHOSEN_COLUMNS_SQL}
       from library.local_album_musicbrainz_correction_rows correction
+      left join lateral (
+        select decision.decision from library.local_album_musicbrainz_correction_decisions decision
+        where {_DECISION_MATCH} offset 0
+      ) own_decision on true
       -- A row of an album's track order decides the whole order: one proposal for the album.
       -- The picked albums' keys keep the read to their rows.
       where correction.album_key = any(%(album_keys)s::text[])
@@ -2402,7 +2416,7 @@ _CHOSEN_ROWS_SQL = _active_library_cte(known=True) + f"""
              -- A title never loses its edition alone: the two are approved and undone together.
              or (correction.field in ('album', 'edition') and (correction.library_id, correction.album_key) in (
                    select library_id, album_key from named where field in ('album', 'edition'))))
-        and ({_QUEUE_STATE_SQL}) = any(%(from_states)s::text[]) and {_MAY_BE_DECIDED_SQL}
+        and ({_JOINED_QUEUE_STATE_SQL}) = any(%(from_states)s::text[]) and {_MAY_BE_DECIDED_SQL}
         -- An album in one file is approved alone, from its Split dialog: never with other rows.
         and not (%(approving)s and correction.kind in ('{CUE_KIND}', '{SPLIT_KIND}', '{CONVERT_KIND}')
                  and jsonb_array_length(%(rows)s::jsonb) > 1)

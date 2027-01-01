@@ -376,6 +376,7 @@ function homeReleaseDetailsAlbum(release) {
     cover_preview_url: String(release.cover_thumbnail_url || release.cover_url || ''),
     remote_release_cover_url: String(release.cover_url || release.cover_thumbnail_url || ''),
     remote_release: true, allowed_actions: {}, musicbrainz_genres: Array.isArray(release.genres) ? release.genres : [],
+    external_links: Array.isArray(release.external_links) ? release.external_links : [],
   };
 }
 // Album Details' own loader (track-modal-lightbox-helpers.js) reads a release here: it shares one request between
@@ -833,6 +834,7 @@ function bindHomeReleases() {
   homeReleasesState.bound = true;
   window.addEventListener('click', handleHomeReleasesClick, true);
   window.addEventListener('input', handleHomeSearchInput, true);
+  for (const type of ['focusin', 'focusout', 'click']) window.addEventListener(type, handleHomeSearchFocus, true);
   window.addEventListener('contextmenu', (event) => {
     const recentCard = event.target.closest?.('[data-home-recent-grid] .album-card, .home-review-card[data-home-local-album]');
     if (recentCard) {

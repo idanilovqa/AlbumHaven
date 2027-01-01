@@ -2,7 +2,8 @@
    Cards, pills, dropdowns, buttons and alerts are the shared components; only their arrangement is set here. */
 
 .mobile-home .gallery-bar__home-period > .home-section-dropdown { width: 142px; }
-.home-shop-controls__filters { display: flex; flex: 0 0 auto; gap: 6px; }
+.home-shop-controls__filters { display: flex; flex: 0 0 auto; gap: 2px; }
+.home-shop-controls__filters + .home-shop-controls__filters { padding-left: 10px; border-left: 1px solid var(--border); }
 .home-section-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0 14px; }
 /* The shared dropdown fills its row (button-component.css, loaded later); Home's have a size of their own. */
 .mobile-home .home-section-dropdown { flex: 0 0 auto; width: 168px; }
@@ -95,10 +96,17 @@
 /* The header's quick search of New, Upcoming and Reviews. */
 /* As the app bar's own search: a filled field without an outline. */
 .mobile-home .home-section-search { --search-field-height: 34px; --search-field-border: transparent; --search-field-background: var(--app-control); --search-field-color: var(--app-ink); --search-field-muted: var(--app-muted); flex: 0 0 210px; width: 210px; font-size: 12px; }
+.mobile-home .home-section-search.is-folded { --search-field-background: transparent; flex-basis: 34px; width: 34px; }
+.mobile-home .home-section-search.is-folded:hover { --search-field-background: var(--app-control); }
+.mobile-home .home-section-search.is-folded .search-field-control { position: relative; }
+.mobile-home .home-section-search.is-folded input[type='search'] { position: absolute; inset: 0; width: 100%; padding: 0; color: transparent; cursor: pointer; }
+.mobile-home .home-section-search.is-folded input[type='search']::placeholder { color: transparent; }
+.mobile-home .home-section-search.is-folded .search-field-action { width: 100%; padding: 0; justify-content: center; pointer-events: none; }
 .home-section-search__icon { display: grid; place-items: center; width: 28px; color: var(--muted, currentColor); }
 .mobile-home .home-section-controls[data-home-controls="reviews"] > .home-section-dropdown { flex: 0 0 118px; width: 118px; }
 /* A site's name keeps clear of the arrow: the longest of the app's own is "Rolling Stone Album Reviews". */
 .mobile-home .home-section-controls[data-home-controls="reviews"] > .home-section-dropdown:has(#home-review-site) { flex-basis: 216px; width: 216px; }
+.mobile-home .home-section-controls[data-home-controls="shops"] > .home-section-dropdown { flex: 0 0 132px; width: 132px; }
 .home-section-more { display: flex; justify-content: center; padding: 18px 0 28px; }
 
 /* Album Details: the album's reviews under its cover. */
@@ -119,6 +127,10 @@
 .home-review-verdict > span { min-width: 0; }
 .home-review-link { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; color: var(--muted, currentColor); font-size: 12px; text-decoration: none; }
 .home-review-link:is(:hover, :focus-visible) { color: var(--text, currentColor); text-decoration: underline; text-underline-offset: 3px; }
+.home-review-sources { display: flex; align-items: center; gap: 7px; max-width: 100%; min-width: 0; }
+.home-review-sources > .home-review-link { min-width: 0; }
+.home-review-more { flex: 0 0 auto; min-height: 0; padding: 2px 4px; border: 0; background: none; color: #d8ae5e; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.home-review-more:is(:hover, :focus-visible) { outline: none; text-decoration: underline; text-underline-offset: 3px; }
 .home-review-link__icon { flex: 0 0 auto; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* The one field of "Add a site" (FloatingWindow body). */

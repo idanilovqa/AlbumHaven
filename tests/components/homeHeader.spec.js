@@ -118,7 +118,9 @@ for (const width of [1660, 1100, 390]) {
     const tabs = await page.getByRole('tablist', { name: 'Home sections' }).boundingBox();
     const sortBox = await page.locator('[data-home-controls="shops"] .home-section-dropdown').boundingBox();
     const pill = await vinyl.boundingBox();
-    expect(sortBox.width).toBeCloseTo(168, 0);
+    expect(sortBox.width, 'no wider than its words').toBeCloseTo(132, 0);
+    const pills = await page.locator('.home-shop-controls__filters').first().locator('button').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()).map(({ x, right }) => [x, right]));
+    for (let at = 1; at < pills.length; at += 1) expect(pills[at][0] - pills[at - 1][1], 'close together').toBeLessThanOrEqual(3);
     expect(pill.width, 'a pill is as wide as its word').toBeLessThanOrEqual(80);
     expect(Math.abs((pill.y + pill.height / 2) - (sortBox.y + sortBox.height / 2)), 'one line').toBeLessThanOrEqual(2);
     expect(sortBox.y + sortBox.height, 'inside the header').toBeLessThanOrEqual(bar.y + bar.height + 0.5);
@@ -168,7 +170,7 @@ for (const width of [1660, 1100, 390]) {
     const tabs = await page.getByRole('tablist', { name: 'Home sections' }).boundingBox();
     const searchBox = await controls.locator('.home-section-search').boundingBox();
     const yearBox = await controls.locator('.home-section-dropdown').nth(1).boundingBox();
-    expect(searchBox.width, 'a small search field').toBeCloseTo(210, 0);
+    expect(searchBox.width, 'empty, only its looking glass').toBeCloseTo(34, 0);
     // A site's whole name fits beside the arrow; a year needs less; the order is one small button (owner, 2027-01-01).
     const site = controls.locator('.home-section-dropdown').first();
     expect((await site.boundingBox()).width).toBeCloseTo(216, 0);
@@ -192,7 +194,18 @@ for (const width of [1660, 1100, 390]) {
     await page.locator('#home-review-year-menu').getByRole('button', { name: '2025' }).click();
     await expect(year).toHaveValue('2025');
     await expect(page.locator('.home-review-card h3')).toHaveText(['Review 3']);
-    await expect(search).toBeVisible();
+    // One press opens the field with the cursor in it; what is typed keeps it open; the next press writes on at its end.
+    await search.click();
+    await expect(search).toBeFocused();
+    await expect.poll(async () => Math.round((await controls.locator('.home-section-search').boundingBox()).width)).toBe(210);
+    await page.keyboard.type('Review');
+    await sort.focus();
+    expect((await controls.locator('.home-section-search').boundingBox()).width).toBeCloseTo(210, 0);
+    await search.click({ position: { x: 14, y: 12 } });
+    expect(await search.evaluate(node => [node.selectionStart, node.selectionEnd])).toEqual([6, 6]);
+    await search.fill('');
+    await sort.focus();
+    await expect.poll(async () => Math.round((await controls.locator('.home-section-search').boundingBox()).width)).toBe(34);
     await sort.click();
     await page.locator('#home-review-sort-menu').getByRole('menuitemradio', { name: 'Highest rated' }).click();
     await expect(page.getByRole('button', { name: 'Sort reviews: Highest rated' })).toBeVisible();

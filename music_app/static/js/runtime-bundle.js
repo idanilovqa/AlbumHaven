@@ -78353,6 +78353,7 @@ function homeReleaseDetailsAlbum(release) {
     cover_preview_url: String(release.cover_thumbnail_url || release.cover_url || ''),
     remote_release_cover_url: String(release.cover_url || release.cover_thumbnail_url || ''),
     remote_release: true, allowed_actions: {}, musicbrainz_genres: Array.isArray(release.genres) ? release.genres : [],
+    external_links: Array.isArray(release.external_links) ? release.external_links : [],
   };
 }
 
@@ -78810,6 +78811,7 @@ function bindHomeReleases() {
   homeReleasesState.bound = true;
   window.addEventListener('click', handleHomeReleasesClick, true);
   window.addEventListener('input', handleHomeSearchInput, true);
+  for (const type of ['focusin', 'focusout', 'click']) window.addEventListener(type, handleHomeSearchFocus, true);
   window.addEventListener('contextmenu', (event) => {
     const recentCard = event.target.closest?.('[data-home-recent-grid] .album-card, .home-review-card[data-home-local-album]');
     if (recentCard) {
@@ -79021,9 +79023,14 @@ function homeReviewYearChoices() {
 }
 
 
+
+
+function homeSearchFolds(section, query) {
+  return !query && !(usesMobilePageLayout() && ['recent', 'new', 'upcoming'].includes(section));
+}
 function buildHomeSearchHtml(section, label) {
   const icon = path => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" focusable="false">${path}</svg>`;
-  return `<div class="search-field home-section-search"><div class="search-field-control ui-input-action"><input type="search" id="home-search-${section}" placeholder="Band or album" aria-label="${escapeHtml(label)}" autocomplete="off" value="${escapeHtml(homeReleasesState[section].query)}" data-home-search="${section}"><span class="search-field-action"><button class="search-field-button" type="button" aria-label="Clear search" title="Clear search" data-search-clear hidden>${icon('<path d="m6 6 12 12"></path><path d="m18 6-12 12"></path>')}</button><span class="home-section-search__icon">${icon('<circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 4.5 4.5"></path>')}</span></span></div></div>`;
+  return `<div class="search-field home-section-search${homeSearchFolds(section, homeReleasesState[section].query) ? ' is-folded' : ''}"><div class="search-field-control ui-input-action"><input type="search" id="home-search-${section}" placeholder="Band or album" aria-label="${escapeHtml(label)}" autocomplete="off" value="${escapeHtml(homeReleasesState[section].query)}" data-home-search="${section}"><span class="search-field-action"><button class="search-field-button" type="button" aria-label="Clear search" title="Clear search" data-search-clear hidden>${icon('<path d="m6 6 12 12"></path><path d="m18 6-12 12"></path>')}</button><span class="home-section-search__icon">${icon('<circle cx="10.5" cy="10.5" r="6.5"></circle><path d="m16 16 4.5 4.5"></path>')}</span></span></div></div>`;
 }
 function buildHomeReviewControlsHtml() {
   const { site, year } = homeReleasesState.reviews;
@@ -79046,6 +79053,12 @@ function buildReviewLinkHtml(review, title = `Read the review at ${review.site}`
   if (!/^https?:\/\//i.test(String(review.url || ''))) return '';
   return `<a class="home-review-link" href="${escapeHtml(review.url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(title)}">${escapeHtml(review.site)}${ButtonComponent.renderIconSvg('external', { className: 'home-review-link__icon' })}</a>`;
 }
+
+function buildMoreReviewsHtml(review) {
+  const more = Number(review.more_sites) || 0;
+  const named = `${more} more ${more === 1 ? 'review' : 'reviews'} in Album Details`;
+  return more > 0 ? `<button class="home-review-more" type="button" data-home-album-open title="${named}" aria-label="${named}">+${more}</button>` : '';
+}
 function buildHomeReviewCardHtml(review) {
   const title = String(review.title || '');
   const image = String(review.image_url || '').trim();
@@ -79058,7 +79071,7 @@ function buildHomeReviewCardHtml(review) {
     sourceCategories: [], displayMode: 'cards',
   }).replace(/<span class="track-count">[^<]*<\/span>/, `<span class="track-count">${escapeHtml(homeReviewDay(review.date, thisYear ? { day: 'numeric', month: 'long' } : { day: 'numeric', month: 'short', year: 'numeric' }))}</span>`)
     .replace('<section class="album-card"', `<section class="album-card home-review-card" data-home-album-card${review.release_id ? ` data-home-release-id="${Number(review.release_id)}"` : ''}${review.album_key ? ` data-home-local-album="${escapeHtml(review.album_key)}"` : ''}`)
-    .replace(/<\/div>\s*<\/section>\s*$/, `${buildReviewVerdictHtml(review)}<div class="home-review-foot"><span class="home-card-separator" aria-hidden="true"></span>${buildReviewLinkHtml(review)}</div></div></section>`);
+    .replace(/<\/div>\s*<\/section>\s*$/, `${buildReviewVerdictHtml(review)}<div class="home-review-foot"><span class="home-card-separator" aria-hidden="true"></span><span class="home-review-sources">${buildReviewLinkHtml(review)}${buildMoreReviewsHtml(review)}</span></div></div></section>`);
 
   return withReleaseCountdown(addHomeCardGenre(card, review.genres?.[0]), addedReleaseCountdownTarget({ release_date: review.release_date }));
 }
@@ -79106,6 +79119,21 @@ async function loadHomeReviews({ more = false } = {}) {
 }
 
 
+function handleHomeSearchFocus(event) {
+  const input = event.target?.closest?.('[data-home-search]');
+  const field = input?.closest('.home-section-search');
+  if (!field) return;
+  if (event.type === 'focusin') {
+    field.classList.remove('is-folded');
+    input.dataset.homeSearchEntered = '1';
+  } else if (event.type === 'focusout') {
+    field.classList.toggle('is-folded', homeSearchFolds(input.dataset.homeSearch, input.value));
+  } else if (input.dataset.homeSearchEntered) {
+
+    delete input.dataset.homeSearchEntered;
+    if (input.selectionStart === input.selectionEnd) input.setSelectionRange(input.value.length, input.value.length);
+  }
+}
 function handleHomeSearchInput(event) {
   const input = event.target?.closest?.('[data-home-search]');
   if (!input) return;

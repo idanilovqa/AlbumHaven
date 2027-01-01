@@ -255,6 +255,7 @@
         "css/button-component.css",
         "css/mobile-layout.css",
         "css/runtime/base-layout.css",
+        "css/runtime/home-releases.css",
         "css/search-input.css"
       ],
       "reads": [

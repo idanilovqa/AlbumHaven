@@ -64,7 +64,7 @@ def _stated_release_date(body: str) -> date | None:
 
 
 # "Title Ltd. Magenta": what follows the word is the pressing's colour, not the album's name.
-_LIMITED = re.compile(r"\s+(Ltd\.(?:\s.*)?|Indie Exclusive.*)$", re.I)
+_LIMITED = re.compile(r"\s+((?:Ltd|Trans)\.(?:\s.*)?|(?:Indie Exclusive|Transparent|Translucent|Pearle?s?cent)\b.*)$", re.I)
 
 
 def _split_edition(rest: str, product_type: str) -> tuple[str, str]:

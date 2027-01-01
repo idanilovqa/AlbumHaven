@@ -56,7 +56,9 @@ limit %(limit)s
 
 _DETAIL_SQL = """
 select c.id, c.artist, c.title, c.release_date, c.date_precision, c.release_type, c.genre, c.genre_names, c.label,
-       c.track_count, c.length_seconds, c.cover_url <> '' as has_cover, c.source, c.release_group_mbid, c.tracks,
+       c.track_count, c.length_seconds, c.cover_url <> '' as has_cover, c.source, c.release_group_mbid, c.tracks, c.discogs_release_id,
+       (select min(link.id) from integration.release_shop_links link
+        where c.cover_url = '' and link.identity_key = c.identity_key and link.image_url <> '') as shop_picture,
        mine.release_id is not null as added, listed.release_id is not null as listed,
        c.hidden_reason <> 'page' or c.details_checked_at is not null as facts_known
 from integration.release_catalog c
@@ -157,7 +159,8 @@ on conflict (edition_key, shop) do update set
 """
 
 _SHOP_LIST_SQL = """
-select link.id, link.edition_key, link.shop, link.url, link.identity_key, link.artist, link.title, link.format,
+select link.id, link.edition_key, link.shop, link.url, link.identity_key,
+       coalesce(album.artist, link.artist) as artist, coalesce(album.title, link.title) as title, link.format,
        link.edition_name, link.release_date, link.listed_date, link.image_url <> '' as has_image, link.preorder, link.price, link.currency,
        round(link.price / asked.per_euro * dollar.per_euro, 2) as price_usd,
        album.id as release_id, coalesce(album.cover_url, '') <> '' as has_cover
@@ -193,11 +196,16 @@ _REVIEW_VISIBLE = """(
 
 _REVIEW_ORDERS = {
     "newest": "review.posted desc, review.id desc",
-    "rating": "review.score desc nulls last, review.posted desc, review.id desc",
+    # By the average of all the album's reviews; on one site's page, by that site's own.
+    "rating": "review.album_score desc nulls last, review.posted desc, review.id desc",
+    "site-rating": "review.score desc nulls last, review.posted desc, review.id desc",
 }
 _REVIEW_LIST_SQL = f"""
-select review.id, review.site_name, review.url, review.artist, review.title, review.verdict, review.score,
+select review.id, review.site_name, review.url, coalesce(album.artist, review.artist) as artist,
+       coalesce(album.title, review.title) as title, review.verdict, review.score,
        review.score_by, review.posted, review.identity_key,
+       (select count(*) from integration.release_reviews later where later.identity_key = review.identity_key
+          and {_REVIEW_VISIBLE.replace("review.", "later.")}) as sites,
        album.id as release_id, coalesce(album.cover_url, '') <> '' as has_cover, album.release_date, album.date_precision,
        coalesce(album.genre, '') as genre, album.genre_names,
        mine.release_id is not null as added, listed.release_id is not null as listed
@@ -208,6 +216,11 @@ left join library.release_wants mine on mine.release_id = album.id and mine.libr
 left join library.added_releases listed on listed.release_id = album.id and listed.library_id = %(library_id)s
 where {_REVIEW_VISIBLE}
   {{filters}}
+  -- One card for an album: its newest review that the filters keep (owner, 2027-01-01).
+  and not exists (
+    select 1 from integration.release_reviews later
+    where later.identity_key = review.identity_key and (later.posted, later.id) > (review.posted, review.id)
+      and {_REVIEW_VISIBLE.replace("review.", "later.")} {{later}})
 order by {{order}}
 limit %(limit)s offset %(offset)s
 """
@@ -370,6 +383,13 @@ class PostgresReleaseCatalog:
         payload = _release_payload(row, may_remove=may_remove)
         payload["tracks"] = row["tracks"] if isinstance(row["tracks"], list) else []
         payload["facts_known"] = row["facts_known"]
+        # Owner (2027-01-01): an album that is not in the library names its pages at the databases that know it.
+        payload["external_links"] = [
+            {"provider": provider, "url": f"{address}/{known}"} for provider, address, known in (
+                ("musicbrainz", "https://musicbrainz.org/release-group", row["release_group_mbid"]),
+                ("discogs", "https://www.discogs.com/release", row["discogs_release_id"])) if known]
+        if row["shop_picture"]:
+            payload["cover_url"] = payload["cover_thumbnail_url"] = f"/home/shop-editions/{int(row['shop_picture'])}/image"
         return payload
 
     def cover_source(self, release_id: int, *, thumbnail: bool) -> str:
@@ -399,7 +419,8 @@ class PostgresReleaseCatalog:
             if album is None:
                 album = albums[row["identity_key"]] = {
                     "artist": row["artist"], "title": row["title"], "date": "", "listed_date": "",
-                    "image_url": f"/home/releases/{row['release_id']}/cover?size=thumb" if row["has_cover"] else "",
+                    # The row shows the edition the shop sells; the album's page shows the album's cover.
+                    "image_url": "", "cover": f"/home/releases/{row['release_id']}/cover?size=thumb" if row["has_cover"] else "",
                     "preorder": False, "editions": [], "release_id": row["release_id"],
                     "album_key": local.get(row["identity_key"], ""),
                 }
@@ -417,6 +438,9 @@ class PostgresReleaseCatalog:
             edition["shops"].append({"shop": row["shop"], "url": row["url"],
                                      "price": str(row["price"]) if row["price"] else "", "currency": row["currency"],
                                      "price_usd": str(row["price_usd"]) if row["price_usd"] else ""})
+        for album in albums.values():
+            cover = album.pop("cover")
+            album["image_url"] = album["image_url"] or cover
         return list(albums.values())
 
     # --- reviews and a member's own sites ----------------------------------------------------------------------
@@ -439,13 +463,15 @@ class PostgresReleaseCatalog:
         if year is not None:
             filters.append("and review.posted >= %(from)s and review.posted < %(until)s")
             parameters.update({"from": date(year, 1, 1), "until": date(year + 1, 1, 1)})
+        kept = " ".join(part for part in filters if "review.source" in part or "review.posted" in part)
+        order = _REVIEW_ORDERS["site-rating" if site and sort == "rating" else sort]
         with self._connection() as connection:
-            rows = connection.execute(
-                _REVIEW_LIST_SQL.format(filters=" ".join(filters), order=_REVIEW_ORDERS[sort]), parameters).fetchall()
+            rows = connection.execute(_REVIEW_LIST_SQL.format(
+                filters=" ".join(filters), later=kept.replace("review.", "later."), order=order), parameters).fetchall()
             more, rows = len(rows) > REVIEW_PAGE_LIMIT, rows[:REVIEW_PAGE_LIMIT]
             local = _local_album_keys(connection, rows, library_id)
         return {"more": more, "reviews": [{
-            **_review_payload(row), "release_id": row["release_id"], "album_key": local.get(row["identity_key"], ""),
+            **_review_payload(row), "more_sites": int(row["sites"]) - 1, "release_id": row["release_id"], "album_key": local.get(row["identity_key"], ""),
             "added": row["added"], "can_remove": _may_take_out(row, may_remove), "genres": _genres(row),
             "release_date": row["release_date"].isoformat() if row["date_precision"] == "day" else "",
             "image_url": f"/home/releases/{row['release_id']}/cover?size=thumb" if row["has_cover"] else "",
@@ -837,15 +863,13 @@ class PostgresReleaseCatalog:
         return [dict(row) for row in rows]
 
     def shop_pictures_to_store(self, limit: int) -> list[dict[str, object]]:
-        """The same for the shops' own pictures, which stand where an album has no cover."""
+        """The same for the shops' own pictures of their editions."""
         with self._connection() as connection:
             rows = connection.execute(
                 """select link.id, link.image_url as url from integration.release_shop_links link
                    where link.image_url <> ''
                      and (link.picture_ready_at is null or link.picture_ready_at < now() - interval '25 days')
                      and (link.picture_tried_at is null or link.picture_tried_at < now() - interval '1 hour')
-                     and not exists (select 1 from integration.release_catalog c
-                                     where c.identity_key = link.identity_key and c.cover_url <> '')
                    order by link.id desc limit %s""", (limit,)).fetchall()
         return [dict(row) for row in rows]
 

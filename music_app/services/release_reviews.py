@@ -21,6 +21,8 @@ _CONCERT = re.compile(r"^(?:live|concert|gig|show|festival)\s+reviews?\b", re.I)
 # "Artist finds a new voice on 'Title'": what stands before the album is a sentence, not a name.
 _SENTENCE = re.compile(r"\s(?:on|with|in|for|from|to|at|by|about)\s+[‘“\"«]", re.I)
 _TAIL = re.compile(r"\s*(?:[(\[][^)\]]*review[^)\]]*[)\]]|[-–—|:]?\s*\b(?:album\s+)?review)\s*$", re.I)
+_WITH_BOOK = re.compile(r"\balbum (?:and|&) book review\b", re.I)
+_BOX_SET = re.compile(r"\bbox ?set\b", re.I)
 _YEAR = re.compile(r"\s*[(\[]\s*(?:19|20)\d\d(?:\s*[;,/][^)\]]*)?\s*[)\]]\s*$")
 _QUOTED = re.compile(r"^(.{2,60}?)\s*[-–—:]?\s+[‘“\"«](.{1,90}?)[’”\"»]$")
 _DASHED = re.compile(r"^(.{2,60}?)\s+[-–—]\s+(.{1,90})$")
@@ -79,6 +81,7 @@ def review_subject(headline: str) -> tuple[str, str, bool] | None:
     if quoted and len(quoted[1].split()) <= ARTIST_WORDS:
         return quoted[1].strip(), quoted[2].strip(), True
     said = bool(re.search(r"\breview", line, re.I))
+    with_book = bool(_WITH_BOOK.search(line))
     line = _TAIL.sub("", _LEAD.sub("", line))
     dated = bool(_YEAR.search(line))
     line = _YEAR.sub("", line).strip()
@@ -90,7 +93,9 @@ def review_subject(headline: str) -> tuple[str, str, bool] | None:
     # A sentence about the album ("Artist finds a new voice on 'Title'") names no artist that can be trusted.
     if not artist or len(artist.split()) > ARTIST_WORDS or re.search(r"\breviews?\b|\bnew (?:album|ep|record)\b|[,;]$", artist, re.I):
         return None
-    return artist, named[2].strip(" '\"‘’“”-–—"), said or dated
+    # "Album & Book (Album and Book Review)": the album is named first.
+    title = re.split(r"\s+(?:&|and)\s+", named[2])[0] if with_book else named[2]
+    return artist, title.strip(" '\"‘’“”-–—"), said or dated
 
 
 def names_several_albums(headline: str) -> bool:
@@ -152,6 +157,8 @@ def post_review(
     if subject is None or not link.startswith(("https://", "http://")):
         return None
     artist, title, marked = subject
+    if _BOX_SET.search(title):  # a box of old albums is no new album (owner, 2027-01-01)
+        return None
     verdict = "" if several else review_verdict(plain_text(body))
     if not (marked or every_post or verdict):
         return None

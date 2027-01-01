@@ -6,7 +6,7 @@ import pytest
 from music_app.services import release_member_sites
 from music_app.services.release_feeds import read_posts
 from music_app.services.release_member_sites import SiteUnreadable, discover, read_site, check_member_site, site_address
-from music_app.services.release_reviews import review_subject, review_verdict
+from music_app.services.release_reviews import post_review, review_subject, review_verdict
 from music_app.services.release_sources import BUILT_IN_HOSTS, built_in_source_keys, release_sources
 
 TODAY = date(2026, 12, 28)
@@ -40,6 +40,17 @@ def test_a_headline_names_the_reviewed_album_and_news_names_none():
     # A concert review is no album review; a live album's is.
     assert review_subject("Live Review: Northlight – 12 Dec 2026, at The Old Hall, Norwich") is None
     assert review_subject("Album Review: Northlight – Live at The Old Hall") == ("Northlight", "Live at The Old Hall", True)
+
+
+def test_an_album_reviewed_with_a_book_keeps_its_own_name_and_a_box_of_old_albums_is_no_review():
+    """Owner (2027-01-01): Rick Wakeman's album had no cover, and a 5 LP box set stood among the reviews."""
+    assert review_subject("Keys Demo – Return To Mars & The Wizard! (Album and Book Review)") == ("Keys Demo", "Return To Mars", True)
+    assert review_subject("Keys Demo – Salt & Water (Album Review)") == ("Keys Demo", "Salt & Water", True)
+    feed = {"name": "Site", "genre": "", "url": "https://site.example/feed"}
+    entry = {"title": "Northlight – 1968-1972 High Fidelity 5 LP Box Set (Review)", "link": "https://site.example/box"}
+    assert post_review(feed, entry, "A superb box.", date(2026, 12, 1), every_post=True) is None
+    kept = post_review(feed, {**entry, "title": "Northlight – Low Water (Review)"}, "Fine.", date(2026, 12, 1), every_post=True)
+    assert (kept.artist, kept.title) == ("Northlight", "Low Water")
 
 
 def test_the_verdict_is_the_reviewers_own_and_absent_when_none_is_given():

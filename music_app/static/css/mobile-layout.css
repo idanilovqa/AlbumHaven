@@ -314,7 +314,7 @@
 .gallery-bar__home-period { display: none; }
 .gallery-bar:has([data-in-page-tab="recent"][aria-selected="true"]) > .gallery-bar__home-period:not([hidden]) { display: flex; flex: 0 0 auto; align-items: center; }
 .home-section-controls { display: flex; flex: 0 0 auto; align-items: center; gap: 10px; }
-.home-section-controls[data-home-controls="shops"] { gap: 18px; }
+.home-section-controls[data-home-controls="shops"] { gap: 10px; }
 @media (min-width: 901px) {
   .mobile-home > .gallery-bar { align-items: center; column-gap: 28px; min-height: 0; padding-block: 4px; }
   .mobile-home > .gallery-bar > .gallery-bar__context { flex: 0 1 auto; max-width: 22%; }

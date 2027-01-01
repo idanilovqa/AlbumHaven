@@ -53,6 +53,13 @@ def test_a_cover_the_archive_has_is_taken_without_a_search(asked):
     assert [cover["source"] for cover in found.covers] == ["archive"] and searched == []
 
 
+def test_a_shops_name_for_a_coloured_record_still_finds_the_album_and_its_own_spelling(asked):
+    """Owner (2027-01-01): many shop editions opened without tracks: nobody lists "Low Water Orange"."""
+    for title in ("LOW WATER (2026 Edition", "Low Water Blood Red Cloudy", "Low Water Pink/Purple"):
+        found, _fetched, _searched = _look_up({"title": title, "needs_cover": False})
+        assert found.facts and (found.facts["title"], found.facts["credited"]) == ("Low Water", "Northlight")
+
+
 def test_a_known_edition_is_read_by_its_id_and_never_searched_for(asked):
     found, _fetched, _searched = _look_up({"release_mbid": EDITION, "needs_cover": False})
     assert found.facts["release_group_mbid"] == GROUP and len(found.facts["tracks"]) == 1

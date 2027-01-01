@@ -16,6 +16,9 @@ _TRAILING_EDITION = re.compile(
     r"[\s:\-–]+(?:\d+\w*\.?\s+(?:anniversary|anniv)|(?:20\d\d\s+)?remaster|(?:20\d\d\s+)?(?:stereo )?(?:re)?mix(?:es|ed)?\b|"
     r"limited edition|deluxe edition|special edition|expanded edition|- ?(?:ep|single)$|ep$).*$", re.I,
 )
+_COLOUR = (r"(?:transparent|trans\.|translucent|clear|cloudy|crystal|galaxy|marbled?|smoke|hot|bone|blood|neon|dark|light|red|orange|yellow|"
+           r"green|blue|purple|violet|pink|brown|black|white|grey|gray|gold|silver|bronze|copper|magenta|turq(?:uo|ou|o)ise|w/|and|&)")
+_TRAILING_COLOUR = re.compile(rf"(?:[\s/]+{_COLOUR})+$", re.I)
 
 
 def normalize_text(value: str) -> str:
@@ -25,11 +28,21 @@ def normalize_text(value: str) -> str:
     return " ".join(re.sub(r"[^\w]+", " ", text).split())
 
 
+def plain_title(title: str) -> str:
+    """The album's title as written, without edition wording: what the databases are asked for."""
+    plain = html.unescape(title or "")
+    stripped = _TRAILING_EDITION.sub("", _BRACKETED_EDITION.sub("", plain)).strip(" -–:")
+    return stripped if normalize_text(stripped) else plain.strip()
+
+
+def title_without_colour(title: str) -> str:
+    """"Curse Of Cain Orange" without its pressing's colour. Only a second guess: some albums are named for a colour."""
+    return _TRAILING_COLOUR.sub("", title).strip() or title
+
+
 def core_title(title: str) -> str:
     """The title without edition wording, so a reissue and its album share one identity."""
-    plain = html.unescape(title or "")
-    stripped = _TRAILING_EDITION.sub("", _BRACKETED_EDITION.sub("", plain))
-    return normalize_text(stripped) or normalize_text(plain)
+    return normalize_text(plain_title(title))
 
 
 def artist_identity(artist: str) -> str:

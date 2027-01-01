@@ -61,9 +61,9 @@ def owned(runtime_url, monkeypatch):
         ).fetchone()["id"]
     yield {"artist": artist, "library": library, "adder": accounts[0], "other": accounts[1]}
     with isolatedPostgres._connect(setup_url) as connection:
-        connection.execute("delete from integration.release_catalog where artist = %s", (artist,))
+        connection.execute("delete from integration.release_catalog where lower(artist) = lower(%s)", (artist,))
         connection.execute("delete from integration.release_shop_links where artist = %s", (artist,))
-        connection.execute("delete from integration.release_reviews where artist = %s", (artist,))
+        connection.execute("delete from integration.release_reviews where lower(artist) = lower(%s)", (artist,))
         connection.execute("delete from integration.release_member_sites where address like %s", (f"%{handle}%",))
         connection.execute("delete from library.libraries where id = %s", (library,))
         connection.execute("delete from app.accounts where id = any(%s)", (accounts,))
@@ -392,6 +392,85 @@ def test_reviews_are_found_by_name_site_and_year_and_sorted_on_one_scale(catalog
     assert titles(query=f"{artist} 100%") == []
     facets = catalog.review_facets(account_id=account)
     assert {"key": "feed:NME", "name": "NME"} in facets["sites"] and {2025, 2026} <= set(facets["years"])
+
+
+def test_an_album_several_sites_review_is_one_card_placed_by_their_average(catalog, owned):
+    """Owner (2027-01-01): Steven Wilson's "Requiem for a Village" stood on the page twice."""
+    artist, account = owned["artist"], owned["adder"]
+    catalog.upsert_reviews([
+        _review(artist, "REQUIEM", "9 / 10", date(2026, 11, 2)), _review(artist, "Requiem", "6 / 10", date(2026, 11, 20), "NME"),
+        _review(artist, "Steady", "8 / 10", date(2026, 11, 10))])
+    shown = lambda **filters: [(review["title"], review["verdict"], review["more_sites"]) for review in catalog.list_reviews(  # noqa: E731
+        account_id=account, query=artist, **filters)["reviews"]]
+    assert shown() == [("Requiem", "6 / 10", 1), ("Steady", "8 / 10", 0)]
+    assert shown(sort="rating") == [("Steady", "8 / 10", 0), ("Requiem", "6 / 10", 1)]  # 75 on average
+    assert shown(site="feed:Louder", sort="rating") == [("REQUIEM", "9 / 10", 1), ("Steady", "8 / 10", 0)]
+    # A site the member switched off neither hides the album nor counts.
+    catalog.set_site_switch(account, "feed:NME", enabled=False)
+    assert shown() == [("Steady", "8 / 10", 0), ("REQUIEM", "9 / 10", 0)]
+    catalog.set_site_switch(account, "feed:NME", enabled=True)
+    # A rating that comes in later moves the album.
+    catalog.upsert_reviews([_review(artist, "Requiem", "10 / 10", date(2026, 11, 20), "NME")])
+    assert [title for title, *_ in shown(sort="rating")] == ["Requiem", "Steady"]
+
+
+def test_an_album_takes_its_own_spelling_and_names_its_pages_at_the_databases(catalog, owned):
+    """Owner (2027-01-01): a site's capitals are not how the band writes itself."""
+    artist, scope = owned["artist"], {"account_id": owned["adder"], "library_id": owned["library"]}
+    catalog.upsert_reviews([_review(artist.upper(), "A SATANIC SLAUGHTER BEGINNING", "1 / 5", TODAY)])
+    catalog.add_page_rows()
+    [review] = catalog.list_reviews(query=artist, **scope)["reviews"]
+    group = str(uuid.uuid4())
+    catalog.met_albums().remember_lookup(review["release_id"], Lookup(
+        {"release_group_mbid": group, "discogs_release_id": 77, "artist_name": artist, "credited": artist,
+         "title": "A Satanic Slaughter Beginning"}, (), True, False))
+    [review] = catalog.list_reviews(query=artist, **scope)["reviews"]
+    assert (review["artist"], review["title"]) == (artist, "A Satanic Slaughter Beginning")
+    release = catalog.release(review["release_id"], may_remove=False, **scope)
+    assert [(link["provider"], link["url"]) for link in release["external_links"]] == [
+        ("musicbrainz", f"https://musicbrainz.org/release-group/{group}"), ("discogs", "https://www.discogs.com/release/77")]
+
+
+def test_a_shop_shows_its_edition_while_the_albums_page_shows_the_albums_cover(catalog, owned):
+    """Owner (2027-01-01): the box set's picture stood as the album's cover."""
+    artist, scope = owned["artist"], {"account_id": owned["adder"], "library_id": owned["library"]}
+    identity = release_identity_key(artist, "Boxed")
+    catalog.upsert_shop_links([{
+        "edition_key": f"{identity}|box", "shop": "GEP", "url": f"https://shop.example/{artist}", "identity_key": identity,
+        "artist": artist, "title": "Boxed", "format": "Box set", "edition_name": "box", "release_date": TODAY,
+        "listed_date": TODAY, "image_url": "https://cdn.example/box.jpg", "preorder": False}])
+    catalog.add_page_rows()
+    row = lambda: next(album for album in catalog.shop_editions(**scope) if album["artist"] == artist)  # noqa: E731
+    page = lambda: catalog.release(row()["release_id"], may_remove=False, **scope)  # noqa: E731
+    assert row()["image_url"].startswith("/home/shop-editions/")
+    assert page()["cover_url"] == row()["image_url"], "better than nothing until the cover is found"
+    due = next(album for album in catalog.met_albums().due(10_000) if album["id"] == row()["release_id"])
+    assert due["pictures"] == [] and due["needs_cover"]
+    cover = {"url": "https://covers.example/real.jpg", "thumbnail_url": "", "source": "archive"}
+    catalog.met_albums().remember_lookup(row()["release_id"], Lookup(None, (cover,), False, True))
+    assert row()["image_url"].startswith("/home/shop-editions/")
+    assert page()["cover_url"] == f"/home/releases/{row()['release_id']}/cover"
+
+
+def test_an_artist_of_the_library_or_close_to_one_it_plays_is_near(catalog, owned, monkeypatch):
+    artist = owned["artist"]
+    near = catalog.near_artists
+    assert near.near([artist, f"{artist} Nobody"]) == set()
+    with catalog._connection() as connection:
+        connection.execute(
+            """insert into integration.similar_artists (seed_key, artist_key, name, match)
+               values (%s, library.release_artist_key(%s), %s, 0.9)""", (f"seed {artist}", artist, artist))
+    try:
+        assert near.near([artist.upper(), f"{artist} Nobody"]) == {artist.upper()}
+        day, scope = TODAY + timedelta(days=12), {"library_id": owned["library"], "account_id": owned["adder"], "may_remove": False}
+        catalog.upsert_releases([_release(f"0 {artist}", "Stranger", day), _release(artist, "Close", day)])
+        near.mark_listed()
+        listed = [row["title"] for row in catalog.list_releases(tab="upcoming", genres=[], today=TODAY, **scope) if artist in row["artist"]]
+        assert listed == ["Close", "Stranger"]
+    finally:
+        with catalog._connection() as connection:
+            connection.execute("delete from integration.similar_artists where seed_key = %s", (f"seed {artist}",))
+            connection.execute("delete from integration.release_catalog where artist = %s", (f"0 {artist}",))
 
 
 def test_a_review_without_a_rating_is_asked_about_once_and_the_sites_own_rating_wins(catalog, owned):

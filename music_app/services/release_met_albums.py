@@ -12,17 +12,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from music_app.services.release_album_facts import SourceBusy, album_facts, find_covers, is_good_cover, is_live_release
-from music_app.services.release_identity import artist_identity
+from music_app.services.release_identity import artist_identity, title_without_colour
 
 _DUE_SQL = """
 select c.id, c.artist, c.title, c.release_mbid, c.release_group_mbid,
        (c.track_count is null or c.artist_id is null or c.details_checked_at is null
         or c.genre_names is null) as needs_facts, c.cover_url = '' as needs_cover,
        c.release_date as released, c.track_count as tracks, c.release_type as kind, c.cover_choices_judged,
-       array(select image_url from integration.release_shop_links link
-             where link.identity_key = c.identity_key and image_url <> ''
-             union all
-             select image_url from integration.release_reviews review
+       -- A shop shows its edition, a box or a coloured record: never the album's cover (owner, 2027-01-01).
+       array(select image_url from integration.release_reviews review
              where review.identity_key = c.identity_key and image_url <> '') as pictures
 from integration.release_catalog c
 where c.hidden_reason in ('', 'page') and c.lookup_due_at <= now()
@@ -33,6 +31,9 @@ order by c.hidden_reason, c.lookup_due_at, c.id limit %s
 # are trusted over what a site says (owner, 2027-01-01).
 _FACTS_SQL = """
 update integration.release_catalog set updated_at = now(),
+  -- The album's own spelling, never the capitals of a site's headline (owner, 2027-01-01).
+  artist = case when hidden_reason = 'page' then coalesce(nullif(%(credited)s::text, ''), artist) else artist end,
+  title = case when hidden_reason = 'page' then coalesce(nullif(%(title)s::text, ''), title) else title end,
   release_group_mbid = coalesce(release_group_mbid, %(release_group_mbid)s::uuid),
   release_mbid = coalesce(release_mbid, %(release_mbid)s::uuid),
   discogs_release_id = coalesce(discogs_release_id, %(discogs_release_id)s::bigint),
@@ -81,7 +82,10 @@ class Lookup:
 
 def look_up_facts(config: Mapping[str, object], album: Mapping[str, object]) -> Lookup:
     try:
-        facts = album_facts(config, str(album["artist"]), str(album["title"]), release_mbid=album["release_mbid"])
+        artist, title = str(album["artist"]), str(album["title"])
+        facts = album_facts(config, artist, title, release_mbid=album["release_mbid"])
+        if facts is None and title_without_colour(title) != title:
+            facts = album_facts(config, artist, title_without_colour(title))
     except SourceBusy:
         return Lookup(asked_facts=True, busy=True)
     return Lookup(facts=facts, asked_facts=True, busy=bool(facts and facts["incomplete"]))
@@ -176,7 +180,7 @@ def _save_facts(connection: Any, release_id: int, facts: Mapping[str, object]) -
     connection.execute(_FACTS_SQL, {
         **{key: facts.get(key) for key in (
             "release_group_mbid", "release_mbid", "discogs_release_id", "release_type", "release_date", "date_precision")},
-        **{key: facts.get(key) or "" for key in ("label", "genre")}, "id": release_id,
+        **{key: facts.get(key) or "" for key in ("label", "genre", "credited", "title")}, "id": release_id,
         "genre_names": list(facts.get("genre_names") or []), "filter_genres": list(facts.get("filter_genres") or []),
         "tracks": json.dumps(tracks) if tracks else None, "track_count": len(tracks) or None,
         "length_seconds": sum(int(track.get("length_seconds") or 0) for track in tracks) or None,

@@ -18,7 +18,7 @@ from PIL import Image
 from music_app.services import musicbrainz_http
 from music_app.services.cover_provider_discogs import background_discogs_json
 from music_app.services.release_genres import filter_genres, genre_for_tags, known_genres, shown_genres
-from music_app.services.release_identity import artist_identity, core_title, date_precision, release_identity_key
+from music_app.services.release_identity import artist_identity, core_title, date_precision, release_identity_key, plain_title
 
 COVER_ART_ARCHIVE = "https://coverartarchive.org"
 MINIMUM_COVER_EDGE = 300
@@ -83,7 +83,8 @@ def musicbrainz_release_facts(
     group = (payload.get("release-group") or {}).get("id")
     return {
         "release_mbid": str(release_mbid), "release_group_mbid": group, "label": label, "tracks": tracks,
-        "tags": _release_genres(payload),
+        "tags": _release_genres(payload), "title": str((payload.get("release-group") or {}).get("title") or ""),
+        "credited": "".join(str(part.get("name") or "") + str(part.get("joinphrase") or "") for part in payload.get("artist-credit") or []),
         **_credited_artist(payload.get("artist-credit") or []),
     }
 
@@ -95,7 +96,7 @@ def _quoted(value: str) -> str:
 def musicbrainz_facts(artist: str, title: str, read: Callable[[str], Mapping[str, object] | None]) -> dict[str, object] | None:
     """`read(path)` answers a MusicBrainz address below its base, None when nothing is there."""
     query = urllib.parse.urlencode({
-        "query": f'releasegroup:"{_quoted(title)}" AND artist:"{_quoted(artist)}"', "limit": 10, "fmt": "json"})
+        "query": f'releasegroup:"{_quoted(plain_title(title))}" AND artist:"{_quoted(artist)}"', "limit": 10, "fmt": "json"})
     for group in (read(f"release-group?{query}") or {}).get("release-groups") or []:
         credited = "".join(str(part.get("name") or "") + str(part.get("joinphrase") or "")
                            for part in group.get("artist-credit") or [])
@@ -110,7 +111,7 @@ def musicbrainz_facts(artist: str, title: str, read: Callable[[str], Mapping[str
         dated = date_precision(str(group.get("first-release-date") or ""))
         return {
             "release_mbid": editions[0]["id"], "release_group_mbid": group["id"],
-            **_credited_artist(group.get("artist-credit") or []), "release_type": "EP" if group.get("primary-type") == "EP" else "Album",
+            **_credited_artist(group.get("artist-credit") or []), "title": str(group["title"]), "credited": credited, "release_type": "EP" if group.get("primary-type") == "EP" else "Album",
             "release_date": dated[0] if dated else None, "date_precision": dated[1] if dated else None,
             "label": label, "tracks": tracks,
             "tags": _release_genres(edition) or known_genres(_ranked(group.get("tags"))),
@@ -130,7 +131,7 @@ def _seconds(duration: str) -> int | None:
 
 def discogs_facts(artist: str, title: str, read: Callable[..., Mapping[str, object] | None]) -> dict[str, object] | None:
     """`read(path, params)` answers a Discogs address, None when it refuses."""
-    found = read("/database/search", {"type": "release", "artist": artist, "release_title": title, "per_page": 25}) or {}
+    found = read("/database/search", {"type": "release", "artist": artist, "release_title": plain_title(title), "per_page": 25}) or {}
     for result in found.get("results") or []:
         credited, _, name = str(result.get("title") or "").partition(" - ")
         if artist_identity(_ARTIST_NUMBER.sub("", credited)) != artist_identity(artist) or core_title(name) != core_title(title):
@@ -144,6 +145,7 @@ def discogs_facts(artist: str, title: str, read: Callable[..., Mapping[str, obje
         return {
             "discogs_release_id": int(result["id"]), "discogs_artist_id": performer.get("id"),
             "artist_name": _ARTIST_NUMBER.sub("", str(performer.get("name") or "")),
+            "title": name.strip(), "credited": _ARTIST_NUMBER.sub("", credited).replace("*", "").strip(),
             "release_type": "EP" if "EP" in (result.get("format") or ()) else "Album",
             "release_date": dated[0] if dated else None, "date_precision": dated[1] if dated else None,
             "label": _ARTIST_NUMBER.sub("", labels[0]) if labels else "",

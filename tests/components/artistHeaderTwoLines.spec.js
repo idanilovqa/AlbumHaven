@@ -157,6 +157,7 @@ function expectTwoLines(seen, artist) {
     .toEqual(seen.genre.shown ? ['gallery-bar__artist-genres::before'] : []);
   if (seen.genre.shown) {
     expect(Math.abs(seen.genre.centre - seen.count.centre)).toBeLessThanOrEqual(1);
+    expect(seen.genre.top - country.bottom, 'room between the country label and the genre label under it').toBeGreaterThanOrEqual(4);
     expect(seen.genre.right, 'the top genre is never cut').toBeLessThanOrEqual(Math.min(seen.line.right, lineTwoRight) + 0.5);
   }
   return { controlsOnLineOne, controlsOnLineTwo };

@@ -123,7 +123,7 @@ const readHeader = () => {
     const line = document.createElement('span'); text.before(line); line.append(mark, text);
     const baseline = mark.getBoundingClientRect().bottom; line.replaceWith(text);
     const round = (value) => Math.round(value * 100) / 100;
-    return { top: round(letter.top), baseline: round(baseline), left: round(letter.left), font: style.fontSize, weight: style.fontWeight, line: style.lineHeight };
+    return { top: round(letter.top), bottom: round(letter.bottom), baseline: round(baseline), left: round(letter.left), font: style.fontSize, weight: style.fontWeight, line: style.lineHeight };
   };
   return { title: run(title), summary: summary ? run(summary) : null, bottom: Math.round(header.getBoundingClientRect().bottom * 100) / 100 };
 };
@@ -201,6 +201,8 @@ for (const width of [360, 390, 412, 768]) {
     }
     if (process.env.PHONE_TITLE_TABLE) fs.writeFileSync(`${process.env.PHONE_TITLE_TABLE}-${width}.json`, JSON.stringify(table));
     const reference = table[REFERENCE];
+    // Every screen is held to this one below, so the room between the two lines is every header's.
+    expect(reference.summary.top - reference.title.bottom, 'the second line\'s letters start at or below the end of the title\'s').toBeGreaterThanOrEqual(0);
     const moved = {};
     for (const [name, screen] of Object.entries(SCREENS)) {
       const { title, summary, bottom } = table[name];

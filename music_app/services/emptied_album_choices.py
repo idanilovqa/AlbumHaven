@@ -171,6 +171,25 @@ def _without_alike(table: str, *columns: str, held: str = "true", by_song: bool 
                 and own.album_key = {album if by_song else "base.album_key"}{alike}))"""
 
 
+# The record a hand-picked release keeps for its Undo (musicbrainz_release_choice) goes with the pick, under its own
+# id: the Log History entry names it by that. Only where the successor now holds that very pick; any other record
+# of the emptied album has nothing left to undo and goes with its row.
+_UNDO_RECORDS = "library.musicbrainz_release_choices"
+_UNDO_FOLLOWS = f"""with moved as (
+        delete from {_UNDO_RECORDS} as held using {_EMPTIED}
+        join {_RELEASES} own on own.library_id = part.library_id and own.album_key = joined.base_key
+         and own.decision_source = 'manual'
+        where {_PART_KEY} and own.decided_at = held.chosen_at
+          and own.release_group_mbid = held.release_group_mbid
+          and own.release_mbid is not distinct from held.release_mbid
+        returning held.*, own.album_key as base_key)
+      insert into {_UNDO_RECORDS} (id, library_id, album_key, release_group_mbid, release_mbid,
+                                   chosen_by_account_id, chosen_at, before)
+      overriding system value
+      select moved.id, moved.library_id, moved.base_key, moved.release_group_mbid, moved.release_mbid,
+             moved.chosen_by_account_id, moved.chosen_at, moved.before
+      from moved"""
+
 # The key a separate-release mark names an album by: its own without the year and the part (library._album_key).
 _MARK_KEY = "split_part(split_part({0}.album_key, '::part::', 1), '::year::', 1)"
 EDIT_SPLIT_SOURCE = "runtime_scan_cache"  # as scan_cache_persistence writes it
@@ -210,7 +229,7 @@ KINDS = (
              held="held.decision_source = 'manual'")),)),
     Kind("holds_manual_release",
          f"{_RELEASES} held where {_KEY.format('held')} and held.decision_source = 'manual'",
-         _take_place(_RELEASES, _PICKED, _OWN_RELEASE),
+         (*_take_place(_RELEASES, _PICKED, _OWN_RELEASE), _UNDO_FOLLOWS),
          # Not named when there are several: the new albums are matched again.
          (("MusicBrainz release", f"not {_SPLIT} and " + _without_alike(
              _RELEASES, "decision_source", "state", "release_group_mbid", "release_mbid",

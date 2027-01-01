@@ -214,6 +214,9 @@ test('a verified reference names what saving changes for this album', () => {
   assert.match(line({ case: 'belongs', previous: null }), /This album belongs to Harbourline$/);
   assert.match(line({ case: 'will_change', previous: { artist_mbid: PREVIOUS, name: 'Harbourline (UK)' } }),
     /This album will change ownership from Harbourline \(UK\) to Harbourline$/);
+  const stays = line({ case: 'stays', previous: { artist_mbid: PREVIOUS, name: 'Harbourline (UK)' } });
+  assert.match(stays, /Its songs differ, so this album stays where it is\. The release is by Harbourline$/);
+  assert.doesNotMatch(stays, /change ownership|will now belong/);
   const differs = text(context.buildMusicBrainzInfoVerifiedHtml({
     status: 'ok', entity: 'release', title: 'Harbour Lights', year: 1998, credits, release_group_mbid: GROUP,
     release_mbid: RELEASE, tracklist: { local_count: 7, remote_count: 9, agrees: false },

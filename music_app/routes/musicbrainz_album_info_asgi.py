@@ -121,7 +121,8 @@ def _answer(verified: dict[str, object], context: dict[str, object]) -> dict[str
     return {key: verified[key] for key in ("status", "entity", "title", "year", "credits", "tracklist")} | {
         "release_group_mbid": verified["decision"]["release_group_mbid"],
         "release_mbid": verified["decision"]["release_mbid"],
-        "artist_line": artist_line(verified["credits"], current=context["current"])}
+        "artist_line": artist_line(verified["credits"], current=context["current"],
+                                   matches=verified["check"]["outcome"] == "match")}
 
 
 def _lookup_artist(request: Request, mbid: str) -> dict[str, object]:

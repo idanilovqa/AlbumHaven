@@ -125,9 +125,11 @@ def _tracklist_agrees(tracks: list[dict[str, object]], remote: list[dict[str, ob
     return _CERTAIN_SIGNALS <= signals and "tracks_differ" not in signals
 
 
-def artist_line(credits: list[dict[str, object]], *, current: dict[str, object] | None) -> dict[str, object]:
+def artist_line(credits: list[dict[str, object]], *, current: dict[str, object] | None,
+                matches: bool = True) -> dict[str, object]:
     """The modal's band sentence: the first credited artist is the album's identity (S4 will belong,
-    S5 belongs, S6 will change from ``current``); no credit names no band."""
+    S5 belongs, S6 will change from ``current``); no credit names no band. A release of another artist that is not
+    these files' album (``matches`` false) is stored and moves nothing: "stays", what saving it really does."""
     first = next((credit.get("artist_mbid") for credit in credits if credit.get("artist_mbid")), None)
     if not first:
         return {"case": "no_artist", "previous": None}
@@ -135,4 +137,4 @@ def artist_line(credits: list[dict[str, object]], *, current: dict[str, object] 
         return {"case": "will_belong", "previous": None}
     if current.get("artist_mbid") == first:
         return {"case": "belongs", "previous": None}
-    return {"case": "will_change", "previous": dict(current)}
+    return {"case": "will_change" if matches else "stays", "previous": dict(current)}

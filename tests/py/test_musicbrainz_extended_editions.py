@@ -1,5 +1,5 @@
-"""Which discs of an edition are the main album, read from the release group's editions (matcher 17): a later disc
-goes on with the album only when it adds songs of the standard edition that no disc before it holds; a disc
+"""Which discs of an edition are the main album, read from the release group's editions (matcher 17, 21): a later
+disc is a bonus disc by its songs only when the discs before it hold all of the standard edition's songs; a disc
 MusicBrainz titles as a bonus stays one. Names, ids and lengths invented."""
 from __future__ import annotations
 
@@ -59,17 +59,17 @@ def test_a_disc_of_live_versions_of_the_albums_songs_is_a_bonus_disc():
     assert _main(live) == {"main_disc_count": 1, "source": "standard_edition_songs"}
 
 
-def test_a_disc_of_live_takes_only_their_recordings_name_so_is_a_bonus_disc():
+def test_live_takes_only_their_recordings_name_are_not_the_albums_songs():
     # Titled exactly like the album's songs, on a disc without a title: MusicBrainz notes the takes on the recordings.
-    split = _edition(12, SONGS[:4], SONGS[4:], own_recordings=True)
-    assert _main(split)["main_disc_count"] == 2
+    split = _edition(12, SONGS[:4], SONGS[4:], EXTRAS, own_recordings=True)
+    assert _main(split) == {"main_disc_count": 2, "source": "standard_edition_songs"}
     for track in split["media"][1]["tracks"]:
         track["recording_note"] = "live, 1997-05-03: Harbour Hall"
-    assert _main(split) == {"main_disc_count": 1, "source": "standard_edition_songs"}
+    assert _main(split) == {"main_disc_count": 3, "source": "extended_edition"}, "the album is never whole on it"
     # A new mix of the album is still its songs.
     for track in split["media"][1]["tracks"]:
         track["recording_note"] = "2011 mix"
-    assert _main(split)["main_disc_count"] == 2
+    assert _main(split) == {"main_disc_count": 2, "source": "standard_edition_songs"}
 
 
 def test_a_group_browse_reads_each_recordings_note():
@@ -95,13 +95,26 @@ def test_a_later_disc_repeating_album_songs_the_first_disc_holds_is_a_bonus_disc
     assert _main(repeated) == {"main_disc_count": 1, "source": "standard_edition_songs"}
 
 
-def test_one_song_the_first_disc_lacks_among_a_discs_extras_makes_no_main_disc():
-    # The standard edition closes with a song the longer edition moved to its disc of extras.
+def test_a_disc_after_discs_that_lack_a_song_of_the_album_goes_on_with_it():
+    # The standard edition closes with a song the longer edition moved to its second disc, among other songs.
     moved = _edition(9, SONGS[:7], [SONGS[7]] + EXTRAS)
-    assert _main(moved) == {"main_disc_count": 1, "source": "standard_edition_songs"}
-    # Two such songs, or one that is half of its disc, are the album going on.
+    assert _main(moved) == {"main_disc_count": 2, "source": "extended_edition"}
     assert _main(_edition(10, SONGS[:6], SONGS[6:] + EXTRAS))["main_disc_count"] == 2
     assert _main(_edition(11, SONGS[:7], [SONGS[7], EXTRAS[0]])) == {"main_disc_count": 2, "source": "extended_edition"}
+
+
+def test_a_second_disc_of_the_matched_release_is_no_bonus_disc_beside_a_one_disc_edition_cut_otherwise():
+    # A one-disc edition under the same group lists a few of the first disc's songs and others neither disc holds:
+    # the first disc is not that edition whole, so the second disc does not come after the album.
+    other_cut = _edition(14, SONGS[:3] + EXTRAS[:2])
+    both = _edition(15, SONGS[:4], SONGS[4:])
+    assert _main(both, editions=[other_cut, both]) == {"main_disc_count": 2, "source": "extended_edition"}
+    # Four discs of one work beside the same edition: every disc is the work.
+    four = _edition(16, SONGS[:2], SONGS[2:4], SONGS[4:6], SONGS[6:])
+    assert _main(four, editions=[other_cut, four]) == {"main_disc_count": 4, "source": "extended_edition"}
+    # Where the first disc is that edition whole, the second disc comes after the album as before.
+    whole = _edition(17, SONGS[:3] + EXTRAS[:2] + SONGS[3:4], SONGS[4:])
+    assert _main(whole, editions=[other_cut, whole]) == {"main_disc_count": 1, "source": "standard_edition_songs"}
 
 
 def test_an_edition_listing_the_album_as_other_tracks_keeps_every_disc():

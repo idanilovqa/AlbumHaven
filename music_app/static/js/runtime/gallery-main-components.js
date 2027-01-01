@@ -222,6 +222,7 @@ function closeMetadataPillPopover(list) {
   if (!popover) return;
   popover.remove();
   delete list.dataset.metadataPillOpen;
+  delete list.dataset.metadataPillSide;
   Array.from(list.children).find((child) => child.matches(METADATA_PILL_OPENER))?.setAttribute('aria-expanded', 'false');
   if (metadataPillDismissal?.list === list) {
     window.removeEventListener('pointerdown', metadataPillDismissal.press, true);
@@ -234,9 +235,11 @@ function closeMetadataPillPopover(list) {
 
 // The rest opens under its "…", inside whatever clips the list: its left edge at the pill's, or its right edge at
 // the pill's where it would otherwise leave that box; never taller than the room below, scrolling when it holds more.
-// A card's list opens above its pill (button-component.css), since the pill is on the card's last line and the card
-// clips: it is never wider than the card nor taller than the room above.
+// A card's list is drawn in the top layer (placeMetadataPillLayer). Where the browser has no such layer it opens
+// above its pill (button-component.css), since the pill is on the card's last line and the card clips: it is never
+// wider than the card nor taller than the room above.
 function fitMetadataPillPopover(list, popover, button) {
+  if (popover.hasAttribute('popover')) { placeMetadataPillLayer(list, popover, button); return; }
   let clip = list.parentElement;
   while (clip && clip !== document.body && getComputedStyle(clip).overflowY === 'visible') clip = clip.parentElement;
   const edge = clip && clip !== document.body ? clip.getBoundingClientRect()
@@ -244,12 +247,33 @@ function fitMetadataPillPopover(list, popover, button) {
   const origin = (popover.offsetParent || list).getBoundingClientRect();
   const anchor = button.getBoundingClientRect();
   const above = list.dataset.metadataPillFit === 'count';
-  if (above) popover.style.maxWidth = `${Math.floor(edge.right - edge.left - 16)}px`;
+  if (above) {
+    popover.style.maxWidth = `${Math.floor(edge.right - edge.left - 16)}px`;
+    list.dataset.metadataPillSide = 'above';
+  }
   const width = popover.getBoundingClientRect().width;
   const left = anchor.left + width <= edge.right - 8 ? anchor.left : Math.max(edge.left + 8, anchor.right - width);
   popover.style.left = `${left - origin.left}px`;
   const room = Math.floor(above ? origin.top - edge.top - 8 : edge.bottom - origin.bottom - 8);
   if (popover.getBoundingClientRect().height > room) popover.style.maxHeight = `${Math.max(room, 24)}px`;
+}
+
+// A card's list in the top layer: under its pill, so it covers none of its own card's details, its left edge at the
+// pill's, or its right edge at the pill's where it would otherwise leave the window. Above the pill only where it does
+// not fit below and has more room above. Never taller than its room, scrolling when it holds more.
+function placeMetadataPillLayer(list, popover, button) {
+  const anchor = button.getBoundingClientRect();
+  popover.style.maxHeight = '';
+  const { width, height } = popover.getBoundingClientRect();
+  const left = anchor.left + width <= document.documentElement.clientWidth - 8 ? anchor.left : Math.max(8, anchor.right - width);
+  const below = Math.floor(window.innerHeight - anchor.bottom - 12);
+  const above = Math.floor(anchor.top - 12);
+  const side = height <= below || below >= above ? 'below' : 'above';
+  const room = Math.max(side === 'below' ? below : above, 24);
+  if (height > room) popover.style.maxHeight = `${room}px`;
+  popover.style.left = `${left}px`;
+  popover.style.top = `${side === 'below' ? anchor.bottom + 4 : anchor.top - 4 - Math.min(height, room)}px`;
+  list.dataset.metadataPillSide = side;
 }
 
 // how: 'pinned' (a press on "…": stays until dismissed) or 'reveal' (hover or keyboard focus: also closes on leave).
@@ -268,6 +292,12 @@ function openMetadataPillPopover(button, how) {
   popover.innerHTML = values.slice(shown)
     .map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold', list.dataset.metadataPillSize)).join('');
   list.append(popover);
+  // A card clips what leaves it and the next row's cards cover what is below it: its list stays the list's child and
+  // is drawn in the top layer, over both. Only the open list is there; a closed card holds nothing for it.
+  if (counted && typeof popover.showPopover === 'function') {
+    popover.setAttribute('popover', 'manual');
+    popover.showPopover();
+  }
   list.dataset.metadataPillOpen = how;
   button.setAttribute('aria-expanded', 'true');
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });

@@ -219,6 +219,7 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
   galleryActions,
   globalPlayerActions,
   page,
+  playbackEvidence,
   settingsModalAppBarActions,
   stepLogger,
   tagEditorActions,
@@ -350,21 +351,58 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
   testArtifacts.queueJsonAttachment('where-tab-went', walked);
   console.log(`[window-focus] ${JSON.stringify(walked)}`);
 
+  // The song is heard, not only shown as playing: its sound reaches the output after the mark.
+  let playedPath = '';
+  const expectHeardSince = async (mark, when) => {
+    const heard = await playbackEvidence.waitForTrackPlaybackEvidence({ after: mark, path: playedPath });
+    expect(heard.nonZeroSamples, `${when}: sound that is not silence`).toBeGreaterThan(0);
+    expect(heard.renderedFrameDelta, `${when}: frames played`).toBeGreaterThan(0);
+  };
+
   await stepLogger.step('Space with the focus on the window pauses and plays, and presses nothing', async () => {
     await galleryActions.goto(`/albums?artist=${encodeURIComponent(ONE_ALBUM_ARTIST)}`);
     await galleryActions.waitForGalleryReady();
     await galleryActions.clickAlbumDetailsByAlbumName(PLAYABLE_ALBUM);
     await trackModalActions.waitForInteractiveSummary();
-    await trackModalActions.playTrackAt(0);
+    playedPath = (await trackModalActions.playTrackAt(0)).path;
     await globalPlayerActions.waitForPlaybackState({ paused: false });
     await trackModalActions.close();
     await galleryActions.clickAlbumDetailsByAlbumName(PLAYABLE_ALBUM);
     await trackModalActions.waitForInteractiveSummary();
-    for (const paused of [true, false, true]) {
+    await expectOnWindow('Album Details before Space', 'track-modal');
+    for (const paused of [true, false, true, false]) {
+      const mark = await playbackEvidence.playbackMark();
       await page.keyboard.press('Space');
       await globalPlayerActions.waitForPlaybackState({ paused }, { timeout: 10_000 });
       await expect(albumDetails).toBeVisible();
+      await expectFocus('area', 'track-modal', 'Space leaves the focus on the window');
+      if (!paused) await expectHeardSince(mark, 'after Space played it again');
     }
+  });
+
+  await stepLogger.step('Space in a text field writes a space there and leaves the song playing', async () => {
+    await trackModalActions.openTagEditor();
+    await tagEditorActions.waitForOpen();
+    const mark = await playbackEvidence.playbackMark();
+    await tagEditor.albumNameInput.fill('Two');
+    await tagEditor.albumNameInput.press('End');
+    await page.keyboard.press('Space');
+    await page.keyboard.type('words');
+    await expect(tagEditor.albumNameInput).toHaveValue('Two words');
+    await expect(tagEditor.albumNameInput).toBeFocused();
+    await globalPlayerActions.waitForPlaybackState({ paused: false });
+    await expectHeardSince(mark, 'while a space was typed');
+    await tagEditorActions.close();
+    await expectFocus('area', 'track-modal', 'Edit Tags closed: Album Details has the focus');
+  });
+
+  await stepLogger.step('Space on a focused button presses that button and leaves the song playing', async () => {
+    const mark = await playbackEvidence.playbackMark();
+    await trackModalActions.pressSpaceOnFocusedCloseControl({
+      afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: false }),
+    });
+    await expect(albumDetails).toBeHidden();
+    await expectHeardSince(mark, 'after Space pressed Close');
   });
   expect(errors).toEqual([]);
 });

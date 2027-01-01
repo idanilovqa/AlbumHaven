@@ -1840,6 +1840,7 @@
         "js/runtime/markup-format-helpers.js",
         "js/runtime/musicbrainz-lookups.js",
         "js/runtime/notification-ui-helpers.js",
+        "js/runtime/problematic-detail-builders.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/utility-list-builders.js"
       ],

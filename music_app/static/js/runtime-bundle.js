@@ -5835,6 +5835,8 @@ function buildOnPageAlertHtml(config = {}) {
     config.flat === true ? 'on-page-alert--flat' : '',
 
     config.dialog === true ? 'on-page-alert--dialog' : '',
+
+    config.compact === 'wrapped' ? 'on-page-alert--compact on-page-alert--wrapped' : '',
     String(config.className || '').trim(),
   ]
     .filter(Boolean).join(' ');
@@ -9144,6 +9146,7 @@ function renderAlbumArtQualityAlert(coverElement, album) {
 
 
 
+
 function buildAlbumServiceLinkHtml(link) {
   const service = String(link?.provider || '');
   if (service === 'web') {
@@ -9154,6 +9157,10 @@ function buildAlbumServiceLinkHtml(link) {
     const icon = /^\/static\/images\/icons\/[\w.-]+$/.test(link.icon || '')
       ? `<img class="album-details-service-link__icon" src="${link.icon}" alt="" width="16" height="16">`
       : ButtonComponent.renderIconSvg('website', { className: 'album-details-service-link__icon' });
+    if (link.variant === 'icon') {
+      return `<a class="ui-external-link ui-external-link--icon-only album-details-service-link--web" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer" aria-label="${
+        escapeHtml(link.subject ? `Open ${link.subject} on` : 'Open on')} ${name}" title="${name}">${icon}</a>`;
+    }
     return `<a class="album-details-service-link album-details-service-link--web" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer" title="${name}">${icon}<span class="album-details-service-link__label">${name}</span></a>`;
   }
   if (!['discogs', 'musicbrainz'].includes(service) || typeof ButtonComponent === 'undefined') return '';
@@ -42846,14 +42853,35 @@ function soundLookupText(kind, { agreeing = 0, songs = 0 } = {}) {
 
 
 
+
 const DETAIL_LINK_KINDS = {
   'musicbrainz-album': { service: 'musicbrainz', pages: ['release-group', 'release'] },
   'musicbrainz-recording': { service: 'musicbrainz', pages: ['recording'], bare: 'recording' },
   'musicbrainz-artist': { service: 'musicbrainz', pages: ['artist'], bare: 'artist' },
   'discogs-release': { service: 'discogs', pages: ['release'] },
   'discogs-artist': { service: 'discogs', pages: ['artist'] },
+  'web-page': { service: 'website' },
 };
 const DETAIL_MBID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
+
+function detailLinkService(value) {
+  const text = String(value || '').trim();
+  const own = text.match(/^(?:https?:\/\/)?(?:[a-z0-9-]+\.)*(musicbrainz\.org|discogs\.com)(?:[/?#:]|$)/i);
+  return own ? own[1].toLowerCase().split('.')[0] : /^https?:\/\//i.test(text) ? 'website' : '';
+}
+
+
+
+const DETAIL_LINK_NAMES = { musicbrainz: 'MusicBrainz', discogs: 'Discogs', website: 'web page' };
+function detailLinkRefusal(kind, value, fields = []) {
+  const own = DETAIL_LINK_KINDS[kind].service;
+  const given = detailLinkService(value);
+  if (!given) return '';
+  if (given === own) return kind === 'discogs-release' && !detailLinkUrl(kind, value) ? 'Paste the address of one release on Discogs.' : '';
+  const what = given === 'website' ? `This is not a ${DETAIL_LINK_NAMES[own]} link.` : `This is a ${DETAIL_LINK_NAMES[given]} link.`;
+  return fields.some((field) => DETAIL_LINK_KINDS[field].service === given) ? `${what} Paste it in the ${DETAIL_LINK_NAMES[given]} field.` : what;
+}
 
 
 
@@ -42861,11 +42889,12 @@ function detailLinkUrl(kind, value) {
   const known = DETAIL_LINK_KINDS[kind];
   const text = String(value || '').trim();
   if (!known || !text) return '';
+  if (known.service === 'website') return /^https?:\/\/[^\s"'<>]+$/i.test(text) && detailLinkService(text) === 'website' ? text : '';
   if (known.service === 'discogs') {
-    const found = text.match(new RegExp(`^(?:https?://(?:www\\.)?discogs\\.com/(?:[a-z]{2}/)?(${known.pages.join('|')})/)([1-9][0-9]{0,11})(?:[-/?#].*)?$`, 'i'));
+    const found = text.match(new RegExp(`^(?:(?:https?://)?(?:www\\.)?discogs\\.com/(?:[a-z]{2}/)?(${known.pages.join('|')})/)([1-9][0-9]{0,11})(?:[-/?#].*)?$`, 'i'));
     return found ? `https://www.discogs.com/${found[1].toLowerCase()}/${found[2]}` : '';
   }
-  const page = text.match(new RegExp(`^https?://(?:[a-z0-9-]+\\.)?musicbrainz\\.org/(${known.pages.join('|')})/(${DETAIL_MBID})(?:[/?#].*)?$`, 'i'));
+  const page = text.match(new RegExp(`^(?:https?://)?(?:[a-z0-9-]+\\.)?musicbrainz\\.org/(${known.pages.join('|')})/(${DETAIL_MBID})(?:[/?#].*)?$`, 'i'));
   if (page) return `https://musicbrainz.org/${page[1].toLowerCase()}/${page[2].toLowerCase()}`;
   return known.bare && new RegExp(`^${DETAIL_MBID}$`, 'i').test(text) ? `https://musicbrainz.org/${known.bare}/${text.toLowerCase()}` : '';
 }
@@ -42880,46 +42909,65 @@ function buildDetailEvidenceHtml(chips) {
 
 
 
+const DETAIL_PAGE_SERVICES = { MusicBrainz: 'musicbrainz', Discogs: 'discogs' };
+function buildDetailPageLinkHtml({ url, site, icon, variant, subject = '' }) {
+  const service = DETAIL_PAGE_SERVICES[site];
+  const badge = (service && ButtonComponent.renderExternalServiceLink({ service, href: url, variant, subject }))
+    || buildAlbumServiceLinkHtml({ provider: 'web', url, name: site, icon, variant, subject });
+  if (badge || variant !== 'icon') return badge || albumResearchLinkHtml(url, site);
+  return /^http:/i.test(url) ? albumResearchLinkHtml(url, 'Open') : '';
+}
+
+
+
+
 
 
 function buildDetailSuggestedLinksHtml({ id, ariaLabel, inputName, heading = 'Suggested', rows = [], selected = '' }) {
   if (!rows.length) return '';
   return buildCompactDataTable({
-    id, ariaLabel, headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline', selection: 'single',
+    id, ariaLabel, headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline', selection: inputName ? 'single' : 'none',
     columns: 'minmax(0,1.4fr) minmax(0,1fr) 44px', actionTrackWidth: '44px',
     columnsConfig: [{ key: 'target', label: heading }, { key: 'evidence', label: 'Evidence', header: 'screen-reader' },
       { key: 'action', label: 'Actions', action: true, header: 'screen-reader' }],
     rows: rows.map((row) => {
-      const picked = String(selected) === String(row.value);
+      const picked = Boolean(inputName) && String(selected) === String(row.value);
+      const labelHtml = `<span class="musicbrainz-identity-line"><strong>${escapeHtml(row.name || 'Untitled')}</strong>${
+        row.facts ? `<span class="musicbrainz-identity-evidence">${escapeHtml(row.facts)}</span>` : ''}</span>`;
       return { key: String(row.value), ariaSelected: picked, className: picked ? 'is-selected' : '', cells: {
-        target: buildCompactDataTableChoice({ name: inputName, value: row.value, checked: picked, attributes: { 'data-detail-suggestion': row.value },
-          labelHtml: `<span class="musicbrainz-identity-line"><strong>${escapeHtml(row.name || 'Untitled')}</strong>${
-            row.facts ? `<span class="musicbrainz-identity-evidence">${escapeHtml(row.facts)}</span>` : ''}</span>` }),
+        target: inputName ? buildCompactDataTableChoice({ name: inputName, value: row.value, checked: picked,
+          attributes: { 'data-detail-suggestion': row.value }, labelHtml }) : labelHtml,
         evidence: buildDetailEvidenceHtml(row.evidence),
-        action: row.url ? ButtonComponent.renderExternalServiceLink({ service: row.service || 'musicbrainz', variant: 'icon', href: row.url,
-          subject: row.name || '' }) : '',
+        action: row.service === 'web' ? buildDetailPageLinkHtml({ ...row, variant: 'icon', subject: row.name })
+          : row.url ? ButtonComponent.renderExternalServiceLink({ service: row.service || 'musicbrainz', variant: 'icon', href: row.url, subject: row.name || '' }) : '',
       } };
     }),
   });
 }
 
 
-function detailLinkFieldOpenHtml(kind, value) {
-  const url = detailLinkUrl(kind, value);
+
+function detailLinkFieldOpenHtml(kind, value, known = '') {
+  const url = detailLinkUrl(kind, value) || known;
   return url ? ButtonComponent.renderExternalServiceLink({ service: DETAIL_LINK_KINDS[kind].service, variant: 'icon', href: url, subject: 'the pasted page' }) : '';
 }
 
 
 
-function buildDetailLinkFieldHtml({ id, kind, label, placeholder = 'Paste an ID or a link', value = '', attribute, helper = '', error = false, disabled = false }) {
+
+
+function buildDetailLinkFieldHtml({ id, kind, label, placeholder = 'Paste an ID or a link', value = '', attribute, helper = '', error = false, disabled = false,
+  known = '', connect = null, buttonsHtml = '' }) {
   if (!DETAIL_LINK_KINDS[kind]) throw new TypeError('Unknown link kind.');
   if (!/^data-[a-z][a-z0-9-]*$/.test(String(attribute || ''))) throw new TypeError('Invalid link field attribute.');
+  const buttons = (connect ? ButtonComponent.renderButton({ label: 'Connect', disabled: connect.disabled || connect.busy,
+    attributes: { 'data-detail-link-connect': '1', ...(connect.busy ? { 'aria-busy': 'true' } : {}) } }) : '') + buttonsHtml;
   return `<div class="utility-detail-link-field" data-detail-link-field="${escapeHtml(kind)}">
-    <label class="musicbrainz-manual-field-label" for="${escapeHtml(id)}">${escapeHtml(label)}</label>
-    <div class="search-field musicbrainz-manual-field"><div class="search-field-control ui-input-action">
+    <span class="utility-detail-link-field__name">${ButtonComponent.renderServiceBadge(DETAIL_LINK_KINDS[kind].service)}<label class="musicbrainz-manual-field-label" for="${escapeHtml(id)}">${escapeHtml(label)}</label></span>
+    <div class="musicbrainz-manual-field-row"><div class="search-field musicbrainz-manual-field"><div class="search-field-control ui-input-action">
       <input id="${escapeHtml(id)}" type="search" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(placeholder)}" value="${escapeHtml(value)}" ${attribute}="1"${disabled ? ' disabled' : ''}>
-      <span class="search-field-action" data-detail-link-open>${detailLinkFieldOpenHtml(kind, value)}</span>
-    </div></div>
+      <span class="search-field-action" data-detail-link-open>${detailLinkFieldOpenHtml(kind, value, known)}</span>
+    </div></div>${buttons}</div>
     <div class="musicbrainz-manual-helper${error ? ' is-error' : ''}" role="status" aria-live="polite" data-detail-link-helper>${escapeHtml(helper)}</div>
   </div>`;
 }
@@ -42931,6 +42979,12 @@ function syncDetailLinkField(input) {
   if (!open) return false;
   open.innerHTML = detailLinkFieldOpenHtml(field.getAttribute('data-detail-link-field'), input.value);
   return true;
+}
+
+
+function setDetailLinkHelper(helper, text, error = false) {
+  helper.textContent = text;
+  helper.classList.toggle('is-error', error);
 }
 
 
@@ -42949,14 +43003,19 @@ function buildDetailSearchLinksHtml({ artist = '', title = '', type = 'album', s
 
 
 
+
+
 function buildDetailLookedAtHtml(items, { open = false } = {}) {
   const shown = (Array.isArray(items) ? items : []).filter((item) => String(item?.label || '').trim());
   if (!shown.length) return '';
 
   return buildCompactDataTableDisclosure({ className: 'musicbrainz-info__more utility-detail-looked-at', open,
     summaryHtml: `What was looked at (${shown.length})`,
-    contentHtml: `<ul>${shown.map((item) => `<li>${item.url ? ButtonComponent.renderExternalServiceLink({ service: item.service || 'musicbrainz', variant: 'icon', href: item.url, subject: item.label }) : ''}<span>${
-      escapeHtml(item.label)}</span>${item.detail ? `<span class="utility-detail-looked-at__detail">${escapeHtml(item.detail)}</span>` : ''}</li>`).join('')}</ul>` });
+    contentHtml: `<ul>${shown.map((item) => {
+      const badge = item.url ? ButtonComponent.renderExternalServiceLink({ service: item.service || 'musicbrainz', variant: 'icon', href: item.url, subject: item.label }) : '';
+      const page = item.url && !badge ? buildDetailPageLinkHtml({ url: item.url, site: item.label, icon: item.icon }) : '';
+      return `<li>${badge}${page || `<span>${escapeHtml(item.label)}</span>`}${item.detail ? `<span class="utility-detail-looked-at__detail">${escapeHtml(item.detail)}</span>` : ''}</li>`;
+    }).join('')}</ul>` });
 }
 
 
@@ -43026,10 +43085,37 @@ function buildDetailFooterHtml({ apply = null, quiet = null, others = [] } = {})
   return buttons.length ? `<div class="utility-detected-actions">${buttons.join('')}</div>` : '';
 }
 
+
+function detailSentences(text) {
+  const pieces = String(text ?? '').replace(/\s+/g, ' ').trim().match(/[^.!?\u2026]+(?:[.!?\u2026]+["\u201d\u2019')\]]*|$)|[.!?\u2026]+/g) || [];
+  const sentences = [];
+  for (const piece of pieces) {
+    const last = sentences.length - 1;
+    const begins = last < 0 || (/^\s+["\u201c\u2018'(\[]?[^\p{Ll}\s]/u.test(piece)
+      && !/(?:^|[\s(])(?:\p{L}|vol|no|nos|feat|ft|st|mr|mrs|ms|dr|vs|pt|op|e\.g|i\.e)\.$/iu.test(sentences[last]));
+    if (begins) sentences.push(piece.trim());
+    else sentences[last] += piece;
+  }
+  return sentences;
+}
+
+
+
+function conciseDetailReason(reason) {
+  const sentences = detailSentences(reason);
+  const said = sentences.filter((sentence) => !/^(?:(?:so )?the (?:verdict|answer|result) (?:is|stays|remains)\b|this cover looks wrong\.$)/i.test(sentence));
+  return (said.length ? said : sentences).slice(0, 2).join(' ');
+}
+
+
+function buildDetailDecisionHtml({ title, reason = '' }) {
+  return buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true, compact: 'wrapped', title, message: conciseDetailReason(reason) });
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { detailLinkUrl, detailSearchQuery, buildDetailEvidenceHtml, buildDetailSuggestedLinksHtml, buildDetailLinkFieldHtml,
+  module.exports = { detailLinkUrl, detailLinkService, detailLinkRefusal, setDetailLinkHelper, detailSearchQuery, buildDetailEvidenceHtml, buildDetailPageLinkHtml, buildDetailSuggestedLinksHtml, buildDetailLinkFieldHtml,
     syncDetailLinkField, buildDetailSearchLinksHtml, buildDetailLookedAtHtml, detailChangeText, buildDetailCompareTableHtml,
-    buildDetailFooterHtml };
+    buildDetailFooterHtml, conciseDetailReason, buildDetailDecisionHtml };
 }
 
 // END js/runtime/problematic-detail-builders.js
@@ -61362,15 +61448,10 @@ function buildAlbumResearchHtml(answer) {
 
 const ALBUM_RESEARCH_SEARCHES_KEPT = 40;
 
-function albumResearchNoteIntro(note, count) {
+function albumResearchDecision(note) {
   const matched = note.asked_state === 'release' || note.asked_state === 'release_group';
-  const found = { not_found: 'Not found on the web', not_same: 'The match is probably wrong' }[note.verdict]
+  return { not_found: 'Not found on the web', not_same: 'The match is probably wrong' }[note.verdict]
     || (matched ? 'It is not certain that the match is right' : 'No certain match');
-  const searches = Number(note.searches) || 0;
-  const after = searches ? ` after ${searches >= ALBUM_RESEARCH_SEARCHES_KEPT ? 'at least ' : ''}${searches} web search${searches === 1 ? '' : 'es'}` : '';
-  const pages = count ? ` The ${count === 1 ? 'page below has' : 'pages below have'} part of the album.`
-    : matched ? '' : ' No page with its songs was found.';
-  return `${found}${after}.${pages}`;
 }
 
 const albumResearchSongs = (count) => `${count} song${count === 1 ? '' : 's'}`;
@@ -61383,6 +61464,16 @@ function albumResearchFits(fit) {
     fit.same ? `${fit.same} of ${albumResearchSongs(fit.files)} with your length${fit.same === 1 ? '' : 's'}` : '',
     fit.same && fit.by_title ? `${fit.by_title} more by title` : '',
     !fit.same ? `${titled} of ${albumResearchSongs(fit.files)} by title` : '',
+  ].filter(Boolean);
+}
+
+
+function albumResearchEvidence(fit) {
+  const titled = fit.by_title + fit.apart_count;
+  const of = (count, noun) => (count === fit.files && count > 1 ? `All ${count} ${noun}s` : `${count} of ${fit.files} ${noun}${fit.files === 1 ? '' : 's'}`);
+  return [
+    of(fit.same || titled, fit.same ? 'length' : 'title'),
+    fit.same && fit.by_title ? `${fit.by_title} more by title` : '',
   ].filter(Boolean);
 }
 
@@ -61401,45 +61492,47 @@ function albumResearchMisfits(fit) {
   ].filter(Boolean);
 }
 
-
-function albumResearchPageHtml({ url, site, icon, fit }) {
-  const name = [fit.artist, fit.title].filter(Boolean).join(' - ') || (fit.listed === null ? 'Single songs' : 'Track list');
-  const badge = buildAlbumServiceLinkHtml({ provider: 'web', url, name: site, icon });
-  return `<span class="musicbrainz-identity-line"><strong>${albumResearchLinkHtml(url, name)}</strong>${badge || `<small>${escapeHtml(site)}</small>`}</span>`;
+function albumResearchTableHtml(config) {
+  const table = buildDetailSuggestedLinksHtml(config);
+  return table && `<div class="utility-detected-table">${table}</div>`;
 }
 
 
-function albumResearchPagesTableHtml(pages, { id, label }) {
-  if (!pages.length) return '';
-  const lines = (texts) => `<span class="musicbrainz-identity-line">${texts.map((text) =>
-    `<span class="musicbrainz-identity-evidence">${escapeHtml(text)}</span>`).join('')}</span>`;
-  const table = buildUtilityCompactTable({
-    id, ariaLabel: 'Pages with part of the album',
-    columns: 'minmax(0,1.2fr) minmax(0,1fr) minmax(0,1.2fr)',
-    columnsConfig: [{ key: 'page', label }, { key: 'fits', label: 'What fits' }, { key: 'misfits', label: 'What does not fit' }],
-    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
-    rows: pages.map((page, index) => ({ key: `page-${index}`, cells: {
-      page: albumResearchPageHtml(page),
-      fits: lines(albumResearchFits(page.fit)), misfits: lines(albumResearchMisfits(page.fit)),
-    } })),
-  });
-  return `<div class="utility-detected-table">${table}</div>`;
+
+function albumResearchPagesTableHtml(pages, { id = 'problematic-album-research-pages', heading = 'Suggested web pages' } = {}) {
+  return albumResearchTableHtml({ id, ariaLabel: heading, heading,
+    rows: pages.map(({ url, site, icon, fit }, index) => ({ value: `page-${index}`, service: 'web', url, site, icon, evidence: albumResearchEvidence(fit),
+      name: fit.title || (fit.listed === null ? 'Single songs' : 'Track list'), facts: [fit.artist, site, ...albumResearchMisfits(fit)].filter(Boolean).join(' \u00b7 ') })) });
 }
 
 
-function buildAlbumResearchNoteHtml(note, { pagesOnly = false } = {}) {
-  if (!note) return '';
-  const pages = note.pages || [];
-  const small = 'utility-detail-meta musicbrainz-identity-evidence';
-  const related = (pagesOnly ? [] : note.related || []).map((page) => `<span class="utility-detail-meta-value">${albumResearchLinkHtml(page.url, page.site)}</span>`);
-  const replacements = albumResearchReplacements(note);
+function albumResearchReplacementsTableHtml(replacements) {
+  return albumResearchTableHtml({ id: 'problematic-album-research-replacements', ariaLabel: 'Releases that could replace it', heading: 'Could replace it',
+    rows: replacements.map(({ url, site, icon, title, artist, year }, index) => ({ value: `release-${index}`, service: 'web', url, site, icon, name: title,
+      facts: [artist, year, site].filter(Boolean).join(' \u00b7 ') })) });
+}
+
+
+
+function albumResearchLookedAt(note) {
+  if (!note) return [];
+  const searches = Number(note.searches) || 0;
   const provider = ALBUM_RESEARCH_PROVIDERS[note.provider];
-  return (pagesOnly ? [] : [
-    albumResearchNoteIntro(note, pages.length), note.reason && `${provider ? `${provider}: ` : ''}${note.reason}`, note.check_note,
-  ]).filter(Boolean).map((text) => `<p class="${small}">${escapeHtml(text)}</p>`).join('')
-    + albumResearchPagesTableHtml(pages, { id: 'problematic-album-research-pages', label: 'Suggested page, not certain' })
-    + (related.length ? `<p class="${small}"><span class="utility-detail-meta-label">Related pages:</span>${related.join('')}</p>` : '')
-    + (replacements.length ? `<p class="${small}">Could replace it: ${replacements.join(', ')}</p>` : '');
+  const related = note.related || [];
+  const which = (page) => (related.filter((other) => other.site === page.site).length > 1 ? `${page.url.replace(/^https?:\/\/[^/]*/i, '')} \u00b7 ` : '');
+  return [
+    { label: `${searches ? `${searches >= ALBUM_RESEARCH_SEARCHES_KEPT ? 'At least ' : ''}${searches} web search${searches === 1 ? '' : 'es'}` : 'The web'}${provider ? ` by ${provider}` : ''}`,
+      detail: note.reason && note.check_note },
+    ...related.map((page) => ({ label: page.site, url: page.url, icon: page.icon, detail: `${which(page)}Looked at, not proven to be this album` })),
+  ];
+}
+
+
+function buildAlbumResearchNoteHtml(note, { lookedAt = true } = {}) {
+  if (!note) return '';
+  return buildDetailDecisionHtml({ title: albumResearchDecision(note), reason: note.reason || note.check_note || '' })
+    + albumResearchPagesTableHtml(note.pages || []) + albumResearchReplacementsTableHtml(note.replacements || [])
+    + (lookedAt ? buildDetailLookedAtHtml(albumResearchLookedAt(note)) : '');
 }
 
 
@@ -61504,13 +61597,15 @@ function discogsOtherEditionHtml(edition) {
 
 
 
-function buildDiscogsInfoHtml(edition, used = null) {
+
+function buildDiscogsInfoHtml(edition, used = null, given = null) {
+  if (given && given.id !== edition?.release?.id) return buildDiscogsInfoHtml(null, given.id === used?.id ? used : given);
   const release = edition?.release || used;
   const line = (message) => (message ? `<p class="musicbrainz-info__line"><span>${escapeHtml(message)}</span></p>` : '');
   const waiting = edition?.state === 'waiting' ? 'This album still waits to be compared with Discogs editions.' : '';
   if (!release) {
     const message = waiting || (edition?.state === 'not_found' ? edition.reasons?.[0]?.text || 'Discogs has no release that matches this album.' : '');
-    return message ? buildUtilitySectionFold('Discogs', line(message)) : '';
+    return line(message);
   }
   const own = used?.id === release.id ? used : {};
   const known = (name) => (release[name]?.length ? release[name] : own[name] || []);
@@ -61519,7 +61614,7 @@ function buildDiscogsInfoHtml(edition, used = null) {
   const differing = (texts) => (texts || []).map((message) => buildAlertLabelHtml({ severity: 'warning', message, wrap: true })).join('');
   const linked = (item) => `${discogsLinkHtml('release', item.id, item.title)}${item.year ? `<small>${escapeHtml(item.year)}</small>` : ''}`;
   const others = edition?.others || [];
-  return buildUtilitySectionFold('Discogs', [
+  return [
     buildFactSheetHtml({ id: 'musicbrainz-info-discogs', label: 'Discogs release', facts: [
 
       [edition?.state === 'partial' ? 'Closest release' : 'Release',
@@ -61538,7 +61633,7 @@ function buildDiscogsInfoHtml(edition, used = null) {
     line(waiting),
     others.length ? buildCompactDataTableDisclosure({ variant: 'inline', summaryHtml: `Other editions that fit (${others.length})`,
       contentHtml: others.map(discogsOtherEditionHtml).join('') }) : '',
-  ].join(''));
+  ].join('');
 }
 
 
@@ -61666,17 +61761,24 @@ async function keepAlbumOffDiscogs(albumKey, missing) {
 const ALBUM_PAGE_POLL_MS = 3000;
 const ALBUM_PAGE_POLLS = 200;
 
-const ALBUM_LINK_HINT = 'Paste a MusicBrainz release group or release page URL or MBID, or any web page that shows this album.';
 
-function buildAlbumLinkFieldHtml({ id, value, attributes, actionHtml = '', disabled = false, buttonHtml = '',
-  label = 'MusicBrainz release group or release URL or MBID, or a web page', placeholder = 'Paste release group or release URL or MBID, or a web page' }) {
-  const marks = Object.entries(attributes).map(([name, mark]) => ` ${name}="${escapeHtml(mark)}"`).join('');
-  return `<label class="musicbrainz-manual-field-label" for="${id}">${escapeHtml(label)}</label>
-    <div class="musicbrainz-manual-field-row"><div class="search-field musicbrainz-manual-field">
-      <div class="search-field-control ui-input-action">
-        <input id="${id}" type="search" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(placeholder)}" value="${escapeHtml(value)}"${marks}${disabled ? ' disabled' : ''}>
-        ${actionHtml ? `<span class="search-field-action" data-musicbrainz-info-action>${actionHtml}</span>` : ''}
-      </div></div>${buttonHtml}</div>`;
+
+const ALBUM_CONNECT_FIELDS = {
+  'musicbrainz-album': { label: 'MusicBrainz release group or release', placeholder: 'Paste a MusicBrainz link or MBID' },
+  'discogs-release': { label: 'Discogs release', placeholder: 'Paste a Discogs link' },
+  'web-page': { label: 'Another web page', placeholder: 'Paste a link to a page that shows this album' },
+};
+const ALBUM_CONNECT_KINDS = Object.keys(ALBUM_CONNECT_FIELDS);
+
+function buildAlbumConnectFieldHtml(kind, options) {
+  return buildDetailLinkFieldHtml({ kind, ...ALBUM_CONNECT_FIELDS[kind], ...options });
+}
+
+
+
+function albumConnectTarget(kind, value) {
+  const text = String(value || '').trim();
+  return detailLinkUrl(kind, text) || (kind === 'musicbrainz-album' && MUSICBRAINZ_ARTIST_MBID_PATTERN.test(text) ? text : '');
 }
 
 const ALBUM_PAGE_FEW_FIT = 'Fewer than half of this album\'s songs are on this page';
@@ -61792,10 +61894,11 @@ function confirmAlbumResourceRemoval(resource) {
 
 function buildAlbumRemoteResourcesHtml(info) {
   return `<div class="musicbrainz-info__part" data-album-remote-resources>${buildAlbumRemoteResourceListHtml(info, false)}</div>
-    ${buildAlbumLinkFieldHtml({ id: 'musicbrainz-info-page', value: '', attributes: { 'data-album-page-url': '1' },
-    label: 'Connect another page', placeholder: 'Paste a link: Discogs, Bandcamp or any page that shows this album',
-    buttonHtml: ButtonComponent.renderButton({ label: 'Connect', disabled: true, attributes: { 'data-album-page-connect': '1' } }) })}
-    <div class="musicbrainz-manual-helper" role="status" aria-live="polite" data-album-page-helper></div>`;
+    ${buildAlbumPageFieldHtml('web-page')}`;
+}
+
+function buildAlbumPageFieldHtml(kind) {
+  return buildAlbumConnectFieldHtml(kind, { id: `musicbrainz-info-${kind}`, attribute: 'data-album-page-url', connect: { disabled: true } });
 }
 
 
@@ -61829,28 +61932,31 @@ async function connectAlbumPage(albumKey, url, { isOpen, say }) {
 
 
 
-function wireAlbumRemoteResources(content, info, albumKey, { takeRelease, onChanged }) {
-  const field = content.querySelector('[data-album-page-url]');
-  const connect = content.querySelector('[data-album-page-connect]');
-  const helper = content.querySelector('[data-album-page-helper]');
+function wireAlbumRemoteResources(content, info, albumKey, { onChanged }) {
+  const fields = ['discogs-release', 'web-page'].map((kind) => {
+    const field = content.querySelector(`[data-detail-link-field="${kind}"]`);
+    return { kind, input: field.querySelector('input'), connect: field.querySelector('[data-detail-link-connect]'),
+      open: field.querySelector('[data-detail-link-open]'), helper: field.querySelector('[data-detail-link-helper]') };
+  });
   const list = content.querySelector('[data-album-remote-resources]');
   let busy = false;
-  const isOpen = () => content.contains(field);
-  const say = (text, failed = false) => { helper.textContent = text; helper.classList.toggle('is-error', failed); };
-  const sync = () => {
-    const value = field.value.trim();
-    ButtonComponent.setDisabled(connect, busy || !(musicBrainzInfoWebUrl(value) || musicBrainzInfoReferenceUrl(value))
-      || (info.resources || []).some((resource) => resource.url === value));
+  const isOpen = () => content.contains(list);
+  const sync = ({ kind, input, connect, open }) => {
+    open.innerHTML = detailLinkFieldOpenHtml(kind, input.value);
+    const url = albumConnectTarget(kind, input.value);
+    ButtonComponent.setDisabled(connect, busy || !url || (info.resources || []).some((resource) => resource.url === url));
   };
-  const change = async (reading, work) => {
+
+  const change = async (own, reading, work) => {
     if (busy) return;
-    busy = true; field.disabled = true;
-    say(reading); sync();
-    if (reading) ButtonComponent.setBusy(connect, true);
+    busy = true;
+    const say = (text, failed = false) => setDetailLinkHelper(own.helper, text, failed);
+    say(reading);
+    fields.forEach((each) => { each.input.disabled = true; sync(each); });
+    if (reading) ButtonComponent.setBusy(own.connect, true);
     list.innerHTML = buildAlbumRemoteResourceListHtml(info, true);
     try {
-      const done = await work();
-      if (done && isOpen()) {
+      if (await work(say) && isOpen()) {
         Object.assign(info, await readMusicBrainzAlbumInfo(albumKey));
         onChanged();
       }
@@ -61858,98 +61964,121 @@ function wireAlbumRemoteResources(content, info, albumKey, { takeRelease, onChan
     } catch (error) {
       say(error?.message || 'The page could not be connected. Try again shortly.', true);
     }
-    busy = false; field.disabled = false;
-    ButtonComponent.setBusy(connect, false);
-    sync();
-    if (!isOpen()) return;
-    list.innerHTML = buildAlbumRemoteResourceListHtml(info, false);
+    busy = false;
+    ButtonComponent.setBusy(own.connect, false);
+    fields.forEach((each) => { each.input.disabled = false; sync(each); });
+    if (isOpen()) list.innerHTML = buildAlbumRemoteResourceListHtml(info, false);
   };
   content.addEventListener('input', (event) => {
-    if (event.target !== field) return;
-    say(''); sync();
+    const typed = fields.find(({ input }) => input === event.target);
+    if (!typed) return;
+    const refusal = detailLinkRefusal(typed.kind, typed.input.value, ALBUM_CONNECT_KINDS);
+    setDetailLinkHelper(typed.helper, refusal, Boolean(refusal));
+    sync(typed);
   });
   content.addEventListener('click', (event) => {
-    const pressed = (name) => event.target.closest?.(`[data-album-${name}]`);
+    const pressed = (name) => event.target.closest?.(`[data-${name}]`);
     const resourceOf = (button) => albumRemoteResources(info)[Number(button.dataset.albumResourceOpen ?? button.dataset.albumResourceRemove)];
-    const open = pressed('resource-open');
-    const remove = pressed('resource-remove');
+    const open = pressed('album-resource-open');
+    const remove = pressed('album-resource-remove');
+    const button = pressed('detail-link-connect');
     if (open) openAlbumResource(resourceOf(open));
     else if (remove) {
       const resource = resourceOf(remove);
-      if (resource?.removable) void change('', async () => await confirmAlbumResourceRemoval(resource)
+      if (resource?.removable) void change(fields[1], '', async () => await confirmAlbumResourceRemoval(resource)
         && saveMusicBrainzAlbumWebPage(albumKey, { refuse: resource.url }));
-    } else if (pressed('page-connect')) {
-      const value = field.value.trim();
-      if (musicBrainzInfoReferenceUrl(value)) {
-        field.value = ''; sync();
-        takeRelease(value);
-        say('A MusicBrainz release goes into the field above. Save connects it.');
-      } else if (musicBrainzInfoWebUrl(value)) {
-        void change('Reading the page…', async () => {
-          const connected = await connectAlbumPage(albumKey, value, { isOpen, say });
-          if (connected) field.value = '';
-          return connected;
-        });
-      }
+    } else if (button) {
+      const own = fields.find(({ connect }) => connect === button);
+      const url = own && albumConnectTarget(own.kind, own.input.value);
+      if (!url) return;
+      void change(own, own.kind === 'discogs-release' ? 'Reading the release from Discogs\u2026' : 'Reading the page\u2026', async (say) => {
+        const connected = await connectAlbumPage(albumKey, url, { isOpen, say });
+        if (connected) own.input.value = '';
+        return connected;
+      });
     }
   });
 }
 
-function albumLinkCanConnect(album) {
-  const value = albumLinkValue(album).trim();
+
+function albumLinkKindOf(value) {
+  const service = detailLinkService(value);
+  return service === 'discogs' ? 'discogs-release' : service === 'musicbrainz' || MUSICBRAINZ_ARTIST_MBID_PATTERN.test(String(value).trim()) ? 'musicbrainz-album' : 'web-page';
+}
+
+function albumLinkKind(album) {
+  return album.musicbrainz_link_ui?.kind || albumLinkKindOf(albumLinkValue(album));
+}
+
+
+function albumLinkFieldValue(album, kind) {
+  return (kind === albumLinkKind(album) && albumLinkValue(album)) || album.musicbrainz_link_ui?.others?.[kind] || '';
+}
+
+
+function pickAlbumLinkField(album, kind, value = albumLinkFieldValue(album, kind)) {
+  const others = { ...album.musicbrainz_link_ui?.others, [albumLinkKind(album)]: albumLinkValue(album) };
+  delete others[kind];
+  album.musicbrainz_link_ui = { value, kind, others };
+}
+
+function albumLinkIsAsking(album, kind) {
   const link = albumLinkOf(album);
+  return link.state === 'asking' && albumLinkFieldValue(album, kind).trim() === link.url;
+}
 
-  return Boolean(musicBrainzInfoWebUrl(value) || musicBrainzInfoReferenceUrl(value) || MUSICBRAINZ_ARTIST_MBID_PATTERN.test(value))
-    && !(album.musicbrainz_resources || []).some((resource) => resource.url === value)
-    && !(link.state === 'asking' && value === link.url);
+function albumLinkCanConnect(album, kind = albumLinkKind(album)) {
+  const target = albumConnectTarget(kind, albumLinkFieldValue(album, kind));
+  return Boolean(target) && !albumLinkIsAsking(album, kind) && !(album.musicbrainz_resources || []).some((resource) => resource.url === target);
 }
 
 
-function albumLinkFieldActionHtml(value) {
-  return musicBrainzInfoWebUrl(value) ? ButtonComponent.renderActionButton({ icon: 'external', presentation: 'bare', ariaLabel: 'Open entered page',
-    title: 'Open the page', className: 'search-field-button', attributes: { 'data-album-link-open': '1' } }) : musicBrainzInfoFieldActionHtml(value);
-}
-
-
-function albumLinkAnswer(album) {
+function albumLinkAnswer(album, kind = albumLinkKind(album)) {
   const { state, url, message, fit } = albumLinkOf(album);
-  return album.musicbrainz_link_ui?.answer || (albumLinkValue(album).trim() === (url || '') ? { status: state, message, fit } : {});
+  const answer = kind === albumLinkKind(album) && album.musicbrainz_link_ui?.answer;
+  return answer || (url && albumLinkFieldValue(album, kind).trim() === url ? { status: state, message, fit } : {});
+}
+
+
+function buildAlbumLinkFieldHtml(album, kind, hint = '') {
+  const link = albumLinkOf(album);
+  const value = albumLinkFieldValue(album, kind);
+  const sending = album.musicbrainz_link_ui?.busy === true;
+
+  const asking = !sending && albumLinkIsAsking(album, kind);
+  const busy = asking || (sending && Boolean(value) && kind === albumLinkKind(album));
+  const told = busy || sending ? {} : albumLinkAnswer(album, kind);
+  const refusal = detailLinkRefusal(kind, value, ALBUM_CONNECT_KINDS);
+  const helper = asking ? `Claude is reading ${link.pasted ? 'the pasted text' : 'this page'}. You can go on working; the answer is shown here.`
+    : busy ? { 'musicbrainz-album': 'Verifying with MusicBrainz\u2026', 'discogs-release': 'Reading the release from Discogs\u2026', 'web-page': 'Reading the page\u2026' }[kind]
+      : told.status === 'failed' || told.status === 'kept' ? told.message
+        : told.status === 'saved' || told.status === 'unchanged' ? 'Connected to this MusicBrainz release.' : told.status ? '' : refusal || hint;
+  const few = told.status === 'few_fit' && told.fit;
+  const warning = few ? `${ALBUM_PAGE_FEW_FIT}.` : told.status === 'differs' ? told.message : '';
+
+  const keep = told.status === 'failed' && !told.refused && kind !== 'musicbrainz-album' && albumLinkCanConnect(album, kind);
+  const confirm = warning ? 'Connect anyway' : keep ? 'Keep as a link' : '';
+  return [
+    buildAlbumConnectFieldHtml(kind, { id: `problematic-album-${kind}`, value, attribute: 'data-album-link-value', disabled: sending,
+      helper: helper || '', error: told.status === 'failed' || Boolean(refusal && helper === refusal),
+      connect: { disabled: sending || !albumLinkCanConnect(album, kind), busy },
+      buttonsHtml: kind === 'web-page' ? ButtonComponent.renderButton({ label: 'Paste raw info', disabled: sending, attributes: { 'data-album-link-paste': '1' } }) : '' }),
+    warning ? buildOnPageAlertHtml({ severity: 'warning', role: 'status', message: warning }) : '',
+    few ? albumResearchPagesTableHtml([{ ...link, fit: told.fit }], { id: 'problematic-album-link-page', heading: 'Your page' }) : '',
+    confirm ? `<div class="utility-detected-actions">${ButtonComponent.renderButton({ label: confirm, attributes: { 'data-album-link-confirm': kind } })}</div>` : '',
+  ].join('');
 }
 
 
 function buildAlbumLinkHtml(album, { unmatched = false } = {}) {
 
   if (!canConnectAlbums()) return '';
-  const link = albumLinkOf(album);
-  const ui = album.musicbrainz_link_ui || {};
-  const value = albumLinkValue(album);
-  const sending = ui.busy === true;
-
-  const asking = !sending && link.state === 'asking' && value.trim() === link.url;
-  const busy = asking || sending;
-  const told = busy ? {} : albumLinkAnswer(album);
-  const isPage = Boolean(musicBrainzInfoWebUrl(value));
-  const helper = asking ? `Claude is reading ${link.pasted ? 'the pasted text' : 'this page'}. You can go on working; the answer is shown here.`
-    : busy ? (isPage ? 'Reading the page…' : 'Verifying with MusicBrainz…')
-      : told.status === 'failed' ? told.message
-        : told.status === 'saved' || told.status === 'unchanged' ? 'Connected to this MusicBrainz release.'
-        : told.status === 'kept' ? told.message
-          : told.status || unmatched ? '' : `${ALBUM_LINK_HINT} Where the app finds no track list on a page, Claude reads it.`;
-  const confirm = (label) => `<div class="utility-detected-actions">${ButtonComponent.renderButton({ label, attributes: { 'data-album-link-confirm': '1' } })}</div>`;
-  const few = told.status === 'few_fit' && told.fit;
-  const warning = few ? `${ALBUM_PAGE_FEW_FIT}.` : told.status === 'differs' ? told.message : '';
+  const busy = album.musicbrainz_link_ui?.busy === true || ALBUM_CONNECT_KINDS.some((kind) => albumLinkIsAsking(album, kind));
+  const hints = unmatched ? {} : { 'web-page': 'Where the app finds no track list on a page, Claude reads it.' };
   return `<div class="musicbrainz-manual-resolution musicbrainz-info" data-album-link="${escapeHtml(album.musicbrainz_album_key)}">
     ${unmatched && !album.musicbrainz_resources?.length && !album.musicbrainz_resources_unread ? '' : buildAlbumResourcesHtml(album, busy)}
     ${unmatched ? buildUtilitySectionHeading('Connect it yourself') : ''}
-    ${buildAlbumLinkFieldHtml({ id: 'problematic-album-link', value, disabled: sending, attributes: { 'data-album-link-value': '1' },
-    actionHtml: albumLinkFieldActionHtml(value),
-    buttonHtml: `${ButtonComponent.renderButton({ label: 'Connect', variant: unmatched ? 'secondary' : 'primary', disabled: busy || !albumLinkCanConnect(album),
-      attributes: { 'data-album-link-connect': '1', ...(busy ? { 'aria-busy': 'true' } : {}) } })}${
-      ButtonComponent.renderButton({ label: 'Paste raw info', disabled: sending, attributes: { 'data-album-link-paste': '1' } })}` })}
-    <div class="musicbrainz-manual-helper${told.status === 'failed' ? ' is-error' : ''}" role="status" aria-live="polite" data-album-link-helper>${escapeHtml(helper || '')}</div>
-    ${warning ? buildOnPageAlertHtml({ severity: 'warning', role: 'status', message: warning }) : ''}
-    ${few ? albumResearchPagesTableHtml([{ ...link, fit: told.fit }], { id: 'problematic-album-link-page', label: 'Your page' }) : ''}
-    ${warning ? confirm('Connect anyway') : told.status === 'failed' && isPage && albumLinkCanConnect(album) ? confirm('Keep as a link') : ''}
+    ${ALBUM_CONNECT_KINDS.map((kind) => buildAlbumLinkFieldHtml(album, kind, hints[kind])).join('')}
   </div>`;
 }
 
@@ -61971,7 +62100,10 @@ function applyAlbumLink(album, { resources = [], matches, ...link }, typed, said
   album.musicbrainz_link = link;
   album.musicbrainz_resources = resources;
   album.musicbrainz_matches = matches;
-  album.musicbrainz_link_ui = typed === undefined ? (said ? { answer: { status: 'kept', message: said } } : {}) : { value: typed };
+
+  const { kind, others: written = {} } = album.musicbrainz_link_ui || {};
+  const others = Object.fromEntries(Object.entries(written).filter(([, value]) => !resources.some((resource) => resource.url === value.trim())));
+  album.musicbrainz_link_ui = typed === undefined ? { others, ...(said ? { answer: { status: 'kept', message: said } } : {}) } : { value: typed, kind, others };
   if (!link.state && added && !said) {
     delete album.musicbrainz_research;
     showToast(`Connected to ${added.site}. What it corrects follows in the Edits Queue.`, 'success', 3200);
@@ -62005,7 +62137,7 @@ function loadAlbumResources(album) {
 
 async function pasteAlbumInfo(album) {
   const albumKey = album.musicbrainz_album_key;
-  const typed = musicBrainzInfoWebUrl(albumLinkValue(album).trim());
+  const typed = musicBrainzInfoWebUrl(albumLinkFieldValue(album, 'web-page'));
   const read = (content) => ({ url: musicBrainzInfoWebUrl(content.querySelector('[name="url"]').value), text: content.querySelector('[name="text"]').value });
   const answer = await showAppFormDialog({
     title: 'Paste raw info', submitLabel: 'Apply', submitEnabled: false, phoneSheet: true,
@@ -62085,40 +62217,42 @@ async function chooseAlbumTagSource(album, resource) {
 
 async function connectAlbumLink(album, confirmed = false) {
   const albumKey = album.musicbrainz_album_key;
-  const value = albumLinkValue(album).trim();
   if (album.musicbrainz_link_ui?.busy || !albumLinkCanConnect(album)) return;
-  album.musicbrainz_link_ui = { value, busy: true };
+  const kind = albumLinkKind(album);
+  const value = albumConnectTarget(kind, albumLinkFieldValue(album, kind));
+  const { others } = album.musicbrainz_link_ui || {};
+  album.musicbrainz_link_ui = { value, kind, others, busy: true };
   showAlbumLink(album);
   try {
-    if (musicBrainzInfoWebUrl(value)) {
+    if (kind !== 'musicbrainz-album') {
       await saveMusicBrainzAlbumWebPage(albumKey, { url: value, ...(confirmed ? { confirmed: true } : {}) });
       applyAlbumLink(album, await readAlbumPage(albumKey));
 
-      const release = album.discogs_lacks && detailLinkUrl('discogs-release', value);
-      if (release && album.musicbrainz_resources.some((resource) => resource.url === release)) void loadProblematicFiles(true);
+      if (album.discogs_lacks && kind === 'discogs-release' && album.musicbrainz_resources.some((resource) => resource.url === value)) void loadProblematicFiles(true);
       return;
     }
     const answer = await connectAlbumToRelease(albumKey, value, confirmed);
-    album.musicbrainz_link_ui = { value, answer };
+    album.musicbrainz_link_ui = { value, kind, others, answer };
     if (answer.status === 'saved' || answer.status === 'unchanged') {
       delete album.musicbrainz_research;
       showToast('Connected to this MusicBrainz release.', 'success', 2400);
     }
   } catch (error) {
-    album.musicbrainz_link_ui = { value, answer: { status: 'failed', message: error?.message || 'The page could not be connected. Try again shortly.' } };
+    album.musicbrainz_link_ui = { value, kind, others, answer: { status: 'failed', refused: true, message: error?.message || 'The page could not be connected. Try again shortly.' } };
   }
   showAlbumLink(album);
 }
 
 async function removeAlbumLink(album, resource) {
   if (!resource?.removable || album.musicbrainz_link_ui?.busy || !await confirmAlbumResourceRemoval(resource)) return;
-  album.musicbrainz_link_ui = { value: '', busy: true };
+  const { others } = album.musicbrainz_link_ui || {};
+  album.musicbrainz_link_ui = { value: '', others, busy: true };
   showAlbumLink(album);
   try {
     await saveMusicBrainzAlbumWebPage(album.musicbrainz_album_key, { refuse: resource.url });
     applyAlbumLink(album, await readAlbumPage(album.musicbrainz_album_key));
   } catch (error) {
-    album.musicbrainz_link_ui = { answer: { status: 'failed', message: error?.message || 'The page could not be removed. Try again shortly.' } };
+    album.musicbrainz_link_ui = { others, answer: { status: 'failed', message: error?.message || 'The page could not be removed. Try again shortly.' } };
     showAlbumLink(album);
   }
 }
@@ -62176,18 +62310,26 @@ function handleAlbumLinkEvent(event) {
   const album = panel && selectedProblematicItem();
   if (!album?.musicbrainz_album_key) return false;
   if (event.type === 'input' && event.target.matches?.('[data-album-link-value]')) {
-    const ui = { value: event.target.value };
-    album.musicbrainz_link_ui = ui;
-    panel.querySelector('[data-musicbrainz-info-action]').innerHTML = albumLinkFieldActionHtml(ui.value);
-    ButtonComponent.setDisabled(panel.querySelector('[data-album-link-connect]'), !albumLinkCanConnect(album));
+    const field = event.target.closest('[data-detail-link-field]');
+    const kind = field.getAttribute('data-detail-link-field');
+    pickAlbumLinkField(album, kind, event.target.value);
+    const refusal = detailLinkRefusal(kind, event.target.value, ALBUM_CONNECT_KINDS);
+    setDetailLinkHelper(field.querySelector('[data-detail-link-helper]'), refusal, Boolean(refusal));
+    syncDetailLinkField(event.target);
+    ButtonComponent.setDisabled(field.querySelector('[data-detail-link-connect]'), !albumLinkCanConnect(album));
     return true;
   }
   if (event.type !== 'click') return false;
   const pressed = (name) => event.target.closest(`[data-${name}]`);
-  if (pressed('album-link-open')) openAlbumResource({ url: albumLinkValue(album).trim() });
-  else if (pressed('album-link-connect')) void connectAlbumLink(album);
-  else if (pressed('album-link-confirm')) void connectAlbumLink(album, Boolean(albumLinkAnswer(album).status));
-  else if (pressed('album-link-paste')) void pasteAlbumInfo(album);
+  const connect = pressed('detail-link-connect');
+  const confirm = pressed('album-link-confirm');
+  if (connect || confirm) {
+    const kind = confirm ? confirm.dataset.albumLinkConfirm : connect.closest('[data-detail-link-field]').getAttribute('data-detail-link-field');
+    const answered = Boolean(confirm && albumLinkAnswer(album, kind).status);
+    if (album.musicbrainz_link_ui?.busy) return true;
+    pickAlbumLinkField(album, kind);
+    void connectAlbumLink(album, answered);
+  } else if (pressed('album-link-paste')) void pasteAlbumInfo(album);
   else if (pressed('album-resource-remove')) void removeAlbumLink(album, album.musicbrainz_resources?.[Number(pressed('album-resource-remove').dataset.albumResourceRemove)]);
   else if (pressed('album-resource-open')) openAlbumResource(album.musicbrainz_resources?.[Number(pressed('album-resource-open').dataset.albumResourceOpen)]);
   else if (pressed('album-resource-use')) {
@@ -62244,9 +62386,6 @@ function buildAlbumMatchesHtml(matches, picked) {
 
 function unmatchedAlbumLookedAt(album, matches) {
   const missing = album.musicbrainz_edition_missing;
-  const note = album.musicbrainz_research;
-  const searches = Number(note?.searches) || 0;
-  const provider = ALBUM_RESEARCH_PROVIDERS[note?.provider];
   const proof = pickedAlbumMatch(album)?.titles_proven_by;
   const notFound = album.problem_reasons?.includes(MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL);
   const known = album.musicbrainz_matches || matches.length || notFound;
@@ -62254,11 +62393,8 @@ function unmatchedAlbumLookedAt(album, matches) {
   return [
     known && { label: 'MusicBrainz', detail: matches.length ? `${matches.length} release${matches.length === 1 ? '' : 's'} suggested` : none },
     missing?.source === 'discogs_edition' && { label: 'Discogs', detail: 'It has this album' },
-    proof && { label: proof.site, detail: 'It lists this album with your titles',
-      ...(/^https:\/\/www\.discogs\.com\//.test(proof.url) ? { service: 'discogs', url: proof.url } : {}) },
-    note && { label: `${searches ? `${searches} web search${searches === 1 ? '' : 'es'}` : 'The web'}${provider ? ` by ${provider}` : ''}`,
-      detail: [note.reason, note.check_note].filter(Boolean).join(' ') || 'No certain match' },
-    ...(note?.related || []).map((page) => ({ label: page.site, detail: 'Looked at, not proven to be this album' })),
+    proof && { label: proof.site, url: proof.url, icon: proof.icon, detail: 'It lists this album with your titles' },
+    ...albumResearchLookedAt(album.musicbrainz_research),
   ].filter(Boolean);
 }
 
@@ -62280,7 +62416,7 @@ function buildUnmatchedAlbumHtml(album) {
     ${picked?.comparison ? buildAlbumMatchComparisonHtml(picked) : ''}
     ${buildAlbumMatchesHtml(matches, picked)}
     ${album.musicbrainz_matches && !matches.length ? '<p class="utility-detail-meta">No matching album or edition was found on MusicBrainz.</p>' : ''}
-    ${buildAlbumResearchNoteHtml(album.musicbrainz_research, { pagesOnly: true })}
+    ${buildAlbumResearchNoteHtml(album.musicbrainz_research, { lookedAt: false })}
     ${buildAlbumLinkHtml(album, { unmatched: true })}
     ${buildDetailSearchLinksHtml({ artist: album.album_artist, title: album.name })}
     ${buildDetailLookedAtHtml(unmatchedAlbumLookedAt(album, matches), { open: true })}
@@ -62362,25 +62498,15 @@ function musicBrainzInfoLineHtml(parts) {
 }
 
 
-function musicBrainzInfoReferenceUrl(value) {
-  const link = String(value || '').trim()
-    .match(/^(?:https?:\/\/)?(?:[a-z0-9-]+\.)?musicbrainz\.org\/(release-group|release)\/([0-9a-f-]{36})(?:[/?#].*)?$/i);
-  return link ? `https://musicbrainz.org/${link[1].toLowerCase()}/${link[2].toLowerCase()}` : '';
-}
-
-
 function musicBrainzInfoWebUrl(value) {
   const text = String(value || '').trim();
   return /^https?:\/\/[^\s"'<>]+$/i.test(text) && !/^https?:\/\/([a-z0-9-]+\.)*musicbrainz\.org(\/|$)/i.test(text) ? text : '';
 }
 
 
-function musicBrainzInfoFieldActionHtml(value, known = null) {
-  const url = known ? `https://musicbrainz.org/${known.release_mbid ? 'release' : 'release-group'}/${
-    known.release_mbid || known.release_group_mbid}` : musicBrainzInfoReferenceUrl(value);
-  return buildMusicBrainzExternalLinkHtml(url, 'Open entered release on MusicBrainz', {
-    disabled: !url, className: 'search-field-button', title: 'Open release page',
-    disabledTitle: 'Enter a valid release group or release URL or MBID first' });
+
+function musicBrainzInfoKnownUrl(known) {
+  return known ? `https://musicbrainz.org/${known.release_mbid ? 'release' : 'release-group'}/${known.release_mbid || known.release_group_mbid}` : '';
 }
 
 
@@ -62454,6 +62580,12 @@ function musicBrainzInfoStoredValue({ release }) {
   return release ? release.release_mbid || release.release_group_mbid : '';
 }
 
+function musicBrainzInfoDiscogsHtml(info) {
+  return buildDiscogsInfoHtml(info.discogs_edition, info.discogs_release, info.discogs_given);
+}
+
+
+
 function buildMusicBrainzAlbumInfoHtml(info, value = null) {
   const release = info.release;
   const stored = musicBrainzInfoStoredValue(info);
@@ -62462,14 +62594,13 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
     ${buildUtilitySectionFold(release ? 'MusicBrainz' : 'Add MusicBrainz release', `<div class="musicbrainz-info__part">
     ${release || info.web_page ? '' : buildOnPageAlertHtml({ severity: 'info', role: 'status', className: 'on-page-alert--compact',
     message: 'No release group matched this album' })}
-    ${buildAlbumLinkFieldHtml({ id: 'musicbrainz-info-reference', value: shown, attributes: { 'data-musicbrainz-info-reference': '1' },
-    label: 'Release group or release', placeholder: 'Paste a MusicBrainz link or MBID',
-    actionHtml: musicBrainzInfoFieldActionHtml(shown, shown === stored ? release : null) })}
-    <div class="musicbrainz-manual-helper" role="status" aria-live="polite" data-musicbrainz-info-helper></div>
+    ${buildAlbumConnectFieldHtml('musicbrainz-album', { id: 'musicbrainz-info-reference', value: shown, attribute: 'data-musicbrainz-info-reference',
+    known: musicBrainzInfoKnownUrl(shown === stored ? release : null) })}
     <div class="musicbrainz-info__result" data-musicbrainz-info-result>${musicBrainzInfoStoredHtml(info)}</div>
     ${['not_found', 'several_releases'].includes(info.sound) ? musicBrainzInfoLineHtml([soundLookupText(info.sound)]) : ''}
     ${release ? '' : musicBrainzInfoSuggestionsHtml(info.suggestions || [])}</div>`)}
-    ${buildDiscogsInfoHtml(info.discogs_edition, info.discogs_release)}
+    ${buildUtilitySectionFold('Discogs', `<div class="musicbrainz-info__part">${buildAlbumPageFieldHtml('discogs-release')}
+    <div class="musicbrainz-info__result" data-musicbrainz-info-discogs>${musicBrainzInfoDiscogsHtml(info)}</div></div>`)}
     ${buildAlbumRemoteResourcesHtml(info)}
     ${info.research ? `${buildUtilitySectionHeading('Album research')}${buildAlbumResearchHtml(info.research)}` : ''}
     ${info.artist_research ? `${buildUtilitySectionHeading('Artist research')}${buildAlbumResearchHtml(info.artist_research)}` : ''}
@@ -62514,27 +62645,29 @@ async function saveMusicBrainzAlbumInfo(albumKey, revision, change) {
 const MUSICBRAINZ_INFO_REFUSALS = {
   invalid: 'Enter a MusicBrainz release group or release URL or MBID.',
   wrong_entity: 'That is not a release group or release. Paste a release group or release page.',
-  other_site: 'Only a MusicBrainz release group or release goes here. Connect any other page under Remote resources.',
   not_found: 'MusicBrainz has no release group or release with that ID.',
   unavailable: 'MusicBrainz did not answer. Try again shortly.',
 };
 
 function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
   const input = content.querySelector('[data-musicbrainz-info-reference]');
-  const helper = content.querySelector('[data-musicbrainz-info-helper]');
+  const field = content.querySelector('[data-detail-link-field="musicbrainz-album"]');
+  const helper = field.querySelector('[data-detail-link-helper]');
+  const open = field.querySelector('[data-detail-link-open]');
+  const showOpen = (known) => { open.innerHTML = detailLinkFieldOpenHtml('musicbrainz-album', input.value, musicBrainzInfoKnownUrl(known)); };
   const result = content.querySelector('[data-musicbrainz-info-result]');
-  const action = content.querySelector('[data-musicbrainz-info-action]');
+  const discogs = content.querySelector('[data-musicbrainz-info-discogs]');
   const view = { timer: null, verified: null };
   const settle = () => {
     const value = input.value.trim();
     const stored = musicBrainzInfoStoredValue(info);
     const verified = view.verified?.status === 'ok' ? view.verified : null;
     result.innerHTML = verified ? buildMusicBrainzInfoVerifiedHtml(verified) : musicBrainzInfoStoredHtml(info);
-    if (verified) action.innerHTML = musicBrainzInfoFieldActionHtml(value, verified);
-    helper.textContent = !value ? (stored ? 'Saving with an empty field unlinks this album from MusicBrainz.' : MUSICBRAINZ_INFO_HINT)
+    if (verified) showOpen(verified);
+    setDetailLinkHelper(helper, !value ? (stored ? 'Saving with an empty field unlinks this album from MusicBrainz.' : MUSICBRAINZ_INFO_HINT)
       : view.verifying ? 'Verifying with MusicBrainz…'
-        : view.verified && !verified ? MUSICBRAINZ_INFO_REFUSALS[view.verified.status] || MUSICBRAINZ_INFO_REFUSALS.invalid : '';
-    helper.classList.toggle('is-error', Boolean(view.verified && !verified && value));
+        : view.verified && !verified ? view.verified.message || MUSICBRAINZ_INFO_REFUSALS[view.verified.status] || MUSICBRAINZ_INFO_REFUSALS.invalid : '',
+    Boolean(view.verified && !verified && value));
 
     const changed = verified ? (verified.release_mbid || verified.release_group_mbid) !== stored
       && verified.artist_line?.case !== 'no_artist' : Boolean(stored) && !value;
@@ -62553,9 +62686,10 @@ function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
     const trimmed = value.trim();
     const stored = musicBrainzInfoStoredValue(info);
 
-    view.verified = musicBrainzInfoWebUrl(trimmed) ? { status: 'other_site' } : null;
+    const refusal = detailLinkRefusal('musicbrainz-album', trimmed, ALBUM_CONNECT_KINDS);
+    view.verified = refusal ? { status: 'refused', message: refusal } : null;
     view.verifying = false;
-    action.innerHTML = musicBrainzInfoFieldActionHtml(trimmed, trimmed === stored ? info.release : null);
+    showOpen(trimmed === stored ? info.release : null);
     if (trimmed && trimmed !== stored && !view.verified) view.timer = setTimeout(() => void verify(trimmed), MUSICBRAINZ_INFO_VERIFY_DELAY_MS);
     settle();
   };
@@ -62567,17 +62701,9 @@ function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
     input.value = event.target.value;
     changeValue(input.value);
   });
-  content.addEventListener('click', (event) => {
-    const link = event.target.closest?.('[data-open-musicbrainz-url]');
-    if (!link) return;
-    event.preventDefault();
-    const url = link.dataset.openMusicbrainzUrl;
-    if (url && /^https:\/\/musicbrainz\.org\//.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
-  });
-  wireAlbumRemoteResources(content, info, albumKey, { onChanged: settle, takeRelease: (value) => {
-    input.value = value;
-    input.closest('details').open = true;
-    changeValue(value);
+  wireAlbumRemoteResources(content, info, albumKey, { onChanged: () => {
+    discogs.innerHTML = musicBrainzInfoDiscogsHtml(info);
+    settle();
   } });
   settle();
   return () => {

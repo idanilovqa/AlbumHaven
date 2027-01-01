@@ -4674,7 +4674,7 @@ function buildMusicBrainzLabelRowHtml(album, shown = []) {
     .map(reason => buildAlertLabelHtml({ severity: musicBrainzLabelSeverity(reason), message: reason })).join('')
     + (album?.musicbrainz_artist_undecided && !shown.includes(MUSICBRAINZ_ARTIST_UNDECIDED_LABEL)
       ? buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_ARTIST_UNDECIDED_LABEL }) : '')
-    + ((album?.musicbrainz_unlinked || (album?.musicbrainz_release_candidates
+    + ((album?.musicbrainz_unlinked || album?.musicbrainz_correction?.corrections?.length || (album?.musicbrainz_release_candidates
         && album.problem_reasons?.includes(MUSICBRAINZ_DATA_CORRECTION_LABEL))) && !shown.includes(MUSICBRAINZ_DATA_CORRECTION_LABEL)
       ? buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL }) : '');
 }

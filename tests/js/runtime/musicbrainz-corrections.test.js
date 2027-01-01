@@ -159,7 +159,7 @@ test('an album with no corrections shows nothing', () => {
   assert.equal(context.buildMusicBrainzCorrectionHtml({ name: 'Plain' }), '');
 });
 
-test('a listed album shows the correction beneath its own detected problems', () => {
+test('a listed album shows the correction beneath its own detected problems, and its label up top with the others', () => {
   const { context } = loadContext();
   const album = { key: 'lumor', name: 'Lumor Ïvel', album_artist: 'Fixture Singer', tracks: [], problem_reasons: ['Missing year', 'Data Correction Needed'],
     album_problem_rows: [{ reason: 'Missing year', row_key: 'r' }], musicbrainz_correction: correctionItem().musicbrainz_correction };
@@ -172,7 +172,11 @@ test('a listed album shows the correction beneath its own detected problems', ()
 
   const html = context.buildProblematicAlbumDetail(album);
 
+  // One label, in the entry's label row: after the album's own label and before the first section.
+  assert.equal(html.split('>Data Correction Needed<').length - 1, 1);
   assert.ok(html.indexOf('Missing year') < html.indexOf('Data Correction Needed'));
+  assert.ok(html.indexOf('Data Correction Needed') < html.indexOf('utility-detected-actions'));
+  assert.ok(html.indexOf('Data Correction Needed') < html.indexOf('1 change was applied automatically'));
   assert.doesNotMatch(html, /Add to queue/);
 });
 

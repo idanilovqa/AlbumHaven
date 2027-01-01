@@ -262,8 +262,9 @@ function buildMusicBrainzCorrectionTableHtml(rows, id = 'musicbrainz-data-correc
   });
 }
 
-// The label, what happened, and the rows. Problematic Files has no action of its own: changes
-// apply automatically or wait in Settings → Edits Queue (no "Add to queue").
+// What happened, and the rows; with ``heading`` (an entry listed for its correction alone) under the label and the
+// section title. A listed album shows the label up top with its other labels (buildMusicBrainzLabelRowHtml).
+// Problematic Files has no action of its own: changes apply automatically or wait in Settings → Edits Queue.
 function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
   const correction = album.musicbrainz_correction;
   const rows = Array.isArray(correction?.corrections) ? correction.corrections : [];
@@ -275,8 +276,8 @@ function buildMusicBrainzCorrectionHtml(album, { heading = false } = {}) {
   const summary = { ...correction, auto_count: shown.filter((row) => row.mode === 'auto').length,
     review_count: shown.filter((row) => row.mode === 'review' && !approved(row)).length,
     approved_count: shown.filter(approved).length };
-  return `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
-    ${heading ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
+  return `${heading ? `<div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL })}</div>
+    <h4 class="utility-detail-section-title">Detected problems</h4>` : ''}
     <p class="utility-detail-meta">${escapeHtml(describeMusicBrainzCorrection(summary, musicBrainzCorrectionSource(rows)))}</p>
     <div class="utility-detected-table">${buildMusicBrainzCorrectionTableHtml(rows)}</div>
     ${buildProblematicCorrectionActionsHtml(album)}`;

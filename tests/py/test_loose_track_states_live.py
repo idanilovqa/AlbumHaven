@@ -17,7 +17,9 @@ from tests.py.test_musicbrainz_loose_tracks_live import _run, _seeded
 
 # What a change's own columns mean for the filter, written out apart from the key.
 _MEANING = """case
-  when decision = 'undone' then case when leaves_at = '-infinity' then 'state_gone' else 'state_undone' end
+  when decision = 'undone' then case when leaves_at = '-infinity' then 'state_gone'
+                                     when state = 'review' and written_at is null then 'state_undone_waited'
+                                     else 'state_undone' end
   when written_at is not null then case when leaves_at = '-infinity' then 'state_gone' else 'state_written' end
   when decision is null and state = 'review' then case when leaves_at = '-infinity' then 'state_gone' else 'state_pending' end
   else 'state_' || case when leaves_at = '-infinity' then 'left_' else '' end

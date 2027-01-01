@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import uuid
 from types import SimpleNamespace
 
@@ -194,6 +195,79 @@ def test_only_the_albums_a_write_touches_are_refreshed_and_only_a_change_is_writ
     _sql(library, "update integration.musicbrainz_release_groups set primary_type = 'Single' where mbid = %s", (touched.group,))
     after = [_sql(library, stamp, (album.id,))[0]["updated_at"] for album in (touched, untouched)]
     assert after[0] > before[0] and after[1] == before[1]
+
+
+def test_an_answer_stored_again_as_it_was_refreshes_nothing_and_a_changed_one_does(library):
+    album, group = _typed(library, "Album"), _group(library, "EP")
+    # A type that is gone comes back only with a refresh.
+    _sql(library, "delete from library.local_album_types where album_id = %s", (album.id,))
+    _decide(library, album, album.group)
+    assert _stored(library, album) is None
+    for change, expected in (((group, ()), "ep"), ((group, ("box_set_discs",)), "boxset"), ((None, ()), "unknown")):
+        _decide(library, album, change[0], signals=change[1])
+        assert _stored(library, album)[0] == expected
+    release = _discogs(library, album, [{"name": "CD", "descriptions": ["Single"]}])
+    assert _stored(library, album)[0] == "single"
+    _sql(library, "delete from library.local_album_types where album_id = %s", (album.id,))
+    _sql(library, "update library.local_album_discogs_lookups set observed_at = now() where discogs_release_id = %s", (release,))
+    assert _stored(library, album) is None
+    # A lookup that ran out of its budget is unfinished, so the album waits for its type again.
+    other = _album(library)
+    _decide(library, other)
+    _decide(library, other, diagnostic="budget_exhausted")
+    assert _stored(library, other) is None
+
+
+_MATCHED = [("refresh_album_types_by_key", place, table, "library_id, album_key", "1, 'album-' || n") for place, table in enumerate((
+    "library.local_album_musicbrainz_releases", "library.local_album_discogs_lookups", "library.local_album_discogs_releases"))]
+_MATCHED.append(("refresh_album_types_by_discogs_release", 0, "integration.discogs_releases", "id", "n"))
+
+
+def _plan_nodes(plan):
+    yield plan
+    for child in plan.get("Plans", ()):
+        yield from _plan_nodes(child)
+
+
+@pytest.mark.parametrize("function, place, table, key, values", _MATCHED, ids=[row[2] for row in _MATCHED])
+def test_many_changed_rows_are_matched_once_by_a_plan_made_for_one(library, function, place, table, key, values):
+    """The function's own statement, over tables in place of a trigger's two, with the plan a session keeps."""
+    source = _sql(library, "select prosrc from pg_proc where oid = %s::regprocedure", (f"library.{function}()",))[0]["prosrc"]
+    joins = [part for part in re.sub(r"--[^\n]*", "", source).split(";") if re.search(r"new_rows\s+\w+\s+join\s+old_rows", part)]
+    statement = joins[place][re.search(r"\b(with|select)\b", joins[place]).start():]
+    statement = re.sub(r"\binto [\w, ]+?(?=\s+from\b)", "", statement)
+    with isolatedPostgres._connect(library.url) as connection:
+        for rows in ("old_rows", "new_rows"):
+            connection.execute(f"create temp table {rows} on commit drop as select * from {table} limit 0")
+            connection.execute(f"insert into {rows} ({key}) select {values} from generate_series(1, 1) n")
+            connection.execute(f"analyze {rows}")
+        connection.execute("set local plan_cache_mode = force_generic_plan")
+        connection.execute(f"prepare matched as {statement}")
+        connection.execute("execute matched")
+        for rows in ("old_rows", "new_rows"):
+            connection.execute(f"insert into {rows} ({key}) select {values} from generate_series(2, 500) n")
+        plan = connection.execute("explain (analyze, format json) execute matched").fetchone()["QUERY PLAN"][0]["Plan"]
+        connection.execute("deallocate matched")
+        connection.rollback()
+    nodes = list(_plan_nodes(plan))
+    assert "Full" in {node.get("Join Type") for node in nodes}, plan
+    assert sum(node.get("Rows Removed by Join Filter", 0) for node in nodes) == 0, "each row meets its own other form alone"
+
+
+def test_a_session_that_changed_one_answer_then_refreshes_every_album_of_a_large_change(library):
+    albums = [_typed(library, "Album") for _number in range(40)]
+    found = [_album(library) for _number in range(40)]
+    releases = [_discogs(library, album, [{"name": "CD", "descriptions": ["Album"]}]) for album in found]
+    decide = "update library.local_album_musicbrainz_releases set signals = array['box_set_discs'] where album_key = any(%s)"
+    reformat = "update integration.discogs_releases set formats = %s where id = any(%s)"
+    single = json.dumps([{"name": "CD", "descriptions": ["Single"]}])
+    with isolatedPostgres._connect(library.url) as connection:
+        connection.execute(decide, ([albums[0].key],))
+        connection.execute(reformat, (single, releases[:1]))
+        connection.execute(decide, ([album.key for album in albums],))
+        connection.execute(reformat, (single, releases))
+    assert {_stored(library, album)[0] for album in albums} == {"boxset"}
+    assert {_stored(library, album)[0] for album in found} == {"single"}
 
 
 def test_a_matched_album_becoming_and_leaving_unknown_is_marked_for_problematic_files_with_its_label(library):

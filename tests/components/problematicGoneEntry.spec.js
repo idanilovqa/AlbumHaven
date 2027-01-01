@@ -1,5 +1,10 @@
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const fs = require('node:fs');
+const path = require('node:path');
 const { mountProblematicFiles } = require('./support/problematicFilesPage.cjs');
+
+// Run-only, never merged: a picture of the gone entry's details at each width.
+const PICTURES = path.resolve(__dirname, '../../test-results/playwright-artifacts/components/points-pictures');
 
 // FTC-MBID-081's wording and layout, held still: a listed Loose Tracks entry whose details the server no longer has
 // (its file was deleted after the list was read). The real Settings markup, styles and runtime modules run in
@@ -65,6 +70,8 @@ for (const device of [
     expect(box.y - (labels.y + labels.height), 'the alert does not touch the labels').toBeGreaterThanOrEqual(8);
     await expect(page.locator('.toast.is-error'), 'no error toast').toHaveCount(0);
     expect(errors).toEqual([]);
+    fs.mkdirSync(PICTURES, { recursive: true });
+    await page.screenshot({ path: path.join(PICTURES, `gone-entry-${device.name}.png`) });
   });
 }
 

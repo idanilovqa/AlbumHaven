@@ -5,6 +5,7 @@
 // (tests/py/test_musicbrainz_tag_warnings.py, tests/js/runtime/tag-warnings*.test.js), not here.
 import { expect, test } from '../support/baseFixtures.js';
 import { readGeneratedMp3TagSnapshots } from '../helpers/physicalTagHelpers.js';
+import { chooseSolidBlack, pictureBothSizes } from '../helpers/runOnlyPictures.js';
 import { readMatchAndExceptions, TAG_WARNINGS } from '../helpers/musicbrainzTagWarningsFixture.js';
 
 // Each case's match is seeded before its app starts (musicbrainzIdentityFixture.js --case, TAG_WARNING_CASES).
@@ -137,11 +138,20 @@ test('FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big 
 
 test('FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: Cancel keeps the edit unsaved, Save, keep match writes it and keeps the match', { tag: '@area:tag-edit' }, async ({
   galleryActions,
+  page,
+  settingsModalAppBarActions,
   stepLogger,
   tagEditorActions,
+  testArtifacts,
   trackModalActions,
+  utilityAppearanceActions,
+  utilityTabBarActions,
 }) => {
-  test.setTimeout(240_000);
+  test.setTimeout(300_000);
+  await galleryActions.goto('/?surface=albums');
+  await galleryActions.waitForGalleryReady();
+  await settingsModalAppBarActions.openSettings();
+  await chooseSolidBlack({ page, testArtifacts, utilityTabBarActions, utilityAppearanceActions });
   const editor = await openEditor({ galleryActions, tagEditorActions, trackModalActions });
   const changed = 'The Quillmere Collective';
 
@@ -156,6 +166,7 @@ test('FTC-MBTW-002 an album artist change that no longer matches MusicBrainz ask
     await expect(editor.musicbrainzConfirmNo).toBeVisible();
     await expect(editor.musicbrainzConfirmContinue).toBeVisible();
     await expect(editor.musicbrainzConfirmUnlink).toBeVisible();
+    await pictureBothSizes(page, testArtifacts, 'edit-tags-question');
   });
 
   await stepLogger.step('Row 7.1: No goes back to the editor with the edit kept and writes nothing', async () => {

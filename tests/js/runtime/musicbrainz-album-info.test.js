@@ -152,6 +152,14 @@ test('S2b: stored candidates are a stacked identity table under a sub-heading, a
   assert.match(html, new RegExp(`ui-external-link--icon-only" href="https://musicbrainz.org/release-group/${GROUP}"`));
 });
 
+test('an album whose chosen release moved nothing says where it stays', () => {
+  const { context } = loadContext();
+  const identity = { ...IDENTITY, decision_source: 'manual', stays_under: 'Rowan Vale' };
+  const shown = text(context.buildMusicBrainzAlbumInfoHtml(info({ identity, release: RELEASE_ROW }), RELEASE));
+  assert.match(shown, /This album stays under Rowan Vale\. Its chosen release is by Harbourline \(Swedish trio\)/);
+  assert.doesNotMatch(shown, /This album belongs to/);
+});
+
 const openedPage = (html) => html.match(/data-musicbrainz-info-action>.*?data-open-musicbrainz-url="([^"]*)"/s)[1];
 
 test('the field\'s link opens the page of what its ID is, and a bare ID of unknown kind opens none', () => {

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 
+from music_app.services.album_page_fit import supported_replacements
 from music_app.services.album_research_links import site_of
 from music_app.services.album_research_questions import PAGE_CLOSED, PAGE_GONE, PAGE_NOT_OPEN, PAGE_REFUSED, PAGE_UNREAD
 from music_app.services.music_sites import page_badge, site_badge
@@ -23,8 +24,9 @@ _NOT_OPEN = re.compile(r"\b(?:not|n't|cannot|never)\s+(?:be\s+|\w+\s+)?(?:open|r
 def research_note(answer: Mapping[str, object]) -> dict[str, object]:
     """``{asked_state, verdict, provider, searches, reason, check_note, pages: [{url, site, icon, fit}], related: [{url, site}],
     replacements}``: ``pages`` have part of the album, the likeliest first; another site is named once, those the reason
-    names first, and a page that is gone never. ``answer`` also has ``visited``, every page the provider tried ({url, opened}), and ``song_titles``, by a file's id
-    the title it is shown with now."""
+    names first, and a page that is gone never; ``replacements`` are those whose page has the songs (``supported_replacements``).
+    ``answer`` also has ``visited``, every page the provider tried ({url, opened}), and ``song_titles``, by a file's id the
+    title it is shown with now."""
     left_out = {page["url"] for page in answer.get("tried") or [] if page.get("problem") in (PAGE_REFUSED, PAGE_GONE)}
     tried = [page for page in answer.get("tried") or [] if page["url"] not in left_out]
     pages = [{"url": page["url"], **page_badge(page["site"]), "fit": _named_now(page["fit"], answer.get("song_titles") or {})} for page in tried if page.get("fit")]
@@ -43,7 +45,7 @@ def research_note(answer: Mapping[str, object]) -> dict[str, object]:
         if site not in shown and page["url"] not in left_out:
             related.setdefault(site, {"url": page["url"], "site": site})
     return {**{name: answer.get(name) for name in ("asked_state", "verdict", "provider")},
-            "searches": answer.get("searches") or 0, "replacements": answer.get("replacements") or [],
+            "searches": answer.get("searches") or 0, "replacements": supported_replacements(answer.get("replacements") or [], pages),
             "reason": _short(_plain(answer.get("reason"), without_lengths=bool(pages))),
             "check_note": " ".join(_plain(answer.get("check_note"), without_lengths=bool(pages))) or None,
             "pages": pages, "related": list(related.values())[:_RELATED_LIMIT]}

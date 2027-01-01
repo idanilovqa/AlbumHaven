@@ -205,12 +205,18 @@ def _split_rows(setup_url, *, others: int, albums: int, analyzed: bool) -> Opera
     counts = OperationCounts()
     with isolatedPostgres._connect(setup_url) as connection:
         library_id, any_album = _crowd(connection, others)
+        # Every other song has its file too, as in a library: of a table that fits in a page or two Postgres reads
+        # every row for each key looked up.
+        connection.execute("""insert into library.local_track_files (track_id, private_path, metadata)
+            select id, 'C:/Music/' || track_key || '.flac', '{"scan_cache": {"stale": false}}'::jsonb
+            from library.local_tracks where library_id = %s""", (library_id,))
+        connection.execute("analyze library.local_track_files")
         root_id = connection.execute("""insert into library.library_roots (library_id,root_path,root_kind,is_active)
             values(%s,%s,'main_library',true) returning id""", (library_id, "/" + uuid4().hex)).fetchone()["id"]
         ids = _separating_albums(connection, library_id, root_id, any_album, albums)
         if analyzed:
-            connection.execute("analyze library.local_albums")
-            connection.execute("analyze library.local_tracks")
+            for table in ("local_albums", "local_tracks", "local_track_files"):
+                connection.execute(f"analyze library.{table}")
         moves = connection.execute("""select tracks.id, albums.album_key || '::part::west' as key
             from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id
             where albums.id = any(%s) and tracks.title like 'West%%'""", (ids,)).fetchall()

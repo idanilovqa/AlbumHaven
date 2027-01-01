@@ -70,20 +70,20 @@ def unfile_album(connection: Any, library_id: int, album_key: str) -> None:
     connection.execute(_UNFILE_SQL, {"library_id": library_id, "album_key": album_key})
 
 
-# The library's artist matched to this MusicBrainz artist, one spelled alike first; else the one of that name.
+# The library's artist matched to this MusicBrainz artist, one spelled alike first; else the one of that name, which
+# is looked up only then.
 _FIND_ARTIST_SQL = """
     select found.id
-    from (
-      select artists.id, artists.artist_key, 0 as rank from library.local_artist_musicbrainz_matches matches
+    from (select coalesce((
+      select artists.id from library.local_artist_musicbrainz_matches matches
       join library.local_artists artists on artists.id = matches.local_artist_id
       where matches.library_id = %(library_id)s and matches.artist_mbid = %(artist_mbid)s::uuid
         and matches.state = 'matched'
-      union all
-      select named.id, named.artist_key, 1 from library.local_artists named
-      where named.library_id = %(library_id)s and named.artist_key = %(artist_key)s
-    ) found
-    order by found.rank, found.artist_key <> %(artist_key)s, found.id
-    limit 1;
+      order by artists.artist_key <> %(artist_key)s, artists.id
+      limit 1), (
+      select named.id from library.local_artists named
+      where named.library_id = %(library_id)s and named.artist_key = %(artist_key)s)) as id) found
+    where found.id is not null;
 """
 
 _INSERT_ARTIST_SQL = """

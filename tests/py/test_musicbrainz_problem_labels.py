@@ -116,7 +116,7 @@ def test_an_album_not_on_discogs_carries_what_was_asked_and_the_closest_releases
     absent = labels.LACKS_ALBUM_LABEL
     assert absent == "Discogs: Missing the album" and absent in labels.LABELS
     seen = [{"id": 700, "title": "Tidewater", "artist": "Someone Else", "year": "2004", "why": "By another artist",
-             "fits": True}]
+             "songs": {"agreeing": 3, "files": 4}, "fits": ["3 of your 4 tracks"]}]
     album = {**_album(8, absent), "discogs_missing": "album",
              "discogs_searched": {"asked": ["“Tidewater” by Band"], "seen": seen, "compared": 0, "closest": None}}
 
@@ -134,7 +134,7 @@ def test_an_edition_not_on_discogs_carries_the_closest_one_with_what_differs():
     absent = labels.LACKS_EDITION_LABEL
     assert absent == "Discogs: Missing the edition" and absent in labels.LABELS
     closest = {"id": 600, "title": "Tidewater", "artist": "Band", "year": "1998",
-               "differs": ["It has 2 discs, your album 1"]}
+               "songs": {"agreeing": 4, "files": 4}, "differs": ["It has 2 discs, your album 1"]}
     album = {**_album(8, absent), "discogs_missing": "edition",
              "discogs_searched": {"asked": [], "seen": [], "compared": 14, "closest": closest}}
 
@@ -146,6 +146,33 @@ def test_an_edition_not_on_discogs_carries_the_closest_one_with_what_differs():
     # An edition that holds part of the files is proposed.
     [(_id, item)] = labels.labelled_items([], {8: {**album, "discogs_proposed": True}})
     assert item["discogs_lacks"]["proposed"] is True and item["discogs_lacks"]["closest"]["id"] == 600
+
+
+def test_a_release_whose_songs_do_not_support_it_is_not_suggested_and_the_label_stays():
+    def detail(missing, *, proposed=False, **searched):
+        album = {**_album(8, labels.LACKS_ALBUM_LABEL), "discogs_missing": missing, "discogs_proposed": proposed,
+                 "discogs_searched": {"asked": [], "seen": [], "compared": 3, "closest": None, **searched}}
+        [(_id, item)] = labels.labelled_items([], {8: album})
+        return item["discogs_lacks"]
+
+    old = {"id": 700, "title": "Harbor Lights", "fits": ["Same artist"]}
+    few = {"id": 701, "title": "Tidewater", "fits": ["Same artist"], "songs": {"agreeing": 1, "files": 9}}
+    assert detail("album", seen=[old, few])["seen"] == []
+    assert [detail("edition", closest=closest)["closest"] for closest in (old, few)] == [None, None]
+    # A closest edition stored without its counts is measured by its reasons; none proposes without a release.
+    held = [{"key": "tracks", "text": "6 of your 9 tracks are on it"}, {"key": "lengths", "agrees": True, "text": "Track lengths agree"}]
+    assert detail("edition", proposed=True, closest=old, reasons=held)["closest"]["songs"] == {"agreeing": 6, "files": 9}
+    gone = detail("edition", proposed=True, closest=old, reasons=[{**held[0], "text": "2 of your 9 tracks are on it"}, held[1]])
+    assert (gone["closest"], gone["proposed"], gone["missing"], gone["compared"]) == (None, False, "edition", 3)
+
+
+def test_an_item_stored_with_releases_that_may_no_longer_be_suggested_is_read_without_them():
+    lacks = {"album_key": "k", "missing": "album", "asked": [], "compared": 0, "closest": None, "proposed": False, "seen": [
+        {"id": 700, "fits": ["Same artist"]}, {"id": 701, "songs": {"agreeing": 3, "files": 4}}]}
+    stored = {"key": "k", "problem_reasons": [labels.LACKS_ALBUM_LABEL], "discogs_lacks": lacks}
+    read = labels.current_names(stored)
+    assert [seen["id"] for seen in read["discogs_lacks"]["seen"]] == [701]
+    assert read["problem_reasons"] == [labels.LACKS_ALBUM_LABEL] and len(lacks["seen"]) == 2
 
 
 def test_an_album_says_how_it_stands_with_the_page_its_owner_gives_and_is_not_listed_for_that_alone():

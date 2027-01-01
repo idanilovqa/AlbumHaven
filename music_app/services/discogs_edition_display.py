@@ -7,6 +7,7 @@ from collections.abc import Mapping
 
 from music_app.services.discogs_album_editions_postgres import JOB_KIND
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
+from music_app.services.discogs_suggestions import edition_songs, supported
 
 # A release credits hundreds of people at most; the dialog names this many roles, and says how many it left out.
 _ROLES_SHOWN = 20
@@ -100,12 +101,17 @@ def edition_info(edition: object, *, waits: bool = False,
     if stored["state"] == "not_found":
         # Why nothing can be said yet (the comparison goes on, one file, a search Discogs refused), if so.
         return {"state": "not_found", "reasons": stored.get("reasons") or []}
+    if stored["fit"] == "partial" and not supported(edition_songs(stored.get("reasons") or [])):
+        # The closest edition is no suggestion: only that others are still to be compared is said.
+        return {"state": "not_found", "reasons": [
+            reason for reason in stored.get("reasons") or [] if reason["key"] == "not_compared" and reason["text"].endswith(" yet")]}
     decision = decision or {}
     settled = decision.get("state") == "release"
     return {
         "state": stored["state"], "fit": stored["fit"], "score": stored["score"],
         "note": _note(stored, decision), **_comparison(stored.get("reasons") or [], settled=settled),
-        "disc_position": stored.get("disc_position"), "others": [] if settled else stored.get("others") or [],
+        "disc_position": stored.get("disc_position"), "others": [] if settled else [
+            other for other in stored.get("others") or [] if other.get("fit") != "partial" or supported(other.get("songs"))],
         # Files the edition lacks that another edition holds: [{"id", "title", "year", "tracks": [title]}].
         "bonus": [{"id": item["id"], "title": item["title"], "year": item.get("year"),
                    "tracks": [track["title"] for track in item["tracks"]]} for item in stored.get("bonus") or []],

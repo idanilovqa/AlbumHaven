@@ -92,6 +92,8 @@ ALBUM_CHILD_TABLES = frozenset(
         # to while that one has no certain match. Each song's own sound (library.track_sounds) hangs on its track
         # and moves with it, so no song is asked again.
         "library.sound_lookups",
+        # The record a hand-picked release keeps for its Undo (0975): it goes to the successor with that pick.
+        "library.musicbrainz_release_choices",
     }
 )
 

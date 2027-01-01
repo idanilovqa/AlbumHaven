@@ -172,13 +172,16 @@ def _without_alike(table: str, *columns: str, held: str = "true", by_song: bool 
 
 
 # The record a hand-picked release keeps for its Undo (musicbrainz_release_choice) goes with the pick, under its own
-# id: the Log History entry names it by that. Only where the successor now holds that very pick; any other record
-# of the emptied album has nothing left to undo and goes with its row.
+# id: the Log History entry names it by that. Only where the successor takes that very pick, in the statement that
+# gives it the pick; any other record of the emptied album has nothing left to undo and goes with its row.
 _UNDO_RECORDS = "library.musicbrainz_release_choices"
-_UNDO_FOLLOWS = f"""with moved as (
+_RELEASE_TAKEN, _RELEASE_PLACED = _take_place(_RELEASES, _PICKED, _OWN_RELEASE)
+_PLACED_WITH_UNDO = f"""with placed as (
+        {_RELEASE_PLACED}
+        returning library_id, album_key, decided_at, release_group_mbid, release_mbid
+      ), moved as (
         delete from {_UNDO_RECORDS} as held using {_EMPTIED}
-        join {_RELEASES} own on own.library_id = part.library_id and own.album_key = joined.base_key
-         and own.decision_source = 'manual'
+        join placed own on own.library_id = part.library_id and own.album_key = joined.base_key
         where {_PART_KEY} and own.decided_at = held.chosen_at
           and own.release_group_mbid = held.release_group_mbid
           and own.release_mbid is not distinct from held.release_mbid
@@ -229,7 +232,7 @@ KINDS = (
              held="held.decision_source = 'manual'")),)),
     Kind("holds_manual_release",
          f"{_RELEASES} held where {_KEY.format('held')} and held.decision_source = 'manual'",
-         (*_take_place(_RELEASES, _PICKED, _OWN_RELEASE), _UNDO_FOLLOWS),
+         (_RELEASE_TAKEN, _PLACED_WITH_UNDO),
          # Not named when there are several: the new albums are matched again.
          (("MusicBrainz release", f"not {_SPLIT} and " + _without_alike(
              _RELEASES, "decision_source", "state", "release_group_mbid", "release_mbid",

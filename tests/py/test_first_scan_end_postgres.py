@@ -204,11 +204,16 @@ def test_live_a_first_scan_leaves_what_its_whole_publication_left(new_library, m
 
     fixture = new_library
     entries = _awkward_library(fixture)
-    memory = {}
+    memory, asked = {}, []
+    changed_since = type(fixture.adapter).load_inventory_published_since
+    monkeypatch.setattr(type(fixture.adapter), "load_inventory_published_since",
+                        lambda adapter, *args, **kwargs: (asked.append(1), changed_since(adapter, *args, **kwargs))[1])
 
     def scan(ends):
         library_state, ran = _scan(fixture, entries)
         assert ran == ends
+        # Its own end advances the inventory revision exactly once; any other step would look like a user's save.
+        assert ends == ["whole"] or asked == [], "nobody saved anything, and the scan read what was saved meanwhile"
         memory[ends[0]] = {name: library_state.get(name) for name in ("relation_views", "relations_total")}
         # The next start finds a finished scan and current relations, and builds neither again.
         loaded = fixture.adapter.load_snapshot_strict(library_root_cache_identity(fixture.config))

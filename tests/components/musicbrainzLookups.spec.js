@@ -128,25 +128,31 @@ test('the album menu holds MusicBrainz Info from its first frame, asks nothing a
   expect(requests).toEqual([]);
 });
 
-// MusicBrainz Info in the shared form dialog: wide where its content needs the room, never scrolling sideways.
+// MusicBrainz Info in the shared form dialog: wide only to list candidate release groups, never scrolling sideways.
+// ``candidates``: the album has no release stored and the window lists three candidates with long titles.
 const LONG = 'The Unfinished Correspondence of Evening Lanterns and Other Harbour Songs (Deluxe Anniversary Edition)';
-async function openInfoWindow(page, width, options = null) {
+async function openInfoWindow(page, width, options = null, candidates = false) {
   const modal = read('music_app/templates/partials/app-form-modal.html').replace(/{%[^]*?%}|{{[^]*?}}/g, '');
   await mount(page, modal, { width, height: 844 });
   await page.addStyleTag({ path: path.join(root, 'music_app/static/css/dialog-component.css') });
   for (const file of ['runtime/browser-dialog-helpers.js', 'runtime/musicbrainz-album-info.js']) {
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js', file) });
   }
-  await page.evaluate(({ long, plain }) => {
+  await page.evaluate(({ long, plain, candidates }) => {
     if (plain) { void showAppFormDialog(plain); return; }
     const mbid = (n) => `0e2e0001-0000-4000-8000-0000000001${n}`;
     const info = { album: { album_key: 'k1', title: long, artist: 'Harbourline' }, revision: 'r1', unlinked: false,
       identity: { artist_mbid: mbid(10), name: `Harbourline and ${long}`, disambiguation: 'Swedish trio' },
       release: { state: 'release', release_group_mbid: mbid(11), release_mbid: mbid(12), title: long, year: 1998 },
       discogs_release: { id: 9100901, title: `${long}_${'Unbroken'.repeat(12)}`, year: 1998 }, suggestions: [], sound: null };
+    if (candidates) {
+      info.release = null;
+      info.suggestions = [1, 2, 3].map((n) => ({ release_group_mbid: `0e2e0001-0000-4000-8000-00000000020${n}`,
+        title: `${long} ${n}`, year: 1998, title_agrees: true, tracks_agree: 18, track_count: 18 }));
+    }
     window.fetch = async () => ({ ok: true, status: 200, json: async () => info });
     void openMusicBrainzAlbumInfo('k1');
-  }, { long: LONG, plain: options });
+  }, { long: LONG, plain: options, candidates });
   const dialog = page.locator('#app-form-modal .confirm-modal-dialog');
   await expect(dialog).toBeVisible();
   return dialog;
@@ -158,15 +164,8 @@ const sideways = (page) => page.evaluate(() => [...document.querySelectorAll('#a
 
 for (const width of [1440, 390]) {
   test(`MusicBrainz Info at ${width} px gives wide content its room and never scrolls sideways`, async ({ page }) => {
-    const dialog = await openInfoWindow(page, width);
-    // A stand-in for a later delivery's block: the shared table with two wide columns, as a table of resources is.
-    await page.evaluate((long) => {
-      document.querySelector('.musicbrainz-info').insertAdjacentHTML('beforeend', buildMusicBrainzIdentityTableHtml({
-        rows: [1, 2, 3].map((n) => ({ mbid: `0e2e0001-0000-4000-8000-00000000020${n}`, name: `${long} ${n}`, facts: '1998',
-          evidence: 'Title and 18 tracks agree', url: `https://musicbrainz.org/release-group/0e2e0001-0000-4000-8000-00000000020${n}` })),
-        selectedMbid: null, ariaLabel: 'Stand-in resources', targetLabel: 'Resource / MBID', mobile: 'stack',
-        inputName: 'stand-in', id: 'stand-in-resources', linkTitle: 'Open page' }));
-    }, LONG);
+    // Its table of candidates, two wide columns, is what the window is wide for.
+    const dialog = await openInfoWindow(page, width, null, true);
     const box = await dialog.boundingBox();
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(width);
@@ -180,9 +179,15 @@ for (const width of [1440, 390]) {
         .map((node) => node.className || node.tagName);
     });
     expect(past).toEqual([]);
-    await expect(page.locator('#stand-in-resources')).toBeVisible();
+    await expect(page.locator('#musicbrainz-info-candidates .compact-data-table-row')).toHaveCount(3);
+    await expect(page.locator('#musicbrainz-info-candidates')).toBeVisible();
     await expect(page.locator('#app-form-submit')).toBeVisible();
     await expect(page.locator('#app-form-cancel')).toBeVisible();
+    if (width !== 1440) return;
+    // With a release stored it lists no candidates: the dialog's own width, long names and all.
+    const stored = await openInfoWindow(page, width);
+    expect((await stored.boundingBox()).width).toBe(440);
+    expect(await sideways(page)).toEqual([]);
   });
 }
 

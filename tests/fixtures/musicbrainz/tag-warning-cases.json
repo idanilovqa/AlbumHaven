@@ -38,6 +38,6 @@
     {"field": "album", "musicbrainz": "Resolvance", "value": "Resolvance (Deluxe)", "level": "panel", "confirm": false},
     {"field": "album", "musicbrainz": "Río de la mañana", "value": "Rio de la Manana", "level": "hint", "confirm": false},
     {"field": "title", "musicbrainz": "Harbour Lanterns", "value": "Harbour Lantern", "level": "hint", "confirm": false},
-    {"field": "title", "musicbrainz": "Paper Harbour", "value": "Cold Lanterns", "level": "panel", "confirm": false}
+    {"field": "title", "musicbrainz": "Paper Harbour", "value": "Cold Lanterns", "level": "panel", "confirm": true}
   ]
 }

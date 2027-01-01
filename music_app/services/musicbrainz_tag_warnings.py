@@ -40,12 +40,12 @@ def warning_level(field: str, value: object, musicbrainz: object) -> str:
 
 
 def asks_first(field: str, value: object, musicbrainz: object) -> bool:
-    """Whether saving this change, the album's or a song's artist, opens the confirm dialog: a big difference
-    (an edition suffix excepted), or an artist name two or three letters away."""
+    """Whether saving this change, the album's or a song's name or artist, opens the confirm dialog: a big
+    difference (an edition suffix excepted), or an artist name two or three letters away."""
     level = warning_level(field, value, musicbrainz)
-    if field not in ("album", "album_artist", "artist") or level == "same":
+    if field not in ("album", "album_artist", "artist", "title") or level == "same":
         return False
-    if field == "album":
+    if field in ("album", "title"):
         return level == "panel" and classify(field, value, musicbrainz) != "edition_suffix"
     return level == "panel" or (_artist_letters(value, musicbrainz) or 0) > 1
 

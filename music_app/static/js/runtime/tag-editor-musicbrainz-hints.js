@@ -161,19 +161,21 @@ function tagEditMusicBrainzDifferences(updates) {
   }).concat(songs);
 }
 
-// Each change of a song's artist that asks, once per pair of names. A song given another album or album artist while
-// others keep theirs leaves the album: its match says nothing about that song.
+// Each change of a song's artist or name that asks, once per pair of values. A song given another album or album
+// artist while others keep theirs leaves the album: its match says nothing about that song.
 function tagEditSongArtistDifferences(release, updates, tracks) {
   const edited = Object.entries(updates || {});
   const partial = edited.length < tracks.length;
   const found = new Map();
   edited.forEach(([path, changes]) => {
-    const musicbrainz = release.track_artists?.[path];
-    if (changes?.artist === undefined || !musicbrainz
-      || (partial && (changes.album !== undefined || changes.album_artist !== undefined))) return;
-    const value = String(changes.artist);
-    if (!window.AlbumHavenTagWarnings.assess('artist', value, musicbrainz).confirm) return;
-    found.set(JSON.stringify([musicbrainz, value]), { field: 'artist', label: 'Artist', value, musicbrainz });
+    if (partial && (changes?.album !== undefined || changes?.album_artist !== undefined)) return;
+    for (const [field, label, theirs] of [['artist', 'Artist', release.track_artists], ['title', 'Track name', release.tracks]]) {
+      const musicbrainz = theirs?.[path];
+      if (changes?.[field] === undefined || !musicbrainz) continue;
+      const value = String(changes[field]);
+      if (!window.AlbumHavenTagWarnings.assess(field, value, musicbrainz).confirm) continue;
+      found.set(JSON.stringify([field, musicbrainz, value]), { field, label, value, musicbrainz });
+    }
   });
   return [...found.values()];
 }

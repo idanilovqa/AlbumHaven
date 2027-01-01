@@ -70,6 +70,14 @@ test('one song given another artist asks, naming that song\'s own MusicBrainz ar
   await expect(visibleButtons(page)).toHaveText(['Cancel', 'Save, keep match', 'Save & unlink']);
 });
 
+test('one song given a quite different name asks, naming the name MusicBrainz has; a near spelling does not', async ({ page }) => {
+  expect(await openConfirm(page, { title: 'Quiet Engines' }, { paths: [PATHS[1]] })).toBe(true);
+  await expect(modal(page).locator('.musicbrainz-differs-list li')).toHaveText(['Track name: Harbor Song→Quiet Engines']);
+  await expect(visibleButtons(page)).toHaveText(['Cancel', 'Save, keep match', 'Save & unlink']);
+  expect(await openConfirm(page, { title: 'Harbor Songs' }, { paths: [PATHS[1]] })).toBe(false);
+  await expect(visibleButtons(page)).toHaveText(['Cancel', 'Yes, apply tags']);
+});
+
 test('every song given another artist lists each MusicBrainz artist once, after the album\'s own changes', async ({ page }) => {
   expect(await openConfirm(page, { artist: 'Lumo Duo', album: 'Rehearsal Room Sessions' })).toBe(true);
   await expect(modal(page).locator('.musicbrainz-differs-list li')).toHaveText([

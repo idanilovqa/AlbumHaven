@@ -1974,6 +1974,7 @@ function attachModalEvents() {
       if (typeof keepTabInWindow === 'function') keepTabInWindow(event);
       return;
     }
+    if (typeof keepFocusInWindow === 'function') keepFocusInWindow();
     const lightboxEls = getLightboxElements();
     if (!lightboxEls.overlay || lightboxEls.overlay.hidden) return;
     if (event.key === 'ArrowLeft') {

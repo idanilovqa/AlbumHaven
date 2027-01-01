@@ -115,14 +115,19 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     for (const guest of await shown.creditGuests(row).all()) await expect(guest).toHaveCSS('text-decoration-line', 'none');
     await expect(linked).toHaveCSS('text-decoration-line', 'none');
     await picture(`guest-at-rest-${size}.png`);
+    const atRest = { top: await shown.drawnEdge(linked, 'top'), bottom: await shown.drawnEdge(linked, 'bottom') };
     // Under the pointer the guest in the library is underlined; the guest outside it never is.
     await linked.hover();
     await expect(linked).toHaveCSS('text-decoration-line', 'underline');
     await picture(`guest-under-the-pointer-${size}.png`);
     // Its tooltip is the artist's name alone.
     await expect(linked).toHaveAttribute('title', guests.linked);
+    const underPointer = await shown.drawnName(linked);
     await shown.creditOutside(row, guests.outside).hover();
     await expect(linked).toHaveCSS('text-decoration-line', 'none');
+    // The underline is drawn, not only set: the name looks different with the pointer on it than with the
+    // pointer on the name beside it, in the same row.
+    expect(underPointer.equals(await shown.drawnName(linked)), 'the underline is drawn under the name').toBe(false);
     await expect(shown.creditOutside(row, guests.outside)).toHaveCSS('text-decoration-line', 'none');
     for (const guest of await shown.creditGuests(row).all()) await expect(guest).toHaveCSS('text-decoration-line', 'none');
     // So is it when the keyboard reaches it: away with Shift+Tab and back with Tab.
@@ -133,6 +138,9 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     await page.keyboard.press('Tab');
     await expect(linked).toBeFocused();
     await expect(linked).toHaveCSS('text-decoration-line', 'underline');
+    // The whole focus ring is drawn: its top and bottom edges too, which the one-line credit would clip outside it.
+    expect(atRest.top.equals(await shown.drawnEdge(linked, 'top')), 'the ring\'s top edge is drawn').toBe(false);
+    expect(atRest.bottom.equals(await shown.drawnEdge(linked, 'bottom')), 'the ring\'s bottom edge is drawn').toBe(false);
     await picture(`guest-with-keyboard-focus-${size}.png`);
     // The guest's name opens that artist's gallery in place of Album Details.
     await linked.click();

@@ -1287,3 +1287,4 @@ the rule of 0661, that "Track titles differ" is listed only with a title to prop
 `library.refresh_album_contributions` call it again, so every refresh of an album has that rule and 0659's few reads.
 Once, it removes the open rows of that kind with nothing to propose; a row any user has done something with stays.
 Rollback: create the two functions again as 0659 and 0661 have them.
+

@@ -160,10 +160,12 @@ def test_live_a_standing_join_costs_a_save_one_read_and_a_renamed_album_takes_it
             apply_bonus_joins(connection, library_id, bonus_ids)
             standing, unchanged = _measured(connection, library_id, [main["id"] for main in mains])
             assert unchanged == ()
-            # An album whose files are all gone is no album its join follows to.
+            # An album whose files are all gone is no album its join follows to. Every other song has its file too, as in
+            # a library: of a table that fits in a page or two Postgres reads every row for each key looked up.
             connection.execute("""insert into library.local_track_files (track_id, private_path, metadata)
                 select id, 'C:/Music/' || track_key || '.flac', '{"scan_cache": {"stale": false}}'::jsonb
-                from library.local_tracks where album_id = any(%s)""", ([main["id"] for main in mains],))
+                from library.local_tracks where library_id = %s""", (library_id,))
+            connection.execute("analyze library.local_track_files")
             targets = []
             for main in mains:
                 target = connection.execute("""insert into library.local_albums (library_id, artist_id, album_key, title)

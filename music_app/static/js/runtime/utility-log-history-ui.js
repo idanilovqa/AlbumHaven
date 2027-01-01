@@ -115,7 +115,7 @@ async function retryRelationCatchUp() {
 
 // Undo of an Edits Queue write from its entry. Each write is assessed once, on select, and kept by its undo_ref. The
 // undo then asks first only when something changed since; refused, its reason stays beside the disabled Undo. Undo is
-// hollow and small, the height of the Undone badge it becomes.
+// hollow and small, the height of the Undone badge it becomes; while a whole write goes back it fills with its count.
 function historyUndoStates(owner = state.utility) {
   if (!owner.historyUndo) owner.historyUndo = {};
   return owner.historyUndo;
@@ -140,17 +140,81 @@ async function assessHistoryUndo(item) {
   else if (known) delete known.checking;
   else delete historyUndoStates(owner)[ref];
   renderUtilityLogHistory();
+  if (shown?.state === 'undoing') followHistoryUndo(ref);
+}
+
+// The Undo of a whole write runs in the background: its entry counts it while it is the one on screen, one read at a
+// time. Left, it is read again when it is next selected.
+const HISTORY_UNDO_POLL_MS = 2000;
+
+function selectedHistoryUndoRef() {
+  const value = getUtilityLogHistoryController().getState();
+  return value.items.find(item => String(item.id) === value.selectedEventId)?.undo_ref;
+}
+
+function followHistoryUndo(ref) {
+  const owner = state.utility;
+  clearTimeout(owner.historyUndoTimer);
+  owner.historyUndoTimer = setTimeout(() => pollHistoryUndo(owner, ref), HISTORY_UNDO_POLL_MS);
+}
+
+async function pollHistoryUndo(owner, ref) {
+  const undo = historyUndoStates(owner);
+  if (state.utility !== owner || undo[ref]?.state !== 'undoing') return;
+  if (owner.activeTab !== 'log-history' || getUtilityModalElements().overlay?.hidden || selectedHistoryUndoRef() !== ref) {
+    delete undo[ref];
+    return;
+  }
+  let shown = null;
+  try {
+    const response = await fetch(`/api/musicbrainz/corrections/history/undo?undo_ref=${encodeURIComponent(ref)}`, { headers: { Accept: 'application/json' } });
+    if (response.ok) shown = await response.json();
+  } catch { /* Read again after the same pause. */ }
+  if (state.utility !== owner) return;
+  if (shown) undo[ref] = shown;
+  if (undo[ref]?.state === 'undoing') {
+    // Only the entry's Undo repaints while it counts; the listed entries stay as they are.
+    const slot = getUtilityModalElements().detail?.querySelector?.('[data-log-history-undo]');
+    if (slot) slot.innerHTML = buildHistoryUndo({ undo_ref: ref });
+    followHistoryUndo(ref);
+    return;
+  }
+  // The queue shows the changes it put back.
+  refreshEditsQueueAfterChange();
+  await listHistoryUndoEntries(ref);
+}
+
+// The undo's own entries join the list. They are no news to ask a refresh for: not while it runs, nor once listed.
+async function listHistoryUndoEntries(ref) {
+  const owner = state.utility, controller = getUtilityLogHistoryController();
+  owner.historyUndoListing = ref;
+  renderUtilityLogHistory();
+  try { await controller.refreshNavigation({ holdsNew: true }); } catch { /* The alert then says there is more. */ }
+  owner.historyUndoListing = null;
+  if (state.utility === owner && controller.getState().stale) renderUtilityLogHistory();
+}
+
+function historyUndoIsRecording(item) {
+  const ref = item?.undo_ref;
+  return Boolean(ref) && (state.utility.historyUndoListing === ref || state.utility.historyUndo?.[ref]?.state === 'undoing');
 }
 
 function buildHistoryUndo(item) {
   const shown = item?.undo_ref ? state.utility.historyUndo?.[item.undo_ref] : null;
   // Nothing until the write is assessed, and nothing for a write with no Undo.
   if (!shown || shown.state === 'none' || shown.state === 'assessing') return '';
-  if (shown.state === 'undone') return `<div class="utility-log-toolbar">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}</div>`;
-  const refused = shown.state === 'refused';
-  return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({ label: 'Undo', ariaLabel: 'Undo this write',
-    quiet: true, size: 'small', disabled: shown.state !== 'ready', attributes: { 'data-log-history-action': 'undo-write' } })}</div>${refused
-    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: shown.reason })}</div>` : ''}`;
+  if (shown.state === 'undone') return `<div class="utility-log-toolbar">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}</div>${shown.note
+    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: shown.note })}</div>` : ''}`;
+  // Why there is no Undo, or why the Undo of a whole write stands still for now.
+  const told = shown.state === 'refused' ? shown.reason : shown.waits;
+  // A whole write counts what it has put back, in the words of the queue's own "Writing… n of N".
+  const going = shown.state === 'undoing', counted = going && shown.total > 0;
+  const label = counted ? `Undoing… ${shown.done} of ${shown.total}` : 'Undo';
+  return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({ label, ariaLabel: label === 'Undo' ? 'Undo this write' : label,
+    quiet: true, size: 'small', disabled: shown.state !== 'ready', icon: going && !counted ? null : 'undo-write',
+    progress: going ? (counted ? (shown.done / shown.total) * 100 : 0) : null,
+    attributes: { 'data-log-history-action': 'undo-write', 'aria-busy': going && !counted ? 'true' : null } })}</div>${told
+    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: told })}</div>` : ''}`;
 }
 
 // One question listing each change made since the write (a field changed again, a file moved again or gone, a sheet
@@ -181,12 +245,16 @@ async function undoHistoryWrite() {
     } catch { response = null; }
     if (state.utility !== owner) return;
     if (response?.ok && payload.ask) { shown = { state: 'ready', ...payload.ask }; undo[ref] = shown; continue; }
-    if (response?.ok && payload.undone) {
-      undo[ref] = { state: 'undone' };
+    if (response?.ok && payload.state === 'undoing') {
+      undo[ref] = payload;
       renderUtilityLogHistory();
-      // The undo's own entry joins the list, and the queue shows the changes it put back.
+      return followHistoryUndo(ref);
+    }
+    if (response?.ok && (payload.undone || payload.state === 'undone')) {
+      undo[ref] = { state: 'undone', ...(payload.note ? { note: payload.note } : {}) };
+      // The queue shows the changes it put back.
       refreshEditsQueueAfterChange();
-      return getUtilityLogHistoryController().refreshNavigation();
+      return listHistoryUndoEntries(ref);
     }
     if (response?.status === 409) undo[ref] = { state: 'refused', reason: payload.detail || 'This write cannot be undone.' };
     else { undo[ref] = shown; showToast(payload.detail || 'The write could not be undone.', 'error', 3200); }
@@ -203,9 +271,9 @@ function buildUtilityLogHistoryConsole(value) {
   return `<div class="utility-log-console-detail" aria-busy="${value.loading ? 'true' : 'false'}"><div class="utility-log-toolbar"><h3>${title}</h3>${canExportUtilityLogHistory() ? utilityLogButton('Export all logs', 'export-draft') : ''}</div>
     ${selected ? `<p>${escapeHtml([formatLogHistoryTimestamp(selected.timestamp), selected.source, selected.artist, selected.album, selected.title].filter(Boolean).join(' · '))}</p>` : value.temporaryRowId ? `<p>${escapeHtml(value.periodLabel || '')}</p>` : ''}
     ${canRetryRelationCatchUp(selected) ? buildRelationCatchUpRetry() : ''}
-    ${buildHistoryUndo(selected)}
-    ${value.stale ? buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' }) : ''}
-    ${value.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error }) : ''}
+    <div data-log-history-undo>${buildHistoryUndo(selected)}</div>
+    ${value.stale && !historyUndoIsRecording(selected) ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' })}</div>` : ''}
+    ${value.error ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error })}</div>` : ''}
     ${buildConsoleLog(value.items)}</div>`;
 }
 

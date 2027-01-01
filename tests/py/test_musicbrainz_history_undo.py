@@ -89,8 +89,9 @@ class _Repository:
     def __init__(self):
         self.calls = []
 
-    def undo_written(self, *, library_id, rows, actor_account_id, observed_at):
+    def undo_written(self, *, library_id, rows, actor_account_id, observed_at, undo_ref, held):
         self.calls.append(("undo_written", library_id, rows))
+        self.held = held
 
 
 def _undo(database, **options):
@@ -110,8 +111,8 @@ async def _inline(function, *args, **kwargs):
     return function(*args, **kwargs)
 
 
-def _run(undo, undo_ref, confirm=None):
-    return asyncio.run(undo.undo(undo_ref, actor_account_id=3, confirm=confirm, run=_inline))
+def _run(undo, undo_ref, confirm=None, unasked=False):
+    return asyncio.run(undo.undo(undo_ref, actor_account_id=3, confirm=confirm, unasked=unasked, run=_inline))
 
 
 # -- The write's reference -------------------------------------------------------------------------------------------
@@ -304,6 +305,20 @@ def test_a_field_changed_again_asks_first_naming_its_value_now_and_the_old_one(t
     # Cancel sends nothing; Undo sends the answer back.
     assert _run(undo, "tags:12", confirm=answer["ask"]["token"]) == {"undone": True}
     assert saved[0]["updates"] == {str(tmp_path / "01.flac"): {"title": "Lantern Sng"}}
+
+
+def test_as_part_of_a_whole_writes_undo_nothing_is_asked_and_each_tag_changed_since_stays_and_is_told(tmp_path):
+    read = _tags(tmp_path, {"01.flac": {"title": "Changed By Hand", "artist": "Fixture Band"}, "02.flac": {"title": ""}})
+    database = _Database("tags", [
+        _field(tmp_path, "01.flac", "title", "Old One", "New One"),
+        _field(tmp_path, "01.flac", "artist", "Fixture Bnd", "Fixture Band"),
+        _field(tmp_path, "02.flac", "title", "Old Two", "New Two", track_id=2)])
+    undo, saved = _undo(database, read=read)
+
+    answer = _run(undo, "tags:12", unasked=True)
+    assert answer["undone"] is True and answer["stays"] == [
+        "01.flac: the title was changed to 'Changed By Hand' afterwards", "02.flac: the title was cleared afterwards"]
+    assert saved[0]["updates"] == {str(tmp_path / "01.flac"): {"artist": "Fixture Bnd"}}
 
 
 def test_one_entry_over_several_changed_fields_asks_once_listing_each(tmp_path):
@@ -658,6 +673,57 @@ def test_an_undo_ends_as_the_queues_undo_its_written_rows_recorded_undone(tmp_pa
     assert len(database.undone) == 1, "then its entry and mark"
 
 
+# One write of two songs' titles, each a row of the queue with its own file.
+OTHER_ROW = {**ROW, "track_number": 2, "current_value": "Quiet Wter", "proposed_value": "Quiet Water"}
+OWN_FILES = [{**ROW, "track_ids": [1], "tags": ["title"], "undone": False},
+             {**OTHER_ROW, "track_ids": [2], "tags": ["title"], "undone": False}]
+
+
+def _two_titles(tmp_path, now, written_rows=OWN_FILES):
+    fields = [{**_field(tmp_path, "01.flac", "title", ROW["current_value"], ROW["proposed_value"]), "track_id": 1},
+              {**_field(tmp_path, "02.flac", "title", OTHER_ROW["current_value"], OTHER_ROW["proposed_value"]),
+               "track_id": 2}]
+    database, repository = _Database("tags", fields, written_rows=written_rows), _Repository()
+    undo, saved = _undo(database, read=_tags(tmp_path, {name: {"title": title} for name, title in now.items()}),
+                        repository=repository)
+    return database, repository, undo, saved
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_one_row_of_a_write_goes_back_alone(tmp_path, held):
+    _database, repository, undo, saved = _two_titles(
+        tmp_path, {"01.flac": "Lantern Song", "02.flac": "Quiet Water"})
+    # The queue names it by the key its album has now: the written title gave it another.
+    picked = [{**ROW, "album_key": "fixture band|harbor lights restored"}]
+
+    assert asyncio.run(undo.undo("tags:12", actor_account_id=5, rows=picked, held=held)) == {"undone": True}
+
+    [save] = saved
+    assert {Path(path).name: values for path, values in save["updates"].items()} == {
+        "01.flac": {"title": "Lantern Sng"}}, "the other song's file is left alone"
+    assert repository.calls == [("undo_written", 7, [ROW])] and repository.held is held
+
+
+def test_a_write_with_one_row_undone_already_takes_back_only_the_others(tmp_path):
+    # The first song's title was written anew since: its own undo has nothing to do with it any more.
+    _database, repository, undo, saved = _two_titles(
+        tmp_path, {"01.flac": "Lantern Song", "02.flac": "Quiet Water"},
+        [{**OWN_FILES[0], "undone": True}, OWN_FILES[1]])
+
+    assert _run(undo, "tags:12") == {"undone": True}
+
+    assert [sorted(Path(path).name for path in save["updates"]) for save in saved] == [["02.flac"]]
+    assert repository.calls == [("undo_written", 7, [OTHER_ROW])]
+
+
+def test_a_row_of_a_write_that_kept_no_files_of_its_rows_is_not_undone_alone(tmp_path):
+    before = [{**row, "track_ids": None, "tags": None} for row in OWN_FILES]
+    database, repository, undo, saved = _two_titles(
+        tmp_path, {"01.flac": "Lantern Song", "02.flac": "Quiet Water"}, before)
+    assert "refused" in asyncio.run(undo.undo("tags:12", actor_account_id=5, rows=[ROW]))
+    assert (saved, repository.calls, database.undone) == ([], [], [])
+
+
 def test_the_writer_records_the_rows_each_write_wrote_under_its_reference(tmp_path):
     from music_app.services.musicbrainz_history_undo import record_write_rows
 
@@ -672,7 +738,9 @@ def test_the_writer_records_the_rows_each_write_wrote_under_its_reference(tmp_pa
                       album_key="fixture band|harbor lights", connect=database)
     [(sql, params)] = database.statements
     assert "insert into library.musicbrainz_write_rows" in sql and params["undo_ref"] == "tags:12"
-    assert json.loads(params["rows"]) == [ROW], "each row named by its change and album, nothing else"
+    [recorded] = json.loads(params["rows"])
+    assert {name: recorded[name] for name in ROW} == ROW, "each row named by its change and album"
+    assert (recorded["track_ids"], recorded["tags"]) == (None, None), "no files of its own: it is not listed as written"
     record_write_rows({}, library_id=7, undo_ref=None, rows=[ROW], album_key="x", connect=database)
     assert len(database.statements) == 1, "a write with no reference records no rows"
 

@@ -73,6 +73,15 @@ export class UtilityLogHistoryActions {
     await expect(tab.undoneBadge).toHaveCount(0);
   }
 
+  // Two status reads, so the first one's news is on the page by the second.
+  async expectNoNewActivityNotice() {
+    for (let reads = 0; reads < 2; reads += 1) {
+      await this.utilityLogHistoryTab.page.waitForResponse((response) => (
+        new URL(response.url()).pathname === '/status' && response.ok()), { timeout: 60000 });
+    }
+    await expect(this.utilityLogHistoryTab.newActivityNotice).toHaveCount(0);
+  }
+
   async readSelectedEntryId() {
     return String(
       await this.utilityLogHistoryTab.activeListItem.getAttribute('data-utility-log-history-id')

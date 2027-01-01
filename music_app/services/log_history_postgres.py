@@ -12,6 +12,9 @@ def _connect(url):
     return _leased_connection(url)
 
 
+# How long an entry stays.
+RETENTION = timedelta(days=90)
+
 # One entry written inside a caller's own statement and transaction, so a change and its entry commit together: a
 # WITH clause (no lookup of its own) to put before the caller's statement, with append_params. The head's upsert takes
 # the next revision under its row lock, as append's "for update" does; pruning is left to the next append.
@@ -188,7 +191,7 @@ class LogHistoryPostgresAdapter:
         return result
 
     def _prune(self, connection, scope, now):
-        cutoff = now - timedelta(days=90)
+        cutoff = now - RETENTION
         if connection.execute('select 1 from ops.log_history_events where library_id=%s and recorded_at<%s limit 1', (scope.library_id, cutoff)).fetchone() is None:
             return
         self._head(connection, scope, lock=True)

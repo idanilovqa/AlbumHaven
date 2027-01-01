@@ -84,7 +84,7 @@ def test_live_each_tag_of_a_track_is_listed_decided_and_written_by_itself(watche
     edits = _edits(watcher_repair_inventory)
     decide = dict(from_states=("pending",), actor_account_id=None, now=NOW)
 
-    assert edits.counts(now=NOW)[0] == {"applied": (2, 3), "review": (1, 1)}
+    assert edits.counts(now=NOW)[0] == {"applied": (2, 3), "review": (1, 1), "both": (1, 0)}, "the first stands in both"
     page, more = edits.page(section="applied", after=None, limit=1, now=NOW)
     assert (page[0]["track_id"], {change["field"] for change in page[0]["changes"]}, more) == (
         first, {"title", "year"}, True), "a page ends between tracks, never inside one"

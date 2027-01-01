@@ -82,9 +82,10 @@ test('FTC-MBID-010 a certain match corrects an album\'s title, artist and year t
   };
   const expectTogether = async (states) => {
     for (const [index, [kind, from, to]] of TOGETHER.entries()) {
-      const row = utilityEditsQueueActions.changeRow(kind, together.album, to);
+      // The album's rows name it as the app shows it: by its corrected title.
+      const row = utilityEditsQueueActions.changeRow(kind, together.released, to);
       await expect(row).toContainText(from);
-      await utilityEditsQueueActions.expectChangeState(kind, together.album, to, states[index]);
+      await utilityEditsQueueActions.expectChangeState(kind, together.released, to, states[index]);
     }
   };
 
@@ -93,7 +94,7 @@ test('FTC-MBID-010 a certain match corrects an album\'s title, artist and year t
     await expect(async () => {
       await openQueue();
       for (const [kind, , to] of TOGETHER) {
-        await expect(utilityEditsQueueActions.changeRow(kind, together.album, to)).toHaveCount(1, { timeout: 5000 });
+        await expect(utilityEditsQueueActions.changeRow(kind, together.released, to)).toHaveCount(1, { timeout: 5000 });
       }
       await expect(utilityEditsQueueActions.changeRow('small_edit', remix.album, remix.released)).toHaveCount(1, { timeout: 5000 });
       await expect(utilityEditsQueueActions.changeRow('album_artist_renamed', rerecorded.album, artist.released)).toHaveCount(1, { timeout: 5000 });
@@ -121,7 +122,7 @@ test('FTC-MBID-010 a certain match corrects an album\'s title, artist and year t
   await stepLogger.step('Undo of the year takes the year back alone: the title and the artist stay applied, and so do other albums\' changes', async () => {
     await openQueue();
     await utilityEditsQueueActions.waitForUsable('original_year');
-    await utilityEditsQueueActions.undoChange('original_year', together.album, together.original);
+    await utilityEditsQueueActions.undoChange('original_year', together.released, together.original);
     await expectTogether(['Applied', 'Applied', 'Undone']);
     await utilityEditsQueueActions.expectChangeState('small_edit', remix.album, remix.released, 'Applied');
   });

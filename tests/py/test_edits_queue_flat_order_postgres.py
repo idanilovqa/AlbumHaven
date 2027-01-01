@@ -127,14 +127,18 @@ def test_the_pages_list_every_album_and_loose_track_once_in_the_order_of_their_n
             f"select album_key from {GROUPS} where section in ('applied', 'review') and leaves_at > %s", (NOW,)).fetchall()}
         rows = connection.execute(f"select sum(row_count)::integer as n from {GROUPS} where section in"
                                   " ('applied', 'review') and leaves_at > %s", (NOW,)).fetchone()["n"]
+        placed_by = {row["key"]: (row["flat_artist"], row["flat_title"]) for row in connection.execute(
+            f"select album_key as key, flat_artist, flat_title from {GROUPS} union all select 'loose-track:' || track_id,"
+            " flat_artist, flat_title from library.local_track_musicbrainz_corrections").fetchall()}
     listed = [album for page in pages for album in page]
     assert _keys(listed) == [key for page in pages for key in _keys(page)], "no album on two pages"
     assert set(_keys(listed)) == queued | set(loose)
     assert all(len(_keys(page)) == 2 for page in pages[:-1])
     assert sum(len(album["rows"]) for album in listed) == rows + len(loose)
-    # The page compares the names it shows character by character (compareEditsQueueFlat).
-    shown = [(album["artist_name"] or "", album["album_title"], album["album_key"]) for album in listed]
-    assert shown == sorted(shown)
+    # The order is that of the names in the tags, stored with the queue, character by character. A row names its album as
+    # the app shows it now, so an album with a corrected name keeps its place: no row moves when a change is decided.
+    places = [(*placed_by[album["album_key"]], album["album_key"]) for album in listed]
+    assert places == sorted(places)
     # An album with changes in both sections has them together.
     assert {album["section"] for album in listed} == {"applied", "review"}
 

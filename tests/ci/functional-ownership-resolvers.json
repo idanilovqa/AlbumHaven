@@ -1183,6 +1183,18 @@
         ]
       ]
     },
+    "library.musicbrainz_write_run_writes": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
+    "library.musicbrainz_write_runs": {
+      "account": "account_id",
+      "kind": "append"
+    },
     "library.musicbrainz_write_tries": {
       "owner": [
         [

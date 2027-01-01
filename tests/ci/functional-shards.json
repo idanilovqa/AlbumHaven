@@ -3936,6 +3936,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/creditedOtherwiseHeadings.functional.spec.js",
+      "case": "FTC-MBID-084 the header and the heading over an artist's cards read the name the cards show, and a search by the tag's name still finds them",
+      "area": "gallery-search",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/bandCover.functional.spec.js",
       "case": "FTC-MBID-026 Album Details names the original band after a covered track's title, dimmed, and after no other title",
       "area": "album-details",

@@ -740,25 +740,49 @@ function gallerySeriesHasInfo(series) {
   return Boolean(series);
 }
 
-// The names a group's cards show for the group artist's own MusicBrainz artist (each album's credited or
-// corrected name, else its tag), in card order: one name, or every name of that one MBID as "A / B". Only albums
-// that resolve to the group's MBID (album_artist_mbid) count, never a guest, family member, joint credit or
-// compilation of another artist; with no MBID, or none of its albums proven, the header reads the artist. Read once
-// per group's album list.
+// The names a group's cards show, in card order, for the heading over them. Read once per group's album list.
+// - A group artist with a MusicBrainz artist: the names (each album's credited or corrected name, else its tag) of the
+//   albums that resolve to that MBID (album_artist_mbid), never a guest, family member, joint credit or compilation
+//   of another artist.
+// - A group artist without one: the one name all of its albums show in place of their tag (display_artist). A joint
+//   tag artist whose release credits another name is such a group. One album that shows its tag, or another name,
+//   and the heading keeps the artist's own.
+// No name: the heading reads the artist.
 const galleryGroupCardArtistNamesCache = new WeakMap();
-function galleryGroupCardArtistNames(group = {}) {
+function galleryGroupCardArtistNameList(group = {}) {
   // A series section names the series, not the artists of its albums.
-  if (group?.series) return '';
+  if (group?.series) return [];
   const mbid = String(group?.artist_musicbrainz?.artist_mbid || '').trim();
-  if (!mbid) return '';
   const albums = Array.isArray(group?.albums) ? group.albums : [];
   const cached = galleryGroupCardArtistNamesCache.get(albums);
   if (cached?.mbid === mbid) return cached.names;
-  const names = [...new Set(albums
-    .filter((album) => String(album?.album_artist_mbid || '').trim() === mbid)
-    .map((album) => String(album?.display_artist || album?.album_artist || '').trim()).filter(Boolean))].join(' / ');
+  let names;
+  if (mbid) {
+    names = [...new Set(albums
+      .filter((album) => String(album?.album_artist_mbid || '').trim() === mbid)
+      .map((album) => String(album?.display_artist || album?.album_artist || '').trim()).filter(Boolean))];
+  } else {
+    const shown = new Set(albums.map((album) => String(album?.display_artist || '').trim()));
+    names = shown.size === 1 && !shown.has('') ? [...shown] : [];
+  }
   galleryGroupCardArtistNamesCache.set(albums, { mbid, names });
   return names;
+}
+
+// A section heading: one name, or every name of one MusicBrainz artist as "A / B".
+function galleryGroupCardArtistNames(group = {}) {
+  return galleryGroupCardArtistNameList(group).join(' / ');
+}
+
+// The gallery header over several groups (a family) or one: the one name every album under it shows, else none.
+function galleryGroupsCardArtistName(groups = []) {
+  let name = '';
+  for (const group of groups) {
+    const names = galleryGroupCardArtistNameList(group);
+    if (names.length !== 1 || (name && names[0] !== name)) return '';
+    [name] = names;
+  }
+  return name;
 }
 
 function buildFamilyArtistHeaderHtml(config = {}) {

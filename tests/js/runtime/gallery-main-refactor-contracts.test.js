@@ -994,9 +994,36 @@ test('reusable GalleryBar, switch, panel, divider, and artist heading render acc
     { album_artist: 'Orrin Vale', display_artist: 'Orrin Vale', album_artist_mbid: other },
     { album_artist: 'Vessel Choir & Orrin Vale' },
     { album_artist: 'Vessel, Choir' }] }), 'Vessel Choir');
-  // An artist with no MBID keeps its own name (the header falls back to it).
+  // An artist with no MBID keeps its own name (the header falls back to it) while any of its albums shows its tag
+  // or the albums show different names.
   assert.equal(groupNames({ artist: 'Vessel Choir', albums: [{ album_artist: 'Vessel Choir', display_artist: 'Vessel Choir Live' },
     { album_artist: 'Vessel, Choir' }] }), '');
+  assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall' },
+    { album_artist: 'Vale/Orrin', display_artist: 'Lantern Fall' }] }), '');
+  assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [] }), '');
+  // With no MBID, the one name every album shows in place of its tag is the group's: a joint tag artist whose
+  // release credits another name reads that name, as its cards do.
+  assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall' }] }), 'Lanternfall');
+  assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall' },
+    { album_artist: 'Vale / Orrin', display_artist: 'Lanternfall' }] }), 'Lanternfall');
+  // An album's own MBID proves nothing about a group artist that has none.
+  assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall', album_artist_mbid: other },
+    { album_artist: 'Vale/Orrin' }] }), '');
+  // The gallery header stands over one group or over a family's: it reads a name only when every group under it
+  // shows that one name.
+  const headerName = requireContract(context, 'galleryGroupsCardArtistName');
+  const renamed = { artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall' }] };
+  assert.equal(headerName([renamed]), 'Lanternfall');
+  assert.equal(headerName([renamed, { artist: 'Orrin', albums: [{ album_artist: 'Orrin', display_artist: 'Lanternfall' }] }]), 'Lanternfall');
+  assert.equal(headerName([renamed, { artist: 'Orrin', albums: [{ album_artist: 'Orrin' }] }]), '');
+  assert.equal(headerName([renamed, { artist: 'Orrin', albums: [{ album_artist: 'Orrin', display_artist: 'Orrin Vale' }] }]), '');
+  assert.equal(headerName([]), '');
+  // Several names of one MusicBrainz artist are a heading's "A / B", never a header's one name.
+  assert.equal(headerName([{ artist: 'Nick Cave', artist_musicbrainz: own, albums: [
+    { album_artist: 'Nick Cave', display_artist: 'Nick Cave & Co', album_artist_mbid: own.artist_mbid },
+    { album_artist: 'Nick Cave', album_artist_mbid: own.artist_mbid }] }]), '');
+  assert.equal(headerName([{ artist: 'A&Z', artist_musicbrainz: own, albums: [
+    { album_artist: 'A&Z', display_artist: 'A-Z', album_artist_mbid: own.artist_mbid }] }]), 'A-Z');
   assert.equal(groupNames({ artist: 'Solo', artist_musicbrainz: own, albums: [] }), '');
   assert.equal(groupNames({ artist: 'List', series: { name: 'List' }, artist_musicbrainz: own,
     albums: [{ album_artist: 'One', album_artist_mbid: own.artist_mbid }] }), '');

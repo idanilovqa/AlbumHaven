@@ -104,25 +104,31 @@ def _reader(config, answers):
 
 
 def _touched(fixture):
-    """How often tables and indexes were read so far, and the rows they gave: the same work gives the same counts."""
+    """How often each table and its indexes were read so far, the rows they gave, and the rows it holds: the same work
+    gives the same counts."""
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        row = connection.execute(
-            "select sum(seq_scan)::bigint as seq_scans, sum(seq_tup_read)::bigint as seq_rows,"
-            " sum(idx_scan)::bigint as index_scans, sum(idx_tup_fetch)::bigint as index_rows,"
-            " (select count(*) from pg_stat_activity where backend_type = 'autovacuum worker') as server_cleaners"
-            " from pg_stat_user_tables").fetchone()
-    return {name: int(value or 0) for name, value in dict(row).items()}
+        rows = connection.execute(
+            "select relname, coalesce(seq_scan, 0) as scans, coalesce(seq_tup_read, 0) as scanned,"
+            " coalesce(idx_scan, 0) as lookups, coalesce(idx_tup_fetch, 0) as looked_up, n_live_tup as held"
+            " from pg_stat_user_tables").fetchall()
+        cleaners = connection.execute(
+            "select count(*) as running from pg_stat_activity where backend_type = 'autovacuum worker'").fetchone()
+    return {row["relname"]: [int(row[name]) for name in ("scans", "scanned", "lookups", "looked_up", "held")]
+            for row in rows}, int(cleaners["running"])
 
 
 def _first_reads(fixture, spawn):
-    answers, before = spawn.Queue(), _touched(fixture)
+    answers, (before, cleaners) = spawn.Queue(), _touched(fixture)
     reader = spawn.Process(target=_reader, args=(fixture.config, answers), daemon=True)
     reader.start()
     read = answers.get(timeout=600)
     reader.join(60)  # its connections hand in their counts as they close
-    after = _touched(fixture)
-    cleaners = (before.pop("server_cleaners"), after.pop("server_cleaners"))
-    return f"{read}; read {({name: after[name] - before[name] for name in before})}; server cleaners {cleaners}"
+    after, cleaners_after = _touched(fixture)
+    touched = {name: [*(now - then for now, then in zip(counts[:4], before[name])), counts[4]]
+               for name, counts in sorted(after.items()) if counts[:4] != before[name][:4]}
+    return (f"{read}; server cleaners {cleaners, cleaners_after}; in all"
+            f" {[sum(counts[place] for counts in touched.values()) for place in range(4)]}; each table's scans,"
+            f" rows scanned, lookups, rows looked up, rows held: {touched}")
 
 
 def _analyzed(fixture):
@@ -134,8 +140,13 @@ def _analyzed(fixture):
     return {row["relname"]: (row["analyze_count"], row["autoanalyze_count"], int(row["reltuples"])) for row in rows}
 
 
-@pytest.mark.parametrize("order", [("whole", "short"), ("short", "whole")], ids=["whole first", "short first"])
-def test_a_first_scan_with_either_end(watcher_repair_inventory, capsys, monkeypatch, order):  # noqa: F811
+@pytest.mark.parametrize("order, saves_beside_batches", [
+    (("whole", "short"), False), (("short", "whole"), False), (("short",), True)],
+    ids=["whole first", "short first", "short, saved beside its batches"])
+def test_a_first_scan_with_either_end(  # noqa: F811
+    watcher_repair_inventory, capsys, monkeypatch, order, saves_beside_batches,
+):
+    """The user saves without a pause, from the end's lock on, or from the 200th of the 300 stored batches."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
         pytest.skip("Measured on GitHub's runners only.")
     from music_app.services import gallery_projection_postgres, scan_state, state as state_service
@@ -153,6 +164,7 @@ def test_a_first_scan_with_either_end(watcher_repair_inventory, capsys, monkeypa
 
     stored, refresh = type(fixture.adapter).stores_any_file, bulk_save_statistics.BulkSaveStatistics.refresh
     lock_sql = persistence._inventory_publication_advisory_lock_sql
+    store = type(fixture.adapter).persist_targeted_inventory_mutation
     for end in order:
         _start_over(fixture)
         monkeypatch.setattr(type(fixture.adapter), "stores_any_file",
@@ -162,9 +174,10 @@ def test_a_first_scan_with_either_end(watcher_repair_inventory, capsys, monkeypa
         saver.start()
         marks, refreshed = {}, []
 
-        def locking(*args, marks=marks, **kwargs):
+        def locking(*args, marks=marks, begin=begin, **kwargs):
             if kwargs.get("caller") in ("snapshot_save", "quick_scan") and "lock" not in marks:
                 marks["lock"] = perf_counter()
+                threading.Timer(0.2, begin.set).start()
             return lock_sql(*args, **kwargs)
 
         def refreshing(self, refreshed=refreshed):
@@ -173,6 +186,14 @@ def test_a_first_scan_with_either_end(watcher_repair_inventory, capsys, monkeypa
             if self._active:
                 refreshed.append(round((perf_counter() - begun) * 1000))
 
+        def storing(adapter, *args, marks=marks, begin=begin, **kwargs):
+            result = store(adapter, *args, **kwargs)
+            marks["batches"] = marks.get("batches", 0) + (kwargs.get("caller") == "scan_batch")
+            if saves_beside_batches and marks["batches"] == 200:
+                begin.set()
+            return result
+
+        monkeypatch.setattr(type(fixture.adapter), "persist_targeted_inventory_mutation", storing)
         monkeypatch.setattr(persistence, "_inventory_publication_advisory_lock_sql", locking)
         monkeypatch.setattr(bulk_save_statistics.BulkSaveStatistics, "refresh", refreshing)
         library_state = {
@@ -181,11 +202,9 @@ def test_a_first_scan_with_either_end(watcher_repair_inventory, capsys, monkeypa
             "relation_projection_rebuild_reason": "healthy"}
         ends = []
 
-        def walk(*, publication_state, on_entries_ready, begin=begin, **_options):
+        def walk(*, publication_state, on_entries_ready, **_options):
             publication_state["observed_library_root_ids"] = {item["id"] for item in fixture.roots}
-            for number, album in enumerate(albums):
-                if number == 10_000:
-                    begin.set()  # the user saves from here on, through the last batches and the scan's end
+            for album in albums:
                 on_entries_ready("repair-main", {str(Path(next(iter(album))).parent): album}, False, frozenset(album))
             return dict(entries), 3.0
 
@@ -220,7 +239,7 @@ def test_a_first_scan_with_either_end(watcher_repair_inventory, capsys, monkeypa
             at_end = [ms for started, ms in times if started + ms / 1000 >= marks["end at"]]
             say(f"{end} end, {name}, ms: beside the batches {len(beside)}, longest {beside[-5:]}, half of them under"
                 f" {beside[len(beside) // 2] if beside else None}; answered after the end began {at_end}")
-        say(f"{end} end, saves failed {failed}")
+        say(f"{end} end, saves failed {len(failed)}: {sorted(set(failed))}; batches stored {marks.get('batches')}")
         say(f"{end} end, first reads, ms: {read[0]}")
         say(f"{end} end, the same by another new process, ms: {read[1]}")
         say(f"{end} end, planner refreshes ms {refreshed}; analyzed by hand, by the server, rows known: {analyzed}")

@@ -167,6 +167,10 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
         'inside-2px': '.ui-text-link--focus-underlined:focus-visible { outline-offset: -2px !important; outline-width: 2px !important; }',
         'red-inside': '.ui-text-link--focus-underlined:focus-visible { outline: 1px solid red !important; outline-offset: -1px !important; }',
         'shadow-inside': '.ui-text-link--focus-underlined:focus-visible { box-shadow: inset 0 0 0 1px red !important; }',
+        'no-wider-box': '.ui-text-link--focus-underlined { padding-inline: 0 !important; margin-inline: 0 !important; }',
+        'no-wider-box-red-inside': '.ui-text-link--focus-underlined { padding-inline: 0 !important; margin-inline: 0 !important; } .ui-text-link--focus-underlined:focus-visible { outline: 1px solid red !important; outline-offset: -1px !important; }',
+        'no-wider-box-shadow-inside': '.ui-text-link--focus-underlined { padding-inline: 0 !important; margin-inline: 0 !important; } .ui-text-link--focus-underlined:focus-visible { box-shadow: inset 0 0 0 1px red !important; }',
+        'no-wider-box-red-at-edge': '.ui-text-link--focus-underlined { padding-inline: 0 !important; margin-inline: 0 !important; } .ui-text-link--focus-underlined:focus-visible { outline: 1px solid red !important; outline-offset: 0px !important; }',
       };
       const rowBox = await row.boundingBox();
       for (const [name, css] of Object.entries(variants)) {

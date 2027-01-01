@@ -5095,14 +5095,18 @@ function buildMusicBrainzRemoteLengthsHtml(remote) {
 }
 
 // "MBID: Remote info update needed": what MusicBrainz lacks for the album, sorted by kind, each kind under its own
-// section heading (the server stores the genre reason as musicbrainz_remote_reasons, the lengths as their rows).
-const MUSICBRAINZ_REMOTE_KINDS = { genre: 'Genre', lengths: 'Missing track lengths', copied: 'Repeated track lengths' };
-const MUSICBRAINZ_REMOTE_GENRE_TEXT = 'MusicBrainz has no genre for this album.';
+// section heading (the server stores the reasons of one sentence as musicbrainz_remote_reasons, the lengths as
+// their rows).
+const MUSICBRAINZ_REMOTE_KINDS = { genre: 'Genre', credit: 'Artist credit', parts: 'Part numbers',
+  lengths: 'Missing track lengths', copied: 'Repeated track lengths' };
+const MUSICBRAINZ_REMOTE_REASON_TEXT = { genre: 'MusicBrainz has no genre for this album.',
+  credit: 'MusicBrainz credits one artist twice on this release.',
+  parts: 'MusicBrainz numbers the parts of this work in another style.' };
 function buildMusicBrainzRemoteInfoHtml(album) {
   const reasons = Array.isArray(album?.musicbrainz_remote_reasons) ? album.musicbrainz_remote_reasons : [];
   const kinds = [
-    ['genre', reasons.includes('genre')
-      ? `<p class="utility-detail-meta" data-musicbrainz-remote-genre>${escapeHtml(MUSICBRAINZ_REMOTE_GENRE_TEXT)}</p>` : ''],
+    ...Object.entries(MUSICBRAINZ_REMOTE_REASON_TEXT).map(([reason, text]) => [reason, reasons.includes(reason)
+      ? `<p class="utility-detail-meta" data-musicbrainz-remote-${reason}>${escapeHtml(text)}</p>` : '']),
     ['lengths', album?.musicbrainz_remote_lengths ? buildMusicBrainzRemoteLengthsHtml(album.musicbrainz_remote_lengths) : ''],
     ['copied', album?.musicbrainz_copied_lengths ? buildMusicBrainzCopiedLengthsHtml(album.musicbrainz_copied_lengths) : ''],
   ];

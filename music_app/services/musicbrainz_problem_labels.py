@@ -29,9 +29,12 @@ from music_app.services.musicbrainz_enrichment_postgres import (
 
 # MusicBrainz's own gap, not the local copy's: its decided release lacks track lengths.
 REMOTE_INFO_LABEL = "MBID: Remote info update needed"
-# Its reason an item stores for the album's detail (musicbrainz_remote_reasons): the release group carries no genre.
+# Its reasons an item stores for the album's detail (musicbrainz_remote_reasons), by the flag that gives each: the
+# release group carries no genre, a credit names one artist twice, a work's parts are numbered in another style.
 REMOTE_GENRE_REASON = "genre"
 GENRE_MISSING_FLAG = "musicbrainz_genre_missing"
+REMOTE_REASONS = {GENRE_MISSING_FLAG: REMOTE_GENRE_REASON, "credit_repeats_artist": "credit", "part_number_style": "parts"}
+_REMOTE_REASON_FLAGS = ", ".join(f"'{flag}'" for flag in REMOTE_REASONS)
 # The exact edition's tracks no file holds, on a disc that holds files; and an edition the matcher found the files to
 # hold only part of, in order (its partial-copy flag).
 MISSING_TRACKS_LABEL = "MBID: Missing tracks"
@@ -578,10 +581,10 @@ _ALBUM_LABELS_ROW_SQL = f"""
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole,
            remote_lengths.rows as remote_length_rows, remote_lengths.total as remote_length_total,
-           exists (select 1 from library.musicbrainz_contribution_flags flags
-                   where flags.library_id = albums.library_id and flags.album_key = albums.album_key
-                     and flags.target_kind = 'album' and flags.source = 'automatic'
-                     and flags.reason = '{GENRE_MISSING_FLAG}') as remote_genre_missing
+           array(select flags.reason from library.musicbrainz_contribution_flags flags
+                 where flags.library_id = albums.library_id and flags.album_key = albums.album_key
+                   and flags.target_kind = 'album' and flags.source = 'automatic'
+                   and flags.reason in ({_REMOTE_REASON_FLAGS})) as remote_reason_flags
     from library.local_albums albums
     -- Looked up per album (offset 0): a plain join lets the planner read and sort the whole table for one album.
     left join lateral (
@@ -712,10 +715,11 @@ def remote_lengths(album: Mapping[str, object]) -> dict[str, object] | None:
 
 
 def remote_reasons(album: Mapping[str, object]) -> dict[str, object]:
-    """The label's reason an item stores for its detail: the album's release group carries no genre."""
-    if REMOTE_INFO_LABEL not in (album.get("labels") or ()) or not album.get("remote_genre_missing"):
+    """The label's reasons an item stores for its detail, in ``REMOTE_REASONS``' order."""
+    flags = set(album.get("remote_reason_flags") or ())
+    if REMOTE_INFO_LABEL not in (album.get("labels") or ()) or not flags:
         return {}
-    return {"musicbrainz_remote_reasons": [REMOTE_GENRE_REASON]}
+    return {"musicbrainz_remote_reasons": [reason for flag, reason in REMOTE_REASONS.items() if flag in flags]}
 
 
 def album_item(album: Mapping[str, object]) -> dict[str, object]:

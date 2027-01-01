@@ -16,20 +16,6 @@ export class MusicBrainzInfoActions {
     await expect(this.dialog.reference).toBeVisible();
   }
 
-  // Opens it as ``open`` does and gives the key of the album it asked for.
-  async openNamingAlbum(albumName, label) {
-    const asked = this.dialog.page.waitForRequest((request) => request.method() === 'GET'
-      && new URL(request.url()).pathname === '/api/musicbrainz/albums/identity');
-    await this.open(albumName, label);
-    return new URL((await asked).url()).searchParams.get('album_key');
-  }
-
-  // Another session saves ``reference`` for the album and unlinks it again while this window stays open.
-  async changeElsewhere(albumKey, reference) {
-    expect(await this.dialog.saveAndUnlinkElsewhere(albumKey, reference), 'both saves elsewhere are taken')
-      .toEqual([200, 200]);
-  }
-
   // Presses Save and waits for its refusal: the reason shows, the window stays open and nothing says "saved".
   async expectSaveRefused(reason) {
     await expect(this.dialog.save).toBeEnabled();
@@ -119,6 +105,19 @@ export class MusicBrainzInfoActions {
     await this.dialog.save.click();
     await expect(this.dialog.savedToast).toBeVisible({ timeout: 30000 });
     await expect(this.dialog.dialog).toBeHidden();
+  }
+
+  // The open window is ``width`` px wide ('wide': wider than the regular 440), and nothing in it is cut or scrolls
+  // sideways: not the field with its ID, a line, an alert or the candidates' table.
+  async expectFits(width) {
+    const fit = await this.dialog.measureFit();
+    if (width === 'wide') expect(fit.width).toBeGreaterThan(440);
+    else expect(fit.width).toBe(width);
+    expect(fit.overflowing, 'no part of the window is wider than its box').toEqual([]);
+  }
+
+  async savePicture(path) {
+    await this.dialog.page.screenshot({ path });
   }
 
   async closeDialog() {

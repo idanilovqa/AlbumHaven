@@ -2,8 +2,14 @@
 // each album's stored release, its suggested release groups or none, and its Discogs release; a
 // pasted release is verified with the provider, saved, and files the album under its credited band.
 // The seeds (musicbrainzIdentityFixture.js, FTC-MBID-009 and FTC-MBID-019) run before the app starts.
-import { expect, test } from '../support/baseFixtures.js';
+import { GalleryActions } from '../actions/galleryActions.js';
+import { MusicBrainzInfoActions } from '../actions/musicbrainzInfoActions.js';
+import { SearchToolbarActions } from '../actions/searchToolbarActions.js';
 import { MUSICBRAINZ_INFO, MUSICBRAINZ_INFO_EDITS } from '../helpers/musicbrainzIdentityFixture.js';
+import { GalleryPage } from '../poms/galleryPage.js';
+import { MusicBrainzInfoDialog } from '../poms/musicbrainzInfoDialog.js';
+import { SearchToolbar } from '../poms/searchToolbar.js';
+import { expect, test } from '../support/baseFixtures.js';
 
 const { band, scenes, stored, suggestions, discogs, pasted } = MUSICBRAINZ_INFO;
 const BAND = `${band.name} (${band.disambiguation})`;
@@ -25,6 +31,35 @@ async function openArtist({ galleryActions, searchToolbarActions }, artist) {
   await searchToolbarActions.search(artist, { submitWithEnter: true });
   await searchToolbarActions.waitForQuery(artist);
   await galleryActions.waitForContextName(artist);
+}
+
+// Another tab of the same browser saves ``reference`` for the album and takes it away again, each in its own
+// MusicBrainz Info.
+async function changeInAnotherTab(page, album, reference, releaseTitle) {
+  const tab = await page.context().newPage();
+  try {
+    const gallery = new GalleryActions(new GalleryPage(tab, test.info()));
+    const search = new SearchToolbarActions(new SearchToolbar(tab, test.info()));
+    const info = new MusicBrainzInfoActions(gallery, new MusicBrainzInfoDialog(tab, test.info()));
+    // Found by its own title: a saved release may file the album under another artist.
+    const find = async () => {
+      await gallery.goto('/?surface=albums');
+      await gallery.waitForGalleryReady();
+      await search.search(album, { submitWithEnter: true });
+      await search.waitForQuery(album);
+      await gallery.waitForAlbumVisible(album);
+    };
+    await find();
+    await info.open(album, ADD);
+    await info.paste(reference, releaseTitle);
+    await info.saveAndWait();
+    await find();
+    await info.open(album, EDIT);
+    await info.unlinkByEmptyField(UNLINKS);
+  } finally {
+    await tab.close();
+  }
+  await page.bringToFront();
 }
 
 test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or none, and a pasted release moves the album to its band', { tag: '@area:album-details' }, async ({
@@ -131,7 +166,7 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
 });
 
 test('FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown ID, warns of another track count, saves nothing over a change made meanwhile, and a choice unlinked since cannot be undone', { tag: '@area:album-details' }, async ({
-  galleryActions, musicBrainzInfoActions, searchToolbarActions, settingsModalAppBarActions, stepLogger,
+  galleryActions, musicBrainzInfoActions, page, searchToolbarActions, settingsModalAppBarActions, stepLogger,
   utilityLogHistoryActions, utilityTabBarActions,
 }) => {
   const { scenes, shortCount, unknown } = MUSICBRAINZ_INFO_EDITS;
@@ -153,7 +188,7 @@ test('FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown 
     await musicBrainzInfoActions.closeDialog();
   });
 
-  const shortAlbum = await musicBrainzInfoActions.openNamingAlbum(scenes.short, ADD);
+  await musicBrainzInfoActions.open(scenes.short, ADD);
 
   await stepLogger.step('A page of another kind and an ID MusicBrainz does not know are refused, each with its reason', async () => {
     await musicBrainzInfoActions.expectRefused(`https://musicbrainz.org/artist/${pasted.artist.mbid}`, WRONG_PAGE);
@@ -172,7 +207,7 @@ test('FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown 
   });
 
   await stepLogger.step('Saved over a change made meanwhile, it says so, stays open and saves nothing', async () => {
-    await musicBrainzInfoActions.changeElsewhere(shortAlbum, pasted.release);
+    await changeInAnotherTab(page, scenes.short, pasted.release, title(pasted));
     await musicBrainzInfoActions.expectSaveRefused(CHANGED);
     await musicBrainzInfoActions.closeDialog();
     await musicBrainzInfoActions.open(scenes.short, ADD);

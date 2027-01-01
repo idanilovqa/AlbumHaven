@@ -167,7 +167,8 @@ export class GlobalPlayerActions {
       expect(Math.abs(checkpoint.metadata.x - checkpoint.timeline.x)).toBeLessThanOrEqual(1);
       const bottomGap = (checkpoint.player.y + checkpoint.player.height)
         - (checkpoint.timeline.y + checkpoint.timeline.height);
-      expect(Math.abs(bottomGap - 13)).toBeLessThanOrEqual(1);
+      // The bar's box reaches down to a pixel above the player's edge since the text line moved into the art's height.
+      expect(Math.abs(bottomGap - 1)).toBeLessThanOrEqual(1);
     }
     return checkpoint;
   }

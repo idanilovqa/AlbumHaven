@@ -40,6 +40,7 @@ function load({ songs = 3 } = {}) {
     buildUrl: view => `/albums?album_top=${view.selected_album_top}`,
     fetchAndRender: url => capture.fetch(url),
     prepareMobileGalleryNavigation: () => false,
+    findAlbumTrackTableScroller: () => null,
     getNonAlbumModalElements: () => ({ overlay: null }),
     ButtonComponent: { renderButton: () => '<button></button>', renderActionButton: () => '<button></button>' },
     document: {

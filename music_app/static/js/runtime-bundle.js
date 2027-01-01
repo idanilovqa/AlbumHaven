@@ -86110,8 +86110,7 @@ function handlePlayerLoopEditKeydown(event) {
 }
 
 function attachSharedPlayer() {
-
-  document.querySelectorAll('.play-track-button:not([data-bound="1"])').forEach((btn) => {
+  document.querySelectorAll('.play-track-button').forEach((btn) => {
     if (btn.dataset.bound === '1') return;
     btn.dataset.bound = '1';
     const trackRow = btn.closest?.('.album-track-table__row');

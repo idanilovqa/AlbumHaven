@@ -810,6 +810,28 @@ test('the unclear-recordings table says what is proposed per row: a title where 
   assert.match(artist, /^2 Track 02 Night Ferry 4:10 Artist on MusicBrainz: Amberline; in your file: Paper Kites &lt;Club&gt;$/);
 });
 
+test('an album without a type gets one from Problematic Files: its label ends, and it leaves the list only with no other problem', async () => {
+  const label = 'MBID: Unknown album type';
+  const item = (key, reasons = [label]) => ({ key: `musicbrainz-album:${key}`, musicbrainz_album_key: key, name: key, problem_reasons: reasons });
+  const { context, renders } = loadContext({ item: item('odd-tape') });
+  const html = context.buildMusicBrainzAlbumSectionsHtml(item('odd-tape'));
+  assert.equal(html.match(/data-choose-album-type/g).length, 1);
+  assert.match(html, />Choose type</);
+  const opened = [];
+  let saved = null;
+  context.openGalleryAlbumTypeEditor = async (album) => { opened.push([album.key, album.type_key]); return saved; };
+  const listed = () => JSON.parse(JSON.stringify(context.state.utility.problematicFiles)).map((row) => [row.musicbrainz_album_key, row.problem_reasons]);
+  await context.chooseProblematicAlbumType(item('odd-tape'));
+  assert.deepEqual(opened, [['odd-tape', 'unknown']], 'the editor saves by the library\'s album key');
+  assert.deepEqual([listed(), renders.length], [[['odd-tape', [label]]], 0], 'Cancel changes nothing');
+  saved = { type_key: 'demo', release_key: 'album:1', type_chosen: true };
+  context.state.utility.problematicFiles = [item('odd-tape'), item('loose-tape', ['Missing year', label])];
+  await context.chooseProblematicAlbumType(item('loose-tape'));
+  assert.deepEqual(listed(), [['odd-tape', [label]], ['loose-tape', ['Missing year']]]);
+  await context.chooseProblematicAlbumType(item('odd-tape'));
+  assert.deepEqual([listed(), renders.length], [[['loose-tape', ['Missing year']]], 2]);
+});
+
 test('MusicBrainz labels are red for a problem and yellow for a suggestion or a MusicBrainz-side gap, wherever they show', () => {
   const { context } = loadContext();
   const red = ['MBID: Missing tracks', 'MBID: Missing CD', 'MBID: Extra local tracks',
@@ -818,7 +840,7 @@ test('MusicBrainz labels are red for a problem and yellow for a suggestion or a 
     'MBID: Rare edition', 'File split suggested',
     "Track from a release you don't have", 'MBID: Bonus disc of another album', 'MBID: Edition split across albums',
     'MBID: Lengths differ slightly', 'Discogs: Missing the album', 'Discogs: Missing the edition',
-    'MBID: Recordings unclear'];
+    'MBID: Recordings unclear', 'MBID: Unknown album type'];
   const colour = (html, text) => html.match(new RegExp(`alert-label--(\\w+)"[^>]*>${context.escapeHtml(text)}<`))?.[1];
   // In the album's MusicBrainz label row.
   const row = context.buildMusicBrainzLabelRowHtml({ problem_reasons: [...red, ...yellow],

@@ -29,7 +29,7 @@ function createContext(mode = 'grouped') {
       gallery: { combineSimilarArtistsByArtist: { [primaryArtist]: true } },
     },
   });
-  for (const file of ['gallery-main-state.js', 'gallery-display-preference-helpers.js', 'gallery-main-interactions.js']) {
+  for (const file of ['gallery-album-types.js', 'gallery-main-state.js', 'gallery-display-preference-helpers.js', 'gallery-main-interactions.js']) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime', file), 'utf8'), context, { filename: file });
   }
   return context;

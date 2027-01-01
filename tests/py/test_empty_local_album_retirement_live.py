@@ -651,6 +651,133 @@ def test_live_edit_tags_renaming_onto_another_retires_an_emptied_row_with_a_deci
     assert _rows_keyed_by(fixture, source["album_key"]) == 0
 
 
+def _choose_type(fixture, album_id, album_type):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("insert into library.local_album_type_choices (album_id, album_type, chosen_by, chosen_at)"
+                           " select %s, %s, account_id, '2026-01-02T03:04:05Z' from app.bootstrap_owners"
+                           " where owner_key = 'local-bootstrap-owner'", (album_id, album_type))
+
+
+def _chosen_types(fixture):
+    """Each chosen type with whether it still names its user and time, and what the album shows."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return [tuple(row.values()) for row in connection.execute(
+            "select choices.album_id, choices.album_type, choices.chosen_by is not null"
+            " and choices.chosen_at = '2026-01-02T03:04:05Z' as kept, types.album_type as shown, types.source"
+            " from library.local_album_type_choices choices left join library.local_album_types types using (album_id)"
+            " order by choices.album_id").fetchall()]
+
+
+def _rename_outside_the_app(fixture, entries, album):
+    """The files come back with another album tag: they move to a row of their own."""
+    fixture.seed(*[{**entry, "album": album} for entry in entries])
+
+
+_RENAMES = pytest.mark.parametrize("rename", [_edit_album_tag, _rename_outside_the_app])
+
+
+@_RENAMES
+def test_live_a_renamed_album_keeps_the_type_the_user_chose(watcher_repair_inventory, rename):
+    fixture = watcher_repair_inventory
+    renamed = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(*renamed)
+    source_id = _album_id(fixture, "Quiet Harbour")
+    _choose_type(fixture, source_id, "demo")
+
+    rename(fixture, renamed, "Paper Harbour")
+
+    assert [album["track_count"] for album in _albums(fixture)] == [2]
+    assert _chosen_types(fixture) == [(_album_id(fixture, "Paper Harbour"), "demo", True, "demo", "user")]
+
+
+def test_live_edit_tags_joining_an_album_takes_its_chosen_type_along_unless_the_other_has_one(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    first = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    second = _two_track_album(fixture, "Copper Field", "Copper Field")
+    fixture.seed(*first, *second, *_two_track_album(fixture, "Lantern Field", "Lantern Field"))
+    successor_id = _album_id(fixture, "Lantern Field")
+    _choose_type(fixture, _album_id(fixture, "Quiet Harbour"), "demo")
+    _choose_type(fixture, _album_id(fixture, "Copper Field"), "live")
+
+    _edit_album_tag(fixture, first, "Lantern Field")
+    assert (successor_id, "demo", True, "demo", "user") in _chosen_types(fixture)
+
+    _edit_album_tag(fixture, second, "Lantern Field")
+    assert _chosen_types(fixture) == [(successor_id, "demo", True, "demo", "user")]
+
+
+def test_live_a_joined_album_s_chosen_type_does_not_replace_the_type_a_source_gave_the_other(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    joined = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(*joined, *_two_track_album(fixture, "Lantern Field", "Lantern Field"))
+    successor_id = _album_id(fixture, "Lantern Field")
+    _choose_type(fixture, _album_id(fixture, "Quiet Harbour"), "demo")
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, primary_type, refreshed_at)"
+                           " values ('00000000-0000-4000-8000-0000000000a6', 'Lantern Field', 'EP', now())")
+        connection.execute("insert into library.local_album_musicbrainz_releases (library_id, album_key, state,"
+                           " release_group_mbid, matcher_version, observed_at) select library_id, album_key,"
+                           " 'release_group', '00000000-0000-4000-8000-0000000000a6', 4, now()"
+                           " from library.local_albums where id = %s", (successor_id,))
+
+    _edit_album_tag(fixture, joined, "Lantern Field")
+
+    assert _chosen_types(fixture) == []
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute("select album_type, source from library.local_album_types where album_id = %s",
+                                  (successor_id,)).fetchone() == {"album_type": "ep", "source": "musicbrainz"}
+
+
+def _place_in_a_subsection(fixture, album_id):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("insert into library.artist_section_layouts (library_id, local_artist_id, revision)"
+                           " select library_id, artist_id, 1 from library.local_albums where id = %s", (album_id,))
+        connection.execute("""
+            with section as (
+              insert into library.artist_subsections (library_id, local_artist_id, parent_section, name)
+              select library_id, artist_id, 'demo', 'Tapes' from library.local_albums where id = %s
+              returning library_id, local_artist_id, id)
+            insert into library.artist_subsection_albums (library_id, local_artist_id, release_key, subsection_id)
+            select library_id, local_artist_id, 'album:' || %s, id from section""", (album_id, album_id))
+
+
+def _placed(fixture):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        return {row["release_key"] for row in connection.execute(
+            "select release_key from library.artist_subsection_albums").fetchall()}
+
+
+@_RENAMES
+def test_live_a_renamed_album_without_a_release_keeps_its_place_in_a_subsection(watcher_repair_inventory, rename):
+    """Its place names its own row; that of an album with a release names the release."""
+    fixture = watcher_repair_inventory
+    renamed = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(*renamed)
+    source_id = _album_id(fixture, "Quiet Harbour")
+    _choose_type(fixture, source_id, "demo")
+    _place_in_a_subsection(fixture, source_id)
+
+    rename(fixture, renamed, "Paper Harbour")
+
+    assert _placed(fixture) == {f"album:{_album_id(fixture, 'Paper Harbour')}"}
+
+
+def test_live_each_part_of_a_split_album_keeps_its_chosen_type_and_its_place_in_a_subsection(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    first, second = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")
+    fixture.seed(first, second)
+    source_id = _album_id(fixture, "Quiet Harbour")
+    _choose_type(fixture, source_id, "demo")
+    _place_in_a_subsection(fixture, source_id)
+
+    fixture.seed({**first, "album": "Lantern Field"}, {**second, "album": "Paper Comet"})
+
+    parts = [_album_id(fixture, title) for title in ("Lantern Field", "Paper Comet")]
+    assert source_id not in {album["id"] for album in _albums(fixture)}
+    assert _chosen_types(fixture) == [(part, "demo", True, "demo", "user") for part in sorted(parts)]
+    assert _placed(fixture) == {f"album:{part}" for part in parts}
+
+
 def test_live_edit_tags_blanking_an_album_tag_retires_the_emptied_row(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     blanked = _two_track_album(fixture, "Quiet Harbour", "Quiet Harbour")

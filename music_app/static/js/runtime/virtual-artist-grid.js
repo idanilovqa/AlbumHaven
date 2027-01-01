@@ -1195,15 +1195,18 @@ class VirtualArtistGrid {
     mountedSections.forEach((node, key) => {
       const section = this.pinchSection(preview, key);
       if (!section || section.kind === 'label') return;
-      const featured = section.blocksData.find(block => block.kind === 'subheading');
-      if (featured && !node.querySelector('.artist-subsection-label')) {
-        const labelSection = { ...section, blocksData: [featured], blockOffsets: [0],
+      const mountedHeadings = new Set([...node.querySelectorAll('.artist-subsection-label')].map(label => label.dataset.heading));
+      section.blocksData.forEach(block => {
+        if (block.kind !== 'subheading' || mountedHeadings.has(String(block.heading))) return;
+        const positions = endpoints.map((layout, column) => layout.sections.get(key).labels[block.heading] - offsets[column]);
+        if (Math.min(...positions) > maxY || Math.max(...positions) + this.subsectionLabelHeight < minY) return;
+        const labelSection = { ...section, blocksData: [block], blockOffsets: [0],
           blockHeights: [this.subsectionLabelHeight], blocksHeight: this.subsectionLabelHeight };
         const label = this.createRenderedSectionNode({ key,
           html: this.renderSection(labelSection, 0, this.totalHeight) }).querySelector('.artist-subsection-label');
         node.querySelector('.artist-rows').appendChild(label);
         preview.added.push(label);
-      }
+      });
       this.setPinchStyle(node, { display: 'contents' });
       node.querySelectorAll('.artist-rows, .album-row').forEach(row => this.setPinchStyle(row, { display: 'contents' }));
       node.querySelectorAll('.artist-rows-spacer').forEach(spacer => this.setPinchStyle(spacer, { display: 'none' }));
@@ -1353,7 +1356,8 @@ class VirtualArtistGrid {
         this.placePinchBlock(preview, header, mix(first.top, second.top) + (first.inset || 0) + shift, width,
           { foldsTopMargin: section.kind === 'label' });
       }
-      node.querySelectorAll('.artist-subsection-label').forEach((label, index) => {
+      node.querySelectorAll('.artist-subsection-label').forEach(label => {
+        const index = Number(label.dataset.heading);
         this.placePinchBlock(preview, label, mix(first.labels[index], second.labels[index]) + shift, width);
       });
     });
@@ -2297,37 +2301,55 @@ class VirtualArtistGrid {
         // A split release belongs to each of its equally main artists, never under Featured On.
         const isFeaturedOnly = (album) => album?.artist_relationship === 'featured'
           && !(typeof isGallerySplitAlbum === 'function' && isGallerySplitAlbum(album));
-        const ownedAlbums = uniqueAlbums.filter((album) => !isFeaturedOnly(album));
-        const featuredAlbums = uniqueAlbums.filter(isFeaturedOnly);
+        const sectioned = showsGalleryAlbumSections(state?.view);
+        const orderedAlbums = sectioned ? galleryAlbumsByShownYear(uniqueAlbums) : uniqueAlbums;
+        const ownedAlbums = orderedAlbums.filter((album) => !isFeaturedOnly(album));
+        const featuredAlbums = orderedAlbums.filter(isFeaturedOnly);
         // Separate: split albums leave the artist's own rows for one section per release type.
         const splitAlbums = state?.gallery?.mainState?.splitAlbums === 'separate'
           ? ownedAlbums.filter((album) => isGallerySplitAlbum(album)) : [];
         const artistAlbums = splitAlbums.length ? ownedAlbums.filter((album) => !splitAlbums.includes(album)) : ownedAlbums;
     const blocks = [];
+        let headings = 0;
+        const appendHeading = (title, count, extra = {}) => {
+            blocks.push({ kind: 'subheading', title, count, heading: headings, ...extra });
+            headings += 1;
+        };
         const appendRows = (rowAlbums) => {
             for (let start = 0; start < rowAlbums.length; start += columns) {
                 blocks.push({ kind: 'row', albums: rowAlbums.slice(start, start + columns) });
             }
         };
-        // With split sections present, the artist's own releases are labelled by type too ("Studio Albums").
-        if (splitAlbums.length) {
-            GALLERY_RELEASE_TYPES.forEach((type) => {
-                const typedAlbums = artistAlbums.filter((album) => classifyGalleryReleaseType(album) === type);
-                if (!typedAlbums.length) return;
-                blocks.push({ kind: 'subheading', title: GALLERY_RELEASE_TYPE_SECTION_TITLES[type], count: typedAlbums.length });
-                appendRows(typedAlbums);
+        // An artist's page, and any artist with split sections, lists the artist's own releases by section.
+        const albumSections = sectioned || splitAlbums.length
+          ? groupGalleryAlbumsBySection(artistAlbums, sectioned ? galleryArtistSections(state.view) : null) : [];
+        if (splitAlbums.length || albumSections.length > 1 || albumSections[0]?.subsections.length) {
+            albumSections.forEach(({ title, albums: ownAlbums, subsections }) => {
+                appendHeading(title, subsections.reduce((total, subsection) => total + subsection.albums.length, ownAlbums.length));
+                appendRows(ownAlbums);
+                subsections.forEach((subsection) => {
+                    appendHeading(subsection.title, subsection.albums.length, { nested: true });
+                    appendRows(subsection.albums);
+                });
             });
         } else {
             appendRows(artistAlbums);
         }
-        GALLERY_RELEASE_TYPES.forEach((type) => {
-            const typedSplits = splitAlbums.filter((album) => classifyGalleryReleaseType(album) === type);
+        // A split with a type of its own (a live split) is under that type; every other one is under one heading.
+        const plainSplitTypes = ['', 'split', 'unknown'];
+        GALLERY_ALBUM_TYPES.forEach(({ key, label }) => {
+            const typedSplits = plainSplitTypes.includes(key) ? [] : splitAlbums.filter((album) => galleryAlbumType(album) === key);
             if (!typedSplits.length) return;
-            blocks.push({ kind: 'subheading', title: `${GALLERY_RELEASE_TYPE_LABELS[type]} Split`, count: typedSplits.length });
+            appendHeading(`${label} Split`, typedSplits.length);
             appendRows(typedSplits);
         });
+        const plainSplits = splitAlbums.filter((album) => plainSplitTypes.includes(galleryAlbumType(album)));
+        if (plainSplits.length) {
+            appendHeading('Split Albums', plainSplits.length);
+            appendRows(plainSplits);
+        }
         if (featuredAlbums.length) {
-            blocks.push({ kind: 'subheading', title: 'Featured On', count: featuredAlbums.length });
+            appendHeading('Featured On', featuredAlbums.length);
             appendRows(featuredAlbums);
         }
     return blocks.length ? blocks : [];
@@ -4061,7 +4083,7 @@ class VirtualArtistGrid {
       if (block.kind === 'subheading') {
                 const count = Math.max(0, Number(block.count || 0));
                 const countLabel = `${count} ${count === 1 ? 'album' : 'albums'}`;
-                return `<div class="artist-subsection-label"><span class="artist-subsection-title">${escapeHtml(block.title || 'Non-Album Tracks')}</span><span class="gallery-divider__line" aria-hidden="true"></span><span class="artist-subsection-count">${escapeHtml(countLabel)}</span></div>`;
+                return `<div class="artist-subsection-label${block.nested ? ' artist-subsection-label--nested' : ''}" data-heading="${block.heading || 0}"><span class="artist-subsection-title">${escapeHtml(block.title || 'Non-Album Tracks')}</span><span class="gallery-divider__line" aria-hidden="true"></span><span class="artist-subsection-count">${escapeHtml(countLabel)}</span></div>`;
       }
       const blockTop = Number(section.top || 0) + Number(section.blockOffsets?.[blockIndex] || 0);
       const blockBottom = blockTop + Number(section.blockHeights?.[blockIndex] || 0);

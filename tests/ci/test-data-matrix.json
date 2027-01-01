@@ -464,6 +464,441 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the menu filters an artist page by type, and its sections keep release order",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-menu-filters-an-artist-page-by-type"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the page's sections and the editor's lanes are in the order of the years the albums show, not of their tags",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-page-s-sections-and-the-editor-s"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "a mouse drag marks only the lanes of the album's own section, and Save puts it in the gallery",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-mouse-drag-marks-only-the-lanes-of"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "by keyboard: a subsection is made, named, filled and deleted; Escape keeps unsaved changes",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "by-keyboard-a-subsection-is-made-named-filled"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "a conflict keeps the changes, and puts them on the newest version when asked",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-conflict-keeps-the-changes-and-puts-them"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "Escape cancels a drag and nothing else, and closing the dialog under a drag leaves nothing behind",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "escape-cancels-a-drag-and-nothing-else-and"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "nothing changes while a save runs, and a refused album stays while the other changes wait",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "nothing-changes-while-a-save-runs-and-a"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "another artist opened from the same page never takes this artist's subsections",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "another-artist-opened-from-the-same-page-never"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "a zoom keeps every section heading above its own albums",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-zoom-keeps-every-section-heading-above-its"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "Artist Family albums can be left out, and an album whose type changed is in its new section with nothing asked",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-family-albums-can-be-left-out-and"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "Fix gives an unknown album its type, which moves it to that section of the gallery, and takes it back",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "fix-gives-an-unknown-album-its-type-which"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the menu has no Unknown type and no Fix on a page without an unknown album or a chosen type",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-menu-has-no-unknown-type-and-no"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "Customize heads each section as the gallery does, with its album count and Add subsection on one line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "customize-heads-each-section-as-the-gallery-does-with"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "a type turned on again that the page does not hold leaves the menu, and the focus stays in it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-type-turned-on-again-that-the-page-does"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "touch › a finger holds a card to move it; a swipe scrolls and moves nothing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "touch-a-finger-holds-a-card-to-move"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "touch › on a phone a subsection is added, a swipe only scrolls, and albums go in by a held drag and by the menu",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "touch-on-a-phone-a-subsection-is-added"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the X and a press outside keep unsaved changes, and dropping them after a conflict shows the newest version",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-x-and-a-press-outside-keep-unsaved"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "an album moved into a long lane is shown and focused there, past the first page of cards",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-moved-into-a-long-lane-is"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "in Fix every type is a full section, an empty one its heading alone, and a drop moves one card and nothing else",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "in-fix-every-type-is-a-full-section"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "a Move menu longer than the screen scrolls inside itself and stays open",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-move-menu-longer-than-the-screen-scrolls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "touch › in Fix on a phone the albums without a type have one heading",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "touch-in-fix-on-a-phone-the-albums"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the editor restyles no shared control",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-editor-restyles-no-shared-control"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "an artist found by a search has its sections, Customize and its types, other found artists stay out of the editor",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-artist-found-by-a-search-has"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the Album types menu draws a line only between two groups that show something (PC, dark)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-album-types-menu-draws-a-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the Album types menu draws a line only between two groups that show something (PC, light)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-album-types-menu-draws-a-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the Album types menu draws a line only between two groups that show something (phone, dark)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-album-types-menu-draws-a-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "the Album types menu draws a line only between two groups that show something (phone, light)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-album-types-menu-draws-a-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "one album listed outside the gallery gets its type in the same editor, which holds that album alone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "one-album-listed-outside-the-gallery"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/gallerySectionEditor.spec.js",
+    "case": "a lane of hundreds of albums mounts a page of cards at a time",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-lane-of-hundreds-of-albums-mounts-a"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/galleryViewCluster.spec.js",
     "case": "Gallery album view buttons unfold into the view choices and fold back on a choice",
     "profile": null,
@@ -104199,6 +104634,36 @@
         "process": "shared"
       }
     }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/artistSectionsFromSearch.functional.spec.js",
+    "case": "FTC-SECTIONS-SEARCH-001 an artist reached through the search box has its section headings, Customize and its Boxset type",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "sections-from-search",
+    "databaseScenarios": [
+      "settings:owned-new-arrivals-root"
+    ],
+    "filesystemScenarios": [
+      "media-copy:settings-root-picker-sections-from-search"
+    ],
+    "expectedContracts": [
+      "artist-found-by-search-has-section-headings",
+      "no-section-heading-with-no-albums",
+      "artist-found-by-search-has-customize",
+      "artist-found-by-search-has-its-boxset-type"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:sections-from-search",
+      "filesystemCopy": "settings-root-picker-fixture/Sections from search"
+    },
+    "ownerApproval": "approved"
   },
   {
     "config": "playwright.config.js",

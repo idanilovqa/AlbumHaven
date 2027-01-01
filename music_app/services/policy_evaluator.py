@@ -17,7 +17,9 @@ _PRIMARY_OWNER_ACTIONS = frozenset({
     "catalogue.enrichment.request",
     "library.metadata_matches.review",
 })
-_LIBRARY_OWNER_OR_ADMINISTRATOR_ACTIONS = frozenset({"library.album_identity.edit"})
+_LIBRARY_OWNER_OR_ADMINISTRATOR_ACTIONS = frozenset({
+    "library.album_identity.edit", "library.artist_subsections.manage",
+})
 
 
 @dataclass(frozen=True, slots=True)

@@ -807,6 +807,50 @@
       ],
       "account": "created_by_account_id"
     },
+    "library.local_album_type_choices": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ],
+      "account": "chosen_by"
+    },
+    "library.local_album_types": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.artist_section_layouts": {
+      "owner": [
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ],
+      "account": "updated_by"
+    },
+    "library.artist_subsection_albums": {
+      "owner": [
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ],
+      "account": "assigned_by"
+    },
+    "library.artist_subsections": {
+      "owner": [
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ],
+      "account": "created_by"
+    },
     "library.local_albums": {
       "owner": [
         [

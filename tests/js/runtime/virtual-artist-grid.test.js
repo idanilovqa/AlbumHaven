@@ -216,6 +216,7 @@ const galleryMainComponentsPath = path.join(__dirname, '..', '..', '..', 'music_
 const galleryMainComponentsSource = fs.readFileSync(galleryMainComponentsPath, 'utf8');
 const galleryCardPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-card-component.js');
 const galleryCardSource = fs.readFileSync(galleryCardPath, 'utf8');
+const galleryAlbumTypesPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-album-types.js');
 const galleryMainStatePath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-main-state.js');
 const galleryMainStateSource = fs.readFileSync(galleryMainStatePath, 'utf8');
 const galleryMainInteractionsPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-main-interactions.js');
@@ -677,6 +678,7 @@ function createRuntimeContext() {
   vm.runInContext(albumArtboxSource, context, { filename: albumArtboxPath });
   vm.runInContext(galleryMainComponentsSource, context, { filename: galleryMainComponentsPath });
   vm.runInContext(galleryCardSource, context, { filename: galleryCardPath });
+  vm.runInContext(fs.readFileSync(galleryAlbumTypesPath, 'utf8'), context, { filename: galleryAlbumTypesPath });
   vm.runInContext(galleryMainStateSource, context, { filename: galleryMainStatePath });
   vm.runInContext(galleryMainInteractionsSource, context, { filename: galleryMainInteractionsPath });
   vm.runInContext(helperSource, context, { filename: helperPath });
@@ -4458,6 +4460,7 @@ test('canonical same-artist reconciliation retains mounted cards without an opti
     album_artist: artist,
     key: `${artist}-${index}`,
     name,
+    year: 1990 + index,
     tracks: [],
   });
   const partnerAlbums = Array.from(
@@ -6926,7 +6929,7 @@ test('artist blocks place owned albums before a counted Featured On subsection',
     });
     assert.deepEqual(JSON.parse(JSON.stringify(blocks)), [
         { kind: 'row', albums: [legacyOwned, explicitOwned] },
-        { kind: 'subheading', title: 'Featured On', count: 1 },
+        { kind: 'subheading', title: 'Featured On', count: 1, heading: 0 },
         { kind: 'row', albums: [featured] },
     ]);
 });
@@ -6942,7 +6945,7 @@ test('a split release stays in the main discography instead of Featured On (Jord
     const blocks = virtualGrid.getBlocksForSection({ group: { albums: [owned, split, guest] } });
     assert.deepEqual(JSON.parse(JSON.stringify(blocks)), [
         { kind: 'row', albums: [owned, split] },
-        { kind: 'subheading', title: 'Featured On', count: 1 },
+        { kind: 'subheading', title: 'Featured On', count: 1, heading: 0 },
         { kind: 'row', albums: [guest] },
     ]);
 });
@@ -6951,28 +6954,41 @@ test('Separate Split Albums gives each release type its own split section before
     const { context } = createRuntimeContext();
     const virtualGrid = vm.runInContext('virtualGrid', context);
     virtualGrid.columns = 3;
-    const owned = { key: 'jordsjo::nattfiolen', name: 'Nattfiolen', release_type: 'Album', artist_relationship: 'owned' };
-    const studioSplit = { key: 'jordsjo / breidablik::kontraster', name: 'Kontraster', release_type: 'Album', artist_relationship: 'featured', is_split_album: true };
-    const compilationSplit = { key: 'jordsjo / breidablik::collected', name: 'Collected split', release_type: 'Compilation', artist_relationship: 'owned', is_split_album: true };
+    const owned = { key: 'jordsjo::nattfiolen', name: 'Nattfiolen', type_key: 'studio', artist_relationship: 'owned' };
+    const studioSplit = { key: 'jordsjo / breidablik::kontraster', name: 'Kontraster', type_key: 'studio', artist_relationship: 'featured', is_split_album: true };
+    const compilationSplit = { key: 'jordsjo / breidablik::collected', name: 'Collected split', type_key: 'compilation', artist_relationship: 'owned', is_split_album: true };
     const guest = { key: 'va::guest', name: 'Guest spot', artist_relationship: 'featured' };
     const section = { group: { albums: [compilationSplit, owned, studioSplit, guest] } };
     context.state.gallery.mainState = { ...context.state.gallery.mainState, splitAlbums: 'separate' };
     assert.deepEqual(JSON.parse(JSON.stringify(virtualGrid.getBlocksForSection(section))), [
-        { kind: 'subheading', title: 'Studio Albums', count: 1 },
+        { kind: 'subheading', title: 'Studio Albums', count: 1, heading: 0 },
         { kind: 'row', albums: [owned] },
-        { kind: 'subheading', title: 'Studio Split', count: 1 },
+        { kind: 'subheading', title: 'Studio Split', count: 1, heading: 1 },
         { kind: 'row', albums: [studioSplit] },
-        { kind: 'subheading', title: 'Compilation Split', count: 1 },
+        { kind: 'subheading', title: 'Compilation Split', count: 1, heading: 2 },
         { kind: 'row', albums: [compilationSplit] },
-        { kind: 'subheading', title: 'Featured On', count: 1 },
+        { kind: 'subheading', title: 'Featured On', count: 1, heading: 3 },
         { kind: 'row', albums: [guest] },
     ]);
     context.state.gallery.mainState = { ...context.state.gallery.mainState, splitAlbums: 'show' };
     assert.deepEqual(JSON.parse(JSON.stringify(virtualGrid.getBlocksForSection(section))), [
         { kind: 'row', albums: [compilationSplit, owned, studioSplit] },
-        { kind: 'subheading', title: 'Featured On', count: 1 },
+        { kind: 'subheading', title: 'Featured On', count: 1, heading: 0 },
         { kind: 'row', albums: [guest] },
     ]);
+});
+
+test('an artist page orders its albums by the year they show; other lists keep the order they came in', () => {
+    const { context } = createRuntimeContext();
+    const virtualGrid = vm.runInContext('virtualGrid', context);
+    virtualGrid.columns = 6;
+    const album = (key, year, display_year) => ({ key, name: key, year, display_year, type_key: 'studio', artist_relationship: 'owned' });
+    const albums = [album('retagged', 1980, '1996'), album('b-same', 1990), album('a-same', 1995, '1990'), album('reissue', 2009, '1974'), album('undated', '')];
+    const order = () => virtualGrid.getBlocksForSection({ group: { albums } }).flatMap((block) => (block.albums || []).map((item) => item.key));
+    context.state.view.selected_artist = 'Lantern Choir';
+    assert.deepEqual([...order()], ['reissue', 'a-same', 'b-same', 'retagged', 'undated']);
+    context.state.view.selected_artist = '';
+    assert.deepEqual([...order()], albums.map((item) => item.key));
 });
 
 test('selected Hans Zimmer keeps joint owners and one chronological Featured On section', () => {
@@ -6992,7 +7008,7 @@ test('selected Hans Zimmer keeps joint owners and one chronological Featured On 
   const blocks = groups.flatMap(group => virtualGrid.getBlocksForSection({ group }));
   assert.deepEqual(JSON.parse(JSON.stringify(blocks)), [
     { kind: 'row', albums: [score, joint] },
-    { kind: 'subheading', title: 'Featured On', count: 2 },
+    { kind: 'subheading', title: 'Featured On', count: 2, heading: 0 },
     { kind: 'row', albums: [earlier, later] },
   ]);
   assert.equal(joint.album_artist, 'Bryan Adams / Hans Zimmer');
@@ -7009,7 +7025,7 @@ test('artist blocks render a Featured On subsection for a featured-only artist',
     assert.deepEqual(JSON.parse(JSON.stringify(
         virtualGrid.getBlocksForSection({ group: { albums } }),
     )), [
-        { kind: 'subheading', title: 'Featured On', count: 2 },
+        { kind: 'subheading', title: 'Featured On', count: 2, heading: 0 },
         { kind: 'row', albums },
     ]);
 });
@@ -9341,6 +9357,23 @@ test('a resize at the top of the gallery renders its new layout once, and furthe
     'render',
     'stabilize:visible-release',
   ]);
+});
+
+test('Separate Split Albums puts splits typed split, unknown or not at all under one Split Albums heading', () => {
+    const { context } = createRuntimeContext();
+    const virtualGrid = vm.runInContext('virtualGrid', context);
+    virtualGrid.columns = 3;
+    const split = (name, type_key) => ({ key: `lantern choir / paper lanterns::${name}`, name, artist_relationship: 'owned', is_split_album: true, ...(type_key ? { type_key } : {}) });
+    const owned = { key: 'lantern choir::harbour', name: 'Harbour', type_key: 'studio', artist_relationship: 'owned' };
+    const typed = split('Typed', 'split');
+    const unknown = split('Unknown', 'unknown');
+    const waiting = split('Waiting');
+    const live = split('Live one', 'live');
+    context.state.gallery.mainState = { ...context.state.gallery.mainState, splitAlbums: 'separate' };
+    const blocks = JSON.parse(JSON.stringify(virtualGrid.getBlocksForSection({ group: { albums: [owned, typed, unknown, waiting, live] } })));
+    assert.deepEqual(blocks.filter((block) => block.kind === 'subheading').map((block) => [block.title, block.count]),
+        [['Studio Albums', 1], ['Live Split', 1], ['Split Albums', 3]]);
+    assert.deepEqual(blocks.at(-1).albums.map((album) => album.name), ['Typed', 'Unknown', 'Waiting']);
 });
 
 test('gallery cards name an edition only beside another edition of the album, and two editions stay two cards', () => {

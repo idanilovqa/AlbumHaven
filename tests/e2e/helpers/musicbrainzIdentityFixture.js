@@ -323,8 +323,8 @@ export async function createMusicBrainzIdentityFixture() {
     /** MusicBrainz has the album, with no edition of it decided: its release group alone. */
     async releaseGroupDecision(artist, albumKey, { group, title, artistMbid }) {
       await sql(`begin;
-        insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)
-          values ('${group}', ${literal(title)}, now()) on conflict (mbid) do nothing;
+        insert into integration.musicbrainz_release_groups (mbid, title, primary_type, refreshed_at)
+          values ('${group}', ${literal(title)}, 'Album', now()) on conflict (mbid) do nothing;
         insert into library.local_album_musicbrainz_releases (library_id, album_key, state, artist_mbid,
             release_group_mbid, decision_source, matcher_version, observed_at)
           values (${artist.library}, ${literal(albumKey)}, 'release_group', '${artistMbid}', '${group}', 'automatic',

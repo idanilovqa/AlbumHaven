@@ -3560,6 +3560,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/artistSectionsFromSearch.functional.spec.js",
+      "case": "FTC-SECTIONS-SEARCH-001 an artist reached through the search box has its section headings, Customize and its Boxset type",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/startupProgressColdLoad.functional.spec.js",
       "case": "FTC-GALLERY-STARTUP-007 desktop sign-in progress never restarts and keeps a visible advancing bar",
       "area": "gallery-search",

@@ -25,6 +25,7 @@ from music_app.routes.appearance_asgi import load_appearance_context
 from music_app.services.artist_labels import attach_artist_labels
 from music_app.services.foreground_requests import mark_request_step
 from music_app.services.client_layout_preferences import request_client_profile, saved_gallery_categories
+from music_app.services.album_types_postgres import project_album_types
 from music_app.services.app_logging import log_app_message
 from music_app.services.auth_session_csrf import issue_session_csrf
 from music_app.services.covers import (
@@ -669,6 +670,7 @@ def _build_postgres_root_startup_view(
                 view.pop("gallery_projection_pending")
             return view, None, round((time.perf_counter() - payload_started_at) * 1000, 2)
     initial_view = build_initial_view_preview(payload)
+    project_album_types(config, initial_view)
     preview_sidebar = [
         dict(item)
         for item in list(initial_view.get("artists_sidebar") or [])
@@ -750,6 +752,7 @@ def _build_postgres_selected_artist_startup_view(
                     ),
                 }]
     initial_view = build_initial_view_preview(payload)
+    project_album_types(config, initial_view)
     payload_elapsed_ms = round((time.perf_counter() - payload_started_at) * 1000, 2)
     return initial_view, payload_elapsed_ms
 

@@ -698,8 +698,13 @@ function buildGalleryUnreachableHtml(detail) {
   return `<div class="gallery-unreachable" data-gallery-unreachable>${buildOfflineNoticeHtml({ variant: 'message', title: serverUnreachableTitle(), message: detail })}</div>`;
 }
 
+// A heading over nothing says no number.
+function galleryDividerCount(count) {
+  return count ? galleryMainPlural(count, 'album') : '';
+}
+
 function buildGalleryDividerHtml(config = {}) {
-  return `<div class="gallery-divider"><span>${escapeHtml(config.label || 'Family')}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(config.albumCount, 'album'))}</span></div>`;
+  return `<div class="gallery-divider"><span>${escapeHtml(config.label || 'Family')}</span><span class="gallery-divider__line"></span><span data-gallery-divider-count>${escapeHtml(galleryDividerCount(config.albumCount))}</span></div>`;
 }
 
 // Every series has an i, as every artist does: its MusicBrainz facts, and its Wikipedia

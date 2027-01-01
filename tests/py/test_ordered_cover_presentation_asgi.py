@@ -65,6 +65,8 @@ def api(monkeypatch, tmp_path):
     # Applied MusicBrainz corrections are their own keyed Postgres read (test_musicbrainz_corrections* cover them);
     # these albums have none.
     monkeypatch.setattr(read_routes, "project_correction_display", lambda config, payload, **kwargs: payload)
+    # Album types and custom subsections are their own keyed Postgres read (test_album_types_postgres covers them).
+    monkeypatch.setattr(read_routes, "project_album_types", lambda config, payload: payload)
     # Main's extra artboxes are their own Postgres read; this album has none.
     from music_app.services.album_additional_artworks_postgres import AlbumAdditionalArtworkRepository
     monkeypatch.setattr(AlbumAdditionalArtworkRepository, "list_for_album", lambda self, **kwargs: [])

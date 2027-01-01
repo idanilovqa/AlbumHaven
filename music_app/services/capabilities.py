@@ -121,6 +121,8 @@ ROLE_PRESETS = MappingProxyType({
 # policy also admits administrators, unlike that key's routes.
 ACTION_GRANT_ALIASES = MappingProxyType({
     "library.album_identity.edit": frozenset({"library.metadata_matches.review"}),
+    # Likewise an artist's custom sections and album types: the library's owner and its administrators edit them.
+    "library.artist_subsections.manage": frozenset({"library.metadata_matches.review", "capability.admin"}),
     "library.artwork.read": frozenset({"library.media.read", "library.browse.read"}),
     "library.covers.upload": frozenset({"library.covers.write"}),
     "library.covers.link": frozenset({"library.covers.write"}),
@@ -190,6 +192,10 @@ TV_DENIED_COVER_ACTIONS = frozenset({
     "library.covers.delete", "library.covers.fetch", "library.covers.fetch.cancel",
 })
 
+# Refused to the phone app's page and allowed in a phone's browser. Both are the "mobile" surface, so the request
+# decides (policy_asgi).
+PHONE_APP_DENIED_ACTIONS = frozenset({"library.artist_subsections.manage"})
+
 
 def client_allows_action(action: str, surface: str, *, administrator: bool) -> bool:
     """Availability and client limits narrow durable authority, including owners."""
@@ -206,6 +212,10 @@ def client_allows_action(action: str, surface: str, *, administrator: bool) -> b
     if surface == "tv" and action in TV_DENIED_COVER_ACTIONS:
         return False
     if surface == "tv" and action == "library.album_identity.edit":
+        return False
+    # The section editor is the web page's, in a phone's browser too; a TV shows its layout without editing it,
+    # and so does the phone app (PHONE_APP_DENIED_ACTIONS).
+    if surface == "tv" and action == "library.artist_subsections.manage":
         return False
     # Moving files is the owner preset's alone, on the web and the desktop alike; editing on the web needs administrator.
     if surface in {"private_web", "cloud_web"} and "edit" in capabilities and not administrator:

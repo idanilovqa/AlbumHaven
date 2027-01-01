@@ -118,9 +118,15 @@
 #gallery-sources-menu .gallery-switch:focus-visible .gallery-switch__track { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-play, #55c7ff)); outline-offset: 2px; }
 .gallery-type-choice > span { width: 17px; height: 17px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 5px; color: transparent; }
 .gallery-type-choice[aria-pressed="true"] > span { border-color: var(--appearance-play, #4bc173); background: var(--appearance-play, #4bc173); color: white; }
+/* "Unknown type" and its Fix button share one line, as do the types the user chose and Change. */
+.gallery-type-row { display: flex; align-items: center; gap: 6px; padding-right: 8px; }
+.gallery-type-row > .gallery-type-choice { flex: 1 1 auto; width: auto; min-width: 0; }
+.gallery-type-row__name { flex: 1 1 auto; display: flex; align-items: center; min-width: 0; min-height: 40px; padding: 0 8px; }
 .gallery-type-choice[disabled] { opacity: .55; cursor: default; }
 .gallery-type-choice[disabled]:hover { background: transparent; outline: 0; }
-.gallery-menu-divider { height: 1px; margin: 5px 8px; background: var(--border); }
+/* A menu's groups: a line parts two groups that both show something, so no line is ever first, last or doubled. */
+.gallery-menu-group:not(:has(> :not([hidden]))) { display: none; }
+.gallery-menu-group:has(> :not([hidden])) ~ .gallery-menu-group:has(> :not([hidden]))::before { content: ""; display: block; height: 1px; margin: 5px 8px; background: var(--border); }
 .gallery-menu-action.ui-button { justify-content: flex-start; }
 .gallery-anchored-menu .gallery-menu-action.ui-button {
   border-color: transparent;

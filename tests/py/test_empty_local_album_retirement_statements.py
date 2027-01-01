@@ -5,7 +5,8 @@ import re
 import pytest
 
 from music_app.services import emptied_album_choices
-from music_app.services.empty_local_album_retirement import CARRIED_TABLES, CarriedTable, retire_vacated_local_albums
+from music_app.services.empty_local_album_retirement import (
+    _CARRY_SQL, CARRIED_TABLES, CarriedTable, retire_vacated_local_albums)
 from music_app.services.emptied_album_choices import KINDS
 
 NO_CHOICE = {"id": 41, "successor_key": "owner::next", "successor_artist_id": 7, "holds_rating": False, "holds_carried": False,
@@ -51,11 +52,30 @@ def test_a_retirement_runs_only_the_statements_the_emptied_albums_need(emptied, 
     assert all(statement.startswith(start) for statement, start in zip(rest, expected)), rest
 
 
+@pytest.mark.parametrize("held, expected", [([{"holds_chosen_cover": True}], 4), ([{}], 1), ([], 1)])
+def test_a_caller_that_knows_an_album_was_emptied_saves_the_first_read(held, expected):
+    connection = _Connection(held)
+    del connection.reads[0]
+    retire_vacated_local_albums(connection, [(41, 50)], known_empty=True)
+    assert connection.statements[0].startswith("with emptied as materialized (")
+    assert len(connection.statements) == expected
+
+
+def test_a_place_in_a_subsection_is_held_by_the_album_and_goes_to_each_of_its_successors():
+    connection = _Connection([{}])
+    retire_vacated_local_albums(connection, [(41, 50)])
+    assert "from library.artist_subsection_albums places" in connection.statements[1].split(" as holds_carried")[0]
+    carry = " ".join(_CARRY_SQL.split())
+    assert carry.count("insert into library.artist_subsection_albums") == 1
+    assert carry.count("delete from library.artist_subsection_albums") == 1
+
+
 # Every table a move carries, by name: copied row by row, or moved with its rows' ids. A table added to the carry is
 # added here.
 COPIED = ["app.album_ratings", "app.album_disc_ratings", "library.local_album_artist_identities",
           "library.album_tag_sources", "library.album_page_requests", "library.web_release_pages", "library.web_facts",
-          "library.album_page_copies", "library.album_research_states", "library.genre_gaps"]
+          "library.album_page_copies", "library.album_research_states", "library.genre_gaps",
+          "library.local_album_type_choices"]
 MOVED = ["library.web_facts", "library.web_facts", "library.research_answers", "library.research_steps"]
 
 

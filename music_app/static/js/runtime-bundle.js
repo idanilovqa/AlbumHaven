@@ -1242,6 +1242,16 @@ function rememberReusableSelectedArtistBrowseView(view) {
   cacheState.reusableSelectedArtistBrowseViewOrder = nextOrder;
 }
 
+
+function forgetReusableBrowseViews() {
+  const cacheState = getRelatedFilterCacheState();
+  if (!cacheState) return;
+  cacheState.reusableRootBrowseView = null;
+  cacheState.reusableRootBrowseViewSignature = '';
+  cacheState.reusableSelectedArtistBrowseViews = {};
+  cacheState.reusableSelectedArtistBrowseViewOrder = [];
+}
+
 function getReusableSelectedArtistBrowseView(view) {
   const cacheState = getRelatedFilterCacheState();
   if (!cacheState) return null;
@@ -3430,14 +3440,18 @@ function showAppFormDialog(options = {}) {
   };
 
   const sheet = options.phoneSheet === true && !anchor && Number(window.innerWidth || 0) > 0 && Number(window.innerWidth) <= 900;
+
+  let closing = false;
   const close = value => {
-    if (sheet && typeof runBottomSheetExit === 'function' && runBottomSheetExit(modal, () => finish(value))) return;
+    if (sheet && typeof runBottomSheetExit === 'function' && runBottomSheetExit(modal, () => finish(value))) { closing = true; return; }
     finish(value);
   };
   owner.close = () => finish(null);
+
+  const dismiss = () => { if (options.canDismiss?.() !== false) close(null); };
   const apply = async (event, handler = options.onSubmit) => {
     event?.preventDefault?.();
-    if (submit.disabled || options.mode === 'reading') return;
+    if (submit.disabled || closing || options.mode === 'reading') return;
     submitting = true; syncSubmit(); error.textContent = '';
     try { const result = await handler?.(content); if (activeAppFormDialog === owner) close(result ?? true); }
     catch (failure) { if (activeAppFormDialog === owner) error.textContent = failure.message || 'Unable to apply changes.'; }
@@ -3499,7 +3513,7 @@ function showAppFormDialog(options = {}) {
   listen(cancel, 'click', () => close(null)); listen(submit, 'click', apply);
   if (alternate) listen(alternate, 'click', event => apply(event, options.onAlternate));
   const closeButton = get('close');
-  if (closeButton) listen(closeButton, 'click', () => close(null));
+  if (closeButton) listen(closeButton, 'click', dismiss);
   if (expand) {
     const setExpanded = expanded => {
       modal.classList.toggle('app-form-expanded', expanded);
@@ -3511,14 +3525,14 @@ function showAppFormDialog(options = {}) {
     listen(expand, 'click', () => setExpanded(!modal.classList.contains('app-form-expanded')));
   }
   listen(modal, 'keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(null); return; }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismiss(); return; }
     if (event.key !== 'Tab') return;
     const controls = [expand, get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, alternate, submit].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   });
-  listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) close(null); });
+  listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) dismiss(); });
   options.onMount?.(content, controls);
   (content.querySelectorAll('input, button, textarea, [tabindex="0"]')[0] || cancel).focus();
   return promise;
@@ -7494,8 +7508,13 @@ function buildGalleryUnreachableHtml(detail) {
   return `<div class="gallery-unreachable" data-gallery-unreachable>${buildOfflineNoticeHtml({ variant: 'message', title: serverUnreachableTitle(), message: detail })}</div>`;
 }
 
+
+function galleryDividerCount(count) {
+  return count ? galleryMainPlural(count, 'album') : '';
+}
+
 function buildGalleryDividerHtml(config = {}) {
-  return `<div class="gallery-divider"><span>${escapeHtml(config.label || 'Family')}</span><span class="gallery-divider__line"></span><span>${escapeHtml(galleryMainPlural(config.albumCount, 'album'))}</span></div>`;
+  return `<div class="gallery-divider"><span>${escapeHtml(config.label || 'Family')}</span><span class="gallery-divider__line"></span><span data-gallery-divider-count>${escapeHtml(galleryDividerCount(config.albumCount))}</span></div>`;
 }
 
 
@@ -7612,12 +7631,172 @@ function buildGalleryCardInfoHtml(config = {}) {
 
 // END js/runtime/gallery-main-components.js
 
+// BEGIN js/runtime/gallery-album-types.js
+
+
+
+
+const GALLERY_ALBUM_TYPES = Object.freeze([
+  { key: 'studio', label: 'Studio', section: 'studio_ep', title: 'Studio Albums' },
+  { key: 'ep', label: 'EP', section: 'studio_ep', title: 'EPs' },
+  { key: 'live', label: 'Live', title: 'Live Albums' },
+  { key: 'demo', label: 'Demo', title: 'Demos' },
+  { key: 'compilation', label: 'Compilation', title: 'Compilations' },
+  { key: 'single', label: 'Single', title: 'Singles' },
+  { key: 'boxset', label: 'Boxset', title: 'Boxsets' },
+  { key: 'split', label: 'Split', title: 'Split Albums' },
+  { key: 'soundtrack', label: 'Soundtrack', title: 'Soundtracks' },
+  { key: 'remix', label: 'Remix', title: 'Remixes' },
+  { key: 'dj_mix', label: 'DJ-mix', title: 'DJ-mixes' },
+  { key: 'mixtape_street', label: 'Mixtape/Street', title: 'Mixtapes/Street' },
+  { key: 'spokenword', label: 'Spokenword', title: 'Spokenword' },
+  { key: 'interview', label: 'Interview', title: 'Interviews' },
+  { key: 'audiobook', label: 'Audiobook', title: 'Audiobooks' },
+  { key: 'broadcast', label: 'Broadcast', title: 'Broadcasts' },
+  { key: 'other', label: 'Other', title: 'Other Releases' },
+  { key: 'unknown', label: 'Unknown type', title: 'Unknown Type' },
+]);
+const GALLERY_ALBUM_TYPES_BY_KEY = new Map(GALLERY_ALBUM_TYPES.map((type) => [type.key, type]));
+
+const GALLERY_ALBUM_SECTIONS = Object.freeze([
+  { key: 'studio_ep', title: 'Studio & EP' },
+  ...GALLERY_ALBUM_TYPES.filter((type) => !type.section).map((type) => ({ key: type.key, title: type.title })),
+]);
+
+function galleryAlbumType(album = {}) {
+  return GALLERY_ALBUM_TYPES_BY_KEY.has(album.type_key) ? album.type_key : '';
+}
+
+
+function galleryAlbumTypeLabel(album) {
+  const type = GALLERY_ALBUM_TYPES_BY_KEY.get(album?.type_key);
+  return type && type.key !== 'unknown' ? type.label : '';
+}
+
+function galleryAlbumSection(album = {}) {
+  const type = GALLERY_ALBUM_TYPES_BY_KEY.get(album.type_key);
+  return type ? type.section || type.key : '';
+}
+
+
+
+function compareAlbumsWithinGalleryGroup(left, right, yearOf = (album) => Number(album?.year ?? 9999), titleOf = (album) => album?.name) {
+  const yearCompare = yearOf(left) - yearOf(right);
+  if (yearCompare) return yearCompare;
+  const nameCompare = String(titleOf(left) || '').localeCompare(String(titleOf(right) || ''), undefined, { sensitivity: 'base' });
+  if (nameCompare) return nameCompare;
+  return String(left?.edition || '').localeCompare(String(right?.edition || ''), undefined, { sensitivity: 'base' });
+}
+
+
+
+function galleryAlbumsByShownYear(albums) {
+  const shownYear = (album) => Number(album.display_year || album.year) || 9999;
+  return [...albums].sort((left, right) => compareAlbumsWithinGalleryGroup(left, right, shownYear, galleryAlbumShownTitle));
+}
+function galleryAlbumShownTitle(album) {
+  return album.display_title || album.display_name || album.name;
+}
+
+function galleryAlbumsInGroups(...groupLists) {
+  return groupLists.flatMap((groups) => (Array.isArray(groups) ? groups : [])).flatMap((group) => group?.albums || []);
+}
+
+
+
+
+
+function galleryAlbumTypeRows(albums, hiddenTypes = []) {
+  const listed = new Set([...albums.map(galleryAlbumType), ...hiddenTypes]);
+  listed.delete('split');
+  const rows = GALLERY_ALBUM_TYPES.filter(({ key }) => listed.has(key))
+    .map(({ key, label }) => ({ key, label, selected: !hiddenTypes.includes(key) }));
+  if (!listed.has('unknown') && albums.some((album) => album.type_chosen)) rows.push({ key: 'chosen', label: 'Types you chose' });
+  return rows;
+}
+
+function buildGalleryAlbumTypeRowsHtml(rows) {
+  const withEditor = (name, label, ariaLabel) => `<div class="gallery-type-row">${name}${ButtonComponent.renderButton({
+    label, size: 'small', ariaLabel, attributes: { 'data-gallery-fix-types': '1' },
+  })}</div>`;
+  return rows.map(({ key, label, selected }) => {
+    if (key === 'chosen') return withEditor(`<span class="gallery-type-row__name">${escapeHtml(label)}</span>`, 'Change', 'Change the types you chose');
+    const choice = `<button class="gallery-type-choice" type="button" data-gallery-album-type="${key}" aria-pressed="${selected}"><span aria-hidden="true">✓</span>${escapeHtml(label)}</button>`;
+    return key === 'unknown' ? withEditor(choice, 'Fix', 'Fix unknown types') : choice;
+  }).join('');
+}
+
+
+function syncGalleryAlbumTypeRows(list, albums, hiddenTypes) {
+  const rows = galleryAlbumTypeRows(albums, hiddenTypes);
+  const keys = rows.map((row) => row.key).join(' ');
+  if (list.dataset.galleryAlbumTypeKeys !== keys) {
+    const focused = list.contains(document.activeElement);
+    list.innerHTML = buildGalleryAlbumTypeRowsHtml(rows);
+    list.dataset.galleryAlbumTypeKeys = keys;
+
+    if (focused) list.querySelector('button')?.focus({ preventScroll: true });
+    return;
+  }
+  rows.forEach(({ key, selected }) => list.querySelector(`[data-gallery-album-type="${key}"]`)?.setAttribute('aria-pressed', String(selected)));
+}
+
+
+function galleryArtistSections(view = {}) {
+  const artist = String(view.selected_artist || '').trim();
+  return (Array.isArray(view.artist_sections) ? view.artist_sections : []).find((layout) => layout.artist === artist) || null;
+}
+
+
+function gallerySubsectionOf(album, layout, subsectionsById) {
+  const subsection = subsectionsById.get(layout?.albums?.[album.release_key]);
+  return subsection && subsection.parent === galleryAlbumSection(album) ? subsection : null;
+}
+
+function gallerySubsectionsById(layout) {
+  return new Map((layout?.sections || []).map((section) => [section.id, section]));
+}
+
+
+
+function groupGalleryAlbumsBySection(albums, layout = null) {
+  const subsectionsById = gallerySubsectionsById(layout);
+  const bySection = new Map();
+  albums.forEach((album) => {
+    const key = galleryAlbumSection(album);
+    if (!bySection.has(key)) bySection.set(key, { types: new Set(), albums: [], bySubsection: new Map() });
+    const section = bySection.get(key);
+    section.types.add(album.type_key);
+    const subsection = gallerySubsectionOf(album, layout, subsectionsById);
+    if (!subsection) { section.albums.push(album); return; }
+    if (!section.bySubsection.has(subsection.id)) section.bySubsection.set(subsection.id, []);
+    section.bySubsection.get(subsection.id).push(album);
+  });
+  return [...GALLERY_ALBUM_SECTIONS, { key: '', title: 'Type Not Looked Up Yet' }]
+    .filter(({ key }) => bySection.has(key))
+    .map(({ key, title }) => {
+      const section = bySection.get(key);
+      const only = section.types.size === 1 ? GALLERY_ALBUM_TYPES_BY_KEY.get([...section.types][0]) : null;
+      return {
+        title: only ? only.title : title,
+        albums: section.albums,
+        subsections: (layout?.sections || []).filter(({ id }) => section.bySubsection.has(id))
+          .map(({ id, name }) => ({ title: name, albums: section.bySubsection.get(id) })),
+      };
+    });
+}
+
+
+
+function showsGalleryAlbumSections(view = {}) {
+  return Boolean(String(view.selected_artist || '').trim())
+    && String(view.selected_artist_family_display_mode ?? view.artist_page?.family_display_mode ?? 'grouped') !== 'chronological';
+}
+
+// END js/runtime/gallery-album-types.js
+
 // BEGIN js/runtime/gallery-main-state.js
 
-const GALLERY_RELEASE_TYPES = ['studio', 'ep', 'live', 'demo', 'compilation', 'single'];
-const GALLERY_RELEASE_TYPE_LABELS = Object.freeze({ studio: 'Studio', ep: 'EP', live: 'Live', demo: 'Demo', compilation: 'Compilation', single: 'Single' });
-
-const GALLERY_RELEASE_TYPE_SECTION_TITLES = Object.freeze({ studio: 'Studio Albums', ep: 'EPs', live: 'Live Albums', demo: 'Demos', compilation: 'Compilations', single: 'Singles' });
 
 const GALLERY_SPLIT_ALBUM_MODES = ['hide', 'separate', 'show'];
 const GALLERY_SPLIT_ALBUM_LABELS = Object.freeze({ hide: 'Hide Split Albums', separate: 'Separate Split Albums', show: 'Show Split Albums' });
@@ -7635,7 +7814,8 @@ const GALLERY_TRIAL_ARTIST_IMAGES = Object.freeze({
 function createGalleryMainState(overrides = {}) {
   const galleryState = {
     sources: { main_library: true, new_arrivals: true, hoard: true, ...(overrides.sources || {}) },
-    albumTypes: Array.isArray(overrides.albumTypes) ? overrides.albumTypes.slice() : ['studio', 'ep', 'compilation'],
+
+    hiddenAlbumTypes: Array.isArray(overrides.hiddenAlbumTypes) ? overrides.hiddenAlbumTypes.slice() : [],
     showFeaturedOn: overrides.showFeaturedOn !== false,
     splitAlbums: normalizeGallerySplitAlbumsMode(overrides.splitAlbums),
     view: normalizeGalleryView(overrides.view),
@@ -7665,6 +7845,10 @@ function reduceGalleryMainState(current, action = {}) {
     next.sources[action.source] = !next.sources[action.source];
   } else if (action.type === 'show-all-sources') {
     next.sources = { main_library: true, new_arrivals: true, hoard: true };
+  } else if (action.type === 'toggle-album-type') {
+    next.hiddenAlbumTypes = next.hiddenAlbumTypes.includes(action.albumType)
+      ? next.hiddenAlbumTypes.filter((type) => type !== action.albumType)
+      : [...next.hiddenAlbumTypes, action.albumType];
   } else if (action.type === 'toggle-featured-on') {
     next.showFeaturedOn = !next.showFeaturedOn;
   } else if (action.type === 'set-split-albums') {
@@ -7716,16 +7900,8 @@ function hasGalleryNonAlbumTracks(view = {}) {
   return Array.isArray(view.non_album_tracks) && view.non_album_tracks.length > 0;
 }
 
-function classifyGalleryReleaseType(album = {}) {
-  const explicit = String(album.release_type || album.releaseType || '').trim().toLowerCase();
-  const normalized = explicit === 'compilations' ? 'compilation' : explicit;
-  if (album.is_compilation === true) return 'compilation';
-  if (normalized === 'compilation') return 'compilation';
-  return 'studio';
-}
-
 function isGallerySplitAlbum(album = {}) {
-  return album.is_split_album === true
+  return album.is_split_album === true || album.type_key === 'split'
     || String(album.release_type || album.releaseType || '').trim().toLowerCase() === 'split';
 }
 
@@ -7746,13 +7922,14 @@ function resolveGalleryAlbumSources(album = {}) {
 function filterGalleryModel({ groups = [], filterState = createGalleryMainState() } = {}) {
   const selectedArtists = new Set(filterState.familyArtists || []);
   const familySelectionExplicit = filterState.familySelectionExplicit === true || selectedArtists.size > 0;
-  const selectedTypes = new Set(filterState.albumTypes || []);
+  const hiddenTypes = new Set(filterState.hiddenAlbumTypes || []);
   const filteredGroups = groups.flatMap((group) => {
     const artist = String(group.artist_display || group.artist || '').trim();
     if (familySelectionExplicit && !selectedArtists.has(artist)) return [];
     const albums = (Array.isArray(group.albums) ? group.albums : []).filter((album) => (
       resolveGalleryAlbumSources(album).some((source) => filterState.sources?.[source] !== false)
-      && selectedTypes.has(classifyGalleryReleaseType(album))
+
+      && (!hiddenTypes.size || (galleryAlbumType(album) && !hiddenTypes.has(galleryAlbumType(album))))
       && (filterState.showFeaturedOn !== false || String(album.artist_relationship || '').trim().toLowerCase() !== 'featured')
       && (filterState.splitAlbums !== 'hide' || !isGallerySplitAlbum(album))
     ));
@@ -7908,8 +8085,7 @@ function resolveGallerySummaryTotals(view, mountedTotals, filterState, groups, s
   const activeSources = filterState ? activeGallerySourceCategories(filterState) : [];
   const hasNonSourceFilters = Boolean(filterState && (
     filterState.familySelectionExplicit || filterState.familyArtists?.length
-    || filterState.albumTypes?.length !== 3
-    || !filterState.albumTypes.includes('studio') || !filterState.albumTypes.includes('ep') || !filterState.albumTypes.includes('compilation')
+    || filterState.hiddenAlbumTypes?.length
     || filterState.showFeaturedOn === false
     || filterState.splitAlbums === 'hide'
   ));
@@ -8031,6 +8207,14 @@ function buildGalleryCardHtml(config = {}) {
         : buildGalleryCardInfoHtml({ ...config, openAttributes })}
     </section>
   `;
+}
+
+
+
+function buildGalleryPickCardHtml(config = {}) {
+  return `<button class="gallery-pick-card" type="button" ${config.attributes || ''}>${config.artboxHtml || ''}<span class="gallery-pick-card__title" data-hover-label>${
+    escapeHtml(config.title || '')}</span><span class="gallery-pick-card__meta">${escapeHtml(config.year || '')}${
+    config.artist ? `<span class="gallery-pick-card__artist">${escapeHtml(config.artist)}</span>` : ''}</span></button>`;
 }
 
 let galleryCardMetadataMotion = null;
@@ -8335,8 +8519,14 @@ function buildAlbumDetailsRomanizedArtistHtml(romanized) {
 }
 
 
+
+
 function albumDetailsReleaseType(album) {
-  return album?.musicbrainz_release?.type_label || album?.release_type || 'ALBUM';
+  const label = typeof galleryAlbumTypeLabel === 'function' ? galleryAlbumTypeLabel(album) : '';
+  const stored = label === 'Studio' ? 'Album' : label;
+  const tagged = String(album?.release_type || '').trim();
+  return (album?.type_chosen && stored) || album?.musicbrainz_release?.type_label
+    || (tagged.toUpperCase() === 'ALBUM' ? '' : tagged) || stored || tagged || 'ALBUM';
 }
 
 
@@ -11313,6 +11503,790 @@ function attachSearchChoices(field, { choices, onChoose }) {
 
 // END js/runtime/search-input.js
 
+// BEGIN js/runtime/gallery-section-draft.js
+
+
+
+
+
+
+
+
+
+const GALLERY_SUBSECTION_NAME_MAX = 80;
+
+const GALLERY_SUBSECTION_MAX = 100;
+
+function uniqueGalleryAlbums(albums) {
+  return [...new Map(albums.map((album) => [getAlbumRequestKey(album), album])).values()];
+}
+
+
+class GallerySubsectionDraft {
+  constructor(layout) {
+    this.newSections = 0;
+    this.start(layout);
+  }
+
+  start(layout) {
+    this.base = layout;
+    this.sections = layout.sections.map((section) => ({ ...section }));
+    this.moves = new Map();
+  }
+
+  section(id) {
+    return this.sections.find((section) => section.id === id) || null;
+  }
+
+
+
+  placed(album) {
+    const key = album.release_key;
+    const section = this.section(this.moves.has(key) ? this.moves.get(key) : this.base.albums[key]);
+    return section?.parent === galleryAlbumSection(album) ? section : null;
+  }
+
+  lanes(albums) {
+    const byLane = new Map();
+    const parents = new Set(this.sections.map((section) => section.parent));
+    albums.forEach((album) => {
+      const parent = galleryAlbumSection(album);
+      if (!parent || parent === 'unknown') return;
+      parents.add(parent);
+      const section = this.placed(album);
+      const key = `${parent}/${section?.id ?? ''}`;
+      if (!byLane.has(key)) byLane.set(key, []);
+      byLane.get(key).push(album);
+    });
+
+
+    const given = new Set(albums.map((album) => album.release_key));
+    const away = new Map();
+    Object.entries(this.base.albums).forEach(([key, id]) => {
+      if (!given.has(key) && !this.moves.has(key)) away.set(id, (away.get(id) || 0) + 1);
+    });
+    return GALLERY_ALBUM_SECTIONS.filter(({ key }) => parents.has(key)).map(({ key: parent, title }) => ({
+      title, parent, canAdd: this.canAdd(),
+      lanes: [{ id: null, name: 'Not in a subsection' }, ...this.sections.filter((section) => section.parent === parent)]
+        .map(({ id, name }) => ({
+          key: `${parent}/${id ?? ''}`, id, name, parent, editable: id !== null, albums: byLane.get(`${parent}/${id ?? ''}`) || [],
+          away: away.get(id) || 0,
+        })),
+    }));
+  }
+
+
+  canAdd() {
+    return this.sections.length < GALLERY_SUBSECTION_MAX;
+  }
+
+  canMove(album, lane) {
+    if (!album.release_key || lane.parent !== galleryAlbumSection(album)) return false;
+    return (this.placed(album)?.id ?? null) !== lane.id;
+  }
+
+  move(album, lane) {
+    if (!this.canMove(album, lane)) return false;
+    this.assign(album.release_key, lane.id);
+    return true;
+  }
+
+  assign(releaseKey, id) {
+    if ((this.base.albums[releaseKey] ?? null) === id) this.moves.delete(releaseKey);
+    else this.moves.set(releaseKey, id);
+  }
+
+  dropMoves(releaseKeys) {
+    releaseKeys.forEach((key) => this.moves.delete(key));
+  }
+
+  add(parent) {
+    const names = new Set(this.sections.filter((section) => section.parent === parent)
+      .map((section) => section.name.toLowerCase()));
+    let name = 'New subsection';
+    for (let number = 2; names.has(name.toLowerCase()); number += 1) name = `New subsection ${number}`;
+    this.newSections += 1;
+    const section = { id: `new-${this.newSections}`, parent, name };
+    this.sections.push(section);
+    return section;
+  }
+
+  rename(id, name) {
+    this.section(id).name = name;
+  }
+
+  remove(id) {
+    this.sections = this.sections.filter((section) => section.id !== id);
+    [...this.moves].filter(([, target]) => target === id).forEach(([key]) => this.assign(key, null));
+  }
+
+  changed() {
+    const key = ({ id, name }) => JSON.stringify([id, name]);
+    return this.moves.size > 0 || this.sections.map(key).join() !== this.base.sections.map(key).join();
+  }
+
+  problem() {
+    const seen = new Set();
+    for (const { parent, name } of this.sections) {
+      const clean = name.trim().replace(/\s+/g, ' ');
+      if (!clean) return 'Give every subsection a name.';
+      if (clean.length > GALLERY_SUBSECTION_NAME_MAX) return `A subsection's name has up to ${GALLERY_SUBSECTION_NAME_MAX} characters.`;
+      const key = `${parent}/${clean.toLowerCase()}`;
+      if (seen.has(key)) return `Two subsections of one section are named “${clean}”.`;
+      seen.add(key);
+    }
+    return '';
+  }
+
+  request() {
+    return {
+      artist_id: this.base.artist_id, revision: this.base.revision, sections: this.sections,
+      albums: Object.fromEntries(this.moves),
+    };
+  }
+
+
+
+  rebase(latest) {
+    const before = new Map(this.base.sections.map((section) => [section.id, section]));
+    const mine = new Map(this.sections.map((section) => [section.id, section]));
+    const moves = this.moves;
+    this.start(latest);
+    this.sections = this.sections.filter(({ id }) => !before.has(id) || mine.has(id)).map((section) => {
+      const own = mine.get(section.id);
+      return own && own.name !== before.get(section.id).name ? { ...section, name: own.name } : section;
+    });
+    const sameAs = new Map();
+    [...mine.values()].filter(({ id }) => typeof id === 'string').forEach((section) => {
+      const twin = this.sections.find(({ parent, name }) => parent === section.parent
+        && name.toLowerCase() === section.name.trim().toLowerCase());
+      if (twin) sameAs.set(section.id, twin.id);
+      else this.sections.push(section);
+    });
+    moves.forEach((target, releaseKey) => {
+      const id = sameAs.get(target) ?? target;
+      if (id === null || this.section(id)) this.assign(releaseKey, id);
+    });
+  }
+}
+
+
+class GalleryAlbumTypeDraft {
+  constructor() {
+    this.moves = new Map();
+  }
+
+  type(album) {
+    return this.moves.get(getAlbumRequestKey(album)) ?? album.type_key;
+  }
+
+  canAdd() {
+    return false;
+  }
+
+  lanes(albums) {
+    const own = albums.filter((album) => album.type_key === 'unknown' || album.type_chosen);
+    const lane = ({ key, label }) => ({
+      key, id: key, name: label, parent: '', editable: false, albums: own.filter((album) => this.type(album) === key),
+    });
+    const types = GALLERY_ALBUM_TYPES.filter(({ key }) => key !== 'unknown');
+    return [{ lanes: [GALLERY_ALBUM_TYPES_BY_KEY.get('unknown'), ...types].map(lane) }];
+  }
+
+  canMove(album, lane) {
+    return this.type(album) !== lane.id;
+  }
+
+  move(album, lane) {
+    if (!this.canMove(album, lane)) return false;
+    if (album.type_key === lane.id) this.moves.delete(getAlbumRequestKey(album));
+    else this.moves.set(getAlbumRequestKey(album), lane.id);
+    return true;
+  }
+
+  changed() {
+    return this.moves.size > 0;
+  }
+
+  problem() {
+    return '';
+  }
+
+  request() {
+    return { albums: Object.fromEntries([...this.moves].map(([key, type]) => [key, type === 'unknown' ? null : type])) };
+  }
+}
+
+// END js/runtime/gallery-section-draft.js
+
+// BEGIN js/runtime/gallery-lane-drag.js
+
+
+
+
+const GALLERY_LANE_DRAG_DISTANCE_PX = 6;
+const GALLERY_LANE_HOLD_MS = 350;
+const GALLERY_LANE_HOLD_TOLERANCE_PX = 10;
+const GALLERY_LANE_SCROLL_EDGE_PX = 56;
+
+
+function bindGalleryLaneDrag(root, { targets, drop, signal }) {
+  let gesture = null;
+  let suppressClick = false;
+
+  const mark = (lane) => {
+    if (gesture.over === lane) return;
+    gesture.over?.removeAttribute('data-gallery-lane-over');
+    lane?.setAttribute('data-gallery-lane-over', '');
+    gesture.over = lane;
+  };
+  const laneUnderPointer = () => document.elementFromPoint(gesture.x, gesture.y)?.closest('[data-gallery-lane-target]') || null;
+
+  const frame = () => {
+    if (!gesture?.active) return;
+    const { top, bottom } = gesture.view;
+    const step = Math.max(0, gesture.y - (bottom - GALLERY_LANE_SCROLL_EDGE_PX))
+      - Math.max(0, top + GALLERY_LANE_SCROLL_EDGE_PX - gesture.y);
+    if (step || gesture.moved) {
+      const lane = laneUnderPointer();
+      gesture.ghost.style.transform = `translate(${gesture.x - gesture.grabX}px, ${gesture.y - gesture.grabY}px)`;
+      mark(lane);
+      gesture.moved = false;
+    }
+    if (step) root.scrollTop += Math.sign(step) * Math.min(14, Math.ceil(Math.abs(step) / 4));
+    gesture.frame = requestAnimationFrame(frame);
+  };
+  const end = () => {
+    if (!gesture) return;
+    clearTimeout(gesture.timer);
+    if (gesture.active) {
+      cancelAnimationFrame(gesture.frame);
+      mark(null);
+      gesture.targets.forEach((lane) => lane.removeAttribute('data-gallery-lane-target'));
+      gesture.card.removeAttribute('data-gallery-lane-dragged');
+      gesture.ghost.remove();
+    }
+    gesture = null;
+  };
+  const begin = () => {
+    const { card } = gesture;
+    const lanes = targets(card);
+    if (!lanes.length) { end(); return; }
+    suppressClick = true;
+    const box = card.getBoundingClientRect();
+    const view = root.getBoundingClientRect();
+    const ghost = card.cloneNode(true);
+    ghost.classList.add('gallery-lane-ghost');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.style.cssText = `left:${box.left}px;top:${box.top}px;width:${box.width}px;transform:translate(${gesture.x - gesture.grabX}px, ${gesture.y - gesture.grabY}px)`;
+    root.append(ghost);
+    lanes.forEach((lane) => lane.setAttribute('data-gallery-lane-target', ''));
+    card.setAttribute('data-gallery-lane-dragged', '');
+    Object.assign(gesture, { active: true, targets: lanes, ghost, view, over: null, moved: true });
+    card.setPointerCapture(gesture.pointerId);
+    gesture.frame = requestAnimationFrame(frame);
+  };
+
+  root.addEventListener('pointerdown', (event) => {
+    suppressClick = false;
+    const card = event.target.closest('[data-gallery-lane-card]');
+    if (gesture || !card || event.button !== 0 || !event.isPrimary) return;
+    const { clientX: x, clientY: y } = event;
+    gesture = { card, pointerId: event.pointerId, touch: event.pointerType === 'touch', x, y, grabX: x, grabY: y };
+    if (gesture.touch) gesture.timer = setTimeout(begin, GALLERY_LANE_HOLD_MS);
+  }, { signal });
+  root.addEventListener('pointermove', (event) => {
+    if (gesture?.pointerId !== event.pointerId) return;
+    gesture.x = event.clientX;
+    gesture.y = event.clientY;
+    if (gesture.active) { gesture.moved = true; return; }
+    const distance = Math.hypot(gesture.x - gesture.grabX, gesture.y - gesture.grabY);
+    if (gesture.touch ? distance > GALLERY_LANE_HOLD_TOLERANCE_PX : !(event.buttons & 1)) end();
+    else if (!gesture.touch && distance > GALLERY_LANE_DRAG_DISTANCE_PX) begin();
+  }, { signal });
+  root.addEventListener('pointerup', (event) => {
+    if (gesture?.pointerId !== event.pointerId) return;
+    const { card } = gesture;
+
+    if (gesture.active) { gesture.x = event.clientX; gesture.y = event.clientY; }
+    const over = gesture.active ? laneUnderPointer() : null;
+    end();
+    if (over) drop(card, over);
+  }, { signal });
+  root.addEventListener('pointercancel', end, { signal });
+
+  root.addEventListener('touchmove', (event) => { if (gesture?.active) event.preventDefault(); }, { signal, passive: false });
+  root.addEventListener('contextmenu', (event) => {
+    if (event.target.closest('[data-gallery-lane-card]')) event.preventDefault();
+  }, { signal });
+  root.addEventListener('dragstart', (event) => event.preventDefault(), { signal });
+  root.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !gesture?.active) return;
+    event.preventDefault();
+    event.stopPropagation();
+    end();
+  }, { signal });
+
+  root.addEventListener('click', (event) => {
+    if (!suppressClick || event.detail === 0) return;
+    suppressClick = false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, { signal, capture: true });
+  signal.addEventListener('abort', end);
+}
+
+// END js/runtime/gallery-lane-drag.js
+
+// BEGIN js/runtime/gallery-section-editor.js
+
+
+
+
+const GALLERY_LANE_CARD_LIMIT = 48;
+
+const GALLERY_SECTION_EDITORS = Object.freeze({
+  sections: {
+    title: (view) => `Customize ${view.selected_artist}`,
+    description: 'Make your own subsections inside each section. Drag an album into one, or select it to choose where it goes. Albums keep their release order.',
+    submitLabel: 'Save',
+    draft: (view) => new GallerySubsectionDraft(galleryArtistSections(view)),
+    send: (options) => fetch('/api/library/artist-sections', options),
+  },
+  types: {
+    title: () => 'Fix unknown types',
+    description: 'No source gives these albums a type. Drag each one to its type, or select it to choose one.',
+    submitLabel: 'Save types',
+    draft: () => new GalleryAlbumTypeDraft(),
+    send: (options) => fetch('/api/library/album-types', options),
+  },
+});
+
+
+function loadedGalleryAlbumCopies() {
+  const { view, gallery } = state;
+  return galleryAlbumsInGroups(
+    view.primary_artist_groups, view.family_artist_groups, view.artist_groups,
+    view.related_filter_base_primary_groups, view.related_filter_base_family_groups,
+    gallery.relatedFilterBasePrimaryGroups, gallery.relatedFilterBaseFamilyGroups,
+    gallery.relatedFilterDefaultPrimaryGroups, gallery.relatedFilterDefaultFamilyGroups,
+  );
+}
+
+
+
+function gallerySectionEditorAlbums(mode) {
+  const { view } = state;
+  const own = (groups) => uniqueGalleryAlbums(galleryAlbumsInGroups(groups)
+    .filter((album) => mode === 'types' || album.artist_relationship !== 'featured' || isGallerySplitAlbum(album)));
+  const grouped = view.primary_artist_groups?.length || view.family_artist_groups?.length;
+
+  const chosen = String(view.selected_artist || '').trim();
+  const listed = (view.artist_groups || []).filter((group) => String(group?.artist || group?.artist_display || '').trim() === chosen);
+  return { artist: own(grouped ? view.primary_artist_groups : listed), family: own(view.family_artist_groups) };
+}
+
+function applySavedGallerySections(mode, body, given = null) {
+  if (mode === 'types') {
+    [...loadedGalleryAlbumCopies(), ...(given || [])].forEach((album) => {
+      const fields = body.albums[getAlbumRequestKey(album)];
+      if (!fields) return;
+      delete album.type_chosen;
+      Object.assign(album, fields);
+    });
+  } else {
+    const saved = body.artist_sections;
+    state.view.artist_sections = state.view.artist_sections.map((layout) => (
+      layout.artist_id === saved.artist_id ? { artist: layout.artist, ...saved } : layout));
+  }
+  forgetReusableBrowseViews();
+
+  if (!given) renderArtistGroups({ preserveScroll: true });
+}
+
+class GallerySectionEditor {
+  constructor(mode, given = null) {
+    this.mode = mode;
+    this.given = given;
+    this.draft = GALLERY_SECTION_EDITORS[mode].draft(state.view);
+    this.albums = given ? { artist: given, family: [] } : gallerySectionEditorAlbums(mode);
+    this.familyAlbums = new Set(this.albums.family);
+    this.showFamily = true;
+    this.shown = new Map();
+
+    this.moved = new Set();
+    this.closed = new AbortController();
+    this.conflict = null;
+  }
+
+  mount(content, controls) {
+    this.content = content;
+    this.controls = controls;
+    content.innerHTML = `<div class="gallery-lanes gallery-lanes--${this.mode}" data-gallery-lanes></div>
+      <div class="album-card-context-menu" role="menu" aria-label="Move to" data-gallery-lane-menu hidden></div>
+      <p class="gallery-lanes__status" role="status" data-gallery-lanes-status></p>`;
+    this.body = content.querySelector('[data-gallery-lanes]');
+    this.menu = content.querySelector('[data-gallery-lane-menu]');
+    const { signal } = this.closed;
+    bindGalleryLaneDrag(content, {
+      signal,
+      targets: (card) => this.targets(card),
+      drop: (card, lane) => this.move(this.albumOf(card), this.lanes.get(lane.dataset.galleryLane)),
+    });
+    content.addEventListener('click', (event) => this.click(event), { signal });
+    content.addEventListener('input', (event) => this.input(event), { signal });
+    this.menu.addEventListener('keydown', (event) => this.menuKey(event), { signal });
+
+    document.addEventListener('pointerdown', (event) => { if (!this.menu.contains(event.target)) this.closeMenu(); }, { signal, capture: true });
+
+
+
+    content.addEventListener('scroll', (event) => {
+      if (this.menu.contains(event.target)) return;
+      if (event.target !== content || content.scrollTop !== this.menuScrollTop) this.closeMenu();
+    }, { signal, capture: true });
+    this.render();
+  }
+
+  albumsShown() {
+    return galleryAlbumsByShownYear(this.showFamily
+      ? uniqueGalleryAlbums([...this.albums.artist, ...this.albums.family]) : this.albums.artist);
+  }
+
+  albumOf(card) {
+    return this.byKey.get(card.dataset.galleryLaneCard);
+  }
+
+  laneElement(key) {
+    return this.body.querySelector(`[data-gallery-lane="${cssEscape(key)}"]`);
+  }
+
+  targets(card) {
+    const album = this.albumOf(card);
+    const lanes = [...this.lanes.values()].filter((lane) => this.draft.canMove(album, lane));
+    if (!lanes.length) this.say('Add a subsection to this section first.');
+    return lanes.map((lane) => this.laneElement(lane.key));
+  }
+
+  say(message) {
+    this.content.querySelector('[data-gallery-lanes-status]').textContent = message;
+  }
+
+  move(album, lane) {
+    if (!this.draft.move(album, lane)) return;
+    this.moved.add(album);
+    this.relane();
+    this.focusCard(album);
+    this.say(`${galleryAlbumShownTitle(album)} moved to ${lane.name}.`);
+  }
+
+  focusCard(album) {
+    this.body.querySelector(`[data-gallery-lane-card="${cssEscape(getAlbumRequestKey(album))}"]`)?.focus({ preventScroll: true });
+  }
+
+  arrange() {
+    const groups = this.draft.lanes(this.ordered);
+    this.lanes = new Map(groups.flatMap((group) => group.lanes).map((lane) => [lane.key, lane]));
+    return groups;
+  }
+
+
+  relane() {
+    const before = this.lanes;
+    this.arrange();
+    const changed = [...this.lanes.values()].filter((lane) => {
+      const was = before.get(lane.key).albums;
+      return was.length !== lane.albums.length || was.some((album, at) => album !== lane.albums[at]);
+    }).map((lane) => ({ lane, element: this.laneElement(lane.key), albums: this.laneCards(lane) }));
+    const loose = new Map();
+    changed.forEach(({ element, albums }) => {
+      const wanted = new Set(albums.map(getAlbumRequestKey));
+      [...element.querySelector('.gallery-lane__cards').children].forEach((card) => {
+        if (wanted.has(card.dataset.galleryLaneCard)) return;
+        loose.set(card.dataset.galleryLaneCard, card);
+        card.remove();
+      });
+    });
+    changed.forEach(({ lane, element, albums }) => {
+      let next = element.querySelector('.gallery-lane__cards').firstElementChild;
+      albums.forEach((album) => {
+        const key = getAlbumRequestKey(album);
+        if (next?.dataset.galleryLaneCard === key) next = next.nextElementSibling;
+        else element.querySelector('.gallery-lane__cards').insertBefore(loose.get(key) || this.cardElement(album), next);
+      });
+      element.toggleAttribute('data-gallery-lane-empty', !albums.length);
+      element.querySelector('.gallery-lane__count, [data-gallery-divider-count]').textContent = this.countText(lane);
+      const more = this.moreHtml(lane);
+      const shown = element.querySelector('[data-gallery-lane-more]');
+      if (!more) shown?.remove();
+      else if (!shown) element.insertAdjacentHTML('beforeend', more);
+      else if (shown.textContent.trim() !== this.moreText(lane)) shown.outerHTML = more;
+    });
+    this.sync();
+  }
+
+
+  laneCards(lane) {
+    let left = this.shown.get(lane.key) || GALLERY_LANE_CARD_LIMIT;
+    return lane.albums.filter((album) => this.moved.has(album) || left-- > 0);
+  }
+
+  moreText(lane) {
+    const rest = lane.albums.length - this.laneCards(lane).length;
+    return rest > 0 ? `Show ${Math.min(rest, GALLERY_LANE_CARD_LIMIT)} more` : '';
+  }
+
+  moreHtml(lane) {
+    const label = this.moreText(lane);
+    return label ? ButtonComponent.renderButton({ label, quiet: true, attributes: { 'data-gallery-lane-more': '1' } }) : '';
+  }
+
+  countText(lane) {
+    if (this.mode === 'types') return galleryDividerCount(lane.albums.length);
+    const here = lane.albums.length ? galleryMainPlural(lane.albums.length, 'album') : '';
+    return lane.away ? `${here ? `${here}, ` : ''}${lane.away} more not shown here` : here;
+  }
+
+  cardElement(album) {
+    const template = document.createElement('template');
+    template.innerHTML = this.cardHtml(album);
+    return template.content.firstElementChild;
+  }
+
+  render() {
+    const albums = this.albumsShown();
+    this.ordered = albums;
+    this.byKey = new Map(albums.map((album) => [getAlbumRequestKey(album), album]));
+    const groups = this.arrange();
+    this.body.innerHTML = this.conflictHtml() + this.noticesHtml(albums)
+      + groups.map((group) => this.groupHtml(group)).join('');
+    this.sync();
+  }
+
+  sync() {
+    this.controls.setSubmitEnabled(!this.conflict && this.draft.changed());
+  }
+
+  conflictHtml() {
+    if (!this.conflict) return '';
+    return buildOnPageAlertHtml({
+      severity: 'warning', title: 'Someone else changed these sections',
+      message: 'Your changes are still here. Add them to the newest version, or drop them.',
+      actionsHtml: ButtonComponent.renderButton({ label: 'Add my changes', attributes: { 'data-gallery-lanes-conflict': 'keep' } })
+        + ButtonComponent.renderButton({ label: 'Drop my changes', quiet: true, attributes: { 'data-gallery-lanes-conflict': 'drop' } }),
+    });
+  }
+
+  noticesHtml(albums) {
+    if (this.mode === 'types') return '';
+    const familySwitch = this.albums.family.length ? ButtonComponent.renderSwitch({
+      id: 'gallery-lanes-family', label: 'Include Artist Family albums', checked: this.showFamily, inline: true,
+    }) : '';
+    const isUntyped = (album) => ['', 'unknown'].includes(galleryAlbumSection(album));
+    const untyped = albums.filter(isUntyped).length;
+    return familySwitch + (untyped
+      ? `<p class="gallery-lanes__note">${escapeHtml(galleryMainPlural(untyped, 'album'))} without a type ${untyped === 1 ? 'is' : 'are'} not listed here.</p>`
+      : '');
+  }
+
+  groupHtml({ title, parent, canAdd, lanes }) {
+    const add = canAdd ? ButtonComponent.renderButton({
+      label: 'Add subsection', ariaLabel: `Add a subsection to ${title}`, attributes: { 'data-gallery-lane-add': parent },
+    }) : '';
+
+    const albumCount = lanes.reduce((total, lane) => total + lane.albums.length, 0);
+    const heading = title ? `<div class="gallery-lane-group__heading">${buildGalleryDividerHtml({ label: title, albumCount })}${add}</div>` : '';
+    return `<section class="gallery-lane-group"${title ? ` aria-label="${escapeHtml(title)}"` : ''}>${heading}
+      <div class="gallery-lane-group__lanes">${lanes.map((lane) => this.laneHtml(lane)).join('')}</div></section>`;
+  }
+
+  laneHtml(lane) {
+    const name = lane.editable
+      ? `<input class="utility-search-input" type="text" maxlength="${GALLERY_SUBSECTION_NAME_MAX}" value="${escapeHtml(lane.name)}" aria-label="Subsection name" data-gallery-lane-name>${
+        ButtonComponent.renderActionButton({ icon: 'delete', presentation: 'bare', semantic: 'destructive',
+          ariaLabel: `Delete subsection ${lane.name}`, title: 'Delete subsection', attributes: { 'data-gallery-lane-delete': '1' } })}`
+      : `<span class="gallery-lane__name">${escapeHtml(lane.name)}</span>`;
+
+    const heading = this.mode === 'types' ? buildGalleryDividerHtml({ label: lane.name, albumCount: lane.albums.length })
+      : `<div class="gallery-lane__heading">${name}<span class="gallery-lane__count">${escapeHtml(this.countText(lane))}</span></div>`;
+    return `<div class="gallery-lane" role="group" aria-label="${escapeHtml(lane.name)}" data-gallery-lane="${escapeHtml(lane.key)}"${lane.albums.length ? '' : ' data-gallery-lane-empty'}>
+      ${heading}<div class="gallery-lane__cards">${this.laneCards(lane).map((album) => this.cardHtml(album)).join('')}</div>${this.moreHtml(lane)}</div>`;
+  }
+
+  cardHtml(album) {
+    const title = galleryAlbumShownTitle(album);
+    const year = albumShownYear(album);
+
+    const artist = this.familyAlbums.has(album) ? String(album.album_artist || '') : '';
+    return buildGalleryPickCardHtml({
+      title, year, artist, artboxHtml: buildUtilityAlbumArtbox(album, { label: '' }),
+      attributes: `data-gallery-lane-card="${escapeHtml(getAlbumRequestKey(album))}" aria-haspopup="menu" aria-label="${
+        escapeHtml(`Move ${[title, year, artist].filter(Boolean).join(', ')}`)}"`,
+    });
+  }
+
+  click(event) {
+    const on = (selector) => event.target.closest(selector);
+    const item = on('[data-gallery-lane-move]');
+    if (item) { this.choose(item.dataset.galleryLaneMove); return; }
+    const card = on('[data-gallery-lane-card]');
+    if (card) { this.openMenu(card); return; }
+    const conflict = on('[data-gallery-lanes-conflict]');
+    if (conflict) { this.resolveConflict(conflict.dataset.galleryLanesConflict); return; }
+    const add = on('[data-gallery-lane-add]');
+    if (add) { this.add(add.dataset.galleryLaneAdd); return; }
+    if (on('#gallery-lanes-family')) {
+      this.showFamily = !this.showFamily;
+      this.render();
+      this.body.querySelector('#gallery-lanes-family').focus();
+      return;
+    }
+    const lane = this.lanes.get(on('[data-gallery-lane]')?.dataset.galleryLane);
+    if (on('[data-gallery-lane-delete]')) {
+      this.draft.remove(lane.id);
+      this.render();
+      this.body.querySelector(`[data-gallery-lane-add="${lane.parent}"]`)?.focus();
+      this.say(`${lane.name} deleted. Its albums are no longer in a subsection.`);
+    } else if (on('[data-gallery-lane-more]')) {
+      const before = new Set(this.laneCards(lane));
+      this.shown.set(lane.key, (this.shown.get(lane.key) || GALLERY_LANE_CARD_LIMIT) + GALLERY_LANE_CARD_LIMIT);
+      this.render();
+      this.focusCard(this.laneCards(lane).find((album) => !before.has(album)));
+    }
+  }
+
+  input(event) {
+    if (!event.target.matches('[data-gallery-lane-name]')) return;
+    const element = event.target.closest('[data-gallery-lane]');
+    const lane = this.lanes.get(element.dataset.galleryLane);
+    lane.name = event.target.value;
+    this.draft.rename(lane.id, lane.name);
+
+    element.setAttribute('aria-label', lane.name);
+    event.target.nextElementSibling.setAttribute('aria-label', `Delete subsection ${lane.name}`);
+    this.sync();
+  }
+
+  add(parent, album = null) {
+    const section = this.draft.add(parent);
+    if (album) this.draft.assign(album.release_key, section.id);
+    this.render();
+    const name = this.laneElement(`${parent}/${section.id}`)?.querySelector('[data-gallery-lane-name]');
+    name?.scrollIntoView({ block: 'nearest' });
+    name?.focus();
+    name?.select();
+  }
+
+  openMenu(card) {
+    const album = this.albumOf(card);
+    const choice = (key, label) => `<button type="button" class="album-card-context-menu-item" role="menuitem" data-gallery-lane-move="${escapeHtml(key)}">${escapeHtml(label)}</button>`;
+    this.menuAlbum = album;
+    this.menu.innerHTML = [...this.lanes.values()].filter((lane) => this.draft.canMove(album, lane))
+      .map((lane) => choice(lane.key, lane.name)).join('') + (this.draft.canAdd() ? choice('', 'New subsection') : '');
+    this.menu.hidden = false;
+    this.menuScrollTop = this.content.scrollTop;
+    const box = card.getBoundingClientRect();
+    placePointerMenu(this.menu, box.left + 12, box.top + Math.min(box.height, 40));
+    this.menu.querySelector('button').focus({ preventScroll: true });
+  }
+
+  closeMenu() {
+    this.menu.hidden = true;
+  }
+
+  choose(key) {
+    const album = this.menuAlbum;
+    this.closeMenu();
+    if (key) this.move(album, this.lanes.get(key));
+    else this.add(galleryAlbumSection(album), album);
+  }
+
+  menuKey(event) {
+    const items = [...this.menu.children];
+    const at = items.indexOf(document.activeElement);
+    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 }[event.key];
+    if (next !== undefined) items.at(next % items.length).focus();
+    else if (event.key === 'Escape' || event.key === 'Tab') {
+      this.closeMenu();
+      this.focusCard(this.menuAlbum);
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  resolveConflict(choice) {
+    if (choice === 'keep') this.draft.rebase(this.conflict);
+    else this.draft.start(this.conflict);
+    this.conflict = null;
+    this.render();
+
+    this.body.querySelector('button, input')?.focus({ preventScroll: true });
+    this.say(choice === 'keep' ? 'Your changes are on the newest version. Save them when you are ready.' : 'This is the newest version.');
+  }
+
+
+  canDismiss() {
+    if (!this.draft.changed()) return true;
+    this.say('You have unsaved changes. Save them, or press Cancel to drop them.');
+    return false;
+  }
+
+  async save() {
+    const problem = this.draft.problem();
+    if (problem) throw new Error(problem);
+    let response;
+    let saved;
+
+    this.closeMenu();
+    this.content.inert = true;
+    try {
+      response = await GALLERY_SECTION_EDITORS[this.mode].send({
+        method: 'PUT', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify(this.draft.request()),
+      });
+      saved = await response.json().catch(() => ({}));
+    } finally {
+      this.content.inert = false;
+    }
+    if (response.ok) { applySavedGallerySections(this.mode, saved, this.given); return this.given ? saved.albums : true; }
+    if (response.status === 409 && saved.artist_sections) {
+      this.conflict = saved.artist_sections;
+      this.render();
+      this.body.querySelector('[data-gallery-lanes-conflict]').focus();
+      throw new Error('Nothing was saved yet.');
+    }
+    if (response.status === 422 && saved.release_keys?.length) {
+      const names = this.albumsShown().filter((album) => saved.release_keys.includes(album.release_key)).map((album) => galleryAlbumShownTitle(album));
+      this.draft.dropMoves(saved.release_keys);
+      this.render();
+      throw new Error(`${names.join(', ') || 'An album'} changed type since this page was opened and stays where it was. Save again to keep your other changes.`);
+    }
+    throw new Error(typeof saved.detail === 'string' ? saved.detail : 'The change could not be saved. Try again shortly.');
+  }
+}
+
+function openGallerySectionEditor(mode, given = null) {
+  const { title, description, submitLabel } = GALLERY_SECTION_EDITORS[mode];
+  const editor = new GallerySectionEditor(mode, given);
+  return showAppFormDialog({
+    title: title(state.view), description, submitLabel, width: 'wide', phoneSheet: true, submitEnabled: false,
+    onMount: (content, controls) => editor.mount(content, controls),
+    canDismiss: () => editor.canDismiss(),
+    onSubmit: () => editor.save(),
+    onClose: () => editor.closed.abort(),
+  });
+}
+
+
+
+
+
+function openGalleryAlbumTypeEditor(album) {
+  return openGallerySectionEditor('types', [album]).then((saved) => saved?.[getAlbumRequestKey(album)] || null);
+}
+
+// END js/runtime/gallery-section-editor.js
+
 // BEGIN js/runtime/gallery-main-interactions.js
 
 function createAnchoredSurfaceController() {
@@ -12025,7 +12999,7 @@ function getGalleryFamilyPanelModel() {
     groups: getGalleryFamilyPanelGroups(),
     filterState: {
       ...mainState,
-      albumTypes: GALLERY_RELEASE_TYPES,
+      hiddenAlbumTypes: [],
       familyArtists: [],
       familySelectionExplicit: false,
     },
@@ -12146,6 +13120,18 @@ function syncGallerySourcesIndicator(mainState) {
   }
 }
 
+
+
+function syncGalleryAlbumTypeControls(mainState, { opening = false } = {}) {
+  const menu = document.getElementById?.('gallery-album-types-menu');
+  if (!menu || (menu.hidden !== false && !opening)) return;
+  syncGalleryAlbumTypeRows(menu.querySelector('[data-gallery-album-type-list]'), galleryAlbumsInGroups(
+    state.view.primary_artist_groups, state.view.family_artist_groups, state.view.artist_groups,
+  ), mainState.hiddenAlbumTypes);
+  menu.querySelector('[data-gallery-customize]').hidden = !showsGalleryAlbumSections(state.view)
+    || !galleryArtistSections(state.view) || Boolean(state.view.initial_view_partial);
+}
+
 function updateGalleryMainControls() {
   const mainState = ensureGalleryMainState();
   mainState.view = normalizeGalleryView(mainState.view);
@@ -12167,11 +13153,7 @@ function updateGalleryMainControls() {
     button.setAttribute('aria-checked', mainState.sources[button.dataset.gallerySource] === false ? 'false' : 'true');
   });
   syncGallerySourcesIndicator(mainState);
-  document.querySelectorAll('[data-gallery-album-type]').forEach((button) => {
-    button.setAttribute('aria-pressed', mainState.albumTypes.includes(button.dataset.galleryAlbumType) ? 'true' : 'false');
-    button.disabled = true;
-    button.setAttribute('aria-disabled', 'true');
-  });
+  syncGalleryAlbumTypeControls(mainState);
   document.querySelectorAll('[data-gallery-featured-on]').forEach((button) => {
     button.setAttribute('aria-pressed', mainState.showFeaturedOn === false ? 'false' : 'true');
     button.disabled = false;
@@ -12385,7 +13367,7 @@ function galleryMainChromeToken() {
     view.primary_artist_groups?.length, view.family_artist_groups?.length,
     filters, filters.sources?.main_library, filters.sources?.new_arrivals, filters.sources?.hoard,
     filters.view, filters.showFeaturedOn, filters.showSplitAlbums, filters.familySelectionExplicit,
-    filters.albumTypes, filters.familyArtists, filters.familyArtistOrder,
+    filters.hiddenAlbumTypes, filters.familyArtists, filters.familyArtistOrder,
   ];
 }
 
@@ -13076,7 +14058,11 @@ function handleGalleryMainClick(event) {
     return true;
   }
   const type = event.target.closest?.('[data-gallery-album-type]');
-  if (type) { event.preventDefault(); return true; }
+  if (type) {
+    event.preventDefault();
+    transitionGalleryMain({ type: 'toggle-album-type', albumType: type.dataset.galleryAlbumType });
+    return true;
+  }
   const familyArtist = event.target.closest?.('[data-gallery-family-artist]');
   if (familyArtist) {
     event.preventDefault();
@@ -13096,6 +14082,7 @@ function handleGalleryMainClick(event) {
   const typeAnchor = event.target.closest?.('[data-gallery-bar-action="album-types"]');
   if (typeAnchor) {
     event.preventDefault();
+    syncGalleryAlbumTypeControls(ensureGalleryMainState(), { opening: true });
     openGalleryMainSurface('album-types', typeAnchor, document.getElementById('gallery-album-types-menu'));
     hydrateDeferredNonAlbumTracksForAlbumTypes();
     return true;
@@ -13134,7 +14121,14 @@ function handleGalleryMainClick(event) {
       .catch((error) => console.warn('[AlbumHaven][Loose Tracks] Failed to read the loose track count.', error));
     return true;
   }
-  if (event.target.closest?.('[data-gallery-customize-preview]')) { event.preventDefault(); return true; }
+  const sectionEditor = event.target.closest?.('[data-gallery-customize], [data-gallery-fix-types]');
+  if (sectionEditor) {
+    event.preventDefault();
+
+    closeGalleryMainSurface(true);
+    openGallerySectionEditor(sectionEditor.matches('[data-gallery-fix-types]') ? 'types' : 'sections');
+    return true;
+  }
   const active = galleryMainSurfaceController?.current?.();
   if (active && !active.surface.contains(event.target) && !active.anchor.contains(event.target)) closeGalleryMainSurface(true);
   return false;
@@ -24103,7 +25097,9 @@ function pointerMenuScrolledSinceOpen(menu, event) {
 
 function hideAlbumCardContextMenuOnScroll(event) {
   const menu = document.getElementById('album-card-context-menu');
-  if (menu && !menu.hidden && (albumCardContextMenuAwaitsShift(menu) || !pointerMenuScrolledSinceOpen(menu, event))) return;
+
+  if (menu && !menu.hidden && (menu.contains(event.target) || albumCardContextMenuAwaitsShift(menu)
+    || !pointerMenuScrolledSinceOpen(menu, event))) return;
   hideAlbumCardContextMenu();
 }
 
@@ -39103,14 +40099,6 @@ function enrichFinalizedAlbumsWithOptimisticModalTracks(finalizedAlbums, optimis
   });
 }
 
-function compareAlbumsWithinGalleryGroup(left, right) {
-  const yearCompare = Number(left?.year ?? 9999) - Number(right?.year ?? 9999);
-  if (yearCompare) return yearCompare;
-  const nameCompare = String(left?.name || '').localeCompare(String(right?.name || ''), undefined, { sensitivity: 'base' });
-  if (nameCompare) return nameCompare;
-  return String(left?.edition || '').localeCompare(String(right?.edition || ''), undefined, { sensitivity: 'base' });
-}
-
 function groupAlbumsForCurrentView(albums) {
   const buckets = new Map();
   (albums || []).forEach((album) => {
@@ -42098,11 +43086,12 @@ const MUSICBRAINZ_EDITION_WORDING = {
 const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', MUSICBRAINZ_EDITION_MISSING_LABEL,
   MUSICBRAINZ_EDITION_WORDING.missingTracks,
   MUSICBRAINZ_EDITION_WORDING.missingCd, MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'File may be cut off'];
+const MUSICBRAINZ_UNKNOWN_TYPE_LABEL = 'MBID: Unknown album type';
 const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Match not confirmed', 'MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
-  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear'];
+  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear', MUSICBRAINZ_UNKNOWN_TYPE_LABEL];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -42155,7 +43144,24 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
     album?.musicbrainz_unclear_recordings ? buildMusicBrainzUnclearRecordingsHtml(album.musicbrainz_unclear_recordings) : '',
     reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
+    reasons.includes(MUSICBRAINZ_UNKNOWN_TYPE_LABEL) ? `<p class="utility-detail-meta">Neither MusicBrainz nor Discogs says what type of release this is.</p>${
+      buildDetailFooterHtml({ others: [{ label: 'Choose type', attributes: { 'data-choose-album-type': '1' } }] })}` : '',
   ].join('');
+}
+
+
+
+async function chooseProblematicAlbumType(item) {
+  const saved = await openGalleryAlbumTypeEditor({ ...item, key: item.musicbrainz_album_key || item.key, album_ref: '', type_key: 'unknown' });
+  if (!saved || saved.type_key === 'unknown') return;
+  ['problematicFiles', 'problematicServerSearchItems'].forEach((owner) => {
+    state.utility[owner] = (state.utility[owner] || []).flatMap((listed) => {
+      if (listed?.key !== item.key) return [listed];
+      const settled = { ...listed, ...saved, problem_reasons: (listed.problem_reasons || []).filter((reason) => reason !== MUSICBRAINZ_UNKNOWN_TYPE_LABEL) };
+      return settled.problem_reasons.length || settled.musicbrainz_artist_undecided || settled.musicbrainz_unlinked ? [settled] : [];
+    });
+  });
+  renderProblematicFiles();
 }
 
 
@@ -42794,6 +43800,12 @@ function handleMusicBrainzArtistProblemEvent(event) {
   if (handleMusicBrainzArtistUndecidedEvent(event)) return true;
   if (typeof handleDiscogsLacksEvent === 'function' && handleDiscogsLacksEvent(event)) return true;
   if (typeof handleAlbumLinkEvent === 'function' && handleAlbumLinkEvent(event)) return true;
+  const untyped = event.type === 'click' && target?.closest?.('[data-choose-album-type]') && selectedProblematicItem();
+  if (untyped) {
+    event.preventDefault();
+    void chooseProblematicAlbumType(untyped);
+    return true;
+  }
   if (typeof handleUnmatchedAlbumEvent === 'function' && handleUnmatchedAlbumEvent(event)) return true;
   const item = getSelectedMusicBrainzArtistProblem();
   if (!item) return false;
@@ -75789,15 +76801,18 @@ class VirtualArtistGrid {
     mountedSections.forEach((node, key) => {
       const section = this.pinchSection(preview, key);
       if (!section || section.kind === 'label') return;
-      const featured = section.blocksData.find(block => block.kind === 'subheading');
-      if (featured && !node.querySelector('.artist-subsection-label')) {
-        const labelSection = { ...section, blocksData: [featured], blockOffsets: [0],
+      const mountedHeadings = new Set([...node.querySelectorAll('.artist-subsection-label')].map(label => label.dataset.heading));
+      section.blocksData.forEach(block => {
+        if (block.kind !== 'subheading' || mountedHeadings.has(String(block.heading))) return;
+        const positions = endpoints.map((layout, column) => layout.sections.get(key).labels[block.heading] - offsets[column]);
+        if (Math.min(...positions) > maxY || Math.max(...positions) + this.subsectionLabelHeight < minY) return;
+        const labelSection = { ...section, blocksData: [block], blockOffsets: [0],
           blockHeights: [this.subsectionLabelHeight], blocksHeight: this.subsectionLabelHeight };
         const label = this.createRenderedSectionNode({ key,
           html: this.renderSection(labelSection, 0, this.totalHeight) }).querySelector('.artist-subsection-label');
         node.querySelector('.artist-rows').appendChild(label);
         preview.added.push(label);
-      }
+      });
       this.setPinchStyle(node, { display: 'contents' });
       node.querySelectorAll('.artist-rows, .album-row').forEach(row => this.setPinchStyle(row, { display: 'contents' }));
       node.querySelectorAll('.artist-rows-spacer').forEach(spacer => this.setPinchStyle(spacer, { display: 'none' }));
@@ -75947,7 +76962,8 @@ class VirtualArtistGrid {
         this.placePinchBlock(preview, header, mix(first.top, second.top) + (first.inset || 0) + shift, width,
           { foldsTopMargin: section.kind === 'label' });
       }
-      node.querySelectorAll('.artist-subsection-label').forEach((label, index) => {
+      node.querySelectorAll('.artist-subsection-label').forEach(label => {
+        const index = Number(label.dataset.heading);
         this.placePinchBlock(preview, label, mix(first.labels[index], second.labels[index]) + shift, width);
       });
     });
@@ -76891,37 +77907,55 @@ class VirtualArtistGrid {
 
         const isFeaturedOnly = (album) => album?.artist_relationship === 'featured'
           && !(typeof isGallerySplitAlbum === 'function' && isGallerySplitAlbum(album));
-        const ownedAlbums = uniqueAlbums.filter((album) => !isFeaturedOnly(album));
-        const featuredAlbums = uniqueAlbums.filter(isFeaturedOnly);
+        const sectioned = showsGalleryAlbumSections(state?.view);
+        const orderedAlbums = sectioned ? galleryAlbumsByShownYear(uniqueAlbums) : uniqueAlbums;
+        const ownedAlbums = orderedAlbums.filter((album) => !isFeaturedOnly(album));
+        const featuredAlbums = orderedAlbums.filter(isFeaturedOnly);
 
         const splitAlbums = state?.gallery?.mainState?.splitAlbums === 'separate'
           ? ownedAlbums.filter((album) => isGallerySplitAlbum(album)) : [];
         const artistAlbums = splitAlbums.length ? ownedAlbums.filter((album) => !splitAlbums.includes(album)) : ownedAlbums;
     const blocks = [];
+        let headings = 0;
+        const appendHeading = (title, count, extra = {}) => {
+            blocks.push({ kind: 'subheading', title, count, heading: headings, ...extra });
+            headings += 1;
+        };
         const appendRows = (rowAlbums) => {
             for (let start = 0; start < rowAlbums.length; start += columns) {
                 blocks.push({ kind: 'row', albums: rowAlbums.slice(start, start + columns) });
             }
         };
 
-        if (splitAlbums.length) {
-            GALLERY_RELEASE_TYPES.forEach((type) => {
-                const typedAlbums = artistAlbums.filter((album) => classifyGalleryReleaseType(album) === type);
-                if (!typedAlbums.length) return;
-                blocks.push({ kind: 'subheading', title: GALLERY_RELEASE_TYPE_SECTION_TITLES[type], count: typedAlbums.length });
-                appendRows(typedAlbums);
+        const albumSections = sectioned || splitAlbums.length
+          ? groupGalleryAlbumsBySection(artistAlbums, sectioned ? galleryArtistSections(state.view) : null) : [];
+        if (splitAlbums.length || albumSections.length > 1 || albumSections[0]?.subsections.length) {
+            albumSections.forEach(({ title, albums: ownAlbums, subsections }) => {
+                appendHeading(title, subsections.reduce((total, subsection) => total + subsection.albums.length, ownAlbums.length));
+                appendRows(ownAlbums);
+                subsections.forEach((subsection) => {
+                    appendHeading(subsection.title, subsection.albums.length, { nested: true });
+                    appendRows(subsection.albums);
+                });
             });
         } else {
             appendRows(artistAlbums);
         }
-        GALLERY_RELEASE_TYPES.forEach((type) => {
-            const typedSplits = splitAlbums.filter((album) => classifyGalleryReleaseType(album) === type);
+
+        const plainSplitTypes = ['', 'split', 'unknown'];
+        GALLERY_ALBUM_TYPES.forEach(({ key, label }) => {
+            const typedSplits = plainSplitTypes.includes(key) ? [] : splitAlbums.filter((album) => galleryAlbumType(album) === key);
             if (!typedSplits.length) return;
-            blocks.push({ kind: 'subheading', title: `${GALLERY_RELEASE_TYPE_LABELS[type]} Split`, count: typedSplits.length });
+            appendHeading(`${label} Split`, typedSplits.length);
             appendRows(typedSplits);
         });
+        const plainSplits = splitAlbums.filter((album) => plainSplitTypes.includes(galleryAlbumType(album)));
+        if (plainSplits.length) {
+            appendHeading('Split Albums', plainSplits.length);
+            appendRows(plainSplits);
+        }
         if (featuredAlbums.length) {
-            blocks.push({ kind: 'subheading', title: 'Featured On', count: featuredAlbums.length });
+            appendHeading('Featured On', featuredAlbums.length);
             appendRows(featuredAlbums);
         }
     return blocks.length ? blocks : [];
@@ -78655,7 +79689,7 @@ class VirtualArtistGrid {
       if (block.kind === 'subheading') {
                 const count = Math.max(0, Number(block.count || 0));
                 const countLabel = `${count} ${count === 1 ? 'album' : 'albums'}`;
-                return `<div class="artist-subsection-label"><span class="artist-subsection-title">${escapeHtml(block.title || 'Non-Album Tracks')}</span><span class="gallery-divider__line" aria-hidden="true"></span><span class="artist-subsection-count">${escapeHtml(countLabel)}</span></div>`;
+                return `<div class="artist-subsection-label${block.nested ? ' artist-subsection-label--nested' : ''}" data-heading="${block.heading || 0}"><span class="artist-subsection-title">${escapeHtml(block.title || 'Non-Album Tracks')}</span><span class="gallery-divider__line" aria-hidden="true"></span><span class="artist-subsection-count">${escapeHtml(countLabel)}</span></div>`;
       }
       const blockTop = Number(section.top || 0) + Number(section.blockOffsets?.[blockIndex] || 0);
       const blockBottom = blockTop + Number(section.blockHeights?.[blockIndex] || 0);
@@ -84103,13 +85137,9 @@ function handleSidebarArtistSelectionClick(event) {
   if (primaryArtistChanged && typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
   const activeSearchQuery = String(state.view?.query || '').trim();
   const previousGalleryMainState = state.gallery.mainState;
-  const previousAlbumTypes = new Set(previousGalleryMainState?.albumTypes || ['studio', 'ep', 'compilation']);
   const galleryFiltersWereCustomized = Boolean(previousGalleryMainState && (
     Object.values(previousGalleryMainState.sources || {}).some((enabled) => enabled === false)
-    || previousAlbumTypes.size !== 3
-    || !previousAlbumTypes.has('studio')
-    || !previousAlbumTypes.has('ep')
-    || !previousAlbumTypes.has('compilation')
+    || previousGalleryMainState.hiddenAlbumTypes?.length
     || previousGalleryMainState.familySelectionExplicit === true
     || (previousGalleryMainState.familyArtists || []).length
     || previousGalleryMainState.splitAlbums === 'hide'
@@ -85883,6 +86913,11 @@ function isCompleteReusableSelectedArtistBrowseView(view, selectedArtist) {
     && albums.every((album) => !Boolean(album?.preview_only));
 }
 
+
+function selectedArtistSectionsKnown(view) {
+  return typeof galleryArtistSections !== 'function' || Boolean(galleryArtistSections(view));
+}
+
 function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
   const query = String(state.view?.query || '').trim();
   const selectedArtist = String(nextView.selected_artist || '').trim();
@@ -85903,6 +86938,7 @@ function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
       state.view.search_context = { ...state.view.search_context, selected_artist_source: 'requested_artist' };
       if (typeof updateGalleryMainControls === 'function') updateGalleryMainControls();
     }
+    if (!selectedArtistSectionsKnown(state.view)) scheduleCachedSelectedArtistReconcile(nextView);
     return true;
   }
   const reusableSelectedArtistBrowseView = query
@@ -85929,7 +86965,7 @@ function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
       resetScrollForUserArtistSelection: true,
     });
     pushBrowserViewState(nextView);
-    if (options.forceFetch || !isCompleteReusableSelectedArtistBrowseView(
+    if (options.forceFetch || !selectedArtistSectionsKnown(state.view) || !isCompleteReusableSelectedArtistBrowseView(
       reusableSelectedArtistBrowseView,
       nextView.selected_artist,
     )) {
@@ -85945,7 +86981,8 @@ function tryRenderOptimisticSidebarArtistSelection(nextView, options = {}) {
   const optimisticRelatedArtists = Array.isArray(optimisticGroups.relatedArtists)
     ? optimisticGroups.relatedArtists
     : [];
-  const shouldSkipFetch = Boolean(optimisticGroups.skipFetch) && options.forceFetch !== true;
+  const shouldSkipFetch = Boolean(optimisticGroups.skipFetch) && options.forceFetch !== true
+    && selectedArtistSectionsKnown({ ...state.view, ...nextView });
   const optimisticArtistGroups = typeof buildSelectedArtistRuntimeArtistGroups === 'function'
     ? buildSelectedArtistRuntimeArtistGroups(nextView, optimisticPrimaryGroups, optimisticFamilyGroups)
     : [...optimisticPrimaryGroups, ...optimisticFamilyGroups];

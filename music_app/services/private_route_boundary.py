@@ -163,6 +163,8 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/api/musicbrainz/albums/identity/web-page/tag-source"): "library.album_identity.edit",
     ("PUT", "/api/musicbrainz/albums/identity/web-page/tag-source"): "library.album_identity.edit",
     ("PUT", "/api/musicbrainz/albums/identity"): "library.album_identity.edit",
+    ("PUT", "/api/library/artist-sections"): "library.artist_subsections.manage",
+    ("PUT", "/api/library/album-types"): "library.artist_subsections.manage",
     ("GET", "/api/musicbrainz/albums/new-album-check"): "library.files.edit_tags",
     ("GET", "/utilities/rules"): "library.rules.read",
     ("GET", "/utilities/log-history"): "library.logs.read",

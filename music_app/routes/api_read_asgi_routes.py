@@ -71,6 +71,7 @@ from music_app.routes.musicbrainz_enrichment_asgi import (
     project_album_problems_into_problematic_files,
     project_artist_problems_into_problematic_files,
 )
+from music_app.services.album_types_postgres import project_album_type, project_album_types
 from music_app.services.artist_labels import attach_artist_labels
 from music_app.services.musicbrainz_correction_display import project_correction_display
 from music_app.services.musicbrainz_problem_labels import owner_reasons
@@ -992,6 +993,7 @@ def _view_data_response(request: Request) -> JSONResponse:
         payload = _project_album_payload_for_request(request, payload)
         # Applied MusicBrainz data corrections (D2 S4) on the gallery cards, beside the tag values.
         project_correction_display(_app_config(request), payload)
+        project_album_types(_app_config(request), payload)
         attach_artist_labels(_app_config(request), payload)
         return JSONResponse(
             compact_selected_artist_wire_payload(payload), headers={"Cache-Control": "private, no-store"},
@@ -1885,6 +1887,7 @@ def utilities_problematic_file_detail_query(request: Request) -> JSONResponse:
                 status_code=404,
             )
         payload = _project_album_payload_for_request(request, payload, include_duplicate_copy_review=True)
+        project_album_type(_app_config(request), payload)
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
     if not album_key:
         return JSONResponse({"ok": False, "error": "Missing album_key."}, status_code=400)
@@ -1902,6 +1905,7 @@ def utilities_problematic_file_detail_query(request: Request) -> JSONResponse:
         if not index_answer.get("musicbrainz_unlabelled"):
             project_album_problem_into_problematic_detail(request, payload)
         project_correction_into_problematic_detail(request, payload)
+        project_album_type(_app_config(request), payload)
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
     return _problematic_files_need_postgres()
 
@@ -1953,6 +1957,7 @@ def utilities_problematic_file_detail(request: Request, album_key: str) -> JSONR
         if not index_answer.get("musicbrainz_unlabelled"):
             project_album_problem_into_problematic_detail(request, payload)
         project_correction_into_problematic_detail(request, payload)
+        project_album_type(_app_config(request), payload)
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
     return _problematic_files_need_postgres()
 

@@ -3129,7 +3129,9 @@ test('the split chooser lists releases in the gallery order: artist, then year, 
     document: { body: { classList: { add() {} } }, getElementById: () => null },
   };
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(galleryOrderPath, 'utf8'), context, { filename: galleryOrderPath });
+  for (const file of [path.join(path.dirname(helperPath), 'gallery-album-types.js'), galleryOrderPath]) {
+    vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: file });
+  }
   vm.runInContext(helperSource, context, { filename: helperPath });
   let listed = null;
   context.buildCoverLookupSplitReleaseItemsHtml = (releases) => {

@@ -67,6 +67,7 @@ function loadHelpers(origin = 'http://localhost:5000') {
 
 test('view requests carry the device source filter so the server leaves out artists without albums in it', () => {
   const context = loadHelpers();
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/gallery-album-types.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../../music_app/static/js/runtime/gallery-main-state.js'), 'utf8'), context);
   const request = view => new URL(context.buildApiUrl(view), 'http://localhost').searchParams;
   const all = ['main_library', 'hoard', 'new_arrivals'];

@@ -1660,14 +1660,6 @@ function enrichFinalizedAlbumsWithOptimisticModalTracks(finalizedAlbums, optimis
   });
 }
 
-function compareAlbumsWithinGalleryGroup(left, right) {
-  const yearCompare = Number(left?.year ?? 9999) - Number(right?.year ?? 9999);
-  if (yearCompare) return yearCompare;
-  const nameCompare = String(left?.name || '').localeCompare(String(right?.name || ''), undefined, { sensitivity: 'base' });
-  if (nameCompare) return nameCompare;
-  return String(left?.edition || '').localeCompare(String(right?.edition || ''), undefined, { sensitivity: 'base' });
-}
-
 function groupAlbumsForCurrentView(albums) {
   const buckets = new Map();
   (albums || []).forEach((album) => {
@@ -4655,11 +4647,12 @@ const MUSICBRAINZ_EDITION_WORDING = {
 const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', MUSICBRAINZ_EDITION_MISSING_LABEL,
   MUSICBRAINZ_EDITION_WORDING.missingTracks,
   MUSICBRAINZ_EDITION_WORDING.missingCd, MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'File may be cut off'];
+const MUSICBRAINZ_UNKNOWN_TYPE_LABEL = 'MBID: Unknown album type';
 const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Match not confirmed', 'MBID: Remote info update needed',
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
-  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear'];
+  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear', MUSICBRAINZ_UNKNOWN_TYPE_LABEL];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -4712,7 +4705,24 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
     album?.musicbrainz_unclear_recordings ? buildMusicBrainzUnclearRecordingsHtml(album.musicbrainz_unclear_recordings) : '',
     reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
+    reasons.includes(MUSICBRAINZ_UNKNOWN_TYPE_LABEL) ? `<p class="utility-detail-meta">Neither MusicBrainz nor Discogs says what type of release this is.</p>${
+      buildDetailFooterHtml({ others: [{ label: 'Choose type', attributes: { 'data-choose-album-type': '1' } }] })}` : '',
   ].join('');
+}
+
+// The type editor over the selected album alone. A type saved for it ends its label: with no other problem the album
+// leaves the list. The server marked it for the index in the same save.
+async function chooseProblematicAlbumType(item) {
+  const saved = await openGalleryAlbumTypeEditor({ ...item, key: item.musicbrainz_album_key || item.key, album_ref: '', type_key: 'unknown' });
+  if (!saved || saved.type_key === 'unknown') return;
+  ['problematicFiles', 'problematicServerSearchItems'].forEach((owner) => {
+    state.utility[owner] = (state.utility[owner] || []).flatMap((listed) => {
+      if (listed?.key !== item.key) return [listed];
+      const settled = { ...listed, ...saved, problem_reasons: (listed.problem_reasons || []).filter((reason) => reason !== MUSICBRAINZ_UNKNOWN_TYPE_LABEL) };
+      return settled.problem_reasons.length || settled.musicbrainz_artist_undecided || settled.musicbrainz_unlinked ? [settled] : [];
+    });
+  });
+  renderProblematicFiles();
 }
 
 // "MBID: Rare edition": what makes it rare, then the releases the matcher suggests in its place, when it stored any.
@@ -5351,6 +5361,12 @@ function handleMusicBrainzArtistProblemEvent(event) {
   if (handleMusicBrainzArtistUndecidedEvent(event)) return true;
   if (typeof handleDiscogsLacksEvent === 'function' && handleDiscogsLacksEvent(event)) return true;
   if (typeof handleAlbumLinkEvent === 'function' && handleAlbumLinkEvent(event)) return true;
+  const untyped = event.type === 'click' && target?.closest?.('[data-choose-album-type]') && selectedProblematicItem();
+  if (untyped) {
+    event.preventDefault();
+    void chooseProblematicAlbumType(untyped);
+    return true;
+  }
   if (typeof handleUnmatchedAlbumEvent === 'function' && handleUnmatchedAlbumEvent(event)) return true;
   const item = getSelectedMusicBrainzArtistProblem();
   if (!item) return false;

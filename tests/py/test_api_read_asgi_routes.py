@@ -3602,6 +3602,7 @@ def test_asgi_selected_artist_page_shapes_without_surface_use_postgres_browse(
         "timeline_at": "2000-05-01",
         "payload_tier": "full",
         "persistence_backend": "postgres",
+        "artist_sections": [],
         "persistence_seam": "library_browse",
         "view_data_source": "postgres_library_browse",
         "inventory_mutation_revision": 0,
@@ -6212,6 +6213,50 @@ def test_asgi_problematic_detail_names_folders_only_to_path_readers(app, asgi_ap
         assert detail["album_folders"] == [str(Path(folder)) for folder in (
             "D:/Music/Complete copy", "D:/Music/Orphan", "D:/Music/Random songs", "D:/Music/Real Album")]
         assert "duplicate_folders" not in detail
+
+
+def test_album_details_and_a_problematic_detail_carry_the_albums_stored_type(asgi_app, monkeypatch):
+    """A type the user chose is on every payload an album opens from, not only on the gallery's. Album Details has it
+    from its repository's own statement and asks for it no second time."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    class FakePostgresBrowseRepository:
+        def __init__(self, config):
+            pass
+
+        def build_album_detail_payload(self, album_key, *, client_surface_class=None):
+            return {"key": album_key, "type_key": "single", "type_chosen": True}
+
+        def build_problematic_file_detail_payload(self, album_key, *, answer=None):
+            return {"key": album_key}
+
+        def build_problematic_file_detail_payload_for_track_path(self, track_path):
+            return {"key": "artist::paper boats"}
+
+    asked = []
+
+    def stored_type(_config, album):
+        asked.append(album["key"])
+        album.update({"type_key": "single", "type_chosen": True})
+        return album
+
+    monkeypatch.setattr(asgi_read_routes, "PostgresLibraryBrowseRepository", FakePostgresBrowseRepository)
+    monkeypatch.setattr(asgi_read_routes, "_is_postgres_utility_projection_request", lambda _request: True)
+    monkeypatch.setattr(asgi_read_routes, "select_runtime_persistence_adapter",
+                        lambda seam_id, _config: type("Selection", (), {"seam_id": seam_id, "effective_backend": "postgres"})())
+    monkeypatch.setattr(asgi_read_routes, "project_album_type", stored_type)
+
+    for route, query, album_of in (
+        ("/album-details", {"album_key": "artist::paper boats"}, lambda body: body["album"]),
+        ("/utilities/problematic-files/detail", {"album_key": "artist::paper boats"}, lambda body: body),
+        ("/utilities/problematic-files/detail", {"track_path": "Paper Boats/01.mp3"}, lambda body: body),
+        ("/utilities/problematic-files/artist::paper boats", None, lambda body: body),
+    ):
+        status, _headers, body = _run_asgi_request(asgi_app, "GET", route, query=query)
+        assert status == 200, route
+        album = album_of(_decode_json(body))
+        assert (album["key"], album["type_key"], album["type_chosen"]) == ("artist::paper boats", "single", True), route
+        assert bool(asked) == (route != "/album-details"), route
 
 
 _CUE_SHEET_PATH = "D:/Music/Owner/Untagged Rip/AlbumHaven-CUE-No-Album.cue"

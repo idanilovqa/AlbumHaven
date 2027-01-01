@@ -24,6 +24,7 @@ const viewStateHelperPath = path.join(__dirname, '..', '..', '..', 'music_app', 
 const viewStateHelperSource = fs.readFileSync(viewStateHelperPath, 'utf8');
 const modalHelperPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'modal-and-overlay-helpers.js');
 const modalHelperSource = fs.readFileSync(modalHelperPath, 'utf8');
+const galleryAlbumTypesPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-album-types.js');
 const galleryMainStateHelperPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-main-state.js');
 const galleryMainStateHelperSource = fs.readFileSync(galleryMainStateHelperPath, 'utf8');
 
@@ -352,6 +353,7 @@ function createContext(options = {}) {
   };
 
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync(galleryAlbumTypesPath, 'utf8'), context, { filename: galleryAlbumTypesPath });
   vm.runInContext(galleryMainStateHelperSource, context, { filename: galleryMainStateHelperPath });
   vm.runInContext(helperSource, context, { filename: helperPath });
   return { context, calls };
@@ -2940,6 +2942,7 @@ test('handleSidebarArtistSelectionClick does not reconcile a complete cached sel
     family_artist_groups: [],
     artist_groups: [{ artist: 'Neal Morse', albums: completeAlbums }],
     artists_sidebar: [{ artist: 'Neal Morse', count: 10 }],
+    artist_sections: ['Neal Morse', 'Cosmic Cathedral', 'The Neal Morse Band'].map((artist) => ({ artist, sections: [], albums: {} })),
     artist_count: 1,
     album_count: 10,
   };
@@ -2969,6 +2972,54 @@ test('handleSidebarArtistSelectionClick does not reconcile a complete cached sel
   assert.equal(context.state.view.primary_artist_groups[0].albums.length, 10);
   assert.deepEqual(calls.fetchAndRender, []);
   assert.deepEqual(calls.scheduledSearchCommits, []);
+});
+
+test('handleSidebarArtistSelectionClick asks the server once for an artist whose sections are not loaded', () => {
+  const completeAlbums = Array.from({ length: 10 }, (_, index) => ({
+    key: `neal-morse-${index + 1}`,
+  }));
+  const cachedSelectedArtistView = {
+    query: 'The Neal Morse Band',
+    selected_artist: 'Neal Morse',
+    all_artists_active: false,
+    gallery_scope: 'all',
+    visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
+    related_filter_artists: [],
+    primary_filter_active: false,
+    primary_artist_groups: [{ artist: 'Neal Morse', albums: completeAlbums }],
+    family_artist_groups: [],
+    artist_groups: [{ artist: 'Neal Morse', albums: completeAlbums }],
+    artists_sidebar: [{ artist: 'Neal Morse', count: 10 }],
+    artist_count: 1,
+    album_count: 10,
+  };
+  const { context, calls } = createContext({ cachedSelectedArtistView });
+  context.state.view = {
+    ...context.state.view,
+    query: 'The Neal Morse Band',
+    selected_artist: 'The Neal Morse Band',
+    all_artists_active: false,
+    gallery_scope: 'all',
+    visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
+    related_filter_artists: [],
+    primary_filter_active: false,
+    artist_groups: [{ artist: 'The Neal Morse Band', albums: [{ key: 'nmb-one' }] }],
+    primary_artist_groups: [{ artist: 'The Neal Morse Band', albums: [{ key: 'nmb-one' }] }],
+    family_artist_groups: [],
+    artists_sidebar: [
+      { artist: 'Neal Morse', count: 10 },
+      { artist: 'The Neal Morse Band', count: 10 },
+    ],
+  };
+  const { event } = createSidebarArtistEvent('Neal Morse');
+
+  context.handleSidebarArtistSelectionClick(event);
+
+  assert.equal(context.state.view.selected_artist, 'Neal Morse');
+  assert.equal(context.state.view.primary_artist_groups[0].albums.length, 10);
+  // The page is drawn from what is loaded at once; one timed request then brings the artist's sections.
+  assert.deepEqual(calls.fetchAndRender, []);
+  assert.equal(calls.scheduledSearchCommits.length, 1);
 });
 
 test('Album Details removal action opens the shared missing-album confirmation', () => {
@@ -3154,6 +3205,7 @@ test('an album whose corrected title alone matches the search keeps its artist\'
     context.state.view = {
       ...context.state.view,
       query: 'winter embers', selected_artist: 'Lead Artist', all_artists_active: false,
+      artist_sections: ['Lead Artist', 'Family Artist'].map((artist) => ({ artist, sections: [], albums: {} })),
       related_filter_artists: [], primary_filter_active: false,
       search_context: {
         selected_artist: 'Lead Artist', artist_name_match_artists: ['Lead Artist'],
@@ -3190,6 +3242,7 @@ test('tree selection preserves search while promoting a visible family group to 
   });
   context.state.view = {
     ...context.state.view,
+    artist_sections: ['Neal Morse', 'Cosmic Cathedral', 'The Neal Morse Band'].map((artist) => ({ artist, sections: [], albums: {} })),
     query: 'Neal Morse',
     selected_artist: 'Neal Morse',
     all_artists_active: false,
@@ -3438,6 +3491,7 @@ test('no-query sidebar family selection reuses the complete mounted family witho
   ];
   context.state.view = {
     ...context.state.view,
+    artist_sections: ['Neal Morse', 'Cosmic Cathedral', 'The Neal Morse Band'].map((artist) => ({ artist, sections: [], albums: {} })),
     query: '',
     payload_tier: 'full',
     initial_view_partial: false,
@@ -4706,7 +4760,7 @@ test('selecting a different tree artist preserves search and resets filters whil
   };
   context.state.gallery.mainState = context.createGalleryMainState({
     sources: { main_library: false, new_arrivals: false, hoard: true },
-    albumTypes: ['compilation'],
+    hiddenAlbumTypes: ['compilation'],
     view: 'covers',
     familyArtists: ['Cosmic Cathedral'],
     familySelectionExplicit: true,
@@ -4733,7 +4787,7 @@ test('selecting a different tree artist preserves search and resets filters whil
   assert.equal(context.state.ui.pendingSearchClearOnBlur, false);
   assert.deepEqual(JSON.parse(JSON.stringify(context.state.gallery.mainState)), {
     sources: { main_library: true, new_arrivals: true, hoard: true },
-    albumTypes: ['studio', 'ep', 'compilation'],
+    hiddenAlbumTypes: [],
     view: 'covers',
     familyArtists: [],
     showFeaturedOn: true,
@@ -7552,6 +7606,7 @@ function sourcesGallery(albums) {
     inventory_mutation_revision: 0,
   }, respond);
   const { context } = handlers;
+  vm.runInContext(fs.readFileSync(galleryAlbumTypesPath, 'utf8'), context, { filename: galleryAlbumTypesPath });
   vm.runInContext(galleryMainStateHelperSource, context, { filename: galleryMainStateHelperPath });
   vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'gallery-main-interactions.js'), 'utf8'), context);
   context.state.gallery.mainState = context.createGalleryMainState({});

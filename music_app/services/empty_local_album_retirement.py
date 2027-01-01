@@ -71,6 +71,9 @@ ALBUM_CHILD_TABLES = frozenset(
         "ops.metadata_enrichment_jobs",
         # The Discogs edition that fits the album best (Delivery 4, 0530), compared again as the album is.
         "library.local_album_discogs_editions",
+        # The album's one type, made from its answers and the user's choice, and that choice, which is carried.
+        "library.local_album_types",
+        "library.local_album_type_choices",
         # The owner's choices on the album and the matcher's MusicBrainz release decisions.
         "app.album_ratings",
         "library.local_album_additional_artworks",
@@ -363,14 +366,37 @@ CARRIED_TABLES = (
     CarriedTable("library.genre_gaps", copied=("lacks", "found_at", "asked_at"), gives_way="own.asked_at is null",
                  worth="held.asked_at is not null", when=f"(not vacated.joined or {_most_files_asked('genre_asked_at')})",
                  split="false"),
+    # The type the user chose for an album no source gives one, for each part of a split album too. It never replaces
+    # what a source says of the successor.
+    CarriedTable("library.local_album_type_choices", album="album_id", copied=("album_type", "chosen_by", "chosen_at"),
+                 when="""not exists (select 1 from library.local_album_types types
+                      where types.album_id = vacated.successor_id and types.source in ('musicbrainz', 'discogs'))"""),
 )
+
+
+# An album without a release has its place in an artist's subsection by its own row's id (0601). Each successor takes that
+# place, unless it has a release or a place of its own there; the emptied row's own goes, as nothing gets its id again.
+_CARRIED_PLACES_SQL = """insert into library.artist_subsection_albums
+      (library_id, local_artist_id, release_key, subsection_id, assigned_by, assigned_at)
+    select places.library_id, places.local_artist_id, 'album:' || vacated.successor_id, places.subsection_id,
+           places.assigned_by, places.assigned_at
+    from vacated join library.artist_subsection_albums places
+      on places.library_id = vacated.library_id and places.release_key = 'album:' || vacated.album_id
+    where coalesce((select types.release_key = 'album:' || types.album_id from library.local_album_types types
+                    where types.album_id = vacated.successor_id), true)
+    order by vacated.album_id
+    on conflict do nothing"""
+_LEFT_PLACES_SQL = """delete from library.artist_subsection_albums places using vacated
+    where places.library_id = vacated.library_id and places.release_key = 'album:' || vacated.album_id"""
 
 
 def carry_statement(tables: Iterable[CarriedTable] = CARRIED_TABLES) -> str:
     """All of it as one statement, so the moved albums are looked up once. The successors' tags are compared again, with
     the pages and answers they have now."""
     carried = "".join(f",\n carried_{place} as ({table.statement()})" for place, table in enumerate(tables))
-    return f"""with vacated as materialized ({_MOVED_ALBUMS_SQL}){carried}
+    return f"""with vacated as materialized ({_MOVED_ALBUMS_SQL}){carried},
+        carried_places as ({_CARRIED_PLACES_SQL}),
+        left_places as ({_LEFT_PLACES_SQL})
         insert into library.musicbrainz_correction_refresh_marks (album_id) select distinct successor_id from vacated"""
 
 
@@ -380,7 +406,9 @@ _CARRY_SQL = carry_statement()
 # The albums a move emptied: one short read, all that a move which left tracks behind costs.
 _EMPTIED_ALBUMS_SQL = "select album.id" + _VACATED_ALBUMS_SQL
 _HOLDS_RATING_SQL = " or ".join(table.is_held() for table in CARRIED_TABLES if "ratings" in table.table)
-_HOLDS_CARRIED_SQL = " or ".join(table.is_held() for table in CARRIED_TABLES)
+_HOLDS_CARRIED_SQL = " or ".join([*(table.is_held() for table in CARRIED_TABLES), """coalesce((
+    select true from library.artist_subsection_albums places
+    where places.library_id = album.library_id and places.release_key = 'album:' || album.id limit 1), false)"""])
 # What an emptied album may hold: ratings, anything the carry takes along, and each of the choices of ``KINDS``.
 _HELD = ("holds_rating", "holds_carried", *(kind.holds for kind in KINDS))
 # Then, only when there is one: the albums its tracks went to, and what each holds. An album that holds nothing goes in
@@ -488,13 +516,16 @@ def carry_vacated_local_albums(connection: Any, moves: Iterable[tuple[int, int |
 def retire_vacated_local_albums(
     connection: Any,
     moves: Iterable[tuple[int, int | None]],
+    *,
+    known_empty: bool = False,
 ) -> None:
     """Retire album rows that tracks moved out of and left empty, after carrying what a person decided about them
     (``KINDS``) and what else they hold (``CARRIED_TABLES``) to each successor.
 
     `moves` pairs each vacated album id with the album id a track moved to
     (None when it left the album without a new one). Call inside the
-    publication transaction that made those moves.
+    publication transaction that made those moves. ``known_empty``: the caller knows that they left an album empty, so
+    that is not asked first.
 
     One statement when no album was emptied; two for emptied ones that hold nothing. Else one more for the delete, one
     for each kind of choice held with one that finds the choices dropped (carry_choices) and one that queues the albums a
@@ -503,7 +534,7 @@ def retire_vacated_local_albums(
     parameters = _successors(moves)
     if not parameters["album_ids"]:
         return
-    if not connection.execute(_EMPTIED_ALBUMS_SQL, parameters).fetchall():
+    if not known_empty and not connection.execute(_EMPTIED_ALBUMS_SQL, parameters).fetchall():
         return
     choices = [row for row in connection.execute(_EMPTIED_CHOICES_SQL, parameters).fetchall()
                if any(row[holds] for holds in _HELD)]

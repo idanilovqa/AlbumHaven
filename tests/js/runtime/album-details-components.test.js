@@ -848,12 +848,34 @@ test('cards show the second year through the same helper', () => {
   assert.match(gridSource, /String\(album\?\.display_edition_year \|\| ''\)/, 'the card re-renders when it changes');
 });
 
+test('the header type: the chosen type, MusicBrainz, the tag, the stored type, then the plain word', () => {
+  const context = loadComponents();
+  vm.runInContext(fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'gallery-album-types.js'), 'utf8'), context);
+  const type = (album) => context.albumDetailsReleaseType(album);
+  const musicbrainz = { musicbrainz_release: { type_label: 'EP • Live' } };
+  // The user saved "Single" for an album no source has a type for: the server's untagged default is "ALBUM".
+  assert.equal(type({ release_type: 'ALBUM', type_key: 'single', type_chosen: true }), 'Single');
+  assert.equal(type({ ...musicbrainz, release_type: 'EP', type_key: 'single', type_chosen: true }), 'Single', 'a choice beats every source');
+  assert.equal(type({ ...musicbrainz, release_type: 'EP', type_key: 'live' }), 'EP • Live', 'no choice: MusicBrainz keeps its combined label');
+  assert.equal(type({ release_type: 'EP', type_key: 'live' }), 'EP', 'then the tag of the file');
+  assert.equal(type({ release_type: 'ALBUM', type_key: 'live' }), 'Live', 'then the stored type, before the untagged default');
+  assert.equal(type({ release_type: 'ALBUM', type_key: 'studio' }), 'Album');
+  assert.equal(type({ type_key: 'studio', type_chosen: true }), 'Album');
+  assert.equal(type({ release_type: 'ALBUM', type_key: 'unknown' }), 'ALBUM');
+  assert.equal(type({ release_type: 'Album' }), 'Album');
+  assert.equal(context.galleryAlbumTypeLabel({ type_key: 'dj_mix' }), 'DJ-mix');
+  assert.deepEqual(['unknown', '', undefined].map((type_key) => context.galleryAlbumTypeLabel({ type_key })), ['', '', '']);
+  assert.equal(context.galleryAlbumTypeLabel(null), '');
+});
+
 test('album details show the MusicBrainz release type, else the local tag', () => {
   const context = loadComponents();
   assert.equal(context.albumDetailsReleaseType({ release_type: 'ALBUM', musicbrainz_release: { type_label: 'Live' } }), 'Live');
   assert.equal(context.albumDetailsReleaseType({ release_type: 'EP', musicbrainz_release: { type_label: null } }), 'EP');
   assert.equal(context.albumDetailsReleaseType({ release_type: 'EP' }), 'EP');
   assert.equal(context.albumDetailsReleaseType({}), 'ALBUM');
+  // Without the album type helpers (a page that never loads them) a stored type changes nothing.
+  assert.equal(context.albumDetailsReleaseType({ type_key: 'single', type_chosen: true }), 'ALBUM');
   const tagEditorSource = fs.readFileSync(
     path.join(repoRoot, 'music_app', 'static', 'js', 'runtime', 'tag-editor-and-optimistic-updates.js'), 'utf8');
   assert.match(tagEditorSource, /releaseType:\s*albumDetailsReleaseType\(album\)/);

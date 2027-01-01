@@ -1,7 +1,3 @@
-const GALLERY_RELEASE_TYPES = ['studio', 'ep', 'live', 'demo', 'compilation', 'single'];
-const GALLERY_RELEASE_TYPE_LABELS = Object.freeze({ studio: 'Studio', ep: 'EP', live: 'Live', demo: 'Demo', compilation: 'Compilation', single: 'Single' });
-// Section titles for an artist's own releases when split albums are shown separately.
-const GALLERY_RELEASE_TYPE_SECTION_TITLES = Object.freeze({ studio: 'Studio Albums', ep: 'EPs', live: 'Live Albums', demo: 'Demos', compilation: 'Compilations', single: 'Singles' });
 // Split Albums switch positions, left to right.
 const GALLERY_SPLIT_ALBUM_MODES = ['hide', 'separate', 'show'];
 const GALLERY_SPLIT_ALBUM_LABELS = Object.freeze({ hide: 'Hide Split Albums', separate: 'Separate Split Albums', show: 'Show Split Albums' });
@@ -19,7 +15,8 @@ const GALLERY_TRIAL_ARTIST_IMAGES = Object.freeze({
 function createGalleryMainState(overrides = {}) {
   const galleryState = {
     sources: { main_library: true, new_arrivals: true, hoard: true, ...(overrides.sources || {}) },
-    albumTypes: Array.isArray(overrides.albumTypes) ? overrides.albumTypes.slice() : ['studio', 'ep', 'compilation'],
+    // Album types turned off in the Album Types menu; every type shows until then.
+    hiddenAlbumTypes: Array.isArray(overrides.hiddenAlbumTypes) ? overrides.hiddenAlbumTypes.slice() : [],
     showFeaturedOn: overrides.showFeaturedOn !== false,
     splitAlbums: normalizeGallerySplitAlbumsMode(overrides.splitAlbums),
     view: normalizeGalleryView(overrides.view),
@@ -49,6 +46,10 @@ function reduceGalleryMainState(current, action = {}) {
     next.sources[action.source] = !next.sources[action.source];
   } else if (action.type === 'show-all-sources') {
     next.sources = { main_library: true, new_arrivals: true, hoard: true };
+  } else if (action.type === 'toggle-album-type') {
+    next.hiddenAlbumTypes = next.hiddenAlbumTypes.includes(action.albumType)
+      ? next.hiddenAlbumTypes.filter((type) => type !== action.albumType)
+      : [...next.hiddenAlbumTypes, action.albumType];
   } else if (action.type === 'toggle-featured-on') {
     next.showFeaturedOn = !next.showFeaturedOn;
   } else if (action.type === 'set-split-albums') {
@@ -100,16 +101,8 @@ function hasGalleryNonAlbumTracks(view = {}) {
   return Array.isArray(view.non_album_tracks) && view.non_album_tracks.length > 0;
 }
 
-function classifyGalleryReleaseType(album = {}) {
-  const explicit = String(album.release_type || album.releaseType || '').trim().toLowerCase();
-  const normalized = explicit === 'compilations' ? 'compilation' : explicit;
-  if (album.is_compilation === true) return 'compilation';
-  if (normalized === 'compilation') return 'compilation';
-  return 'studio';
-}
-
 function isGallerySplitAlbum(album = {}) {
-  return album.is_split_album === true
+  return album.is_split_album === true || album.type_key === 'split'
     || String(album.release_type || album.releaseType || '').trim().toLowerCase() === 'split';
 }
 
@@ -130,13 +123,14 @@ function resolveGalleryAlbumSources(album = {}) {
 function filterGalleryModel({ groups = [], filterState = createGalleryMainState() } = {}) {
   const selectedArtists = new Set(filterState.familyArtists || []);
   const familySelectionExplicit = filterState.familySelectionExplicit === true || selectedArtists.size > 0;
-  const selectedTypes = new Set(filterState.albumTypes || []);
+  const hiddenTypes = new Set(filterState.hiddenAlbumTypes || []);
   const filteredGroups = groups.flatMap((group) => {
     const artist = String(group.artist_display || group.artist || '').trim();
     if (familySelectionExplicit && !selectedArtists.has(artist)) return [];
     const albums = (Array.isArray(group.albums) ? group.albums : []).filter((album) => (
       resolveGalleryAlbumSources(album).some((source) => filterState.sources?.[source] !== false)
-      && selectedTypes.has(classifyGalleryReleaseType(album))
+      // Once a type is turned off, only the types left on show: an album still without one does not.
+      && (!hiddenTypes.size || (galleryAlbumType(album) && !hiddenTypes.has(galleryAlbumType(album))))
       && (filterState.showFeaturedOn !== false || String(album.artist_relationship || '').trim().toLowerCase() !== 'featured')
       && (filterState.splitAlbums !== 'hide' || !isGallerySplitAlbum(album))
     ));
@@ -292,8 +286,7 @@ function resolveGallerySummaryTotals(view, mountedTotals, filterState, groups, s
   const activeSources = filterState ? activeGallerySourceCategories(filterState) : [];
   const hasNonSourceFilters = Boolean(filterState && (
     filterState.familySelectionExplicit || filterState.familyArtists?.length
-    || filterState.albumTypes?.length !== 3
-    || !filterState.albumTypes.includes('studio') || !filterState.albumTypes.includes('ep') || !filterState.albumTypes.includes('compilation')
+    || filterState.hiddenAlbumTypes?.length
     || filterState.showFeaturedOn === false
     || filterState.splitAlbums === 'hide'
   ));

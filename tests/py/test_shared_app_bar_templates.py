@@ -222,24 +222,16 @@ def test_gallery_template_hosts_exact_controls_and_album_type_defaults(render):
     album_types = shell.one(**{"data-anchored-surface": "album-types"})
     assert album_types.attrs["role"] == "group"
     assert album_types.attrs["aria-label"] == "Album types"
-    choices = album_types.find_all("button", **{"data-gallery-album-type": None})
-    assert [choice.attrs["data-gallery-album-type"] for choice in choices] == [
-        "studio", "ep", "live", "demo", "compilation", "single",
-    ]
-    selected = [choice.attrs["data-gallery-album-type"] for choice in choices if choice.attrs.get("aria-pressed") == "true"]
-    assert selected == ["studio", "ep", "compilation"]
-    choices_by_type = {choice.attrs["data-gallery-album-type"]: choice for choice in choices}
-    for release_type in ("studio", "ep", "live", "demo", "compilation", "single"):
-        assert "disabled" in choices_by_type[release_type].attrs
-        assert choices_by_type[release_type].attrs["aria-disabled"] == "true"
+    # The rows are made as the menu opens, from the types the page holds.
+    album_types.one(**{"data-gallery-album-type-list": None})
+    assert not album_types.find_all("button", **{"data-gallery-album-type": None})
     split_albums = album_types.one("button", **{"data-gallery-split-albums": "1"})
     assert "gallery-switch--tri" in split_albums.attrs["class"]
     assert split_albums.attrs["role"] == "slider"
     assert split_albums.attrs["aria-valuenow"] == "2"
     assert split_albums.attrs["aria-valuetext"] == "Show Split Albums"
     album_types.one("button", **{"data-open-non-album-tracks": "1"})
-    customize = album_types.one("button", **{"data-gallery-customize-preview": "1"})
-    assert "disabled" in customize.attrs or customize.attrs.get("aria-disabled") == "true"
+    assert "hidden" in album_types.one("button", **{"data-gallery-customize": "1"}).attrs, "only an artist's page has sections"
 
 
 @pytest.mark.parametrize("administrator", [False, True])

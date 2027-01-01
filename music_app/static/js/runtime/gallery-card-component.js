@@ -99,6 +99,14 @@ function buildGalleryCardHtml(config = {}) {
   `;
 }
 
+// A small card that is picked, not opened: the section editor's albums. One button; `attributes` is its owner's own,
+// already escaped. `artist` is given only where the card's list holds more than one artist's albums.
+function buildGalleryPickCardHtml(config = {}) {
+  return `<button class="gallery-pick-card" type="button" ${config.attributes || ''}>${config.artboxHtml || ''}<span class="gallery-pick-card__title" data-hover-label>${
+    escapeHtml(config.title || '')}</span><span class="gallery-pick-card__meta">${escapeHtml(config.year || '')}${
+    config.artist ? `<span class="gallery-pick-card__artist">${escapeHtml(config.artist)}</span>` : ''}</span></button>`;
+}
+
 let galleryCardMetadataMotion = null;
 // A cards-mode title cut at its two lines breaks inside words so both lines fill (D2 U2); a title that fits keeps
 // whole words. Measured with word wrapping for the dirty titles only: all writes, then all reads, then all writes.

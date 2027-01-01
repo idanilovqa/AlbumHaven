@@ -792,7 +792,9 @@ def _undone_row(library) -> None:
 
 
 # An Undo and a Redo also tell Log History: each press within the limit of the route's own entry.
-_UNDO_AND_REDO = {"undo": (_waiting_row, _decided("undo")), "redo": (_undone_row, _decided("redo"))}
+# The approval is measured beside them, statement by statement, so what the two read beyond it is on the page.
+_UNDO_AND_REDO = {"approve": (_waiting_row, _decided("approve")), "undo": (_waiting_row, _decided("undo")),
+                  "redo": (_undone_row, _decided("redo"))}
 
 
 def test_an_undo_and_a_redo_press_read_within_the_decisions_own_limit_at_production_library_size(library):

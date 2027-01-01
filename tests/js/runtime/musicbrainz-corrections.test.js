@@ -444,6 +444,31 @@ test('opening the matcher notification shows Problematic Files filtered to Data 
   assert.deepEqual([...context.state.utility.selectedProblemFilters], ['Data Correction Needed'], 'that filter alone');
 });
 
+test('the covers that look wrong share one notification: it follows their number, opens their list and goes with the last', () => {
+  const { context, opened, renders } = loadContext();
+  assert.equal(context.getWrongCoversNotificationHtml(), '');
+  for (const [count, byline] of [[130, 'Another cover is suggested for each'], [1, 'Another cover is suggested for it']]) {
+    context.applyWrongCovers(count);
+    const card = JSON.parse(context.getWrongCoversNotificationHtml());
+    assert.deepEqual([card.kind, card.count, card.byline, card.openLabel, card.actionsHtml],
+      ['wrong_covers', count, byline, 'Open Problematic Files: Cover looks wrong', '']);
+  }
+  const painted = renders.length;
+  context.applyWrongCovers(1);
+  assert.equal(renders.length, painted, 'the same number repaints nothing');
+
+  context.state.coverLookup = { drawerOpen: true };
+  context.setUtilityActiveTab = (tab) => opened.push(['tab', tab]);
+  context.openUtilityModal = () => { context.state.utility.selectedProblemFilters = []; opened.push(['modal']); };
+  assert.equal(context.handleWrongCoversNotificationEvent(click('data-open-musicbrainz-matcher-notice')), false);
+  assert.equal(context.handleWrongCoversNotificationEvent(click('data-open-wrong-covers')), true);
+  assert.deepEqual(opened, [['tab', 'problematic-files'], ['modal']]);
+  assert.deepEqual([...context.state.utility.selectedProblemFilters], ['Cover looks wrong']);
+
+  context.applyWrongCovers(0);
+  assert.equal(context.getWrongCoversNotificationHtml(), '');
+});
+
 test('deleting the matcher notification dismisses it on the server, and a failure brings it back', async () => {
   const { context, requests, toasts } = loadContext({ responses: {
     'POST /api/musicbrainz/corrections/notice/dismiss': { status: 503, body: { detail: 'unavailable' } } } });

@@ -608,10 +608,19 @@ def write_new_cover_file(album_root: Path, prepared_bytes: bytes, file_name: str
     stem, suffix = Path(file_name).stem, Path(file_name).suffix
     target = album_root / file_name
     attempt = 2
-    while target.exists():
-        target = album_root / f"{stem}-{attempt}{suffix}"
-        attempt += 1
-    _atomic_replace_file_bytes(target, prepared_bytes)
+    while True:
+        try:
+            with suppress_library_watch_events((target,)):
+                target.open("xb").close()  # The name is taken before the bytes are written: two writers never share it.
+            break
+        except FileExistsError:
+            target = album_root / f"{stem}-{attempt}{suffix}"
+            attempt += 1
+    try:
+        _atomic_replace_file_bytes(target, prepared_bytes)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
     return target
 
 

@@ -442,3 +442,12 @@ def _set_caa_results_disk_cache(
             },
         )
         disk_cache.save()
+
+
+def refusals_in_force(entry: object, now: float) -> dict[str, float] | None:
+    """A miss because what was found did not fit the release an album is matched to counts for that album's folder alone,
+    and for half a day: the match can change. None: the entry is no such miss. Others may share the album's names."""
+    refused = entry.get("refused_in") if isinstance(entry, dict) else None
+    if not isinstance(refused, dict):
+        return None
+    return {folder: at for folder, at in refused.items() if now - float(at) <= _BULK_NEGATIVE_CACHE_TTL_SECONDS}

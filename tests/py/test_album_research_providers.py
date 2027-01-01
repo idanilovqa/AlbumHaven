@@ -82,6 +82,14 @@ def _claude(result):
     return ClaudeResearchProvider(client=client), sent
 
 
+def test_haiku_gets_no_fallback_it_does_not_have_and_a_single_round_writes_no_cache():
+    provider, sent = _claude(_message(content=[_text('{"a": 1}')]))
+
+    provider.ask_model(KEY, replace(REQUEST, models={"claude": "claude-haiku-5-5"}, max_searches=0, max_pages=0))
+
+    assert sent["model"] == "claude-haiku-5-5" and not {"fallbacks", "betas", "cache_control", "tools"} & sent.keys()
+
+
 def test_claude_gets_the_question_the_schema_and_bounded_web_tools_with_the_given_key():
     provider, sent = _claude(_message(content=[_text('{"a": 1}')]))
 
@@ -273,6 +281,18 @@ def test_claude_searches_known_sites_first_and_the_whole_web_in_the_same_convers
     provider.ask_model(KEY, KNOWN_SITES, continuation=provider.with_message(answered.conversation, "Put it right."))
     assert [turn["role"] for turn in sent["messages"]] == ["user", "assistant", "user", "system", "assistant", "user"]
     assert sent["messages"][-1]["content"] == "Put it right." and sent["tools"] == tools
+
+
+def test_a_conversation_with_haiku_goes_on_like_any_other():
+    request = replace(KNOWN_SITES, models={"claude": "claude-haiku-5-5"})
+    provider, sent = _claude(_message(content=[_text('{"a": 1}')]))
+    limited = provider.ask_model(KEY, request)
+    assert "betas" not in sent
+    answered = provider.ask_model(KEY, request, continuation=provider.on_the_whole_web(limited.continuation, request, "Go on."))
+    assert sent["betas"] == ["inline-tools-2026-09-15"] and "fallbacks" not in sent and answered.answer == {"a": 1}
+    sent.clear()
+    provider.ask_model(KEY, request, continuation=((), None))
+    assert "betas" not in sent
 
 
 def test_a_site_that_lets_no_search_in_is_left_out_and_the_question_sent_again():

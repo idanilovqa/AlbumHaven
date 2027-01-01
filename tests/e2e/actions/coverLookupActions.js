@@ -1734,7 +1734,7 @@ export class CoverLookupActions {
     await expect.poll(() => this.coverLookup.isCardInsideModalBody(card), {
       message: 'Expected the matching card to be scrolled into the lookup.',
     }).toBe(true);
-    // INT-028: a suggested card that is also selected keeps its blue frame with the green ring outside it.
+    // INT-028: a suggested card that is also selected keeps its selection frame (the app's accent without a theme) with the green ring outside it.
     if (/\bis-active\b/.test(await card.getAttribute('class') || '')) {
       await expect(card).toHaveCSS('border-top-color', 'rgb(96, 165, 250)');
       await expect(card).toHaveCSS('box-shadow', /^rgb\(52, 211, 153\) 0px 0px 0px 3px/);

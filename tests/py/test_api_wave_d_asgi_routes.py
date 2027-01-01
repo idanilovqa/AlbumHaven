@@ -641,6 +641,8 @@ def test_asgi_wave_d_routes_register_natively(asgi_app):
         "/utilities/cover-lookup/task/{task_id}/mark-action-taken",
         "/utilities/cover-lookup/gallery",
         "/utilities/cover-lookup/gallery/mark-seen",
+        "/utilities/cover-lookup/check",
+        "/utilities/cover-lookup/changes",
         "/utilities/cover-lookup/start",
         "/utilities/cover-lookup/task/{task_id}/cancel",
         "/utilities/cover-lookup/local-delete",
@@ -2390,6 +2392,56 @@ def test_asgi_cover_lookup_gallery_opens_the_current_album_for_a_card_id_a_save_
     assert snapshot_reads == [41]
 
 
+def test_asgi_cover_lookup_gallery_opens_an_album_shown_from_the_device_copy(app, monkeypatch):
+    """A page opened from the copy kept on the device names each track by that copy's token, which no file
+    answers to: Cover Look Up said "Album identity does not match the resolved track inventory". The album the
+    page names by id is opened with its own tracks, and the answer carries them for the page's later requests."""
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    monkeypatch.setattr(PostgresLibraryBrowseRepository, "build_cover_state_entries_by_paths", lambda _self, _paths: {})
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    asked: list[object] = []
+
+    class FakeRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_track_context(self, *, album_id, album_key):
+            asked.append((album_id, album_key))
+            return {"album_id": album_id, "album_key": "artist::album", "library_id": 2 if album_id == 77 else 1,
+                    "track_paths": [str(track_path)]} if album_id in (41, 77) else None
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            return 41 if track_paths == {str(track_path)} else None
+
+        def get_for_album_context(self, *, album_id, finish_stale_before=None):
+            return None
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", FakeRepository)
+    kept = {**_album_payload(track_path), "tracks": [{"path": "offline:13"}]}
+
+    def opened(album):
+        return _run_asgi_request(_make_wave_d_app(app), "POST", "/utilities/cover-lookup/gallery", json_body={"album": album})
+
+    status, _headers, body = opened({**kept, "id": 41, "album_id": 41})
+    assert status == 200, _decode_json(body)
+    assert _decode_json(body)["album"]["tracks"] == [{"path": str(track_path)}]
+    assert asked == [(41, None)]
+    # An album the library no longer has, and a page that names none, are refused as before.
+    assert opened({**kept, "id": 99, "album_id": 99})[0] != 200
+    assert opened(kept)[0] != 200
+    # Nor an album of another library, nor one that has other tracks by now than the kept page shows.
+    assert opened({**kept, "id": 77, "album_id": 77})[0] != 200
+    assert opened({**kept, "id": 41, "album_id": 41, "tracks": [{"path": "offline:13"}, {"path": "offline:14"}]})[0] != 200
+    # Tracks named by their files are never looked up by the album's number.
+    asked.clear()
+    assert opened({**_album_payload(track_path), "id": 41, "album_id": 41})[0] == 200
+    assert asked == []
+
+
 @pytest.mark.parametrize(
     ("route_path", "extra_payload"),
     [
@@ -3272,6 +3324,133 @@ def test_asgi_cover_lookup_mark_seen_is_album_scoped_and_returns_refreshed_snaps
     assert payload["candidate_snapshot"]["unseen_automatic_improvement"] is False
     assert payload["candidate_snapshot"]["seen_automatic_improvement_revision"] == 4
     assert calls == [41]
+
+
+def test_asgi_cover_check_asks_for_one_album_and_says_why_it_is_refused(app, monkeypatch):
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+    asked, answers = [], [True, False]
+
+    class FakeRepository:
+        def __init__(self, _config):
+            pass
+
+        def resolve_album_id_for_track_paths(self, *, track_paths):
+            assert track_paths == {str(track_path)}
+            return 41
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", FakeRepository, raising=False)
+    monkeypatch.setattr(asgi_routes, "ask_for_cover_check", lambda _config, album_id: asked.append(album_id) or answers.pop(0))
+    asgi_app = _make_wave_d_app(app)
+
+    def ask():
+        status, _headers, body = _run_asgi_request(
+            asgi_app, "POST", "/utilities/cover-lookup/check", json_body={"album": {**_album_payload(track_path), "album_id": 41}})
+        return status, _decode_json(body)
+
+    assert ask() == (200, {"ok": True})
+    status, body = ask()
+    assert status == 409 and "you chose no cover" in body["error"] and asked == [41, 41]
+
+
+def _as_actor(asgi_app, **changed):
+    """The fixture's owner with these fields changed, as every request's actor."""
+    from dataclasses import replace
+
+    actor = replace(asgi_app.state.current_actor_resolver.resolve(None), **changed)
+
+    @asgi_app.middleware("http")
+    async def signed_in(request, call_next):
+        request.state.current_actor = actor
+        return await call_next(request)
+
+    return asgi_app
+
+
+def test_asgi_cover_changes_are_listed_a_page_at_a_time_for_the_current_library_and_tell_no_path(app, monkeypatch):
+    from music_app.services import cover_changes
+    from music_app.services.current_actor import LibraryRelationship
+    from music_app.services.private_route_boundary import private_action_for_route
+
+    asked = []
+    row = {"id": 12, "album_id": 3, "album_key": "amberline/amber cedar", "artist_name": "Amberline", "album_title": "Amber Cedar",
+           "year": 1993, "kind": "own_from_release", "reason": "Replaced with this album's own cover.",
+           "changed_at": "2026-01-01T10:00:00+00:00", "undo_until": "2026-01-08T10:00:00+00:00", "can_undo": True,
+           "ended_at": None, "ended_as": None, "width": 1400, "height": 1400}
+
+    def page(_config, library_id, *, before=None, limit=50):
+        asked.append((library_id, before, limit))
+        return {"changes": [row], "next_before": 12 if before is None else None}
+
+    def read(asgi_app, **query):
+        status, _headers, body = _run_asgi_request(asgi_app, "GET", path, query=query)
+        return status, _decode_json(body)
+
+    monkeypatch.setattr(cover_changes, "applied_cover_changes", page)
+    path = "/utilities/cover-lookup/changes"
+    assert private_action_for_route("GET", path) == "library.problems.read"
+    owner = _make_wave_d_app(app)
+
+    assert read(owner) == (200, {"changes": [row], "next_before": 12})
+    assert read(owner, before=12, limit=100) == (200, {"changes": [row], "next_before": None})
+    assert asked == [(1, None, 50), (1, 12, 100)] and not any("path" in name for name in row)
+    # A page is at most 100 rows, and starts before a row that can exist.
+    for query in ({"limit": 0}, {"limit": 101}, {"before": 0}):
+        assert read(owner, **query) == (400, {"detail": "Invalid page."})
+    assert read(owner, before="first")[0] == 422 and len(asked) == 2
+    # The library is the one the session is in: a request cannot name another.
+    assert read(owner, library_id=2)[0] == 200 and asked.pop() == (1, None, 50)
+    in_another = _as_actor(_make_wave_d_app(app), current_library_id=2,
+                           library_relationships=(LibraryRelationship(1, "owner", True), LibraryRelationship(2, "owner", True)))
+    assert read(in_another)[0] == 200 and asked.pop() == (2, None, 50)
+    # Only the library's owner reads the list, as the Edits Queue's own lists.
+    member = _as_actor(_make_wave_d_app(app), library_relationships=(LibraryRelationship(1, "member", False),))
+    elsewhere = _as_actor(_make_wave_d_app(app), current_library_id=2)
+    for refused in (member, elsewhere):
+        status, body = read(refused)
+        assert status == 403 and "changes" not in body
+    assert len(asked) == 2
+
+    def unavailable(*_values, **_page):
+        raise RuntimeError("private detail")
+    monkeypatch.setattr(cover_changes, "applied_cover_changes", unavailable)
+    status, body = read(owner)
+    assert status == 503 and "private" not in json.dumps(body)
+
+
+def test_asgi_cover_check_on_a_database_that_needs_an_update_says_so_and_asks_nothing(app, monkeypatch):
+    from music_app.routes import api_wave_d_asgi_routes as asgi_routes
+
+    track_path = (app.config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve()
+    track_path.parent.mkdir(parents=True, exist_ok=True)
+    track_path.write_bytes(b"track")
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("the database is not asked")
+
+    monkeypatch.setattr(asgi_routes, "AlbumCoverCandidateSnapshotRepository", never, raising=False)
+    monkeypatch.setattr(asgi_routes, "ask_for_cover_check", never)
+    asgi_app = _make_wave_d_app(app)
+    # What the worker's start found once and kept.
+    asgi_app.state.cover_check_needs_migration = "0720_look_again_at_anothers_cover_after_a_release_change.sql"
+
+    status, _headers, body = _run_asgi_request(
+        asgi_app, "POST", "/utilities/cover-lookup/check", json_body={"album": {**_album_payload(track_path), "album_id": 41}})
+
+    # The button is not offered there either; elsewhere the album's own state decides.
+    told = {"state": "not_checked", "can_check": True}
+    request = SimpleNamespace(app=asgi_app)
+    assert asgi_routes._as_this_server_checks(request, told) == {"state": "not_checked", "can_check": False}
+    assert asgi_routes._as_this_server_checks(request, None) is None
+    asgi_app.state.cover_check_needs_migration = None
+    assert asgi_routes._as_this_server_checks(request, told) is told
+    asgi_app.state.cover_check_needs_migration = "0720_look_again_at_anothers_cover_after_a_release_change.sql"
+    # Readable, and without the migration's name: that is in the log for whoever runs the server.
+    assert (status, _decode_json(body)) == (
+        409, {"ok": False, "error": "Covers cannot be checked: this server's database needs an update."})
 
 
 def test_asgi_cover_lookup_mark_seen_failure_keeps_unseen_improvement_active(

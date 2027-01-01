@@ -21,6 +21,7 @@ import base64
 from io import BytesIO
 import math
 import os
+import statistics
 
 from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
 
@@ -28,6 +29,9 @@ GRID = 16
 _VERSION = "v1"
 MAX_ASPECT_LOG_DIFFERENCE = 0.03
 MAX_CELL_DIFFERENCE = 24
+# Measured on 37 pairs: scans of one design, some with a paper strip or a sticker, agree by 0.54 or more (one by 0.33);
+# other designs by 0.43 or less, but two by 0.71 and 0.83.
+_DESIGN_AGREES = 0.5
 _SRGB = ImageCms.createProfile("sRGB")
 
 
@@ -49,7 +53,8 @@ def picture_signature(path: str | os.PathLike[str]) -> str | None:
 
 def _as_srgb(image: Image.Image) -> Image.Image:
     profile = image.info.get("icc_profile")
-    if not profile or image.mode not in {"RGB", "RGBA", "CMYK", "L"}:
+    # A PNG may hold a text by that name, which no browser takes for a profile.
+    if not isinstance(profile, bytes) or not profile or image.mode not in {"RGB", "RGBA", "CMYK", "L"}:
         return image
     try:
         mode = "RGBA" if image.mode == "RGBA" else "RGB"
@@ -76,6 +81,11 @@ def _parse(signature: object) -> tuple[int, int, bytes] | None:
         return None
 
 
+def picture_grid(signature: object) -> tuple[int, int, bytes] | None:
+    """A signature's width, height and 16x16 cells of red, green and blue, row by row; None for what is no signature."""
+    return _parse(signature)
+
+
 def same_picture(left: object, right: object) -> bool:
     first, second = _parse(left), _parse(right)
     if first is None or second is None:
@@ -83,3 +93,25 @@ def same_picture(left: object, right: object) -> bool:
     if abs(math.log((first[0] / first[1]) / (second[0] / second[1]))) > MAX_ASPECT_LOG_DIFFERENCE:
         return False
     return all(abs(a - b) <= MAX_CELL_DIFFERENCE for a, b in zip(first[2], second[2]))
+
+
+def is_nearer(signature: object, one: object, other: object) -> bool:
+    """Whether a picture looks more like ``one`` than like ``other``, by the mean difference of their colours."""
+    picture, *both = (_parse(value) for value in (signature, one, other))
+    if picture is None or None in both:
+        return False
+    first, second = (sum(abs(a - b) for a, b in zip(picture[2], cells[2])) for cells in both)
+    return first < second
+
+
+def may_be_one_design(left: object, right: object) -> bool:
+    """Whether two pictures may be scans of one design, whose light, colours, strip or sticker differ: their light and
+    dark parts lie alike. No proof that they are the same; False only means that they clearly are not."""
+    first, second = _parse(left), _parse(right)
+    if first is None or second is None:
+        return False
+    one, other = ([sum(cells[at:at + 3]) for at in range(0, len(cells), 3)] for cells in (first[2], second[2]))
+    try:
+        return statistics.correlation(one, other) >= _DESIGN_AGREES
+    except statistics.StatisticsError:  # One plain colour has no parts to compare.
+        return False

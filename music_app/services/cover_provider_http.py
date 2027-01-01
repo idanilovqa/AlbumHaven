@@ -70,6 +70,12 @@ def _log_verbose(logger, *args) -> None:
     logger.debug(*args)
 
 
+def retry_after_seconds(error: urllib.error.HTTPError) -> float | None:
+    """The seconds the server that refused asks to wait; None when it names none."""
+    asked = str(error.headers.get("Retry-After") or "").strip() if error.headers else ""
+    return float(asked) if asked.isdecimal() else None
+
+
 def _http_ssl_context() -> ssl.SSLContext:
     """The one context every cover request shares. Loading the CA bundle takes 0.1-0.5 s on a CI
     runner and up to 2 s on Windows, so it is built once per process; an SSLContext is safe to

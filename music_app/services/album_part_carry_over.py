@@ -229,10 +229,13 @@ def repair_earlier_splits(connection, *, apply: bool, report, commit: bool = Tru
 _ONE = "unnest(families.albums) one"
 _PAIR = f"from {_ONE} join unnest(families.albums) other on other.id <> one.id"
 
+
 # Two albums of the family (a row of `families`) hold different choices a join would have to drop one of: an
 # album rating or disc rating of one account, an artist identity one of them was given by hand, different
-# additional artwork, or different covers the user chose. Equal choices, and a choice only one holds, are no
-# difference: the join carries those (carry_on_join, retire_vacated_local_albums).
+# additional artwork, or different covers the user chose, further covers of an artbox included. Equal choices, and a
+# choice only one holds, are no difference: the join carries those (carry_on_join, retire_vacated_local_albums).
+# An origin 'user' alone proves no choice (library.cover_is_chosen): it counts only while no album of the family has
+# a cover that was really chosen.
 CHOICES_DIFFER_SQL = f"""(
     exists (select 1 {_PAIR}
             join app.album_ratings rated on rated.library_id = one.library_id and rated.album_key = one.album_key
@@ -259,9 +262,13 @@ CHOICES_DIFFER_SQL = f"""(
                             from library.local_album_additional_artworks art where art.album_id = one.id) as artworks(chosen)
         where artworks.chosen is not null) > 1
     or (select count(distinct jsonb_build_array(one.cover_path, one.metadata ->> 'remote_cover_url',
-                                                one.metadata ->> 'selected_local_cover_source_path'))
+                                                one.metadata ->> 'selected_local_cover_source_path',
+                                                library.further_covers(one.metadata)))
         from {_ONE}
-        where one.metadata ->> 'cover_selection_origin' = 'user') > 1)"""
+        where library.cover_is_chosen(one.metadata)
+           or (one.metadata ->> 'cover_selection_origin' = 'user'
+               and not exists (select 1 from unnest(families.albums) sure
+                               where library.cover_is_chosen(sure.metadata)))) > 1)"""
 
 # The family's release decisions made by hand.
 MANUAL_DECISIONS_SQL = f"""(
@@ -315,11 +322,57 @@ _COVER_KEYS = ("cover_selection_origin", "cover_selection_provenance", "selected
                "cover_revision", "remote_cover_url", "remote_cover_thumbnail_url", "remote_cover_source",
                "remote_cover_source_label", "remote_cover_album_url", "remote_cover_width", "remote_cover_height",
                "local_cover_width", "local_cover_height", "cover_selection_repair_previous", "absent_cover",
-               "followed_cover", "selected_covers", "selected_covers_revision", "selected_covers_last_request")
+               "followed_cover", "selected_covers", "selected_covers_revision", "selected_covers_last_request",
+               "selected_covers_by")
 _COVER_ARRAY = "array[" + ", ".join(f"'{key}'" for key in _COVER_KEYS) + "]::text[]"
 # The fields as they are stored: a saved order of covers keeps its empty values.
 _COVER_OBJECT = f"""(select coalesce(jsonb_object_agg(field.key, field.value), '{{}}'::jsonb)
            from jsonb_each(part.metadata) as field where field.key = any({_COVER_ARRAY}))"""
+
+
+
+def _songs_beside_sql(picture: str, album_id: str) -> str:
+    """How near an album's songs lie to an image file: 2 where one lies in its folder or below, 1 where one does in the
+    folder above (a picture in a folder of scans), else 0, as for a picture from the web."""
+    folded = "lower(replace({}, E'\\\\', '/'))".format
+    return f"""coalesce((select max(case when starts_with({folded("files.private_path")}, folders.own) then 2
+                                         when starts_with({folded("files.private_path")}, folders.above) then 1 else 0 end)
+        from library.local_tracks songs join library.local_track_files files on files.track_id = songs.id
+        cross join lateral (select regexp_replace({folded(picture)}, '[^/]*$', '') as own,
+                                   regexp_replace({folded(picture)}, '[^/]*/[^/]*$', '') as above) folders
+        where songs.album_id = {album_id}), 0)"""
+
+
+def _goes_to_base_sql(picture: str, taken: str) -> str:
+    """Whether a picture of an emptied album (alias `part`) goes to `base`, one of the albums its songs went to. An image
+    file is of the songs it lies with: where they are several, those whose songs lie nearest get it. So a cover picked for
+    one of two albums that were one by mistake is not the choice of the other. A picture from the web, or a file no song
+    lies with, says nothing of a part and goes to each. ``taken``: `other` shows another picture chosen for it. Such a
+    one keeps no picture from the next nearest, so no choice is left without an album while one has room for it. It reads
+    the same before the carry and after it, when what is dropped is named."""
+    return f"""case when {picture} is null or {_songs_beside_sql(picture, "base.id")} = 2 then true
+        else not exists (
+          select 1 from unnest(%(album_ids)s::bigint[], %(base_keys)s::text[]) as went(album_id, base_key)
+          join library.local_albums as other on other.library_id = part.library_id and other.album_key = went.base_key
+          where went.album_id = part.id and other.id <> base.id and not ({taken})
+            and {_songs_beside_sql(picture, "other.id")} > {_songs_beside_sql(picture, "base.id")}) end"""
+
+
+def artwork_goes_to_base_sql(art: str) -> str:
+    """Whether the further picture ``art``, a row of `part`, goes to `base`."""
+    return _goes_to_base_sql(f"{art}.cover_path", f"""exists (
+              select 1 from library.local_album_additional_artworks taken where taken.album_id = other.id
+                and (taken.cover_path, taken.remote_url) is distinct from ({art}.cover_path, {art}.remote_url))""")
+
+
+def _shown_sql(album: str) -> str:
+    return f"({album}.cover_path, {album}.metadata ->> 'remote_cover_url', library.further_covers({album}.metadata))"
+
+
+# Whether the front cover of `part` goes to `base`.
+COVER_GOES_TO_BASE_SQL = _goes_to_base_sql(
+    "part.cover_path",
+    f"library.cover_is_chosen(other.metadata) and {_shown_sql('other')} is distinct from {_shown_sql('part')}")
 
 ARTWORK_ON_JOIN_SQL = f"""insert into library.local_album_additional_artworks
     select (jsonb_populate_record(null::library.local_album_additional_artworks,
@@ -328,14 +381,20 @@ ARTWORK_ON_JOIN_SQL = f"""insert into library.local_album_additional_artworks
       -- Into each free place, but not a picture the album already shows in another one.
       and not exists (select 1 from library.local_album_additional_artworks own where own.album_id = base.id
                       and (own.cover_path, own.remote_url) is not distinct from (art.cover_path, art.remote_url))
+      and {artwork_goes_to_base_sql("art")}
     order by part.id
     on conflict do nothing"""
+# A cover that was really chosen (library.cover_is_chosen) takes the place of every other one, and of several the first
+# part's. An origin 'user' that proves no choice only takes the place of a cover without it.
 COVER_ON_JOIN_SQL = f"""update library.local_albums as target
     set cover_path = chosen.cover_path, metadata = (target.metadata - {_COVER_ARRAY}) || chosen.cover
     from (select distinct on (base.id) base.id, part.cover_path, {_COVER_OBJECT} as cover
-          from {joined_parts_sql()} and part.metadata ->> 'cover_selection_origin' = 'user'
-            and base.metadata ->> 'cover_selection_origin' is distinct from 'user'
-          order by base.id, part.id) as chosen
+          from {joined_parts_sql()} and not library.cover_is_chosen(base.metadata)
+            and (library.cover_is_chosen(part.metadata)
+                 or part.metadata ->> 'cover_selection_origin' = 'user'
+                    and base.metadata ->> 'cover_selection_origin' is distinct from 'user')
+            and {COVER_GOES_TO_BASE_SQL}
+          order by base.id, library.cover_is_chosen(part.metadata) desc, part.id) as chosen
     where target.id = chosen.id"""
 _JOIN_STATEMENTS = (
     f"""insert into library.musicbrainz_contribution_flags

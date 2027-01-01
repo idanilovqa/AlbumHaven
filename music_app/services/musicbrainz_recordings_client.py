@@ -18,11 +18,12 @@ from music_app.services.musicbrainz_client import (
     _transport_classification,
     _valid_mbid,
 )
+from music_app.services.album_details_facts import release_facts
 from music_app.services.album_lineup import release_performers
 from music_app.services.track_identity import english_work_title
 
-_RELEASE_INCLUDES = ("recordings artist-credits isrcs recording-level-rels work-level-rels work-rels artist-rels "
-                     "recording-rels")
+_RELEASE_INCLUDES = ("recordings artist-credits isrcs labels recording-level-rels work-level-rels work-rels artist-rels "
+                     "recording-rels label-rels place-rels")
 _RECORDING_INCLUDES = "artist-credits work-level-rels work-rels artist-rels recording-rels"
 _WORK_INCLUDES = "aliases artist-credits artist-rels work-rels recording-rels"
 # MusicBrainz's work relationships by type; the entity a "forward" one starts from comes first.
@@ -180,9 +181,10 @@ def lookup_release_recordings(client: MusicBrainzClient, release_mbid: object) -
                                "length_ms": _integer(track.get("length")) or None,
                                "artist_credit": found.recordings[mbid]["artist_credit"],
                                "isrcs": sorted({_text(value) for value in recording.get("isrcs") or [] if _text(value)})})
-    # The same answer says who performs on the release: kept for the albums' lineups (0625), no second request.
+    # The same answer says who performs on the release, for the albums' lineups (0625), and what Album Details shows
+    # below the tracks (0725): no second request.
     return {"classification": "complete", "release_mbid": normalized, "tracks": tracks, **found.rows(),
-            **release_performers(payload)}
+            **release_performers(payload), "facts": release_facts(payload)}
 
 
 def lookup_recording(client: MusicBrainzClient, recording_mbid: object) -> dict[str, object]:

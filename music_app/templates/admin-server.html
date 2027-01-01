@@ -174,7 +174,51 @@
             {% endcall %}
           </section>
           {# Paid work with an approval of its own, such as checking covers: each a ui_section_fold in here. Nothing is shown while there is none. #}
-          {% set other_paid_work %}{% endset %}
+          {% set other_paid_work %}
+          {%- for work in [
+            {'name': 'cover-checks', 'title': 'Cover checks', 'switch': 'Check covers with Claude',
+             'about': 'Claude looks at the covers the free search found. A wrong cover is replaced, and Undo brings it back. One you chose is never replaced.',
+             'left': 'Not checked yet', 'cost': 'Cost to check the rest', 'rows': [
+               {'name': 'missing', 'label': 'No cover', 'about': 'A right one found is put in.'},
+               {'name': 'unsettled', 'label': 'Cover not settled', 'about': 'Picked by Album Haven without a certain sign.'},
+               {'name': 'asked', 'label': 'Asked for by you', 'about': 'Check cover, in Cover Look Up.'},
+               {'name': 'existing', 'label': 'Cover the album came with', 'about': 'Looked at once, to find wrong ones.'},
+               {'name': 'all', 'label': 'All together', 'about': ''}]},
+            {'name': 'edition-covers', 'title': 'Covers of other editions', 'switch': 'Add covers of other editions',
+             'about': 'Claude tells different artwork from another copy of the same. A different cover is added next to yours, at most three in all. Covers you chose are left alone.',
+             'left': 'Not compared yet', 'cost': 'Cost to compare the rest', 'rows': [
+               {'name': 'all', 'label': 'Released with other covers', 'about': 'Their editions are read for free.'}]},
+            {'name': 'title-translations', 'title': 'Title translations', 'switch': 'Translate titles with Claude',
+             'about': 'What song and album titles in other languages mean in English, where no release says it. Only the titles are sent, each one once.',
+             'left': 'Not translated yet', 'cost': 'Cost to translate the rest', 'rows': [
+               {'name': 'all', 'label': 'Song and album titles', 'about': 'Shown dimmed under the title, marked as a machine translation.'}]},
+          ] %}
+          <div data-{{ work.name }}>
+            {%- set table = work.name ~ '-table' %}
+            {% call ui_section_fold(work.title, work.name ~ '-title') %}
+            <p>{{ work.about }}</p>
+            {{ on_page_alert(severity='error', hidden=true, attributes={'data-' ~ work.name ~ '-error': '', 'aria-live': 'assertive'}) }}
+            {{ ui_switch(work.switch, work.name | replace('-', '_'), checked=false, disabled=true, description='Costs money. You approve a number and a cost limit first.', attributes={'data-' ~ work.name ~ '-switch': true}) }}
+            <p data-{{ work.name }}-why role="status" hidden></p>
+            {% call compact_data_table(table, work.title, [
+              {'key': 'group', 'label': 'Group'},
+              {'key': 'left', 'label': work.left, 'visibility': 'desktop'},
+              {'key': 'cost', 'label': work.cost, 'visibility': 'desktop'},
+              {'key': 'numbers', 'label': 'Numbers and cost', 'visibility': 'mobile'},
+            ], 'minmax(180px, 1.7fr) 130px minmax(150px, 1fr)', 'minmax(0, 1fr) minmax(0, 1fr)') %}
+            {%- for row in work.rows %}
+              {%- call data_table_row(row.name) %}
+                {%- call data_table_cell(table, 'group') %}<strong>{{ row.label }}</strong>{% if row.about %}<small>{{ row.about }}</small>{% endif %}{% endcall %}
+                {%- for column in ['left', 'cost'] %}{% call data_table_cell(table, column, 'desktop') %}<span data-paid-number="{{ row.name }}:{{ column }}"></span>{% endcall %}{% endfor %}
+                {%- call data_table_cell(table, 'numbers', 'mobile') %}<small data-paid-number="{{ row.name }}:numbers"></small>{% endcall %}
+              {%- endcall %}
+            {%- endfor %}
+            {% endcall %}
+            <div class="ai-runs" data-{{ work.name }}-waiting role="status"></div>
+            {% endcall %}
+          </div>
+          {%- endfor %}
+          {% endset %}
           {% if other_paid_work | trim %}
           <section class="account-section ai-enhancement" data-other-paid-work aria-labelledby="other-paid-work-title">
             {{ ui_section_heading('Other paid work', 'other-paid-work-title') }}

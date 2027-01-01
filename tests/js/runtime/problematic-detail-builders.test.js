@@ -181,6 +181,17 @@ test('a detail\u2019s footer keeps its quiet buttons hollow and its one solid bu
   assert.equal(context.buildDetailFooterHtml(), '');
 });
 
+test('a suggestion with a picture shows it before its name, and a list that is only shown has no choice in it', () => {
+  const context = loadContext();
+  const row = { value: 'a', name: 'Harbour Archive', facts: '1400 \u00d7 1400', evidence: ['Checked'], artHtml: '<i>art</i>' };
+  const shown = context.buildDetailSuggestedLinksHtml({ id: 'covers', ariaLabel: 'Suggested cover', rows: [row] });
+  assert.match(shown, /<span class="utility-detail-suggestion"><span class="utility-detail-suggestion__art"><i>art<\/i><\/span><span class="musicbrainz-identity-line"><strong>Harbour Archive</);
+  assert.match(shown, /data-cdt-selection="none"/);
+  assert.doesNotMatch(shown, /<input|aria-selected/);
+  const picked = context.buildDetailSuggestedLinksHtml({ id: 'covers', ariaLabel: 'Suggested covers', inputName: 'cover', selected: 'a', rows: [row] });
+  assert.match(picked, /type="radio" name="cover" value="a" checked[\s\S]*utility-detail-suggestion__art/);
+});
+
 test('a decision is a title and at most two whole sentences of its reason', () => {
   const context = loadContext();
   const short = context.conciseDetailReason;
@@ -195,4 +206,10 @@ test('a decision is a title and at most two whole sentences of its reason', () =
   assert.match(html, /on-page-alert--flat on-page-alert--compact on-page-alert--wrapped/);
   assert.match(html, /The &lt;cover&gt;<\/strong><p class="on-page-alert__message">It names &lt;b&gt;another&lt;\/b&gt; album\.<\/p>/);
   assert.doesNotMatch(context.buildDetailDecisionHtml({ title: 'Alone' }), /on-page-alert__message/);
+});
+
+test('the buttons of one finding are marked as standing in its text', () => {
+  const context = loadContext();
+  assert.match(context.buildDetailFooterHtml({ inText: true, apply: { label: 'Open' } }), /^<div class="utility-detected-actions utility-detected-actions--in-text">/);
+  assert.match(context.buildDetailFooterHtml({ apply: { label: 'Open' } }), /^<div class="utility-detected-actions">/);
 });

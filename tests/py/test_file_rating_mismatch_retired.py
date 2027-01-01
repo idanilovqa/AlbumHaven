@@ -30,4 +30,5 @@ def test_a_filter_saved_for_the_retired_reason_is_dropped_not_matched():
 
 
 def test_the_index_is_filled_again_without_the_retired_reason():
+    # Version 17 is the first without it.
     assert int(problematic_index.BUILDER_VERSION) >= 17

@@ -1,8 +1,9 @@
 """Which albums a bonus disc marks for the comparison when its decision changes, on a real isolated Postgres.
 
 0964 replaces 0440's mark_musicbrainz_bonus_disc_group to ask 0465's index: each change is made once with 0440's
-function and once with the one in place, and marks the same albums while reading no more rows. A release saved whole,
-every trigger on, reads no more rows than it did without 0964.
+function and once with the one in place, and marks the same albums while reading no more rows, with the marks' own
+triggers on and with every trigger on. A release saved for an album without a bonus disc reads no more rows than it
+does with either part of 0964 left out: the bonus disc marks, and the flag for a missing genre.
 """
 from __future__ import annotations
 
@@ -41,12 +42,23 @@ def _old_function():
 BONUS_TRIGGERS = ("musicbrainz_correction_bonus_disc_change", "musicbrainz_correction_bonus_disc_update")
 
 
+# 0964's two parts, each left out of a save.
+WITHOUT = {
+    "bonus disc marks": f"alter table {DECISIONS} disable trigger musicbrainz_correction_bonus_disc_change",
+    "missing genre flag": (
+        "create or replace function library.store_genre_missing_flags(selected_library_ids bigint[],"
+        " selected_album_keys text[], lack_a_genre boolean[]) returns void language plpgsql security definer"
+        " set search_path = pg_catalog as $$ begin end $$"),
+}
+
+
 class _Undo(Exception):
     pass
 
 
-def _change(connection, before, change, *, old, triggers=BONUS_TRIGGERS, off=()):
-    """The albums the change marks and the rows it reads, with only ``triggers`` on and ``off`` off; then undone."""
+def _change(connection, before, change, *, old, triggers=BONUS_TRIGGERS, left_out=None):
+    """The albums the change marks and the rows it reads, with only ``triggers`` on and after the statement
+    ``left_out``; then undone."""
     try:
         with connection.transaction():
             if old:
@@ -56,8 +68,8 @@ def _change(connection, before, change, *, old, triggers=BONUS_TRIGGERS, off=())
                 connection.execute(statement)
             for trigger in triggers:
                 connection.execute(f"alter table {DECISIONS} enable trigger {trigger}")
-            for trigger in off:
-                connection.execute(f"alter table {DECISIONS} disable trigger {trigger}")
+            if left_out:
+                connection.execute(left_out)
             connection.execute(f"delete from {MARKS}")
             read = connection.execute(READS).fetchone()["rows"]
             connection.execute(change)
@@ -102,11 +114,30 @@ def test_live_a_bonus_disc_marks_the_same_albums_as_before_and_reads_no_more(mon
             failures.append(f"{name}: reads {reads[1]} rows, {reads[0]} before")
     before, change, _none = CASES["is in no album of the group"]
     with isolatedPostgres._connect(setup_url) as connection:
-        _marked, without = _change(connection, before, change, old=True, triggers=("user",),
-                                   off=("release_decision_genre_missing_insert",))
+        _marked, without = _change(connection, before, change, old=True, triggers=("user",))
         _marked, now = _change(connection, before, change, old=False, triggers=("user",))
     with capsys.disabled():
-        print(f"\nBD one saved release, every trigger on: rows read {without} without 0964, {now} with it")
+        print(f"\nBD one saved release, every trigger on: rows read {without} before, {now} now")
     if now > without:
-        failures.append(f"one saved release reads {now} rows, {without} without 0964")
+        failures.append(f"one saved release reads {now} rows, {without} before")
     assert not failures, "\n".join(failures)
+
+
+def test_live_a_release_saved_without_a_bonus_disc_reads_nothing_for_0964(monkeypatch, capsys):
+    setup_url, *_rest = _seed(monkeypatch)
+    _add_albums(setup_url, 1, 400)  # as above
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute(f"update {DECISIONS} set release_group_mbid = {GROUP} where album_key = 'scale::2'")
+        before, change, _none = CASES["is in no album of the group"]
+        _change(connection, before, change, old=False, triggers=("user",))  # uncounted: the session's first plans
+        marked, now = _change(connection, before, change, old=False, triggers=("user",))
+        without = {part: _change(connection, before, change, old=False, triggers=("user",), left_out=statement)
+                   for part, statement in WITHOUT.items()}
+    with capsys.disabled():
+        for part, (_marked, reads) in without.items():
+            print(f"\nBD one saved release, every other trigger on: rows read {reads} without the {part}, {now} with it")
+    # The save still marks its album, so the triggers did run.
+    assert marked == {"scale::2"}
+    for part, (marked_without, reads) in without.items():
+        assert marked_without == marked, part
+        assert now <= reads, f"the {part} cost {now - reads} rows"

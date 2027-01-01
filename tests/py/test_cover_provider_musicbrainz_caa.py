@@ -3,8 +3,11 @@ from __future__ import annotations
 from threading import Event, Thread
 from urllib.parse import parse_qs, unquote, urlsplit
 
+import pytest
+
 from config import Config
 from music_app.services import cover_provider_matching, cover_provider_musicbrainz_caa
+from music_app.services.cover_known_album import KnownAlbum
 
 
 def _normalize(value: str) -> str:
@@ -372,12 +375,60 @@ def test_musicbrainz_bandcamp_context_resolves_ranked_artist_and_label_url_relat
         "labels": ["Inside Out Music"],
         "artist_account_urls": [],
         "label_account_urls": ["https://insideoutmusic.bandcamp.com/"],
+        "site_urls": ["https://example.com/mpg"],
+        "unanswered": False,
     }
     assert any("/artist/mpg-artist" in url and "inc=url-rels" in url for url in detail_requests)
     assert any(
         "/label/af64e67e-e3e9-4bc3-bb1a-f8c23f285b31" in url and "inc=url-rels" in url
         for url in detail_requests
     )
+
+
+def _links_of(answers, **kwargs):
+    """The context of an album matched to a release; ``answers``: relations by "entity/id", None where nothing answered."""
+    asked = []
+
+    def http_get_json(url, _user_agent, **_kwargs):
+        asked.append(str(url).split("/ws/2/", 1)[-1].split("?")[0])
+        found = answers.get(asked[-1])
+        return None if found is None else {"relations": [{"type": kind, "url": {"resource": address}} for kind, address in found]}
+
+    context = cover_provider_musicbrainz_caa.fetch_musicbrainz_bandcamp_context(
+        "Test Artist", "Quiet Harbour", None, 2001, "AlbumHavenTests/1.0", normalize=_normalize, similarity=lambda *_: 1.0,
+        match_score=_match_score, parse_year=_parse_year, search_release_candidates=lambda **_kwargs: pytest.fail("searched by name"),
+        http_get_json=http_get_json, log_event=None,
+        known=KnownAlbum("release-1", "group-1", ("artist-1",), pages=kwargs.pop("pages", ())), **kwargs)
+    return context, asked
+
+
+def test_bandcamp_links_of_a_matched_album_are_asked_for_by_id():
+    context, asked = _links_of({"artist/artist-1": [("bandcamp", "https://testartist.bandcamp.com/")]})
+
+    assert (context["artist_account_urls"], asked) == (["https://testartist.bandcamp.com/"], ["artist/artist-1"])
+
+    # An artist without the link may still have it on the album itself.
+    address = "https://testartist.bandcamp.com/album/qh"
+    context, asked = _links_of({"artist/artist-1": [], "release-group/group-1": [], "release/release-1": [("purchase for download", address)]})
+    assert (context["artist_account_urls"], context["unanswered"]) == ([address], False)
+    assert asked == ["artist/artist-1", "release-group/group-1", "release/release-1"]
+
+    context, asked = _links_of({"artist/artist-1": []}, pages=("https://example.com/x", address))
+    assert (context["artist_account_urls"], asked) == ([address], [])
+
+
+def test_discogs_artist_and_official_site_are_the_next_places_for_a_bandcamp_link():
+    artist = [("discogs", "https://www.discogs.com/artist/77"), ("official homepage", "https://testartist.example/")]
+    answers = {"artist/artist-1": artist, "release-group/group-1": [], "release/release-1": []}
+
+    context, _asked = _links_of(answers, discogs_artist_urls=lambda artist_id: [f"https://of{artist_id}.bandcamp.com", "https://testartist.example"])
+
+    assert (context["artist_account_urls"], context["site_urls"]) == (["https://of77.bandcamp.com/"], ["https://testartist.example/"])
+    assert _links_of(answers, discogs_artist_urls=lambda _artist_id: None)[0]["unanswered"] is True
+
+
+def test_link_question_without_an_answer_is_told():
+    assert _links_of({"artist/artist-1": None, "release-group/group-1": [], "release/release-1": []})[0]["unanswered"] is True
 
 
 def test_musicbrainz_bandcamp_context_falls_back_to_artist_search_without_release_ids():
@@ -1023,3 +1074,34 @@ def test_cover_art_archive_candidates_link_to_their_musicbrainz_release_page():
     )
 
     assert [candidate["album_url"] for candidate in candidates] == [f"https://musicbrainz.org/release/{release_id}"]
+
+
+def test_the_front_covers_of_a_release_come_by_its_id_alone_over_https():
+    asked = []
+
+    def read_json(url, *, user_agent):
+        asked.append((url.removeprefix(Config.COVER_ART_ARCHIVE_BASE_URL).lstrip("/"), user_agent))
+        return {"images": [
+            {"front": False, "image": "http://coverartarchive.org/release/a/back.jpg"},
+            {"front": True, "image": "http://coverartarchive.org/release/a/1.jpg", "thumbnails": {"500": "http://coverartarchive.org/release/a/1-500.jpg"}},
+            {"front": True, "image": "file:///etc/passwd"}, "broken"]}
+
+    fronts = cover_provider_musicbrainz_caa.cover_art_archive_fronts("release", "a", user_agent="Agent", read_json=read_json)
+
+    assert asked == [("release/a", "Agent")]
+    assert fronts == [{"url": "https://coverartarchive.org/release/a/1.jpg", "thumbnail_url": "https://coverartarchive.org/release/a/1-500.jpg"}]
+
+
+@pytest.mark.parametrize("failure, nothing", [(404, True), (503, False), ("offline", False)])
+def test_no_picture_is_an_answer_and_an_outage_is_not(monkeypatch, failure, nothing):
+    import urllib.error
+
+    def urlopen(request, **_options):
+        raise urllib.error.HTTPError(request.full_url, failure, "x", {}, None) if isinstance(failure, int) else OSError(failure)
+    monkeypatch.setattr(cover_provider_musicbrainz_caa.urllib.request, "urlopen", urlopen)
+    read = cover_provider_musicbrainz_caa.read_cover_art_json
+    if nothing:
+        assert read("https://coverartarchive.org/release/a", user_agent="Agent") == {}
+    else:
+        with pytest.raises(cover_provider_musicbrainz_caa.CoverArtUnavailable):
+            read("https://coverartarchive.org/release/a", user_agent="Agent")

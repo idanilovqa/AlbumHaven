@@ -320,3 +320,16 @@ def test_anything_else_proposes_nothing(tracks):
     finding, shown = labels.unclear_recordings_finding(tracks)
 
     assert finding is None and not any("proposed" in track for track in shown)
+
+
+def test_an_album_whose_cover_looks_wrong_names_the_suggested_cover_for_the_owner_only():
+    wrong = labels.WRONG_COVER_LABEL
+    suggestion = {"checked_at": "2031-03-04T12:00:00+00:00", "places": ["the web"],
+                  "cover": {"id": "release:x", "url": "https://images.example/a.jpg", "width": 1400, "height": 1400}}
+    [(_id, item)] = labels.labelled_items([], {9: {**_album(9, wrong), "cover_doubt": "It names another album.",
+                                                   "cover_suggestion": suggestion}})
+
+    assert (item["cover_doubt"], item["cover_suggestion"]) == ("It names another album.", suggestion)
+    assert "cover_suggestion" not in labels.owner_view(item, False)
+    assert labels.carry_labels(item, {"key": item["key"], "problem_reasons": []})["cover_suggestion"] == suggestion
+    assert "cover_suggestion" not in dict(labels.labelled_items([], {9: _album(9, wrong)}))[9]

@@ -474,18 +474,18 @@ def test_a_works_own_answer_replaces_what_it_says_of_itself_and_keeps_its_moveme
     assert any("insert into integration.musicbrainz_work_relations" in sql for sql, _params in connection.statements)
 
 
-@pytest.mark.parametrize("state, classification, failures, reason, retried", [
-    ("release", "complete", 0, None, False),
+@pytest.mark.parametrize("state, classification, failures, expected, reason, retried", [
+    ("release", "complete", 0, ("rel", "asked"), None, False),
     # A release MusicBrainz named and does not know: its mirror is catching up, until the last attempt says otherwise.
-    ("release", "not_found", 0, "mirror_catching_up", True),
-    ("release", "not_found", 5, "release_missing", False),
-    ("release", "invalid_request", 0, "release_missing", False),
-    ("release", "provider_unavailable", 0, "provider_unavailable", True),
-    ("release", "provider_unavailable", 5, "provider_exhausted", False),
-    ("unresolved", "complete", 0, "album_undecided", False),
+    ("release", "not_found", 0, ("rel", "failed"), "mirror_catching_up", True),
+    ("release", "not_found", 5, ("rel", "asked"), "release_missing", False),
+    ("release", "invalid_request", 0, ("rel", "asked"), "release_missing", False),
+    ("release", "provider_unavailable", 0, ("rel", "failed"), "provider_unavailable", True),
+    ("release", "provider_unavailable", 5, ("rel", "failed"), "provider_exhausted", False),
+    ("unresolved", "complete", 0, None, "album_undecided", False),
 ])
-def test_a_track_says_why_the_decided_release_named_nothing(monkeypatch, state, classification, failures, reason,
-                                                            retried):
+def test_the_reader_says_what_became_of_its_look_for_the_decided_release(monkeypatch, state, classification, failures,
+                                                                         expected, reason, retried):
     class Repository:
         kept: list[dict[str, object]] = []
 
@@ -521,7 +521,7 @@ def test_a_track_says_why_the_decided_release_named_nothing(monkeypatch, state, 
     repository = Repository()
     repository.kept = []
     track_identity_worker.TrackIdentityProcessor(repository=repository, client=None).process_next(worker_id="t")
-    assert repository.kept[0]["retry"] is retried
+    assert repository.kept[0]["release_read"] == expected and repository.kept[0]["retry"] is retried
     assert [result.get("reason") for result in repository.kept[0]["results"].values()] == ([reason] if reason else [])
 
 

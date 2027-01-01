@@ -1087,9 +1087,10 @@ exclusively until the migration commits. For rollback, the setting can stay.
 Migration `0620_create_musicbrainz_artist_family.sql` adds `integration.musicbrainz_family_artists` and
 `integration.musicbrainz_artist_relationships`; `0621_create_artist_biographies.sql` adds
 `integration.artist_biographies`. Triggers queue an artist when its match or its certain Discogs identity is
-stored; the enrichment worker reads MusicBrainz, Wikipedia, Wikidata and Discogs, never a page load. Both fill
-their queue once from the artists already matched and change no other row: the links made by hand stay.
-Rollback: drop the three triggers, their two functions and the three tables.
+stored; the enrichment worker reads MusicBrainz, Wikipedia, Wikidata and Discogs, never a page load. Each fills
+its queue once and changes no other row: 0620 from the artists already matched, 0621 from the artists MusicBrainz
+lacks that have a certain Discogs identity (a matched artist's biography waits for its MusicBrainz page). The links
+made by hand stay. Rollback: drop the three triggers, their two functions and the three tables.
 
 ## 0622: no family from folders
 
@@ -1097,9 +1098,12 @@ Migration `0622_remove_folder_family_sections.sql` removes the folder-derived fa
 the sections `family_to_artists`, `folder_related` and `sidebar_families` leave
 `library.local_relation_projection_entries` and `library.local_relation_compatibility_entries`, and
 `library.local_relation_views` and `library.local_relation_compatibility_views` no longer return them. Artists,
-counts and aliases are unchanged and nothing is rebuilt. It must be deployed with the application build that
-stopped reading the sections. Rollback: restore the two functions from `0111` and start the older build, which
-rebuilds the relations once.
+counts and aliases are unchanged and nothing is rebuilt. It also drops
+`library.patch_relation_compatibility_views`, which nothing has called since 0312, and compares a scan receipt left
+just before the update (`local_relation_compatibility_state.pending_scan_receipt`) with the shorter contract. It
+must be deployed with the application build that stopped reading the sections. Rollback: restore the two view
+functions from `0111` (and the dropped function from the migration that last defined it, if the older build is older
+than 0312) and start the older build, which rebuilds the relations once.
 
 ## 0623: the duplicate check follows the Artist Family
 
@@ -1145,6 +1149,25 @@ migration has no stored performers until it is read again (it goes stale after 9
 from the other evidence until then. There is no rollback beyond dropping the five tables, the triggers and the
 functions; nothing else reads them but the artist page.
 
+## 0626: whether any source has an album's lineup
+
+Migration `0626_store_release_lineups.sql` keeps the number of tracks and "guest" of each performer of a release (its
+`position`, `name` and `roles` columns are no longer written: nothing reads them, and a later release may drop them),
+and adds `library.album_lineup_sources`: one row per album with what MusicBrainz, Discogs and
+the web each say of its lineup: `given`, `none` (the source answered and names no performer but guests) or
+`not_asked` (it was not asked, waits or failed). Problematic Files lists an album as "MBID: Lineup unknown" only while
+all three are `none`. The worker of 0625 writes the row with the album's other lineup answers, and the album is marked
+for the index only when it starts or stops being unknown.
+
+MusicBrainz has answered once the album's release was read, or once its search ended without the album. Discogs has
+once the album's release was read whole, or once every release of the title was compared and none is the album (0537).
+The web has once the research question about the album has its last answer, or a page is proven to be the album; an
+album that was matched for certain is never asked there, so it is never listed. A library 0625 has already gone over is
+gone over once more, from stored rows, counted on the Library status line. It asks no provider anything. It also
+creates 0625's trigger `album_member_presence_web_page_changed` again, now also for a page the library owner refuses
+or takes back. Rollback: drop the table and the triggers this migration creates, and create that trigger again as
+0625 has it.
+
 ## 0627: a person who is only inside bands
 
 Migration `0627_find_people_of_the_librarys_bands.sql` adds three indexes and no data. A member of a band of the
@@ -1169,6 +1192,53 @@ trigger, on `library.local_artist_discogs_identities`, makes a matched artist wi
 certain Discogs identity is found: the look-up before it could ask Wikipedia only. It changes no stored row.
 Rollback: drop the three triggers and their two functions.
 
+## 0607: an album's type with fewer reads
+
+Migration `0607_read_an_album_type_once.sql` replaces the refresh of 0606 and its trigger of 0600 and changes no stored
+row. An answer stored again as it was refreshes nothing; one that changed hands the album its trigger found to the
+refresh, which reads the stored type once, where it locks it, and marks a matched album for the Problematic Files index
+by that same read. The foreign key of `library_id` goes: the album's own row already ties the type to its library.
+Rollback: create the refresh again as 0606 has it and its trigger function as 0600 has it.
+
+## 0608: changed Discogs releases matched once
+
+Migration `0608_match_changed_discogs_releases_once.sql` replaces the trigger function of 0600 that refreshes album types
+after an update of Discogs releases, and changes no stored row. It matches a statement's old rows with its new ones by a
+full join, which costs the same whatever the session updated before. Rollback: create the function again as 0600 has it.
+
+## 0659: an album's Contribute items with fewer reads
+
+Migration `0659_read_an_albums_contributions_once.sql` replaces the album refresh of 0657 and its trigger of 0650 and
+changes no stored row. An answer stored again as it was refreshes nothing, the album is read once, and its artist's
+name and its Discogs comparison are read only for an album that needs them. Rollback: create both functions again.
+
+## 0724: covers that wait after another release
+
+Migration `0724_wait_for_a_releases_covers_once.sql` puts the album's own cover (0713, 0720) and its editions' covers
+(0718) back into their queues with one read of the album, and leaves a row alone that already waits as it should. It
+changes no stored row. Rollback: create `wait_for_cover` again as 0713 has it and `wait_for_cover_of_release_change` as
+0720 has it, and drop `wait_for_covers_of`.
+
+## 0725: the facts below an album's tracks
+
+Migration `0725_store_musicbrainz_release_facts.sql` adds `integration.musicbrainz_release_facts`, one row per
+MusicBrainz release: its labels and catalogue numbers, its ℗ and © lines, its studios, and who plays, writes,
+produces, records, mixes, masters and draws the cover, each with the tracks they are credited on. The track
+identity reader of 0560 stores the row from the release it reads anyway (three more words in that request, no
+request more). Album Details reads one album's row by the release of its own decision, beside the album's Discogs
+release (0405) and web facts (0502); each section is taken from the one source that says most.
+
+The migration queues once more every album whose release was read before this table, one request each, after new and
+changed albums, and reopens the 0560 count, so the Library status line shows the progress ("Finding songs and
+credits on MusicBrainz"). On a database where that first pass has not come to an album yet, that pass stores the row
+and nothing is added. Reading such a release again also stores its performers for 0625, with that migration's own
+writer: one request and one progress count for both.
+
+`library.track_identity_albums` gains `release_read_mbid` and `release_read_state` ('asked' or 'failed'): what became
+of the album's last look for its decided release. `track_identity_postgres.release_read_state_sql` answers with them
+whether MusicBrainz was asked, could not answer, or was not asked yet. Rollback: drop the table and the two columns;
+the reader before this migration does not know them. Nothing here is written into a file.
+
 ## 0630: an album whose artist's family is already due
 
 Migration `0630_skip_a_family_already_due.sql` replaces the function `library.want_musicbrainz_artist_family()` of 0620
@@ -1176,6 +1246,16 @@ and changes no stored row. An album that gets its artist asks for that artist's 
 be read, now or later, the trigger ends after one read by key and writes nothing. It holds that row with a share lock, so
 the family worker cannot put the artist aside before the album is stored. Rollback: create the function again as 0620
 has it.
+
+## 0795: right covers of albums that come to another release
+
+Migration `0795_look_again_at_right_covers_of_rematched_albums.sql` lets a cover that came with its album, and was found
+right, wait for one more free look when the album's MusicBrainz release or release group changes. It changes no stored
+row. A cover chosen in the app is left alone, no question is asked, and a look that finds nothing to say leaves the album
+as it was. For albums that were matched anew before this migration, call
+`library.look_again_at_right_covers(library_id, album_keys)` with their keys. The album is read once, as in 0724.
+Rollback: create `library.wait_for_cover_of_release` again as 0700 has it and `library.wait_for_covers_of` of five
+parameters as 0724 has it, and drop the one of six and `library.look_again_at_right_covers`.
 
 ## 0634: the Discogs pages of bands' members
 
@@ -1200,12 +1280,6 @@ marks lie in `library.problematic_dirty_cue_sources` (0376) with the source kind
 changes no stored row, and the app lists no pair until its own switch is on. Rollback: drop the four triggers and the
 six functions, and delete the marks of that source kind.
 
-## 0659: an album's Contribute items with fewer reads
-
-Migration `0659_read_an_albums_contributions_once.sql` replaces the album refresh of 0657 and its trigger of 0650 and
-changes no stored row. An answer stored again as it was refreshes nothing, the album is read once, and its artist's
-name and its Discogs comparison are read only for an album that needs them. Rollback: create both functions again.
-
 ## 0663: one refresh of an album's Contribute items
 
 Migration `0663_list_titles_and_read_albums_by_one_refresh.sql` gives `library.refresh_known_album_contributions` (0659)
@@ -1214,19 +1288,20 @@ the rule of 0661, that "Track titles differ" is listed only with a title to prop
 Once, it removes the open rows of that kind with nothing to propose; a row any user has done something with stays.
 Rollback: create the two functions again as 0659 and 0661 have them.
 
-## 0607: an album's type with fewer reads
 
-Migration `0607_read_an_album_type_once.sql` replaces the refresh of 0606 and its trigger of 0600 and changes no stored
-row. An answer stored again as it was refreshes nothing; one that changed hands the album its trigger found to the
-refresh, which reads the stored type once, where it locks it, and marks a matched album for the Problematic Files index
-by that same read. The foreign key of `library_id` goes: the album's own row already ties the type to its library.
-Rollback: create the refresh again as 0606 has it and its trigger function as 0600 has it.
+## 0989: an album read once for all who ask
 
-## 0608: changed Discogs releases matched once
-
-Migration `0608_match_changed_discogs_releases_once.sql` replaces the trigger function of 0600 that refreshes album types
-after an update of Discogs releases, and changes no stored row. It matches a statement's old rows with its new ones by a
-full join, which costs the same whatever the session updated before. Rollback: create the function again as 0600 has it.
+Migration `0989_read_a_matched_album_once_for_all_who_ask.sql` changes how often rows are read when a release and an
+artist are saved for an album, never what is stored or marked. A new release decision reads its album's family and its
+release group once, in `library.capture_album_releases_added` (0947), for the cover, the type, the Contribute items,
+the separation, the corrections, series and Problematic Files marks, the songs' identities and the missing genre. A new
+artist identity does the same in `library.capture_album_identities_added`. The triggers that asked for each of these on
+an insert are dropped; those on an update or a delete stay. Album research and the check of web facts read an album only
+where they have something to store for it, and a gallery change reads the library's row only where it has no generation
+yet. Each waiting cover state is looked up by its album's id, never by a read of all of them, and written where it was
+found. One partial index holds the decisions that lie on a disc of their own or share a release with another album.
+Rollback: create the functions and triggers again as the migrations the file names have them, then drop the index and
+the functions it adds.
 
 ## 0549: a closest Discogs edition counts only by its songs
 

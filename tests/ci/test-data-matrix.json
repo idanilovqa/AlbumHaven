@@ -57361,21 +57361,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/coverLookupFrames.spec.js",
-    "case": "a selected suggested cover keeps the green suggestion ring around the blue selection",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a selected suggested cover keeps the green suggestion ring around the blue selection"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/coverLookupFrames.spec.js",
     "case": "a suggested cover pulses unless the user asks for reduced motion",
     "profile": null,
     "setupScope": "suite",
@@ -57384,6 +57369,126 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a suggested cover pulses unless the user asks for reduced motion"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (green player, dark, 1280 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (green player, dark, 1280 px)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (green player, dark, 390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (green player, dark, 390 px)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (green player, light, 1280 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (green player, light, 1280 px)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (green player, light, 390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (green player, light, 390 px)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (blue player, dark, 1280 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (blue player, dark, 1280 px)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (blue player, dark, 390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (blue player, dark, 390 px)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (blue player, light, 1280 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (blue player, light, 1280 px)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupFrames.spec.js",
+    "case": "a selected suggested cover keeps the green suggestion ring around the selection (blue player, light, 390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a selected suggested cover keeps the green suggestion ring around the selection (blue player, light, 390 px)"
     ],
     "ownerApproval": "approved"
   },
@@ -57414,6 +57519,216 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "the lookup glows on the named best cover its notification shows among duplicate provider covers"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "a chosen cover that looks wrong is told and its smaller replacement glows (dark, PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a chosen cover that looks wrong is told and its smaller replacement glows (dark, PC)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "a chosen cover that looks wrong is told and its smaller replacement glows (dark, phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a chosen cover that looks wrong is told and its smaller replacement glows (dark, phone)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "a chosen cover that looks wrong is told and its smaller replacement glows (light, PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a chosen cover that looks wrong is told and its smaller replacement glows (light, PC)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "a chosen cover that looks wrong is told and its smaller replacement glows (light, phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a chosen cover that looks wrong is told and its smaller replacement glows (light, phone)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens on the suggested cover from the notification of a wrong cover (PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens on the suggested cover from the notification of a wrong cover (PC)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens on the suggested cover from the album (PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens on the suggested cover from the album (PC)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens at the top without a suggestion (PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens at the top without a suggestion (PC)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens at the top and shows a suggestion that arrives later (PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens at the top and shows a suggestion that arrives later (PC)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens at the top and leaves a user who scrolled in place (PC)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens at the top and leaves a user who scrolled in place (PC)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens on the suggested cover from the notification of a wrong cover (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens on the suggested cover from the notification of a wrong cover (phone)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens on the suggested cover from the album (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens on the suggested cover from the album (phone)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens at the top without a suggestion (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens at the top without a suggestion (phone)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens at the top and shows a suggestion that arrives later (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens at the top and shows a suggestion that arrives later (phone)"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSuggestedGlow.spec.js",
+    "case": "Cover Look Up opens at the top and leaves a user who scrolled in place (phone)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "Cover Look Up opens at the top and leaves a user who scrolled in place (phone)"
     ],
     "ownerApproval": "approved"
   },
@@ -78025,6 +78340,306 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "web: two columns below the tracks, then Release and Did you know across the full width whichever facts are missing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-below-tracks"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: one column that ends the page with Did you know",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-below-tracks"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "the folds open by mouse and keyboard and stay open when the tracks are drawn again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-below-tracks"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "web: role and name stand in two columns down the section, names one per line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-role-and-name-columns"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: role and name stand in two columns down the section, names one per line",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-role-and-name-columns"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "web: one thin line parts each row from the next, none stands between the names of a role or after the last row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-lines-part-rows-only"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: one thin line parts each row from the next, none stands between the names of a role or after the last row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-lines-part-rows-only"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "web: a long list's names stand whole beside their role, whose name is level with the first",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-long-list-names-whole"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: a long list's names stand whole beside their role, whose name is level with the first",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-long-list-names-whole"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "web: \"more\" shows the rest in place and goes, \"less\" at its end folds it again, by mouse and keyboard",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-more-and-less"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: \"more\" shows the rest in place and goes, \"less\" at its end folds it again, by mouse and keyboard",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-more-and-less"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "web: Did you know is the last block, left-aligned under the tables' section header, its arrow before the name",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-did-you-know-closed-and-last"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: Did you know is the last block, left-aligned under the tables' section header, its arrow before the name",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-did-you-know-closed-and-last"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "Did you know, the source beside its fact on the web: a line between two facts, whole texts, one edge, and a source a finger or the keyboard reaches",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-told-facts-and-their-source"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "Did you know, the source below its fact on a phone: a line between two facts, whole texts, one edge, and a source a finger or the keyboard reaches",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-told-facts-and-their-source"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFacts.spec.js",
+    "case": "phone: nothing tappable in the block shows the browser's tap highlight",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-facts-no-tap-highlight"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/serviceLinkIconContrast.spec.js",
+    "case": "dark at 1440px: every service icon is readable on the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "service-link-icons-readable-on-both-themes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/serviceLinkIconContrast.spec.js",
+    "case": "dark at 390px: every service icon is readable on the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "service-link-icons-readable-on-both-themes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/serviceLinkIconContrast.spec.js",
+    "case": "light at 1440px: every service icon is readable on the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "service-link-icons-readable-on-both-themes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/serviceLinkIconContrast.spec.js",
+    "case": "light at 390px: every service icon is readable on the panel",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "service-link-icons-readable-on-both-themes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/seriesView.spec.js",
     "case": "web album details show the Series label on its own line and the name under it, indented, under the cover",
     "profile": null,
@@ -78124,36 +78739,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-series-tree-switch"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/seriesView.spec.js",
-    "case": "Album Details on a PC offers no way into Contribute to a user who may contribute",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "album-details-on-a-pc-offers-no-way-into"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/seriesView.spec.js",
-    "case": "Album Details on a phone offers no way into Contribute to a user who may contribute",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "album-details-on-a-phone-offers-no-way-into"
     ],
     "ownerApproval": "approved"
   },
@@ -79020,36 +79605,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzContributions.spec.js",
-    "case": "a missing relationship is prepared from its own entry and adds the member on the band's page at 1280px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a-missing-relationship-is-prepared-from-its-own"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzContributions.spec.js",
-    "case": "a missing relationship is prepared from its own entry and adds the member on the band's page at 375px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a-missing-relationship-is-prepared-from-its-own"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzContributions.spec.js",
     "case": "the list keeps its rows when its own tab is pressed again, and loads a tab chosen by key",
     "profile": null,
     "setupScope": "suite",
@@ -79058,156 +79613,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "the-list-keeps-its-rows-when-its-own"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzContributions.spec.js",
-    "case": "the list names each problem in a red label with a short button at 1280px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "the-list-names-each-problem-in-a-red-label"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzContributions.spec.js",
-    "case": "the albums a series lacks are shown one by one and open on its own page at 1280px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "the-albums-a-series-lacks-are-shown-one-by"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzContributions.spec.js",
-    "case": "the list names each problem in a red label with a short button at 390px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "the-list-names-each-problem-in-a-red-label"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzContributions.spec.js",
-    "case": "the albums a series lacks are shown one by one and open on its own page at 390px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "the-albums-a-series-lacks-are-shown-one-by"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzContributions.spec.js",
-    "case": "the search box's filter button narrows the list to the chosen kinds, none chosen at first",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "the-search-boxs-filter-button-narrows-the-list-to"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzContributions.spec.js",
-    "case": "on a phone the page's arrow and the phone's own Back lead from a review to the list, and only then out of Settings",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "on-a-phone-the-pages-arrow-and-the-phones-own-back"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzEditorList.spec.js",
-    "case": "the list reads as far ahead as the screen needs and no further until it is scrolled, with no button",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "scrolling-to-the-end-of-the-list-reads-exactly"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzEditorList.spec.js",
-    "case": "a search narrows the rows and the counts, and its further pages carry it",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a-search-narrows-the-rows-and-the-counts-and"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzEditorList.spec.js",
-    "case": "a row's review takes the list's place and Back returns to the same place at 1280px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a-rows-review-takes-the-lists-place-and-back"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/musicbrainzEditorList.spec.js",
-    "case": "a row's review takes the list's place and Back returns to the same place at 390px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a-rows-review-takes-the-lists-place-and-back"
     ],
     "ownerApproval": "approved"
   },
@@ -79364,21 +79769,6 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
-    "test": "tests/components/musicbrainzLookups.spec.js",
-    "case": "MusicBrainz Info at 375 px: each service has its own field, and its button goes under it",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "musicbrainz-info-one-field-per-service"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
     "test": "tests/components/enhancementTab.spec.js",
     "case": "a section folds by its heading, with the chevron left of its name",
     "profile": null,
@@ -79433,81 +79823,6 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "enhancement-tab-providers"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/titleLanguages.spec.js",
-    "case": "a language is found by its name, kept from translation and taken back on a PC in the dark theme",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "language-kept-from-translation-and-taken-back"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/titleLanguages.spec.js",
-    "case": "a language is found by its name, kept from translation and taken back on a PC inside the library",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "language-kept-from-translation-and-taken-back"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/titleLanguages.spec.js",
-    "case": "a language is found by its name, kept from translation and taken back on a phone in the light theme",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "language-kept-from-translation-and-taken-back"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/titleLanguages.spec.js",
-    "case": "the list is used from the keyboard, and a name that is not there offers nothing",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "choices-from-the-keyboard"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/titleLanguages.spec.js",
-    "case": "languages that could not be saved go back to what the server has, and the page says so",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "unsaved-languages-go-back"
     ],
     "ownerApproval": "approved"
   },
@@ -120180,36 +120495,6 @@
     "ownerApproval": "approved"
   },
   {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/albumTrackTable.spec.js",
-    "case": "the album's own \"!\" stands above the first row at the table's right end and never flashes on a tap, phone",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "the-album-s-own-stands-above-the-first"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/albumTrackTable.spec.js",
-    "case": "the album's own \"!\" stands above the first row at the table's right end and never flashes on a tap, web",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "the-album-s-own-stands-above-the-first"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
@@ -131883,6 +132168,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/wrappedCompactAlert.spec.js",
+    "case": "wrapped compact alerts on a phone show every word, and their action stands beside the text at the right edge",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "wrapped-compact-alerts-on-a-phone-show-every-word-and-their-action-stands-beside-the-text-at-the-right-edge"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/wrappedCompactAlert.spec.js",
+    "case": "wrapped compact alerts on a PC show every word, and their action stands beside the text at the right edge",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "wrapped-compact-alerts-on-a-pc-show-every-word-and-their-action-stands-beside-the-text-at-the-right-edge"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/artistFamilyPanelInsets.spec.js",
     "case": "the family panel has one inset at 1280px with 2 rows",
     "profile": null,
@@ -131943,15 +132258,210 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
-    "test": "tests/components/artistFamilyPanelInsets.spec.js",
-    "case": "a switch of the panel has its knob as far from the track's end when on as from its start when off",
+    "test": "tests/components/seriesView.spec.js",
+    "case": "Album Details on a PC offers no way into Contribute to a user who may contribute",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "artist-family-panel-switch-knob-insets-are-equal"
+      "album-details-on-a-pc-offers-no-way-into"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/seriesView.spec.js",
+    "case": "Album Details on a phone offers no way into Contribute to a user who may contribute",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-on-a-phone-offers-no-way-into"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the list names each problem in a red label with a short button at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-list-names-each-problem-in-a-red-label"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the albums a series lacks are shown one by one and open on its own page at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-albums-a-series-lacks-are-shown-one-by"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the list names each problem in a red label with a short button at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-list-names-each-problem-in-a-red-label"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the albums a series lacks are shown one by one and open on its own page at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-albums-a-series-lacks-are-shown-one-by"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the search box's filter button narrows the list to the chosen kinds, none chosen at first",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-search-boxs-filter-button-narrows-the-list-to"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzEditorList.spec.js",
+    "case": "a search narrows the rows and the counts, and its further pages carry it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-search-narrows-the-rows-and-the-counts-and"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzEditorList.spec.js",
+    "case": "a row's review takes the list's place and Back returns to the same place at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-rows-review-takes-the-lists-place-and-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzEditorList.spec.js",
+    "case": "a row's review takes the list's place and Back returns to the same place at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-rows-review-takes-the-lists-place-and-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "the album's own \"!\" stands above the first row at the table's right end and never flashes on a tap, phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-album-s-own-stands-above-the-first"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "the album's own \"!\" stands above the first row at the table's right end and never flashes on a tap, web",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-album-s-own-stands-above-the-first"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzEditorList.spec.js",
+    "case": "the list reads as far ahead as the screen needs and no further until it is scrolled, with no button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scrolling-to-the-end-of-the-list-reads-exactly"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "on a phone the page's arrow and the phone's own Back lead from a review to the list, and only then out of Settings",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-the-pages-arrow-and-the-phones-own-back"
     ],
     "ownerApproval": "approved"
   },
@@ -132108,30 +132618,195 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
-    "test": "tests/components/wrappedCompactAlert.spec.js",
-    "case": "wrapped compact alerts on a phone show every word, and their action stands beside the text at the right edge",
+    "test": "tests/components/wrongCoverDetail.spec.js",
+    "case": "a wrong cover's detail shows every part in order and fits the desktop Settings dialog",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "wrapped-compact-alerts-on-a-phone-show-every-word-and-their-action-stands-beside-the-text-at-the-right-edge"
+      "wrong-cover-detail-parts-in-order"
     ],
     "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
     "project": "",
-    "test": "tests/components/wrappedCompactAlert.spec.js",
-    "case": "wrapped compact alerts on a PC show every word, and their action stands beside the text at the right edge",
+    "test": "tests/components/wrongCoverDetail.spec.js",
+    "case": "Undo stands right of a cover notice's text, short or long, in the desktop Settings dialog",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "wrapped-compact-alerts-on-a-pc-show-every-word-and-their-action-stands-beside-the-text-at-the-right-edge"
+      "cover-notice-undo-at-the-right"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/wrongCoverDetail.spec.js",
+    "case": "a wrong cover's detail shows every part in order and fits a 390 px phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "wrong-cover-detail-parts-in-order"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/wrongCoverDetail.spec.js",
+    "case": "Undo stands right of a cover notice's text, short or long, in a 390 px phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "cover-notice-undo-at-the-right"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/artistFamilyPanelInsets.spec.js",
+    "case": "a switch of the panel has its knob as far from the track's end when on as from its start when off",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "artist-family-panel-switch-knob-insets-are-equal"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "a missing relationship is prepared from its own entry and adds the member on the band's page at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-missing-relationship-is-prepared-from-its-own"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "a missing relationship is prepared from its own entry and adds the member on the band's page at 375px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-missing-relationship-is-prepared-from-its-own"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzLookups.spec.js",
+    "case": "MusicBrainz Info at 375 px: each service has its own field, and its button goes under it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-info-one-field-per-service"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "a language is found by its name, kept from translation and taken back on a PC in the dark theme",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "language-kept-from-translation-and-taken-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "a language is found by its name, kept from translation and taken back on a PC inside the library",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "language-kept-from-translation-and-taken-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "a language is found by its name, kept from translation and taken back on a phone in the light theme",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "language-kept-from-translation-and-taken-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "the list is used from the keyboard, and a name that is not there offers nothing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "choices-from-the-keyboard"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "languages that could not be saved go back to what the server has, and the page says so",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unsaved-languages-go-back"
     ],
     "ownerApproval": "approved"
   },

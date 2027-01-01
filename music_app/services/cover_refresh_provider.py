@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import contextvars
+from dataclasses import replace
 import hashlib
 import logging
+import sys
 import time
 from collections.abc import Callable
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from functools import partial
 from pathlib import Path
 from threading import Lock
@@ -16,17 +19,23 @@ from music_app.services import cover_provider_fallback_web
 from music_app.services import cover_provider_http
 from music_app.services import cover_provider_spotify
 from music_app.services import cover_provider_bandcamp
+from music_app.services import cover_artist_site
 from music_app.services import cover_provider_runtime
 from music_app.services import cover_provider_cache
 from music_app.services import cover_provider_apple
 from music_app.services import cover_provider_matching
+from music_app.services.cover_judgment import read_picture
+from music_app.services.cover_known_album import KnownAlbum
+from music_app.services.cover_other_recordings import ANOTHER_RECORDING, NOT_ITS_OWN, RELEASE_COVER_FIRST
 from music_app.services.cover_provider_deadline import (
     AutomaticCoverDeadlineExceeded,
     AutomaticCoverSearchFailed,
+    SearchTime,
     automatic_cover_budget,
     automatic_cover_budget_active,
     remaining_automatic_cover_seconds,
 )
+from music_app.services.picture_signature import same_picture
 from music_app.services.runtime_shutdown import create_daemon_executor
 # Provider calls log per query, candidate and probe: application log only,
 # never a log-history write (one database connection each).
@@ -561,14 +570,24 @@ def _search_bandcamp(
     user_agent: str,
     *,
     deadline_at: float | None = None,
+    known: KnownAlbum | None = None,
+    sites: list[str] | None = None,
     bare_album: str | None = None,
     account_albums: cover_provider_bandcamp.AccountAlbums | None = None,
 ) -> CoverCandidate | None:
+    """``sites``: takes the artist's website where no Bandcamp address is stored, instead of its being read here."""
     def bounded_call(callback, *args, **kwargs):
         if deadline_at is None:
             return callback(*args, **kwargs)
         with automatic_cover_budget(max(0.0, deadline_at - time.perf_counter())):
             return callback(*args, **kwargs)
+
+    def stored_addresses(*args, **kwargs):
+        context = bounded_call(cover_provider_runtime.fetch_musicbrainz_bandcamp_context, *args, known=known,
+                               look_on_site=sites is None, **kwargs)
+        if sites is not None and not context["artist_account_urls"] and not context["label_account_urls"]:
+            sites.extend(context["site_urls"])
+        return context
 
     return cover_provider_bandcamp.search_bandcamp_cover(
         artist, album, edition, year, user_agent,
@@ -581,15 +600,34 @@ def _search_bandcamp(
         extract_meta_content=cover_provider_apple.extract_apple_meta_content,
         probe_match_candidates=cover_provider_runtime.probe_match_candidates,
         select_largest_candidate=_select_bandcamp_candidate,
-        fetch_musicbrainz_bandcamp_context=lambda *args, **kwargs: bounded_call(
-            cover_provider_runtime.fetch_musicbrainz_bandcamp_context, *args, **kwargs,
-        ),
+        fetch_musicbrainz_bandcamp_context=stored_addresses,
+        known=known,
         should_cancel=(lambda: time.perf_counter() >= deadline_at) if deadline_at is not None else None,
         canonical_album_title=cover_provider_matching.canonical_album_title,
         bare_album=bare_album,
         bare_match_score=cover_provider_matching.bare_title_match_score,
         account_albums=account_albums,
     )
+
+
+def _bandcamp_on_artist_site(home: str, album: str, artist: str, year: int | None, limit: SearchTime) -> tuple[str, ...] | None:
+    """The Bandcamp addresses the artist's website gives; none from a site that is down. None: it was not read, for
+    want of time or by an error of this program."""
+    reading = _PRIMARY_PROVIDER_EXECUTOR.submit(
+        cover_artist_site.look, home, album, artist, year, should_stop=limit.over, waiting=limit.waiting)
+    while not reading.done():
+        try:
+            reading.exception(timeout=min(0.25, max(0.0, limit.ends_at - time.perf_counter())))
+        except FutureTimeoutError:
+            if limit.over():
+                reading.cancel()
+                return None
+    try:
+        found = reading.result()
+    except Exception as error:
+        _LOGGER.info("An artist's website was not read (%s).", type(error).__name__)
+        return None
+    return found.bandcamp or (None if found.unread else ())
 
 
 def _spotify_api_enabled() -> bool:
@@ -736,7 +774,11 @@ def search_primary_remote_cover(
     enabled_provider_groups: object = None,
     search_run: AutomaticCoverSearchRun | None = None,
     minimum_cover_edge: int = _MIN_AUTHORITATIVE_COVER_EDGE,
+    why_not: Callable[[CoverCandidate], str | None] = lambda _candidate: None,
+    known_album: Callable[[], KnownAlbum | None] = lambda: None,
 ) -> tuple[CoverCandidate | None, list[dict[str, object]]]:
+    """``why_not``: the reason a cover may not be put in, whatever its names say (``cover_other_recordings``).
+    ``known_album`` is asked only once the music services had nothing."""
     resolver_trace: list[dict[str, object]] = []
     search_run = search_run or AutomaticCoverSearchRun()
     primary_resolvers: list[tuple[str, str, object]] = [
@@ -857,9 +899,12 @@ def search_primary_remote_cover(
     ]
     for resolver_name, future in searches:
         candidate, trace_item = future.result()
+        refused = why_not(candidate) if candidate else None
+        if refused:
+            trace_item["status"] = refused
         if trace_item:
             resolver_trace.append(trace_item)
-        if candidate:
+        if candidate and refused != ANOTHER_RECORDING:
             if candidate_callback is not None:
                 try:
                     candidate_callback(candidate)
@@ -871,6 +916,8 @@ def search_primary_remote_cover(
                         album,
                         exc,
                     )
+            if refused:
+                continue  # Listed in Cover Look Up, and for the check to judge.
             primary_candidates.append(candidate)
             if cover_provider_matching.cover_candidate_is_acceptable(
                 candidate,
@@ -881,37 +928,60 @@ def search_primary_remote_cover(
 
     if not primary_candidates:
         if cover_provider_group_enabled(effective_groups, "bandcamp"):
-            # One album at a time: Bandcamp's request pace is shared, so albums searched together would spend
-            # their time limits waiting for each other. The wait for the turn is not this album's search time.
-            waiting_since = time.perf_counter()
-            with search_run.bandcamp_turn:
-                started_at = time.perf_counter()
-                budget_seconds = min(_AUTOMATIC_PROVIDER_BUDGET_SECONDS, album_deadline - waiting_since)
-                bandcamp_candidate = None
-                try:
-                    with automatic_cover_budget(budget_seconds):
-                        remaining_automatic_cover_seconds(float("inf"))
-                        bandcamp_candidate = _search_bandcamp(
-                            artist, album, edition, year, user_agent,
-                            deadline_at=started_at + budget_seconds,
-                            bare_album=bare_album,
-                            account_albums=search_run.bandcamp_account_albums,
-                        )
-                        if not bandcamp_candidate:
+            known = known_album()
+            sites: list[str] = []
+
+            def on_bandcamp(known: KnownAlbum | None) -> CoverCandidate | None:
+                # One album at a time: Bandcamp's request pace is shared, so albums searched together would spend
+                # their time limits waiting for each other. The wait for the turn is not this album's search time.
+                waiting_since = time.perf_counter()
+                with search_run.bandcamp_turn:
+                    started_at = time.perf_counter()
+                    budget_seconds = min(_AUTOMATIC_PROVIDER_BUDGET_SECONDS, album_deadline - waiting_since)
+                    candidate = None
+                    try:
+                        with automatic_cover_budget(budget_seconds):
                             remaining_automatic_cover_seconds(float("inf"))
-                    status = "matched" if bandcamp_candidate else "no_candidate"
-                except AutomaticCoverDeadlineExceeded:
-                    status = "timeout"
-                except AutomaticCoverSearchFailed:
-                    status = "failed"
-                except Exception as exc:
-                    effective_logger.warning("Bandcamp cover resolver failed artist=%r album=%r error=%r", artist, album, exc)
-                    status = "exception"
-            resolver_trace.append({
-                "resolver": "_search_bandcamp",
-                "elapsed_ms": round((time.perf_counter() - started_at) * 1000, 2),
-                "status": status,
-            })
+                            candidate = _search_bandcamp(
+                                artist, album, edition, year, user_agent,
+                                deadline_at=started_at + budget_seconds,
+                                known=known, sites=sites,
+                                bare_album=bare_album,
+                                account_albums=search_run.bandcamp_account_albums,
+                            )
+                            if not candidate:
+                                remaining_automatic_cover_seconds(float("inf"))
+                        status = "matched" if candidate else "no_candidate"
+                        if candidate and (refused := why_not(candidate)):
+                            candidate, status = None, refused
+                    except AutomaticCoverDeadlineExceeded:
+                        status = "timeout"
+                    except AutomaticCoverSearchFailed:
+                        status = "failed"
+                    except Exception as exc:
+                        effective_logger.warning("Bandcamp cover resolver failed artist=%r album=%r error=%r", artist, album, exc)
+                        status = "exception"
+                resolver_trace.append({
+                    "resolver": "_search_bandcamp",
+                    "elapsed_ms": round((time.perf_counter() - started_at) * 1000, 2),
+                    "status": status,
+                })
+                return candidate
+
+            bandcamp_candidate = on_bandcamp(known)
+            if sites and resolver_trace[-1]["status"] == "no_candidate":
+                started_at = time.perf_counter()
+                limit = SearchTime(min(_AUTOMATIC_PROVIDER_BUDGET_SECONDS, album_deadline - started_at))
+                pages = _bandcamp_on_artist_site(sites[0], album, artist, year, limit)
+                album_deadline += limit.waited
+                resolver_trace.append({
+                    "resolver": "_bandcamp_on_artist_site",
+                    "elapsed_ms": round((time.perf_counter() - started_at) * 1000, 2),
+                    # Not read is no answer: the album is searched for again sooner.
+                    "status": "matched" if pages else "timeout" if pages is None else "no_candidate",
+                })
+                if pages:
+                    bandcamp_candidate = on_bandcamp(replace(known or KnownAlbum(), pages=pages))
             return bandcamp_candidate, resolver_trace
         return None, resolver_trace
     return cover_provider_matching.select_primary_cover_candidate(
@@ -920,6 +990,41 @@ def search_primary_remote_cover(
         apple_sufficient_cover_edge=max(_APPLE_SUFFICIENT_COVER_EDGE, minimum_cover_edge),
         min_authoritative_cover_edge=minimum_cover_edge,
     ), resolver_trace
+
+
+def covers_found(
+    artist: str, album: str, year: int | None, user_agent: str, *, enabled_provider_groups: object, known: KnownAlbum,
+    wanted: Callable[[str], bool] = lambda _signature: True,
+) -> list[CoverCandidate]:
+    """What every music service has under these names, or Bandcamp where none of them has a cover ``wanted`` takes by its
+    signature. Nothing is chosen and nothing is written. ``AutomaticCoverSearchFailed`` where nothing was found and the
+    artist's website, which may lead there, was not read in time."""
+    found: list[CoverCandidate] = []
+
+    def why_not(candidate: CoverCandidate) -> str | None:
+        picture = read_picture(candidate.raw_bytes) if candidate.raw_bytes else None
+        if picture is None or not wanted(picture[0]):
+            return NOT_ITS_OWN
+        found.append(replace(candidate, width=picture[1], height=picture[2]))
+        return None
+
+    _chosen, trace = search_primary_remote_cover(
+        artist, album, None, year, user_agent, allow_apple_web_fallback=False, has_local_cover=False,
+        enabled_provider_groups=enabled_provider_groups, why_not=why_not, known_album=lambda: known,
+        minimum_cover_edge=sys.maxsize)  # No cover is large enough to end it before every service has answered.
+    if not found and any((item.get("resolver"), item.get("status")) == ("_bandcamp_on_artist_site", "timeout") for item in trace):
+        raise AutomaticCoverSearchFailed("the artist's website was not read", category="timeout")
+    return found
+
+
+def largest_copy(signature: str, *names: object, **search: object) -> CoverCandidate | None:
+    """The largest copy of the picture with that signature that ``covers_found`` has. Another picture is no copy, however
+    well its names fit."""
+    try:
+        copies = covers_found(*names, **search, wanted=lambda other: same_picture(other, signature))
+    except AutomaticCoverSearchFailed:
+        return None  # The picture is at hand already: only a larger one was looked for.
+    return max(copies, key=lambda copy: min(copy.width, copy.height), default=None)
 
 
 def suspicious_positive_cache_entry(
@@ -1026,8 +1131,10 @@ def ensure_best_cover_for_folder(
     write_cover_func: WriteCover = _write_cover_jpg,
     suspicious_cache_entry_func: SuspiciousCacheEntry = suspicious_positive_cache_entry,
     selected_cover_path: str | None = None,
+    replacements_are_judged: bool = False,
     logger=None,
 ) -> tuple[Path | None, bool, dict[str, object]]:
+    """``replacements_are_judged``: an automatic cover is replaced by the cover check alone (cover_judgment.py)."""
     from music_app.services.library_hydration import find_cover_for_track_folder
 
     effective_logger = logger or _LOGGER
@@ -1114,6 +1221,9 @@ def ensure_best_cover_for_folder(
     cache_key = cover_provider_cache.cover_query_key(artist, album, edition, year)
     cached = cache.get(cache_key)
     now = time.time()
+    refusals = cover_provider_cache.refusals_in_force(cached, now)
+    if refusals is not None and str(folder) not in refusals:
+        cached = None
     local_cover_needs_refresh = local_cover_requires_upgrade_check(local_cover, cached, minimum_edge=minimum_edge)
     detail["cache_key"] = cache_key
     detail["local_cover_needs_refresh"] = local_cover_needs_refresh
@@ -1242,9 +1352,14 @@ def ensure_best_cover_for_folder(
         failed = any(item.get("status") in {"failed", "exception"} for item in resolver_trace)
         detail["reason"] = "remote_search_timed_out" if timed_out else "remote_search_failed" if failed else "remote_search_returned_no_candidate"
         detail["elapsed_ms"] = round((time.perf_counter() - fetch_started_at) * 1000, 2)
+        waits = any(item.get("status") == RELEASE_COVER_FIRST for item in resolver_trace)
         no_answer = "failure" if failed else "timeout" if timed_out else None
-        if not no_answer:
-            cache.set(cache_key, {"updated_at": now, "missing": True, "minimum_cover_edge": minimum_edge})
+        if waits:
+            pass
+        elif not no_answer:
+            refused = any(item.get("status") in (ANOTHER_RECORDING, NOT_ITS_OWN) for item in resolver_trace)
+            cache.set(cache_key, {"updated_at": now, "missing": True, "minimum_cover_edge": minimum_edge,
+                                  **({"refused_in": {**(refusals or {}), str(folder): now}} if refused else {})})
         elif any(item.get("status") == "no_candidate" for item in resolver_trace):
             # Some providers found nothing and the others gave no answer: a miss, but not a full one.
             cache.set(cache_key, {
@@ -1378,6 +1493,10 @@ def ensure_best_cover_for_folder(
             preserve_user_ownership = True
             expected_cover_revision = cover_revision_for_path(local_cover)
             detail["same_art_quality_upgrade"] = True
+        elif replacements_are_judged and local_cover is not None:
+            detail["reason"] = "left_to_cover_check"
+            detail["elapsed_ms"] = round((time.perf_counter() - fetch_started_at) * 1000, 2)
+            return local_cover, False, detail
         elif local_cover is None:
             # Without a folder image the tracks' embedded art is the album's
             # identity: a provider listing with the right names but another

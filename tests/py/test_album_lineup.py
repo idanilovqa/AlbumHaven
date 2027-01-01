@@ -1,10 +1,12 @@
 """Whether a band's member is on an album: the album's own lineup decides (Delivery 7). No database."""
-from datetime import datetime, timedelta, timezone
+import json
+from datetime import datetime, timezone
 
 import pytest
 
 from music_app.services import album_lineup_postgres as postgres
-from music_app.services.album_lineup import by_years, discogs_lineup, member_roles, presences, release_performers
+from music_app.services.album_lineup import (
+    by_years, discogs_lineup, keep_own_roles, member_roles, presences, release_performers)
 from music_app.services.discogs_release_credits import release_credits
 from music_app.services.musicbrainz_client import MusicBrainzClient, name_match_key
 from music_app.services.musicbrainz_recordings_client import lookup_release_recordings
@@ -19,10 +21,14 @@ def mbid(number):
 SINGER, OTHER_NAME, NEW_SINGER, DRUMMER, BAND, RELEASE = (mbid(n) for n in range(1, 7))
 
 
+def ids(read):
+    return [person["mbid"] for person in read["performers"]]
+
+
 def member(*, mbids=(SINGER,), names=("Ada Birk",), discogs_ids=(), roles=(),
            spans=({"begin_date": None, "end_date": None, "ended": False},)):
     return {"mbids": set(mbids), "discogs_ids": set(discogs_ids), "names": set(map(name_match_key, names)),
-            "roles": set(roles), "spans": list(spans)}
+            "roles": set(roles), "held": set(roles), "spans": list(spans)}
 
 
 def mates():
@@ -31,19 +37,22 @@ def mates():
             DRUMMER: member(mbids=(DRUMMER,), names=("Cole Dunn",), discogs_ids=(502,))}
 
 
-def answer(person=None, *, performers=None, roles=(), discogs=None, web=None, year=2010, band=None):
-    """What is said of ``person`` on one album of a band of three."""
-    asked = []
+DISCOGS_IDS = {"Nell Orr": 601, "Cole Dunn": 502}
+
+
+def answer(person=None, *, performers=None, lineup=None, roles=(), discogs=None, web=(), year=2010, band=None):
+    """What is said of ``person`` on one album of a band of three. ``lineup``: who of the ``performers`` is
+    credited for most of the album and not as a guest; all of them unless given."""
     found = presences(
         {SINGER: person or member(), **(mates() if band is None else band)},
-        musicbrainz=None if performers is None else {"ids": set(performers), "roles": set(roles)},
-        discogs=lambda: asked.append("discogs") or (None if discogs is None else discogs_lineup(
+        musicbrainz=None if performers is None else {
+            "ids": set(performers), "lineup": set(performers if lineup is None else lineup), "roles": set(roles)},
+        discogs=None if discogs is None else discogs_lineup(
             [credit if isinstance(credit, dict) else {
-                "artist_id": 900 + place, "name": credit, "credited_as": credit, "roles": ["Guitar"],
-                "positions": None}
-             for place, credit in enumerate(discogs)], tracks=10)),
-        web_names=lambda: asked.append("web") or (None if web is None else set(map(name_match_key, web))), year=year)
-    answer.asked = asked
+                "artist_id": DISCOGS_IDS.get(credit, 900 + place), "name": credit, "credited_as": credit,
+                "roles": ["Guitar"], "positions": None}
+             for place, credit in enumerate(discogs)], tracks=10),
+        web_names=set(map(name_match_key, web)), year=year)
     return found[SINGER]
 
 
@@ -52,8 +61,26 @@ def answer(person=None, *, performers=None, roles=(), discogs=None, web=None, ye
 def test_the_releases_performer_credits_decide_before_everything_else():
     assert answer(performers=[SINGER], web=["Someone Else"]) == ("on", "musicbrainz_credits")
     # A membership without an end date does not put the member on an album whose credits are the others'.
-    assert answer(performers=[NEW_SINGER, DRUMMER], web=["Ada Birk"]) == ("not_on", "musicbrainz_credits")
-    assert answer.asked == [], "credits that decide for everyone ask no other source"
+    assert answer(performers=[NEW_SINGER, DRUMMER], web=["Someone Else"]) == ("not_on", "musicbrainz_credits")
+
+
+def test_a_source_that_names_the_member_outranks_a_better_one_that_leaves_them_out():
+    # MusicBrainz credits two of the band; Discogs or the album's page names the third too. Credits are seldom
+    # complete: being named is evidence, not being named is only an inference.
+    assert answer(performers=[NEW_SINGER, DRUMMER], discogs=["Ada Birk"]) == ("on", "discogs_credits")
+    assert answer(performers=[NEW_SINGER, DRUMMER], web=["Ada Birk"]) == ("on", "web_lineup")
+    assert answer(discogs=["Nell Orr", "Cole Dunn"], web=["Ada Birk"]) == ("on", "web_lineup")
+    # A name alone on Discogs may be a namesake's: years that say the member was gone are not overruled by it, an id is.
+    gone = [{"begin_date": "1980", "end_date": "1990", "ended": True}]
+    assert answer(member(spans=gone), performers=[NEW_SINGER, DRUMMER], discogs=["Ada Birk"], year=2005) \
+        == ("not_on", "musicbrainz_credits")
+    assert answer(member(spans=gone), discogs=["Ada Birk"], year=2005) == ("not_on", "membership_years")
+    assert answer(member(spans=gone), web=["Ada Birk"], year=2005) == ("on", "web_lineup"), "the album's own page"
+    assert answer(member(spans=gone, discogs_ids=(501,)), discogs=[{"artist_id": 501, "name": "A. Birk", "credited_as": "A. Birk", "roles": ["Guitar"],
+                                                                 "positions": None}], year=2005) \
+        == ("on", "discogs_credits")
+    # Under a second Discogs page of the member's name nothing is said of the member either way.
+    assert answer(member(discogs_ids=(501,)), discogs=["Nell Orr", "Cole Dunn", "Ada Birk"]) == ("unknown", "none")
 
 
 def test_credits_that_name_fewer_than_two_members_are_no_lineup():
@@ -66,6 +93,34 @@ def test_credits_that_name_fewer_than_two_members_are_no_lineup():
     assert answer(performers=[SINGER, mbid(77)]) == ("on", "musicbrainz_credits")
 
 
+def test_two_members_credited_on_a_track_each_or_as_guests_are_no_lineup():
+    # The drummer on one track and the new singer as a guest: both are on it, and nothing is said of the others.
+    assert answer(performers=[NEW_SINGER, DRUMMER], lineup=[], web=["Ada Birk"]) == ("on", "web_lineup")
+    assert answer(performers=[NEW_SINGER, DRUMMER], lineup=[DRUMMER]) == ("unknown", "none")
+    on_a_track = [{"artist_id": DISCOGS_IDS[name], "name": name, "credited_as": name, "roles": ["Guitar"],
+                   "positions": ["A1"]} for name in DISCOGS_IDS]
+    assert answer(discogs=on_a_track) == ("unknown", "none")
+    guests = [{**credit, "positions": None, "roles": ["Featuring, Guitar"]} for credit in on_a_track]
+    assert answer(discogs=guests) == ("unknown", "none")
+
+
+def test_a_stored_performer_is_in_the_lineup_for_most_of_the_tracks_and_never_as_a_guest():
+    from music_app.services.album_lineup import in_lineup
+
+    assert in_lineup({"guest": False, "track_count": None}, 10) and in_lineup({"guest": False, "track_count": 6}, 10)
+    assert not in_lineup({"guest": False, "track_count": 5}, 10) and not in_lineup({"guest": True, "track_count": None}, 10)
+    assert not in_lineup({"guest": False, "track_count": 1}, 0), "no stored track list: one track is not most of it"
+    # A guest on the whole release who plays one track as the lineup's is on one track.
+    both = release_performers({"relations": [relation(NEW_SINGER, "vocal", ["guest"])], "media": [{"tracks": [
+        {"recording": {"id": mbid(50), "relations": [relation(NEW_SINGER, "instrument", ["piano"])]}},
+        {"recording": {"id": mbid(51)}}, {"recording": {"id": mbid(52)}}]}]})
+    assert both["performers"] == [{"mbid": NEW_SINGER, "guest": False, "tracks": 1}]
+    partly = keep(album=album(lineup_credits=2), members=TRIO, same_person=NAMES,
+                  performers=[{"artist_mbid": NEW_SINGER, "guest": False, "track_count": 1, "tracks": 12},
+                              {"artist_mbid": DRUMMER, "guest": True, "track_count": None, "tracks": 12}])
+    assert partly.written[SINGER] == ("unknown", "none") and partly.written[DRUMMER] == ("on", "musicbrainz_credits")
+
+
 # --- A member's own role given to somebody else ---------------------------------------------------------------------
 
 SINGS = {"lead vocals"}
@@ -76,7 +131,7 @@ def test_the_only_credit_is_another_singer_so_the_bands_singer_is_not_on_it():
     read = release_performers({"relations": [relation(NEW_SINGER)], "media": [{"tracks": [{}] * 10}]})
     assert read["taken_roles"] == ["lead vocals"]
     singer = member(roles=SINGS)
-    assert answer(singer, performers=read["performers"], roles=read["taken_roles"], band={}) \
+    assert answer(singer, performers=ids(read), roles=read["taken_roles"], band={}) \
         == ("not_on", "musicbrainz_credits")
     # Discogs, the same: "Lead Vocals" for the whole release.
     credit = {"artist_id": 601, "name": "Nell Orr", "credited_as": "Nell Orr", "roles": ["Lead Vocals"],
@@ -107,27 +162,41 @@ def test_a_guest_singer_on_two_tracks_takes_nobodys_place():
     tracks = [{"recording": {"id": mbid(50 + place), "relations": [relation(NEW_SINGER)] if place < 2 else []}}
               for place in range(10)]
     read = release_performers({"media": [{"tracks": tracks}]})
-    assert read["taken_roles"] == [] and read["performers"] == [NEW_SINGER]
-    assert answer(member(roles=SINGS), performers=read["performers"], roles=read["taken_roles"], band={}) \
+    assert read["taken_roles"] == [] and ids(read) == [NEW_SINGER]
+    assert read["performers"][0]["tracks"] == 2
+    assert answer(member(roles=SINGS), performers=ids(read), roles=read["taken_roles"], band={}) \
         == ("unknown", "none")
     # Most of the tracks is the role; a guest's or a background credit is not, whatever it covers.
     most = release_performers({"media": [{"tracks": [
         {"recording": {"id": mbid(50 + place), "relations": [relation(NEW_SINGER)] if place < 6 else []}}
         for place in range(10)]}]})
     assert most["taken_roles"] == ["lead vocals"]
+    # Two singers with three tracks each: nobody took the singer's place on most of the album.
+    shared = release_performers({"media": [{"tracks": [
+        {"recording": {"id": mbid(50 + place), "relations": [relation(NEW_SINGER if place < 3 else mbid(77))]
+                       if place < 6 else []}} for place in range(10)]}]})
+    assert shared["taken_roles"] == []
     for attributes in (["guest", "lead vocals"], ["background vocals"]):
         assert release_performers({"relations": [relation(NEW_SINGER, "vocal", attributes)]})["taken_roles"] == []
     on_two = {"artist_id": 601, "name": "Nell Orr", "credited_as": "Nell Orr", "roles": ["Vocals"],
               "positions": ["A1", "A2"]}
     assert answer(member(roles=SINGS), discogs=[on_two], band={}) == ("unknown", "none")
-    assert answer(member(roles=SINGS), discogs=[{**on_two, "positions": None, "roles": ["Vocals [Guest]"]}],
+    for guest in (["Vocals [Guest]"], ["Featuring", "Vocals"]):
+        assert answer(member(roles=SINGS), discogs=[{**on_two, "positions": None, "roles": guest}], band={}) \
+            == ("unknown", "none"), guest
+    # The bassist who adds some keyboards is no guest.
+    assert answer(member(roles={"bass"}), discogs=[{**on_two, "positions": None,
+                                                    "roles": ["Bass", "Additional Keyboards"]}], band={}) \
+        == ("not_on", "discogs_credits")
+    # A guitarist who sings along is not the singer's replacement; "Vocals" alone is.
+    assert answer(member(roles=SINGS), discogs=[{**on_two, "positions": None, "roles": ["Guitar", "Vocals"]}],
                   band={}) == ("unknown", "none")
 
 
 def test_a_second_guitarist_takes_no_guitarists_place():
     read = release_performers({"relations": [relation(mbid(77), "instrument", ["guitar"])]})
     assert read["taken_roles"] == [] and member_roles(["guitar", "background vocals", "original"]) == set()
-    assert answer(member(roles=member_roles(["guitar"])), performers=read["performers"],
+    assert answer(member(roles=member_roles(["guitar"])), performers=ids(read),
                   roles=read["taken_roles"], band={}) == ("unknown", "none")
 
 
@@ -137,7 +206,9 @@ def test_a_membership_that_names_no_role_stays_open():
 
 
 def test_the_roles_a_band_has_one_of():
-    assert member_roles(["Lead Vocals", "guitar"]) == {"lead vocals"}
+    assert member_roles(["Lead Vocals", "original", "background vocals"]) == {"lead vocals"}
+    # A singer who also plays the guitar is not replaced by a singer: the guitar is given to nobody.
+    assert member_roles(["Lead Vocals", "guitar"]) == set() and member_roles(["drums", "vocals"]) == set()
     assert member_roles(["drums (drum set)"]) == {"drums"} and member_roles(["bass guitar"]) == {"bass"}
     read = release_performers({"relations": [relation(mbid(77), "instrument", ["drums (drum set)"]),
                                              relation(mbid(78), "instrument", ["bass guitar", "piano"])]})
@@ -153,15 +224,40 @@ def test_keyboards_are_a_members_own_only_when_the_band_has_one_keyboard_player(
     assert (two[SINGER]["roles"], two[DRUMMER]["roles"]) == (set(), set())
 
 
+def test_a_role_two_members_held_at_the_same_time_is_nobodys_own():
+    def band(role, first, second, also=()):
+        members = {SINGER: member(roles={role}, spans=[first]), NEW_SINGER: member(roles={role}, spans=[second])}
+        if also:
+            # The second one also plays something else: the role is not their own, yet they hold it.
+            members[NEW_SINGER]["roles"] = set()
+        keep_own_roles(members)
+        return [sorted(found["roles"]) for found in members.values()]
+
+    years = lambda begin, end: {"begin_date": begin, "end_date": end, "ended": end is not None}  # noqa: E731
+    open_end = {"begin_date": None, "end_date": None, "ended": False}
+    # Two singers side by side for years: one credit replaces neither.
+    assert band("lead vocals", years("1990", None), years("1995", "2005")) == [[], []]
+    assert band("lead vocals", years("1990", None), years("1995", "2005"), also=["guitar"]) == [[], []]
+    # One followed the other, the same year at most: each is the band's singer of their time.
+    assert band("lead vocals", years("1990", "2000"), years("2000", None)) == [["lead vocals"], ["lead vocals"]]
+    # Without years: singers follow each other, keyboard players play side by side.
+    assert band("drums", open_end, open_end) == [["drums"], ["drums"]]
+    assert band("keyboards", open_end, years("2000", None)) == [[], []]
+    assert band("keyboards", years("1990", "2000"), years("2001", None)) == [["keyboards"], ["keyboards"]]
+
+
 def test_discogs_credits_decide_when_musicbrainz_gives_no_lineup():
     assert answer(discogs=["Ada Birk"], web=["Someone Else"]) == ("on", "discogs_credits")
-    assert answer(discogs=["Nell Orr", "Cole Dunn"], web=["Ada Birk"]) == ("not_on", "discogs_credits")
-    assert answer.asked == ["discogs"]
+    assert answer(discogs=["Nell Orr", "Cole Dunn"], web=["Someone Else"]) == ("not_on", "discogs_credits")
+    # Another Discogs artist of the member's name is somebody else, once the member's own is known.
+    assert answer(member(discogs_ids=(501,)), discogs=["Ada Birk"]) == ("unknown", "none")
 
 
 def test_a_web_pages_lineup_decides_next():
     assert answer(web=["ADA BIRK", "Cole Dunn"]) == ("on", "web_lineup")
-    assert answer(web=["Cole Dunn"]) == ("not_on", "web_lineup")
+    assert answer(web=["Cole Dunn", "Nell Orr"]) == ("not_on", "web_lineup")
+    # One name is no lineup of a band: the member it names is on the album, the others stay open.
+    assert answer(web=["Cole Dunn"]) == ("unknown", "none")
 
 
 def test_the_years_of_the_membership_decide_only_when_no_lineup_is_given():
@@ -212,8 +308,10 @@ def test_a_discogs_release_names_its_performers_by_id_or_by_the_credited_name():
                           {"position": "A2", "extraartists": [{"id": 502, "name": "Cole Dunn",
                                                                "role": "Drums, Written-By"}]}]}
     credits = release_credits(release)
-    assert discogs_lineup(credits, tracks=2) == {"ids": {501, 502}, "roles": {"lead vocals"}, "names": {
-        name_match_key("Ada Birk"), name_match_key("A. Birk"), name_match_key("Cole Dunn")}}
+    singer = {name_match_key("Ada Birk"), name_match_key("A. Birk")}
+    assert discogs_lineup(credits, tracks=2) == {
+        "ids": {501, 502}, "names": singer | {name_match_key("Cole Dunn")}, "lineup_ids": {501},
+        "lineup_names": singer, "roles": {"lead vocals"}, "given": True}
     assert discogs_lineup(release_credits({"extraartists": release["extraartists"][1:]}), tracks=2) is None
     assert discogs_lineup([], tracks=0) is None
     # Who directed the art or wrote the notes is in no lineup; "Vocals [Cover]" is a singer.
@@ -222,14 +320,19 @@ def test_a_discogs_release_names_its_performers_by_id_or_by_the_credited_name():
     assert discogs_lineup(release_credits({"extraartists": off_stage}), tracks=0) is None
     assert discogs_lineup(release_credits({"extraartists": [{"id": 9, "name": "Ada Birk", "role": "Vocals [Cover]"}]}),
                           tracks=0) \
-        == {"ids": {9}, "names": {name_match_key("Ada Birk")}, "roles": {"lead vocals"}}
+        == {"ids": {9}, "names": {name_match_key("Ada Birk")}, "lineup_ids": {9},
+            "lineup_names": {name_match_key("Ada Birk")}, "roles": {"lead vocals"}, "given": True}
     # The id finds a member credited under a spelling of their own; the name finds one without an id; the
     # producer is in no lineup.
     assert answer(member(names=("Somebody",), discogs_ids=(501,)), discogs=credits) == ("on", "discogs_credits")
     assert answer(member(), discogs=credits) == ("on", "discogs_credits")
     band = {NEW_SINGER: member(mbids=(NEW_SINGER,), discogs_ids=(501,)), **{DRUMMER: mates()[DRUMMER]}}
-    assert answer(member(names=("Pat Desk",), discogs_ids=(503,)), discogs=credits, band=band) \
-        == ("not_on", "discogs_credits")
+    # The drummer is credited on one track: no lineup yet. Credited for the release, the two are the lineup.
+    producer = member(names=("Pat Desk",), discogs_ids=(503,))
+    assert answer(producer, discogs=credits, band=band) == ("unknown", "none")
+    whole = release_credits({"extraartists": [*release["extraartists"], {"id": 502, "name": "Cole Dunn",
+                                                                        "role": "Drums"}]})
+    assert answer(producer, discogs=whole, band=band) == ("not_on", "discogs_credits")
     assert answer(member(), discogs=release_credits({"extraartists": release["extraartists"][1:]}),
                   web=["Ada Birk"]) == ("on", "web_lineup")
 
@@ -262,12 +365,21 @@ PAYLOAD = {"id": RELEASE, "relations": [
 def test_a_releases_performers_are_its_own_and_its_recordings_credits():
     found = release_performers(PAYLOAD)
     assert found["lineup_credits"] == 4
-    assert found["performers"] == [SINGER, mbid(41), DRUMMER]
+    assert ids(found) == [SINGER, mbid(41), DRUMMER]
+    # Who plays what, on how many tracks: None for the whole release or every track.
+    assert found["performers"] == [
+        {"mbid": SINGER, "guest": False, "tracks": None}, {"mbid": mbid(41), "guest": True, "tracks": None},
+        {"mbid": DRUMMER, "guest": False, "tracks": None}]
+    # An orchestra and its conductor perform; who is a guest on one track only is no guest.
+    found = release_performers({"relations": [relation(mbid(60), "performing orchestra"), relation(mbid(61), "conductor"),
+                                              relation(SINGER, "vocal", ["guest"]), relation(SINGER, "instrument", ["solo", "piano"])]})
+    assert [person["guest"] for person in found["performers"]] == [False, False, False]
 
 
 def test_only_guests_credited_is_no_lineup():
     assert release_performers({"relations": [relation(mbid(41), "instrument", ["guest"])]}) \
-        == {"performers": [mbid(41)], "lineup_credits": 0, "taken_roles": []}
+        == {"performers": [{"mbid": mbid(41), "guest": True, "tracks": None}],
+            "lineup_credits": 0, "taken_roles": []}
     assert release_performers({}) == {"performers": [], "lineup_credits": 0, "taken_roles": []}
 
 
@@ -276,7 +388,7 @@ def test_the_track_identity_readers_one_request_hands_the_performers_over():
     answer = lookup_release_recordings(musicbrainz, RELEASE)
     assert len(asked) == 1 and "recording-level-rels" in asked[0] and "artist-rels" in asked[0]
     assert answer["classification"] == "complete" and len(answer["tracks"]) == 2
-    assert answer["lineup_credits"] == 4 and set(answer["performers"]) == {SINGER, mbid(41), DRUMMER}
+    assert answer["lineup_credits"] == 4 and set(ids(answer)) == {SINGER, mbid(41), DRUMMER}
 
 
 def test_storing_a_read_release_stores_its_performers_in_the_same_transaction():
@@ -294,11 +406,12 @@ def test_storing_a_read_release_stores_its_performers_in_the_same_transaction():
         def fetchall(self):
             return []
 
-    answer = {"release_mbid": RELEASE, "tracks": [], "performers": [SINGER], "lineup_credits": 1,
+    person = {"mbid": SINGER, "guest": False, "tracks": None}
+    answer = {"release_mbid": RELEASE, "tracks": [], "performers": [person], "lineup_credits": 1,
               "taken_roles": ["lead vocals"]}
     track_identity_postgres._store_found(Connection(), answer, datetime(2026, 12, 24, tzinfo=timezone.utc))
     stored = [params for sql, params in statements if "musicbrainz_release_performer_reads" in sql]
-    assert len(stored) == 1 and stored[0]["artists"] == [SINGER] and stored[0]["lineup_credits"] == 1
+    assert len(stored) == 1 and json.loads(stored[0]["performers"]) == [person] and stored[0]["lineup_credits"] == 1
     assert stored[0]["taken_roles"] == ["lead vocals"]
     # An answer that is no release read (a recording looked up alone) stores none.
     statements.clear()
@@ -311,21 +424,31 @@ def test_storing_a_read_release_stores_its_performers_in_the_same_transaction():
 class Stored:
     """A connection that answers the album's keyed reads from what a test stored."""
 
-    def __init__(self, *, album, members, same_person=(), performers=(), web=(), discogs=None):
+    def __init__(self, *, album, members, same_person=(), performers=(), web=(), discogs=None, given=None):
         self.answers = {postgres._ALBUM: [album] if album else [], postgres._MEMBERS: list(members),
                         postgres._DISCOGS_RELEASE: [discogs] if discogs else [],
-                        postgres._SAME_PERSON: list(same_person), postgres._WEB_LINEUPS: [{"lineup": page} for page in web]}
-        self.performers = [{"artist_mbid": person} for person in performers]
-        self.statements, self.written = [], None
+                        postgres._SAME_PERSON: list(same_person), postgres._ASKED: [asked(**(given or {}))],
+                        postgres._WEB_LINEUPS: [{"lineup": page} for page in web]}
+        self.performers = [person if isinstance(person, dict) else {
+            "artist_mbid": person, "guest": False, "track_count": None, "tracks": 10} for person in performers]
+        self.statements, self.written, self.sources = [], None, None
 
     def execute(self, sql, params=None):
         self.statements.append(sql)
         if sql == postgres._STORE:
             self.written = dict(zip(params["members"], zip(params["states"], params["sources"])))
             rows = []
+        elif sql == postgres._STORE_SOURCES:
+            self.sources = tuple(params[source] for source in ("musicbrainz", "discogs", "web"))
+            rows = []
         else:
             rows = self.performers if "musicbrainz_release_performers" in sql else self.answers[sql]
         return type("Rows", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: rows[0] if rows else None})()
+
+
+def asked(*, musicbrainz=False, discogs_lacks=False, web=False, web_roles=()):
+    return {"musicbrainz_asked": musicbrainz, "discogs_lacks": discogs_lacks, "web_asked": web,
+            "web_roles": list(web_roles)}
 
 
 def stint(person, begin=None, end=None, ended=False, roles=()):
@@ -356,10 +479,11 @@ NAMES = [named(SINGER, "Ada Birk"), named(NEW_SINGER, "Nell Orr"), {**named(DRUM
 def test_an_albums_members_are_answered_from_its_own_credits_by_a_few_keyed_reads():
     kept = keep(album=album(lineup_credits=3), members=TRIO, same_person=NAMES,
                 performers=[NEW_SINGER, DRUMMER], web=[[{"name": "Ada Birk", "role": "vocals"}]])
-    assert kept.written == {SINGER: ("not_on", "musicbrainz_credits"), NEW_SINGER: ("on", "musicbrainz_credits"),
+    assert kept.written == {SINGER: ("on", "web_lineup"), NEW_SINGER: ("on", "musicbrainz_credits"),
                             DRUMMER: ("on", "musicbrainz_credits")}
-    # The album, the band's members and their names, the performers, the write: no other source is read.
-    assert len(kept.statements) == 5
+    unnamed = keep(album=album(lineup_credits=3), members=TRIO, same_person=NAMES, performers=[NEW_SINGER, DRUMMER])
+    assert unnamed.written[SINGER] == ("not_on", "musicbrainz_credits")
+    assert len(kept.statements) == 9, "a fixed number of keyed reads and two writes"
 
 
 def test_a_band_read_for_one_album_of_a_step_is_not_read_again_for_the_next():
@@ -374,19 +498,36 @@ def test_a_release_without_a_lineup_leaves_the_answer_to_the_web_page_then_to_th
     names = [named(SINGER, "Ada Birk"), named(DRUMMER, "Cole Dunn")]
     # The release credits guests only (no lineup credit), so its performers are not even read.
     by_web = keep(album=album(), members=members, same_person=names, performers=[DRUMMER],
-                  web=[[{"name": "Cole Dunn", "role": "drums"}]])
+                  web=[[{"name": "Cole Dunn", "role": "drums"}, {"name": "Nell Orr", "role": "vocals"}]])
     assert by_web.written == {SINGER: ("not_on", "web_lineup"), DRUMMER: ("on", "web_lineup")}
+    # A page whose lineup names nobody says nothing of anybody.
+    nameless = keep(album=album(), members=members, same_person=names, web=[[{"name": " "}, {"role": "drums"}]])
+    assert nameless.written == by_years_only_written()
     by_years_only = keep(album=album(), members=members, same_person=names)
-    assert by_years_only.written == {SINGER: ("unknown", "none"), DRUMMER: ("not_on", "membership_years")}
+    assert by_years_only.written == by_years_only_written()
+
+
+def by_years_only_written():
+    return {SINGER: ("unknown", "none"), DRUMMER: ("not_on", "membership_years")}
 
 
 def test_the_albums_discogs_release_answers_before_a_web_page():
     kept = keep(album=album(), members=TRIO, same_person=NAMES, web=[[{"name": "Ada Birk", "role": "vocals"}]],
                 discogs={"extraartists": [{"id": 502, "name": "C. Dunn", "role": "Drums"},
                                           {"id": 8, "name": "Nell Orr", "role": "Vocals"}], "tracks": []})
-    assert kept.written == {SINGER: ("not_on", "discogs_credits"), NEW_SINGER: ("on", "discogs_credits"),
+    assert kept.written == {SINGER: ("on", "web_lineup"), NEW_SINGER: ("on", "discogs_credits"),
                             DRUMMER: ("on", "discogs_credits")}
-    assert postgres._WEB_LINEUPS not in kept.statements
+    kept = keep(album=album(), members=TRIO, same_person=NAMES, web=[[{"name": "Nell Orr", "role": "vocals"}]],
+                discogs={"extraartists": [{"id": 502, "name": "C. Dunn", "role": "Drums"},
+                                          {"id": 8, "name": "Nell Orr", "role": "Vocals"}], "tracks": []})
+    assert kept.written[SINGER] == ("not_on", "discogs_credits")
+    # A heading of the track list is no track: a singer on three of five tracks sings most of the album.
+    tracks = [{"position": "", "title": "Side one"}, *({"position": f"A{place}"} for place in range(1, 6)),
+              {"position": "", "title": "Side two"}, {"position": "", "title": "Bonus"}]
+    replaced = keep(album=album(), members=[stint(SINGER, roles=["lead vocals"])], same_person=NAMES[:1],
+                    discogs={"extraartists": [{"id": 8, "name": "Nell Orr", "role": "Lead Vocals",
+                                               "tracks": "A1 to A3"}], "tracks": tracks})
+    assert replaced.written == {SINGER: ("not_on", "discogs_credits")}
     # A release that credits only who produced it says nothing: the page answers.
     by_page = keep(album=album(), members=TRIO[:1], same_person=NAMES[:1],
                    web=[[{"name": "Ada Birk", "role": "vocals"}]],
@@ -405,11 +546,58 @@ def test_another_name_of_the_person_on_the_album_is_the_person():
     assert by_name.written == {SINGER: ("on", "web_lineup")}
 
 
-def test_an_album_of_no_known_band_keeps_no_rows_and_reads_nothing_more():
+def test_an_album_of_no_known_band_keeps_no_members_and_a_gone_album_reads_nothing_more():
     solo = keep(album={"year": 2010, "release_mbid": None, "lineup_credits": 0, "band": None}, members=[])
-    assert solo.written == {} and solo.statements == [postgres._ALBUM, postgres._STORE]
+    assert solo.written == {} and postgres._MEMBERS not in solo.statements
     gone = keep(album=None, members=[])
     assert gone.written == {} and gone.statements == [postgres._ALBUM, postgres._STORE]
+
+
+# --- What each source says of an album's lineup, for "MBID: Lineup unknown" ------------------------------------------
+
+DRUMMER_CREDIT = {"id": 9, "extraartists": [{"id": 502, "name": "Cole Dunn", "role": "Drums"}], "tracks": []}
+PRODUCER_CREDIT = {"id": 9, "extraartists": [{"id": 7, "name": "Pat Desk", "role": "Producer"}], "tracks": []}
+EVERY_SOURCE = {"musicbrainz": True, "discogs_lacks": True, "web": True}
+
+
+def sources(*, credits=0, discogs=None, pages=(), **given):
+    return keep(album=album(lineup_credits=credits), members=[], discogs=discogs, web=pages, given=given).sources
+
+
+def test_a_source_that_was_not_asked_is_never_taken_for_one_without_a_lineup():
+    assert sources() == ("not_asked", "not_asked", "not_asked")
+    assert sources(**EVERY_SOURCE) == ("none", "none", "none")
+    for place, source in enumerate(EVERY_SOURCE):
+        expected = ["none"] * 3
+        expected[place] = "not_asked"
+        assert sources(**{**EVERY_SOURCE, source: False}) == tuple(expected), source
+
+
+def test_any_source_that_names_a_performer_gives_the_lineup():
+    assert sources(**EVERY_SOURCE, credits=2)[0] == "given"
+    assert sources(**EVERY_SOURCE, discogs=DRUMMER_CREDIT)[1] == "given"
+    assert sources(**EVERY_SOURCE, pages=[[{"name": "Nell Orr", "role": None}]])[2] == "given"
+    assert sources(**EVERY_SOURCE, web_roles=["producer", "drums"])[2] == "given", "a credit written of the album"
+
+
+def test_who_made_the_album_or_is_only_a_guest_is_no_lineup():
+    # Its Discogs release was read, whatever the edition check says.
+    assert sources(discogs=PRODUCER_CREDIT)[1] == "none"
+    guest = {"id": 9, "extraartists": [{"id": 8, "name": "Ivo Lunt", "role": "Flute [Guest]"}], "tracks": []}
+    assert sources(discogs=guest)[1] == "none"
+    assert sources(**EVERY_SOURCE, pages=[[{"name": " "}]], web_roles=["producer", "artwork", "other"])[2] == "none"
+
+
+def test_a_band_credited_only_for_performing_its_own_album_is_no_lineup():
+    band = {"type": "performer", "artist": {"id": BAND, "name": "Velnar"}, "attributes": []}
+    release = {"artist-credit": [{"artist": {"id": BAND}}], "relations": [band], "media": []}
+    assert release_performers(release)["lineup_credits"] == 0
+    singer = {**band, "type": "vocal", "attributes": ["lead vocals"]}
+    assert release_performers({**release, "relations": [singer]})["lineup_credits"] == 1
+    other = {**band, "artist": {"id": SINGER, "name": "Ada Birk"}}
+    assert release_performers({**release, "relations": [other]})["lineup_credits"] == 1
+    programmer = {**other, "type": "programming"}
+    assert release_performers({**release, "relations": [programmer]})["lineup_credits"] == 1
 
 
 class Lane(Stored):
@@ -489,3 +677,10 @@ def test_the_first_fill_reports_its_progress_now_and_then_and_closes(monkeypatch
     clock[0] += postgres.PROGRESS_EVERY_SECONDS
     step.process_next(worker_id="w")
     assert len(reported) == 2, "a closed fill is not read again"
+
+
+def test_a_web_credit_stored_with_the_pages_own_words_is_a_performer_only_where_it_plays():
+    from music_app.services.album_lineup import web_performer
+
+    assert [web_performer(role) for role in (None, "vocals", "Tabla", "mixing", "Mixed and mastered by", "Liner notes", "other")] \
+        == [True, True, True, False, False, False, False]

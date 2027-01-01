@@ -300,6 +300,8 @@ _RECORD = _active_library_cte() + """
     ), removed_albums as (
       delete from library.local_album_discogs_releases stored using artist_albums
       where stored.library_id = artist_albums.library_id and stored.album_key = artist_albums.album_key
+        -- A match found again is updated below: deleted and inserted it would look like another one to 0700's triggers.
+        and artist_albums.id not in (select (row ->> 'local_album_id')::bigint from jsonb_array_elements(%(albums)s::jsonb) listed(row))
       returning 1
     ), incoming as (
       select artist_albums.library_id, artist_albums.album_key, rows.*

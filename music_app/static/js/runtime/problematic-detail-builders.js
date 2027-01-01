@@ -73,9 +73,9 @@ function buildDetailPageLinkHtml({ url, site, icon, variant, subject = '' }) {
 
 // The suggested links of a detail, to pick one from: the app's selectable table. A row: value (what picking it
 // names), name, facts (a muted line), evidence (chips), service and url (its page, opened by the service's badge; service
-// 'web' with site and icon for any other site's). A row is the table's own choice (a radio drawn as the app's selection
-// check) carrying `data-detail-suggestion`; the detail's own action (its solid button) applies the picked one. Without an
-// `inputName` the rows only show what is suggested.
+// 'web' with site and icon for any other site's), artHtml (an artbox before the name). A row is the table's own choice (a
+// radio drawn as the app's selection check) carrying `data-detail-suggestion`; the detail's own action (its solid button)
+// applies the picked one. Without an `inputName` the rows only show what is suggested: a choice of one is none.
 function buildDetailSuggestedLinksHtml({ id, ariaLabel, inputName, heading = 'Suggested', rows = [], selected = '' }) {
   if (!rows.length) return '';
   return buildCompactDataTable({
@@ -85,8 +85,9 @@ function buildDetailSuggestedLinksHtml({ id, ariaLabel, inputName, heading = 'Su
       { key: 'action', label: 'Actions', action: true, header: 'screen-reader' }],
     rows: rows.map((row) => {
       const picked = Boolean(inputName) && String(selected) === String(row.value);
-      const labelHtml = `<span class="musicbrainz-identity-line"><strong>${escapeHtml(row.name || 'Untitled')}</strong>${
+      const name = `<span class="musicbrainz-identity-line"><strong>${escapeHtml(row.name || 'Untitled')}</strong>${
         row.facts ? `<span class="musicbrainz-identity-evidence">${escapeHtml(row.facts)}</span>` : ''}</span>`;
+      const labelHtml = row.artHtml ? `<span class="utility-detail-suggestion"><span class="utility-detail-suggestion__art">${row.artHtml}</span>${name}</span>` : name;
       return { key: String(row.value), ariaSelected: picked, className: picked ? 'is-selected' : '', cells: {
         target: inputName ? buildCompactDataTableChoice({ name: inputName, value: row.value, checked: picked,
           attributes: { 'data-detail-suggestion': row.value }, labelHtml }) : labelHtml,
@@ -230,12 +231,13 @@ function buildDetailCompareTableHtml({ id, ariaLabel, finding = null, line = '',
 
 // The buttons at a detail's end, where they have always been. `apply` is the one solid button and always the rightmost
 // ("Apply" unless it names itself); `quiet` ("Keep my titles", in the neutral style) and `others` stand before it,
-// hollow. Each: label, attributes, disabled, title.
-function buildDetailFooterHtml({ apply = null, quiet = null, others = [] } = {}) {
+// hollow. Each: label, attributes, disabled, title. `inText`: the buttons of one finding, which on a phone stay under
+// its text; only the detail's own last row is held at the bottom.
+function buildDetailFooterHtml({ apply = null, quiet = null, others = [], inText = false } = {}) {
   const hollow = [quiet && { ...quiet, quiet: true }, ...others].filter(Boolean).map((button) => ButtonComponent.renderButton({ ...button, variant: 'secondary' }));
   const solid = apply ? [ButtonComponent.renderButton({ label: 'Apply', ...apply, variant: 'primary', className: 'utility-detail-apply' })] : [];
   const buttons = [...hollow, ...solid];
-  return buttons.length ? `<div class="utility-detected-actions">${buttons.join('')}</div>` : '';
+  return buttons.length ? `<div class="utility-detected-actions${inText ? ' utility-detected-actions--in-text' : ''}">${buttons.join('')}</div>` : '';
 }
 
 // A text's sentences. A full stop inside a web address or a number, or after an abbreviation or an initial, ends none.
@@ -265,8 +267,62 @@ function buildDetailDecisionHtml({ title, reason = '' }) {
   return buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true, compact: 'wrapped', title, message: conciseDetailReason(reason) });
 }
 
+// What the id of a suggested cover proves (cover_judgment_processor.py). One found by a search was looked at instead.
+const SUGGESTED_COVER_EVIDENCE = new Map([['release', 'Cover of your release'], ['release_group', 'The album\u2019s main cover'], ['edition', 'Cover of another edition']]);
+
+// "Cover looks wrong": what was found, the cover suggested in its place with what speaks for it, where to search for
+// another, what was looked at, and the way to Cover Look Up, which shows the covers found and saves the chosen one.
+// Drawn from the item alone: the picture is the one request. `beside`: the detail has a solid button already, so this
+// one is hollow.
+function buildWrongCoverDetailHtml(album, { beside = false } = {}) {
+  const { cover, places, checked_at: checkedAt } = album?.cover_suggestion || {};
+  const title = String(album?.name || 'this album').trim();
+  const source = String(cover?.source || '').trim();
+  const page = detailLinkUrl('musicbrainz-album', cover?.page_url) || detailLinkUrl('discogs-release', cover?.page_url);
+  const service = page.startsWith('https://www.discogs.com/') ? 'discogs' : 'musicbrainz';
+  const picture = cover ? buildRemoteCoverLookupImageUrl(cover.thumbnail_url || cover.url, '', { preview: true }) : '';
+  const label = `Suggested cover for ${title}`;
+  const size = Number(cover?.width) > 0 && Number(cover?.height) > 0 ? `${Number(cover.width)} \u00d7 ${Number(cover.height)}` : '';
+  const day = checkedAt ? new Date(checkedAt) : null;
+  const suggested = cover ? buildDetailSuggestedLinksHtml({ id: 'problematic-suggested-cover', ariaLabel: 'Suggested cover', heading: 'Suggested cover', rows: [{
+    value: cover.id, name: source || 'Suggested cover', facts: [size, cover.year].filter(Boolean).join(' \u00b7 '), url: page, service,
+    evidence: [SUGGESTED_COVER_EVIDENCE.get(String(cover.id || '').split(':')[0]) || 'Checked'],
+    artHtml: buildAlbumArtboxHtml({ state: picture ? 'ready' : 'missing', label,
+      coverHtml: picture ? `<img src="${escapeHtml(picture)}" alt="${escapeHtml(label)}" loading="lazy" decoding="async">` : '' }) }] }) : '';
+  const lookedAt = [
+    { label: 'The cover you have', detail: day && !Number.isNaN(day.getTime())
+      ? `Checked on ${day.toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })}` : '' },
+    ...(cover ? [{ label: 'The suggested cover', detail: source, url: page || cover.page_url, service }] : []),
+    ...(Array.isArray(places) ? places : []).filter((place) => place !== source).map((place) => ({ label: place })),
+  ];
+  const lookUp = offersCoverLookUp(album) && { label: 'Open Cover Look Up', attributes: { 'data-open-problematic-cover-lookup': '1' } };
+  // An unmatched album's detail has the line of searches already.
+  const searches = isUnmatchedAlbum(album) ? '' : buildDetailSearchLinksHtml({ artist: album?.album_artist, title: album?.name });
+  return `${buildDetailDecisionHtml({ title: 'The cover looks wrong', reason: album?.cover_doubt })}${
+    suggested ? `<div class="utility-detected-table">${suggested}</div>` : ''}${
+    searches}${buildDetailLookedAtHtml(lookedAt)}${
+    lookUp ? buildDetailFooterHtml({ inText: true, ...(beside ? { others: [lookUp] } : { apply: lookUp }) }) : ''}`;
+}
+
+// An album listed by its labels alone names no files, and Cover Look Up finds an album's covers by them: its details
+// are loaded by key first. Another album selected meanwhile leaves the window closed.
+async function openProblematicCoverLookup(item) {
+  if (!item) return;
+  if (!item.musicbrainz_album_key || getAlbumTrackPaths(item).size) {
+    openCoverLookupModal(item);
+    return;
+  }
+  try {
+    const album = await loadTrackModalAlbumDetails(item.musicbrainz_album_key);
+    if (getSelectedProblematicAlbum()?.key === item.key) openCoverLookupModal(album);
+  } catch (error) {
+    console.error('[AlbumHaven][CoverLookup] Failed to load the album for Cover Look Up.', error);
+    showToast('Unable to load album details.', 'error', 3200);
+  }
+}
+
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = { detailLinkUrl, detailLinkService, detailLinkRefusal, setDetailLinkHelper, detailSearchQuery, buildDetailEvidenceHtml, buildDetailPageLinkHtml, buildDetailSuggestedLinksHtml, buildDetailLinkFieldHtml,
     syncDetailLinkField, buildDetailSearchLinksHtml, buildDetailLookedAtHtml, detailChangeText, buildDetailCompareTableHtml,
-    buildDetailFooterHtml, conciseDetailReason, buildDetailDecisionHtml };
+    buildDetailFooterHtml, conciseDetailReason, buildDetailDecisionHtml, buildWrongCoverDetailHtml };
 }

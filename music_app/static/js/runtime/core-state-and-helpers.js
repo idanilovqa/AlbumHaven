@@ -409,6 +409,7 @@ const state = {
       collectionName: '',
       taskId: '',
       remoteCover: null,
+      coverCheck: null,
       localCovers: [],
       pastedImages: [],
       manualImageAttachments: [],

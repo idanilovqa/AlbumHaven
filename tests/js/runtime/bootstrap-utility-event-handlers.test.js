@@ -395,6 +395,20 @@ test('Cover Lookup opens from the current album without waiting for hydration', 
   assert.strictEqual(openedAlbum, compactAlbum);
 });
 
+test('the action of a wrong cover\u2019s detail opens Cover Look Up for the selected album', async () => {
+  const { context } = createContext();
+  const selected = { key: 'musicbrainz-album:lanterns' };
+  const opened = [];
+  context.getSelectedProblematicAlbum = () => selected;
+  context.openProblematicCoverLookup = async (album) => { opened.push(album); };
+  const click = createEvent({ '[data-open-problematic-cover-lookup="1"]': createElement({ 'data-open-problematic-cover-lookup': '1' }) });
+
+  await context.handleUtilityBootstrapClick(click.event);
+
+  assert.equal(click.wasPrevented(), true);
+  assert.deepEqual(opened, [selected]);
+});
+
 test('Fast Cover Search hydrates its album and passes its clicked control to immediate busy feedback', async () => {
   const { context } = createContext();
   const album = {

@@ -24,6 +24,7 @@ from config import Config
 from tests.e2e.support import isolatedLibraryApp, isolatedPostgres
 from music_app.services import (
     cover_provider_apple,
+    cover_artist_site,
     cover_provider_fallback_web,
     cover_provider_registry,
     relation_projection_postgres,
@@ -1092,6 +1093,7 @@ def test_isolated_environment_keeps_artist_website_and_genius_discovery_on_the_f
     monkeypatch.setattr(Config, "BING_SEARCH_BASE_URL", os.environ["BING_SEARCH_BASE_URL"].strip())
     monkeypatch.setattr(Config, "DUCKDUCKGO_SEARCH_BASE_URL", os.environ["DUCKDUCKGO_SEARCH_BASE_URL"].strip())
     requested: list[str] = []
+    opened: list[str] = []
     matched_artist = {"artists": [{"id": "fixture-artist-id", "name": "Fixture Artist"}]}
 
     def http_get_json(url, *_args, **_kwargs):
@@ -1104,21 +1106,24 @@ def test_isolated_environment_keeps_artist_website_and_genius_discovery_on_the_f
         requested.append(url)
         return None
 
+    def look_on_site(url, *_args, **_kwargs):
+        opened.append(url)
+        return cover_artist_site.SitePages()
+
     def search(artist):
         return cover_provider_fallback_web.search_artist_website_candidates(
             artist, "Fixture Album", None, 2001, "album-haven-test",
-            http_get_text=http_get_text,
             http_get_json=http_get_json,
-            extract_meta_content=lambda *_args, **_kwargs: "",
-            match_score=lambda *_args, **_kwargs: 0.0,
-            parse_year=lambda _value: None,
             probe_match_candidates=lambda *_args, **_kwargs: [],
+            look_on_site=look_on_site,
             log_event=None,
         )
 
     search("Fixture Artist")
     matched_artist = {"artists": []}
     search("Fixture Artist")
+    # Only a site that MusicBrainz links is opened; without one, none is searched for.
+    assert opened == ["https://fixture-artist.example/"]
     cover_provider_fallback_web.discover_genius_album_urls_via_web_search(
         "Fixture Artist", "Fixture Album", None, 2001, "album-haven-test", http_get_text=http_get_text,
     )

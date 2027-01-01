@@ -36,6 +36,15 @@ ALBUM_CHILD_TABLES = frozenset(
         "library.local_album_cover_candidate_snapshots",
         "library.cover_lookup_pasted_images",
         "library.album_cover_save_orders",
+        # What the app found out about the album's cover and its other editions (0700, 0703), looked at anew for a successor.
+        "library.album_cover_states",
+        "library.album_cover_pictures",
+        # The covers the app changed by itself on this album (0722): a record of this row's cover, which goes with it.
+        "library.album_cover_changes",
+        "library.album_cover_verdicts",
+        "library.album_cover_pair_verdicts",
+        "library.album_edition_checks",
+        "library.album_edition_pictures",
         # What the album could contribute to MusicBrainz (Delivery 8), remade from its answers.
         "library.musicbrainz_contribution_items",
         # Derived from the album's own saved cover selection (0381); it goes with the album.
@@ -99,6 +108,8 @@ ALBUM_CHILD_TABLES = frozenset(
         # Who of the band is on the album (0625), worked out by the lineup worker from stored facts: a new album row is
         # queued by its insert, and a row that takes another album's files by the evidence carried to it.
         "library.album_member_presence",
+        # What each source says of that lineup (0626), written with it by the same worker.
+        "library.album_lineup_sources",
         # Album research (Delivery 3), carried by a move: the source the user corrects the tags from (0521), the page
         # they gave (0519), the web pages found or given (0500), the facts read there (0502), the paid answers (0500),
         # what each question did on the web (0508) and the track lists copied from a page (0520).
@@ -371,6 +382,14 @@ CARRIED_TABLES = (
     CarriedTable("library.genre_gaps", copied=("lacks", "found_at", "asked_at"), gives_way="own.asked_at is null",
                  worth="held.asked_at is not null", when=f"(not vacated.joined or {_most_files_asked('genre_asked_at')})",
                  split="false"),
+    # An answer names the pictures and the album it is about, so it says nothing wrong of an album with other files or names,
+    # nor of a part of a split one: each part has it, and nothing is paid for twice.
+    CarriedTable("library.album_cover_verdicts", keys=("md5({}signature)",), copied=(
+        "signature", "names_signature", "same_album", "verdict", "reason", "marked", "nothing_against", "second_opinion_due",
+        "provider", "model", "judged_at", "weighed_hint", "clearly_wrong", "paper_strip", "second_look", "seen", "reread_at")),
+    CarriedTable("library.album_cover_pair_verdicts", keys=("md5({}first_signature)", "md5({}second_signature)"), copied=(
+        "first_signature", "second_signature", "names_signature", "same_album", "verdict", "original", "cleaner", "reason",
+        "second_opinion_due", "question_version", "provider", "model", "judged_at", "paper_strip")),
     # The type the user chose for an album no source gives one, for each part of a split album too. It never replaces
     # what a source says of the successor.
     CarriedTable("library.local_album_type_choices", album="album_id", copied=("album_type", "chosen_by", "chosen_at"),

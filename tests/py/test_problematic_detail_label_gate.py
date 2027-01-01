@@ -170,9 +170,15 @@ def test_live_only_a_current_unlabelled_item_clears_the_problem_reads(monkeypatc
     _state(setup_url, current, "ready")
     for labelled in ('{"problem_reasons": ["Missing year", "MBID: Album not found"]}',
                      '{"problem_reasons": ["Missing year"], "musicbrainz_artist_undecided": {}}',
-                     '{"problem_reasons": [], "musicbrainz_album_key": "rel-cedar"}'):
+                     '{"problem_reasons": [], "musicbrainz_research": {"verdict": "not_sure"}}',
+                     '{"problem_reasons": ["MBID: Album not found"], "musicbrainz_album_key": "rel-cedar", "musicbrainz_link": {}}'):
         _item(setup_url, albums["cedar"], labelled)
         assert _live_answer(setup_url) == {}
+
+    # The link an unmatched album offers comes with the album's row: alone it is no label.
+    _item(setup_url, albums["cedar"],
+          '{"problem_reasons": ["Missing year"], "musicbrainz_album_key": "rel-cedar", "musicbrainz_link": {"state": null}}')
+    assert _live_answer(setup_url) == {"musicbrainz_unlabelled": True}
 
     # An item of no album cannot be checked against the marks.
     _item(setup_url, None, plain)

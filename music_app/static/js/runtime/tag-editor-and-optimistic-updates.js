@@ -2757,7 +2757,7 @@ function buildAlbumDetailsLocalCoverSourceBadge(slot, context = {}) {
   if (slot?.kind !== 'local' || !slot.source || typeof buildTrackModalCoverSourceBadge !== 'function') return '';
   if (document.documentElement?.getAttribute?.('data-library-source-local-cover-badges') === 'false') return '';
   // The saved cover's provider album page (0351), else the badge falls back to a search link.
-  return buildTrackModalCoverSourceBadge(slot.source, { ...context, albumUrl: slot.albumUrl });
+  return buildTrackModalCoverSourceBadge(slot.source, { ...context, albumUrl: slot.albumUrl, edition: slot.edition });
 }
 
 const renderedTrackModalHeaderHtml = new WeakMap();
@@ -3231,9 +3231,10 @@ function renderTrackModalRelease(album) {
       els.duplicateTabs.innerHTML = '';
     }
   }
-  if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(album);
   // Duplicate copies show as the alert and copy tabs only; their review table lives in Problematic Files.
   els.list.innerHTML = albumMissing ? '' : buildTrackListHtml(tracks, album, totalLength);
+  // After the tracks: the album's facts stand below them, in the same list.
+  if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(album);
   if (typeof syncAlbumTrackCreditMotion === 'function') syncAlbumTrackCreditMotion(els.list);
   if (!albumMissing && typeof requestSearchHighlights === 'function') {
     refreshAlbumTrackSearchHighlights(els.list, tracks, album);

@@ -19957,7 +19957,7 @@ def test_problematic_detail_for_track_path_reads_only_that_track_album(monkeypat
     waited for the complete list. The track lookup reads only the track's album."""
     from contextlib import contextmanager
     from types import SimpleNamespace
-    from music_app.services import library_browse_postgres as browse
+    from music_app.services import library_browse_postgres as browse, problematic_index
 
     track_path = r"D:\Music\Art Zoyd\Musique pour l'Odyssée\02.flac"
     executed = []
@@ -19992,7 +19992,8 @@ def test_problematic_detail_for_track_path_reads_only_that_track_album(monkeypat
         "key": "art zoyd::musique pour l'odyssée",
     }
     # The track's album, then that album's MusicBrainz blocks (keyed by its id; no track credits a name here).
-    assert executed == [{"path": track_path}, {"album_id": 42, "credit_keys": []}]
+    assert executed == [{"path": track_path}, {
+        "album_id": 42, "credit_keys": [], "problem_index_version": problematic_index.BUILDER_VERSION}]
     assert loaded_ids == [[42]]
     assert repository.build_problematic_file_detail_payload_for_track_path("  ") is None
 

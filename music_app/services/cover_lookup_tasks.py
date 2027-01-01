@@ -31,6 +31,7 @@ from music_app.services.cover_lookup_notifications import (
     upsert_cover_lookup_notifications,
 )
 from music_app.services.cover_lookup_jobs import build_cover_lookup_job_contract
+from music_app.services.musicbrainz_correction_display import corrected_names, with_corrected_names
 
 
 _COVER_LOOKUP_TASKS: dict[str, dict[str, object]] = {}
@@ -61,6 +62,10 @@ _COVER_LOOKUP_LIST_ALBUM_FIELDS = (
     "album_artist",
     "artist",
     "year",
+    "display_title",
+    "display_artist",
+    "display_year",
+    "artist_corrected",
     "cover_path",
     "cover_preview_url",
     "cover_revision",
@@ -546,6 +551,14 @@ def list_cover_lookup_tasks(*, config: Mapping[str, object] | None = None) -> li
     return merged_items
 
 
+def _with_names_as_corrected_now(tasks: list[dict[str, object]], config: Mapping[str, object] | None) -> list[dict[str, object]]:
+    """The listed tasks with their albums' names as corrected now, not as when each search ran. One keyed read."""
+    albums = [payload for task in tasks if isinstance(payload := task.get("album_payload"), Mapping)]
+    corrected = corrected_names(config, [album.get("album_id") or album.get("id") for album in albums])
+    return [{**task, "album_payload": with_corrected_names(task["album_payload"], corrected)}
+            if isinstance(task.get("album_payload"), Mapping) else task for task in tasks]
+
+
 def list_cover_lookup_task_summaries(
     *, config: Mapping[str, object] | None = None
 ) -> list[dict[str, object]]:
@@ -607,7 +620,7 @@ def list_cover_lookup_task_summaries(
         for item in persisted_by_id.values()
     )
     summaries.sort(key=_sort_cover_lookup_task_key, reverse=True)
-    return summaries
+    return _with_names_as_corrected_now(summaries, config)
 
 
 def count_cover_lookup_task_notifications(
@@ -626,13 +639,14 @@ def load_cover_lookup_task_summary_page(
     task_ids: tuple[str, ...] = (),
 ) -> dict[str, object]:
     _reconcile_stale_cover_lookup_tasks(config=config)
-    return load_cover_lookup_notification_summary_page(
+    page = load_cover_lookup_notification_summary_page(
         dict(config),
         limit=limit,
         cursor=cursor,
         active_only=active_only,
         task_ids=task_ids,
     )
+    return {**page, "items": _with_names_as_corrected_now(page["items"], config)}
 
 
 def _reconcile_stale_cover_lookup_tasks(

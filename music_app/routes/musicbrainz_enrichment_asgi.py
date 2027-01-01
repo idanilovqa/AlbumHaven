@@ -576,6 +576,8 @@ async def list_lookups(request: Request):
         "write_run": _write_run(request),
         # So does the matcher's notification for changes waiting for approval.
         "matcher_notice": await _matcher_notice(request),
+        # And the one for all covers that look wrong and were not replaced: how many there are.
+        "wrong_covers": await _wrong_covers(request),
     }
 
 
@@ -583,6 +585,18 @@ async def _matcher_notice(request: Request):
     from music_app.routes.musicbrainz_corrections_asgi import matcher_notice
 
     return await matcher_notice(request)
+
+
+async def _wrong_covers(request: Request) -> int:
+    """0 as well when it cannot be read: the drawer's other cards still load."""
+    from music_app.services.cover_suggestion_notice import covers_that_look_wrong
+
+    try:
+        return await run_in_threadpool(covers_that_look_wrong, request.app.state.config)
+    except Exception as error:
+        getattr(request.app.state, "logger", logging.getLogger(__name__)).warning(
+            "The number of covers that look wrong could not be read (%s).", type(error).__name__)
+        return 0
 
 
 def _write_run(request: Request):

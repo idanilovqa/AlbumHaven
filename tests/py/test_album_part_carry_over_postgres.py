@@ -66,6 +66,11 @@ def _held(connection, library_id, key):
     }
 
 
+def _due(connection, library_id):
+    return {row["album_id"] for row in connection.execute(
+        "select album_id from library.album_separation_due where library_id = %s", (library_id,)).fetchall()}
+
+
 def _split(connection, library_id, solenium):
     refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
     family = _family(connection, library_id, solenium["album_key"])
@@ -205,6 +210,123 @@ def test_covers_chosen_differently_keep_the_parts_apart_and_the_same_cover_joins
         connection.rollback()
 
 
+def _artbox(*paths, by_app):
+    """What an album's row says of several covers in order: the app's own, or the user's."""
+    return {"selected_covers": [{"selection_id": str(uuid4()), "kind": "local", "path": path} for path in paths],
+            "selected_covers_revision": 1, "cover_revision": "a" * 64,
+            **({"cover_selection_origin": "automatic", "selected_covers_by": "app"} if by_app else
+               {"cover_selection_origin": "user", "cover_selection_provenance": "explicit"})}
+
+
+def _set_cover(connection, library_id, key, cover_path, metadata):
+    connection.execute("update library.local_albums set cover_path = %s, metadata = metadata || %s"
+                       " where library_id = %s and album_key = %s", (cover_path, Jsonb(metadata), library_id, key))
+
+
+def _shown_cover(connection, library_id, key):
+    row = connection.execute("select cover_path, metadata from library.local_albums where library_id = %s"
+                             " and album_key = %s", (library_id, key)).fetchone()
+    return row["cover_path"], {name: value for name, value in row["metadata"].items() if "cover" in name}
+
+
+def test_a_parts_chosen_cover_is_the_joined_albums_first_cover_in_place_of_the_apps_own_artbox(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    chosen = {"cover_selection_origin": "user", "cover_selection_provenance": "explicit", "cover_revision": "b" * 64}
+    gone = {**chosen, "absent_cover": {"path": "/covers/chosen.jpg", "cover_revision": "b" * 64, "local_cover_width": 900}}
+    for cover_path, metadata in (("/covers/chosen.jpg", {**chosen, "local_cover_width": 900, "local_cover_height": 890}),
+                                 (None, gone)):  # A chosen file that is gone for now stays the choice, with its place.
+        with isolatedPostgres._connect(setup_url) as connection:
+            part_key, _release = _joined_by_one_release(connection, library_id, solenium)
+            _set_cover(connection, library_id, key, "/covers/app-one.jpg",
+                       {**_artbox("/covers/app-one.jpg", "/covers/app-two.jpg", by_app=True),
+                        "local_cover_width": 1400, "local_cover_height": 1400})
+            _set_cover(connection, library_id, part_key, cover_path, metadata)
+            refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+            assert _family(connection, library_id, key) == {key: 19}, "one album again"
+            assert _shown_cover(connection, library_id, key) == (cover_path, metadata), "the choice, and nothing of the app's"
+            connection.rollback()
+
+
+def test_a_join_never_touches_an_artbox_the_user_saved(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    own = _artbox("/covers/mine-one.jpg", "/covers/mine-two.jpg", by_app=False)
+    for parts_cover, joined in (({"cover_selection_origin": "automatic"}, True),
+                                ({"cover_selection_origin": "user", "cover_selection_provenance": "explicit"}, False)):
+        with isolatedPostgres._connect(setup_url) as connection:
+            part_key, _release = _joined_by_one_release(connection, library_id, solenium)
+            _set_cover(connection, library_id, key, "/covers/mine-one.jpg", own)
+            _set_cover(connection, library_id, part_key, "/covers/parts.jpg", parts_cover)
+            refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+            family = _family(connection, library_id, key)
+            assert family == {key: 19} if joined else sorted(family.values()) == [9, 10]
+            assert _shown_cover(connection, library_id, key) == ("/covers/mine-one.jpg", own)
+            connection.rollback()
+
+
+_OLD_MARK = {"cover_selection_origin": "user", "cover_revision": "c" * 64}  # proves no choice by itself
+_CHOSEN = {"cover_selection_origin": "user", "cover_selection_provenance": "explicit", "cover_revision": "b" * 64}
+
+
+def test_a_cover_really_chosen_wins_a_join_over_the_old_mark_on_either_side(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    chosen, marked = ("/covers/chosen.jpg", _CHOSEN), ("/covers/marked.jpg", _OLD_MARK)
+    for on_album, on_part in ((marked, chosen), (chosen, marked)):
+        with isolatedPostgres._connect(setup_url) as connection:
+            part_key, _release = _joined_by_one_release(connection, library_id, solenium)
+            _set_cover(connection, library_id, key, *on_album)
+            _set_cover(connection, library_id, part_key, *on_part)
+            refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+            assert _family(connection, library_id, key) == {key: 19}, "the old mark keeps no albums apart"
+            assert _shown_cover(connection, library_id, key) == chosen
+            connection.rollback()
+
+
+def test_of_several_emptied_parts_the_one_with_a_cover_really_chosen_gives_it(library):  # noqa: F811
+    from music_app.services.album_part_carry_over import carry_on_join
+
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        emptied = []
+        for number, cover in enumerate((("/covers/marked.jpg", _OLD_MARK), ("/covers/chosen.jpg", _CHOSEN))):
+            part_key = f"{key}::part::{number:012d}"
+            emptied.append(connection.execute("""insert into library.local_albums (library_id, artist_id, album_key, title)
+                select library_id, artist_id, %s, title from library.local_albums where id = %s returning id""",
+                                              (part_key, solenium["id"])).fetchone()["id"])
+            _set_cover(connection, library_id, part_key, *cover)
+        assert emptied == sorted(emptied), "the marked part comes first by its id"
+        carry_on_join(connection, [(0, key, part_id, None) for part_id in emptied])
+        assert _shown_cover(connection, library_id, key) == ("/covers/chosen.jpg", _CHOSEN)
+        connection.rollback()
+
+
+def test_saved_artboxes_with_other_further_covers_keep_the_parts_apart_and_the_same_pictures_join_them(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    front, back, other = "/covers/front.jpg", "/covers/back.jpg", "/covers/other.jpg"
+    for parts_covers, joined in (((front, other), False), ((front,), False), ((front, back), True)):
+        on_album, on_part = _artbox(front, back, by_app=False), _artbox(*parts_covers, by_app=False)
+        with isolatedPostgres._connect(setup_url) as connection:
+            part_key, _release = _joined_by_one_release(connection, library_id, solenium)
+            _set_cover(connection, library_id, key, front, on_album)
+            _set_cover(connection, library_id, part_key, front, on_part)
+            refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+            family = _family(connection, library_id, key)
+            assert family == {key: 19} if joined else sorted(family.values()) == [9, 10], parts_covers
+            assert _shown_cover(connection, library_id, key) == (front, on_album)
+            if not joined:
+                assert _shown_cover(connection, library_id, part_key) == (front, on_part), "nothing is lost"
+            connection.rollback()
+
+
 def _cover(connection, library_id, key, *, cover_path, url=None):
     metadata = {"cover_selection_origin": "user", **({"remote_cover_url": url} if url else {})}
     connection.execute("update library.local_albums set cover_path = %s, metadata = metadata || %s"
@@ -238,8 +360,7 @@ def test_a_held_familys_cover_or_artwork_becoming_equal_queues_it_again(library)
     with isolatedPostgres._connect(setup_url) as connection:
         part_key = _split(connection, library_id, solenium)
         connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
-        due = lambda: {row["album_id"] for row in connection.execute(
-            "select album_id from library.album_separation_due where library_id = %s", (library_id,)).fetchall()}
+        due = lambda: _due(connection, library_id)
         _cover(connection, library_id, part_key, cover_path="/covers/other.jpg")
         assert solenium["id"] in due(), "a chosen cover of a family with parts queues it"
         connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
@@ -252,6 +373,49 @@ def test_a_held_familys_cover_or_artwork_becoming_equal_queues_it_again(library)
             (album_id, slot, position, source_kind, remote_url) values (%s, 1, 1, 'remote', 'https://covers.example/b.jpg')""",
                            (part_id,))
         assert solenium["id"] in due(), "additional artwork of a family with parts queues it"
+        connection.rollback()
+
+
+def test_a_held_family_is_queued_again_when_its_further_covers_become_equal_and_then_joins(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    front, back, other = "/covers/front.jpg", "/covers/back.jpg", "/covers/other.jpg"
+    with isolatedPostgres._connect(setup_url) as connection:
+        part_key, _release = _joined_by_one_release(connection, library_id, solenium)
+        _set_cover(connection, library_id, key, front, _artbox(front, back, by_app=False))
+        _set_cover(connection, library_id, part_key, front, _artbox(front, other, by_app=False))
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+        assert len(_family(connection, library_id, key)) == 2, "their further covers differ"
+        # The same pictures saved again have new ids; that is no other choice.
+        for paths, queued in (((front, other), False), ((front, back), True)):
+            connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+            _set_cover(connection, library_id, part_key, front, _artbox(*paths, by_app=False))
+            assert (solenium["id"] in _due(connection, library_id)) is queued, paths
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+        assert _family(connection, library_id, key) == {key: 19}
+        connection.rollback()
+
+
+def test_a_held_family_is_queued_again_when_an_old_mark_becomes_a_real_choice_of_the_same_cover(library):  # noqa: F811
+    setup_url, library_id, _root_id, albums = library
+    solenium = albums["Solenium"]
+    key = solenium["album_key"]
+    with isolatedPostgres._connect(setup_url) as connection:
+        part_key, _release = _joined_by_one_release(connection, library_id, solenium)
+        _set_cover(connection, library_id, key, "/covers/album.jpg", _OLD_MARK)
+        _set_cover(connection, library_id, part_key, "/covers/part.jpg", _OLD_MARK)
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+        assert len(_family(connection, library_id, key)) == 2, "two old marks on different covers"
+        # Covers the app adds behind the first change nothing the family is compared by.
+        for metadata, queued in (({**_artbox("/covers/part.jpg", "/covers/more.jpg", by_app=True), **_OLD_MARK}, False),
+                                 (_CHOSEN, True)):
+            connection.execute("delete from library.album_separation_due where library_id = %s", (library_id,))
+            _set_cover(connection, library_id, part_key, "/covers/part.jpg", metadata)
+            assert (solenium["id"] in _due(connection, library_id)) is queued, metadata
+        refresh_album_separation_parts(connection, library_id, [solenium["id"]], OFF)
+        assert _family(connection, library_id, key) == {key: 19}
+        assert _shown_cover(connection, library_id, key)[0] == "/covers/part.jpg", "the cover really chosen"
         connection.rollback()
 
 

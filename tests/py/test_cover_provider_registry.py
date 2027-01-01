@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from threading import Event, Thread, local
 import time
 
@@ -14,6 +15,7 @@ from music_app.services import cover_provider_fallback_web
 from music_app.services import cover_provider_musicbrainz_caa
 from music_app.services import cover_provider_matching
 from music_app.services import cover_provider_runtime
+from music_app.services.cover_known_album import KnownAlbum
 from music_app.services import cover_provider_spotify
 from music_app.services.cover_provider_registry import (
     CoverLookupProviderQuery,
@@ -681,12 +683,8 @@ def test_search_service_cover_candidates_reports_and_propagates_unexpected_early
 def test_cover_lookup_provider_registry_runs_bandcamp_owner_not_remote_facade(monkeypatch):
     calls: list[dict[str, object]] = []
     should_cancel = lambda: False
-    musicbrainz_context_resolver = lambda *_args, **_kwargs: {
-        "artists": [],
-        "labels": [],
-        "artist_account_urls": [],
-        "label_account_urls": [],
-    }
+    known = KnownAlbum(artist_mbids=("artist-1",))
+    musicbrainz_context_resolver = lambda *_args, **kwargs: kwargs
 
     def fake_bandcamp_search(*args, **kwargs):
         calls.append({"args": args, **kwargs})
@@ -700,7 +698,7 @@ def test_cover_lookup_provider_registry_runs_bandcamp_owner_not_remote_facade(mo
         raising=False,
     )
     matches = CoverLookupProviderRegistry().search_bandcamp_matches(
-        _query(),
+        replace(_query(), known=known),
         should_cancel=should_cancel,
     )
 
@@ -716,7 +714,8 @@ def test_cover_lookup_provider_registry_runs_bandcamp_owner_not_remote_facade(mo
     assert calls[0]["http_get_text"] is cover_provider_runtime.http_get_text
     assert calls[0]["match_score"] is cover_provider_matching.match_score
     assert calls[0]["probe_match_candidates"] is cover_provider_runtime.probe_match_candidates
-    assert calls[0]["fetch_musicbrainz_bandcamp_context"] is musicbrainz_context_resolver
+    assert calls[0]["known"] is known
+    assert calls[0]["fetch_musicbrainz_bandcamp_context"]("Test Artist") == {"known": known}
     assert calls[0]["should_cancel"] is should_cancel
 
 
@@ -950,7 +949,6 @@ def test_cover_lookup_provider_registry_runs_artist_website_owner_not_remote_fac
     assert calls[0]["edition"] is None
     assert calls[0]["year"] == 2001
     assert calls[0]["user_agent"] == "AlbumHavenTest/1.0"
-    assert calls[0]["http_get_text"] is cover_provider_runtime.http_get_text
     assert calls[0]["http_get_json"] is cover_provider_runtime.http_get_json
     assert calls[0]["probe_match_candidates"] is cover_provider_runtime.probe_match_candidates
 

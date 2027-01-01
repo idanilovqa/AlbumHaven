@@ -356,7 +356,7 @@
     },
     {
       "id": "js:admin-server.js#mountServerSwitch",
-      "action": "One PUT of a watcher recovery or AI switch per change in Server settings, and one reload of the AI tab",
+      "action": "One PUT of a watcher recovery, AI or cover switch per change in Server settings, and one reload of what it belongs to",
       "entrypoints": [
         "js:music_app/static/js/admin-server.js#mountServerSwitch:event:change"
       ],
@@ -1558,6 +1558,21 @@
         "BI-03"
       ],
       "workClass": "delta",
+      "proof": "static"
+    },
+    {
+      "id": "js:runtime/album-details-components.js#syncAlbumDetailsFacts",
+      "action": "\"more\" or \"less\" on a list of the open album's facts: shows or hides what is already drawn, one listener per block",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-details-components.js#syncAlbumDetailsFacts:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-details-components.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
       "proof": "static"
     },
     {
@@ -4081,6 +4096,28 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/cover-lookup-modal-and-drawer.js#requestCoverLookupCheck",
+      "action": "One POST that puts the open album first in line for the cover check",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/cover-lookup-modal-and-drawer.js#requestCoverLookupCheck:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/cover-lookup-modal-and-drawer.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/utilities/cover-lookup/check"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/cover-lookup-modal-and-drawer.js#restoreCoverLookupDrawerScroll",
@@ -14564,6 +14601,38 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/admin_asgi.py#get_cover_checks",
+      "action": "Read the cover check switch and count the waiting albums, the answers about existing covers and the spending since the approval from their partial indexes",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#get_cover_checks:route:GET /admin/server/cover-checks"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#get_edition_covers",
+      "action": "Read the switch for covers of other editions and count the waiting albums and the spending since the approval from their partial indexes",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#get_edition_covers:route:GET /admin/server/edition-covers"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/admin_asgi.py#get_library_watch_recovery",
       "action": "Read the watcher recovery switch: one keyed row",
       "entrypoints": [
@@ -14870,6 +14939,38 @@
       "action": "Save which albums research asks about: one keyed upsert",
       "entrypoints": [
         "py:music_app/routes/admin_asgi.py#update_album_research:route:PUT /admin/server/album-research"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#update_cover_checks",
+      "action": "Approve paid cover checks or end them: one keyed update",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#update_cover_checks:route:PUT /admin/server/cover-checks"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#update_edition_covers",
+      "action": "Approve paid checks of other editions' covers or end them: one keyed update",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#update_edition_covers:route:PUT /admin/server/edition-covers"
       ],
       "owners": [
         "music_app/routes/admin_asgi.py"
@@ -15202,7 +15303,8 @@
         "music_app/routes/api_read_asgi_routes.py",
         "music_app/services/move_planner.py",
         "music_app/services/track_references.py",
-        "music_app/services/library_browse_postgres.py"
+        "music_app/services/library_browse_postgres.py",
+        "music_app/services/album_details_facts_postgres.py"
       ],
       "rules": [
         "BI-04",
@@ -17790,6 +17892,69 @@
       "proof": "static"
     },
     {
+      "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_changes",
+      "action": "Read one keyset page of the covers the app changed by itself in the current library, newest first by the library's index, each with its album's names by key",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_changes:route:GET /utilities/cover-lookup/changes"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_d_asgi_routes.py",
+        "music_app/services/cover_changes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 60
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_check",
+      "action": "Put one album first in line for the cover check: one keyed update",
+      "entrypoints": [
+        "py:music_app/routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_check:route:POST /utilities/cover-lookup/check"
+      ],
+      "owners": [
+        "music_app/routes/api_wave_d_asgi_routes.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 14
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
       "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_gallery",
       "action": "Serve POST /utilities/cover-lookup/gallery",
       "entrypoints": [
@@ -18167,10 +18332,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 8
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_task_counts",
@@ -18214,10 +18394,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 27
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/api_wave_d_asgi_routes.py#utilities_cover_lookup_tasks",
@@ -18261,10 +18456,25 @@
       ],
       "rules": [
         "BI-04",
-        "BI-14"
+        "BI-14",
+        "BI-20"
       ],
       "workClass": "affected-set",
-      "proof": "static"
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 13
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
       "id": "py:routes/api_wave_d_asgi_routes.py#utilities_fetch_cover",
@@ -21739,6 +21949,22 @@
         "BI-08"
       ],
       "workClass": "background-batch",
+      "proof": "static"
+    },
+    {
+      "id": "py:services/cover_artist_site.py#look",
+      "action": "Read one album on its artist's own website, on its own thread within the album's search time: the home page, at most two lists of albums and three album pages",
+      "entrypoints": [
+        "py:music_app/services/cover_artist_site.py#look:background:executor"
+      ],
+      "owners": [
+        "music_app/services/cover_artist_site.py"
+      ],
+      "rules": [
+        "BI-07",
+        "BI-08"
+      ],
+      "workClass": "constant",
       "proof": "static"
     },
     {

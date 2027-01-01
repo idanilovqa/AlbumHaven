@@ -4,6 +4,7 @@ from collections.abc import Callable
 import logging
 
 from music_app.services.library_roots import (
+    COVER_FIXES_KEY,
     METADATA_CORRECTIONS_KEY,
     RARE_LOSSLESS_FORMAT_KEY,
     library_root_cache_identity,
@@ -52,12 +53,12 @@ def save_library_settings_and_start_refresh(
     (0316 hides them at once). Without that reconciler the old full scan starts, or is queued behind the
     running one. Unchanged roots stay covered by the watcher and the user's Full Rescan.
 
-    A payload without the corrections mode or the rare lossless format keeps the stored one."""
+    A payload without the corrections mode, the rare lossless format or the cover fixes keeps the stored one."""
     scan_was_running = bool(library_state.get("scan_in_progress"))
     scope = {"library_id": library_id, "media_host_library_id": media_host_library_id} if library_id is not None or media_host_library_id is not None else {}
     previous = load_root_settings(config, **scope)
     if isinstance(raw_payload, dict):
-        raw_payload = {**{key: previous[key] for key in (METADATA_CORRECTIONS_KEY, RARE_LOSSLESS_FORMAT_KEY)
+        raw_payload = {**{key: previous[key] for key in (METADATA_CORRECTIONS_KEY, RARE_LOSSLESS_FORMAT_KEY, COVER_FIXES_KEY)
                           if key in previous}, **raw_payload}
     normalized = save_root_settings(config, raw_payload, **scope)
     roots_changed = library_root_settings_identity(normalized) != library_root_settings_identity(previous)

@@ -64,6 +64,42 @@ test('the Cover Look Up subtitle and split chooser name the artist as the card d
   assert.match(context.buildCoverLookupSearchQuery(credited()), /^Brackenfold Choir /);
 });
 
+test('Cover Look Up shows and searches by the corrected title, artist and year', () => {
+  const corrected = {
+    ...plain(), display_title: 'Winter Embers Rekindled', display_artist: 'Brackenfold Singers', display_year: '2011', artist_corrected: true,
+  };
+  const tree = navigationTreeItems();
+  const context = load('cover-lookup-modal-and-drawer.js', [
+    'buildCoverLookupAlbumSubtitleHtml', 'buildCoverLookupSplitReleaseItemsHtml', 'buildCoverLookupSearchQuery',
+  ], { escapeHtml, window: tree.window, buildUtilityAlbumArtbox: () => '' });
+  assert.equal(context.buildCoverLookupSearchQuery(corrected), 'Brackenfold Singers Winter Embers Rekindled 2011 album cover');
+  const heading = context.buildCoverLookupAlbumSubtitleHtml(corrected);
+  for (const shown of ['>Brackenfold Singers<', '>Winter Embers Rekindled<', '>2011<']) assert.ok(heading.includes(shown), shown);
+  context.buildCoverLookupSplitReleaseItemsHtml([corrected]);
+  assert.deepEqual(tree.items.map((item) => [item.label, item.subtitle, item.year]), [['Winter Embers Rekindled', 'Brackenfold Singers', '2011']]);
+});
+
+test('Cover Look Up keeps corrected names through a cover save and drops an undone one when its gallery is read', () => {
+  const corrected = { ...plain(), album_id: 7, display_title: 'Winter Embers Rekindled', display_artist: 'Brackenfold Singers', display_year: '2011', artist_corrected: true };
+  const state = { coverLookup: { modal: { album: { ...corrected } }, tasks: [{ id: 't', album_payload: { ...corrected } }] } };
+  const context = load('cover-lookup-modal-and-drawer.js', [
+    'findCoverLookupAlbumReplacement', 'withShownCoverLookupNames', 'syncCoverLookupAlbumReferences', 'applyCoverLookupGalleryPayload',
+  ], {
+    state, buildTrackPathSignature: () => '', persistCoverLookupNotificationTasks() {}, renderCoverLookupDrawer() {},
+    splitCoverLookupLocalArt: (gallery) => gallery, reconcileCoverLookupLocalInventory: (_album, gallery) => gallery,
+  });
+  context.syncCoverLookupAlbumReferences([{ ...plain(), album_id: 7, display_year: '2012', cover_path: 'new' }]);
+  for (const album of [state.coverLookup.modal.album, state.coverLookup.tasks[0].album_payload]) {
+    assert.deepEqual([album.cover_path, album.display_title, album.display_artist, album.display_year],
+      ['new', 'Winter Embers Rekindled', 'Brackenfold Singers', '2011']);
+  }
+  try {
+    context.applyCoverLookupGalleryPayload({ album: { album_id: 7, key: 'winter', display_title: null, display_year: null, artist_corrected: false } });
+  } catch { /* only the album matters here */ }
+  const { display_title: title, display_artist: artist } = state.coverLookup.modal.album;
+  assert.deepEqual([title, artist], [null, undefined]);
+});
+
 test('the Album Details loading title names the artist as the card does', () => {
   for (const [album, title] of [[credited(), 'Quillmere Duo - First Embers - 1999'], [plain(), 'Brackenfold Choir - Winter Embers - 2012']]) {
     const els = { overlay: {}, title: {}, subtitle: {} };
@@ -160,7 +196,7 @@ test('the phone page header shows the year the card shows: the original year, el
 
 const corrected = () => ({ ...credited(), name: 'frst embrs', display_title: 'First Embers' });
 
-test('Cover Look Up names a corrected album as the card does; its search keeps the tag', () => {
+test('Cover Look Up names and searches a corrected album as the card does', () => {
   const tree = navigationTreeItems();
   const context = load('cover-lookup-modal-and-drawer.js', [
     'buildCoverLookupAlbumSubtitleHtml', 'buildCoverLookupSplitReleaseItemsHtml', 'buildCoverLookupSearchQuery',
@@ -170,7 +206,7 @@ test('Cover Look Up names a corrected album as the card does; its search keeps t
   assert.doesNotMatch(subtitle, /frst embrs/);
   context.buildCoverLookupSplitReleaseItemsHtml([{ key: 'first', name: 'frst embrs' }]);
   assert.equal(tree.items[0].label, 'First Embers');
-  assert.match(context.buildCoverLookupSearchQuery(corrected()), /frst embrs/);
+  assert.match(context.buildCoverLookupSearchQuery(corrected()), / First Embers /);
   const phone = load('mobile-navigation.js', ['mobilePageDescriptor', 'mobileHistoryAlbumKey'], {
     getAlbumRequestKey: (album) => album.key, state: { utility: {} },
   });

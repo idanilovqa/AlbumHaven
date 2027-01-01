@@ -173,6 +173,138 @@
     };
   }
 
+  const albums = count => `${count} ${count === 1 ? 'album' : 'albums'}`;
+  const NEEDS_KEY = 'Unavailable: it needs a Claude key and MusicBrainz lookups turned on.';
+
+  // Paid checks start only after the user approved a number of albums and a cost limit, both shown first, and only while
+  // AI is on: ``aiIs`` says whether it is.
+  // Paid work with an approval of its own. ``counted``: its unit; the words after it say what Claude does with one.
+  // ``rows``: for each row of its table how much is left, in words, and about what that costs (null: nothing to pay for).
+  // ``notes``: what else its numbers rest on, a line each. ``lacks``: why it cannot be switched on, or ''.
+  function mountPaidCovers(root, form, request, confirmChange, {
+    name, title, rows, notes, lacks, counted = albums, does = 'checks', submitLabel = 'Start checks',
+    allDone = 'every approved album was checked', next = 'check',
+  }) {
+    const section = root.querySelector(`[data-${name}]`);
+    const toggle = section?.querySelector(`[data-${name}-switch]`);
+    if (!toggle) return { aiIs() {}, reload() {}, dispose() {} };
+    const url = `/admin/server/${name}`;
+    const error = section.querySelector(`[data-${name}-error]`);
+    let disposed = false;
+    let ai = null;
+    let offer = null;
+    // The switch goes back without a word when the approval is not given.
+    const approved = async (address, change) => {
+      if (!toggle.checked) return request(address, change);
+      const { albums: count, cost_limit_usd: limit } = offer;
+      const started = await confirmChange(
+        `Claude ${does} up to ${counted(count)} and stops at $${limit}, whichever comes first. This costs money.`,
+        { title, submitLabel },
+      );
+      if (!started) throw new Error('');
+      return request(address, { ...change, body: JSON.stringify({ enabled: true, albums: count, cost_limit_usd: limit }) });
+    };
+    const show = data => {
+      const { enabled, approval } = data;
+      offer = data.offer;
+      setting.show(enabled === true);
+      const locked = enabled ? '' : !ai ? AI_OFF_WHY : lacks(data);
+      toggle.disabled = Boolean(locked);
+      const why = section.querySelector(`[data-${name}-why]`);
+      if (why) {
+        why.textContent = locked;
+        why.hidden = !locked;
+      }
+      for (const [row, [left, cost]] of Object.entries(rows(data))) {
+        const price = cost === null ? '\u2013' : cost < 0.01 ? 'under $0.01' : `about ${dollars(cost)}`;
+        for (const [column, text] of [['left', left], ['cost', price], ['numbers', cost === null ? `${left} left` : `${left} left, ${price}`]]) {
+          const cell = section.querySelector(`[data-paid-number="${row}:${column}"]`);
+          if (cell) cell.textContent = text;
+        }
+      }
+      // What is left to pay stands in the table; what was paid stands here.
+      const ended = { albums: ` It ended because ${allDone}.`, cost: ` It ended because the next ${next} could have passed the cost limit.` }[approval?.used_up] || '';
+      const spent = approval ? `${enabled ? 'Spent so far' : 'Last approval'}: ${dollars(approval.spent_usd)} of ${dollars(approval.cost_limit_usd)}, for ${approval.albums_used} of ${counted(approval.albums)}.${ended}` : '';
+      section.querySelector(`[data-${name}-waiting]`)?.replaceChildren(...[...notes(data), spent].filter(Boolean).map(line => {
+        const text = document.createElement('p');
+        text.textContent = line;
+        return text;
+      }));
+    };
+    const load = () => request(url, { headers: { Accept: 'application/json' } })
+      .then(readJson)
+      .then(data => { if (!disposed) show(data); })
+      .catch(failure => { if (!disposed) showAlert(error, failure.message); });
+    const setting = mountServerSwitch(toggle, error,
+      { url, name: 'enabled', csrfToken: String(form.dataset.csrfToken || ''), request: approved, onSaved: load });
+    return {
+      aiIs(enabled) {
+        if (enabled === ai) return;
+        ai = enabled;
+        void load();
+      },
+      reload: load,
+      dispose() {
+        disposed = true;
+        setting.dispose();
+      },
+    };
+  }
+
+  // What the estimate for existing covers counts on.
+  const existingCovers = ({ albums: count, unread, unjudged, wrong, answered, wrong_share: share }) => (!count ? [] : [
+    wrong ? `${albums(wrong)} ${wrong === 1 ? 'is' : 'are'} already known to show a wrong cover.` : '',
+    !unjudged ? '' : share === null
+      ? 'Too few covers were checked to know how many are wrong, so the cost counts on every one being wrong.'
+      : `The cost counts on ${Number((share * 100).toFixed(1))}% wrong covers, as among the ${answered} checked so far.`,
+    unread ? `${albums(unread)} still ${unread === 1 ? 'has' : 'have'} a free comparison ahead, which can lower the cost.` : '',
+  ]);
+
+  // The free look at the covers albums came with, which starts by itself: how far it has come.
+  const existingPass = walk => (!walk ? '' : walk.completed_at
+    ? `The free look at existing covers has gone through all ${albums(walk.total)}.`
+    : `The free look at existing covers has gone through ${walk.walked} of ${albums(walk.total)}.`);
+
+  // What is left of a unit, and its cost: none where nothing is left.
+  const leftToPay = (count, cost, left = String(count)) => [left, count ? cost : null];
+
+  const COVER_CHECKS = {
+    name: 'cover-checks',
+    title: 'Check covers with Claude',
+    lacks: ({ available }) => (available ? '' : NEEDS_KEY),
+    rows: ({ missing, unsettled, asked, existing, expected_by_group: cost, expected_usd: all }) => ({
+      missing: leftToPay(missing, cost.missing), unsettled: leftToPay(unsettled, cost.unsettled), asked: leftToPay(asked, cost.asked),
+      existing: leftToPay(existing.albums, cost.existing), all: leftToPay(missing + unsettled + asked + existing.albums, all),
+    }),
+    notes: ({ missing, unsettled, asked, existing, existing_pass: walk, highest_usd: most }) => [
+      missing + unsettled + asked + existing.albums ? `The most it can cost is ${dollars(most)}, and it always stops at the limit you approve.` : '',
+      ...existingCovers(existing), existingPass(walk)],
+  };
+  // Machine translations of titles (title_translations): the same approval, counted in titles.
+  const titles = count => `${count} ${count === 1 ? 'title' : 'titles'}`;
+  const TITLE_TRANSLATIONS = {
+    name: 'title-translations',
+    title: 'Translate titles with Claude',
+    counted: titles,
+    does: 'translates',
+    submitLabel: 'Start translating',
+    allDone: 'every approved title was asked about',
+    next: 'question',
+    lacks: ({ available }) => (available ? '' : 'Unavailable: it needs a Claude key.'),
+    // More than so many are not counted.
+    rows: ({ waiting, expected_usd: cost }) => ({ all: leftToPay(waiting, cost, waiting >= 10000 ? `${waiting} or more` : String(waiting)) }),
+    notes: () => [],
+  };
+  const EDITION_COVERS = {
+    name: 'edition-covers',
+    title: 'Add covers of other editions',
+    lacks: ({ available, has_key: hasKey }) => (available ? '' : hasKey ? 'No album waits.' : NEEDS_KEY),
+    rows: ({ albums: count, expected_usd: cost }) => ({ all: leftToPay(count, cost) }),
+    notes: ({ albums: count, pictures, being_read: left }) => [
+      count ? `${albums(count)} with ${pictures} different ${pictures === 1 ? 'picture' : 'pictures'}.` : '',
+      left ? `The editions of ${albums(left)} are still to be read, which is free.` : ''],
+  };
+
   const RESEARCH_PAUSES = { capped: 'monthly limit reached', provider_limit: 'the provider\'s own limit reached', out_of_credit: 'out of credit', key_refused: 'key refused' };
 
   const ALBUM_RESEARCH_URL = '/admin/server/album-research';
@@ -297,7 +429,7 @@
   }
 
   // The Enhancement tab: whether AI is on, what each key spent this month, where the albums stand, and the approved searches.
-  function mountAlbumResearch(root, form, request, openDialog) {
+  function mountAlbumResearch(root, form, request, openDialog, aiIs = () => {}) {
     const section = root.querySelector('[data-album-research]');
     const runList = section?.querySelector('[data-ai-runs]');
     if (!runList) return () => {};
@@ -446,6 +578,7 @@
         // Albums of the switched groups that a free step holds: no run takes them yet.
         const waitingFree = groups.reduce((sum, { name }) => sum + (name !== 'genres' && research[name] === true ? research.groups[name].free || 0 : 0), 0);
         main.show(enabled === true);
+        aiIs(enabled === true);
         automaticNote.textContent = automatic
           ? 'A group switched on starts its first search by itself an hour later. It asks about each album once, and only your keys\' monthly limit ends it early.'
           : 'Nothing starts by itself on this server. A switch says what may be searched; you start each search and approve its limit.';
@@ -546,10 +679,10 @@
     const failure = form.querySelector('[data-preview-failure]');
     const request = options.request || fetch;
     // Owner (11-09): the move is confirmed in the app's own dialog, never the browser's confirm().
-    const confirmChange = options.confirm || (message => showAppFormDialog({
-      title: 'Move album previews',
+    const confirmChange = options.confirm || ((message, { title = 'Move album previews', submitLabel = 'Move previews' } = {}) => showAppFormDialog({
+      title,
       description: message,
-      submitLabel: 'Move previews',
+      submitLabel,
       onSubmit: () => true,
     }).then(Boolean));
     const chooseFolder = options.chooseFolder || (settings => window.AlbumHavenPathInput.choose(settings));
@@ -751,9 +884,12 @@
       }
     });
 
-    const stopTitleLanguages = mountTitleLanguages(root, form, request);
+    const stopTitleLanguages = mountTitleLanguages(root, form, request, () => translations.reload());
     const stopWatchRecovery = mountWatchRecovery(root, form, request);
-    const stopAlbumResearch = mountAlbumResearch(root, form, request, options.openDialog || (settings => showAppFormDialog(settings)));
+    const paidCovers = [COVER_CHECKS, EDITION_COVERS, TITLE_TRANSLATIONS].map(kind => mountPaidCovers(root, form, request, confirmChange, kind));
+    const translations = paidCovers[2];
+    const stopAlbumResearch = mountAlbumResearch(root, form, request, options.openDialog || (settings => showAppFormDialog(settings)),
+      enabled => paidCovers.forEach(covers => covers.aiIs(enabled)));
     const tabs = root.querySelector('#server-settings-tabs');
     if (tabs) mountInPageTabs(tabs);
     setButtonDisabled(save, true);
@@ -762,6 +898,7 @@
       stopTitleLanguages();
       stopWatchRecovery();
       stopAlbumResearch();
+      paidCovers.forEach(covers => covers.dispose());
       disposed = true;
       if (pollTimer !== null) unschedule(pollTimer);
     };

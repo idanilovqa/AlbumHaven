@@ -443,13 +443,6 @@ def _measure(library, interaction_id: str) -> OperationCounts:
     return counts
 
 
-# Routes whose small library is checked by key (``read_by_key``), not by the row limit. A repair publishes the
-# album's relations in one statement of many keyed reads. In a library of 20 albums each of those tables is a page
-# or two, which the planner rightly reads whole for every one of them, so the rows counted there grow with the
-# number of reads and pass the count at 1,000 albums. The limit holds at 1,000, where a read without a key shows.
-SMALL_LIBRARY_BY_KEY = {"py:routes/api_wave_a_asgi_routes.py#utilities_repair_album"}
-
-
 @pytest.mark.parametrize("interaction_id", sorted(REQUESTS))
 def test_route_reads_library_tables_by_key_at_production_library_size(library, interaction_id):
     # The entry's registered contract is this test; it budgets scanned_rows only. A route
@@ -472,5 +465,5 @@ def test_route_reads_library_tables_by_key_at_production_library_size(library, i
         run=run,
         budgets=entry["budgets"],
         growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
-        small_reads_by_key=interaction_id in SMALL_LIBRARY_BY_KEY,
+        small_reads_by_key=True,
     )

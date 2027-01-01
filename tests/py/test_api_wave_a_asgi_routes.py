@@ -743,7 +743,8 @@ def test_asgi_library_settings_save_keeps_the_corrections_mode_and_scans_only_fo
     root_path = str(Path(app.config["MUSIC_DIR"]).resolve())
     main_root = {"id": "main-1", "path": root_path, "layout_mode": "artist"}
     save_library_root_settings(
-        app.config, {"main_library_roots": [main_root], "metadata_corrections": "write_tags", "rare_lossless_format": "mp3"},
+        app.config, {"main_library_roots": [main_root], "metadata_corrections": "write_tags", "rare_lossless_format": "mp3",
+                     "cover_fixes": "off"},
         library_id=owner["library_id"], media_host_library_id=owner["library_id"],
     )
     refresh_calls = []
@@ -764,6 +765,7 @@ def test_asgi_library_settings_save_keeps_the_corrections_mode_and_scans_only_fo
     assert (payload["settings"]["metadata_corrections"], payload["settings"]["rare_lossless_format"]) == ("write_tags", "mp3")
     assert _decode_json(get_body)["settings"]["metadata_corrections"] == "write_tags"
     assert _decode_json(get_body)["settings"]["rare_lossless_format"] == "mp3"
+    assert (payload["settings"]["cover_fixes"], _decode_json(get_body)["settings"]["cover_fixes"]) == ("off", "off")
     with ledger["connect"]() as connection:
         persisted = connection.execute(
             "select settings_payload from library.library_root_settings where library_id=%s", (owner["library_id"],),

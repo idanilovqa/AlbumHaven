@@ -1272,6 +1272,43 @@ def decode(blobs, paths):
     assert probes == [8]
 
 
+def test_a_urllib_opener_reads_the_network_and_every_other_open_a_file(tmp_path: Path):
+    _write(tmp_path, "music_app/routes/openers.py", """
+import urllib.request
+from urllib.request import build_opener as make
+
+@router.post("/network")
+def network(urls):
+    opener = urllib.request.build_opener()
+    return [opener.open(url) for url in urls], [make().open(url) for url in urls]
+
+@router.post("/parameter")
+def parameter(paths, opener=None):
+    if opener is None:
+        opener = urllib.request.build_opener()
+    return [opener.open() for path in paths]
+
+@router.post("/rebound")
+def rebound(paths):
+    opener = urllib.request.build_opener()
+    for opener in paths:
+        opener.open()
+
+@router.post("/own")
+def own(paths):
+    opener = build_opener()
+    return [opener.open(path) for path in paths]
+
+@router.get("/loop")
+async def loop(url):
+    opener = urllib.request.build_opener()
+    return opener.open(url)
+""")
+    files = {hazard["function"] for hazard in _hazards(tmp_path, "BI-06") if hazard["operation"] == "Path.open"}
+    assert files == {"parameter", "rebound", "own"}
+    assert _event_loop_operations(tmp_path)["loop"] == ["urllib.request.OpenerDirector.open"]
+
+
 def _event_loop_operations(tmp_path: Path) -> dict[str, list[str]]:
     analysis = discovery.analyze_python_repository(tmp_path)
     found: dict[str, list[str]] = {}

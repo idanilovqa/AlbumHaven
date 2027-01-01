@@ -276,8 +276,7 @@
       "selectors": [
         "search-input-wrap",
         "search-field-control",
-        "search-field-button",
-        "search-field-list"
+        "search-field-button"
       ],
       "css": [
         "css/app-chrome.css",
@@ -1471,11 +1470,15 @@
     "js/runtime/problematic-detail-builders.js": {
       "requires": [
         "js/button-component.js",
+        "js/runtime/album-artbox.js",
         "js/runtime/album-details-components.js",
         "js/runtime/album-research.js",
         "js/runtime/alert-components.js",
         "js/runtime/compact-data-table.js",
+        "js/runtime/cover-lookup-modal-and-drawer.js",
         "js/runtime/markup-format-helpers.js",
+        "js/runtime/notification-ui-helpers.js",
+        "js/runtime/track-modal-lightbox-helpers.js",
         "js/runtime/utility-list-builders.js"
       ],
       "hostReads": []
@@ -2174,6 +2177,7 @@
         "js/runtime/musicbrainz-lookups.js",
         "js/runtime/notification-ui-helpers.js",
         "js/runtime/player-and-waveform.js",
+        "js/runtime/problematic-detail-builders.js",
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/tag-editor-and-optimistic-updates.js",
         "js/runtime/tag-editor-musicbrainz-hints.js",

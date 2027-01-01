@@ -55,6 +55,12 @@ def library_state():
 
 
 @pytest.fixture(autouse=True)
+def nothing_known_of_the_album(monkeypatch):
+    """Its ids and songs are read from the database (test_cover_judgment_postgres.py)."""
+    monkeypatch.setattr(cover_lookup_runtime, "known_album", lambda _config, _paths: None)
+
+
+@pytest.fixture(autouse=True)
 def card_preview_downloads_end_with_their_test(monkeypatch):
     """A finished lookup stores its cards' previews in the background. Each test gets that worker to itself and ends
     it, so no download of a made-up cover is still running when the next test forbids or counts connections."""
@@ -1317,6 +1323,9 @@ def test_manual_lookup_publishes_each_merged_provider_stage_and_completes_snapsh
                 "search_kind": search_kind,
             })
 
+        def begin_candidate_generation(self):
+            return ""
+
         def publish_candidates(self, candidates, **_kwargs):
             published_candidate_ids.append([str(item.get("id") or "") for item in candidates])
             return True
@@ -1418,6 +1427,9 @@ def test_manual_lookup_task_lists_candidates_in_the_persisted_snapshot_order(
 
         def __init__(self, *_args, **_kwargs):
             pass
+
+        def begin_candidate_generation(self):
+            return ""
 
         def publish_candidates(self, _candidates, **_kwargs):
             return True
@@ -1576,6 +1588,9 @@ def test_manual_lookup_resolves_snapshot_album_id_when_client_payload_omits_it(
         def __init__(self, _repository, *, album_id, **_kwargs):
             publisher_album_ids.append(album_id)
 
+        def begin_candidate_generation(self):
+            return ""
+
         def publish_candidates(self, _candidates, **_kwargs):
             return True
 
@@ -1649,6 +1664,9 @@ def test_manual_lookup_snapshot_failure_keeps_task_candidates_and_records_bounde
     class FailingPublisher:
         def __init__(self, *_args, **_kwargs):
             pass
+
+        def begin_candidate_generation(self):
+            return ""
 
         def publish_candidates(self, _candidates, **_kwargs):
             raise RuntimeError("database detail " + ("x" * 10_000))
@@ -1728,6 +1746,9 @@ def test_run_cover_lookup_task_keeps_later_provider_failures_loud_for_acceptable
         def __init__(self, *_args, **_kwargs):
             pass
 
+        def begin_candidate_generation(self):
+            return ""
+
         def publish_candidates(self, _candidates, **_kwargs):
             return True
 
@@ -1791,6 +1812,44 @@ def test_run_cover_lookup_task_keeps_later_provider_failures_loud_for_acceptable
     assert updates[-1]["message"] == "invalid provider width"
     assert updates[-1]["error"] == "invalid provider width"
     assert terminal_calls == ["failed"]
+
+
+@pytest.mark.parametrize("corrected, searched", [
+    ({"display_title": "Test Albums", "display_year": "2000"}, ("Test Artist", "Test Albums", 2000)),
+    ({"artist_corrected": True}, ("The shown name", "Test Album", 2001)),
+    ({}, ("Test Artist", "Test Album", 2001)),
+], ids=["title and year", "artist", "a credited name is no correction"])
+def test_run_cover_lookup_task_searches_by_the_corrected_names(
+    config, logger, library_state, monkeypatch, tmp_path: Path, corrected, searched,
+):
+    track_path = tmp_path / "song.mp3"
+    album = {**_album_payload(track_path), "display_artist": "The shown name", **corrected}
+    queries, updates = [], []
+
+    class Registry:
+        provider_group_names = ["music_services"]
+
+        def search_music_service_matches(self, query, **_options):
+            queries.append((query.artist, query.album, query.year))
+            return [], []
+
+        def search_bandcamp_matches(self, query):
+            return []
+
+        def search_discogs_and_cover_art_archive_matches(self, query, **_options):
+            return [], []
+
+        def search_artist_website_matches(self, query):
+            return []
+
+    monkeypatch.setattr(cover_lookup_runtime, "COVER_LOOKUP_PROVIDER_REGISTRY", Registry())
+    monkeypatch.setattr(cover_lookup_runtime, "log_app_event", lambda *_a, **_k: None)
+    monkeypatch.setattr(cover_lookup_runtime, "discard_cover_lookup_future", lambda _task_id: None)
+    monkeypatch.setattr(cover_lookup_runtime, "update_cover_lookup_task",
+                        lambda task_id, **changes: _capture_task_update(updates, task_id, expected_config=config, **changes))
+    cover_lookup_runtime._run_cover_lookup_task("corrected", config, logger, "Tests/1.0", album, {str(track_path)}, Event())
+
+    assert queries == [searched]
 
 
 def test_run_cover_lookup_task_uses_provider_registry_for_group_orchestration(config, logger, library_state, monkeypatch, tmp_path: Path):
@@ -2720,6 +2779,9 @@ def test_run_cover_lookup_task_discards_unpublished_results_when_parallel_bandca
             assert album_id == 42
             assert search_generation == "task-canceled-during-provider"
             assert search_kind == "manual"
+
+        def begin_candidate_generation(self):
+            return ""
 
         def publish_candidates(self, candidates, *, preserve_order=False):
             assert [candidate["id"] for candidate in candidates] == ["accepted-service-result"]
@@ -4690,6 +4752,9 @@ def test_progressive_provider_cannot_publish_after_terminal_task(
         def __init__(self, _repository, **_kwargs):
             pass
 
+        def begin_candidate_generation(self):
+            return ""
+
         def publish_candidates(self, candidates, *, preserve_order=False):
             publisher_events.append(
                 "publish:" + ",".join(str(candidate["id"]) for candidate in candidates)
@@ -5069,3 +5134,37 @@ def test_probe_measurement_is_remembered_by_image_content(monkeypatch):
     assert len(decodes) == 1
     assert {k: first[k] for k in ("width", "height", "sharpness")} == {k: second[k] for k in ("width", "height", "sharpness")}
     assert second["raw_bytes"] == payload
+
+    # A picture an artist's website named is read by the guarded reader only, and only over https.
+    from music_app.services import cover_remote_image_downloads
+
+    read = []
+    monkeypatch.setattr(cover_provider_runtime, "http_get_bytes", lambda *_args, **_kwargs: pytest.fail("the open reader"))
+    monkeypatch.setattr(cover_remote_image_downloads, "fetch_remote_image", lambda url, **_how: read.append(url) or SimpleNamespace(payload=payload))
+    named = cover_provider_runtime.probe_candidate_metrics("https://band.example/a.png", user_agent="t", service="artist_website", context="c")
+    assert named["raw_bytes"] == payload and read == ["https://band.example/a.png"]
+    assert cover_provider_runtime.probe_candidate_metrics("http://band.example/a.png", user_agent="t", service="artist_website", context="c") is None
+
+
+def test_what_other_sources_found_is_shown_while_the_artists_website_is_waited_for(config, logger, monkeypatch, tmp_path: Path):
+    track_path = tmp_path / "song.mp3"
+    found = {"id": "discogs-1", "source": "discogs", "url": "https://images.example/discogs.jpg"}
+    from_site = {"id": "site-1", "source": "artist_website", "url": "https://images.example/site.jpg"}
+    updates, shown_while_waiting = [], []
+
+    def wait_for_the_site(_query):
+        shown_while_waiting.extend(match["id"] for update in updates for match in update.get("possible_matches") or [])
+        return [from_site]
+
+    monkeypatch.setattr(cover_lookup_runtime, "log_app_event", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cover_lookup_runtime, "discard_cover_lookup_future", lambda _task_id: None)
+    monkeypatch.setattr(cover_lookup_runtime, "update_cover_lookup_task", lambda _task_id, **changes: updates.append(changes))
+    monkeypatch.setattr(cover_lookup_runtime, "COVER_LOOKUP_PROVIDER_REGISTRY", _FakeCoverLookupProviderRegistry(
+        discogs_archive_matches=([found], []), artist_website_matches=wait_for_the_site))
+
+    cover_lookup_runtime._run_cover_lookup_task(
+        "task-waits", config, logger, str(config["MUSICBRAINZ_USER_AGENT"]), _album_payload(track_path), {str(track_path)}, Event())
+
+    assert "discogs-1" in shown_while_waiting
+    completed = next(update for update in updates if update.get("status") == "completed")
+    assert [match["id"] for match in completed["possible_matches"]] == ["discogs-1", "site-1"]

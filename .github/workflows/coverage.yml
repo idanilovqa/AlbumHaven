@@ -110,7 +110,7 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     env:
       PYTEST_WORKERS: 3
     steps:
@@ -368,7 +368,7 @@ jobs:
       - name: Combine the shards and report
         run: |
           $shards = @(Get-ChildItem -Path coverage-data\python -Filter *.coverage)
-          "Shards with coverage data: $($shards.Count) of 10"
+          "Shards with coverage data: $($shards.Count) of 14"
           python -m coverage combine --rcfile=tests/ci/coverage.ini @($shards.FullName)
           if ($LASTEXITCODE -ne 0) { throw "coverage combine failed with exit code $LASTEXITCODE." }
           New-Item -ItemType Directory -Path coverage-python | Out-Null

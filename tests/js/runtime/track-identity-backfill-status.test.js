@@ -16,14 +16,14 @@ test('the one-time song pass shows its progress while it runs', () => {
     track_identity_backfill_checked: 1500,
     track_identity_backfill_total: 163000,
   });
-  const line = lines.find((entry) => entry.title === 'Finding songs on MusicBrainz');
+  const line = lines.find((entry) => entry.title === 'Finding songs and credits on MusicBrainz');
   assert.ok(line, 'the status line is shown');
   assert.equal(line.detail, '1,500 of 163,000 albums');
 });
 
 test('the song pass line is gone once the pass completes', () => {
   const lines = context.buildLoaderStatusLines({ track_identity_backfill_in_progress: false });
-  assert.equal(lines.some((entry) => entry.title === 'Finding songs on MusicBrainz'), false);
+  assert.equal(lines.some((entry) => entry.title === 'Finding songs and credits on MusicBrainz'), false);
 });
 
 test('the one-time album lineup pass shows its progress only while it runs', () => {

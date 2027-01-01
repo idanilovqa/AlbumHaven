@@ -93,8 +93,11 @@ class TrackIdentityProcessor:
             unnamed = None
             if failed is None:
                 results, found, unnamed = self._by_tags(album, results, found)
+            decision = album["decision"]
+            asked = bool(album["tracks"]) and decision is not None and decision["state"] == "release"
             self._repository.finish_album(
-                claim, results=results, found=found, retry=(failed or unnamed) is not None and again, observed_at=now, songs=songs)
+                claim, results=results, found=found, retry=(failed or unnamed) is not None and again, observed_at=now, songs=songs,
+                release_read=(decision["release_mbid"], "failed" if failed else "asked") if asked else None)
         except Exception:
             # An album that cannot be worked out is not asked about every ten minutes for ever.
             self._repository.fail_album(claim, retry=again, observed_at=now)

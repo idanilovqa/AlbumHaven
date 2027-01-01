@@ -417,7 +417,7 @@ def test_account_detail_keeps_its_desktop_back_to_users(render):
     assert "page-gallery-bar__back--narrow-only" not in back.attrs["class"].split()
 
 
-def test_the_enhancement_tab_has_a_tile_per_key_and_no_place_for_other_paid_work_while_there_is_none(render):
+def test_the_enhancement_tab_has_a_tile_per_key_and_the_other_paid_work_folded_like_the_rest(render):
     keys = [{"provider": "claude", "label": "Claude key 1"}, {"provider": "openai", "label": "OpenAI key 1"}]
     document = render("admin-server.html", ai_keys=keys)
     tab = document.one("section", **{"data-album-research": None})
@@ -429,7 +429,22 @@ def test_the_enhancement_tab_has_a_tile_per_key_and_no_place_for_other_paid_work
     for group in ("unmatched", "extra_tracks", "doubtful_matches", "genres"):
         for control in (tab.one("button", **{"data-ai-rest": group}), tab.one("button", **{"data-ai-run": f"again_{group}"}), tab.one("input", name=group)):
             assert "disabled" in control.attrs and "checked" not in control.attrs, group
-    assert not document.find_all("section", **{"data-other-paid-work": None})
+    # Paid work with an approval of its own: a fold each, off and locked until the script knows it may be switched on.
+    other = document.one("section", **{"data-other-paid-work": None})
+    assert [fold.one("h3").text.strip() for fold in other.find_all("details")] == ["Cover checks", "Covers of other editions", "Title translations"]
+    for name, left, cost, rows in (
+        ("cover-checks", "Not checked yet", "Cost to check the rest", ["missing", "unsettled", "asked", "existing", "all"]),
+        ("edition-covers", "Not compared yet", "Cost to compare the rest", ["all"]),
+        ("title-translations", "Not translated yet", "Cost to translate the rest", ["all"]),
+    ):
+        work = other.one("div", **{f"data-{name}": None})
+        switch = work.one("input", **{f"data-{name}-switch": None})
+        assert "disabled" in switch.attrs and "checked" not in switch.attrs, name
+        assert work.one("section", **{f"data-{name}-error": None}).attrs["role"] == "alert"
+        assert "hidden" in work.one("p", **{f"data-{name}-why": None}).attrs and work.one("div", **{f"data-{name}-waiting": None})
+        assert [header.text.strip() for header in work.find_all("div", role="columnheader")] == ["Group", left, cost, "Numbers and cost"]
+        for row in rows:
+            assert all(work.find_all(tag, **{"data-paid-number": f"{row}:{column}"}) for tag, column in (("span", "left"), ("span", "cost"), ("small", "numbers"))), row
 
 
 def test_the_enhancement_tab_offers_the_languages_that_are_not_translated(render):

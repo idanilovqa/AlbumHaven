@@ -88,6 +88,15 @@ test('a listed album keeps its edition labels when its problem detail arrives', 
   assert.deepEqual([...merged.problem_reasons], ['Missing year', 'MBID: Missing tracks']);
 });
 
+test('a listed album keeps its link and key when its problem detail brings none', () => {
+  const link = { state: null, connected: null };
+  const merged = loadContext().withRowMusicBrainzLabels(
+    { key: 'album-9', musicbrainz_album_key: 'album-9', musicbrainz_link: link, problem_reasons: ['Missing year'] },
+    { key: 'album-9', problem_reasons: ['Missing year'] });
+  assert.equal(merged.musicbrainz_album_key, 'album-9');
+  assert.deepEqual(merged.musicbrainz_link, link);
+});
+
 test('a best-fit edition lists the longer tracks your tracks add up to, past an hour too', () => {
   const item = { ...gapsItem({}), musicbrainz_edition_gaps: undefined,
     problem_reasons: ['MBID: Edition missing on MusicBrainz'],

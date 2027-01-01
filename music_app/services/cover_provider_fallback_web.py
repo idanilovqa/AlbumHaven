@@ -6,12 +6,14 @@ import re
 import time
 import urllib.parse
 from collections.abc import Callable
+from dataclasses import replace
 from html import unescape
 from html.parser import HTMLParser
 
 from config import Config
 # Provider calls log per query, candidate and probe: application log only,
 # never a log-history write (one database connection each).
+from music_app.services import cover_artist_site
 from music_app.services.app_logging import log_app_message_event as log_provider_event
 from music_app.services.cover_provider_candidates import (
     CoverCandidate,
@@ -19,6 +21,8 @@ from music_app.services.cover_provider_candidates import (
     normalize_remote_image_url,
     web_search_url,
 )
+from music_app.services.cover_provider_deadline import SearchTime
+from music_app.services.cover_web_pages import WebPage, covers_on, read_web_page
 from music_app.services.music_identity_matching import (
     automatic_artist_identity_match_allowed,
     artist_identity_similarity,
@@ -859,30 +863,6 @@ ARTIST_WEBSITE_BLOCKED_HOST_TOKENS = (
 )
 
 
-def extract_generic_search_links(html: str) -> list[str]:
-    links: list[str] = []
-    seen: set[str] = set()
-    for match in re.finditer(r'href="([^"]+)"', html or "", flags=re.IGNORECASE):
-        raw_href = unescape(match.group(1) or "").strip()
-        if not raw_href:
-            continue
-        candidate = raw_href
-        if "uddg=" in raw_href:
-            parsed = urllib.parse.urlsplit(raw_href)
-            params = urllib.parse.parse_qs(parsed.query)
-            uddg_values = params.get("uddg") or []
-            if uddg_values:
-                candidate = urllib.parse.unquote(uddg_values[0])
-        split = urllib.parse.urlsplit(candidate)
-        if split.scheme not in {"http", "https"} or not split.netloc:
-            continue
-        normalized = urllib.parse.urlunsplit((split.scheme, split.netloc, split.path, "", ""))
-        if normalized and normalized not in seen:
-            seen.add(normalized)
-            links.append(normalized)
-    return links
-
-
 def artist_website_allowed(url: str) -> bool:
     host = urllib.parse.urlsplit(str(url or "").strip()).netloc.casefold()
     if not host:
@@ -997,85 +977,8 @@ def discover_artist_website_urls_via_musicbrainz(
     return discovered_urls
 
 
-def discover_artist_website_urls_via_web_search(
-    artist: str,
-    user_agent: str,
-    *,
-    http_get_text: HttpGetText,
-    deadline: float | None = None,
-    deadline_expired: Callable[[float | None], bool] = artist_website_deadline_expired,
-    extract_search_links: Callable[[str], list[str]] = extract_generic_search_links,
-) -> list[str]:
-    artist_text = " ".join(str(artist or "").split()).strip()
-    if not artist_text or deadline_expired(deadline):
-        return []
-    discovered_urls: list[str] = []
-    seen_urls: set[str] = set()
-    queries = [
-        f'"{artist_text}" official site',
-        f'"{artist_text}" official website',
-    ]
-    for query_text in queries:
-        if deadline_expired(deadline):
-            break
-        search_url = web_search_url(Config.BING_SEARCH_BASE_URL, query_text)
-        html = http_get_text(search_url, user_agent, service="artist_website", context=f"artist-website:{query_text}")
-        if not html:
-            continue
-        for candidate_url in extract_search_links(html):
-            if not artist_website_allowed(candidate_url):
-                continue
-            if candidate_url not in seen_urls:
-                seen_urls.add(candidate_url)
-                discovered_urls.append(candidate_url)
-                if len(discovered_urls) >= 3:
-                    return discovered_urls
-    return discovered_urls
-
-
-def discover_artist_album_page_urls_via_web_search(
-    artist: str,
-    album: str,
-    edition: str | None,
-    year: int | None,
-    domain: str,
-    user_agent: str,
-    *,
-    http_get_text: HttpGetText,
-    deadline: float | None = None,
-    deadline_expired: Callable[[float | None], bool] = artist_website_deadline_expired,
-    extract_search_links: Callable[[str], list[str]] = extract_generic_search_links,
-) -> list[str]:
-    artist_text = " ".join(str(artist or "").split()).strip()
-    album_text = " ".join(part for part in [album, edition or ""] if str(part).strip())
-    if not domain or not album_text or deadline_expired(deadline):
-        return []
-    discovered_urls: list[str] = []
-    seen_urls: set[str] = set()
-    queries = [
-        f'site:{domain} "{album_text}" "{artist_text}"',
-        f'site:{domain} "{album_text}"',
-    ]
-    if year:
-        queries.append(f'site:{domain} "{album_text}" {int(year)}')
-    for query_text in queries:
-        if deadline_expired(deadline):
-            break
-        search_url = web_search_url(Config.BING_SEARCH_BASE_URL, query_text)
-        html = http_get_text(search_url, user_agent, service="artist_website", context=f"artist-album-page:{query_text}")
-        if not html:
-            continue
-        for candidate_url in extract_search_links(html):
-            split = urllib.parse.urlsplit(candidate_url)
-            if split.netloc.casefold() != domain.casefold():
-                continue
-            normalized = urllib.parse.urlunsplit((split.scheme or "https", split.netloc, split.path, "", ""))
-            if normalized not in seen_urls:
-                seen_urls.add(normalized)
-                discovered_urls.append(normalized)
-                if len(discovered_urls) >= 4:
-                    return discovered_urls
-    return discovered_urls
+def _web_page(url: str, html: str) -> WebPage | None:
+    return read_web_page(url, lambda *_args: ("text/html", "utf-8", html.encode()))
 
 
 def search_artist_website_candidates(
@@ -1085,24 +988,22 @@ def search_artist_website_candidates(
     year: int | None,
     user_agent: str,
     *,
-    http_get_text: HttpGetText,
     http_get_json: HttpGetJson,
-    extract_meta_content: ExtractMetaContent,
-    match_score: MatchScore,
-    parse_year: ParseYear,
     probe_match_candidates: ProbeCandidates,
+    look_on_site: Callable[..., cover_artist_site.SitePages] = cover_artist_site.look,
     dedupe_candidates: DedupeCandidates = dedupe_cover_candidates,
     similarity: Similarity = _default_similarity,
     log_event: LogEvent | None = log_provider_event,
     logger=None,
     now: Callable[[], float] = time.perf_counter,
     deadline_expired: Callable[[float | None], bool] | None = None,
-    extract_search_links: Callable[[str], list[str]] = extract_generic_search_links,
-    extract_og_image: Callable[[str], str | None] = extract_og_image,
 ) -> list[CoverCandidate]:
+    """The pictures on the pages of the artist's own website that are about the album. A picture its home page shows too
+    is the site's, not the album's."""
     started_at = now()
-    deadline = started_at + ARTIST_WEBSITE_SEARCH_TIMEOUT_SECONDS
+    limit = SearchTime(ARTIST_WEBSITE_SEARCH_TIMEOUT_SECONDS, now=now)
     is_deadline_expired = deadline_expired or (lambda value: value is not None and now() >= value)
+    unread = False
     candidates: list[CoverCandidate] = []
     artist_site_urls = discover_artist_website_urls_via_musicbrainz(
         artist,
@@ -1111,81 +1012,48 @@ def search_artist_website_candidates(
         similarity=similarity,
         log_event=log_event,
         logger=logger,
-        deadline=deadline,
+        deadline=limit.ends_at,
         deadline_expired=is_deadline_expired,
     )
-    if not artist_site_urls and not is_deadline_expired(deadline):
-        artist_site_urls = discover_artist_website_urls_via_web_search(
-            artist,
-            user_agent,
-            http_get_text=http_get_text,
-            deadline=deadline,
-            deadline_expired=is_deadline_expired,
-            extract_search_links=extract_search_links,
-        )
     for site_url in artist_site_urls[:2]:
-        if is_deadline_expired(deadline):
+        if is_deadline_expired(limit.ends_at):
+            unread = True
             break
-        domain = urllib.parse.urlsplit(site_url).netloc
-        page_urls = discover_artist_album_page_urls_via_web_search(
-            artist,
-            album,
-            edition,
-            year,
-            domain,
-            user_agent,
-            http_get_text=http_get_text,
-            deadline=deadline,
-            deadline_expired=is_deadline_expired,
-            extract_search_links=extract_search_links,
-        )
-        for page_url in page_urls[:3]:
-            if is_deadline_expired(deadline):
-                break
-            html = http_get_text(page_url, user_agent, service="artist_website", context=f"album-page:{page_url}")
-            if not html:
-                continue
-            page_title = extract_meta_content(html, "og:title", "title").strip()
-            page_description = extract_meta_content(html, "og:description", "description").strip()
-            image_url = normalize_remote_image_url(extract_og_image(html) or "")
-            if not image_url:
-                continue
-            candidate_year = parse_year(page_description or page_title)
-            score = match_score(
-                target_artist=artist,
-                target_album=album,
-                target_edition=edition,
-                target_year=year,
-                candidate_artist=artist,
-                candidate_album=page_title or album,
-                candidate_year=candidate_year,
-                enforce_year=False,
-            ) or 1.0
-            candidates.extend(
-                probe_match_candidates(
-                    source="artist_website",
-                    matches=[(
-                        score,
-                        image_url,
-                        {
-                            "album": page_title or album,
-                            "artist": artist,
-                            "year": candidate_year or year,
-                            "album_url": page_url,
-                            "variant": "artist-website",
-                            "host": domain,
-                            "source_label": "Artist Website",
-                        },
-                    )],
-                    user_agent=user_agent,
-                    query_mode="artist-website",
-                    artist=artist,
-                    album=album,
-                    year=year,
-                    probe_limit=1,
-                    use_score_cutoff=False,
+        found = look_on_site(site_url, album, artist, year, should_stop=lambda: is_deadline_expired(limit.ends_at),
+                             waiting=limit.waiting)
+        unread = unread or found.unread
+        of_the_site = getattr(_web_page(found.home_url or site_url, found.home), "pictures", {})
+        for page_url, html in found.albums:
+            page = _web_page(page_url, html)
+            own = page and replace(page, pictures={url: words for url, words in page.pictures.items() if url not in of_the_site})
+            for cover in covers_on(own, artist, album):
+                if is_deadline_expired(limit.ends_at):
+                    break
+                candidates.extend(
+                    probe_match_candidates(
+                        source="artist_website",
+                        matches=[(
+                            1.0,
+                            cover["image"],
+                            {
+                                "album": album,
+                                "artist": artist,
+                                "year": year,
+                                "album_url": page_url,
+                                "variant": "artist-website",
+                                "host": cover["site"],
+                                "source_label": "Artist Website",
+                            },
+                        )],
+                        user_agent=user_agent,
+                        query_mode="artist-website",
+                        artist=artist,
+                        album=album,
+                        year=year,
+                        probe_limit=1,
+                        use_score_cutoff=False,
+                    )
                 )
-            )
     deduped_candidates = dedupe_candidates(candidates)
     if log_event:
         log_event(
@@ -1198,6 +1066,7 @@ def search_artist_website_candidates(
             year=year,
             candidate_count=len(deduped_candidates),
             elapsed_ms=round((now() - started_at) * 1000, 2),
-            timed_out=is_deadline_expired(deadline),
+            timed_out=is_deadline_expired(limit.ends_at),
+            unread=unread,
         )
     return deduped_candidates

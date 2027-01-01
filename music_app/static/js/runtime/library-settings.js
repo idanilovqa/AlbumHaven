@@ -66,6 +66,7 @@ function normalizeLibrarySettingsPayload(raw) {
   normalized.move_policy.move_new_arrivals_to = String(movePolicy.move_new_arrivals_to || '').trim();
   normalized.metadata_corrections = source.metadata_corrections === 'write_tags' ? 'write_tags' : 'display_only';
   normalized.rare_lossless_format = source.rare_lossless_format === 'mp3' ? 'mp3' : 'flac';
+  normalized.cover_fixes = source.cover_fixes === 'off' ? 'off' : 'automatic';
   return normalized;
 }
 
@@ -210,7 +211,17 @@ function applyLibrarySettingsFieldTarget(target) {
 }
 
 function handleLibrarySettingsClick(event) {
-  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-library-metadata-corrections], [data-library-rare-lossless-format]')) { event.preventDefault(); return true; }
+  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-library-metadata-corrections], [data-library-rare-lossless-format], #library-cover-fixes')) { event.preventDefault(); return true; }
+  const coverFixes = event.target.closest('#library-cover-fixes');
+  if (coverFixes) {
+    event.preventDefault();
+    if (coverFixes.disabled || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true) return true;
+    const draft = getLibrarySettingsDraft();
+    draft.cover_fixes = draft.cover_fixes === 'off' ? 'automatic' : 'off';
+    renderUtilityModalContent();
+    document.getElementById?.(coverFixes.id)?.focus({ preventScroll: true });
+    return true;
+  }
   const correctionMode = event.target.closest('[data-library-metadata-corrections]');
   if (correctionMode) {
     if (correctionMode.disabled || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true) { event.preventDefault(); return true; }
@@ -489,6 +500,10 @@ function buildLibraryDataCorrectionsSection(draft) {
     ${buildUtilitySectionHeading('Library data corrections', 'library-data-corrections-heading')}
     <p class="library-settings-section-description">Corrects text metadata across your whole library.</p>
     <div class="library-settings-policy-grid" role="radiogroup" aria-labelledby="library-data-corrections-heading">${options}</div>
+    <div class="library-settings-policy-grid">
+      ${buildGallerySwitchHtml({ id: 'library-cover-fixes', label: 'Fix certain cover problems automatically', checked: draft.cover_fixes !== 'off', disabled })}
+      <p class="library-settings-section-description">When an album shows another recording's cover and its own cover is in its folder, the app uses that one. No file is written; Undo is in Cover Look Up.</p>
+    </div>
   </section>`;
 }
 

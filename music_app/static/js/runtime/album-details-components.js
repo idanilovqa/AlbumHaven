@@ -153,6 +153,7 @@ function resolveAlbumDetailsCoverSlots(source) {
     ...(slot?.kind ? { kind: String(slot.kind) } : {}),
     ...(slot?.source ? { source: String(slot.source) } : {}),
     ...(slot?.album_url ? { albumUrl: String(slot.album_url) } : {}),
+    ...(slot?.edition ? { edition: String(slot.edition) } : {}),
     imageUrl: String(slot?.imageUrl || slot?.image_url || ''),
     // The picture Cover Look Up's card already decoded for this file, right after it was saved.
     ...(slot?.previewUrl || slot?.preview_url ? { previewUrl: String(slot.previewUrl || slot.preview_url) } : {}),
@@ -877,8 +878,9 @@ function renderAlbumArtQualityAlert(coverElement, album) {
 // names a release: the shared external service link, which accepts only the service's own page and turns the
 // Discogs record white on dark themes. A page of any other site (provider "web") goes by the name and icon the
 // server gives it (services/music_sites.py), with a drawn icon where it has none: only an HTTPS page renders. With
-// variant 'icon' a site's badge is its icon alone, as a service's is, and `subject` is what its page is about.
-function buildAlbumServiceLinkHtml(link) {
+// variant 'icon' a site's badge is its icon alone, as a service's is, and `subject` is what its page is about. Quiet, it
+// steps back behind the text it is the source of, and shows its whole name.
+function buildAlbumServiceLinkHtml(link, { quiet = false } = {}) {
   const service = String(link?.provider || '');
   if (service === 'web') {
     let url = null;
@@ -892,7 +894,7 @@ function buildAlbumServiceLinkHtml(link) {
       return `<a class="ui-external-link ui-external-link--icon-only album-details-service-link--web" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer" aria-label="${
         escapeHtml(link.subject ? `Open ${link.subject} on` : 'Open on')} ${name}" title="${name}">${icon}</a>`;
     }
-    return `<a class="album-details-service-link album-details-service-link--web" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer" title="${name}">${icon}<span class="album-details-service-link__label">${name}</span></a>`;
+    return `<a class="album-details-service-link album-details-service-link--web${quiet ? ' album-details-service-link--quiet' : ''}" href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer" title="${name}">${icon}<span class="album-details-service-link__label">${name}</span></a>`;
   }
   if (!['discogs', 'musicbrainz'].includes(service) || typeof ButtonComponent === 'undefined') return '';
   return ButtonComponent.renderExternalServiceLink({ service, href: String(link?.url || ''), subject: 'this release' });
@@ -1071,30 +1073,95 @@ function buildAlbumDetailsBonusDiscHtml(album, { inline = false } = {}) {
     : `<div class="album-details-series" data-album-details-bonus-disc><div class="section-split-label">Bonus disc of</div><span class="album-details-series__names">${text}</span></div>`;
 }
 
-// The label of the album's Discogs release, each a link to its Discogs page, in the Series lines' shape.
-function buildAlbumDetailsLabelsHtml(album, { inline = false } = {}) {
-  const labels = (Array.isArray(album?.discogs_labels) ? album.discogs_labels : []).filter((label) => label?.name);
-  if (!labels.length) return '';
-  const names = labels.map((label) => {
-    const name = [label.name, label.catno].filter(Boolean).join(' · ');
-    return ButtonComponent.renderExternalServiceLink({ service: 'discogs', href: `https://www.discogs.com/label/${label.id}`, subject: name, text: name })
-      || `<span>${escapeHtml(name)}</span>`;
-  }).join('');
-  const title = labels.length === 1 ? 'Label' : 'Labels';
-  return inline
-    ? `<div class="album-details-series album-details-series--inline" data-album-details-labels><span class="album-details-series__label">${title}:</span> <span class="album-details-series__names">${names}</span></div>`
-    : `<div class="album-details-series" data-album-details-labels><div class="section-split-label">${title}</div><span class="album-details-series__names">${names}</span></div>`;
-}
-
 // Web: under the cover. Phone: below the track table; the header never grows.
 function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
-  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc], #track-modal [data-album-details-labels]')
+  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc]')
     .forEach((block) => block.remove());
-  const html = buildAlbumDetailsBonusDiscHtml(album, { inline: !mobile }) + buildAlbumDetailsSeriesHtml(album, { inline: !mobile })
-    + buildAlbumDetailsLabelsHtml(album, { inline: !mobile });
+  const html = buildAlbumDetailsBonusDiscHtml(album, { inline: !mobile }) + buildAlbumDetailsSeriesHtml(album, { inline: !mobile });
   if (!html) return;
   if (mobile) list?.insertAdjacentHTML('afterend', html);
   else cover?.insertAdjacentHTML('beforeend', html);
+}
+
+// What is known of the album besides its tracks (services/album_details_facts.py), in this order.
+const ALBUM_DETAILS_FACTS = Object.freeze([['lineup', 'Lineup'], ['guests', 'Guests'], ['credits', 'Credits'],
+  ['release', 'Release'], ['did_you_know', 'Did you know']]);
+const ALBUM_DETAILS_FACT_LINES = 8;
+
+// Told facts, each a row of its own. Those of one page stand together, where its first one stood, and name it once, after
+// the last: beside it on the web, below it on a phone.
+function buildAlbumDetailsTriviaHtml(items, { beside = false } = {}) {
+  const pages = new Map();
+  items.forEach((item, index) => {
+    const page = item.url || index;
+    pages.set(page, [...(pages.get(page) || []), item]);
+  });
+  return `<div class="album-details-facts__trivia${beside ? ' album-details-facts__trivia--beside' : ''}">${[...pages.values()].map((told) => {
+    const source = buildAlbumServiceLinkHtml(told[0], { quiet: true });
+    return `<div class="album-details-facts__told">${told.map((item) => `<p class="album-details-facts__trivia-text">${escapeHtml(item.text)}</p>`).join('')}${source && `<span class="album-details-facts__source">${source}</span>`}</div>`;
+  }).join('')}</div>`;
+}
+
+// Each section, on the web as on a phone, is its heading over label and value pairs in the Series lines' shape, in two columns that run down the whole section:
+// a person and what they play, the name of a line ("Produced by") and its names, one per line; a thin line parts the
+// pairs, never the names of one pair. A longer list shows its rest behind "more" and folds it again with "less".
+// Trivia closes the block as a section of its own, closed, under the tables' super-header (buildAlbumDetailsTriviaHtml).
+function buildAlbumDetailsFactsHtml(album, { inline = false } = {}) {
+  const text = (value) => `<span class="album-details-series__link">${escapeHtml(value)}</span>`;
+  const toggle = (label) => ButtonComponent.renderButton({ label, className: 'ui-text-link ui-text-link--accent album-details-facts__toggle',
+    attributes: { 'data-album-details-facts-toggle': label } });
+  // `parts`: one html piece per entry of the list.
+  const listed = (parts) => (parts.length <= ALBUM_DETAILS_FACT_LINES ? parts.join('')
+    : `${parts.slice(0, ALBUM_DETAILS_FACT_LINES).join('')}${toggle('more')}<span class="album-details-facts__rest" data-album-details-facts-rest hidden>${parts.slice(ALBUM_DETAILS_FACT_LINES).join('')}${toggle('less')}</span>`);
+  const pair = (left, right, person) => `<span class="album-details-series__label album-details-facts__left${person ? ' album-details-facts__left--person' : ''}">${escapeHtml(left)}</span><span class="album-details-series__names album-details-facts__right">${right}</span>`;
+  const entry = (item) => {
+    if (Array.isArray(item.names)) return pair(item.label, listed(item.names.map(text)));
+    if (item.roles !== undefined) return pair(item.name, text([item.roles, item.on && (item.roles ? `(${item.on})` : item.on)].filter(Boolean).join(' ')), true);
+    return `<span class="album-details-series__link album-details-facts__wide">${escapeHtml(item.text)}</span>`;
+  };
+  return ALBUM_DETAILS_FACTS.map(([key, name]) => {
+    const items = album?.facts?.[key] || [];
+    if (!items.length) return '';
+    if (key === 'did_you_know') {
+      return buildAlbumTrackCollapsibleSectionHtml({ headingHtml: buildAlbumTrackSectionHeadingHtml(name), open: false,
+        bodyHtml: buildAlbumDetailsTriviaHtml(items, { beside: inline }),
+        attributes: ` data-heading-edge="flush" data-album-details-fact="${key}"` });
+    }
+    return `<div class="album-details-series" data-album-details-fact="${key}"><span class="section-split-label">${name}</span><span class="album-details-series__names album-details-facts__pairs">${listed(items.map(entry))}</span></div>`;
+  }).join('');
+}
+
+// "more" shows the rest of its list in place and goes; "less", at the end of the shown rest, folds it again.
+function toggleAlbumDetailsFactsList(event) {
+  const pressed = event.target.closest?.('[data-album-details-facts-toggle]');
+  if (!pressed) return;
+  const more = pressed.dataset.albumDetailsFactsToggle === 'more';
+  const rest = more ? pressed.nextElementSibling : pressed.parentElement;
+  const opener = more ? pressed : rest.previousElementSibling;
+  rest.hidden = !more;
+  opener.hidden = more;
+  (more ? rest.querySelector(':scope > [data-album-details-facts-toggle="less"]') : opener)?.focus({ preventScroll: true });
+}
+
+// Below the tracks, and last there: in the track list on the web, which scrolls by itself, after it on a phone. A
+// re-render with the same facts puts the same block back, so a fold or a section the user opened stays open.
+let albumDetailsFacts = { shown: '', block: null };
+function syncAlbumDetailsFacts(album, { list, mobile } = {}) {
+  const html = buildAlbumDetailsFactsHtml(album, { inline: !mobile });
+  const shown = html && JSON.stringify([album.key, mobile, html]);
+  if (shown !== albumDetailsFacts.shown) {
+    albumDetailsFacts.block?.remove();
+    albumDetailsFacts = { shown, block: html ? document.createElement('div') : null };
+    if (html) {
+      albumDetailsFacts.block.className = `album-details-facts${mobile ? '' : ' album-details-facts--columns'}`;
+      albumDetailsFacts.block.innerHTML = html;
+      syncAlbumTrackTableSections(albumDetailsFacts.block);
+      albumDetailsFacts.block.addEventListener('click', toggleAlbumDetailsFactsList);
+    }
+  }
+  const { block } = albumDetailsFacts;
+  const place = mobile ? list?.parentElement : list;
+  if (block && place && place.lastElementChild !== block) place.append(block);
 }
 
 // Phone: the album's genres under the cover, in Centered cover under the album's text there (every one that fits,
@@ -1227,7 +1294,9 @@ function syncMobileAlbumComposition(album) {
   }
   // Here rather than at render time: album details render before the phone page is presented,
   // and this also runs after presentation and on every breakpoint change (approved 1B / 4A).
-  syncAlbumDetailsSeries(album, { cover, list: document.getElementById('track-modal-list'), mobile });
+  const list = document.getElementById('track-modal-list');
+  syncAlbumDetailsSeries(album, { cover, list, mobile });
+  syncAlbumDetailsFacts(album, { list, mobile });
   syncAlbumDetailsGenres(album, { host: inline && layout === 'editorial_canvas' ? overview : cover, mobile });
   if (typeof fitMetadataPillLists === 'function') fitMetadataPillLists(overlay);
   if (mobile) {

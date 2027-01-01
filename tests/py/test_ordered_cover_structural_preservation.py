@@ -9,7 +9,8 @@ from music_app.services import scan_cache_persistence as persistence
 
 
 PATH = "/synthetic/ordered-structural/01.flac"
-ORDERED_FIELDS = ("selected_covers", "selected_covers_revision", "selected_covers_last_request")
+# The last one says whose the selection is: another album's mark must not turn the user's own into the app's.
+ORDERED_FIELDS = ("selected_covers", "selected_covers_revision", "selected_covers_last_request", "selected_covers_by")
 PRIMARY_METADATA_FIELDS = (
     "cover_revision", "selected_local_cover_source_path", "cover_selection_repair_previous", "cover_selection_origin",
     "cover_selection_provenance", "local_cover_width", "local_cover_height",

@@ -15,6 +15,7 @@ from music_app.services import cover_provider_matching
 from music_app.services import cover_provider_musicbrainz_caa
 from music_app.services import cover_provider_apple
 from music_app.services import cover_provider_runtime
+from music_app.services.cover_known_album import KnownAlbum
 from music_app.services import cover_provider_spotify
 from music_app.services.cover_provider_candidates import (
     CoverCandidate,
@@ -59,6 +60,7 @@ class CoverLookupProviderQuery:
     user_agent: str
     enabled_provider_groups: object = None
     enabled_music_services: object = None
+    known: KnownAlbum | None = None
 
 
 class CoverLookupProviderRegistry:
@@ -154,7 +156,9 @@ class CoverLookupProviderRegistry:
             extract_og_image=cover_provider_fallback_web.extract_og_image,
             extract_meta_content=cover_provider_apple.extract_apple_meta_content,
             probe_match_candidates=cover_provider_runtime.probe_match_candidates,
-            fetch_musicbrainz_bandcamp_context=cover_provider_runtime.fetch_musicbrainz_bandcamp_context,
+            fetch_musicbrainz_bandcamp_context=lambda *args, **kwargs: cover_provider_runtime.fetch_musicbrainz_bandcamp_context(
+                *args, known=query.known, **kwargs),
+            known=query.known,
             should_cancel=active_should_cancel,
             canonical_album_title=cover_provider_matching.canonical_album_title,
             # An account's album list answers for both titles, so Bandcamp needs no second search.
@@ -326,18 +330,12 @@ class CoverLookupProviderRegistry:
             edition=query.edition,
             year=query.year,
             user_agent=query.user_agent,
-            http_get_text=cover_provider_runtime.http_get_text,
             http_get_json=cover_provider_runtime.http_get_json,
-            extract_meta_content=cover_provider_apple.extract_apple_meta_content,
-            match_score=cover_provider_matching.match_score,
-            parse_year=cover_provider_matching.parse_year,
             probe_match_candidates=cover_provider_runtime.probe_match_candidates,
             dedupe_candidates=cover_provider_matching.dedupe_candidates,
             similarity=cover_provider_matching.similarity,
             log_event=log_event or cover_provider_runtime.log_provider_event,
             logger=cover_provider_runtime.LOGGER,
-            extract_search_links=cover_provider_fallback_web.extract_generic_search_links,
-            extract_og_image=cover_provider_fallback_web.extract_og_image,
             deadline_expired=lambda provider_deadline: (
                 (callable(active_should_cancel) and active_should_cancel())
                 or (

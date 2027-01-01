@@ -315,15 +315,20 @@ function buildAlbumLinkFieldHtml(album, kind, hint = '') {
 
 // ``unmatched``: in the detail of an album matched with no release, which has a heading of its own for the fields.
 function buildAlbumLinkHtml(album, { unmatched = false } = {}) {
+  const content = buildAlbumLinkContentHtml(album, { unmatched });
+  return content && `<div class="musicbrainz-manual-resolution musicbrainz-info" data-album-link="${escapeHtml(album.musicbrainz_album_key)}">${content}</div>`;
+}
+
+function buildAlbumLinkContentHtml(album, { unmatched = false } = {}) {
   // An account that may not connect anything has no panel: neither a list that would be empty nor buttons that refuse.
   if (!canConnectAlbums()) return '';
   const busy = album.musicbrainz_link_ui?.busy === true || ALBUM_CONNECT_KINDS.some((kind) => albumLinkIsAsking(album, kind));
   const hints = unmatched ? {} : { 'web-page': 'Where the app finds no track list on a page, Claude reads it.' };
-  return `<div class="musicbrainz-manual-resolution musicbrainz-info" data-album-link="${escapeHtml(album.musicbrainz_album_key)}">
+  return `
     ${unmatched && !album.musicbrainz_resources?.length && !album.musicbrainz_resources_unread ? '' : buildAlbumResourcesHtml(album, busy)}
     ${unmatched ? buildUtilitySectionHeading('Connect it yourself') : ''}
     ${ALBUM_CONNECT_KINDS.map((kind) => buildAlbumLinkFieldHtml(album, kind, hints[kind])).join('')}
-  </div>`;
+  `;
 }
 
 // Not in a closed Problematic Files: its detail stays in the page, hidden.
@@ -355,6 +360,31 @@ function applyAlbumLink(album, { resources = [], matches, ...link }, typed, said
   showAlbumLink(album);
 }
 
+// What the panel alone shows needs no new detail around it. ``before``: what the panel was drawn with. An unmatched
+// album's suggested releases came with its resources, and Discogs' Apply rests on them: that detail is drawn whole, the
+// panel in it in the same form.
+function showAlbumResources(album, before) {
+  const { detail } = getUtilityModalElements();
+  const panel = isAlbumLinkShown(album.musicbrainz_album_key) && detail.querySelector('[data-album-link]');
+  if (!panel) return;
+  const field = panel.contains(document.activeElement) && document.activeElement.matches('[data-album-link-value]') ? document.activeElement : null;
+  const cursor = field && [field.selectionStart, field.selectionEnd];
+  if (isUnmatchedAlbum(album) || album.discogs_lacks) {
+    showAlbumLink(album);
+  } else {
+    const after = buildAlbumLinkContentHtml(album);
+    panel.innerHTML = after;
+    panel.hidden = !after;
+    keepProblematicDetailShown(detail, before, after);
+    followAlbumLink(album);
+  }
+  if (field) {
+    const shown = document.getElementById(field.id);
+    shown?.focus({ preventScroll: true });
+    shown?.setSelectionRange(...cursor);
+  }
+}
+
 // The album's resources, read once when its panel opens.
 const loadedAlbumResources = new Set();
 const ALBUM_RESOURCE_READ_AGAIN_MS = 30000;
@@ -367,14 +397,16 @@ function loadAlbumResources(album) {
   void readAlbumPage(albumKey).then(({ resources = [], matches, ...link }) => {
     const shown = isAlbumLinkShown(albumKey) ? selectedProblematicItem() : null;
     const target = shown?.musicbrainz_album_key === albumKey ? shown : album;
+    const before = buildAlbumLinkContentHtml(target);
     target.musicbrainz_resources = resources;
     target.musicbrainz_resources_unread = undefined;
     target.musicbrainz_matches = matches;
     target.musicbrainz_link = link;
-    showAlbumLink(target);
+    showAlbumResources(target, before);
   }).catch(() => {
+    const before = buildAlbumLinkContentHtml(album);
     album.musicbrainz_resources_unread = Date.now();  // Not "none": the album may have some.
-    showAlbumLink(album);
+    showAlbumResources(album, before);
   }).finally(() => loadedAlbumResources.delete(albumKey));
 }
 

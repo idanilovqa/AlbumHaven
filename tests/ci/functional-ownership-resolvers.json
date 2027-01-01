@@ -67,6 +67,9 @@
     "app.client_surface_classes": {
       "kind": "global"
     },
+    "app.cover_check_settings": {
+      "kind": "global"
+    },
     "app.deployment_mode_rules": {
       "kind": "global"
     },
@@ -74,6 +77,9 @@
       "account": "account_id"
     },
     "app.e2e_problematic_file_fixture_seeds": {
+      "kind": "global"
+    },
+    "app.edition_cover_settings": {
       "kind": "global"
     },
     "app.generated_preview_inventory": {
@@ -155,6 +161,9 @@
       "account": "account_id"
     },
     "integration.artist_biographies": {
+      "kind": "global"
+    },
+    "integration.cover_art_archive_fronts": {
       "kind": "global"
     },
     "integration.discogs_artist_relationships": {
@@ -241,6 +250,9 @@
     "integration.musicbrainz_release_group_series": {
       "kind": "global"
     },
+    "integration.musicbrainz_release_facts": {
+      "kind": "global"
+    },
     "integration.musicbrainz_release_groups": {
       "kind": "global"
     },
@@ -283,6 +295,9 @@
       ],
       "account": "account_id"
     },
+    "integration.release_group_namesakes": {
+      "kind": "global"
+    },
     "integration.scrobble_retry_state": {
       "kind": "ephemeral"
     },
@@ -298,11 +313,51 @@
         ]
       ]
     },
+    "library.album_cover_changes": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.album_cover_pair_verdicts": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
+    "library.album_cover_pictures": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
     "library.album_cover_save_orders": {
       "owner": [
         [
           "album_id",
           "album"
+        ]
+      ]
+    },
+    "library.album_cover_states": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.album_cover_verdicts": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
         ]
       ]
     },
@@ -329,6 +384,22 @@
     "library.album_duplicate_results_state": {
       "kind": "aggregate"
     },
+    "library.album_edition_checks": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.album_edition_pictures": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
     "library.album_keep_together": {
       "owner": [
         [
@@ -337,6 +408,14 @@
         ]
       ],
       "account": "account_id"
+    },
+    "library.album_lineup_sources": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
     },
     "library.album_member_presence": {
       "owner": [
@@ -478,6 +557,9 @@
           "track"
         ]
       ]
+    },
+    "library.existing_cover_pass": {
+      "kind": "aggregate"
     },
     "library.file_identity_backfill_state": {
       "kind": "aggregate"

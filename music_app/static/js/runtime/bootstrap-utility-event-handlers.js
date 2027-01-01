@@ -119,6 +119,7 @@ async function handleUtilityBootstrapClick(event) {
   if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return;
   if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return;
   if (typeof handleMusicBrainzMatcherNoticeEvent === 'function' && handleMusicBrainzMatcherNoticeEvent(event)) return;
+  if (typeof handleWrongCoversNotificationEvent === 'function' && handleWrongCoversNotificationEvent(event)) return;
   if (typeof handleMusicBrainzCorrectionEvent === 'function' && handleMusicBrainzCorrectionEvent(event)) return;
   const folderLoadButton = event.target.closest('[data-load-tag-editor-folder="1"]');
   if (folderLoadButton) {
@@ -677,6 +678,12 @@ async function handleUtilityBootstrapClick(event) {
     return;
   }
 
+  if (event.target.closest('[data-open-problematic-cover-lookup="1"]')) {
+    event.preventDefault();
+    void openProblematicCoverLookup(getSelectedProblematicAlbum());
+    return;
+  }
+
   const fetchCoverButton = event.target.closest('[data-fetch-problematic-cover="1"]');
   if (fetchCoverButton) {
     event.preventDefault();
@@ -1064,6 +1071,18 @@ async function handleUtilityBootstrapClick(event) {
     event.preventDefault();
     dismissCoverLookupInterruptionNotice();
     renderCoverLookupModal();
+    return;
+  }
+
+  if (event.target.closest('[data-check-cover="1"]')) {
+    event.preventDefault();
+    void requestCoverLookupCheck();
+    return;
+  }
+
+  if (event.target.closest('[data-undo-added-covers="1"]')) {
+    event.preventDefault();
+    void undoAddedCovers();
     return;
   }
 
@@ -1609,6 +1628,7 @@ function handleUtilityBootstrapKeyDown(event) {
   if (typeof handleMusicBrainzLookupEvent === 'function' && handleMusicBrainzLookupEvent(event)) return true;
   if (typeof handleMusicBrainzWriteCardEvent === 'function' && handleMusicBrainzWriteCardEvent(event)) return true;
   if (typeof handleMusicBrainzMatcherNoticeEvent === 'function' && handleMusicBrainzMatcherNoticeEvent(event)) return true;
+  if (typeof handleWrongCoversNotificationEvent === 'function' && handleWrongCoversNotificationEvent(event)) return true;
   if (typeof handleCoverLookupDrawerKeyDown === 'function' && handleCoverLookupDrawerKeyDown(event)) return true;
   const exceptionInput = event.target?.closest?.('#tag-editor-form [data-tag-field="exception_type"]');
   const exceptionOption = event.target?.closest?.('[data-tag-editor-exception-option]');

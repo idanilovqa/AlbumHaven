@@ -651,8 +651,19 @@ def test_rare_lossless_formats_convert_to_flac_by_default_or_mp3_and_nothing_els
     with pytest.raises(ValueError, match="Convert rare lossless formats to"):
         normalize({**payload, "rare_lossless_format": "wavpack"})
 
+def test_certain_cover_problems_are_fixed_automatically_by_default_or_not_at_all_and_nothing_else():
+    payload = {"main_library_roots": [{"id": "main-1", "path": "/music/main"}]}
+    normalize = library_roots.normalize_persisted_library_root_settings
+    assert library_roots.empty_library_root_settings()["cover_fixes"] == "automatic"
+    assert normalize(payload)["cover_fixes"] == "automatic"
+    assert normalize({**payload, "cover_fixes": "off"})["cover_fixes"] == "off"
+    with pytest.raises(ValueError, match="Fix certain cover problems automatically"):
+        normalize({**payload, "cover_fixes": "always"})
+
+
 @pytest.mark.parametrize(("key", "mode"), [("metadata_corrections", "display_only"), ("metadata_corrections", "write_tags"),
-                                         ("rare_lossless_format", "flac"), ("rare_lossless_format", "mp3")])
+                                         ("rare_lossless_format", "flac"), ("rare_lossless_format", "mp3"),
+                                         ("cover_fixes", "automatic"), ("cover_fixes", "off")])
 def test_library_data_corrections_mode_leaves_the_scan_cache_identity_unchanged(key, mode, tmp_path, monkeypatch):
     # Stored snapshots carry this hash; switching the mode must not invalidate them.
     roots = {"version": 1, "main_library_roots": [{"id": "main", "path": str(tmp_path), "layout_mode": "artist"}],

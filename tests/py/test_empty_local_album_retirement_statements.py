@@ -75,6 +75,7 @@ def test_a_place_in_a_subsection_is_held_by_the_album_and_goes_to_each_of_its_su
 COPIED = ["app.album_ratings", "app.album_disc_ratings", "library.local_album_artist_identities",
           "library.album_tag_sources", "library.album_page_requests", "library.web_release_pages", "library.web_facts",
           "library.album_page_copies", "library.album_research_states", "library.genre_gaps",
+          "library.album_cover_verdicts", "library.album_cover_pair_verdicts",
           "library.local_album_type_choices"]
 MOVED = ["library.web_facts", "library.web_facts", "library.research_answers", "library.research_steps"]
 

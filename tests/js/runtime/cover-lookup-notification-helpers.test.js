@@ -257,6 +257,11 @@ require('node:test')('optimistic cover choice updates its notification without p
     ),
     'Elapsed 1m 05s',
   );
+  // A cover found wrong was not looked up: no time is told.
+  assert.equal(
+    context.formatCoverLookupTaskElapsedLabel({ status: 'completed', result_kind: 'wrong-cover', created_at: startedAt, finished_at: startedAt }),
+    '',
+  );
 }
 
 {

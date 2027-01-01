@@ -605,3 +605,122 @@ def test_cover_provider_cache_prune_contract_keeps_each_pass_flat_as_the_table_g
         budgets={"sql_statements": 3, "pool_leases": 3, "transactions": 3, "affected_rows": 1_200, "candidate_rows": 1_200},
         growth=("sql_statements", 0),
     )
+
+
+# --- The walk over existing covers that starts by itself ---
+
+class _CoverStates:
+    """Stands in for `library.album_cover_states` and the walk's one row behind `queue_next_existing_covers`: a batch
+    reads the next `limit` rows after the cursor, as the primary key does, and every album of it waits for its look."""
+
+    def __init__(self, albums: int, counts: OperationCounts):
+        self.albums, self.counts = albums, counts
+        self.walk: dict[str, object] | None = None
+        self.looked_under: dict[int, int] = {}
+        self.taken: list[int] = []
+
+    def __call__(self, _url):
+        self.counts.pool_leases += 1
+        return self
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+    def transaction(self):
+        counts = self.counts
+
+        class Transaction:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, *_exc):
+                counts.transactions += exc_type is None
+                return False
+        return Transaction()
+
+    def execute(self, sql, params=None):
+        self.counts.sql_statements += 1
+        statement, row = " ".join(sql.split()), None
+        if statement.startswith("select rule_version, after_album_id"):
+            row = self.walk and {**self.walk, "completed": self.walk["completed"]}
+        elif statement.startswith("insert into library.existing_cover_pass"):
+            if self.walk is None or self.walk["rule_version"] < params["rule"]:
+                self.walk = {"rule_version": params["rule"], "after_album_id": 0, "walked": 0, "completed": False}
+        elif statement.startswith("with batch as"):
+            assert "where album_id > %(after)s order by album_id limit %(limit)s" in statement, sql
+            batch = range(params["after"] + 1, min(params["after"] + params["limit"], self.albums) + 1)
+            taken = [album for album in batch if self.looked_under.get(album) != params["rule"]]
+            self.looked_under.update(dict.fromkeys(taken, params["rule"]))
+            self.taken += taken
+            self.counts.candidate_rows += len(batch)
+            self.counts.affected_rows += len(taken)
+            row = {"walked": len(batch), "last": batch[-1] if batch else None, "taken": len(taken)}
+        elif statement.startswith("update library.existing_cover_pass set completed_at"):
+            self.walk["completed"] = True
+        else:
+            assert statement.startswith("update library.existing_cover_pass set after_album_id"), sql
+            self.walk.update(after_album_id=params["last"], walked=self.walk["walked"] + params["walked"])
+            self.counts.affected_rows += 1
+        return SimpleNamespace(fetchone=lambda: row)
+
+
+def _walk(table: _CoverStates, **how):
+    from music_app.services.cover_judgment_postgres import queue_next_existing_covers
+
+    return queue_next_existing_covers({"ALBUM_HAVEN_APP_DATABASE_URL": _DATABASE_URL}, connect=table, **how)
+
+
+def test_the_walk_over_existing_covers_takes_every_album_once_in_batches_and_then_ends():
+    table = _CoverStates(120, OperationCounts())
+
+    assert [_walk(table, limit=50) for _ in range(5)] == [50, 50, 20, None, None]
+
+    assert table.taken == list(range(1, 121)) and table.walk == {"rule_version": 1, "after_album_id": 120, "walked": 120, "completed": True}
+
+
+def test_the_walk_goes_on_from_its_cursor_after_a_stop_and_takes_nothing_twice():
+    table = _CoverStates(120, OperationCounts())
+    assert _walk(table, limit=50) == 50 and table.walk["after_album_id"] == 50
+    # Another run of the app knows nothing but the stored row.
+    assert [_walk(table, limit=50) for _ in range(3)] == [50, 20, None]
+    assert table.taken == list(range(1, 121))
+
+
+def test_a_higher_rule_version_begins_a_new_walk_and_a_lower_one_takes_nothing():
+    table = _CoverStates(60, OperationCounts())
+    assert [_walk(table, limit=50) for _ in range(3)] == [50, 10, None]
+    assert _walk(table, rule=2, limit=50) == 50 and table.walk["rule_version"] == 2 and table.walk["walked"] == 50
+    # An older version of the app that still runs leaves the newer walk alone.
+    assert _walk(table, rule=1, limit=50) is None and table.walk["after_album_id"] == 50
+    assert [_walk(table, rule=2, limit=50) for _ in range(2)] == [10, None] and len(table.taken) == 120
+
+
+def test_existing_cover_walk_contract_takes_one_keyed_batch_whatever_the_library_holds():
+    """One batch of the walk is three statements in one transaction and reads 50 rows by the primary key, whether
+    the library holds 200 or 160,000 albums. Not an entrypoint of its own: the cover worker's loop runs it, after
+    its other queues."""
+    from music_app.services.cover_judgment_postgres import EXISTING_COVER_BATCH
+
+    interaction_id = "py:services/cover_judgment_postgres.py#queue_next_existing_covers"
+    budgets = {"sql_statements": 3, "pool_leases": 1, "transactions": 1, "candidate_rows": 50, "affected_rows": 51}
+
+    def run(albums: int) -> OperationCounts:
+        table = _CoverStates(albums, OperationCounts())
+        assert _walk(table) == EXISTING_COVER_BATCH == 50  # The first batch also begins the walk, with its one count.
+        table.counts = counts = OperationCounts()
+        assert _walk(table) == 50
+        return counts
+
+    measure_scale_pair(
+        interaction_id=interaction_id,
+        small=200,
+        large=160_000,
+        run=run,
+        budgets=budgets,
+        growth=("sql_statements", 0),
+        registry={"interactions": [{"id": interaction_id, "cardinalities": {"small": 200, "production": 160_000}, "budgets": budgets,
+                                    "growth": {"metric": "sql_statements", "largeMinusSmallMax": 0}}]},
+    )

@@ -35,16 +35,17 @@ function open(link, { answers = {}, item = {}, allows = () => true } = {}) {
   const toasts = [];
   const timers = [];
   let timerIds = 0;
-  const page = { html: '', renders: 0 };
+  const page = { html: '', renders: 0, panels: 0, kept: [] };
   const dialogs = [];
   const held = {};
   const detail = { addEventListener: (name, run) => { held[name] = run; }, querySelector: (selector) => (selector === '[data-album-link]' && page.html.includes('data-album-link="k1"')
-    ? { dataset: { albumLink: 'k1' } } : null) };
+    ? { dataset: { albumLink: 'k1' }, contains: () => false, set innerHTML(html) { page.panels += 1; page.html = html; } } : null) };
   const context = {
     console, ButtonComponent, URL, Date, AlbumHavenCapabilities: { allows }, state: { utility: { problematicFiles: [album], selectedProblematicKey: album.key } },
     document: { getElementById: () => null, querySelector: () => null },
     setTimeout: (run, delay) => { timerIds += 1; timers.push({ run, delay, id: timerIds }); return timerIds; },
     clearTimeout: (id) => { const at = timers.findIndex((timer) => timer.id === id); if (at >= 0) timers.splice(at, 1); },
+    keepProblematicDetailShown: (_pane, before, after) => page.kept.push([before, after]),
     showToast: (message, severity) => toasts.push([severity, message]),
     getUtilityModalElements: () => ({ detail, overlay: page.overlay }),
     // The shared dialogs: what each was opened with, and the answer the test gives it.
@@ -67,7 +68,7 @@ function open(link, { answers = {}, item = {}, allows = () => true } = {}) {
   }
   context.renderProblematicFiles = () => {
     page.renders += 1;
-    page.html = context.buildMusicBrainzAlbumSectionsHtml(album);
+    page.html = context.buildMusicBrainzAlbumSectionsHtml(album) + context.buildMatchedAlbumLinkHtml(album);
     context.followAlbumLink(album);
   };
   context.renderProblematicFiles();
@@ -124,6 +125,41 @@ test('the three fields stand in the panel of every album, under its connected re
   assert.match(open(undefined).shown(), /^Connected Resources No connected resources yet\./, 'an album with a certain match too');
   assert.doesNotMatch(open(NONE, { item: { musicbrainz_album_key: '' } }).page.html, /data-album-link/);
   assert.equal(panel.requests.length, 0);
+});
+
+test('the resources an opened album reads are drawn in its panel alone', async () => {
+  const panel = open(NONE, { item: { musicbrainz_resources: undefined }, answers: { [`GET ${PAGE}`]: CONNECTED } });
+  const drawn = panel.page.html;
+  await panel.settled();
+  const [[before, after]] = panel.page.kept;
+  assert.ok(drawn.includes(before) && after === panel.page.html, 'the shown detail is known to hold the new panel');
+  assert.deepEqual([panel.page.renders, panel.page.panels, panel.requests.length], [1, 1, 1]);
+  assert.match(panel.shown(), /^Connected Resources Resource How it got here Actions Amber Cedar lanterns\.example Added by you/);
+});
+
+test('the resources of an album Discogs lacks draw its whole detail: its Apply rests on what is connected', async () => {
+  const panel = open(NONE, { item: { musicbrainz_resources: undefined }, answers: { [`GET ${PAGE}`]: CONNECTED } });
+  const [{ url }] = CONNECTED.resources;
+  panel.album.discogs_lacks = {};
+  panel.context.buildDiscogsLacksHtml = ({ musicbrainz_resources: resources }) => `<p>${resources?.some((resource) => resource.url === url) ? 'is connected' : 'may apply'}</p>`;
+  await panel.settled();
+  assert.deepEqual([panel.page.renders, panel.page.panels, panel.requests.length], [2, 0, 1]);
+  assert.match(panel.shown(), /^is connected Connected Resources Resource/);
+});
+
+test('a detail whose panel was drawn anew is not drawn again by the next render of the same entry', () => {
+  const source = fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/utility-renderers-and-actions.js'), 'utf8');
+  const context = {};
+  vm.runInNewContext(`${source.slice(0, source.indexOf('function disposeProblematicFilesVirtualList'))}
+    this.show = showProblematicDetail; this.keep = keepProblematicDetailShown;`, context);
+  let draws = 0;
+  const pane = { firstElementChild: null, set innerHTML(_html) { draws += 1; this.firstElementChild = {}; } };
+  context.show(pane, 'k1', '<h3>Amber</h3><p>reading</p>');
+  context.keep(pane, 'reading', 'costs $& more');
+  context.show(pane, 'k1', '<h3>Amber</h3><p>costs $& more</p>');
+  assert.equal(draws, 1);
+  context.show(pane, 'k1', '<h3>Amber</h3><p>other</p>');
+  assert.equal(draws, 2, 'anything else that changed is drawn');
 });
 
 test('a pasted address has the badge that opens it at the right of its field', () => {

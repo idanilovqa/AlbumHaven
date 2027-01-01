@@ -544,7 +544,9 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '
       className: 'utility-problem-exclusion-pill',
       attributes: { 'data-album-problem-type': normalizeProblemFilterReason(item.reason), 'data-problem-exclusion-reason': item.reason },
     });
-  }).join('') + buildMusicBrainzLabelRowHtml(album, albumRows.map(item => item.reason));
+  }).join('') + (album?.cover_not_found && albumRows.some(item => item.reason === 'Missing cover art')
+    ? buildAlertLabelHtml({ severity: 'info', message: 'Found no cover for the album', wrap: true }) : '')
+    + buildMusicBrainzLabelRowHtml(album, albumRows.map(item => item.reason));
   const tableRows = rows.map((row, rowIndex) => {
     const track = row.folderNeighbor
       ? { title: row.track_title, track_number: row.track_number, artist: row.album_title }
@@ -607,9 +609,8 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '
   return `<div class="sr-only" data-problem-exclusion-status role="status" tabindex="-1"></div>
     <div class="utility-album-problem-labels">${albumProblems}</div>
     ${sectionsHtml}
-    ${table || musicBrainzHtml ? '<h4 class="utility-detail-section-title">Detected problems</h4>' : ''}
-    ${table ? `<div class="utility-detected-table">${table}</div>` : ''}
     ${musicBrainzHtml}
+    ${table ? `<h4 class="utility-detail-section-title">Detected problems</h4><div class="utility-detected-table">${table}</div>` : ''}
     ${albumProblems || tableRows.length || separateActions || getIgnoredRepairRowKeys().length ? `<div class="utility-detected-actions">
       ${separateActions}
       ${ButtonComponent.renderButton({ label: 'Create Exception', variant: 'primary', className: 'utility-exception-action', disabled: !getIgnoredRepairRowKeys().length || !album.allowed_actions?.['library.rules.manage'], attributes: { 'data-open-exclusion-confirm': '1' } })}
@@ -859,6 +860,7 @@ function buildProblematicAlbumDetail(album) {
     ${moveActionsHtml ? buildUtilityCollapsibleSection('moves', 'Move Album', moveActionsHtml) : ''}
     ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album, { beside: true }),
     buildDuplicateCopyReviewHtml(album) + buildAlbumFolderReviewHtml(album))}
+    ${buildMatchedAlbumLinkHtml(album)}
     ${album.musicbrainz_correction ? buildMusicBrainzCorrectionHtml(album) : ''}
   `;
 }
@@ -4676,7 +4678,7 @@ const MUSICBRAINZ_EDITION_WORDING = {
 
 // An album MusicBrainz has no release of (S5): its label and lookup. A listed album shows
 // them beneath its detected problems; an album listed only for this has this detail.
-// MusicBrainz album labels sit in the entry's problem-label row with its other problems; only their explanations and tables go under Detected problems.
+// MusicBrainz album labels sit in the entry's problem-label row with its other problems; their explanations and tables follow it. Detected problems is the per-track table alone.
 // A problem with the local copy is red; a suggestion, or a gap on MusicBrainz's side, is yellow.
 const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', MUSICBRAINZ_EDITION_MISSING_LABEL,
   MUSICBRAINZ_EDITION_WORDING.missingTracks,
@@ -4686,9 +4688,13 @@ const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Match not confirmed', 'MBID: Remot
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
-  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear', MUSICBRAINZ_UNKNOWN_TYPE_LABEL];
-const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
+  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear', MUSICBRAINZ_UNKNOWN_TYPE_LABEL,
+  'Cover looks wrong'];
+// Only informs: nothing is wrong with the album or its match.
+const MUSICBRAINZ_INFO_LABELS = ['MBID: Lineup unknown'];
+const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS, ...MUSICBRAINZ_INFO_LABELS];
 function musicBrainzLabelSeverity(reason) {
+  if (MUSICBRAINZ_INFO_LABELS.includes(reason)) return 'info';
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
 }
 function buildMusicBrainzLabelRowHtml(album, shown = []) {
@@ -4718,10 +4724,20 @@ function isUnmatchedAlbum(album) {
     || (album?.musicbrainz_album_key && [MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'MBID: Match not confirmed'].some((label) => album.problem_reasons?.includes(label))));
 }
 
+// The panel of the album's connected resources, under its sections; an unmatched album's detail holds its own.
+function buildMatchedAlbumLinkHtml(album) {
+  return album?.musicbrainz_album_key && !isUnmatchedAlbum(album) ? buildAlbumLinkHtml(album) : '';
+}
+
+// Whether the album's detail has the button that opens Cover Look Up for its wrong cover.
+function offersCoverLookUp(album) {
+  return Boolean(album?.problem_reasons?.includes('Cover looks wrong')) && window.AlbumHavenCapabilities?.allows?.('library.covers.lookup') !== false;
+}
+
 // `beside`: these stand among an album's other problems, whose own buttons the detail already has.
 function buildMusicBrainzAlbumSectionsHtml(album, { beside = false } = {}) {
   const reasons = Array.isArray(album?.problem_reasons) ? album.problem_reasons : [];
-  return [
+  const sections = [
     album?.musicbrainz_artist_undecided ? buildMusicBrainzArtistUndecidedBodyHtml(album) : '',
     buildMusicBrainzRemoteInfoHtml(album),
     album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
@@ -4733,17 +4749,19 @@ function buildMusicBrainzAlbumSectionsHtml(album, { beside = false } = {}) {
     album?.musicbrainz_edition_missing && reasons.includes(MUSICBRAINZ_EDITION_MISSING_LABEL) ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
     album?.musicbrainz_edition_parts ? buildMusicBrainzEditionPartsHtml(album.musicbrainz_edition_parts) : '',
     album?.discogs_lacks ? buildDiscogsLacksHtml(album) : '',
-    ...(isUnmatchedAlbum(album) ? [buildUnmatchedAlbumHtml(album)] : [
-      album?.musicbrainz_research ? buildAlbumResearchNoteHtml(album.musicbrainz_research) : '',
-      album?.musicbrainz_album_key ? buildAlbumLinkHtml(album) : '',
-    ]),
+    isUnmatchedAlbum(album) ? buildUnmatchedAlbumHtml(album)
+      : album?.musicbrainz_research ? buildAlbumResearchNoteHtml(album.musicbrainz_research) : '',
     album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
     album?.musicbrainz_unclear_recordings ? buildMusicBrainzUnclearRecordingsHtml(album.musicbrainz_unclear_recordings) : '',
     reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
     reasons.includes(MUSICBRAINZ_UNKNOWN_TYPE_LABEL) ? '<p class="utility-detail-meta">Neither MusicBrainz nor Discogs says what type of release this is.</p>' : '',
-    // An unmatched album's detail ends with these buttons itself, beside its own.
-    isUnmatchedAlbum(album) ? '' : buildMusicBrainzAlbumFooterHtml(album, { beside }),
-  ].join('');
+    reasons.includes('MBID: Lineup unknown') ? '<p class="utility-detail-meta">Neither MusicBrainz, Discogs nor the web pages found name anybody who plays or sings on this album, except any guests.</p>' : '',
+  ];
+  // An unmatched album's detail ends with these buttons itself, beside its own.
+  const footer = isUnmatchedAlbum(album) ? '' : buildMusicBrainzAlbumFooterHtml(album, { beside });
+  // A detail has one solid button: the wrong cover's only where no other part drew one.
+  const solid = beside || [...sections, footer].some((html) => html.includes('ui-button--primary'));
+  return [...sections, reasons.includes('Cover looks wrong') ? buildWrongCoverDetailHtml(album, { beside: solid }) : '', footer].join('');
 }
 
 // The labels that say MusicBrainz lacks something: each can be prepared for it (Delivery 8). What only Discogs lacks is
@@ -5086,8 +5104,8 @@ function buildMusicBrainzAlbumProblemDetail(item) {
     actions: links ? `<div class="utility-detail-service-actions">${links}</div>` : '',
   })}
     <div class="utility-album-problem-labels">${buildMusicBrainzLabelRowHtml(item)}</div>
-    <h4 class="utility-detail-section-title">Detected problems</h4>
-    ${buildMusicBrainzAlbumSectionsHtml(item)}`;
+    ${buildMusicBrainzAlbumSectionsHtml(item)}
+    ${buildMatchedAlbumLinkHtml(item)}`;
 }
 
 // A split name's album the evidence could not decide (rows P1, P2): the favoured

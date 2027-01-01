@@ -39,7 +39,9 @@ from music_app.services.artist_family_links import (
     AlbumArtistFamily, family_related_albums_sql, load_album_artist_family,
 )
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql, discogs_release_id_sql
-from music_app.services.discogs_edition_display import edition_labels, shown_release_sql, with_bonus_tracks
+from music_app.services.album_details_facts import album_facts
+from music_app.services.album_details_facts_postgres import ALBUM_FACTS_COLUMN
+from music_app.services.discogs_edition_display import shown_release_sql, with_bonus_tracks
 from music_app.services.edited_songs import shown_file_mark
 from music_app.services.edition_title_normalization import reviewable_edition_title, split_edition
 from music_app.services.file_lock_keys import local_path_key
@@ -600,6 +602,14 @@ class GalleryProjectionPending(RuntimeError):
 
 class SearchProjectionPending(RuntimeError):
     """Search awaits a valid persisted relationship projection."""
+
+
+def _tell_cover_not_found(detail: dict[str, object], album: Mapping[str, object], rows: Iterable[object]) -> None:
+    """Marks a missing cover that was searched for without finding one, from the detail's own rows."""
+    if "Missing cover art" in (detail.get("problem_reasons") or ()) and any(
+            row.get("album_cover_not_found") is True and str(row.get("album_key") or "") == album.get("_persisted_album_key")
+            for row in map(_row_mapping, rows)):
+        detail["cover_not_found"] = True
 
 
 class PostgresLibraryBrowseRepository:
@@ -3038,8 +3048,8 @@ class PostgresLibraryBrowseRepository:
             connection, first_row_payload.get("album_id"), detail=musicbrainz)
         if release_links:
             detail_album["external_links"] = release_links
-        if discogs_labels := edition_labels(musicbrainz.get("discogs_shown") or {}):
-            detail_album["discogs_labels"] = discogs_labels
+        if facts := album_facts(musicbrainz.get("facts") or {}):
+            detail_album["facts"] = facts
         if problem_labels := _album_problem_labels(musicbrainz.get("problems")):
             detail_album["problem_labels"] = problem_labels
         musicbrainz_series = _album_musicbrainz_series(connection, first_row_payload.get("album_id"),
@@ -4220,11 +4230,12 @@ class PostgresLibraryBrowseRepository:
                     {"path": path},
                 ).fetchall()
             ]
+            rows = self._load_problematic_file_rows(
+                album_ids=album_ids, connection=connection, cover_not_found=True) if album_ids else []
             # One read covers every album holding the path; aliases are read once, on a match.
             albums = [] if not album_ids else [
                 album for album in _problematic_album_projection_payloads(
-                    _lay_pending_ignored_repairs(
-                        self._load_problematic_file_rows(album_ids=album_ids, connection=connection), connection)
+                    _lay_pending_ignored_repairs(rows, connection)
                 )
                 if path in {
                     str(track.get("path") or "").strip()
@@ -4250,6 +4261,7 @@ class PostgresLibraryBrowseRepository:
             if detail is not None:
                 if musicbrainz_artist:
                     detail["musicbrainz_artist"] = musicbrainz_artist
+                _tell_cover_not_found(detail, album, rows)
                 return detail
         return None
 
@@ -4332,6 +4344,7 @@ class PostgresLibraryBrowseRepository:
                     )), None)
                     if musicbrainz_artist:
                         detail["musicbrainz_artist"] = musicbrainz_artist
+                    _tell_cover_not_found(detail, album, rows)
                     # An album holding a disc of an edition other albums hold the rest of: Combine lists every
                     # member's folders, read by key for this one album (never in the index); the route signs them.
                     part_row = next((_row_mapping(row) for row in rows
@@ -5278,8 +5291,10 @@ class PostgresLibraryBrowseRepository:
         leave_seqscan_off: bool = False,
         musicbrainz_artist: bool = False,
         album_ids_for_keys: Callable[[Any, list[str]], list[int]] | None = None,
+        cover_not_found: bool = False,
     ) -> list[object]:
-        """``musicbrainz_artist`` adds each requested album's known artist to an album-key read's rows.
+        """``musicbrainz_artist`` adds each requested album's known artist to an album-key read's rows,
+        ``cover_not_found`` whether a search for each album's cover ended without one; an album-key read has both.
         ``album_ids_for_keys`` names the albums an album-key read loads; by default the requested albums and
         every duplicate candidate (``_load_duplicate_candidate_album_ids``)."""
         normalized_album_key = re.sub(r"::year::\d{4}$", "", str(album_key or "").strip()) or None
@@ -5328,6 +5343,7 @@ class PostgresLibraryBrowseRepository:
                         candidate_summary=True,
                         selected_album_ids=True,
                         path_columns=path_columns,
+                        cover_not_found=cover_not_found,
                     ),
                     {"album_ids": selected_album_ids},
                 )
@@ -5373,6 +5389,7 @@ class PostgresLibraryBrowseRepository:
                 cursor = execute(
                     lambda path_columns: _problematic_files_sql(
                         duplicate_candidates=True, path_columns=path_columns, musicbrainz_artist=musicbrainz_artist,
+                        cover_not_found=musicbrainz_artist or cover_not_found,
                     ),
                     {"album_ids": duplicate_album_ids},
                 )
@@ -12125,7 +12142,7 @@ _ALBUM_SERIES_COLUMN = """(
 def _album_musicbrainz_detail(connection: Any, album_id: object, *,
                               credit_keys: Iterable[str] = ()) -> dict[str, object]:
     """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
-    {"artist", "release", "pages", "series", "shown", "credit_galleries", "discogs", "discogs_shown", "web_pages", "songs", "machine_title",
+    {"artist", "release", "pages", "series", "shown", "credit_galleries", "discogs", "discogs_shown", "web_pages", "songs", "facts", "machine_title",
     "title_languages",
     "problems", "type"}, each None when the album has none.
     ``credit_galleries`` names the gallery of each name its tracks credit (``credit_keys``, and the matched
@@ -12150,13 +12167,14 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
                  {ALBUM_WEB_PAGES_COLUMN} as web_pages, {ALBUM_SONGS_COLUMN} as songs,
                  {ALBUM_MACHINE_TITLE_COLUMN} as machine_title,
                  {TITLE_LANGUAGES_COLUMN} as title_languages,
+                 {ALBUM_FACTS_COLUMN} as facts,
                  {_ALBUM_PROBLEMS_COLUMN} as problems
           from library.local_albums album
           where album.id = %(album_id)s
         ) detail
         where coalesce(detail.type, detail.artist, detail.release, detail.pages, detail.series, detail.shown,
                        detail.credit_galleries, detail.discogs, detail.discogs_shown, detail.web_pages,
-                       detail.songs, detail.machine_title, detail.problems) is not null
+                       detail.songs, detail.facts, detail.machine_title, detail.problems) is not null
         """,
         {"album_id": album_id, "credit_keys": sorted(set(credit_keys) - {""}),
          "problem_index_version": problematic_index.BUILDER_VERSION},
@@ -16811,6 +16829,7 @@ def _problematic_files_sql(
     duplicate_sources_only: bool = False,
     path_columns: bool = False,
     musicbrainz_artist: bool = False,
+    cover_not_found: bool = False,
 ) -> str:
     album_flag_ctes = "" if duplicate_sources_only else """
         spotify_quota_albums as materialized (
@@ -17849,7 +17868,7 @@ def _problematic_files_sql(
     # Whether the album holds part of an edition other albums hold the rest of (the decision's primary key): only
     # then does the detail read the edition's members. A value, not an exists(): that may be answered by hashing the
     # whole table.
-    musicbrainz_artist_projection = (
+    album_detail_projection = (
         ", to_jsonb(album_musicbrainz_artist) as album_musicbrainz_artist"
         ", coalesce((select part_decision.state = 'release'"
         f" and '{musicbrainz_problem_labels.EDITION_PART_SIGNAL}' = any(part_decision.signals)"
@@ -17858,6 +17877,12 @@ def _problematic_files_sql(
         " and part_decision.album_key = selected_albums.album_key), false) as album_edition_part"
         if musicbrainz_artist else ""
     )
+    if cover_not_found:
+        # The state row's primary key (migration 0700); a value for the same reason.
+        album_detail_projection += (
+            ", coalesce((select cover_state.state in ('not_found', 'released_without_cover')"
+            " from library.album_cover_states cover_state"
+            " where cover_state.album_id = selected_albums.id), false) as album_cover_not_found")
     musicbrainz_artist_join = (
         "left join album_musicbrainz_artist on album_musicbrainz_artist.album_id = selected_albums.id"
     ) if musicbrainz_artist else ""
@@ -17952,7 +17977,7 @@ def _problematic_files_sql(
           active_track_files.file_library_root_category,
           {file_result_projection.rstrip().rstrip(',')}
           {diagnostic_result_projection}
-          {musicbrainz_artist_projection}
+          {album_detail_projection}
         from selected_albums
         left join library.local_artists
           on library.local_artists.id = selected_albums.artist_id

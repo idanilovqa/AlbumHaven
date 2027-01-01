@@ -182,7 +182,8 @@ def prepare_selection(*, metadata, expected_revision, request, references, confi
         else:
             item["selection_id"] = str(uuid4())
         selected.append(item)
-    changed = selected != current
+    # "No cover" is a change too where the album shows a cover that no selection holds.
+    changed = selected != current or not selected and bool(cover_path or (metadata or {}).get("remote_cover_url"))
     patch = {"selected_covers": selected, "selected_covers_revision": revision + int(changed),
              "selected_covers_last_request": request}
     project_selected_cover_metadata(patch)
@@ -202,10 +203,14 @@ def primary_cover_revision(selection):
         return None  # A saved source may be offline; its selection is still valid.
 
 
-def primary_projection(selection, *, cover_revision=None):
-    """The album's published primary; an empty selection publishes the explicit "no cover" choice."""
+def primary_projection(selection, *, cover_revision=None, automatic=False):
+    """The album's published primary; an empty selection publishes the explicit "no cover" choice.
+
+    ``automatic``: the app made the selection and its first cover, and it is never recorded as the user's.
+    """
     primary = selection[0] if selection else {"kind": "none"}
-    projection = {"cover_selection_origin": "user", "cover_selection_provenance": "explicit",
+    projection = {"cover_selection_origin": "automatic" if automatic else "user",
+                  "cover_selection_provenance": None if automatic else "explicit",
                   "cover_revision": cover_revision, "cover_selection_repair_previous": None,
                   "local_cover_width": None, "local_cover_height": None}
     for key in ("url", "thumbnail_url", "source", "source_label", "album_url", "width", "height"):

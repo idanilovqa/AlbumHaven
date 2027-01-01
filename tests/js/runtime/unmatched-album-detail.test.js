@@ -52,7 +52,7 @@ function open(matches, { item = {}, answers = ACCEPTED, allows = () => true, con
     'utility-list-builders', 'album-page-link', 'unmatched-album-detail', 'musicbrainz-album-info', 'musicbrainz-contributions']) {
     vm.runInContext(fs.readFileSync(path.join(repoRoot, `music_app/static/js/runtime/${file}.js`), 'utf8'), context, { filename: file });
   }
-  const draw = () => { page.html = context.buildMusicBrainzAlbumSectionsHtml(album); };
+  const draw = () => { page.html = context.buildMusicBrainzAlbumSectionsHtml(album) + context.buildMatchedAlbumLinkHtml(album); };
   context.renderProblematicFiles = draw;
   draw();
   const send = async (type, selector, value) => {
@@ -62,7 +62,7 @@ function open(matches, { item = {}, answers = ACCEPTED, allows = () => true, con
     for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => { setImmediate(resolve); });
     return handled;
   };
-  return { album, requests, told, page, shown: () => text(page.html), pick: (reference) => send('change', '[data-detail-suggestion]', reference),
+  return { album, context, requests, told, page, shown: () => text(page.html), pick: (reference) => send('change', '[data-detail-suggestion]', reference),
     apply: () => send('click', '[data-album-match-apply]'), press: send };
 }
 
@@ -191,4 +191,65 @@ test('until the suggestions are read nothing can be applied, and an album with a
     musicbrainz_url: url('release-group', GROUP) }] } } });
   assert.match(unread.page.html, /<button[^>]*(disabled[^>]*data-album-match-apply|data-album-match-apply[^>]*disabled)/);
   assert.doesNotMatch(open(undefined, { item: { problem_reasons: ['MBID: Missing tracks'] } }).page.html, /data-unmatched-album/);
+});
+
+const drawn = (html, part) => html.split(part).length - 1;
+
+test('the panel of connected resources stands once in every album\'s detail', () => {
+  const unmatched = open([fitting()]);
+  const matched = open(undefined, { item: { problem_reasons: ['MBID: Missing tracks'] } });
+  // An unlinked album may name its key there alone.
+  const unlinked = open([], { item: { musicbrainz_album_key: undefined, problem_reasons: [], musicbrainz_unlinked: { album_key: 'k1', suggestions: [] } } });
+  for (const { page } of [unmatched, matched, unlinked]) assert.equal(drawn(page.html, 'data-album-link='), 1);
+  assert.match(unmatched.shown(), /Connect it yourself/);
+  assert.match(unlinked.shown(), /Connect it yourself/);
+  assert.doesNotMatch(matched.shown(), /Connect it yourself/);
+  assert.equal(drawn(unmatched.context.buildMusicBrainzAlbumSectionsHtml(unmatched.album), 'data-album-link='), 1, 'inside its detail');
+  assert.equal(drawn(matched.context.buildMusicBrainzAlbumSectionsHtml(matched.album), 'data-album-link='), 0, 'under its sections');
+  // Both details place it by the same function.
+  const source = fs.readFileSync(path.join(repoRoot, 'music_app/static/js/runtime/utility-list-builders.js'), 'utf8');
+  assert.match(source, /\$\{buildMatchedAlbumLinkHtml\(album\)\}/);
+  assert.match(source, /\$\{buildMatchedAlbumLinkHtml\(item\)\}/);
+  assert.equal(drawn(source, 'buildAlbumLinkHtml('), 1);
+});
+
+test('the resources an unmatched album reads bring its suggestions: its detail is drawn whole, the panel in the same form', async () => {
+  const resource = { title: 'Harbour Lights', site: 'pages.example', url: 'https://pages.example/a', removable: true };
+  const panel = open(undefined, { item: { musicbrainz_resources: undefined },
+    answers: { [`GET ${IDENTITY}/web-page`]: { state: null, resources: [resource], matches: [fitting()] } } });
+  const kept = [];
+  const shownPanel = { dataset: { albumLink: 'k1' }, contains: () => false, set innerHTML(_html) { kept.push('panel alone'); } };
+  panel.context.getUtilityModalElements = () => ({ overlay: { hidden: false }, detail: { querySelector: () => shownPanel } });
+  assert.doesNotMatch(panel.shown(), /Compared with/);
+  panel.context.followAlbumLink(panel.album);
+  for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => { setImmediate(resolve); });
+  assert.equal(panel.requests.length, 1);
+  assert.deepEqual(kept, []);
+  assert.match(panel.shown(), /^Compared with Harbour Lights .*Connected Resources .*pages\.example.* Connect it yourself /);
+  assert.equal(drawn(panel.page.html, 'data-album-link='), 1);
+  assert.equal(drawn(panel.page.html, 'ui-button--primary'), 1);
+});
+
+test('a wrong cover beside other labels adds no second solid button and no second line of searches', () => {
+  const cover = 'Cover looks wrong';
+  const solid = (panel) => panel.page.html.match(/<button[^>]*ui-button--primary[^>]*>/g) || [];
+  const unmatched = open([fitting()], { item: { problem_reasons: ['MBID: Album not found', cover] } });
+  assert.equal(solid(unmatched).length, 1);
+  assert.match(solid(unmatched)[0], /data-album-match-apply/);
+  assert.equal(drawn(unmatched.shown(), 'Search for it:'), 1);
+  const edition = open(undefined, { item: { problem_reasons: ['MBID: Edition missing on MusicBrainz', cover] } });
+  assert.equal(solid(edition).length, 1);
+  assert.match(solid(edition)[0], /data-contribute="album_key"/);
+  // Where no other part has one it is the cover's, and connecting a page is the hollow one.
+  const alone = open(undefined, { item: { problem_reasons: ['MBID: Missing tracks', cover] } });
+  assert.equal(solid(alone).length, 1);
+  assert.match(solid(alone)[0], /data-open-problematic-cover-lookup/);
+  const connects = (panel) => panel.page.html.match(/<button[^>]*data-detail-link-connect[^>]*>/g);
+  for (const panel of [unmatched, edition, alone]) {
+    assert.equal(connects(panel).length, 3);
+    for (const button of connects(panel)) assert.match(button, /ui-button--secondary/);
+  }
+  for (const { page } of [unmatched, edition, alone]) assert.equal(drawn(page.html, 'data-open-problematic-cover-lookup'), 1);
+  // Beside problems of the files, whose own Apply is the solid one.
+  assert.doesNotMatch(alone.context.buildMusicBrainzAlbumSectionsHtml(alone.album, { beside: true }), /ui-button--primary/);
 });

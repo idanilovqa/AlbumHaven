@@ -338,35 +338,35 @@ const jobLine = (name, minutes, conclusion = 'success') => ({
 });
 
 test('the store keeps each unplanned job\'s minutes from the run\'s job list: passing runs only, one sample a run, the last five', () => {
-  const names = ['Python Tests: 1/10', 'JavaScript Tests (Portable)', 'CI Ownership Check'];
+  const names = ['Python Tests: 1/14', 'JavaScript Tests (Portable)', 'CI Ownership Check'];
   let current = times.mergeJobMinutes(times.emptyStore(), [{ run: '10', jobs: [
-    jobLine('Python Tests: 1/10', 15.2),
+    jobLine('Python Tests: 1/14', 15.2),
     jobLine('JavaScript Tests (Portable)', 6.5, 'failure'),
     jobLine('CI Ownership Check', 0, 'skipped'),
     jobLine('E2E Functional (functional-job-1)', 16),
   ] }], names);
-  assert.deepEqual(times.jobMinutes(current), { 'Python Tests: 1/10': [15.2] });
+  assert.deepEqual(times.jobMinutes(current), { 'Python Tests: 1/14': [15.2] });
   // The same run again (a re-run of its failed jobs): its sample is replaced, and the job that now passed arrives.
-  current = times.mergeJobMinutes(current, [{ run: '10', jobs: [jobLine('Python Tests: 1/10', 15.2), jobLine('JavaScript Tests (Portable)', 6.4)] }], names);
-  assert.deepEqual(times.jobMinutes(current), { 'Python Tests: 1/10': [15.2], 'JavaScript Tests (Portable)': [6.4] });
+  current = times.mergeJobMinutes(current, [{ run: '10', jobs: [jobLine('Python Tests: 1/14', 15.2), jobLine('JavaScript Tests (Portable)', 6.4)] }], names);
+  assert.deepEqual(times.jobMinutes(current), { 'Python Tests: 1/14': [15.2], 'JavaScript Tests (Portable)': [6.4] });
   for (const [run, minutes] of [['11', 13.6], ['12', 18.52], ['13', 14], ['14', 14.1], ['15', 14.2]]) {
-    current = times.mergeJobMinutes(current, [{ run, jobs: [jobLine('Python Tests: 1/10', minutes)] }], names);
+    current = times.mergeJobMinutes(current, [{ run, jobs: [jobLine('Python Tests: 1/14', minutes)] }], names);
   }
-  assert.deepEqual(times.jobMinutes(current)['Python Tests: 1/10'], [13.6, 18.52, 14, 14.1, 14.2]);
+  assert.deepEqual(times.jobMinutes(current)['Python Tests: 1/14'], [13.6, 18.52, 14, 14.1, 14.2]);
   // The unit and setup samples and the merged list are untouched, and the store still validates and merges.
   const merged = times.mergeMeasurements(current, { units: { 'performance:p': { seconds: 10, passed: true } } });
   assert.deepEqual(times.jobMinutes(merged), times.jobMinutes(current));
   assert.doesNotThrow(() => times.validateStore(JSON.parse(JSON.stringify(merged))));
-  assert.throws(() => times.validateStore({ ...merged, jobMinutes: { 'Python Tests: 1/10': [[-1, '10']] } }), /jobMinutes/);
+  assert.throws(() => times.validateStore({ ...merged, jobMinutes: { 'Python Tests: 1/14': [[-1, '10']] } }), /jobMinutes/);
 });
 
 test('a job main reused takes its minutes from the reused run\'s list; one that ran again takes main\'s own', () => {
-  const names = ['Python Tests: 1/10', 'Python Tests: 2/10'];
+  const names = ['Python Tests: 1/14', 'Python Tests: 2/14'];
   const current = times.mergeJobMinutes(times.emptyStore(), [
-    { run: '20', jobs: [jobLine('Python Tests: 1/10', 0, 'skipped'), jobLine('Python Tests: 2/10', 9.1)] },
-    { run: '19', jobs: [jobLine('Python Tests: 1/10', 15.5), jobLine('Python Tests: 2/10', 9.9)] },
+    { run: '20', jobs: [jobLine('Python Tests: 1/14', 0, 'skipped'), jobLine('Python Tests: 2/14', 9.1)] },
+    { run: '19', jobs: [jobLine('Python Tests: 1/14', 15.5), jobLine('Python Tests: 2/14', 9.9)] },
   ], names);
-  assert.deepEqual(current.jobMinutes, { 'Python Tests: 1/10': [[15.5, '19']], 'Python Tests: 2/10': [[9.1, '20']] });
+  assert.deepEqual(current.jobMinutes, { 'Python Tests: 1/14': [[15.5, '19']], 'Python Tests: 2/14': [[9.1, '20']] });
 });
 
 test('the merge stores the job minutes from --run-jobs and --reused-run-jobs, with or without a summary', () => {
@@ -379,16 +379,16 @@ test('the merge stores the job minutes from --run-jobs and --reused-run-jobs, wi
     const out = path.join(directory, 'store.json');
     assert.equal(times.main(['merge', '--store', path.join(directory, 'none.json'), '--out', out, '--run', '20',
       '--reports', path.join(directory, 'none'), '--claimed-run', '19',
-      '--run-jobs', write('run.jsonl', [jobLine('Python Tests: 1/10', 0, 'skipped'), jobLine('Python Tests: 2/10', 9.1)]),
-      '--reused-run-jobs', write('reused.jsonl', [jobLine('Python Tests: 1/10', 15.5)])]), 0);
+      '--run-jobs', write('run.jsonl', [jobLine('Python Tests: 1/14', 0, 'skipped'), jobLine('Python Tests: 2/14', 9.1)]),
+      '--reused-run-jobs', write('reused.jsonl', [jobLine('Python Tests: 1/14', 15.5)])]), 0);
     assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).jobMinutes,
-      { 'Python Tests: 1/10': [[15.5, '19']], 'Python Tests: 2/10': [[9.1, '20']] });
+      { 'Python Tests: 1/14': [[15.5, '19']], 'Python Tests: 2/14': [[9.1, '20']] });
     // An unreadable list costs only its samples: the store is written and keeps what it had.
     fs.writeFileSync(path.join(directory, 'run.jsonl'), '{\n');
     assert.equal(times.main(['merge', '--store', out, '--out', out, '--run', '21', '--reports', path.join(directory, 'none'),
       '--run-jobs', path.join(directory, 'run.jsonl')], { warn: () => {} }), 0);
     assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).jobMinutes,
-      { 'Python Tests: 1/10': [[15.5, '19']], 'Python Tests: 2/10': [[9.1, '20']] });
+      { 'Python Tests: 1/14': [[15.5, '19']], 'Python Tests: 2/14': [[9.1, '20']] });
     // The reused run's list too, and the run says which list it could not read.
     const warnings = [];
     assert.equal(times.main(['merge', '--store', out, '--out', out, '--run', '22', '--reports', path.join(directory, 'none'),
@@ -397,7 +397,7 @@ test('the merge stores the job minutes from --run-jobs and --reused-run-jobs, wi
       ["::warning::The reused jobs' minutes are left out: run 19's job list from the GitHub API could not be read (SyntaxError). "
         + 'The store keeps the samples it had\n']);
     assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).jobMinutes,
-      { 'Python Tests: 1/10': [[15.5, '19']], 'Python Tests: 2/10': [[9.1, '20']] });
+      { 'Python Tests: 1/14': [[15.5, '19']], 'Python Tests: 2/14': [[9.1, '20']] });
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

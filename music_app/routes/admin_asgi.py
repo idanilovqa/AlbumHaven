@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
 from inspect import isawaitable
@@ -342,6 +343,53 @@ async def see_ai_notice(request: Request) -> Response:
     return JSONResponse(payload)
 
 
+@router.get("/admin/server/cover-checks")
+def get_cover_checks(request: Request) -> Response:
+    """The switch for paid cover checks, the albums that wait for one, about what they would cost and the most they could,
+    and the number of albums and the cost limit that turning it on approves."""
+    from music_app.services.cover_check_approval import offered_scope
+    from music_app.services.cover_judgment import covers_are_judged
+    from music_app.services.cover_judgment_cost import highest_waiting_cost, waiting_cost
+    from music_app.services.cover_judgment_postgres import cover_check_settings
+
+    config = _app_config(request)
+    try:
+        settings = cover_check_settings(config)
+    except Exception:
+        return JSONResponse({"detail": "The cover check setting is temporarily unavailable."}, status_code=503)
+    existing = settings["existing"]
+    # One that was asked for may have a cover, which can take more questions than none.
+    waiting = settings["missing"], settings["unsettled"] + settings["asked"], existing
+    albums, cost_limit = offered_scope(config, *waiting)
+    share = existing.wrong_share
+    # Each group's part of the expected cost, which they add up to.
+    by_group = {"missing": (settings["missing"], 0), "unsettled": (0, settings["unsettled"]), "asked": (0, settings["asked"]),
+                "existing": (0, 0, existing)}
+    return JSONResponse({**settings, "existing": {**asdict(existing), "wrong_share": None if share is None else float(share)},
+                         "available": covers_are_judged(config), "expected_usd": round(float(waiting_cost(*waiting)), 2),
+                         "expected_by_group": {name: round(float(waiting_cost(*counts)), 2) for name, counts in by_group.items()},
+                         "highest_usd": round(float(highest_waiting_cost(config, *waiting)), 2),
+                         "offer": {"albums": albums, "cost_limit_usd": cost_limit}})
+
+
+@router.put("/admin/server/cover-checks")
+async def update_cover_checks(request: Request) -> Response:
+    """Turned on only with the number of albums and the cost limit the administrator was shown."""
+    from music_app.services.ai_runs import NotApproved
+    from music_app.services.cover_judgment_postgres import approve_cover_checks, stop_cover_checks
+
+    refused, scope = _approved_scope(request, await _bounded_json_object(request))
+    if refused is not None:
+        return refused
+    try:
+        await run_in_threadpool(approve_cover_checks if scope else stop_cover_checks, _app_config(request), **scope)
+    except NotApproved:
+        return _ai_is_off()
+    except Exception:
+        return JSONResponse({"detail": "The cover check setting could not be saved."}, status_code=503)
+    return await run_in_threadpool(get_cover_checks, request)
+
+
 @router.get("/admin/server/title-translations")
 def get_title_translations(request: Request) -> Response:
     """Whether titles are being translated by a machine, how many wait, about what they would cost, and the number of
@@ -399,6 +447,59 @@ async def update_title_translation_languages(request: Request) -> Response:
     except Exception:
         return JSONResponse({"detail": "The languages could not be saved."}, status_code=503)
     return await run_in_threadpool(get_title_translations, request)
+
+
+def _ai_is_off() -> Response:
+    return JSONResponse({"detail": "Nothing was started: AI is off."}, status_code=409)
+
+
+def _approved_scope(request: Request, payload: dict | None) -> tuple[Response | None, dict[str, int]]:
+    """The refusal of a request to start or end paid cover work, or what it approves: nothing for an end."""
+    from music_app.services.cover_judgment import covers_are_judged
+
+    scope = {name: value for name, value in (payload or {}).items() if name != "enabled"}
+    approved = set(scope) == {"albums", "cost_limit_usd"} and all(
+        type(value) is int and 0 < value < 1_000_000 for value in scope.values())
+    if payload is None or not (payload.get("enabled") is True and approved or payload.get("enabled") is False and not scope):
+        return JSONResponse({"detail": "Cover check request was invalid."}, status_code=400), {}
+    if scope and not covers_are_judged(_app_config(request)):
+        # A key added later would start paid checks at once.
+        return JSONResponse({"detail": "Cover checks need a Claude key and MusicBrainz lookups turned on."}, status_code=409), {}
+    return None, scope
+
+
+@router.get("/admin/server/edition-covers")
+def get_edition_covers(request: Request) -> Response:
+    """The switch for paid checks of other editions' covers, the albums that have different ones, about what telling
+    them apart costs, and the number of albums and the cost limit that turning it on approves."""
+    from music_app.services.cover_judgment import covers_are_judged
+    from music_app.services.edition_covers_postgres import edition_cover_settings
+
+    config = _app_config(request)
+    try:
+        settings = edition_cover_settings(config)
+    except Exception:
+        return JSONResponse({"detail": "The setting for covers of other editions is temporarily unavailable."}, status_code=503)
+    return JSONResponse({**settings, "has_key": covers_are_judged(config),
+                         "available": covers_are_judged(config) and settings["albums"] > 0})
+
+
+@router.put("/admin/server/edition-covers")
+async def update_edition_covers(request: Request) -> Response:
+    """Turned on only with the number of albums and the cost limit the administrator was shown."""
+    from music_app.services.ai_runs import NotApproved
+    from music_app.services.edition_covers_postgres import approve_edition_covers, stop_edition_covers
+
+    refused, scope = _approved_scope(request, await _bounded_json_object(request))
+    if refused is not None:
+        return refused
+    try:
+        await run_in_threadpool(approve_edition_covers if scope else stop_edition_covers, _app_config(request), **scope)
+    except NotApproved:
+        return _ai_is_off()
+    except Exception:
+        return JSONResponse({"detail": "The setting for covers of other editions could not be saved."}, status_code=503)
+    return await run_in_threadpool(get_edition_covers, request)
 
 
 @router.get("/admin/server/library-watch-recovery")

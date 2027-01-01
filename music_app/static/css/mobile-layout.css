@@ -533,7 +533,6 @@
 
   #track-modal.is-mobile-page :is(.track-modal-dialog, .track-modal-body, .track-modal-main, .mobile-album-identity, .album-details-header) { background: transparent !important; }
   .album-track-table__row { touch-action: manipulation; }
-  :root[data-appearance-mode="light"] #cover-lookup-modal.is-mobile-page .cover-lookup-art-card.is-active { background: transparent !important; outline: 3px solid var(--appearance-cover-selection, #167044); outline-offset: -2px; box-shadow: none !important; }
   #cover-lookup-modal.is-mobile-page .cover-lookup-section + .cover-lookup-section { margin-top: 18px; }
   #cover-lookup-modal.is-mobile-page .cover-lookup-section-heading { padding-block: 12px 8px; }
 

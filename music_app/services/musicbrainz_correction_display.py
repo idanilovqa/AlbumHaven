@@ -23,7 +23,7 @@ beside a corrected title, which it was not made from.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping, MutableMapping
+from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from typing import Any
 
 from music_app.services.artist_credit_parts import collapsed_credit, credit_artists_sql
@@ -130,6 +130,8 @@ def _apply_shown_rows(album: MutableMapping[str, object], shown: list[Mapping[st
             tag_field, display_field = album_fields[field]
             if str(album.get(tag_field) or "") != proposed:
                 album[display_field] = proposed
+                if field == "album_artist":
+                    album["artist_corrected"] = True
             continue
         track = (named.get(str(correction["track_key"])) if correction.get("track_key")
                  else tracks.get((_number(correction["disc_number"]), _number(correction["track_number"]))))
@@ -185,6 +187,47 @@ _PAYLOAD_SQL = _active_library_cte() + """
 """
 
 
+_CORRECTED_NAMES_SQL = """
+    select id, corrected_title as display_title, corrected_album_artist as display_artist, corrected_release_year::text as display_year
+    from library.local_albums
+    where id = any(%(album_ids)s::bigint[])
+      and (corrected_title is not null or corrected_album_artist is not null or corrected_release_year is not null)
+"""
+
+
+def corrected_names(config: Mapping[str, object] | None, album_ids: Iterable[object], *, connect=None) -> dict[int, dict[str, object]] | None:
+    """What is corrected of these albums' titles, artists and years, as display fields, by album id: one keyed read.
+    An album nothing is corrected of is left out. None when it cannot be read."""
+    database_url = str((config or {}).get("ALBUM_HAVEN_APP_DATABASE_URL") or "").strip()
+    wanted = sorted({album_id for value in album_ids if (album_id := _number(value)) > 0})
+    if not database_url or not wanted:
+        return None
+    try:
+        with (connect or _connect)(database_url) as connection:
+            rows = [_row_mapping(row) for row in connection.execute(_CORRECTED_NAMES_SQL, {"album_ids": wanted}).fetchall()]
+    except Exception:
+        return None
+    return {int(row["id"]): {**{field: row[field] for field in ("display_title", "display_artist", "display_year") if row.get(field)},
+                             **({"artist_corrected": True} if row.get("display_artist") else {})} for row in rows}
+
+
+def with_corrected_names(album: Mapping[str, object], corrected: Mapping[int, Mapping[str, object]] | None) -> dict[str, object]:
+    """A kept copy of an album with its names as corrected now: an undone correction goes, a credited name stays."""
+    if corrected is None:
+        return dict(album)
+    stale = {"display_title", "display_year", "artist_corrected"} | ({"display_artist"} if album.get("artist_corrected") else set())
+    return {**{field: value for field, value in album.items() if field not in stale},
+            **corrected.get(_number(album.get("album_id") or album.get("id")), {})}
+
+
+def names_to_search_by(album: Mapping[str, object]) -> tuple[str, str, int | None]:
+    """Artist, title and year for a search: the corrected value, else the tag. Never the credited name, no correction."""
+    artist = album.get("display_artist") if album.get("artist_corrected") else None
+    year = _number(album.get("display_year")) or album.get("year")
+    return (str(artist or album.get("album_artist") or ""), str(album.get("display_title") or album.get("name") or album.get("album") or ""),
+            year if isinstance(year, int) else None)
+
+
 # The long lists of a gallery response that hold songs or tree rows, never album cards.
 _LISTS_WITHOUT_CARDS = frozenset({"artists_sidebar", "library_non_album_tracks", "non_album_tracks", "tracks"})
 
@@ -207,7 +250,8 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
     """Gallery cards: each album in a view payload gets ``display_title``, ``display_artist`` and
     ``display_year`` from its stored corrected values, only when they differ from what it shows
     (album keys, sorting and the tag fields are unchanged), ``display_edition_year`` beside the
-    original year, ``title_latin`` (with ``title_latin_language``) when the title it shows, the
+    original year, ``artist_corrected`` where the shown artist is a correction,
+    ``title_latin`` (with ``title_latin_language``) when the title it shows, the
     corrected one or the tag's, has a stored Latin form, ``display_edition``, the edition its title loses,
     ``card_edition``, the edition a card names (only
     while the library holds another edition of the album), ``edition_on_tracks`` where Album Details heads the edition's own
@@ -245,6 +289,8 @@ def project_correction_display(config: Mapping[str, object], payload: object, *,
         shown = row.get("corrected_album_artist") or in_own_letters(album.get("album_artist"), credited or "")
         if shown and shown != album.get("album_artist"):
             album["display_artist"] = shown
+            if row.get("corrected_album_artist"):
+                album["artist_corrected"] = True
         if credited and shown == credited and (links := credit_links(row.get("artist_credit"), row.get("credit_artists"))):
             album["artist_credit_links"] = links
         year = row.get("corrected_release_year")

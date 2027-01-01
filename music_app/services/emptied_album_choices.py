@@ -12,6 +12,10 @@ automatic join of parts already uses (album_part_carry_over) are used here too.
   usual rules, queued here, and an unlink says no to that one release alone on each of them. "Missing from
   MusicBrainz" ends too, as that match decides it, and "keep together", as the tags took the album apart. Another
   album that is a version of it stays one of a single new album: the one with the most songs.
+* A picture file a person chose goes to those of several albums whose songs lie with it, or to the next where those
+  have a choice of their own (artwork_goes_to_base_sql, COVER_GOES_TO_BASE_SQL); one from the web goes to each. The
+  songs of an album with a saved art box go to no other album, so none is split. An art box the app filled is no
+  choice, and is made anew for each.
 * What hangs on one song goes with that song, wherever it went.
 * A tag exception or an unlink is about a release, and is not carried to an album matched to another one.
 * An approval in the Edits Queue is for one exact change, found by its field, place and both values. It goes along
@@ -32,7 +36,7 @@ from datetime import datetime, timezone
 from typing import Any, NamedTuple
 
 from music_app.services.album_part_carry_over import (
-    ARTWORK_ON_JOIN_SQL, COVER_ON_JOIN_SQL, joined_parts_sql)
+    ARTWORK_ON_JOIN_SQL, COVER_GOES_TO_BASE_SQL, COVER_ON_JOIN_SQL, artwork_goes_to_base_sql, joined_parts_sql)
 from music_app.services.musicbrainz_album_filing import FILED
 from music_app.services.musicbrainz_unlink_rules import refused_sql
 
@@ -399,19 +403,23 @@ KINDS = (
           ("folder named for a move", f"exists (select 1 from {_TARGETS} held where {_PART_KEY})"))),
     Kind("holds_additional_artwork",
          "library.local_album_additional_artworks held where held.album_id = album.id", (ARTWORK_ON_JOIN_SQL,),
-         (("additional artwork", """exists (
+         (("additional artwork", f"""exists (
             select 1 from library.local_album_additional_artworks held where held.album_id = part.id and not exists (
               select 1 from library.local_album_additional_artworks own where own.album_id = base.id
-                and (own.cover_path, own.remote_url) is not distinct from (held.cover_path, held.remote_url)))"""),)),
+                and (own.cover_path, own.remote_url) is not distinct from (held.cover_path, held.remote_url))
+              and {artwork_goes_to_base_sql("held")})"""),)),
+    # An origin 'user' alone is carried where nothing else is, but it proves no choice: it is not named when dropped.
     Kind("holds_chosen_cover",
-         "(select album.metadata ->> 'cover_selection_origin' as origin) held where held.origin = 'user'",
+         "(select album.metadata) held where held.metadata ->> 'cover_selection_origin' = 'user'"
+         " or library.cover_is_chosen(held.metadata)",
          (COVER_ON_JOIN_SQL,),
-         (("cover", """part.metadata ->> 'cover_selection_origin' = 'user'
-        and (base.metadata ->> 'cover_selection_origin' = 'user'
-             and (base.cover_path, base.metadata ->> 'remote_cover_url', base.metadata -> 'selected_covers')
+         (("cover", f"""library.cover_is_chosen(part.metadata)
+        and (library.cover_is_chosen(base.metadata)
+             and (base.cover_path, base.metadata ->> 'remote_cover_url', library.further_covers(base.metadata))
                  is not distinct from
-                 (part.cover_path, part.metadata ->> 'remote_cover_url', part.metadata -> 'selected_covers'))
-            is not true"""),)),
+                 (part.cover_path, part.metadata ->> 'remote_cover_url', library.further_covers(part.metadata)))
+            is not true
+        and {COVER_GOES_TO_BASE_SQL}"""),)),
     # Never carried. Without a single successor it is lost when no album is left under it.
     Kind("holds_separate_release", _MARKED.format("album"), (),
          ((_SEPARATE_LABEL, f"""exists (

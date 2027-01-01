@@ -856,6 +856,21 @@ class MusicBrainzClient:
             _group_release(release) for release in listing["releases"] if _valid_mbid(release.get("id"))
         ][:MAX_GROUP_RELEASES]}
 
+    def release_group_fronts(self, release_group_id: object) -> JsonDict:
+        """The group's releases by what their covers are told apart by: year, country, tracks, and whether the Cover
+        Art Archive has a front of each. The browse ``release_group_editions`` reads."""
+        listing = self._group_releases(release_group_id)
+        if listing["classification"] != "complete":
+            return listing
+        return {"classification": "complete", "releases": [
+            {"id": _valid_mbid(release.get("id")), "country": _text(release.get("country")) or None,
+             "year": int(date[:4]) if (date := _text(release.get("date")))[:4].isdigit() else None,
+             "has_front": isinstance(archive := release.get("cover-art-archive"), dict) and archive.get("front") is True,
+             "tracks": [{"title": _text(track.get("title")), "length": _integer(track.get("length")) or None}
+                        for medium in release.get("media") or [] if isinstance(medium, dict) and _is_audio_medium(medium)
+                        for track in _audio_tracks(medium)]}
+            for release in listing["releases"] if _valid_mbid(release.get("id"))][:MAX_GROUP_RELEASES]}
+
     def _group_releases(self, release_group_id: object) -> JsonDict:
         """A group's raw releases with their media, tracks and credits: one browse of
         ``MAX_GROUP_RELEASES``, paged only when MusicBrainz shortens a page of long tracklists.

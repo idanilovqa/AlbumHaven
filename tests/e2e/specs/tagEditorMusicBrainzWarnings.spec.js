@@ -228,7 +228,9 @@ test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes thi
     await expect(detail).toContainText('You unlinked this album from MusicBrainz.');
     await expect(detail).toContainText('No release fits this album');
     await expect(detail.getByRole('heading', { name: 'Connect it yourself', exact: true })).toBeVisible();
-    await expect(detail.getByRole('button', { name: 'Connect', exact: true })).toBeVisible();
+    // One each for MusicBrainz, Discogs and another web page.
+    await expect(detail.getByRole('button', { name: 'Connect', exact: true })).toHaveText(['Connect', 'Connect', 'Connect']);
+    await expect(detail.getByRole('button', { name: 'Connect', exact: true }).first()).toBeVisible();
     // No release to pick or apply. The new album artist is not the tracks' artist, so the files' own problems are listed
     // too, with the "Apply" of their suggested edits: there is none to apply.
     await expect(detail.getByRole('table', { name: 'Suggested MusicBrainz releases', exact: true })).toHaveCount(0);

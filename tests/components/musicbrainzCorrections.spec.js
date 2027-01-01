@@ -1132,9 +1132,7 @@ test('R4: on a phone Write to files and Auto submit sit flush to their sides rig
   await showQueue(page);
   const detail = page.locator('#utility-problematic-detail');
   const box = (locator) => locator.evaluate((node) => node.getBoundingClientRect().toJSON());
-  // Write to files at the left edge with its filter beside it, the Auto submit switch at the right, on one line below the
-  // top pair.
-  const written = await box(detail.locator('[data-edits-queue-to-be-written]'));
+  // Write to files at the left edge, the Auto submit switch at the right, on one line below the top pair.
   const [controls, write, auto, top, view] = await Promise.all([detail.locator('.edits-queue-controls'),
     detail.getByRole('button', { name: /^Write to files/ }), detail.locator('#edits-queue-auto-submit'),
     detail.getByRole('button', { name: 'Approve all' }), detail.locator('.edits-queue-controls .ui-text-switch')].map(box));
@@ -1146,9 +1144,6 @@ test('R4: on a phone Write to files and Auto submit sit flush to their sides rig
     range.selectNodeContents(node.querySelector('span:not([class])'));
     return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
   }), 'its text on one line').toBe(1);
-  expect(written.left - write.right, 'what it would write, right beside it').toBeGreaterThanOrEqual(0);
-  expect(written.left - write.right, 'what it would write, right beside it').toBeLessThanOrEqual(24);
-  expect(Math.abs((written.top + written.bottom) / 2 - (write.top + write.bottom) / 2)).toBeLessThanOrEqual(1);
   expect(Math.abs((write.top + write.bottom) / 2 - (auto.top + auto.bottom) / 2)).toBeLessThanOrEqual(1);
   expect(write.top).toBeGreaterThanOrEqual(top.bottom);
   // No dead space above the controls: no margin over the queue on a phone, and the first line (the search box with the
@@ -2801,10 +2796,9 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
     const controls = document.querySelector('.edits-queue-controls').getBoundingClientRect();
     const write = [...document.querySelectorAll('.edits-queue-controls button')]
       .find((node) => /^Write to files/.test(node.textContent.trim())).getBoundingClientRect();
-    const written = document.querySelector('.edits-queue-controls [data-edits-queue-to-be-written]').getBoundingClientRect();
     const top = document.querySelector('[data-edits-queue-top]').getBoundingClientRect();
     return { gap: track.left - text.right, slack: box.width - (track.right - text.left), sameLine: Math.abs((text.top + text.bottom) - (track.top + track.bottom)) / 2,
-      toWrite: write.left - box.right, toWritten: written.left - write.right, writeEnd: controls.right - written.right, afterTop: box.left - top.right };
+      toWrite: write.left - box.right, writeEnd: controls.right - write.right, afterTop: box.left - top.right };
   });
   expect(auto.gap, 'the switch follows its text closely').toBeGreaterThanOrEqual(4);
   expect(auto.gap, 'the switch follows its text closely').toBeLessThanOrEqual(12);
@@ -2812,9 +2806,7 @@ test('R6: the Edits Queue view switch shows Grouped and Flat selected in green; 
   expect(auto.sameLine, 'text and switch share a line').toBeLessThanOrEqual(2);
   expect(auto.toWrite, 'the pair sits just before Write to files').toBeGreaterThanOrEqual(0);
   expect(auto.toWrite, 'the pair sits just before Write to files').toBeLessThanOrEqual(24);
-  expect(auto.toWritten, 'what it would write, right beside it').toBeGreaterThanOrEqual(0);
-  expect(auto.toWritten, 'what it would write, right beside it').toBeLessThanOrEqual(24);
-  expect(Math.abs(auto.writeEnd), 'the two end the controls on the right').toBeLessThanOrEqual(1);
+  expect(Math.abs(auto.writeEnd), 'Write to files ends the controls on the right').toBeLessThanOrEqual(1);
   // With both filter buttons the line is full: the controls' own gap is what is left between the two halves.
   expect(auto.afterTop, 'the selection actions stay on the left').toBeGreaterThanOrEqual(15);
   await page.evaluate(() => {
@@ -3672,14 +3664,26 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect(page.getByRole('button', { name: 'Approve all', exact: true })).toBeVisible();
   });
 
-  test(`EQ-FILTER: on ${name} the short cut beside Write to files shows only what it writes, and all of it again`, async ({ page }) => {
+  test(`EQ-FILTER: on ${name} Write to files has no button of the filter beside it, with a filter on or off`, async ({ page }) => {
     await mount(page, viewport);
     await readFilteredQueue(page);
-    await page.getByRole('button', { name: 'Show only the changes to be written' }).click();
+    // Its part of the controls holds the Auto submit switch and Write to files alone: the filter is chosen and ended
+    // in its menu.
+    const beside = () => page.locator('.edits-queue-output button').evaluateAll((buttons) => buttons
+      .filter((button) => button.getClientRects().length).map((button) => button.textContent.trim().replace(/\s+/g, ' ')));
+    const off = await beside();
+    expect(off.filter((label) => !/^(Write to files|Auto submit bulks)/.test(label)), 'no other button stands there').toEqual([]);
+    expect(off.some((label) => /^Write to files/.test(label))).toBe(true);
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await filterOption(page, /^To be written/).click();
+    await page.keyboard.press('Escape');
     await expect(queueRows(page)).toHaveCount(1);
-    await expect(page.locator('#utility-problematic-detail')).toContainText('Ferry Bell');
     await expect(page.getByRole('button', { name: /^Write to files \(1\)/ })).toBeEnabled();
-    await page.getByRole('button', { name: 'Show all changes' }).click();
+    expect((await beside()).map((label) => label.replace(/\(\d+\)/, '').trim())).toEqual(off.map((label) => label.replace(/\(\d+\)/, '').trim()));
+    await expect(page.getByRole('button', { name: /Show only the changes to be written|Show all changes/ })).toHaveCount(0);
+    // The way back: the same option of the menu.
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await filterOption(page, /^To be written/).click();
     await expect(queueRows(page)).toHaveCount(6);
   });
 

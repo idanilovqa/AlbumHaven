@@ -1100,8 +1100,6 @@ function mountEditsQueueSearch(detail, typing) {
   const input = box.querySelector('input[type="search"]');
   if (!typing && input.value.trim().replace(/\s+/g, ' ') !== editsQueue.query) input.value = editsQueue.query;
   slot.append(box);
-  // The controls' last part: Write to files, with its short cut to what it would write.
-  slot.parentElement?.lastElementChild.append(updateEditsQueueToBeWritten());
   if (typeof updateSearchClearAction === 'function') updateSearchClearAction(input);
   if (typing) {
     input.focus({ preventScroll: true });
@@ -1272,7 +1270,6 @@ function updateEditsQueueControls(tables) {
     const next = editsQueueElement(html);
     if (node && !node.isEqualNode(next)) node.replaceWith(next);
   });
-  updateEditsQueueToBeWritten();
   const rows = new Map(editsQueueShownListedRows().map((row) => [row.id, row]));
   tables.querySelectorAll('[data-edits-queue-row-action]').forEach((button) => {
     const row = rows.get(button.getAttribute('data-edits-queue-row-id'));

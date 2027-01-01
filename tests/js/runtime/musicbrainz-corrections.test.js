@@ -2894,16 +2894,16 @@ test('a waiting change undone while the filter shows Undone too is read again, a
   assert.equal(requests.filter(([, name]) => name === url).length, 2);
 });
 
-test('Write to files writes with no selection only where the filter shows all there is to write; its short cut shows that', async () => {
+test('Write to files writes with no selection only where the filter shows all there is to write, and has no button of the filter beside it', async () => {
   const { context, detail } = await openedWithFilter();
   vm.runInContext('editsQueueWrite.enabled = true', context);
   const write = () => context.buildEditsQueueWriteButtonHtml(true);
-  assert.match(context.buildEditsQueueToBeWrittenHtml(), /aria-label="Show only the changes to be written"/);
+  assert.doesNotMatch(detail.innerHTML, /data-edits-queue-to-be-written|Show only the changes to be written/);
   await context.setEditsQueueFilter({ states: ['applied'] });
   assert.match(write(), /title="Clear the filter, or select the changes to write\."/);
   await context.setEditsQueueFilter({ states: ['to_write'] });
   assert.doesNotMatch(write(), /title=/);
-  assert.match(context.buildEditsQueueToBeWrittenHtml(), /aria-label="Show all changes"/);
+  assert.doesNotMatch(detail.innerHTML, /data-edits-queue-to-be-written|Show all changes/);
 });
 
 test('a filter that finds nothing keeps its line and the way out, with nothing to decide', async () => {

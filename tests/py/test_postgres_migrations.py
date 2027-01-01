@@ -866,6 +866,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0981_let_lookup_requests_follow_a_renamed_album.sql",
         "0982_match_changed_rows_without_comparing_each_with_each.sql",
         "0987_list_undone_waiting_changes_in_the_edits_queue.sql",
+        "0991_count_what_a_decision_run_decided.sql",
     ]
 
 

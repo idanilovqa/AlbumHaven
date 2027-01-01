@@ -52,6 +52,33 @@ def test_undo_all_goes_album_by_album_keeps_its_place_and_ends_with_every_change
     assert runs.decide_next(observed_at=NOW) == (False, 0, None), "an ended run is not gone on with"
 
 
+def _told(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return [(row["payload"]["action"], row["payload"]["album"], row["payload"]["message"], row["payload"].get("count"))
+                for row in connection.execute(
+                    "select payload from ops.log_history_events"
+                    " where payload->>'source' = 'musicbrainz' order by revision").fetchall()]
+
+
+def test_an_undo_of_the_whole_queue_is_one_log_history_entry_with_its_count_and_an_approval_is_none(monkeypatch):
+    setup_url, service, runs, before, _started = _begun(monkeypatch, "undo", ["review", "applied"])
+    more = True
+    while more:
+        assert _told(setup_url) == [], "nothing is told before the run's end"
+        more, _decided, _undone_by = runs.decide_next(observed_at=NOW)
+
+    assert len(before) > 1
+    assert _told(setup_url) == [("MusicBrainz change undone", "", f"{len(before)} changes", len(before))]
+
+
+def test_an_approval_of_the_whole_queue_is_no_log_history_entry(monkeypatch):
+    setup_url, _service, runs, _before, _started = _begun(monkeypatch, "approve", ["review"])
+    while runs.decide_next(observed_at=NOW)[0]:
+        pass
+
+    assert runs.latest()["completed_at"] is not None and _told(setup_url) == []
+
+
 def test_approve_all_and_its_unapprove_leave_automatic_changes_as_they_are(monkeypatch):
     _url, service, runs, before, _started = _begun(monkeypatch, "approve", ["review"])
     waiting = {key for key, state in before.items() if state == "pending"}
@@ -322,4 +349,7 @@ def test_a_run_that_cannot_go_on_ends_where_it_stands_and_another_can_start(monk
 
     assert runs.latest()["failed"] is True and service.edits_queue_sections()["deciding"] is None
     assert _states(service) == partly and set(partly.values()) - {"undone"}
+    undone = sum(state == "undone" for state in partly.values())
+    assert _told(_url) == [("MusicBrainz change undone", "", f"{undone} change{'' if undone == 1 else 's'}", undone)], \
+        "a stopped Undo tells what it undid"
     assert runs.start(action="undo", sections=["review", "applied"], actor_account_id=None, observed_at=NOW)

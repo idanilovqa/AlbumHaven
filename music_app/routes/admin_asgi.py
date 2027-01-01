@@ -342,6 +342,65 @@ async def see_ai_notice(request: Request) -> Response:
     return JSONResponse(payload)
 
 
+@router.get("/admin/server/title-translations")
+def get_title_translations(request: Request) -> Response:
+    """Whether titles are being translated by a machine, how many wait, about what they would cost, and the number of
+    titles and the cost limit that turning it on approves."""
+    from music_app.services.title_translations import TitleTranslations
+
+    try:
+        return JSONResponse(TitleTranslations(_app_config(request)).state())
+    except Exception:
+        return JSONResponse({"detail": "The title translation setting is temporarily unavailable."}, status_code=503)
+
+
+@router.put("/admin/server/title-translations")
+async def update_title_translations(request: Request) -> Response:
+    """Turned on only with the number of titles and the cost limit the administrator was shown."""
+    from music_app.services.ai_runs import NotApproved
+    from music_app.services.album_research_keys import has_claude_key
+    from music_app.services.title_translations import MOST_TITLES, TitleTranslations
+
+    payload = await _bounded_json_object(request) or {}
+    scope = {name: value for name, value in payload.items() if name != "enabled"}
+    approved = set(scope) == {"albums", "cost_limit_usd"} and all(type(value) is int and value > 0 for value in scope.values()) \
+        and scope["albums"] <= MOST_TITLES and scope["cost_limit_usd"] <= 10_000
+    if not (payload.get("enabled") is True and approved or payload.get("enabled") is False and not scope):
+        return JSONResponse({"detail": "Title translation request was invalid."}, status_code=400)
+    config = _app_config(request)
+    if scope and not has_claude_key(config):
+        return JSONResponse({"detail": "Title translations need a Claude key."}, status_code=409)
+    titles = TitleTranslations(config)
+    try:
+        if scope:
+            await run_in_threadpool(lambda: titles.approve(**scope, account_id=request.state.current_actor.account_id))
+        else:
+            await run_in_threadpool(titles.stop)
+    except NotApproved:
+        return JSONResponse({"detail": "Nothing was started: AI is off, or no title waits."}, status_code=409)
+    except Exception:
+        return JSONResponse({"detail": "The title translation setting could not be saved."}, status_code=503)
+    return await run_in_threadpool(get_title_translations, request)
+
+
+@router.put("/admin/server/title-translations/languages")
+async def update_title_translation_languages(request: Request) -> Response:
+    """The languages whose titles are never translated and show no translation: the whole list."""
+    from music_app.services.title_translations import TitleTranslations
+
+    payload = await _bounded_json_object(request) or {}
+    languages = payload.get("excluded")
+    if set(payload) != {"excluded"} or not isinstance(languages, list) or not all(isinstance(code, str) for code in languages):
+        return JSONResponse({"detail": "Title language request was invalid."}, status_code=400)
+    try:
+        await run_in_threadpool(TitleTranslations(_app_config(request)).exclude, languages)
+    except ValueError:
+        return JSONResponse({"detail": "Title language request was invalid."}, status_code=400)
+    except Exception:
+        return JSONResponse({"detail": "The languages could not be saved."}, status_code=503)
+    return await run_in_threadpool(get_title_translations, request)
+
+
 @router.get("/admin/server/library-watch-recovery")
 async def get_library_watch_recovery(request: Request) -> Response:
     try:

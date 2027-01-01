@@ -115,6 +115,14 @@ function buildLoaderStatusLines(data, options = {}) {
       detail: `${count(data.file_identity_backfill_checked)} of ${count(data.file_identity_backfill_total)}`,
     });
   }
+  // Migration 0560: the one-time pass over the tracks' MusicBrainz recordings, in idle time.
+  if (data.track_identity_backfill_in_progress) {
+    const count = (value) => Number(value || 0).toLocaleString('en-US');
+    lines.push({
+      title: 'Finding songs on MusicBrainz',
+      detail: `${count(data.track_identity_backfill_checked)} of ${count(data.track_identity_backfill_total)} albums`,
+    });
+  }
   // Migration 0381: recording the file identities of saved cover selections, shown only while it runs.
   if (data.cover_identity_in_progress) {
     const count = (value) => Number(value || 0).toLocaleString('en-US');

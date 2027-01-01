@@ -524,6 +524,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/songInfo.spec.js",
+    "case": "a track row has no Song info button; Problematic Files opens the song as a widget that grows to the whole screen and back",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-track-row-has-no-song-info-button"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/songInfo.spec.js",
+    "case": "on a phone › a left swipe on a track row uncovers nothing; Problematic Files opens the song as a bottom sheet",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-a-left-swipe-on-a"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/songInfo.spec.js",
+    "case": "on PC a long album title in the versions list stays inside its own row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-pc-a-long-album-title-in-the"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/songInfo.spec.js",
+    "case": "on a phone a long album title in the versions list stays inside its own row",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-a-long-album-title-in"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/startupProgress.spec.js",
     "case": "startup progress glides with player-colored glow at 390px",
     "profile": null,
@@ -57000,6 +57060,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/trackRowHoverLabel.spec.js",
+    "case": "a cut title or second line of a track row shows its whole text in the HoverLabel; a line that fits shows none",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-cut-title-or-second-line-of-a"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/versionPickerTreeItem.spec.js",
     "case": "Mark As A Version selects an album with the same wide navigation-tree item as the split-release choice",
     "profile": null,
@@ -78698,6 +78773,81 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "enhancement-tab-providers"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "a language is found by its name, kept from translation and taken back on a PC in the dark theme",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "language-kept-from-translation-and-taken-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "a language is found by its name, kept from translation and taken back on a PC inside the library",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "language-kept-from-translation-and-taken-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "a language is found by its name, kept from translation and taken back on a phone in the light theme",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "language-kept-from-translation-and-taken-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "the list is used from the keyboard, and a name that is not there offers nothing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "choices-from-the-keyboard"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/titleLanguages.spec.js",
+    "case": "languages that could not be saved go back to what the server has, and the page says so",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unsaved-languages-go-back"
     ],
     "ownerApproval": "approved"
   },

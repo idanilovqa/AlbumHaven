@@ -140,6 +140,8 @@ class ResearchReply:
     uses: tuple[TokenUse, ...] = ()
     searches: int = 0
     answer: dict[str, object] | None = None
+    # The beginning of an answer cut off at its limit (``CUT``), for a question whose parts stand alone.
+    cut_text: str | None = None
     # Each page the provider itself opened, by address, with the text it read there.
     pages: dict[str, str] = field(default_factory=dict)
     # Each page that did not open for the provider, by address, with why.

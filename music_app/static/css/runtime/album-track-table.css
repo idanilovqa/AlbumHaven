@@ -242,6 +242,8 @@
 .album-track-table__title { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A covered track's original band after its title, dimmed: "(Ironvale cover)". */
 .album-track-table__cover-of { margin-left: 0.15em; color: var(--appearance-muted, var(--muted)); }
+/* A title's version note ("(Instrumental)", " - Live"), dimmed beside the song's name (album-track-table.js). */
+.album-track-table__title-note { color: var(--appearance-muted, var(--muted)); }
 /* A title's Latin form after the album details' "•" separator, dimmed (S7, 1A). */
 .album-track-table__transliteration { color: var(--appearance-muted, var(--muted)); }
 .album-track-table__transliteration > [aria-hidden="true"] { margin: 0 8px; }

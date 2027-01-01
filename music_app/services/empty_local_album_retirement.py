@@ -110,6 +110,10 @@ ALBUM_CHILD_TABLES = frozenset(
         # to while that one has no certain match. Each song's own sound (library.track_sounds) hangs on its track
         # and moves with it, so no song is asked again.
         "library.sound_lookups",
+        # When an album's recordings are next worked out (Delivery 5, 0560): moved tracks make their new album due.
+        "library.track_identity_albums",
+        # Former wishes for an album's identity tags (Delivery 5, 0561); nothing reads them since 0575, so none is carried.
+        "library.track_identity_tag_requests",
     }
 )
 

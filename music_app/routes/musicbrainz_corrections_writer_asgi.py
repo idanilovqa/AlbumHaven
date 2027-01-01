@@ -34,7 +34,8 @@ from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
 from music_app.services.musicbrainz_one_file import CUE_KIND, CUE_REPLACE_FIELD, SPLIT_KIND
 from music_app.services.musicbrainz_corrections_write import (
     BONUS_DISC_FIELD, TAG_FIELDS, TRACK_ORDER_KIND, AlbumNotWritable, album_folder_moves, album_updates, broken_files,
-    file_renames, folder_moves, row_identity, rows_left, with_joined_rows, written_identity)
+    file_renames, folder_moves, row_identity, rows_left, rows_written, with_joined_rows,
+    without_named_credits, written_identity)
 from music_app.services.app_logging import log_caught_off_event_loop
 from music_app.services.musicbrainz_file_steps import replaced_file
 from music_app.services.musicbrainz_history import (
@@ -795,6 +796,9 @@ class MusicBrainzCorrectionsWriter:
         for track, reason in stays:
             await run_in_threadpool(steps.keep_folder, library_id=int(album["library_id"]), album_key=album_key,
                                     track=track, reason=reason)
+        # Each written field read before and after the write, for its Undo from Log History.
+        before = await run_in_threadpool(read_fields, updates) if updates else {}
+        updates = without_named_credits(updates, before)
         if not updates and not cue and not broken and not bonus_items and not relocations and not one_file \
                 and not converting:
             return await failed(stays[0][1]) if stays else 0
@@ -803,11 +807,10 @@ class MusicBrainzCorrectionsWriter:
         # The tag rows a save left out of a file, each with why: they stay to be written.
         left: list[tuple[Mapping[str, object], str]] = []
         if updates:
-            # Each written field read before and after the write, for its Undo from Log History.
+            tag_rows = rows_written(album, tag_rows, updates)
             renamed = dict(renames)
             track_ids = {renamed.get(str(track["path"]), str(track["path"])): int(track["track_id"])
                          for track in album["tracks"] if track.get("path") and track.get("track_id") is not None}
-            before = await run_in_threadpool(read_fields, updates)
             renamed_steps: list[int] = []
             refused: list[str] = []
             unsaved: dict[str, str] = {}

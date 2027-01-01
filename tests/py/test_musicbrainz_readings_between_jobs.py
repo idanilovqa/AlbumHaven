@@ -90,6 +90,7 @@ def test_the_applications_worker_stores_them(monkeypatch):
         monkeypatch.setattr(getattr(worker_module, step), method, lambda _self, answer=result, **_kwargs: answer)
     for build in ("_loose_tracks_processor", "_untagged_folders_processor"):
         monkeypatch.setattr(worker_module, build, lambda *_args: None)
+    monkeypatch.setattr(worker_module, "track_identity_enabled", lambda _config: False)
     worker = worker_module.build_musicbrainz_enrichment_worker(
         config={"ALBUM_HAVEN_APP_DATABASE_URL": "postgresql://unused.invalid/none"})
     assert worker._processor.process_next(worker_id="w") == DONE

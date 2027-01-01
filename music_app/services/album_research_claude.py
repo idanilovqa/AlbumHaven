@@ -141,7 +141,7 @@ class ClaudeResearchProvider:
             message.content, [block for turn in messages if turn["role"] == "assistant" for block in turn["content"]])
         container = getattr(getattr(message, "container", None), "id", None)
         goes_on = (*messages, {"role": "assistant", "content": message.content}), container
-        outcome, answer, onward = UNUSABLE, None, None
+        outcome, answer, onward, cut_text = UNUSABLE, None, None, None
         if message.stop_reason == "pause_turn":
             outcome, onward = PAUSED, goes_on
         elif message.stop_reason == "refusal":
@@ -150,10 +150,11 @@ class ClaudeResearchProvider:
             texts = [block.text for block in message.content if block.type == "text"]
             answer = parsed_answer(texts[-1] if texts else None)  # One that was cut off may be whole all the same.
             outcome = ANSWERED if answer is not None else CUT if message.stop_reason == "max_tokens" else UNUSABLE
+            cut_text = texts[-1] if outcome == CUT and texts else None
             if self._first_sites(request) and not any(turn["role"] == "system" for turn in messages):
                 onward = goes_on
         return ResearchReply(outcome=outcome, model=message.model, uses=_uses(message, asked_model), searches=_searches(message),
-                             answer=answer, pages=pages, unread=unread, seen_urls=frozenset(seen), continuation=onward, steps=steps,
+                             answer=answer, cut_text=cut_text, pages=pages, unread=unread, seen_urls=frozenset(seen), continuation=onward, steps=steps,
                              conversation=goes_on if outcome == ANSWERED else None)
 
 

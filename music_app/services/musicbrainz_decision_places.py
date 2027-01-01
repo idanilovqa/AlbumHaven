@@ -13,6 +13,9 @@ from music_app.services.tracklist_sections import local_disc_number, untagged_di
 
 # A song's own tags whose value names it beside its place; a number is the place itself.
 SONG_FIELDS = ("title", "artist")
+# What belongs to the recording at a place, whose value in the file no compared track holds: its place alone names it.
+_RECORDING_FIELDS = ("recording_id", "work_id", "composer", "lyricist")
+_FOLLOWING = (*SONG_FIELDS, *_RECORDING_FIELDS)
 _REFUSED = ("undone", "skipped")
 
 
@@ -40,18 +43,19 @@ def _by_place(tracks: list[Mapping[str, object]],
 
 def _song_at(change: Mapping[str, object],
              placed: Mapping[tuple[int, int], list[Mapping[str, object]]]) -> int | None:
-    """The one track at the change's place that holds the very value it is made on; None with none or several."""
+    """The one track at the change's place that holds the very value it is made on (for a recording's own fields the one
+    track there); None with none or several."""
     holders = [int(track["track_id"]) for track in placed.get((int(change["disc_number"]), int(change["track_number"])), ())
-               if str(track.get(change["field"]) or "") == change["current_value"]]
+               if change["field"] in _RECORDING_FIELDS or str(track.get(change["field"]) or "") == change["current_value"]]
     return holders[0] if len(holders) == 1 else None
 
 
 def name_songs(rows: Iterable[dict[str, object]], tracks: Iterable[Mapping[str, object]]) -> None:
-    """Give each compared row of a song's title or artist its track (``song_track_id``), for a decision to keep."""
+    """Give each compared row of a song's title, artist or recording its track (``song_track_id``), for a decision to keep."""
     tracks = list(tracks)
     placed = _by_place(tracks, _places(tracks))
     for row in rows:
-        if row["field"] in SONG_FIELDS:
+        if row["field"] in _FOLLOWING:
             row["song_track_id"] = _song_at(row, placed)
 
 
@@ -67,9 +71,9 @@ def followed(decisions: Iterable[Mapping[str, object]],
     for decision in decisions:
         place = (int(decision["disc_number"]), int(decision["track_number"]))
         named = decision.get("local_track_id")
-        if decision["field"] in SONG_FIELDS and named is None:
+        if decision["field"] in _FOLLOWING and named is None:
             named = _song_at(decision, placed)
-        target = places.get(int(named), place) if decision["field"] in SONG_FIELDS and named is not None else place
+        target = places.get(int(named), place) if decision["field"] in _FOLLOWING and named is not None else place
         # A track that lost its number has no place to follow it to.
         target = target if target[1] else place
         if target != place or named != decision.get("local_track_id"):

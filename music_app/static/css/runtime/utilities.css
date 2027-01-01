@@ -2273,6 +2273,9 @@ details[open] > .utility-section-toggle--inline {
   overflow-wrap: anywhere;
 }
 
+.song-info { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.song-info > * { margin: 0; min-width: 0; }
+.song-info > .utility-section-heading:not(:first-child) { margin-top: 10px; }
 /* The parts every Problematic Files detail shares (runtime/problematic-detail-builders.js). */
 .utility-detail-evidence { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .utility-detail-evidence__label, .utility-detail-search__label, .utility-detail-looked-at__detail { color: var(--appearance-muted, var(--muted)); }
@@ -2286,6 +2289,12 @@ details[open] > .utility-section-toggle--inline {
 .utility-detail-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; }
 .utility-detail-looked-at ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
 .utility-detail-looked-at li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+/* A version's marks and length at the end of its row, and a title over its muted line. */
+.song-info__marks { display: inline-flex; align-items: center; gap: 8px; }
+.song-info__length { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+.utility-detail-stack { display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
+.song-info__line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }
+.song-info__label, .song-info__translation { color: var(--appearance-muted, var(--muted)); }
 /* The detail of an album matched with no release (runtime/unmatched-album-detail.js): its parts, evenly apart. */
 .utility-unmatched-album { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .utility-unmatched-album > * { margin: 0; }

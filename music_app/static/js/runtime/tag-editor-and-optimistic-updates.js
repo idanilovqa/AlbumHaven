@@ -2772,7 +2772,9 @@ function buildTrackModalHeaderHtml(album, { missing = false } = {}) {
     artistRomanized: albumDetailsRomanizedArtist(album),
     artistAlternatives: album.musicbrainz_release?.artist_alternative_names,
     album: album.display_title || album.display_name || album.name || 'Album',
-    alternativeTitles: album.musicbrainz_release?.alternative_titles,
+    // A machine's translation of the title (title_translations), where no release names another title.
+    alternativeTitles: album.musicbrainz_release?.alternative_titles?.length || !album.title_machine_translation
+      ? album.musicbrainz_release?.alternative_titles : [`${album.title_machine_translation} (machine translation)`],
     year: albumShownYear(album),
     releaseType: albumDetailsReleaseType(album),
     genres: album.musicbrainz_genres,
@@ -3414,11 +3416,11 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
     if (!answered || list.albumTrackSearchHighlightRender !== render || activeSearchHighlightQuery() !== query) return;
     list.querySelectorAll('.album-track-table__row').forEach((row) => {
       const title = row.querySelector('.album-track-table__title');
-      const titleText = albumTrackTitleText(title);
-      if (!titleText) return;
+      const shownTitle = albumTrackShownTitle(title);
+      if (!shownTitle) return;
       // Album Details marks the matching track, not the letters in its title (owner 2026-11-21).
       const shownArtist = title.querySelector('.album-track-table__secondary')?.textContent;
-      if (!searchMatchesTrackRow(titleText.textContent, shownArtist)) return;
+      if (!searchMatchesTrackRow(shownTitle, shownArtist)) return;
       row.classList.add('album-track-table__row--search-match');
       row.dataset.trackSearchMatch = 'true';
     });
@@ -3644,6 +3646,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
         // Its translation, from a Latin-titled edition of the same recordings; none beside a corrected title.
         titleTranslation: displayTitle === String(trackRow?.title || '').trim()
           ? String(trackRow?.title_translation || '').trim() : '',
+        titleTranslationByMachine: trackRow?.title_translation_machine === true,
         // The matched release's sub-section heading (S8); never a tag.
         section: track.display_local_only ? LOCAL_ONLY_SECTION
           : localOnly.has(track) ? '' : String(trackRow?.section || '').trim() || albumSection,
@@ -3703,7 +3706,6 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     albumProblem: problemLabels.length
       ? { reasons: problemLabels, trackPath: componentGroups.flatMap((group) => group.tracks || []).map((track) => track.path).find(Boolean) || '' }
       : null,
-
     multiDisc: discGroups.length > 1,
     perDiscLengths: hasNamedLaterDisc,
     totalLength: totalLength ?? (album?.total_duration_display || formatAlbumDuration(album?.total_duration_seconds)),

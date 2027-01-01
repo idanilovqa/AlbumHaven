@@ -45,7 +45,8 @@ EVENTS = {
 # A field as its change reads in the entry.
 _FIELD_LABELS = {"album": "Album", "edition": "Edition", "album_artist": "Album artist", "title": "Title", "artist": "Artist", "year": "Year",
                  "track_number": "Track number", "disc_number": "Disc number", "disc_total": "Disc total",
-                 "disc_subtitle": "Disc subtitle", "genre": "Genre", "edition": "Edition"}
+                 "disc_subtitle": "Disc subtitle", "genre": "Genre", "edition": "Edition",
+                 "recording_id": "MusicBrainz recording ID", "work_id": "MusicBrainz work ID"}
 _MAX_MESSAGE = 4000
 
 

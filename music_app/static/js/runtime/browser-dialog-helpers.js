@@ -20,6 +20,8 @@ function showAppFormDialog(options = {}) {
   const previousFocus = document.activeElement;
   const anchor = options.anchor;
   const anchoredPanel = anchor ? modal.querySelector('.confirm-modal-dialog') : null;
+  // options.expandable: a small reading widget with a control that gives it the whole screen, and back.
+  const expand = options.expandable ? get('expand') : null;
   const listeners = [];
   // The actions' size: medium, or small beside a surface whose own buttons are small (the Edits Queue's Split).
   const sizeActions = small => [cancel, submit, get('alternate')].forEach(button => {
@@ -42,7 +44,8 @@ function showAppFormDialog(options = {}) {
     listeners.forEach(([node, name, handler]) => node.removeEventListener(name, handler));
     options.onClose?.(content);
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
-    modal.classList?.remove('app-form-reading', 'app-form-wide', 'app-form-sheet'); submit.hidden = false;
+    modal.classList?.remove('app-form-reading', 'app-form-wide', 'app-form-sheet', 'app-form-widget', 'app-form-expanded'); submit.hidden = false;
+    if (expand) expand.hidden = true;
     submit.classList?.remove('ui-button--tonal'); submit.classList?.add('ui-button--primary'); sizeActions(false);
     const alternateButton = get('alternate'); if (alternateButton) { alternateButton.hidden = true; alternateButton.textContent = ''; }
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
@@ -120,10 +123,20 @@ function showAppFormDialog(options = {}) {
   if (alternate) listen(alternate, 'click', event => apply(event, options.onAlternate));
   const closeButton = get('close');
   if (closeButton) listen(closeButton, 'click', () => close(null));
+  if (expand) {
+    const setExpanded = expanded => {
+      modal.classList.toggle('app-form-expanded', expanded);
+      expand.setAttribute('aria-expanded', String(expanded));
+      expand.setAttribute('aria-label', expanded ? 'Show as a small window' : 'Show full screen');
+    };
+    modal.classList.add('app-form-widget');
+    expand.hidden = false; setExpanded(false);
+    listen(expand, 'click', () => setExpanded(!modal.classList.contains('app-form-expanded')));
+  }
   listen(modal, 'keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(null); return; }
     if (event.key !== 'Tab') return;
-    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit, alternate].filter(node => node && !node.disabled && !node.hidden);
+    const controls = [expand, get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, alternate, submit].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }

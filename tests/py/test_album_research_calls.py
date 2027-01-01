@@ -303,14 +303,14 @@ def test_a_dearer_provider_that_takes_over_neither_ends_the_run_nor_loses_what_t
     assert nothing.value.refused and ledger.may_end == [True, False]
 
 
-@pytest.mark.parametrize("ending", [reply(outcome=CUT), ProviderError("cut_off", billed=True)])
-def test_an_answer_cut_off_at_its_limit_counts_as_asked_for_good(ending):
+@pytest.mark.parametrize("ending, text", [(reply(outcome=CUT, cut_text='{"a": 1'), '{"a": 1'), (ProviderError("cut_off", billed=True), None)])
+def test_an_answer_cut_off_at_its_limit_counts_as_asked_for_good_and_hands_on_its_beginning(ending, text):
     calls, ledger = _calls(FakeProvider(ending))
 
     with pytest.raises(NoAnswer) as nothing:
         calls.ask_providers(REQUEST)
 
-    assert nothing.value.final and len(ledger.settled) == 1
+    assert nothing.value.final and nothing.value.cut_text == text and len(ledger.settled) == 1
 
 
 def test_a_turn_that_never_ends_is_given_up():

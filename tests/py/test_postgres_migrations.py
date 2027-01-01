@@ -484,7 +484,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
     # Owner rule (2026-11-10): numbers may be applied out of order and may leave gaps,
     # but no two migrations ever share a number.
     assert len(set(migration_numbers)) == len(migration_numbers)
-    assert migration_names[-436:] == [
+    assert migration_names[-452:] == [
         "0041_create_local_album_cover_candidate_snapshots.sql",
         "0042_track_distinct_cover_improvement_alerts.sql",
         "0043_create_local_track_waveform_peaks.sql",
@@ -848,6 +848,22 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0547_look_again_for_albums_discogs_did_not_match.sql",
         "0548_compare_again_once_a_discogs_match_has_the_files_titles.sql",
         "0549_show_a_closest_discogs_edition_only_by_its_songs.sql",
+        "0560_create_musicbrainz_recordings_and_works.sql",
+        "0561_propose_track_identity_tags.sql",
+        "0562_follow_corrected_titles_in_track_identity.sql",
+        "0563_keep_the_songs_inside_one_file.sql",
+        "0564_list_unclear_recordings_in_problematic_files.sql",
+        "0565_grant_track_identity_tables_by_name.sql",
+        "0566_keep_machine_translations_of_titles.sql",
+        "0567_name_three_more_reasons_a_track_has_no_recording.sql",
+        "0568_list_three_more_unclear_recordings_in_problematic_files.sql",
+        "0569_mark_an_album_when_a_tracks_artist_tag_changes.sql",
+        "0570_store_the_isrcs_of_release_tracks.sql",
+        "0571_leave_languages_out_of_title_translations.sql",
+        "0573_keep_the_year_and_kind_of_related_recordings.sql",
+        "0574_drop_the_track_identity_marks_of_a_removed_album.sql",
+        "0575_apply_track_identity_tags_by_themselves.sql",
+        "0576_match_changed_track_identities_without_comparing_each_with_each.sql",
         "0726_look_further_for_albums_discogs_cannot_prove.sql",
         "0727_compare_a_discogs_release_read_again.sql",
         "0728_keep_a_cover_hint_with_an_answer.sql",

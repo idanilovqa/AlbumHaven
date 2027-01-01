@@ -750,6 +750,66 @@ test('a partial album is listed as missing tracks: the partial-copy label is gon
     problem_reasons: ['MBID: Local album holds fewer tracks than every MusicBrainz edition'] }), '');
 });
 
+test('tracks with an unclear recording are listed with why, and each opens its Song info to name the recording', () => {
+  const { context } = loadContext();
+  const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Recordings unclear'], musicbrainz_unclear_recordings: {
+    album_key: 'k1', release_mbid: 'r1', musicbrainz_url: 'https://musicbrainz.org/release/r1',
+    tracks: [{ track_id: 31, disc: 1, position: 2, title: 'Paper <Boats>', reason: 'length_conflict' },
+      { track_id: 32, disc: 1, position: 2, title: 'Low Tide', reason: 'position_unclear' },
+      { track_id: 33, disc: 1, position: 3, title: 'Night Ferry', reason: 'credit_conflict' },
+      { track_id: 34, disc: 1, position: 4, title: 'Tin Roof', reason: 'recording_missing' },
+      { track_id: 35, disc: 1, position: 5, title: 'Salt Road', reason: 'provider_exhausted' }] } });
+  // The shared button, as a text link.
+  assert.match(html, /<button[^>]*class="[^"]*ui-button[^"]*ui-text-link[^"]*"[^>]*data-open-song-info="31"[^>]*>(<span[^>]*>)?Paper &lt;Boats&gt;</);
+  assert.match(html, /data-open-song-info="32"[^>]*>(<span[^>]*>)?Low Tide</);
+  assert.match(html, /MusicBrainz has another length at this place/);
+  assert.match(html, /Its place on the edition is unclear/);
+  assert.match(html, /MusicBrainz has another artist at this place/);
+  assert.match(html, /The edition has no recording at this place/);
+  assert.match(html, /MusicBrainz did not answer in several attempts/);
+  assert.match(html, /The recording of these tracks is not known\./);
+});
+
+test('the unclear-recordings table says what is proposed per row: a title where lengths agree in place, a place where they show another order', () => {
+  const { context } = loadContext();
+  const cells = (html) => html.split('<span class="utility-detail-evidence')[0].split('<details')[0].match(/<div role="row" class="compact-data-table-row[\s\S]*?(?=<div role="row"|$)/g)
+    .map((row) => row.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+  const detail = (finding, tracks) => context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Recordings unclear'],
+    musicbrainz_unclear_recordings: { album_key: 'k1', release_mbid: 'r1', musicbrainz_url: 'https://musicbrainz.org/release/r1', finding, tracks } });
+  const words = (html) => html.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const renamed = detail('rename', [
+    { track_id: 31, disc: 1, position: 1, title: 'Paper Boats', reason: 'title_conflict', seconds: 200, release_title: 'Low <Tide>', release_seconds: 201,
+      proposed: { field: 'title', old: 'Paper Boats', new: 'Low <Tide>' } },
+    { track_id: 32, disc: 1, position: 2, title: 'night ferry', reason: 'title_conflict', seconds: 250, release_title: 'Night Ferry', release_seconds: 250 }]);
+  assert.match(renamed, /Same lengths in place; MusicBrainz has other titles for these tracks\./);
+  assert.match(renamed, /#[\s\S]*Your track[\s\S]*On MusicBrainz[\s\S]*Length[\s\S]*Proposed/);
+  const [first, second] = cells(renamed);
+  assert.match(first, /^1 Paper Boats Low &lt;Tide&gt; 3:20 Track title: Paper Boats \u2192 Low &lt;Tide&gt;$/);
+  // Titles that agree are not marked, and a row with nothing proposed says why it is listed.
+  assert.match(second, /^2 night ferry Night Ferry 4:10 MusicBrainz has another title at this place$/);
+  assert.equal((renamed.match(/alert-label--warning/g) || []).length, 1, 'only the differing title; lengths within two seconds agree');
+  // A phone stacks it as it does every other table.
+  assert.match(renamed, /data-cdt-mobile="stack"/);
+  // What the finding rests on, and what the tracks were compared with.
+  assert.match(words(renamed), /Evidence All 2 lengths What was looked at \(1\) .*The album\u2019s MusicBrainz release 2 tracks compared$/);
+  assert.match(renamed, /href="https:\/\/musicbrainz\.org\/release\/r1"/);
+  const reordered = detail('reorder', [
+    { track_id: 31, disc: 1, position: 3, title: 'Paper Boats', reason: 'length_conflict', seconds: 300, release_title: 'Paper Boats', release_seconds: 200,
+      proposed: { field: 'position', old: 3, new: 5 } }]);
+  assert.match(reordered, /The lengths show these files stand in another order than the release\./);
+  assert.match(cells(reordered)[0], /^3 Paper Boats Paper Boats 5:00 3:20 Position: 3 \u2192 5$/);
+  assert.doesNotMatch(reordered, /Track title:/);
+  assert.match(reordered, /data-open-song-info="31"/);
+  // Another length, and another artist: both sides are named, never only that they differ.
+  const [length, artist] = cells(detail(null, [
+    { track_id: 31, disc: 1, position: 1, title: 'Paper Boats', reason: 'length_conflict', seconds: 300, release_title: 'Paper Boats', release_seconds: 200 },
+    { track_id: 32, disc: 1, position: 2, title: 'Track 02', reason: 'credit_conflict', seconds: 250, release_title: 'Night Ferry', release_seconds: 250,
+      artist: 'Paper Kites <Club>', release_artist: 'Amberline' }]));
+  assert.match(length, /^1 Paper Boats Paper Boats 5:00 3:20 MusicBrainz has another length at this place$/);
+  assert.doesNotMatch(detail(null, [{ track_id: 31, disc: 1, position: 1, title: 'Paper Boats', reason: 'title_conflict' }]), /Evidence/, 'nothing found, nothing it rests on');
+  assert.match(artist, /^2 Track 02 Night Ferry 4:10 Artist on MusicBrainz: Amberline; in your file: Paper Kites &lt;Club&gt;$/);
+});
+
 test('MusicBrainz labels are red for a problem and yellow for a suggestion or a MusicBrainz-side gap, wherever they show', () => {
   const { context } = loadContext();
   const red = ['MBID: Missing tracks', 'MBID: Missing CD', 'MBID: Extra local tracks',
@@ -757,7 +817,8 @@ test('MusicBrainz labels are red for a problem and yellow for a suggestion or a 
   const yellow = ['MBID: Tracks need combining', 'MBID: Remote info update needed', 'MBID: Artist undecided',
     'MBID: Rare edition', 'File split suggested',
     "Track from a release you don't have", 'MBID: Bonus disc of another album', 'MBID: Edition split across albums',
-    'MBID: Lengths differ slightly', 'Discogs: Missing the album', 'Discogs: Missing the edition'];
+    'MBID: Lengths differ slightly', 'Discogs: Missing the album', 'Discogs: Missing the edition',
+    'MBID: Recordings unclear'];
   const colour = (html, text) => html.match(new RegExp(`alert-label--(\\w+)"[^>]*>${context.escapeHtml(text)}<`))?.[1];
   // In the album's MusicBrainz label row.
   const row = context.buildMusicBrainzLabelRowHtml({ problem_reasons: [...red, ...yellow],

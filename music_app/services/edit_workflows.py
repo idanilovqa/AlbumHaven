@@ -18,7 +18,7 @@ from music_app.services.edit_tag_timings import EditTagTimingRecorder, collect_p
 from music_app.services.edited_songs import check_edited_songs, file_number
 from music_app.services.file_write_access import HELD_BY_ANOTHER_PROGRAM, windows_open_error
 from music_app.services.media_write_reservations import REPLACED_ERROR, MediaFileChanged
-from music_app.services.metadata import TagVerificationError
+from music_app.services.metadata import FILE_ONLY_TAG_FIELDS, TagVerificationError, read_editable_tag_values
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
 from music_app.services.tag_edit_intents_postgres import DuplicateTagEditRequest
 from music_app.services.tag_edit_left_alone import (
@@ -277,6 +277,7 @@ _ALLOWED_TAG_EDIT_FIELDS = {
     "album_rating",
     "exception_type",
     "custom_collection_name",
+    *FILE_ONLY_TAG_FIELDS,
 }
 
 
@@ -291,6 +292,19 @@ def _request_loaded_entries(file_cache: Mapping[str, JsonDict]) -> FileCache:
     for overlay in reversed(overlays):
         loaded.update(overlay)
     return loaded
+
+
+def _with_file_only_values(file_cache: Mapping[str, JsonDict], updates: Mapping[str, object]) -> Mapping[str, JsonDict]:
+    """The cache with, for each edited file, the present values of the tags only the file holds
+    (FILE_ONLY_TAG_FIELDS): a failed or undone save puts them back."""
+    read: FileCache = {}
+    for raw_path, edits in updates.items():
+        path = str(raw_path or "")
+        fields = FILE_ONLY_TAG_FIELDS.intersection(edits) if isinstance(edits, dict) else set()
+        entry = file_cache.get(path) if fields else None
+        if isinstance(entry, dict):
+            read[path] = {**entry, **read_editable_tag_values(Path(path), set(fields))}
+    return ChainMap(read, file_cache) if read else file_cache
 
 
 def _album_log_context(album: JsonDict) -> dict[str, object]:
@@ -1015,6 +1029,11 @@ def _handle_edit_tags_request_after_reservation(
         except (ValueError, OSError, RuntimeError):
             return {"ok": False, "error": "Suggestions changed or could not be verified. Refresh and try again.", "proposal_status": "stale"}, 409
     file_cache = st.get("file_cache", {}) or {}
+    try:
+        file_cache = _with_file_only_values(file_cache, updates)
+    except (OSError, RuntimeError):
+        # Without its old value, a tag could not be put back.
+        return {"ok": False, "error": "The files' present tags could not be read, so nothing was saved."}, 409
     # Only the edited tracks' entries change; the library cache is never copied.
     updated_entries: FileCache = {}
     updated_file_cache = ChainMap(updated_entries, file_cache)

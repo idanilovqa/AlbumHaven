@@ -22,7 +22,9 @@ from music_app.services.musicbrainz_one_file import FIELDS as ONE_FILE_FIELDS
 # A correction row's field as the Edit Tags field it writes.
 TAG_FIELDS = {"album": "album", "edition": "edition", "album_artist": "album_artist", "title": "title", "artist": "artist",
               "year": "year", "track_number": "track_number", "disc_number": "disc_number",
-              "disc_total": "total_discs", "disc_subtitle": "disc_subtitle"}
+              "disc_total": "total_discs", "disc_subtitle": "disc_subtitle",
+              "recording_id": "musicbrainz_recording_id", "work_id": "musicbrainz_work_id",
+              "composer": "composer", "lyricist": "lyricist"}
 # An edition leaves the title only for the edition tag.
 _TITLE_FIELDS = ("album", "edition")
 # An album's track order is one change, whichever fields its rows change: never written in part.
@@ -136,6 +138,24 @@ def album_updates(album: Mapping[str, object], picked: Iterable[Mapping[str, obj
                     raise AlbumNotWritable(f"Two changes write different values to one track's {written}.")
                 tags[written] = row["proposed_value"]
     return updates, len(rows)
+
+
+def without_named_credits(updates: Mapping[str, Mapping[str, object]],
+                          held: Mapping[str, Mapping[str, str]]) -> dict[str, dict[str, object]]:
+    """``updates`` without a composer or lyricist where the file names one by now (``held``: its tags as they are before
+    the write): a credit only ever fills an empty tag, and the comparison may be older than the file."""
+    kept = {path: {field: value for field, value in fields.items()
+                   if field not in ("composer", "lyricist") or not held.get(path, {}).get(field)}
+            for path, fields in updates.items()}
+    return {path: fields for path, fields in kept.items() if fields}
+
+
+def rows_written(album: Mapping[str, object], rows: Iterable[Mapping[str, object]],
+                 updates: Mapping[str, Mapping[str, object]]) -> list[Mapping[str, object]]:
+    """``rows`` without a composer or lyricist that ``without_named_credits`` left out of ``updates``: Log History and its
+    Undo name only what is written."""
+    return [row for row in rows if row["field"] not in ("composer", "lyricist") or any(
+        row["field"] in updates.get(path, {}) for path in album_updates(album, [row], cue={})[0])]
 
 
 def rows_left(album: Mapping[str, object], rows: Iterable[Mapping[str, object]],

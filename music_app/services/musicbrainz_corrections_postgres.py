@@ -37,8 +37,8 @@ from music_app.services.musicbrainz_corrections_search import (
     FILL_REASON as SEARCH_FILL_REASON, SEARCH_EXAMINED_LIMIT, TITLE_FIELDS, contains_indexed, contains_patterns, fill_search_texts, joined_kinds,
     row_search_text, shared_values, unopened_fills)
 from music_app.services.musicbrainz_correction_kinds import (
-    ALBUM_FOLDER_FILES, ALBUM_OWN_FIELDS, DISC_MISSING_GROUP, PERFECT_MATCH_AUTO_KINDS, RESEARCH_RELEASE_FIELD,
-    RESEARCH_RELEASE_KIND, SOUND_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
+    ALBUM_FOLDER_FILES, ALBUM_OWN_FIELDS, DISC_MISSING_GROUP, IDENTITY_PAGES, PERFECT_MATCH_AUTO_KINDS, RESEARCH_RELEASE_FIELD,
+    RESEARCH_RELEASE_KIND, SOUND_KIND, TRACK_IDENTITY_KIND, WHOLE_ALBUM_GROUP, compare_album, credited_album_artist, mark_foreign_folders,
     mark_other_albums_folders, numbers_parts_bare)
 from music_app.services.musicbrainz_one_file import (
     CUE_EXISTS, CUE_FIELD, CUE_KIND, CUE_REPLACE_FIELD, CUE_STEP, NOT_LEFT_BEHIND_SQL, SEVERAL_FILES_SIGNAL,
@@ -754,7 +754,8 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              (select string_agg(concat_ws(E'\\x1e', proposal.field, proposal.disc_number, proposal.track_number,
                                           proposal.current_value, proposal.proposed_value, proposal.kind,
                                           -- Null unless set, so the signatures stored before 0414 hold.
-                                          case when proposal.extra then 'extra' end), E'\\x1d'
+                                          case when proposal.extra then 'extra' end,
+                                          case when proposal.chosen then 'chosen' end), E'\\x1d'
                                 order by proposal.field, proposal.disc_number, proposal.track_number)
               {_COMPARED_PROPOSALS}),
              -- Both null unless the album is a bonus disc or has one, so other signatures hold.
@@ -908,7 +909,8 @@ _COMPARE_SQL = f"""
            coalesce((select json_agg(json_build_object(
                        'field', proposal.field, 'disc_number', proposal.disc_number,
                        'track_number', proposal.track_number, 'current_value', proposal.current_value,
-                       'proposed_value', proposal.proposed_value, 'kind', proposal.kind, 'extra', proposal.extra))
+                       'proposed_value', proposal.proposed_value, 'kind', proposal.kind, 'extra', proposal.extra,
+                       'chosen', proposal.chosen))
               {_COMPARED_PROPOSALS}), '[]'::json) as proposals,
            {_BONUS_DISCS_SQL} as bonus_discs, coalesce({_BONUS_DISC_WAITING_SQL}, false) as bonus_disc_waiting,
            coalesce({_BESIDE_MAIN_ALBUM_SQL}, false) as beside_main_album,
@@ -1906,13 +1908,15 @@ _AUTO_SUBMIT_SQL = _active_library_cte() + """
     join library.libraries on libraries.id = active_library.library_id
     left join ops.musicbrainz_correction_settings settings on settings.library_id = active_library.library_id;
 """
+# How many changes end a page of a kind.
+_PAGE_ROWS_SQL = f"%(rows)s * case when page.kind = '{TRACK_IDENTITY_KIND}' then {IDENTITY_PAGES} else 1 end"
 # A page is two reads: each kind's albums from the page index, after the previous page's last, then only
-# those albums' rows (by the album index). A page ends at about %(rows)s rows: an album is kept while the
+# those albums' rows (by the album index). A page ends at about %(rows)s rows (_PAGE_ROWS_SQL): an album is kept while the
 # rows before it number fewer (so the first album always is), with its stored row count. Read through an
 # album (%(through)s, by its key in the same index), each album also says whether that one sorts after it.
 # An album is listed by its group leaving last (0768); an earlier one's rows add to its page, not to its count here.
-_KIND_PAGE_ALBUMS_SQL = _active_library_cte() + """
-    select page.kind, page.album_key, page.sort_title, page.running - page.row_count < %(rows)s as kept,
+_KIND_PAGE_ALBUMS_SQL = _active_library_cte() + f"""
+    select page.kind, page.album_key, page.sort_title, page.running - page.row_count < {_PAGE_ROWS_SQL} as kept,
            exists (select 1 from library.local_album_musicbrainz_correction_groups target
                    where target.library_id = (select library_id from active_library)
                      and target.album_key = %(through)s and target.section = %(section)s
@@ -1974,7 +1978,7 @@ _FILTERED_PAGE_ALBUMS_SQL = _active_library_cte() + f"""
              row_number() over (partition by kind order by sort_title, album_key) as place
       from found
     )
-    select page.kind, page.album_key, page.sort_title, page.running - page.row_count < %(rows)s as kept,
+    select page.kind, page.album_key, page.sort_title, page.running - page.row_count < {_PAGE_ROWS_SQL} as kept,
            false as before_through
     from page where page.place <= %(limit)s
     order by page.kind, page.sort_title, page.album_key;

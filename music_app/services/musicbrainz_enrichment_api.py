@@ -9,6 +9,8 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     MusicBrainzEnrichmentPostgresRepository,
 )
 from music_app.services.musicbrainz_lookup_queue_postgres import MusicBrainzLookupQueuePostgresRepository
+from music_app.services.track_identity_postgres import TrackIdentityPostgresRepository
+from music_app.services.track_identity_worker import track_identity_enabled
 
 
 class MusicBrainzProviderUnavailable(RuntimeError):
@@ -30,10 +32,12 @@ class MusicBrainzEnrichmentApiService:
         gallery_artist_names: Callable[[list[str]], Mapping[str, str]] | None = None,
         now: Callable[[], datetime] | None = None,
         lookups=None,
+        track_identities=None,
     ) -> None:
         self._repository = repository
         self._client = client
         self._lookups = lookups
+        self._track_identities = track_identities
         self._gallery_artist_names = gallery_artist_names
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._scheduler = MusicBrainzEnrichmentScheduler(repository, now=self._now)
@@ -80,7 +84,10 @@ class MusicBrainzEnrichmentApiService:
 
     def request_artist_sync(self, *, reason: str) -> dict[str, object] | None:
         """Starts the owner's sync (a background batch enqueues the artists); its progress."""
-        return self._repository.request_artist_sync(reason=reason, observed_at=self._now())
+        observed_at = self._now()
+        if self._track_identities is not None:
+            self._track_identities.request_stale(now=observed_at)
+        return self._repository.request_artist_sync(reason=reason, observed_at=observed_at)
 
     def read_artist_sync(self) -> dict[str, object]:
         return self._repository.read_artist_sync()
@@ -188,4 +195,5 @@ def build_musicbrainz_enrichment_api_service(config: Mapping[str, object]) -> Mu
         ),
         gallery_artist_names=PostgresLibraryBrowseRepository(config).canonical_gallery_artist_names,
         lookups=MusicBrainzLookupQueuePostgresRepository(config),
+        track_identities=TrackIdentityPostgresRepository(config) if track_identity_enabled(config) else None,
     )

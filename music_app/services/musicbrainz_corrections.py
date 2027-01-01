@@ -42,7 +42,9 @@ _FIELD_LABELS = {"album": "Album title", "edition": "Edition", "album_artist": "
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",
                  "year": "Year", "disc_subtitle": "disc name", "file": "file", "folder": "folder",
                  "cue": "CUE sheet", "cue_replace": "replace CUE sheet", "split": "file", "convert": "files",
-                 "bonus_disc": "bonus disc", "release": "release"}
+                 "bonus_disc": "bonus disc", "release": "release",
+                 "recording_id": "MusicBrainz recording ID", "work_id": "MusicBrainz work ID", "composer": "composer",
+                 "lyricist": "lyricist"}
 
 
 def label_rows(rows: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:

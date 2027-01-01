@@ -259,7 +259,7 @@ test('FTC-MBTW-004 a rename to a title the band has nowhere that also leaves Mus
       `No MusicBrainz or Discogs release of ${ARTIST} is titled “${wanted}”.`);
     await expect(editor.newAlbumDiffers).toHaveText([`Album: MusicBrainz: ${ALBUM} → ${wanted}`]);
     await expect(editor.newAlbumSuggestions.filter({ hasText: known })).toHaveCount(1);
-    await expect(editor.newAlbumActions.filter({ visible: true })).toHaveText(['No', 'Save anyway', 'Save anyway & Unlink']);
+    await expect(editor.newAlbumActions.filter({ visible: true })).toHaveText(['No', 'Save anyway & Unlink', 'Save anyway']);
     await expect(editor.musicbrainzConfirmDialog).toBeHidden();
   });
 
@@ -274,7 +274,7 @@ test('FTC-MBTW-004 a rename to a title the band has nowhere that also leaves Mus
     await editor.applyButton.click();
     await expect(editor.newAlbumDialog).toBeVisible();
     await editor.newAlbumSuggestions.filter({ hasText: known }).click();
-    await expect(editor.newAlbumActions.filter({ visible: true })).toHaveText(['No', 'Save', 'Save anyway & Unlink']);
+    await expect(editor.newAlbumActions.filter({ visible: true })).toHaveText(['No', 'Save anyway & Unlink', 'Save']);
     await tagEditorActions.applyAndWaitForSavedFiles({
       alreadyApplied: true,
       confirmButton: editor.newAlbumOverlay.getByRole('button', { name: 'Save', exact: true }),

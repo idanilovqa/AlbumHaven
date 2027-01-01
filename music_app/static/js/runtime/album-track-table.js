@@ -86,7 +86,7 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
     className: `album-track-table__play-icon ui-icon--${iconName}`,
   });
   const source = playerTrackSource({ path: trackPath, mediaRef, cueSegmentRef });
-  return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
+  return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}"${fileFormat ? ` data-track-format="${escapeHtml(fileFormat)}"` : ''}${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}"${coverRef ? ` data-track-cover="${escapeHtml(coverRef)}"` : ''} data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
 // A credit line's featured artists, underlined on the dimmed line (album-track-table.css): the names after "feat."
@@ -120,13 +120,46 @@ function buildAlbumTrackCreditHtml(credit, parts = null) {
   const named = Array.isArray(parts) ? parts.filter((part) => part?.name) : [];
   const linked = named.length > 0 && typeof buildCreditPartsHtml === 'function' && typeof ButtonComponent !== 'undefined';
   const text = linked ? buildAlbumTrackCreditPartsHtml(named) : markAlbumTrackCreditGuests(escapeHtml(credit));
-  return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${text}</span></span>`;
+  // A cut line names itself in the app's HoverLabel (hover-label.js), never the browser's tooltip.
+  return `<span class="album-track-table__secondary" data-hover-label="${escapeHtml(credit)}"><span>${text}</span></span>`;
 }
 
 // A title no tag reader could read (empty, or question marks alone) shows as "[unknown]".
 function albumTrackDisplayTitle(title) {
   const text = String(title || '').trim();
   return /^\?*$/.test(text) ? '[unknown]' : text;
+}
+
+// A title's version notes at its end ("(Instrumental)", "[2011 Remaster]", " - Live") are drawn dimmed; the song's
+// name is not. The words are the matcher's version words (track_identity.py); a bracket is a note only in one of
+// the shapes below, and any other bracket is part of the name ("(Confession Of A King)", "(Live and Let Die)").
+const ALBUM_TRACK_VERSION_WORDS = ['live', 'demo', 'instrumental', 'acoustic', 'unplugged', 'karaoke', 'a ?cappella', 'mono', 'stereo',
+  'rehearsal', 'outtake', 'alternate', 'bonus', 'remaster(?:ed)?', 'remix', 'mix', 'edit', 'version', 'session', 'feat', 'featuring', 'ft', 'take \\d+'];
+const ALBUM_TRACK_VERSION_NOTE = (() => {
+  const alone = 'live|demo|instrumental|acoustic|unplugged|karaoke|a ?cappella|mono|stereo|rehearsal|outtake|alternate|bonus|remaster(?:ed)?|remix|session';
+  const last = 'version|mix|remix|edit|remaster(?:ed)?|demo|session';
+  // "(Radio Edit)" and "(Extended Version)" are notes; a phrase is not ("(In the Mix)").
+  const words = 'the|a|an|in|of|to|and|for|on|my|your|our|i|you|we|it|is|this|that|no|not';
+  return new RegExp(`^(?:(?:${alone})(?: (?:version|mix|edit|take|track))?(?: \\d{4})?|(?:\\d{4} )?(?:${last})(?: \\d{4})?`
+    + `|live (?:at|in|from|on) .+|(?:feat|featuring|ft)\\.? .+|take \\d+|(?!(?:.* )?(?:${words}) )(?:\\S+ ){1,3}(?:${last})(?: \\d{4})?)$`, 'i');
+})();
+
+function albumTrackTitleParts(title) {
+  const text = albumTrackDisplayTitle(title);
+  let end = text.length;
+  for (;;) {
+    const head = text.slice(0, end);
+    const note = head.match(/\s*[(\[]([^()\[\]]*)[)\]]$/) || head.match(/\s+[-–—]\s+([^-–—()\[\]]*)$/);
+    if (!note || !note.index || !ALBUM_TRACK_VERSION_NOTE.test(note[1].trim())) break;
+    end = note.index;
+  }
+  return { name: text.slice(0, end), note: text.slice(end) };
+}
+
+// One string for readers and copying: the note follows the name with nothing between them.
+function albumTrackTitleHtml(title) {
+  const { name, note } = albumTrackTitleParts(title);
+  return `${escapeHtml(name)}${note ? `<span class="album-track-table__title-note">${escapeHtml(note)}</span>` : ''}`;
 }
 
 // The title's own text node: the first child, or the text of the line it shares with a badge.
@@ -142,6 +175,30 @@ function buildAlbumTrackCoverHtml(band) {
   return name ? `<span class="album-track-table__cover-of"> (${escapeHtml(name)} cover)</span>` : '';
 }
 
+function albumTrackTitleNote(titleText) {
+  const next = titleText?.nextSibling;
+  return next?.classList?.contains?.('album-track-table__title-note') ? next : null;
+}
+
+// The whole title a row shows, its dimmed note included.
+function albumTrackShownTitle(title) {
+  const titleText = albumTrackTitleText(title);
+  return titleText ? `${titleText.nodeValue}${albumTrackTitleNote(titleText)?.textContent || ''}` : '';
+}
+
+function writeAlbumTrackTitle(titleText, title) {
+  const { name, note } = albumTrackTitleParts(title);
+  const shown = albumTrackTitleNote(titleText);
+  titleText.nodeValue = name;
+  const labelled = titleText.parentNode?.closest?.('[data-hover-label]');
+  if (labelled?.getAttribute('data-hover-label')) labelled.setAttribute('data-hover-label', `${name}${note}`);
+  if (!note) return void shown?.remove();
+  const span = shown || document.createElement('span');
+  span.className = 'album-track-table__title-note';
+  span.textContent = note;
+  if (!shown) titleText.parentNode.insertBefore(span, titleText.nextSibling);
+}
+
 // Track rows (display titles and credits) that arrive after a gallery copy rendered the table are
 // written into the rendered rows, so every row keeps its element, order and place (a compact row's
 // credit shares its Play button's height; album-track-table.css). A row without a title keeps the shown one.
@@ -154,12 +211,13 @@ function applyAlbumTrackRows(root, trackRows) {
     const title = row.querySelector('.album-track-table__title');
     if (!trackRow || !title || title.querySelector('.album-track-table__secondary')) continue;
     const titleText = albumTrackTitleText(title);
-    if (trackRow.title != null && titleText) titleText.nodeValue = albumTrackDisplayTitle(trackRow.title);
-    // Right after the title text, before its Latin form.
+    if (trackRow.title != null && titleText) writeAlbumTrackTitle(titleText, trackRow.title);
+    // Right after the title text and its version note, before its Latin form.
     if (trackRow.cover_of_artist && !title.querySelector('.album-track-table__cover-of')) {
       const coverHtml = buildAlbumTrackCoverHtml(trackRow.cover_of_artist);
       const line = title.querySelector('.album-track-table__title-line');
-      const next = line ? line.nextElementSibling : titleText?.nextElementSibling || (titleText ? null : title.firstElementChild);
+      const note = albumTrackTitleNote(titleText);
+      const next = line ? line.nextElementSibling : note ? note.nextElementSibling : titleText?.nextElementSibling || (titleText ? null : title.firstElementChild);
       if (next) next.insertAdjacentHTML('beforebegin', coverHtml);
       else title.insertAdjacentHTML('beforeend', coverHtml);
       row.classList.add('album-track-table__row--covered');
@@ -206,8 +264,10 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   // apart from the credit line.
   const translation = String(track.titleTranslation || '').trim();
   if (translation) classes.push('album-track-table__row--translated');
+  // A machine's translation (title_translations) says so; one from an edition or from MusicBrainz does not.
+  const byMachine = translation && track.titleTranslationByMachine === true;
   const translationHtml = translation
-    ? `<span class="album-track-table__translation">${escapeHtml(translation)}</span>` : '';
+    ? `<span class="album-track-table__translation" data-hover-label${byMachine ? ' data-machine-translation' : ''}>${escapeHtml(translation)}${byMachine ? ' (machine translation)' : ''}</span>` : '';
   const latinHtml = latin
     ? `<span class="album-track-table__transliteration" data-latin-language="${escapeHtml(track.titleTransliterationLanguage || '')}"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
     : '';
@@ -220,13 +280,15 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     : '';
   // The badge shares the title's own line; a long title ellipsizes before it (albumTrackTitleText reads the title
   // inside it).
-  const titleText = escapeHtml(albumTrackDisplayTitle(track.title));
+  const titleText = albumTrackTitleHtml(track.title);
   const titleLineHtml = localOnlyHtml
-    ? `<span class="album-track-table__title-line"><span class="album-track-table__title-text">${titleText}</span>${localOnlyHtml}</span>`
+    ? `<span class="album-track-table__title-line"><span class="album-track-table__title-text" data-hover-label>${titleText}</span>${localOnlyHtml}</span>`
     : titleText;
   // titlePrefix (e.g. "Artist / ") is drawn before the title without becoming part of the title text.
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${coverHtml}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+  // The title's own box is the cut one unless a badge shares its line; its label is the title alone, not the lines under it.
+  const titleLabel = localOnlyHtml ? '' : ` data-hover-label="${escapeHtml(albumTrackDisplayTitle(track.title))}"`;
+  const titleHtml = `<span class="album-track-table__title"${titleLabel}${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${coverHtml}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
   // The reasons arrive with Album Details, so hovering never loads Problematic Files.

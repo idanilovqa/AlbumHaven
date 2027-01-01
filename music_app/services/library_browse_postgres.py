@@ -111,6 +111,14 @@ from music_app.services.non_album_view_payloads import (
 )
 from music_app.services import musicbrainz_problem_labels, problematic_index
 from music_app.services.runtime_shutdown import create_daemon_executor
+from music_app.services.track_songs_postgres import (
+    ALBUM_MACHINE_TITLE_COLUMN,
+    TITLE_LANGUAGES_COLUMN,
+    ALBUM_SONGS_COLUMN,
+    ALBUM_TRACKS_CTE,
+    apply_english_titles,
+    with_work_sections,
+)
 from music_app.services.track_transliteration import latin_search_key
 from music_app.services.tracklist_sections import local_disc_number, repeats_track_number, untagged_disc
 from music_app.services.utility_rule_fallbacks import fallback_version_album_payload
@@ -3054,17 +3062,22 @@ class PostgresLibraryBrowseRepository:
         ))
 
         from music_app.services.album_details import _attach_album_detail_track_rows
+        from music_app.services.title_languages import hide_excluded_translations
         from music_app.services.track_transliteration import apply_track_transliterations
 
-        detail_album = _apply_disc_names(_apply_edition_section(_apply_track_sections(_link_track_credits(_apply_musicbrainz_track_artists(_apply_musicbrainz_track_covers(
+        detail_album = _link_track_credits(_apply_musicbrainz_track_artists(_apply_musicbrainz_track_covers(
             _apply_corrected_track_credits(_attach_album_detail_track_rows(
                 detail_album,
                 client_surface_class=client_surface_class,
                 config=None,
                 viewer_opinion_preferences={},
-            ), (musicbrainz.get("release") or {}).get("media")))), musicbrainz.get("credit_galleries")), track_sections),
-            musicbrainz.get("pages") or {}), **release_discs)
-        return apply_track_transliterations(connection, detail_album, album_id=first_row_payload.get("album_id"))
+            ), (musicbrainz.get("release") or {}).get("media")))), musicbrainz.get("credit_galleries"))
+        songs = musicbrainz.get("songs")
+        detail_album = _apply_disc_names(_apply_edition_section(_apply_track_sections(detail_album, with_work_sections(
+            track_sections, songs, (detail_album or {}).get("tracks"))), musicbrainz.get("pages") or {}), **release_discs)
+        return hide_excluded_translations(apply_english_titles(apply_track_transliterations(
+            connection, detail_album, album_id=first_row_payload.get("album_id")), songs,
+            (musicbrainz.get("machine_title") or {}).get("english")), musicbrainz.get("title_languages"))
 
     def build_series_payload(self, *, query_params: Mapping[str, object] | None = None) -> dict[str, object]:
         """The Series view (Delivery 2, S6): one page of one MusicBrainz series' local albums, whatever their
@@ -11945,12 +11958,12 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
               where decision.state = 'release' and jsonb_array_length(coalesce(item -> 'artist_mbids', '[]')) = 1
               union
               select lower(regexp_replace(btrim(name), '\s+', ' ', 'g'))
-              from library.local_tracks corrected
+              from album_tracks corrected
               -- Each name, whole and at "&" and ",": a release joins two guests with them, and a band may hold one.
               cross join lateral unnest(array['\s+(?:feat\.?|featuring|with)\s+|\s*[/;]\s*',
                                              '\s+(?:feat\.?|featuring|with)\s+|\s*[/;,]\s*|\s+&\s+']) split(pattern)
               cross join lateral regexp_split_to_table(corrected.corrected_artist, split.pattern, 'i') name
-              where corrected.album_id = album.id and corrected.corrected_artist is not null
+              where corrected.corrected_artist is not null
             ) as keys, array(
               select distinct (part ->> 'artist_mbid')::uuid
               from album_decision decision
@@ -11963,8 +11976,7 @@ _ALBUM_CREDIT_GALLERIES_COLUMN = r"""(
               cross join lateral jsonb_array_elements(
                 case when jsonb_typeof(found.credit) = 'array' then found.credit else '[]' end) part
               where part ->> 'artist_mbid' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
-                and exists (select 1 from library.local_tracks corrected
-                            where corrected.album_id = album.id and corrected.corrected_artist is not null)
+                and exists (select 1 from album_tracks corrected where corrected.corrected_artist is not null)
             ) as mbids offset 0) credited
       -- The names' artists by key, none read without a name: joined, the planner may walk every artist.
       cross join lateral (
@@ -12105,7 +12117,8 @@ _ALBUM_SERIES_COLUMN = """(
 def _album_musicbrainz_detail(connection: Any, album_id: object, *,
                               credit_keys: Iterable[str] = ()) -> dict[str, object]:
     """Album details' MusicBrainz and Discogs blocks of one album, read in one statement:
-    {"artist", "release", "pages", "series", "shown", "credit_galleries", "discogs", "discogs_shown", "web_pages",
+    {"artist", "release", "pages", "series", "shown", "credit_galleries", "discogs", "discogs_shown", "web_pages", "songs", "machine_title",
+    "title_languages",
     "problems"}, each None when the album has none.
     ``credit_galleries`` names the gallery of each name its tracks credit (``credit_keys``, and the matched
     release's one-artist track credits), by artist key, or by MusicBrainz artist for a corrected track's.
@@ -12120,19 +12133,22 @@ def _album_musicbrainz_detail(connection: Any, album_id: object, *,
             "select library_id from library.local_albums where id = %(album_id)s",
             artist_filter_sql=" and split_match.local_artist_id ="
                               " (select artist_id from library.local_albums where id = %(album_id)s)")
-        + "," + _ALBUM_DECISION_CTE + f"""
+        + "," + _ALBUM_DECISION_CTE + "," + ALBUM_TRACKS_CTE + f"""
         select detail.* from (
           select {_ALBUM_ARTIST_COLUMN} as artist, {_ALBUM_RELEASE_COLUMN} as release,
                  {_ALBUM_PAGES_COLUMN} as pages, {_ALBUM_SERIES_COLUMN} as series,
                  {shown_rows_column_sql()} as shown, {_ALBUM_CREDIT_GALLERIES_COLUMN} as credit_galleries,
                  {_ALBUM_DISCOGS_COLUMN} as discogs, {_ALBUM_DISCOGS_SHOWN_COLUMN} as discogs_shown,
-                 {ALBUM_WEB_PAGES_COLUMN} as web_pages, {_ALBUM_PROBLEMS_COLUMN} as problems
+                 {ALBUM_WEB_PAGES_COLUMN} as web_pages, {ALBUM_SONGS_COLUMN} as songs,
+                 {ALBUM_MACHINE_TITLE_COLUMN} as machine_title,
+                 {TITLE_LANGUAGES_COLUMN} as title_languages,
+                 {_ALBUM_PROBLEMS_COLUMN} as problems
           from library.local_albums album
           where album.id = %(album_id)s
         ) detail
         where coalesce(detail.artist, detail.release, detail.pages, detail.series, detail.shown,
                        detail.credit_galleries, detail.discogs, detail.discogs_shown, detail.web_pages,
-                       detail.problems) is not null
+                       detail.songs, detail.machine_title, detail.problems) is not null
         """,
         {"album_id": album_id, "credit_keys": sorted(set(credit_keys) - {""}),
          "problem_index_version": problematic_index.BUILDER_VERSION},

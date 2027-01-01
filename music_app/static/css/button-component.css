@@ -700,6 +700,11 @@ color: var(--appearance-primary-button-ink, #fff);
   cursor: pointer;
 }
 .ui-text-link {
+  /* It wraps as the text around it does, and a long word breaks before it leaves its place. */
+  min-width: 0;
+  max-width: 100%;
+  white-space: inherit;
+  overflow-wrap: anywhere;
   font: inherit;
   color: inherit;
   background: transparent;

@@ -45,8 +45,15 @@ KINDS = (
     "track_title", "album_title", "track_artist_renamed", "track_artist_joined", "album_artist_renamed",
     "album_artist_joined", "leading_the", "placeholder", "sequence_title", "disc_split", "bonus_disc",
     "original_year", "track_order", "part_number", "disc_track_number", "suite_part",
-    "artist_rename",
+    "artist_rename", "track_identity",
 )
+# A track's recording and work (0561). They belong to the song, not to the album: they apply where the song's own pair
+# is proven or the library owner named its recording, whatever its album's certainty, and are left out elsewhere until
+# they are proven.
+TRACK_IDENTITY_KIND = "track_identity"
+# An album's are one row of the Edits Queue, of up to four changes a track: a page of them holds this many pages'
+# changes, or it would show an album or two.
+IDENTITY_PAGES = 8
 # An artist the release matcher confirmed under another name (0443): one row per album of the artist, decided or
 # not, renaming its album artist and the track artists under the old name. Always waits for approval.
 ARTIST_RENAME_KIND = "artist_rename"
@@ -1086,7 +1093,8 @@ def _gap_renumbers(album: Mapping[str, object], paired: set[tuple[int, int]]) ->
 # The fields each kind the matcher sends may name; a proposal whose kind does not fit is left out.
 _SENT_KIND_FIELDS = {"original_year": {"year"}, "sequence_title": {"title", "track_number"},
                      "disc_split": {"disc_number", "disc_total"}, "bonus_disc": {"disc_number", "disc_total"},
-                     "track_order": {"track_number", "disc_number"}}
+                     "track_order": {"track_number", "disc_number"},
+                     TRACK_IDENTITY_KIND: {"recording_id", "work_id", "composer", "lyricist"}}
 _TAG_FIELDS = frozenset({"album", "album_artist", "title", "artist"})
 _SHOWN_FIELDS = ALBUM_OWN_FIELDS | {"title", "artist", "track_number", "disc_number"}
 # What one song says of the file it is in.
@@ -1621,6 +1629,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         add(proposal["field"], place[0], place[1],
             proposal.get("current_value"), proposal.get("proposed_value"), kind, extra=bool(proposal.get("extra")),
             track_id=proposal.get("local_track_id") or (None if tagged.get(place) or not place[1] else files.get(place)))
+    named = {(proposal["field"], int(proposal.get("disc_number") or 0), int(proposal.get("track_number") or 0))
+             for proposal, _kind in proposals if proposal.get("chosen")}
     rewritten |= {(row["disc_number"], row["track_number"], row["current_value"])
                   for row in rows if row["field"] == "title" and row["kind"] == "track_title"}
     review_whole = quality == "ambiguous" or (compared_titles > 0 and len(rewritten) / compared_titles > GUARD_SHARE)
@@ -1653,6 +1663,16 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             if row["field"] in ("title", "artist") and (row["disc_number"], row["track_number"],
                                                         int(row.get("local_track_id") or 0)) in proven:
                 row["pair_proven"] = True
+    songs = set() if review_whole else _proven_places(quality, pairs, own, partial == "closest")
+
+    def identified(row):
+        """Whether a song's recording is sure: the library owner named it, or its own pair proves it."""
+        place = (row["disc_number"], row["track_number"])
+        return (row["field"], *place) in named or not review_whole and (perfect or (*place, 0) in songs)
+
+    # Nobody is asked about an unproven one; what the library owner already kept or approved stays theirs.
+    rows[:] = [row for row in rows if row["kind"] != TRACK_IDENTITY_KIND or row["kept"] or identified(row) or (
+        row["field"], row["disc_number"], row["track_number"], row["current_value"], row["proposed_value"]) in approved]
     replaced_by = None
     # A symbol for a plain word is a styling, which waits; an album title's edition waits with it.
     styled = {row["field"] for row in rows if row["field"] in ("album", "album_artist")
@@ -1669,7 +1689,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         kept = kept or row["field"] == "edition" and edition_moved and title_kept
         symbols = row["field"] in styled or row["field"] in ("title", "artist") and row["kind"] != "placeholder" \
             and puts_symbols(row["current_value"], row["proposed_value"])
-        if row["field"] in ALBUM_OWN_FIELDS:
+        if row["kind"] == TRACK_IDENTITY_KIND:
+            row["mode"] = "auto" if not kept and identified(row) else "review"
+        elif row["field"] in ALBUM_OWN_FIELDS:
             # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier. A small
             # fix is the same name on any of them.
             # The original year is the release group's, or the Discogs master's: known, it needs no certain release.

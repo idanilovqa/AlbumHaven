@@ -24,6 +24,8 @@ from tests.e2e.support import isolatedPostgres
 from tests.py.asgi_testing import decode_json
 from tests.py.bounded_interactions import OperationCounts, _checked_in_entries, largest_reads, measure_scale_pair
 from tests.py.live_route_scans import counting_postgres, settle_background_writes
+from tests.py.musicbrainz_songs_mirror import BAND as SONG_BAND
+from tests.py.musicbrainz_songs_mirror import SongsMirror, recording, recording_id, relation, work, work_id
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
 from tests.py.test_musicbrainz_album_info import LOCAL as INFO_TRACKS
 from tests.py.test_musicbrainz_album_info import RELEASE as INFO_RELEASE
@@ -673,6 +675,79 @@ def _artist_relationships(library) -> None:
         "aliases": ["Selected Alias"]}, answer
 
 
+# Song pages ----------------------------------------------------------------------------------------------------------
+
+def _songs_identified(library) -> None:
+    """Every track is a recording of its own that performs a work of its own; every album has asked for tag proposals
+    and holds an inferred work link with its flag. One other album has the song the selected track is corrected to,
+    as a recording MusicBrainz links to no work."""
+    from music_app.services.track_identity_postgres import WORK_LINK_MISSING
+
+    if library.state.pop("song_corrected", False):
+        with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+            inferred = connection.execute("select work_mbid::text as work from library.inferred_recording_works"
+                                          " where recording_mbid = %s", (recording_id(2),)).fetchone()
+        assert inferred == {"work": work_id(1)}, "the correction did not reach the song's other recording"
+    mirror = SongsMirror()
+    suite = work(2, "Harbour Suite")
+    mirror.add("recording", recording(1, "Harbour Song", works=[
+        work(1, "Harbour Song", relations=[relation("parts", "work", suite, direction="backward")])]))
+    library.app.state.song_pages_client = mirror.client
+    params = {"library_id": library.library_id, "now": NOW, "band": SONG_BAND, "other": recording_id(2)}
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute(
+            """
+            create temporary table scan_songs on commit drop as
+            select tracks.id as track_id, tracks.album_id, albums.album_key,
+                   case when albums.title = 'Album 0000' then %(other)s::uuid
+                        else md5('scan recording' || tracks.id)::uuid end as recording_mbid,
+                   case when albums.title <> 'Album 0000' then md5('scan work' || tracks.id)::uuid end as work_mbid
+            from library.local_tracks tracks join library.local_albums albums on albums.id = tracks.album_id
+            where tracks.library_id = %(library_id)s
+            """, params)
+        connection.execute(
+            "insert into integration.musicbrainz_recordings (mbid, title, title_key, length_ms, artist_mbid,"
+            " works_checked_at, refreshed_at) select recording_mbid,"
+            " case when work_mbid is null then 'Harbour Song' else 'Song ' || track_id end,"
+            " case when work_mbid is null then 'harbour song' else 'song ' || track_id end, 200000,"
+            " case when work_mbid is null then %(band)s::uuid else md5('scan band' || album_id)::uuid end, %(now)s, %(now)s"
+            " from scan_songs on conflict (mbid) do nothing", params)
+        connection.execute(
+            "insert into integration.musicbrainz_works (mbid, title, refreshed_at) select work_mbid, 'Work ' || track_id,"
+            " %(now)s from scan_songs where work_mbid is not null on conflict (mbid) do nothing", params)
+        connection.execute(
+            "insert into integration.musicbrainz_recording_works (recording_mbid, work_mbid)"
+            " select recording_mbid, work_mbid from scan_songs where work_mbid is not null on conflict do nothing")
+        connection.execute(
+            "insert into library.local_track_identities (track_id, library_id, state, recording_mbid, matcher_version,"
+            " observed_at) select track_id, %(library_id)s, 'matched', recording_mbid, 1, %(now)s from scan_songs"
+            " on conflict (track_id) do nothing", params)
+        connection.execute(
+            "insert into library.inferred_recording_works (library_id, recording_mbid, work_mbid, basis,"
+            " evidence_recording_mbid, evidence_count, inferred_at) select %(library_id)s, recording_mbid, work_mbid,"
+            " array['same_artist', 'same_title'], recording_mbid, 1, %(now)s from scan_songs where work_mbid is not null"
+            " on conflict do nothing", params)
+        connection.execute(
+            "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)"
+            " select distinct %(library_id)s::bigint, 'album', album_key, 'automatic', %(reason)s from scan_songs"
+            " on conflict (library_id, album_key, source, reason) where target_kind = 'album' do nothing",
+            {**params, "reason": WORK_LINK_MISSING})
+    isolatedPostgres.settle_maintenance(library.fixture.setup_url)
+
+
+def _read_song(library) -> None:
+    page = library.json("GET", f"/api/songs/{library.track_id}")
+    assert page["recording"] and page["works"]
+
+
+def _correct_song(library) -> None:
+    """The owner names the track's recording, then takes the choice back: the route's two requests."""
+    path = f"/api/songs/{library.track_id}/recording"
+    assert library.json("PUT", path, json_body={"recording": recording_id(1)}) == {"status": "saved"}
+    assert library.json("PUT", path, json_body={"clear": True}) == {"status": "saved"}
+    library.state["song_corrected"] = True
+
+
 def _nothing(_library) -> None:
     """No setup: the request changes nothing."""
 
@@ -731,6 +806,10 @@ GROUPS = {
     },
     "artist info": {
         "py:routes/discogs_artist_asgi.py#read_artist_relationships": (_every_artist_on_discogs, _artist_relationships),
+    },
+    "songs": {
+        "py:routes/song_pages_asgi.py#read_song": (_songs_identified, _read_song),
+        "py:routes/song_pages_asgi.py#set_song_recording": (_songs_identified, _correct_song),
     },
     "series": {"py:routes/api_read_asgi_routes.py#series_tree": (_nothing, _series_tree)},
 }

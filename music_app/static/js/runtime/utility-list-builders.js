@@ -4659,7 +4659,7 @@ const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Match not confirmed', 'MBID: Remot
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
-  'Discogs: Missing the album', 'Discogs: Missing the edition'];
+  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -4710,6 +4710,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
       album?.musicbrainz_album_key ? buildAlbumLinkHtml(album) : '',
     ]),
     album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
+    album?.musicbrainz_unclear_recordings ? buildMusicBrainzUnclearRecordingsHtml(album.musicbrainz_unclear_recordings) : '',
     reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
   ].join('');
 }
@@ -4830,6 +4831,32 @@ function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, colum
   });
   return `<p class="utility-detail-meta">${escapeHtml(line)}</p>
     <div class="utility-detected-table">${table}</div>${note ? `<p class="utility-detail-meta">${escapeHtml(note)}</p>` : ''}`;
+}
+
+// "MBID: Recordings unclear": the album's tracks whose recording on its edition is in doubt, compared with what the
+// edition has at their place, in the compare table every detail shares. What they show together is the server's to
+// decide ("rename" or "reorder"), and rests on every one of their lengths. A track opens its Song info, where a reviewer
+// names its recording.
+const MUSICBRAINZ_UNCLEAR_RECORDING_REASONS = {
+  title_conflict: 'MusicBrainz has another title at this place',
+  length_conflict: 'MusicBrainz has another length at this place',
+  position_unclear: 'Its place on the edition is unclear',
+  credit_conflict: 'MusicBrainz has another artist at this place',
+  recording_missing: 'The edition has no recording at this place',
+  provider_exhausted: 'MusicBrainz did not answer in several attempts',
+};
+function buildMusicBrainzUnclearRecordingsHtml(unclear) {
+  const tracks = Array.isArray(unclear.tracks) ? unclear.tracks : [];
+  const rows = tracks.map((track) => ({ key: track.track_id, position: track.position, title: track.title,
+    titleAttributes: { 'data-open-song-info': track.track_id }, titleHint: 'Song info',
+    remoteTitle: track.release_title, seconds: track.seconds, remoteSeconds: track.release_seconds, change: track.proposed,
+    note: track.artist && track.release_artist ? `Artist on MusicBrainz: ${track.release_artist}; in your file: ${track.artist}`
+      : MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] }));
+  return `${buildDetailCompareTableHtml({ id: 'problematic-musicbrainz-unclear-recordings', ariaLabel: 'Your tracks and MusicBrainz',
+    finding: unclear.finding, line: 'The recording of these tracks is not known.', rows })}${
+    unclear.finding ? buildDetailEvidenceHtml([tracks.length === 1 ? 'Length' : `All ${tracks.length} lengths`]) : ''}${
+    unclear.musicbrainz_url ? buildDetailLookedAtHtml([{ label: 'The album\u2019s MusicBrainz release', url: unclear.musicbrainz_url,
+      detail: `${tracks.length} track${tracks.length === 1 ? '' : 's'} compared` }]) : ''}`;
 }
 
 // An album no edition matches: the closest edition's tracks that several of its tracks add up to.

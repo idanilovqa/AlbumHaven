@@ -160,7 +160,7 @@ def test_a_claude_answer_cut_off_at_its_limit_is_kept_where_it_is_whole(text, ou
 
     reply = provider.ask_model(KEY, REQUEST)
 
-    assert (reply.outcome, reply.answer) == (outcome, answer)
+    assert (reply.outcome, reply.answer, reply.cut_text) == (outcome, answer, text if outcome == CUT else None)
 
 
 def _late(seconds):

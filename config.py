@@ -280,6 +280,11 @@ class Config:
         "MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED",
         "1" if MUSICBRAINZ_ENRICHMENT_ENABLED else "0",
     ).strip().lower() not in {"0", "false", "no"}
+    # Rollback switch of track identity: set to 0 and no album's tracks are looked up and no song page is served.
+    # Stored recordings, works and manual choices stay.
+    MUSICBRAINZ_TRACK_IDENTITY_ENABLED = (
+        os.environ.get("MUSICBRAINZ_TRACK_IDENTITY_ENABLED", "1").strip().lower() not in {"0", "false", "no"}
+    )
     # Album research asks these keys about albums MusicBrainz lookups left open, each up to its monthly cap. No key,
     # no research. Only these names are read. The order is a list per task, such as "claude:1,claude:2,openai:1".
     ALBUM_HAVEN_CLAUDE_API_KEY_1 = os.environ.get("ALBUM_HAVEN_CLAUDE_API_KEY_1", "").strip()

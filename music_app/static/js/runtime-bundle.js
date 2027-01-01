@@ -3397,6 +3397,8 @@ function showAppFormDialog(options = {}) {
   const previousFocus = document.activeElement;
   const anchor = options.anchor;
   const anchoredPanel = anchor ? modal.querySelector('.confirm-modal-dialog') : null;
+
+  const expand = options.expandable ? get('expand') : null;
   const listeners = [];
 
   const sizeActions = small => [cancel, submit, get('alternate')].forEach(button => {
@@ -3419,7 +3421,8 @@ function showAppFormDialog(options = {}) {
     listeners.forEach(([node, name, handler]) => node.removeEventListener(name, handler));
     options.onClose?.(content);
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
-    modal.classList?.remove('app-form-reading', 'app-form-wide', 'app-form-sheet'); submit.hidden = false;
+    modal.classList?.remove('app-form-reading', 'app-form-wide', 'app-form-sheet', 'app-form-widget', 'app-form-expanded'); submit.hidden = false;
+    if (expand) expand.hidden = true;
     submit.classList?.remove('ui-button--tonal'); submit.classList?.add('ui-button--primary'); sizeActions(false);
     const alternateButton = get('alternate'); if (alternateButton) { alternateButton.hidden = true; alternateButton.textContent = ''; }
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
@@ -3497,10 +3500,20 @@ function showAppFormDialog(options = {}) {
   if (alternate) listen(alternate, 'click', event => apply(event, options.onAlternate));
   const closeButton = get('close');
   if (closeButton) listen(closeButton, 'click', () => close(null));
+  if (expand) {
+    const setExpanded = expanded => {
+      modal.classList.toggle('app-form-expanded', expanded);
+      expand.setAttribute('aria-expanded', String(expanded));
+      expand.setAttribute('aria-label', expanded ? 'Show as a small window' : 'Show full screen');
+    };
+    modal.classList.add('app-form-widget');
+    expand.hidden = false; setExpanded(false);
+    listen(expand, 'click', () => setExpanded(!modal.classList.contains('app-form-expanded')));
+  }
   listen(modal, 'keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(null); return; }
     if (event.key !== 'Tab') return;
-    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit, alternate].filter(node => node && !node.disabled && !node.hidden);
+    const controls = [expand, get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, alternate, submit].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
@@ -4135,6 +4148,14 @@ function buildLoaderStatusLines(data, options = {}) {
     lines.push({
       title: 'Recording file identities',
       detail: `${count(data.file_identity_backfill_checked)} of ${count(data.file_identity_backfill_total)}`,
+    });
+  }
+
+  if (data.track_identity_backfill_in_progress) {
+    const count = (value) => Number(value || 0).toLocaleString('en-US');
+    lines.push({
+      title: 'Finding songs on MusicBrainz',
+      detail: `${count(data.track_identity_backfill_checked)} of ${count(data.track_identity_backfill_total)} albums`,
     });
   }
 
@@ -11190,6 +11211,106 @@ document.addEventListener('click', (event) => {
 
 document.querySelectorAll('.search-field input[type="search"]').forEach(updateSearchClearAction);
 
+
+
+
+function attachSearchChoices(field, { choices, onChoose }) {
+  const input = field.querySelector('input[type="search"]');
+  const list = field.querySelector('[role="listbox"]');
+  const listeners = new AbortController();
+  const { signal } = listeners;
+  let found = [];
+  let active = -1;
+  const mark = (index) => {
+    list.children[active]?.setAttribute('aria-selected', 'false');
+    active = index;
+    const row = list.children[active];
+    if (!row) {
+      input.removeAttribute('aria-activedescendant');
+      return;
+    }
+    row.setAttribute('aria-selected', 'true');
+    input.setAttribute('aria-activedescendant', row.id);
+    row.scrollIntoView?.({ block: 'nearest' });
+  };
+  const close = () => {
+    if (list.hidden) return;
+    list.hidden = true;
+    mark(-1);
+    input.setAttribute('aria-expanded', 'false');
+    if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(list);
+  };
+  const show = () => {
+    const typed = input.value.trim().toLowerCase();
+    found = choices().filter(({ label }) => label.toLowerCase().includes(typed));
+    active = -1;
+    list.replaceChildren(...(found.length ? found : [{ label: 'No match' }]).map(({ label }, index) => {
+      const row = document.createElement('div');
+      row.className = 'search-field-choice';
+      row.id = `${list.id}-${index}`;
+      row.setAttribute('role', 'option');
+      if (!found.length) row.setAttribute('aria-disabled', 'true');
+      row.textContent = label;
+      return row;
+    }));
+    if (list.hidden) {
+      if (typeof activateTriggerSurface === 'function') activateTriggerSurface(list, close);
+      list.hidden = false;
+      input.setAttribute('aria-expanded', 'true');
+      list.scrollIntoView?.({ block: 'nearest' });
+    }
+
+    mark(typed && found.length ? 0 : -1);
+  };
+  const choose = (index) => {
+    const chosen = found[index];
+    if (!chosen) return;
+    input.value = '';
+    updateSearchClearAction(input);
+    close();
+    input.focus({ preventScroll: true });
+    onChoose(chosen.value);
+  };
+  input.addEventListener('input', () => show(), { signal });
+
+  list.addEventListener('mousedown', event => event.preventDefault(), { signal });
+  field.addEventListener('click', (event) => {
+    const row = event.target.closest('[role="option"]');
+    if (row) choose([...list.children].indexOf(row));
+    else if (event.target === input) {
+      if (list.hidden) show();
+    } else if (event.target.closest('[data-search-submit]')) {
+      input.focus({ preventScroll: true });
+      if (list.hidden) show();
+      else close();
+    }
+  }, { signal });
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (list.hidden) show();
+      if (!found.length) return;
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      mark(active < 0 ? (step > 0 ? 0 : found.length - 1) : (active + step + found.length) % found.length);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      if (list.hidden) show();
+      else choose(active);
+    } else if (event.key === 'Escape' && !list.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+  }, { signal });
+  field.addEventListener('focusout', (event) => {
+    if (!field.contains(event.relatedTarget)) close();
+  }, { signal });
+  return () => {
+    close();
+    listeners.abort();
+  };
+}
+
 // END js/runtime/search-input.js
 
 // BEGIN js/runtime/gallery-main-interactions.js
@@ -12929,6 +13050,7 @@ function handleSplitAlbumsSwitchKeydown(event) {
 }
 
 function handleGalleryMainClick(event) {
+  if (typeof handleSongInfoTriggerClick === 'function' && handleSongInfoTriggerClick(event)) return true;
   const seriesLink = event.target.closest?.('[data-open-series]');
   if (seriesLink) { event.preventDefault(); openSeriesGallery(seriesLink.dataset.openSeries); return true; }
 
@@ -36086,7 +36208,7 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
     className: `album-track-table__play-icon ui-icon--${iconName}`,
   });
   const source = playerTrackSource({ path: trackPath, mediaRef, cueSegmentRef });
-  return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
+  return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}"${fileFormat ? ` data-track-format="${escapeHtml(fileFormat)}"` : ''}${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}"${coverRef ? ` data-track-cover="${escapeHtml(coverRef)}"` : ''} data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
 
@@ -36120,13 +36242,46 @@ function buildAlbumTrackCreditHtml(credit, parts = null) {
   const named = Array.isArray(parts) ? parts.filter((part) => part?.name) : [];
   const linked = named.length > 0 && typeof buildCreditPartsHtml === 'function' && typeof ButtonComponent !== 'undefined';
   const text = linked ? buildAlbumTrackCreditPartsHtml(named) : markAlbumTrackCreditGuests(escapeHtml(credit));
-  return `<span class="album-track-table__secondary"${linked ? '' : ` title="${escapeHtml(credit)}"`}><span>${text}</span></span>`;
+
+  return `<span class="album-track-table__secondary" data-hover-label="${escapeHtml(credit)}"><span>${text}</span></span>`;
 }
 
 
 function albumTrackDisplayTitle(title) {
   const text = String(title || '').trim();
   return /^\?*$/.test(text) ? '[unknown]' : text;
+}
+
+
+
+
+const ALBUM_TRACK_VERSION_WORDS = ['live', 'demo', 'instrumental', 'acoustic', 'unplugged', 'karaoke', 'a ?cappella', 'mono', 'stereo',
+  'rehearsal', 'outtake', 'alternate', 'bonus', 'remaster(?:ed)?', 'remix', 'mix', 'edit', 'version', 'session', 'feat', 'featuring', 'ft', 'take \\d+'];
+const ALBUM_TRACK_VERSION_NOTE = (() => {
+  const alone = 'live|demo|instrumental|acoustic|unplugged|karaoke|a ?cappella|mono|stereo|rehearsal|outtake|alternate|bonus|remaster(?:ed)?|remix|session';
+  const last = 'version|mix|remix|edit|remaster(?:ed)?|demo|session';
+
+  const words = 'the|a|an|in|of|to|and|for|on|my|your|our|i|you|we|it|is|this|that|no|not';
+  return new RegExp(`^(?:(?:${alone})(?: (?:version|mix|edit|take|track))?(?: \\d{4})?|(?:\\d{4} )?(?:${last})(?: \\d{4})?`
+    + `|live (?:at|in|from|on) .+|(?:feat|featuring|ft)\\.? .+|take \\d+|(?!(?:.* )?(?:${words}) )(?:\\S+ ){1,3}(?:${last})(?: \\d{4})?)$`, 'i');
+})();
+
+function albumTrackTitleParts(title) {
+  const text = albumTrackDisplayTitle(title);
+  let end = text.length;
+  for (;;) {
+    const head = text.slice(0, end);
+    const note = head.match(/\s*[(\[]([^()\[\]]*)[)\]]$/) || head.match(/\s+[-–—]\s+([^-–—()\[\]]*)$/);
+    if (!note || !note.index || !ALBUM_TRACK_VERSION_NOTE.test(note[1].trim())) break;
+    end = note.index;
+  }
+  return { name: text.slice(0, end), note: text.slice(end) };
+}
+
+
+function albumTrackTitleHtml(title) {
+  const { name, note } = albumTrackTitleParts(title);
+  return `${escapeHtml(name)}${note ? `<span class="album-track-table__title-note">${escapeHtml(note)}</span>` : ''}`;
 }
 
 
@@ -36142,6 +36297,30 @@ function buildAlbumTrackCoverHtml(band) {
   return name ? `<span class="album-track-table__cover-of"> (${escapeHtml(name)} cover)</span>` : '';
 }
 
+function albumTrackTitleNote(titleText) {
+  const next = titleText?.nextSibling;
+  return next?.classList?.contains?.('album-track-table__title-note') ? next : null;
+}
+
+
+function albumTrackShownTitle(title) {
+  const titleText = albumTrackTitleText(title);
+  return titleText ? `${titleText.nodeValue}${albumTrackTitleNote(titleText)?.textContent || ''}` : '';
+}
+
+function writeAlbumTrackTitle(titleText, title) {
+  const { name, note } = albumTrackTitleParts(title);
+  const shown = albumTrackTitleNote(titleText);
+  titleText.nodeValue = name;
+  const labelled = titleText.parentNode?.closest?.('[data-hover-label]');
+  if (labelled?.getAttribute('data-hover-label')) labelled.setAttribute('data-hover-label', `${name}${note}`);
+  if (!note) return void shown?.remove();
+  const span = shown || document.createElement('span');
+  span.className = 'album-track-table__title-note';
+  span.textContent = note;
+  if (!shown) titleText.parentNode.insertBefore(span, titleText.nextSibling);
+}
+
 
 
 
@@ -36154,12 +36333,13 @@ function applyAlbumTrackRows(root, trackRows) {
     const title = row.querySelector('.album-track-table__title');
     if (!trackRow || !title || title.querySelector('.album-track-table__secondary')) continue;
     const titleText = albumTrackTitleText(title);
-    if (trackRow.title != null && titleText) titleText.nodeValue = albumTrackDisplayTitle(trackRow.title);
+    if (trackRow.title != null && titleText) writeAlbumTrackTitle(titleText, trackRow.title);
 
     if (trackRow.cover_of_artist && !title.querySelector('.album-track-table__cover-of')) {
       const coverHtml = buildAlbumTrackCoverHtml(trackRow.cover_of_artist);
       const line = title.querySelector('.album-track-table__title-line');
-      const next = line ? line.nextElementSibling : titleText?.nextElementSibling || (titleText ? null : title.firstElementChild);
+      const note = albumTrackTitleNote(titleText);
+      const next = line ? line.nextElementSibling : note ? note.nextElementSibling : titleText?.nextElementSibling || (titleText ? null : title.firstElementChild);
       if (next) next.insertAdjacentHTML('beforebegin', coverHtml);
       else title.insertAdjacentHTML('beforeend', coverHtml);
       row.classList.add('album-track-table__row--covered');
@@ -36206,8 +36386,10 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
 
   const translation = String(track.titleTranslation || '').trim();
   if (translation) classes.push('album-track-table__row--translated');
+
+  const byMachine = translation && track.titleTranslationByMachine === true;
   const translationHtml = translation
-    ? `<span class="album-track-table__translation">${escapeHtml(translation)}</span>` : '';
+    ? `<span class="album-track-table__translation" data-hover-label${byMachine ? ' data-machine-translation' : ''}>${escapeHtml(translation)}${byMachine ? ' (machine translation)' : ''}</span>` : '';
   const latinHtml = latin
     ? `<span class="album-track-table__transliteration" data-latin-language="${escapeHtml(track.titleTransliterationLanguage || '')}"><span aria-hidden="true">•</span>${escapeHtml(latin)}</span>`
     : '';
@@ -36220,13 +36402,15 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     : '';
 
 
-  const titleText = escapeHtml(albumTrackDisplayTitle(track.title));
+  const titleText = albumTrackTitleHtml(track.title);
   const titleLineHtml = localOnlyHtml
-    ? `<span class="album-track-table__title-line"><span class="album-track-table__title-text">${titleText}</span>${localOnlyHtml}</span>`
+    ? `<span class="album-track-table__title-line"><span class="album-track-table__title-text" data-hover-label>${titleText}</span>${localOnlyHtml}</span>`
     : titleText;
 
   const titlePrefix = String(track.titlePrefix || '').trim();
-  const titleHtml = `<span class="album-track-table__title"${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${coverHtml}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
+
+  const titleLabel = localOnlyHtml ? '' : ` data-hover-label="${escapeHtml(albumTrackDisplayTitle(track.title))}"`;
+  const titleHtml = `<span class="album-track-table__title"${titleLabel}${titlePrefix ? ` data-title-prefix="${escapeHtml(`${titlePrefix} / `)}"` : ''}>${titleLineHtml}${coverHtml}${latinHtml}${translationHtml}${buildAlbumTrackCreditHtml(secondary, track.secondaryCredit)}${mobileTitleSupplement ? `<span class="album-track-table__mobile-meta">${mobileTitleSupplement}</span>` : ''}</span>`;
   const problemReasons = (Array.isArray(track.problemReasons) ? track.problemReasons : [])
     .map((reason) => String(reason || '').trim()).filter(Boolean);
 
@@ -41918,7 +42102,7 @@ const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Match not confirmed', 'MBID: Remot
   MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
   'File split suggested', "Track from a release you don't have",
   'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
-  'Discogs: Missing the album', 'Discogs: Missing the edition'];
+  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear'];
 const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS];
 function musicBrainzLabelSeverity(reason) {
   return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
@@ -41969,6 +42153,7 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
       album?.musicbrainz_album_key ? buildAlbumLinkHtml(album) : '',
     ]),
     album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
+    album?.musicbrainz_unclear_recordings ? buildMusicBrainzUnclearRecordingsHtml(album.musicbrainz_unclear_recordings) : '',
     reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
   ].join('');
 }
@@ -42089,6 +42274,32 @@ function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, colum
   });
   return `<p class="utility-detail-meta">${escapeHtml(line)}</p>
     <div class="utility-detected-table">${table}</div>${note ? `<p class="utility-detail-meta">${escapeHtml(note)}</p>` : ''}`;
+}
+
+
+
+
+
+const MUSICBRAINZ_UNCLEAR_RECORDING_REASONS = {
+  title_conflict: 'MusicBrainz has another title at this place',
+  length_conflict: 'MusicBrainz has another length at this place',
+  position_unclear: 'Its place on the edition is unclear',
+  credit_conflict: 'MusicBrainz has another artist at this place',
+  recording_missing: 'The edition has no recording at this place',
+  provider_exhausted: 'MusicBrainz did not answer in several attempts',
+};
+function buildMusicBrainzUnclearRecordingsHtml(unclear) {
+  const tracks = Array.isArray(unclear.tracks) ? unclear.tracks : [];
+  const rows = tracks.map((track) => ({ key: track.track_id, position: track.position, title: track.title,
+    titleAttributes: { 'data-open-song-info': track.track_id }, titleHint: 'Song info',
+    remoteTitle: track.release_title, seconds: track.seconds, remoteSeconds: track.release_seconds, change: track.proposed,
+    note: track.artist && track.release_artist ? `Artist on MusicBrainz: ${track.release_artist}; in your file: ${track.artist}`
+      : MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] }));
+  return `${buildDetailCompareTableHtml({ id: 'problematic-musicbrainz-unclear-recordings', ariaLabel: 'Your tracks and MusicBrainz',
+    finding: unclear.finding, line: 'The recording of these tracks is not known.', rows })}${
+    unclear.finding ? buildDetailEvidenceHtml([tracks.length === 1 ? 'Length' : `All ${tracks.length} lengths`]) : ''}${
+    unclear.musicbrainz_url ? buildDetailLookedAtHtml([{ label: 'The album\u2019s MusicBrainz release', url: unclear.musicbrainz_url,
+      detail: `${tracks.length} track${tracks.length === 1 ? '' : 's'} compared` }]) : ''}`;
 }
 
 
@@ -62745,6 +62956,379 @@ async function openMusicBrainzAlbumInfo(albumKey, album = null) {
 
 // END js/runtime/musicbrainz-album-info.js
 
+// BEGIN js/runtime/song-info.js
+
+
+
+
+const SONG_INFO_REASONS = {
+  album_undecided: 'The album has no MusicBrainz release yet, so its songs are not known either.',
+  edition_undecided: 'The album’s MusicBrainz editions have different recordings of this track.',
+  not_on_release: 'The album’s MusicBrainz release has no track like this one.',
+  position_unclear: 'This file’s place on the MusicBrainz release is unclear.',
+  joined_track: 'This file holds more than one track of the MusicBrainz release.',
+  length_conflict: 'The recording at this place on the MusicBrainz release has another length.',
+  title_conflict: 'The recording at this place on the MusicBrainz release has another title.',
+  credit_conflict: 'The recording at this place on the MusicBrainz release is by another artist.',
+  recording_missing: 'The album’s MusicBrainz release has no track at this file’s place.',
+  release_missing: 'MusicBrainz no longer has the album’s release.',
+  provider_unavailable: 'MusicBrainz did not answer. It will be asked again.',
+  mirror_catching_up: 'MusicBrainz does not know the album’s release yet. It will be asked again.',
+  provider_exhausted: 'MusicBrainz did not answer in several attempts. It is asked again when the album changes or at the next Sync.',
+};
+const SONG_INFO_KINDS = { live: 'Live', demo: 'Demo', remix: 'Remix', studio: 'Studio' };
+
+const SONG_INFO_WORK_RELATIONS = {
+  part_of: ['Part of', 'Parts'],
+  based_on: ['Based on', 'Basis for'],
+  arrangement_of: ['Arrangement of', 'Arrangements'],
+  medley_of: ['Medley of', 'In medleys'],
+};
+
+
+
+const SONG_INFO_RECORDING_RELATIONS = {
+  edit: ['Full version', 'Shortened version'],
+  'music video': ['Audio version', 'Music video'],
+  remaster: ['Before remastering', 'Remaster'],
+  remix: ['Original mix', 'Remix'],
+};
+
+function songInfoLinkHtml(url, name, variant) {
+  return ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', href: url, subject: name, text: name, variant });
+}
+
+function songInfoLineHtml(label, contentHtml) {
+  return `<p class="song-info__line">${label ? `<span class="song-info__label">${escapeHtml(label)}</span>` : ''}${contentHtml}</p>`;
+}
+
+function songInfoTextHtml(value) {
+  return value ? `<span>${escapeHtml(value)}</span>` : '';
+}
+
+
+function songInfoByHtml(artist, ...rest) {
+  const text = [artist, ...rest].filter(Boolean).join(' • ');
+  return artist ? `<span class="song-info__label">by</span>${songInfoTextHtml(text)}` : songInfoTextHtml(text);
+}
+
+
+function songInfoOpenerHtml(trackId, song, title) {
+  return ButtonComponent.renderButton({ label: title || 'Untitled', className: 'ui-text-link',
+    attributes: { 'data-open-song-info': trackId, ...(song ? { 'data-song-info-song': song } : {}) } });
+}
+
+
+
+function songInfoSongHtml(item) {
+  const title = item.title || 'Untitled';
+  const icon = ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', href: item.url, subject: title });
+  return `${icon}${item.track_id ? songInfoOpenerHtml(item.track_id, null, title) : songInfoTextHtml(title)}`;
+}
+
+
+function songInfoFact(label, valueHtml, url = '', subject = '') {
+  return { label, valueHtml, linkHtml: url ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', href: url, subject }) : '' };
+}
+
+
+function songInfoWorkFacts(work) {
+  const credits = new Map();
+  (work.credits || []).forEach((credit) => credits.set(credit.role, [...(credits.get(credit.role) || []), credit.name]));
+  return [
+    songInfoFact('Song', `${songInfoLinkHtml(work.url, work.title, 'text')}${songInfoTextHtml(work.disambiguation)}${
+      work.type ? buildStatusBadgeHtml({ label: work.type, size: 'compact' }) : ''}${
+      (work.attributes || []).includes('partial') ? buildStatusBadgeHtml({ label: 'Partial', size: 'compact' }) : ''}${
+      work.inferred ? buildStatusBadgeHtml({ label: 'Inferred', variant: 'warning', size: 'compact',
+        title: 'MusicBrainz does not link this recording to a work. The artist and title match recordings it does link.' }) : ''}`, work.url, work.title),
+    ...(work.english_title && work.english_title !== work.title
+      ? [songInfoFact('English name from MusicBrainz', `<span class="song-info__translation">${escapeHtml(work.english_title)}</span>`)] : []),
+    ...[...credits].map(([role, names]) => songInfoFact(role.charAt(0).toUpperCase() + role.slice(1), songInfoTextHtml(names.join(', ')))),
+  ];
+}
+
+
+function songInfoFactsHtml(page) {
+  const { recording } = page;
+  const facts = [
+    ...(recording ? [songInfoFact('Recording', `${songInfoLinkHtml(recording.url, recording.title, 'text')}${
+      songInfoByHtml(recording.artist_credit, recording.disambiguation, formatTrackDuration((recording.length_ms || 0) / 1000))}${
+      page.decision_source === 'manual' ? buildStatusBadgeHtml({ label: 'Set by hand', size: 'compact' }) : ''}`, recording.url, recording.title)] : []),
+    ...page.works.flatMap(songInfoWorkFacts),
+  ];
+  if (!facts.length) return '';
+  return buildCompactDataTable({
+    id: 'song-info-facts', ariaLabel: 'Recording and song', headers: 'absent', frame: 'outline',
+    columns: '132px minmax(0, 1fr) 32px', mobile: 'grouped', mobileColumns: '104px minmax(0, 1fr) 24px',
+    columnsConfig: [{ key: 'label', label: 'What' }, { key: 'value', label: 'Value' }, { key: 'link', label: 'MusicBrainz' }],
+    rows: facts.map((fact, index) => ({ key: `${index}`, cells: {
+      label: { content: `<span class="song-info__label">${escapeHtml(fact.label)}</span>` },
+      value: { content: `<span class="song-info__line">${fact.valueHtml}</span>` },
+      link: { content: fact.linkHtml },
+    } })),
+  });
+}
+
+
+
+
+function songInfoVersionsHtml(page) {
+  if (!page.versions.length) return '';
+  const items = page.versions.map((version) => {
+    const label = version.album_title || 'Untitled album';
+    const marks = `${version.this_track ? buildStatusBadgeHtml({ label: 'This track', variant: 'info', size: 'compact' }) : ''}${
+      version.song ? buildStatusBadgeHtml({ label: `At ${formatTrackDuration(version.start_seconds) || '0:00'}`, size: 'compact',
+        title: 'Where the song starts in its file, which holds several songs' }) : ''}${
+      buildStatusBadgeHtml({ label: SONG_INFO_KINDS[version.kind] || 'Studio', size: 'compact',
+        title: version.same_recording ? 'The same recording as this track' : 'Another recording of the song' })}${
+      version.inferred ? buildStatusBadgeHtml({ label: 'Inferred', variant: 'warning', size: 'compact' }) : ''}<span class="song-info__length">${
+      escapeHtml(formatTrackDuration(version.duration_seconds) || '')}</span>`;
+    return window.NavigationTree.renderItem({
+      variant: 'wide', action: true, key: `${version.track_id}:${version.song || 0}`, label, selected: version.this_track === true,
+      subtitle: [version.artist, String(version.date || '').slice(0, 4)].filter(Boolean).join(' \u2022 '),
+      artworkHtml: buildUtilityAlbumArtbox({ key: version.album_key, name: label, album_artist: version.artist,
+        cover_ref: version.cover_ref, cover_revision: version.cover_revision }, { label: `Artwork for ${label}` }),
+      trailingHtml: `<span class="song-info__marks">${marks}</span>`,
+      attributes: { 'data-song-info-album': version.album_key, 'data-song-info-album-title': version.album_title || '',
+        ...(version.play?.path ? { 'data-song-info-play': version.play.path, 'data-song-info-title': version.title || '',
+          'data-song-info-track': version.play.track_id || '', 'data-song-info-format': version.play.file_format || '',
+          'data-song-info-artist': version.artist || '', 'data-song-info-cover': version.cover_ref || '',
+          'data-song-info-seconds': String(version.duration_seconds || 0), 'data-song-info-start': String(version.start_seconds || 0) } : {}) },
+    });
+  }).join('');
+  return `${buildUtilitySectionHeading(songInfoCountTitle('In your library', page.versions, page.version_count))}
+    <nav class="navigation-tree navigation-tree--choice" aria-label="Versions in your library">${items}</nav>`;
+}
+
+
+function songInfoFileSongsHtml(page) {
+  if (!page.file_songs?.length) return '';
+  const table = buildCompactDataTable({
+    id: 'song-info-file-songs', ariaLabel: 'Songs in this file', headers: 'visible', frame: 'outline',
+    columns: '32px minmax(0, 1fr) 64px 54px', mobile: 'grouped', mobileColumns: '24px minmax(0, 1fr) 48px 44px',
+    columnsConfig: [{ key: 'number', label: '#' }, { key: 'title', label: 'Song' }, { key: 'start', label: 'Starts' },
+      { key: 'length', label: 'Length' }],
+    rows: page.file_songs.map((song) => ({
+      key: String(song.song),
+      cells: {
+        number: { content: escapeHtml(song.song) },
+        title: { content: `${songInfoOpenerHtml(page.track.track_id, song.song, song.title)}${
+          song.song === page.track.song ? buildStatusBadgeHtml({ label: 'This song', size: 'compact' }) : ''}` },
+        start: { content: escapeHtml(formatTrackDuration(song.start_seconds) || '0:00') },
+        length: { content: escapeHtml(formatTrackDuration(song.duration_seconds) || '') },
+      },
+    })),
+  });
+  return `${buildUtilitySectionHeading(`Songs in this file (${page.file_songs.length})`)}${
+    songInfoLineHtml('', songInfoTextHtml('Starts are worked out from the lengths MusicBrainz gives for the release.'))}${table}`;
+}
+
+function songInfoCountTitle(title, items, count) {
+  return count > items.length ? `${title} (first ${items.length} of ${count})` : `${title} (${items.length})`;
+}
+
+function songInfoRelatedHtml(page) {
+  const groups = new Map();
+  page.related_works.forEach((item) => {
+    const label = SONG_INFO_WORK_RELATIONS[item.relation]?.[item.direction === 'to' ? 0 : 1] || 'Related';
+    groups.set(label, [...(groups.get(label) || []), item]);
+  });
+  if (!groups.size) return '';
+  return `${buildUtilitySectionHeading('Relationships')}${[...groups].map(([label, items]) => (
+    `${buildUtilitySubsectionLabel(label)}${items.map((item) => songInfoLineHtml('', `${songInfoSongHtml(item)}${songInfoByHtml(item.artist_credit)}`)).join('')}`)).join('')}`;
+}
+
+
+
+function songInfoRecordingRelationsHtml(page) {
+  if (!page.recording_relations.length) return '';
+  const mark = (item) => SONG_INFO_RECORDING_RELATIONS[item.relation]?.[item.direction === 'forward' ? 0 : 1]
+    || `${item.relation.charAt(0).toUpperCase()}${item.relation.slice(1)}`;
+  const table = buildCompactDataTable({
+    id: 'song-info-related-recordings', ariaLabel: 'Related recordings', headers: 'absent', frame: 'outline',
+    columns: '32px minmax(0, 1fr) auto', mobile: 'grouped', mobileColumns: '24px minmax(0, 1fr) auto',
+    columnsConfig: [{ key: 'link', label: 'MusicBrainz' }, { key: 'recording', label: 'Recording' }, { key: 'relation', label: 'Relation' }],
+    rows: page.recording_relations.map((item) => ({ key: `${item.mbid}:${item.relation}:${item.direction}`, cells: {
+      link: { content: ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', href: item.url, subject: item.title || 'the recording' }) },
+      recording: { content: `<span class="utility-detail-stack">${songInfoTextHtml(item.title || 'Untitled')}<span class="song-info__label">${
+        escapeHtml([item.artist_credit, item.release_title, item.year].filter(Boolean).join(' \u2022 '))}</span></span>` },
+      relation: { content: `${buildStatusBadgeHtml({ label: mark(item), size: 'compact' })}${
+        item.video && item.relation !== 'music video' ? buildStatusBadgeHtml({ label: 'Video', size: 'compact' }) : ''}` },
+    } })),
+  });
+  return `${buildUtilitySectionHeading(songInfoCountTitle('Related recordings', page.recording_relations, 0))}${table}`;
+}
+
+function buildSongInfoHtml(page) {
+  const { track } = page;
+
+  const alert = page.state === 'matched' || (page.reason === 'joined_track' && page.file_songs?.length) ? '' : buildOnPageAlertHtml({ severity: 'info', role: 'status', dialog: true,
+    message: page.state === 'pending' ? 'This track has not been looked up on MusicBrainz yet.'
+      : SONG_INFO_REASONS[page.reason] || 'This track’s MusicBrainz recording is not known.' });
+  const waiting = page.details_pending ? buildOnPageAlertHtml({ severity: 'info', role: 'status', dialog: true, actionsPlacement: 'inline',
+    message: page.can_request ? 'MusicBrainz is being asked for more about this song.'
+      : 'MusicBrainz was not asked for more about this song yet. It is asked when someone who may request lookups opens this song.',
+
+    actionsHtml: page.can_request ? ButtonComponent.renderButton({ label: 'Refresh', size: 'small', attributes: { 'data-song-info-refresh': '1' } }) : '' }) : '';
+  const covers = page.covers.length ? `${buildUtilitySectionHeading(songInfoCountTitle('Covers by other artists', page.covers, page.cover_count))}${
+    page.covers.map((item) => songInfoLineHtml('', `${songInfoSongHtml(item)}${songInfoByHtml(item.artist_credit, item.date)}`)).join('')}` : '';
+  const releases = page.releases.length ? `${buildUtilitySectionHeading(songInfoCountTitle('Releases with this recording', page.releases, page.release_count))}${
+    page.releases.map((item) => songInfoLineHtml('', `${songInfoLinkHtml(item.url, item.title)}${
+      songInfoTextHtml([item.artist_credit, item.date, item.country, item.type].filter(Boolean).join(' • '))}${
+      item.local ? buildStatusBadgeHtml({ label: 'In your library', size: 'compact' }) : ''}`)).join('')}` : '';
+  return `<div class="song-info">
+    ${track.translated_title && !page.works.some((work) => work.english_title === track.translated_title) ? songInfoLineHtml('English name from MusicBrainz', `<span class="song-info__translation">${escapeHtml(track.translated_title)}</span>`) : ''}
+    ${track.machine_title ? songInfoLineHtml('Machine translation', `<span class="song-info__translation">${escapeHtml(track.machine_title)}</span>`) : ''}
+    ${alert}${waiting}
+    ${songInfoFactsHtml(page)}
+    ${songInfoFileSongsHtml(page)}${songInfoVersionsHtml(page)}${songInfoRecordingRelationsHtml(page)}${covers}${songInfoRelatedHtml(page)}${releases}
+    ${songInfoCorrectable(page) ? songInfoCorrectionHtml(page) : ''}
+  </div>`;
+}
+
+
+function songInfoCorrectable(page) {
+  return Boolean(page.can_review && !page.track.song);
+}
+
+
+
+
+function songInfoCorrectionHtml(page) {
+  const { track } = page;
+  return `${buildUtilitySectionHeading('Correct the recording')}${buildDetailSuggestedLinksHtml({
+    id: 'song-info-candidates', ariaLabel: 'Recordings on the album\u2019s MusicBrainz release', inputName: 'song-info-candidate',
+    heading: 'Recordings on the album\u2019s MusicBrainz release',
+    rows: (page.candidates || []).map((item) => ({ value: item.mbid, name: item.title, facts: item.artist_credit, url: item.url,
+      evidence: [`Place ${item.disc}.${item.position}`, formatTrackDuration(item.duration_seconds)] })) })}
+    ${buildDetailLinkFieldHtml({ id: 'song-info-recording', kind: 'musicbrainz-recording', label: 'MusicBrainz recording URL or MBID',
+    placeholder: 'Paste recording URL or MBID', attribute: 'data-song-info-recording' })}
+    ${buildDetailSearchLinksHtml({ artist: track.artist, title: track.title, type: 'recording' })}`;
+}
+
+
+function songInfoQuery(song) {
+  return song ? `?song=${encodeURIComponent(song)}` : '';
+}
+
+async function readSongInfo(trackId, song) {
+  const response = await fetch(`/api/songs/${encodeURIComponent(trackId)}${songInfoQuery(song)}`, { headers: { Accept: 'application/json' } });
+  if (!response.ok) {
+
+    const answer = response.status === 404 ? await response.json().catch(() => ({})) : {};
+    throw new Error(answer?.detail || 'Song info is unavailable. Try again shortly.');
+  }
+  return response.json();
+}
+
+async function saveSongInfoRecording(trackId, change) {
+  const response = await fetch(`/api/songs/${encodeURIComponent(trackId)}/recording`, { method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(change) });
+  const answer = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(answer?.detail || 'The recording was not saved. Try again shortly.');
+}
+
+
+
+async function requestSongInfoDetails(page) {
+  if (!page.details_pending || !page.can_request) return;
+  await fetch(`/api/songs/${encodeURIComponent(page.track.track_id)}/lookup${songInfoQuery(page.track.song)}`, { method: 'POST', headers: { Accept: 'application/json' } })
+    .catch(() => {});
+}
+
+let songInfoLoad = 0;
+let songInfoDialog = null;
+
+async function openSongInfo(trackId, song = null) {
+  const load = ++songInfoLoad;
+  let page;
+  try { page = await readSongInfo(trackId, song); } catch (error) {
+    if (load === songInfoLoad) showToast(error.message, 'error', 3200);
+    return false;
+  }
+
+  if (load !== songInfoLoad || (activeAppFormDialog && activeAppFormDialog !== songInfoDialog)) return false;
+  activeAppFormDialog?.close?.();
+  void requestSongInfoDetails(page);
+  void showAppFormDialog({ title: page.track.title || 'Song info',
+
+    description: [page.track.artist, page.track.album_title, page.track.track_number ? `track ${page.track.track_number}` : '',
+      page.track.start_seconds == null ? '' : `starts at ${formatTrackDuration(page.track.start_seconds) || '0:00'} in its file`].filter(Boolean).join(' · '),
+    expandable: true, phoneSheet: true, contentHtml: buildSongInfoHtml(page),
+
+    ...(songInfoCorrectable(page) ? { submitLabel: 'Save', onSubmit: (content) => saveSongInfoCorrection(content, page),
+      ...(page.decision_source === 'manual' ? { alternateLabel: 'Use automatic match', onAlternate: (content) => saveSongInfoCorrection(content, page, true) } : {}) }
+      : { mode: 'reading' }),
+
+    onClose: () => { songInfoLoad += 1; },
+
+    onMount: (content) => {
+      content.firstElementChild.addEventListener('click', (event) => handleSongInfoClick(event, page));
+
+      content.firstElementChild.addEventListener('input', (event) => { if (event.target?.matches?.('[data-song-info-recording]')) syncDetailLinkField(event.target); });
+    } });
+  songInfoDialog = activeAppFormDialog;
+  return true;
+}
+
+async function handleSongInfoClick(event, page) {
+  const trackId = page.track.track_id;
+  const song = event.target.closest?.('[data-open-song-info]');
+  const album = event.target.closest?.('[data-song-info-album]');
+  if (song) { event.stopPropagation(); await openSongInfo(song.dataset.openSongInfo, song.dataset.songInfoSong || null); return; }
+  if (album) {
+    event.stopPropagation();
+    if (album.dataset.songInfoPlay && !event.target.closest?.('.utility-list-item-title')) playSongInfoVersion(album.dataset);
+    else openSongInfoAlbum(album.dataset);
+    return;
+  }
+  if (event.target.closest?.('[data-song-info-refresh]')) await openSongInfo(trackId, page.track.song);
+}
+
+
+
+async function saveSongInfoCorrection(content, page, automatic = false) {
+  const named = automatic ? '' : content.querySelector('[data-song-info-recording]').value.trim()
+    || content.querySelector('[data-detail-suggestion]:checked')?.value || '';
+  if (!automatic && !named) throw new Error('Pick a recording above or paste one.');
+  const dialog = activeAppFormDialog;
+  const helper = content.querySelector('[data-detail-link-helper]');
+  helper.textContent = automatic ? '' : 'Checking with MusicBrainz…';
+  try { await saveSongInfoRecording(page.track.track_id, automatic ? { clear: true } : { recording: named }); } finally { helper.textContent = ''; }
+
+  if (activeAppFormDialog === dialog && !await openSongInfo(page.track.track_id) && activeAppFormDialog === dialog) {
+    throw new Error('Saved. Close and open Song info to see it.');
+  }
+}
+
+
+function playSongInfoVersion(row) {
+  const path = row.songInfoPlay;
+  state.player.playbackQueue = null;
+  const start = Number(row.songInfoStart) || 0;
+
+  void playTrackFromPayload({ src: playerTrackSource({ path }), path, trackId: row.songInfoTrack || '', fileFormat: row.songInfoFormat || '',
+    title: row.songInfoTitle || 'Track', artist: row.songInfoArtist || '',
+    album: row.songInfoAlbumTitle || '', coverRef: row.songInfoCover || '', durationSeconds: Number(row.songInfoSeconds) || 0,
+  }, start ? { startSeconds: start } : {}).catch(() => showToast('The song could not be played.', 'error', 3200));
+}
+
+function openSongInfoAlbum({ songInfoAlbum: key, songInfoAlbumTitle: title }) {
+  activeAppFormDialog?.close?.();
+
+  openTrackModal({ album_key: key, key, name: title || '', preview_only: true, tracks: [] }, { foreground: true });
+}
+
+function handleSongInfoTriggerClick(event) {
+  const trigger = event.target.closest?.('[data-open-song-info]');
+  if (!trigger) return false;
+  event.preventDefault();
+  void openSongInfo(trigger.dataset.openSongInfo);
+  return true;
+}
+
+// END js/runtime/song-info.js
+
 // BEGIN js/runtime/musicbrainz-corrections.js
 
 
@@ -62950,6 +63534,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
 
   artist_rename: 'Artist renamed',
 
+  track_identity: 'MusicBrainz recording, work and credits',
+
   broken_file: 'Broken files',
 
   release_folder: 'Track from a release you don\'t have', album_folder: 'Album in multiple folders',
@@ -63101,7 +63687,8 @@ const editsQueueRowId = (row) => `${row.state === 'finished' ? 'finished:' : ''}
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
   total_discs: 'Disc total', genre: 'Genre', folder: 'Folder', cue: 'CUE sheet',
-  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc', release: 'Release' };
+  cue_replace: 'Replace CUE sheet', split: 'File', convert: 'Files', bonus_disc: 'Bonus disc', release: 'Release',
+  recording_id: 'Recording ID', work_id: 'Work ID', composer: 'Composer', lyricist: 'Lyricist' };
 
 
 const editsQueueFieldLabel = ({ field, kind }) => (kind === 'research_release' ? 'MusicBrainz release' : EDITS_QUEUE_FIELDS[field])
@@ -63117,6 +63704,9 @@ const editsQueueKindRows = (group) => editsQueueKindPages(group).flatMap((page) 
 const EDITS_QUEUE_FLAT_PAGE = 'flat:all';
 const editsQueueReadsFlat = () => editsQueue.view === 'flat' && editsQueue.flatReady && !editsQueue.query;
 const editsQueueFlatPage = () => (editsQueueReadsFlat() ? editsQueue.pages[EDITS_QUEUE_FLAT_PAGE] || null : null);
+
+
+const editsQueueFlatWaits = () => editsQueueReadsFlat() && !editsQueueFlatPage();
 const editsQueueDeviceRows = () => (editsQueue.sections[EDITS_QUEUE_DEVICE] || [])
   .flatMap((group) => editsQueue.pages[`${EDITS_QUEUE_DEVICE}:${group.kind}`]?.rows || []);
 
@@ -63137,6 +63727,11 @@ function editsQueueTrackRange(numbers) {
   }
   return runs.map(([from, to]) => (from === to ? `${from}` : `${from}–${to}`)).join(', ');
 }
+
+const editsQueueTrackPlaces = (rows) => new Set(rows.map((row) => `${row.disc_number}:${row.track_number}`)).size;
+
+
+const EDITS_QUEUE_IDENTITY_KIND = 'track_identity';
 
 function editsQueueShownRows(rows) {
   const shown = [];
@@ -63168,7 +63763,9 @@ function editsQueueShownRows(rows) {
       continue;
     }
 
+
     const key = row.kind === 'track_order' ? JSON.stringify([row.album_key, row.kind])
+      : row.kind === EDITS_QUEUE_IDENTITY_KIND ? JSON.stringify([row.album_key, row.kind, row.state, row.section, row.save_id])
       : joined(row) ? change(row)
       : JSON.stringify([row.album_key, row.kind, row.field, row.disc_number, row.current_value, row.proposed_value, row.state,
         row.section, row.save_id]);
@@ -63188,7 +63785,13 @@ function editsQueueShownRows(rows) {
         tracksLabel: tracks === 1 ? '1 track' : `all ${tracks} tracks` };
     }
     const numbers = [...new Set(row.members.map((member) => Number(member.track_number)))].sort((a, b) => a - b);
-    const tracks = Number(row.track_count) === numbers.length ? `all ${numbers.length} tracks` : `tracks ${editsQueueTrackRange(numbers)}`;
+    const places = editsQueueTrackPlaces(row.members);
+
+    const tracks = Number(row.track_count) === places ? `all ${places} tracks`
+      : new Set(row.members.map((member) => member.disc_number)).size > 1 ? `${places} tracks`
+        : numbers.length === 1 ? `track ${numbers[0]}` : `tracks ${editsQueueTrackRange(numbers)}`;
+
+    if (row.kind === EDITS_QUEUE_IDENTITY_KIND) return { ...row, id: `set:${row.members[0].id}`, fieldLabel: 'Recording, work and credits', tracksLabel: tracks };
     return { ...row, id: `tracks:${row.members.map((member) => member.id).join('|')}`, tracksLabel: tracks };
   });
 }
@@ -63367,19 +63970,55 @@ function buildEditsQueueSourceHtml(row) {
 }
 
 
-const editsQueueCurrentText = (row) => (((row.kind === 'loose_track' || row.field === 'edition') && !row.current_value)
+
+const editsQueueCurrentText = (row) => (((['loose_track', EDITS_QUEUE_IDENTITY_KIND].includes(row.kind) || row.field === 'edition') && !row.current_value)
   || (row.field === 'disc_number' && !Number(row.current_value || 0)) ? 'none' : row.current_value);
 
 
 function buildEditsQueueOrderHtml(row) {
-  const moved = new Set(row.members.map((member) => `${member.disc_number}:${member.track_number}`)).size;
+  const moved = editsQueueTrackPlaces(row.members);
+  return buildEditsQueueMembersHtml(row, `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`);
+}
+
+
+
+function buildEditsQueueIdentityHtml(row) {
+  const tracks = editsQueueTrackPlaces(row.members);
+  const fields = new Map();
+  row.members.forEach(({ field }) => fields.set(field, (fields.get(field) || 0) + 1));
+  const named = Object.keys(EDITS_QUEUE_FIELDS).filter((field) => fields.has(field)).map((field) => (
+    `${EDITS_QUEUE_FIELDS[field]}${fields.get(field) < tracks ? ` (${fields.get(field)} track${fields.get(field) === 1 ? '' : 's'})` : ''}`));
+  return buildEditsQueueMembersHtml(row, escapeHtml(named.join(', ')));
+}
+
+
+const editsQueueOrderKey = (row) => (row.kind === 'track_order' ? row.album_key : row.id);
+
+
+function buildEditsQueueChangesHtml(row) {
   const moves = row.members.map((member) => `<li>${escapeHtml([member.track_number, member.track_title].filter(Boolean).join(' · '))} `
     + `${escapeHtml(editsQueueFieldLabel(member))} `
     + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: editsQueueCurrentText(member), to: member.proposed_value })}</li>`).join('');
-  return buildCompactDataTableDisclosure({ className: 'edits-queue-order', open: editsQueue.openOrders.has(row.album_key),
-    attributes: { 'data-edits-queue-order': row.album_key },
-    summaryHtml: `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`,
-    contentHtml: `<ul class="edits-queue-order__moves">${moves}</ul>` });
+  return `<ul class="edits-queue-order__moves">${moves}</ul>`;
+}
+
+
+
+function buildEditsQueueMembersHtml(row, summaryHtml) {
+  const key = editsQueueOrderKey(row);
+  const open = editsQueue.openOrders.has(key);
+  return buildCompactDataTableDisclosure({ className: 'edits-queue-order', open,
+    attributes: { 'data-edits-queue-order': key }, summaryHtml,
+    contentHtml: open ? buildEditsQueueChangesHtml(row) : '' });
+}
+
+
+function fillEditsQueueOrder(order) {
+  const content = order.lastElementChild;
+  if (content.childElementCount) return;
+  const key = order.getAttribute('data-edits-queue-order');
+  const row = editsQueueShownListedRows().find((entry) => editsQueueOrderKey(entry) === key);
+  if (row) content.innerHTML = buildEditsQueueChangesHtml(row);
 }
 
 
@@ -63574,6 +64213,7 @@ function buildEditsQueueValuesHtml(row) {
 
 function editsQueueTableRow(row, { moves = false } = {}) {
   const edit = row.kind === 'track_order' ? buildEditsQueueOrderHtml(row)
+    : row.kind === EDITS_QUEUE_IDENTITY_KIND && row.members.length > 1 ? buildEditsQueueIdentityHtml(row)
     : row.kind === 'broken_file' ? withStayedReasonHtml(row, escapeHtml('track will be deleted'))
       : row.kind === 'release_folder' ? buildFolderChangeHtml(row, 'In a shared folder')
         : row.kind === 'album_folder' ? buildFolderChangeHtml(row, row.move_from || row.current_value)
@@ -63644,7 +64284,10 @@ function editsQueueKindRoom(group) {
     if (!albums || !rows) return sum;
 
     const each = rows / albums;
-    return sum + Math.min(albums, EDITS_QUEUE_PAGE_SIZE, Math.ceil(EDITS_QUEUE_PAGE_ROWS / each)) * each;
+
+    const identity = group.kind === EDITS_QUEUE_IDENTITY_KIND;
+    const pageRows = EDITS_QUEUE_PAGE_ROWS * (identity ? EDITS_QUEUE_IDENTITY_PAGES : 1);
+    return sum + Math.min(albums, EDITS_QUEUE_PAGE_SIZE, Math.ceil(pageRows / each)) * (identity ? 1 : each);
   }, 0);
   return read ? Math.round(read * editsQueueRowStride + editsQueueTableRoom) : 0;
 }
@@ -63665,12 +64308,15 @@ function holdEditsQueueUnreadRooms() {
 }
 
 
+const buildEditsQueueLoadingHtml = (kind, room = 0) => `<div class="utility-empty-state" data-edits-queue-kind-loading${
+  editsQueueShowsUnreadable(kind) ? ' hidden' : ''}${room ? ` style="min-height: ${room}px"` : ''}>${EDITS_QUEUE_LOADING_TEXT}</div>`;
+
+
 function buildEditsQueueKindTableHtml(group) {
   const room = editsQueueKindRoom(group);
   const body = editsQueueKindPages(group).length ? buildEditsQueueTableHtml(`edits-queue-${group.kind}`,
     MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueOnlySelected(editsQueueShownRows(editsQueueKindRows(group))))
-    : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueShowsUnreadable(group.kind) ? ' hidden' : ''}${
-      room ? ` style="min-height: ${room}px"` : ''}>${EDITS_QUEUE_LOADING_TEXT}</div>`;
+    : buildEditsQueueLoadingHtml(group.kind, room);
   return `<div data-edits-queue-kind-body="${escapeHtml(group.kind)}">${body}${buildEditsQueueUnreadableSlotHtml(group.kind)}</div>`;
 }
 
@@ -63764,7 +64410,7 @@ function editsQueueFlatRows() {
 }
 
 
-const editsQueueFlatCount = (rows) => (editsQueueFlatPage() && !editsQueue.onlySelected
+const editsQueueFlatCount = (rows) => (editsQueueReadsFlat() && !editsQueue.onlySelected
   ? (editsQueue.kinds || []).reduce((sum, group) => sum + group.rows, 0) : rows.length);
 
 const editsQueueChangeCount = (count) => `${count} change${count === 1 ? '' : 's'}`;
@@ -63772,8 +64418,10 @@ const editsQueueChangeCount = (count) => `${count} change${count === 1 ? '' : 's
 function buildEditsQueueFlatHtml() {
   const rows = editsQueueFlatRows();
   return `<div class="utility-detail-meta" data-edits-queue-flat-count>${editsQueueChangeCount(editsQueueFlatCount(rows))}</div>`
-    + buildEditsQueueTableHtml('edits-queue-flat', 'Changes', rows) + buildEditsQueueUnreadableSlotHtml('flat');
+    + (editsQueueFlatWaits() ? buildEditsQueueLoadingHtml('flat') : buildEditsQueueFlatTableHtml(rows)) + buildEditsQueueUnreadableSlotHtml('flat');
 }
+
+const buildEditsQueueFlatTableHtml = (rows) => buildEditsQueueTableHtml('edits-queue-flat', 'Changes', rows);
 
 
 const editsQueueKindCount = (group) => `${group.albums === null ? '' : `${group.albums} ${group.kind === 'loose_track' ? 'track' : 'album'}${
@@ -64195,6 +64843,7 @@ function renderUtilityEditsQueue() {
 
     const order = event.target.closest?.('[data-edits-queue-order] > summary')?.parentElement;
     if (order && !event.defaultPrevented) {
+      if (!order.open) fillEditsQueueOrder(order);
       editsQueue.openOrders[order.open ? 'delete' : 'add'](order.getAttribute('data-edits-queue-order'));
     }
   });
@@ -64423,6 +65072,16 @@ function renderEditsQueueKind(kind, { ahead = false, reached = false } = {}) {
   }
   const group = editsQueueGroup(kind);
   const api = editsQueueVirtualList();
+  const flatLoading = key === 'flat' && api ? detail?.querySelector?.('.edits-queue-tables > [data-edits-queue-kind-loading]') : null;
+  if (flatLoading) {
+
+    if (editsQueueFlatWaits()) return;
+    flatLoading.outerHTML = buildEditsQueueFlatTableHtml([]);
+    mountEditsQueueList('flat');
+    editsQueue.selection?.refreshRows();
+    flashEditsQueueFoundRow();
+    return;
+  }
   const slot = key === 'flat' || !group || !api ? null
     : detail?.querySelector?.(`[data-edits-queue-kind-body="${cssEscape(kind)}"]`);
   if (!slot) {
@@ -64703,9 +65362,10 @@ function setEditsQueueRowsSaving(saving) {
 }
 
 function applyEditsQueueCounts(payload) {
+  const shownBefore = editsQueue.query || editsQueue.pagesAskedWith !== editsQueueAskedWith() ? {} : editsQueue.pages;
+  const flatOfKinds = editsQueue.view === 'flat' && !editsQueueReadsFlat() && Object.keys(shownBefore).length > 0;
   applyEditsQueueSections(payload);
   editsQueue.settings = payload.settings || {};
-  const shownBefore = editsQueue.query || editsQueue.pagesAskedWith !== editsQueueAskedWith() ? {} : editsQueue.pages;
   editsQueue.pagesAskedWith = editsQueueAskedWith();
   editsQueue.pages = {};
   editsQueue.filled = new Set();
@@ -64725,6 +65385,11 @@ function applyEditsQueueCounts(payload) {
 
   const flat = shownBefore[EDITS_QUEUE_FLAT_PAGE];
   if (flat) editsQueue.pages[EDITS_QUEUE_FLAT_PAGE] = { rows: flat.rows, nextAfter: null, outdated: true };
+
+  else if (flatOfKinds && editsQueueReadsFlat()) {
+    const rows = Object.values(editsQueue.pages).flatMap((page) => page.rows).sort(compareEditsQueueFlat);
+    editsQueue.pages[EDITS_QUEUE_FLAT_PAGE] = { rows, nextAfter: null, outdated: true };
+  }
   applyEditsQueueUnsavedKind();
   applyEditsQueueWriteState(payload);
 }
@@ -65101,6 +65766,8 @@ const EDITS_QUEUE_PAGE_SIZE = 50;
 
 const EDITS_QUEUE_PAGE_ROWS = 50;
 
+const EDITS_QUEUE_IDENTITY_PAGES = 8;
+
 
 function loadEditsQueueKindPage(section, kind, { more = false, through = '', ahead = false, asked = Boolean(through) } = {}) {
   const key = `${section}:${kind}`;
@@ -65217,16 +65884,20 @@ async function fillEditsQueueFlat({ asked = false } = {}) {
         return;
       }
       page = { rows: joinEditsQueueRows(page.rows, next.rows), nextAfter: next.nextAfter };
-      if (page.nextAfter === null || !place || next.reached) break;
-    }
+      if (page.nextAfter !== null && place && !next.reached) continue;
 
-    const api = editsQueueVirtualList();
-    if (api?.barHeld?.(editsQueue.drawn?.tables)) {
-      await new Promise((released) => { api.afterBarReleased(released); });
-      if (!wanted()) {
-        filled.delete(key);
-        return;
+      const api = editsQueueVirtualList();
+      if (api?.barHeld?.(editsQueue.drawn?.tables)) {
+        await new Promise((released) => { api.afterBarReleased(released); });
+        if (!wanted()) {
+          filled.delete(key);
+          return;
+        }
       }
+
+      const albumKey = editsQueueFlatPlace()?.albumKey;
+      if (page.nextAfter === null || !albumKey || albumKey === place?.albumKey
+        || page.rows.some((row) => row.album_key === albumKey)) break;
     }
     const place = editsQueueFlatPlace();
     editsQueue.pages[key] = page;
@@ -69307,7 +69978,9 @@ function buildTrackModalHeaderHtml(album, { missing = false } = {}) {
     artistRomanized: albumDetailsRomanizedArtist(album),
     artistAlternatives: album.musicbrainz_release?.artist_alternative_names,
     album: album.display_title || album.display_name || album.name || 'Album',
-    alternativeTitles: album.musicbrainz_release?.alternative_titles,
+
+    alternativeTitles: album.musicbrainz_release?.alternative_titles?.length || !album.title_machine_translation
+      ? album.musicbrainz_release?.alternative_titles : [`${album.title_machine_translation} (machine translation)`],
     year: albumShownYear(album),
     releaseType: albumDetailsReleaseType(album),
     genres: album.musicbrainz_genres,
@@ -69949,11 +70622,11 @@ function refreshAlbumTrackSearchHighlights(list, tracks, album) {
     if (!answered || list.albumTrackSearchHighlightRender !== render || activeSearchHighlightQuery() !== query) return;
     list.querySelectorAll('.album-track-table__row').forEach((row) => {
       const title = row.querySelector('.album-track-table__title');
-      const titleText = albumTrackTitleText(title);
-      if (!titleText) return;
+      const shownTitle = albumTrackShownTitle(title);
+      if (!shownTitle) return;
 
       const shownArtist = title.querySelector('.album-track-table__secondary')?.textContent;
-      if (!searchMatchesTrackRow(titleText.textContent, shownArtist)) return;
+      if (!searchMatchesTrackRow(shownTitle, shownArtist)) return;
       row.classList.add('album-track-table__row--search-match');
       row.dataset.trackSearchMatch = 'true';
     });
@@ -70179,6 +70852,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
 
         titleTranslation: displayTitle === String(trackRow?.title || '').trim()
           ? String(trackRow?.title_translation || '').trim() : '',
+        titleTranslationByMachine: trackRow?.title_translation_machine === true,
 
         section: track.display_local_only ? LOCAL_ONLY_SECTION
           : localOnly.has(track) ? '' : String(trackRow?.section || '').trim() || albumSection,
@@ -70238,7 +70912,6 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
     albumProblem: problemLabels.length
       ? { reasons: problemLabels, trackPath: componentGroups.flatMap((group) => group.tracks || []).map((track) => track.path).find(Boolean) || '' }
       : null,
-
     multiDisc: discGroups.length > 1,
     perDiscLengths: hasNamedLaterDisc,
     totalLength: totalLength ?? (album?.total_duration_display || formatAlbumDuration(album?.total_duration_seconds)),

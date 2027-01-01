@@ -374,6 +374,21 @@
       "proof": "static"
     },
     {
+      "id": "js:admin-server.js#mountTitleLanguages",
+      "action": "Take a language off the list of those not translated: one PUT of the whole list",
+      "entrypoints": [
+        "js:music_app/static/js/admin-server.js#mountTitleLanguages:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/admin-server.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:app-copy-worker.js#<top-level>",
       "action": "activate/fetch/install/message listeners installed by <top-level>",
       "entrypoints": [
@@ -10189,6 +10204,44 @@
       "proof": "static"
     },
     {
+      "id": "js:runtime/search-input.js#attachSearchChoices",
+      "action": "Type in a search field that offers choices, move through its list and choose one",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/search-input.js#attachSearchChoices:event:click",
+        "js:music_app/static/js/runtime/search-input.js#attachSearchChoices:event:focusout",
+        "js:music_app/static/js/runtime/search-input.js#attachSearchChoices:event:input",
+        "js:music_app/static/js/runtime/search-input.js#attachSearchChoices:event:keydown",
+        "js:music_app/static/js/runtime/search-input.js#attachSearchChoices:event:mousedown"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/search-input.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 5,
+        "production": 22
+      },
+      "budgets": {
+        "itemsVisited": 22,
+        "nodesCreated": 22,
+        "renderCommits": 1,
+        "requests": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 17
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/search-input-choices.test.js",
+      "testIdentity": "bounded: a keystroke in a field of choices reads each name once and draws the list once",
+      "performanceTargets": [],
+      "rollback": "Revert the list of choices with the setting that offers it; the plain search field is unchanged."
+    },
+    {
       "id": "js:runtime/shell-navigation-drawer.js#installBackgroundOverlayWatch",
       "action": "MutationObserver observers installed by installBackgroundOverlayWatch",
       "entrypoints": [
@@ -10417,6 +10470,108 @@
       ],
       "workClass": "constant",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/song-info.js#openSongInfo",
+      "action": "Song info: clicks and the pasted link inside the open dialog",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/song-info.js#openSongInfo:event:click",
+        "js:music_app/static/js/runtime/song-info.js#openSongInfo:event:input"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/problematic-detail-builders.js",
+        "music_app/static/js/runtime/song-info.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 1,
+        "production": 100
+      },
+      "budgets": {
+        "requests": 0,
+        "domQueries": 7,
+        "domMutations": 2,
+        "nodesCreated": 1
+      },
+      "growth": {
+        "metric": "domQueries",
+        "largeMinusSmallMax": 0
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/song-info.test.js",
+      "testIdentity": "bounded interaction: typing in the link field redraws only its own badge, however many versions the song shows",
+      "performanceTargets": [],
+      "rollback": "Test-only contract; an input already redraws one badge of the field it was typed into. Reverting returns this entry to static proof, which the guard rejects for its input listener."
+    },
+    {
+      "id": "js:runtime/song-info.js#readSongInfo",
+      "action": "Song info: read one track's song on open or Refresh",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/song-info.js#readSongInfo:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/song-info.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/songs/*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/song-info.js#requestSongInfoDetails",
+      "action": "Song info: ask once for what the opened song lacks",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/song-info.js#requestSongInfoDetails:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/song-info.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/songs/*/lookup*"
+        ],
+        "forbidden": []
+      }
+    },
+    {
+      "id": "js:runtime/song-info.js#saveSongInfoRecording",
+      "action": "Song info: save or clear one track's recording",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/song-info.js#saveSongInfoRecording:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/song-info.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/songs/*/recording"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/startup-metrics-helpers.js#schedulePaintMark",
@@ -14199,6 +14354,22 @@
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
+      "id": "py:routes/admin_asgi.py#get_title_translations",
+      "action": "Serve GET /admin/server/title-translations",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#get_title_translations:route:GET /admin/server/title-translations"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "page",
+      "proof": "static"
+    },
+    {
       "id": "py:routes/admin_asgi.py#members_roster",
       "action": "Serve GET /admin/members",
       "entrypoints": [
@@ -14515,6 +14686,38 @@
       "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size",
       "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/admin_asgi.py#update_title_translation_languages",
+      "action": "Serve PUT /admin/server/title-translations/languages",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#update_title_translation_languages:route:PUT /admin/server/title-translations/languages"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/admin_asgi.py#update_title_translations",
+      "action": "Serve PUT /admin/server/title-translations",
+      "entrypoints": [
+        "py:music_app/routes/admin_asgi.py#update_title_translations:route:PUT /admin/server/title-translations"
+      ],
+      "owners": [
+        "music_app/routes/admin_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
     },
     {
       "id": "py:routes/android_artifacts_asgi.py#android_apk_exchange",
@@ -19838,6 +20041,84 @@
       "command": "python -m pytest tests/py/test_route_library_sql_scans_postgres.py::test_route_reads_library_tables_by_key_at_production_library_size tests/py/test_media_path_bounded_contracts.py::test_waveform_route_contract_probes_only_the_requested_file_at_production_library_size",
       "testIdentity": "test_route_reads_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/song_pages_asgi.py#read_song",
+      "action": "Song page: read one track's song, every list cut at 100",
+      "entrypoints": [
+        "py:music_app/routes/song_pages_asgi.py#read_song:route:GET /{track_id}"
+      ],
+      "owners": [
+        "music_app/routes/song_pages_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "page",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 30
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; the keyed reads it proves stay."
+    },
+    {
+      "id": "py:routes/song_pages_asgi.py#request_song_details",
+      "action": "Song page: mark one song's works and releases for the enrichment worker",
+      "entrypoints": [
+        "py:music_app/routes/song_pages_asgi.py#request_song_details:route:POST /{track_id}/lookup"
+      ],
+      "owners": [
+        "music_app/routes/song_pages_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "affected-set",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/song_pages_asgi.py#set_song_recording",
+      "action": "Song page: save or clear one track's recording",
+      "entrypoints": [
+        "py:music_app/routes/song_pages_asgi.py#set_song_recording:route:PUT /{track_id}/recording"
+      ],
+      "owners": [
+        "music_app/routes/song_pages_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14",
+        "BI-20"
+      ],
+      "workClass": "affected-set",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 222
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; the keyed reads it proves stay."
     },
     {
       "id": "py:routes/web_asgi.py#_cover_response",

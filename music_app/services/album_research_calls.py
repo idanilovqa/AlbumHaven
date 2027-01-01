@@ -42,14 +42,15 @@ class NoAnswer(Exception):
     """The question was asked and got no usable answer. ``failed``: the call itself failed, as the next one may: whoever
     asks rests before another question. ``billed``: the failed call was paid for, so it counts as a question asked; one
     that was not is no answer about anything. ``final``: it used all it may; asked again it would be paid for again and
-    end the same way."""
+    end the same way. ``cut_text``: the beginning of an answer cut off at its limit."""
 
-    def __init__(self, provider: str, model: str, *, refused: bool, failed: bool = False, billed: bool = False, final: bool = False) -> None:
+    def __init__(self, provider: str, model: str, *, refused: bool, failed: bool = False, billed: bool = False, final: bool = False,
+                 cut_text: str | None = None) -> None:
         super().__init__("The research provider gave no usable answer.")
         self.provider = provider
         self.model = model
         self.refused = refused
-        self.failed, self.billed, self.final = failed, billed, final
+        self.failed, self.billed, self.final, self.cut_text = failed, billed, final, cut_text
 
 
 class ResearchCalls:
@@ -200,7 +201,7 @@ class ResearchCalls:
             if reply.outcome == REFUSED:
                 return NoAnswer(key.provider, reply.model, refused=True)
             if reply.outcome == CUT:
-                raise given_up
+                raise NoAnswer(key.provider, model, refused=False, final=True, cut_text=reply.cut_text)
             if reply.outcome != ANSWERED:
                 raise NoAnswer(key.provider, model, refused=False)
             return replace(reply, uses=uses, searches=searches, pages=pages, unread=unread, seen_urls=seen, steps=steps)

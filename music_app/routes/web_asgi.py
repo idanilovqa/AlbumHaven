@@ -22,8 +22,12 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import QueryParams
 
 from music_app.routes.appearance_asgi import load_appearance_context
+from music_app.services.artist_labels import attach_artist_labels
 from music_app.services.foreground_requests import mark_request_step
-from music_app.services.client_layout_preferences import request_client_profile, saved_gallery_categories
+from music_app.services.client_layout_preferences import (
+    request_client_profile, saved_family_all_albums, saved_gallery_categories,
+)
+from music_app.services.album_types_postgres import project_album_types
 from music_app.services.app_logging import log_app_message
 from music_app.services.auth_session_csrf import issue_session_csrf
 from music_app.services.covers import (
@@ -43,6 +47,8 @@ from music_app.services.gallery_display import (
 )
 from music_app.services.gallery_scope import normalize_gallery_scope, normalize_visible_categories
 from music_app.services.library_browse_postgres import GalleryProjectionPending, PostgresLibraryBrowseRepository
+from music_app.services.gallery_projection_postgres import gallery_process_revision
+from music_app.services.state import status_inventory_mutation_revision
 from music_app.services.library_roots import (
     configured_library_root_paths_snapshot,
     resolve_album_open_directories,
@@ -230,6 +236,7 @@ def _template_response(request: Request, context: dict[str, object]) -> Response
         "playback_allowed_actions": allowed_actions_for_request(request, ("library.loops.create",)),
         "utility_allowed_actions": allowed_actions_for_request(request, (
             "library.rules.read", "library.loops.read", "library.logs.read", "library.problems.read", "integration.settings.read", "library.settings.read",
+            "library.metadata_matches.review",
         )),
     }
     context_finished_at = time.perf_counter()
@@ -665,6 +672,7 @@ def _build_postgres_root_startup_view(
                 view.pop("gallery_projection_pending")
             return view, None, round((time.perf_counter() - payload_started_at) * 1000, 2)
     initial_view = build_initial_view_preview(payload)
+    project_album_types(config, initial_view)
     preview_sidebar = [
         dict(item)
         for item in list(initial_view.get("artists_sidebar") or [])
@@ -746,6 +754,7 @@ def _build_postgres_selected_artist_startup_view(
                     ),
                 }]
     initial_view = build_initial_view_preview(payload)
+    project_album_types(config, initial_view)
     payload_elapsed_ms = round((time.perf_counter() - payload_started_at) * 1000, 2)
     return initial_view, payload_elapsed_ms
 
@@ -774,8 +783,10 @@ def _build_bootstrap_payload(
     defer_selected_artist_startup: bool = False,
 ) -> tuple[dict[str, object], float, dict[str, object]]:
     payload_elapsed_ms = 0.0
-    # Read before the view so a mutation committed while it builds is still seen as newer.
-    inventory_mutation_revision = int(library_state.get("inventory_mutation_revision") or 0)
+    # Read before the view so a mutation committed while it builds is still seen as newer; the
+    # revision /status reports, so one whose gallery is not yet published still counts as newer.
+    gallery_revision = gallery_process_revision()
+    inventory_mutation_revision = status_inventory_mutation_revision(library_state)
     library_browse_uses_postgres = library_browse_postgres_is_effective(config)
     requested_root_albums_surface = _request_targets_root_albums_surface(query_args, query_raw, selected_artist)
     requested_home_root_surface = _request_targets_home_root_surface(query_args, query_raw, selected_artist)
@@ -888,6 +899,7 @@ def _build_bootstrap_payload(
         all_artists_active=str(query_args.get("all_artists", "")).strip().casefold()
         in {"1", "true", "yes", "on"},
     )
+    attach_artist_labels(config, initial_view)
     bootstrap_payload = {
         "initial_view": initial_view,
         "bootstrap": {
@@ -908,6 +920,7 @@ def _build_bootstrap_payload(
             "coversInProgress": is_cover_refresh_busy(library_state),
             "coversCancelable": is_cover_refresh_cancelable(library_state),
             "inventoryMutationRevision": inventory_mutation_revision,
+            "galleryProcessRevision": gallery_revision,
             "partialView": initial_view_partial,
             "startupPreview": {
                 "mode": preview_mode,
@@ -1058,6 +1071,16 @@ def _with_saved_gallery_sources(query_args: Any, layout_context: dict[str, objec
     return QueryParams([*query_args.multi_items(), *(("category", category) for category in categories)])
 
 
+def _with_saved_family_albums(query_args: Any, layout_context: dict[str, object], user_agent: object) -> Any:
+    """An artist's address opens with the "All albums" choice the account saved for the artist's family."""
+    if not str(query_args.get("artist") or "").strip() or "family_albums" in query_args:
+        return query_args
+    profile = request_client_profile(user_agent, layout_context.get("client_surface_class"))
+    if not saved_family_all_albums(layout_context, profile):
+        return query_args
+    return QueryParams([*query_args.multi_items(), ("family_albums", "all")])
+
+
 @router.get("/", response_class=HTMLResponse)
 async def index(request: Request) -> Response:
     if (
@@ -1084,6 +1107,9 @@ async def index(request: Request) -> Response:
     appearance_context = await load_appearance_context(request)
     appearance_elapsed_ms = round((time.perf_counter() - appearance_started_at) * 1000, 2)
     query_args = _with_saved_gallery_sources(
+        query_args, appearance_context["client_layout_preferences"], request.headers.get("user-agent"),
+    )
+    query_args = _with_saved_family_albums(
         query_args, appearance_context["client_layout_preferences"], request.headers.get("user-agent"),
     )
     config = _app_config(request)
@@ -1418,35 +1444,19 @@ async def retry_relation_catch_up(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "started": started})
 
 
-@router.get("/refresh")
-async def refresh(request: Request) -> RedirectResponse:
-    query_args = request.query_params
-    await run_in_threadpool(
-        state_service.start_background_refresh_for_state,
-        _library_state(request),
-        _app_config(request),
-        _app_logger(request),
-        force=True,
-        scan_mode="background",
-    )
-    location = "/?" + urlencode(
-        [
-            ("refreshed", "1"),
-            ("artist", query_args.get("artist", "")),
-            ("q", query_args.get("q", "")),
-        ]
-    )
-    return RedirectResponse(location, status_code=302)
-
-
 @router.get("/track")
 def track(request: Request, path: str = "") -> FileResponse:
     # Only track files of the actor's library: any other file under a root (a cover, a booklet)
     # is not a track (design: opaque track references).
     store = getattr(request.app.state, "track_reference_store", None)
     library_id = cover_library_id(getattr(request.state, "current_actor", None))
-    if not path or store is None or library_id is None or not store.is_track_file(library_id, path):
+    if not path or store is None or library_id is None:
         return _not_found()
+    if not store.is_track_file(library_id, path):
+        # A page loaded before its track's file moved plays the file the track has now.
+        path = store.moved_path(library_id, path)
+        if path is None:
+            return _not_found()
     resolved = resolve_configured_media_path(_app_config(request), path)
     if resolved is None:
         return _not_found()

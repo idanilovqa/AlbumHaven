@@ -213,3 +213,24 @@ def test_runtime_app_database_url_is_separate_from_migration_database_url(monkey
     monkeypatch.setenv("ALBUM_HAVEN_APP_DATABASE_URL", "postgresql://app/album_haven_core")
 
     assert runtime_app_database_url_from_env() == "postgresql://app/album_haven_core"
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, True), ("1", True), ("0", False), ("false", False)])
+def test_the_recycle_bin_switch_is_read_from_the_environment_on_unless_set_off(value, expected):
+    """Set off, a file taken out of the library never goes to the Recycle Bin: the switch reaches the check."""
+    environment = dict(os.environ)
+    environment.pop("ALBUM_HAVEN_RECYCLE_BIN_ENABLED", None)
+    if value is not None:
+        environment["ALBUM_HAVEN_RECYCLE_BIN_ENABLED"] = value
+    result = subprocess.run(
+        [sys.executable, "-c", (
+            "from config import Config; "
+            "from music_app.services import replaced_files_postgres as replaced; "
+            "from music_app.services.musicbrainz_file_steps import plan_removal; "
+            f"assert Config.ALBUM_HAVEN_RECYCLE_BIN_ENABLED is {expected!r}; "
+            "config = {'ALBUM_HAVEN_RECYCLE_BIN_ENABLED': Config.ALBUM_HAVEN_RECYCLE_BIN_ENABLED}; "
+            "replaced.take = lambda *_: 'taken'; "
+            "told = replaced.move_to_bin(config, plan_removal('config.py'), platform='win32'); "
+            f"assert told == {'taken' if expected else ('not_moved', 'switched_off')!r}")],
+        cwd=Path(__file__).resolve().parents[2], env=environment, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr

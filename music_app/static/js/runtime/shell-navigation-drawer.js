@@ -7,6 +7,11 @@ const ARTIST_TREE_EXPANDED_WIDTH = 320;
 const ARTIST_TREE_WITHOUT_MODE_RAIL_WIDTH = 261;
 const DESKTOP_LIBRARY_MODE_RAIL_HIDE_DELAY_MS = 30000;
 let cancelPendingArtistTreeResize = null;
+// The pending resize is a fold's or an unfold's, not the view rail hiding or coming back in an unfolded panel.
+let artistTreeFoldInMotion = false;
+// From the edge's first move until the gallery's settled layout is announced.
+let artistTreeShiftUnsettled = false;
+function isArtistTreeShiftUnsettled() { return artistTreeShiftUnsettled; }
 let desktopLibraryModeRailHideTimer = null;
 
 function syncSideBarWidth(folded) {
@@ -29,7 +34,6 @@ function setDesktopLibraryModeRailVisible(visible) {
   desktopLibraryModeRailHideTimer = null;
   desktopLibraryModeRailHideHeld = false;
   if (show && canHide) {
-    installDesktopLibraryModeRailOverlayWatch();
     if (isBackgroundOverlayOpen()) desktopLibraryModeRailHideHeld = true;
     else startDesktopLibraryModeRailHideTimer(rail);
   }
@@ -64,9 +68,10 @@ const BACKGROUND_OVERLAY_IDS = [
   'track-modal', 'tag-editor-modal', 'utility-modal', 'cover-lookup-modal', 'non-album-modal', 'image-lightbox',
   'app-confirm-modal', 'app-form-modal', 'cover-lookup-delete-confirm-modal', 'loop-delete-confirm-modal',
   'loop-name-modal', 'repair-confirm-modal', 'repair-progress-overlay', 'tag-edit-confirm-modal',
+  'musicbrainz-lookup-results-modal',
 ];
 let desktopLibraryModeRailHideHeld = false;
-let desktopLibraryModeRailOverlayWatch = null;
+let backgroundOverlayWatch = null;
 
 function isBackgroundOverlayOpen() {
   return BACKGROUND_OVERLAY_IDS.some((id) => {
@@ -75,9 +80,23 @@ function isBackgroundOverlayOpen() {
   });
 }
 
-function installDesktopLibraryModeRailOverlayWatch() {
-  if (desktopLibraryModeRailOverlayWatch || typeof MutationObserver !== 'function') return;
-  desktopLibraryModeRailOverlayWatch = new MutationObserver(() => {
+// The gallery behind a big overlay does not scroll, by any input, until the last overlay is closed; the app can still
+// place it. Its scroll bar's room stays, so its grid keeps its width. A form anchored to its control is not one of them.
+function holdGalleryBehindOverlays() {
+  const gallery = document.getElementById('albums-scroll');
+  const anchoredForm = document.getElementById('app-form-modal')?.classList?.contains('app-form-anchored');
+  const held = BACKGROUND_OVERLAY_IDS.some((id) => (
+    document.getElementById(id)?.hidden === false && !(anchoredForm && id === 'app-form-modal')
+  ));
+  if (!gallery?.classList || gallery.classList.contains('is-behind-overlay') === held) return;
+  if (held) gallery.classList.toggle('has-scroll-bar', gallery.offsetWidth > gallery.clientWidth);
+  gallery.classList.toggle('is-behind-overlay', held);
+}
+
+function installBackgroundOverlayWatch() {
+  if (backgroundOverlayWatch || typeof MutationObserver !== 'function') return;
+  backgroundOverlayWatch = new MutationObserver(() => {
+    holdGalleryBehindOverlays();
     const rail = document.getElementById('shell-navigation-rail');
     if (isBackgroundOverlayOpen()) {
       if (desktopLibraryModeRailHideTimer === null) return;
@@ -91,8 +110,9 @@ function installDesktopLibraryModeRailOverlayWatch() {
   });
   BACKGROUND_OVERLAY_IDS.forEach((id) => {
     const overlay = document.getElementById(id);
-    if (overlay) desktopLibraryModeRailOverlayWatch.observe(overlay, { attributes: true, attributeFilter: ['hidden'] });
+    if (overlay) backgroundOverlayWatch.observe(overlay, { attributes: true, attributeFilter: ['hidden'] });
   });
+  holdGalleryBehindOverlays();
 }
 
 function setMobileLibraryModeRailVisible() {
@@ -149,6 +169,8 @@ function installMobileLibraryModeRailGestures() {
 // so a new section needs only its entry here.
 const LIBRARY_NAVIGATION_MODES = {
   artists: { heading: 'Artists' },
+  // MusicBrainz Series (D2 S6).
+  series: { heading: 'Series', onScreen: (view, pageOpen) => !pageOpen && Boolean(resolveViewSeries(view)) },
   'custom-collections': {
     heading: 'Custom Collections',
     onScreen: (_view, pageOpen) => pageOpen && !playlistPageRef(state.ui?.nonAlbumCollectionName),
@@ -170,6 +192,10 @@ function normalizeLibraryNavigationMode(mode) {
   return Object.hasOwn(LIBRARY_NAVIGATION_MODES, mode) ? mode : 'artists';
 }
 
+function libraryNavigationFoldLabel(mode = state.ui?.libraryNavigationMode) {
+  return mode === 'series' ? 'Collapse Series Tree' : 'Collapse Artist Tree';
+}
+
 function syncLibraryNavigationModePresentation(mode) {
   const normalized = normalizeLibraryNavigationMode(mode);
   const heading = document.getElementById('library-navigation-heading');
@@ -180,6 +206,16 @@ function syncLibraryNavigationModePresentation(mode) {
     action.dataset.section = normalized;
     action.innerHTML = LIBRARY_NAVIGATION_MODES[normalized].headerAction?.() || '';
   }
+  const fold = document.getElementById('artist-tree-fold-button');
+  const foldLabel = libraryNavigationFoldLabel(normalized);
+  fold?.setAttribute('aria-label', foldLabel);
+  fold?.setAttribute('title', foldLabel);
+  markLibraryNavigationModeButtons(normalized);
+}
+
+// The view rail's highlight alone: which tree's button is pressed.
+function markLibraryNavigationModeButtons(mode) {
+  const normalized = normalizeLibraryNavigationMode(mode);
   document.querySelectorAll?.('[data-library-navigation-mode]').forEach((button) => {
     const selected = button.getAttribute('data-library-navigation-mode') === normalized;
     button.setAttribute('aria-pressed', selected ? 'true' : 'false');
@@ -196,7 +232,7 @@ const customCollectionCatalogs = new Map();
 const customCollectionCatalogRequests = new Map();
 let customCollectionCatalogGeneration = 0;
 
-function customCollectionInventoryRevision() {
+function libraryInventoryRevision() {
   const revision = Number(state.status?.inventory_mutation_revision);
   return Number.isSafeInteger(revision) ? revision : null;
 }
@@ -389,7 +425,7 @@ function loadCustomCollectionCatalog({ fresh = false, view = state.view || {} } 
   const cached = customCollectionCatalogs.get(key);
   if (!fresh && cached) return Promise.resolve(cached.collections);
   const generation = customCollectionCatalogGeneration;
-  const revision = customCollectionInventoryRevision();
+  const revision = libraryInventoryRevision();
   const promise = (async () => {
     let payload = null;
     // A search's tree waits while the server is still building the stored Loose Tracks list (owner 2026-11-21):
@@ -434,8 +470,9 @@ function libraryLooseTracksPageOpen() {
 }
 
 // Owner 2026-11-18: the side bar follows the main panel, from this one place. A Loose Tracks or collection page on
-// screen means the Custom Collections tree with that row selected (the Artists tree then selects nothing); the
-// gallery means the Artists tree with the gallery's artist selected. A search that found no artist keeps the tree
+// screen means the Custom Collections tree with that row selected (the Artists tree then selects nothing); a Series
+// gallery means the Series tree with that series selected; any other gallery means the Artists tree with the
+// gallery's artist selected. A search that found no artist keeps the tree
 // shown, because its best match may be a collection, which opens next. It acts only when the main panel changes,
 // so the rail buttons can still show the other tree until then.
 function libraryNavigationMainPanelKey(view = state.view || {}) {
@@ -443,6 +480,8 @@ function libraryNavigationMainPanelKey(view = state.view || {}) {
     return `page:${String(state.ui?.nonAlbumCollectionName || '').trim()}|${String(view.query || '').trim()}`;
   }
   if (resolveViewAlbumTop(view)) return `album-top:${resolveViewAlbumTop(view)}`;
+  const series = resolveViewSeries(view);
+  if (series) return `series:${series}`;
   return `gallery:${String(view.query || '').trim()}|${String(view.selected_artist || '').trim()}|${view.all_artists_active ? 1 : 0}`;
 }
 
@@ -455,13 +494,6 @@ function searchFoundNoArtist(view = state.view || {}) {
   return Boolean(String(view.query || '').trim())
     && !String(view.selected_artist || '').trim()
     && !(Array.isArray(view.artists_sidebar) && view.artists_sidebar.length);
-}
-
-// Owner 2026-12-28: a section can be looked through without opening anything in it. That lasts while the panel is
-// open: a folded panel shows no tree, so its selected button is always the section the main panel shows.
-function returnLibraryNavigationToMainPanel() {
-  const mode = libraryNavigationModeForMainPanel();
-  if (state.ui.libraryNavigationMode !== mode) void setLibraryNavigationMode(mode);
 }
 
 // Returns true when it switched the tree (which redraws it); the caller then has nothing left to draw.
@@ -577,10 +609,16 @@ async function setLibraryNavigationMode(mode) {
   const switched = state.ui.libraryNavigationMode !== normalized;
   state.ui.libraryNavigationMode = normalized;
   syncLibraryNavigationModePresentation(normalized);
-  if (normalized === 'artists') {
+  if (normalized === 'artists' || normalized === 'series') {
     const list = document.getElementById('sidebar-list');
-    if (list) list.dataset.navigationTree = 'artists';
+    if (list) list.dataset.navigationTree = normalized;
     renderSidebar();
+    // Like Custom Collections, only a switch shows the auto-hidden view rail, and the Series tree is read again only
+    // for other categories or a changed library.
+    if (normalized === 'series') {
+      if (switched) setDesktopLibraryModeRailVisible(true);
+      if (state.ui.seriesTreeKey !== seriesTreeKey()) await loadSeriesTree();
+    }
     return normalized;
   }
   if (Object.hasOwn(SAVED_LIST_KINDS, normalized)) {
@@ -595,7 +633,7 @@ async function setLibraryNavigationMode(mode) {
   // Only a switch to this tree shows the auto-hidden view rail; redraws leave it as it is (audit 2026-11-18).
   if (switched) setDesktopLibraryModeRailVisible(true);
   // The server is asked again only when this search has no catalog or the library changed since it was loaded.
-  if (cached && cached.revision === customCollectionInventoryRevision()) {
+  if (cached && cached.revision === libraryInventoryRevision()) {
     prefetchShownCustomCollectionArtwork(cached.collections);
     return normalized;
   }
@@ -732,6 +770,7 @@ function syncArtistsDrawerVisibility() {
 
   document.body?.classList?.toggle('artists-drawer-open', isOpen);
   installMobileLibraryModeRailGestures();
+  installBackgroundOverlayWatch();
   syncArtistTreeFoldVisibility();
   // Owner 2026-12-05: a redraw never brings the auto-hidden view rail back; only the left edge, a fold change or
   // entering the desktop layout does.
@@ -755,7 +794,8 @@ function syncArtistTreeFoldVisibility(options = {}) {
   const isFolded = Boolean(canFold && state.ui.artistTreeFolded);
   // A re-sync while the fold motion runs (the compact view buttons also switch the tree, which re-renders it)
   // keeps the motion; only its settle ends it. Cancelling it mid-way made the buttons vanish (owner 2026-11-16).
-  const isTransitioning = Boolean(canFold && (options.transitioning ?? cancelPendingArtistTreeResize !== null));
+  // The view rail's own motion is no fold: taken for one, it swapped in the folded panel's buttons for good.
+  const isTransitioning = Boolean(canFold && (options.transitioning ?? artistTreeFoldInMotion));
   const isExpanding = Boolean(isTransitioning && !isFolded);
   // While folding, the expanded content stays on screen to fade out behind the moving edge.
   const isCollapsing = Boolean(isTransitioning && isFolded);
@@ -767,8 +807,9 @@ function syncArtistTreeFoldVisibility(options = {}) {
   if (button) {
     button.hidden = !canFold || isFolded;
     button.setAttribute('aria-expanded', isFolded ? 'false' : 'true');
-    button.setAttribute('aria-label', 'Collapse Artist Tree');
-    button.setAttribute('title', 'Collapse Artist Tree');
+    const label = libraryNavigationFoldLabel();
+    button.setAttribute('aria-label', label);
+    button.setAttribute('title', label);
   }
   if (navigationButton) {
     navigationButton.hidden = !(isFolded || isExpanding);
@@ -829,6 +870,7 @@ function setArtistTreeFoldMotionFinisher(finisher) {
 }
 
 function announceArtistTreeSettled() {
+  artistTreeShiftUnsettled = false;
   window.dispatchEvent(new CustomEvent(ARTIST_TREE_SETTLED_EVENT, {
     detail: { folded: Boolean(state.ui.artistTreeFolded) },
   }));
@@ -848,6 +890,7 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
     if (fallbackTimer !== null) clearTimeout(fallbackTimer);
     fallbackTimer = null;
     if (cancelPendingArtistTreeResize === cleanup) cancelPendingArtistTreeResize = null;
+    artistTreeFoldInMotion = false;
   };
   const generation = ++artistTreeSettleGeneration;
   // Announces once, unless a later toggle has started since.
@@ -891,6 +934,63 @@ function scheduleArtistTreeResizeAfterTransition(onSettled = null) {
     if (!edgeMoving) finish();
   }, duration + 50);
   cancelPendingArtistTreeResize = cleanup;
+  artistTreeShiftUnsettled = true;
+  artistTreeFoldInMotion = onSettled !== null;
+}
+
+// The Series mode's tree, the same for every gallery: read for the shown categories and kept until they or the
+// library change.
+function seriesTreeParams() {
+  const params = new URLSearchParams();
+  (state.view?.visible_library_categories || []).forEach((category) => params.append('category', category));
+  return params;
+}
+
+function seriesTreeKey() {
+  return `${seriesTreeParams()}|${libraryInventoryRevision()}`;
+}
+
+// Redraws asking for the same tree share one request; `fresh` (a saved series kind) always asks again.
+let seriesTreeRequest = null;
+// While the server first fills the Series tree it answers with progress; one pending re-ask follows while the
+// Series mode shows, and redraws meanwhile ask nothing.
+const SERIES_TREE_RETRY_MS = 3000;
+let seriesTreeRetry = null;
+
+function retrySeriesTree() {
+  if (seriesTreeRetry !== null) return;
+  seriesTreeRetry = setTimeout(() => {
+    seriesTreeRetry = null;
+    if (state.ui.libraryNavigationMode === 'series') loadSeriesTree();
+  }, SERIES_TREE_RETRY_MS);
+}
+
+function loadSeriesTree({ fresh = false } = {}) {
+  const key = seriesTreeKey();
+  if (!fresh && seriesTreeRequest?.key === key) return seriesTreeRequest.promise;
+  if (!fresh && seriesTreeRetry !== null) return Promise.resolve(false);
+  const promise = (async () => {
+    try {
+      const response = await fetch(`/series-tree?${seriesTreeParams()}`, { headers: { Accept: 'application/json' } });
+      if (!response.ok) return false;
+      const body = await response.json();
+      state.ui.seriesTreeIndexing = body.series_sidebar ? null : (body.indexing || null);
+      if (state.ui.seriesTreeIndexing) {
+        retrySeriesTree();
+      } else {
+        state.ui.seriesTree = body.series_sidebar || [];
+        state.ui.seriesTreeKey = key;
+      }
+    } catch (_error) {
+      return false;
+    } finally {
+      if (seriesTreeRequest?.promise === promise) seriesTreeRequest = null;
+    }
+    if (state.ui.libraryNavigationMode === 'series') renderSidebar();
+    return true;
+  })();
+  seriesTreeRequest = { key, promise };
+  return promise;
 }
 
 // `instant` skips the rail animation: a search that opens the tree must not render its
@@ -928,10 +1028,16 @@ function toggleArtistTreeFold({ instant = false } = {}) {
     artistTreeFolded: state.ui.artistTreeFolded,
   };
   if (typeof persistShellLayoutPreferences === 'function') persistShellLayoutPreferences();
+  // Owner 2026-12-28: a section can be looked through without opening anything in it. That lasts while the panel is
+  // open: a folded panel shows no tree, so its selected button is always the section the main panel shows.
+  // The collapsed rail marks the page on screen: a tree only browsed, with no item picked, is put back. One motion:
+  // the highlight moves as the collapse starts, and the panel keeps the browsed tree until it is out of sight (its
+  // heading and rows swapped under the user's eyes while it was still folding). Expanding again first keeps it.
+  const mainPanelMode = libraryNavigationModeForMainPanel();
+  const putBack = nextFolded && normalizeLibraryNavigationMode(state.ui.libraryNavigationMode) !== mainPanelMode;
+  markLibraryNavigationModeButtons(putBack ? mainPanelMode : state.ui.libraryNavigationMode);
   if (instant) root?.setAttribute?.('data-shell-motion', 'instant');
   const isFolded = syncArtistTreeFoldVisibility({ transitioning: !instant });
-  // The buttons say it at once; the tree itself changes when the fold ends, so it does not swap while fading out.
-  if (isFolded) syncLibraryNavigationModePresentation(libraryNavigationModeForMainPanel());
   const { compactNavigation, expandedTree } = getArtistTreeFoldElements();
   if (!instant) setLibraryViewButtonTravel({ compactNavigation, expandedTree });
   if (moveFocusWithinRail && isFolded) {
@@ -940,7 +1046,7 @@ function toggleArtistTreeFold({ instant = false } = {}) {
   const settleArtistTree = () => {
     if (Boolean(state.ui.artistTreeFolded) !== isFolded) return;
     syncArtistTreeFoldVisibility();
-    if (isFolded) returnLibraryNavigationToMainPanel();
+    if (putBack) void setLibraryNavigationMode(mainPanelMode);
     // The expanded view rail takes over exactly where the travelling compact buttons stopped.
     compactNavigation?.querySelectorAll?.('[data-library-navigation-mode]')
       .forEach(clearLibraryViewButtonTravel);
@@ -1038,6 +1144,14 @@ function handleArtistsDrawerClick(event) {
   if (event.target.closest('#artist-tree-context-menu')) return false;
 
   if (!state.ui.artistsDrawerOpen || !isArtistsDrawerMobileViewport()) {
+    return false;
+  }
+
+  // A tree entry that opens a view (a link: All artists, an artist, a series) closes the phone drawer so the view
+  // it opens is seen; a folding group heading keeps it open. Collection rows close it in their own handler. The
+  // entry's own handler still runs.
+  if (event.target.closest('#sidebar-list a[data-navigation-tree-item]:not([aria-disabled="true"])')) {
+    closeArtistsDrawer({ restoreFocus: false });
     return false;
   }
 

@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 function loadActions(filename, name, supplied = {}) {
-  const context = { assert, ...supplied };
+  const context = { assert, waitForState: (locator, options) => locator.waitFor(options), ...supplied };
   vm.createContext(context);
   const source = fs.readFileSync(path.resolve(__dirname, '../e2e/actions', filename), 'utf8')
     .replace(/^import[\s\S]*?;\r?\n/gm, '').replace('export class ', 'class ');
@@ -177,6 +177,7 @@ test('Album Details keeps the legacy modal footer distinct from the shared table
   const locator = description => ({
     description, locator: selector => locator(`${description} ${selector}`),
     getByRole: role => locator(`${description} role:${role}`), nth: index => locator(`${description} nth:${index}`),
+    and: other => locator(`${description} and ${other.description}`),
   });
   const modal = new TrackModal(locator('page'));
   assert.notEqual(modal.footer, modal.albumTrackTable.total);

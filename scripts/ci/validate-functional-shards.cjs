@@ -386,16 +386,17 @@ function loadFunctionalCaseMatrix(repoRoot) {
 // execution-wave budget wherever the packer places its cases.
 // Fixed on purpose: a case that leaves both its spec and the registry is caught only here. Adding or removing
 // a case raises or lowers these by hand, as a visible line in the diff.
-const FUNCTIONAL_CASE_COUNT = 425;
+const FUNCTIONAL_CASE_COUNT = 510;
 const FUNCTIONAL_SUITES = Object.freeze({
-  'gallery-search-visual': { cases: 165, maximumWave: 4 },
-  'cover-providers': { cases: 74, maximumWave: 4 },
-  'metadata-mutations': { cases: 64, maximumWave: 3 },
-  'playback-utilities': { cases: 122, maximumWave: 6 },
+  'gallery-search-visual': { cases: 176, maximumWave: 4 },
+  'cover-providers': { cases: 76, maximumWave: 4 },
+  'metadata-mutations': { cases: 118, maximumWave: 3 },
+  'playback-utilities': { cases: 140, maximumWave: 6 },
 });
 // Application environment a case's invocation runs with; a key here must be harmless to every
 // other case, because cases with different environments never share an invocation.
-const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE']);
+const APP_ENVIRONMENT_KEYS = Object.freeze(['ALBUM_HAVEN_COVER_REPAIR_MIN_EDGE', 'ALBUM_HAVEN_MB_FILE_WRITES_ENABLED',
+  'ALBUM_HAVEN_RECYCLE_BIN_ENABLED', 'MUSICBRAINZ_ENRICHMENT_ENABLED']);
 const WRITE_DETAIL_ENV = 'ALBUM_HAVEN_FUNCTIONAL_WRITE_DETAIL';
 // Tags written into a title (@area:<name>, @runner-exclusive) that Playwright keeps as part of it.
 const INLINE_TAGS = '(?:\\s+@[a-z-]+(?::[a-z-]+)?)*';
@@ -937,7 +938,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     return { ok: true, report };
   };
   // Freezes ready after one settled start (P9-CI-033 fix b), with the shared albums' playback caches, as the
-  // started image, its rows and the media it wrote together. The start must leave both one-time backfills
+  // started image, its rows and the media it wrote together. The start must leave every one-time backfill
   // complete in the database and mark no track file missing: no case then pays for a backfill, and the seeded
   // tracks without a file stay as the fixture has them. On the proving shard only, a second start then
   // shows it writes nothing new (reported; a write there is work that never settles), and a third start's
@@ -957,7 +958,7 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
     if (!settled.ok || !settled.report.complete
       || settled.report.missing_track_files !== before.report.missing_track_files) {
       process.stderr.write(`functional-shards: the settled start left ${JSON.stringify(settled.report || null)}; `
-        + `it needs both backfills complete and ${before.report.missing_track_files} missing track files.\n`);
+        + `it needs every backfill complete and ${before.report.missing_track_files} missing track files.\n`);
       return { ok: false };
     }
     // The shared albums' playback caches, built by the app's own playback writers after the report so it
@@ -1127,6 +1128,9 @@ function runFunctionalShardSteps(contract, shardName, options, sessionRoot) {
           PLAYWRIGHT_BLOB_OUTPUT_FILE: blobFile,
           PWTEST_CACHE_DIR: compileCacheRoot,
           NODE_COMPILE_CACHE: nodeCompileCacheRoot,
+          // Database and media are restored before the next invocation and before a rerun, so what an only case
+          // leaves is read by nobody: it need not start and rescan the app for a next one (libraryForNextCase.js).
+          ...(invocation.cases.length === 1 ? { ALBUM_HAVEN_E2E_LAST_CASE: '1' } : {}),
           ...marksEnv,
         },
         stdio: 'inherit',
@@ -1525,6 +1529,7 @@ function main(argv = process.argv.slice(2)) {
 
 module.exports = {
   EXPECTED_CONFIGS,
+  FUNCTIONAL_CASE_COUNT,
   FUNCTIONAL_SUITES,
   assertRunnerTempChild,
   functionalCaseAreas,

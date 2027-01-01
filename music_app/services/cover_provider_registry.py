@@ -15,6 +15,8 @@ from music_app.services import cover_provider_matching
 from music_app.services import cover_provider_musicbrainz_caa
 from music_app.services import cover_provider_apple
 from music_app.services import cover_provider_runtime
+from music_app.services.cover_known_album import KnownAlbum
+from music_app.services import cover_provider_spotify
 from music_app.services.cover_provider_candidates import (
     CoverCandidate,
     CURRENT_USE_LOOKUP_MATCH_FIELDS,
@@ -58,6 +60,7 @@ class CoverLookupProviderQuery:
     user_agent: str
     enabled_provider_groups: object = None
     enabled_music_services: object = None
+    known: KnownAlbum | None = None
 
 
 class CoverLookupProviderRegistry:
@@ -153,9 +156,14 @@ class CoverLookupProviderRegistry:
             extract_og_image=cover_provider_fallback_web.extract_og_image,
             extract_meta_content=cover_provider_apple.extract_apple_meta_content,
             probe_match_candidates=cover_provider_runtime.probe_match_candidates,
-            fetch_musicbrainz_bandcamp_context=cover_provider_runtime.fetch_musicbrainz_bandcamp_context,
+            fetch_musicbrainz_bandcamp_context=lambda *args, **kwargs: cover_provider_runtime.fetch_musicbrainz_bandcamp_context(
+                *args, known=query.known, **kwargs),
+            known=query.known,
             should_cancel=active_should_cancel,
             canonical_album_title=cover_provider_matching.canonical_album_title,
+            # An account's album list answers for both titles, so Bandcamp needs no second search.
+            bare_album=cover_provider_matching.bare_album_title(query.album, query.edition),
+            bare_match_score=cover_provider_matching.bare_title_match_score,
             dedupe_candidates=cover_provider_matching.dedupe_candidates,
             log_event=log_event or cover_provider_runtime.log_provider_event,
             logger=cover_provider_runtime.LOGGER,
@@ -202,58 +210,73 @@ class CoverLookupProviderRegistry:
         archive_candidates: list[dict[str, object]] = []
         discogs_candidates: list[dict[str, object]] = []
         app_log_event = log_event or cover_provider_runtime.log_provider_event
-        caa_future = (
-            _LATER_PROVIDER_EXECUTOR.submit(
-                    cover_provider_musicbrainz_caa.search_cover_art_archive_candidates,
-                    artist=query.artist,
-                    album=query.album,
-                    edition=query.edition,
-                    year=query.year,
-                    user_agent=query.user_agent,
-                    limit=8,
-                    normalize=cover_provider_matching.normalize,
-                    parse_year=cover_provider_matching.parse_year,
-                    match_score=cover_provider_matching.match_score,
-                    normalize_remote_image_url=normalize_remote_image_url,
-                    probe_candidate_metrics=cover_provider_runtime.probe_candidate_metrics,
-                    http_get_json=cover_provider_runtime.http_get_json,
-                    http_get_json_via_curl=cover_provider_runtime.http_get_json_via_curl,
-                    http_get_json_via_subprocess=cover_provider_runtime.http_get_json_via_subprocess,
-                    get_caa_disk_cache=cover_provider_cache._get_caa_results_disk_cache,
-                    set_caa_disk_cache=cover_provider_cache._set_caa_results_disk_cache,
-                    search_musicbrainz_release_candidates=lambda **kwargs: (
-                        cover_provider_runtime.search_musicbrainz_release_candidates(
-                            **kwargs,
-                            should_cancel=active_should_cancel,
-                        )
-                    ),
-                    should_cancel=active_should_cancel,
-                    log_event=app_log_event,
-                )
-                if include_cover_art_archive
-                else None
+
+        def search_archive(album: str, edition: str | None, *, match_score=None, **_plan) -> list[dict[str, object]]:
+            def cache_key(key: str) -> str:
+                return f"bare-title::{key}" if match_score else key  # Found by another rule, so kept apart.
+
+            return cover_provider_musicbrainz_caa.search_cover_art_archive_candidates(
+                artist=query.artist,
+                album=album,
+                edition=edition,
+                year=query.year,
+                user_agent=query.user_agent,
+                limit=8,
+                normalize=cover_provider_matching.normalize,
+                parse_year=cover_provider_matching.parse_year,
+                match_score=match_score or cover_provider_matching.match_score,
+                normalize_remote_image_url=normalize_remote_image_url,
+                probe_candidate_metrics=cover_provider_runtime.probe_candidate_metrics,
+                http_get_json=cover_provider_runtime.http_get_json,
+                http_get_json_via_curl=cover_provider_runtime.http_get_json_via_curl,
+                http_get_json_via_subprocess=cover_provider_runtime.http_get_json_via_subprocess,
+                get_caa_disk_cache=lambda key: cover_provider_cache._get_caa_results_disk_cache(cache_key(key)),
+                set_caa_disk_cache=lambda key, found: cover_provider_cache._set_caa_results_disk_cache(
+                    cache_key(key), found,
+                ),
+                search_musicbrainz_release_candidates=lambda **kwargs: (
+                    cover_provider_runtime.search_musicbrainz_release_candidates(
+                        **kwargs,
+                        should_cancel=active_should_cancel,
+                    )
+                ),
+                should_cancel=active_should_cancel,
+                log_event=app_log_event,
             )
+
+        def search_discogs(
+            album: str,
+            edition: str | None,
+            *,
+            build_query_variants=cover_provider_matching.build_query_variants,
+            match_score=cover_provider_matching.match_score,
+        ) -> list[dict[str, object]]:
+            return cover_provider_discogs.search_discogs_cover_candidates(
+                artist=query.artist,
+                album=album,
+                edition=edition,
+                year=query.year,
+                user_agent=query.user_agent,
+                build_query_variants=build_query_variants,
+                match_score=match_score,
+                parse_year=cover_provider_matching.parse_year,
+                probe_match_candidates=cover_provider_runtime.probe_match_candidates,
+                api_get_json=cover_provider_runtime.discogs_api_get_json,
+                log_event=app_log_event,
+                logger=cover_provider_runtime.LOGGER,
+                config=cover_provider_runtime.Config,
+                should_cancel=active_should_cancel,
+            )
+
+        def submit(search, **options):
+            return _LATER_PROVIDER_EXECUTOR.submit(
+                _search_by_title, search, query.album, query.edition, active_should_cancel, **options,
+            )
+
+        caa_future = submit(search_archive) if include_cover_art_archive else None
         discogs_future = (
-            _LATER_PROVIDER_EXECUTOR.submit(
-                    cover_provider_discogs.search_discogs_cover_candidates,
-                    artist=query.artist,
-                    album=query.album,
-                    edition=query.edition,
-                    year=query.year,
-                    user_agent=query.user_agent,
-                    build_query_variants=cover_provider_matching.build_query_variants,
-                    match_score=cover_provider_matching.match_score,
-                    parse_year=cover_provider_matching.parse_year,
-                    probe_match_candidates=cover_provider_runtime.probe_match_candidates,
-                    api_get_json=cover_provider_runtime.discogs_api_get_json,
-                    log_event=app_log_event,
-                    logger=cover_provider_runtime.LOGGER,
-                    config=cover_provider_runtime.Config,
-                    should_cancel=active_should_cancel,
-                )
-                if include_discogs
-                else None
-            )
+            submit(search_discogs, rate_limited=cover_provider_discogs.discogs_rate_limited) if include_discogs else None
+        )
         incomplete_futures = set(
             future for future in (caa_future, discogs_future) if future is not None
         )
@@ -307,18 +330,12 @@ class CoverLookupProviderRegistry:
             edition=query.edition,
             year=query.year,
             user_agent=query.user_agent,
-            http_get_text=cover_provider_runtime.http_get_text,
             http_get_json=cover_provider_runtime.http_get_json,
-            extract_meta_content=cover_provider_apple.extract_apple_meta_content,
-            match_score=cover_provider_matching.match_score,
-            parse_year=cover_provider_matching.parse_year,
             probe_match_candidates=cover_provider_runtime.probe_match_candidates,
             dedupe_candidates=cover_provider_matching.dedupe_candidates,
             similarity=cover_provider_matching.similarity,
             log_event=log_event or cover_provider_runtime.log_provider_event,
             logger=cover_provider_runtime.LOGGER,
-            extract_search_links=cover_provider_fallback_web.extract_generic_search_links,
-            extract_og_image=cover_provider_fallback_web.extract_og_image,
             deadline_expired=lambda provider_deadline: (
                 (callable(active_should_cancel) and active_should_cancel())
                 or (
@@ -330,6 +347,22 @@ class CoverLookupProviderRegistry:
         if callable(active_should_cancel) and active_should_cancel():
             return []
         return build_lookup_matches_from_candidates(candidates, lookup_group="services")
+
+
+def _search_by_title(
+    search: Callable[..., list],
+    album: str,
+    edition: str | None,
+    should_cancel: Callable[[], bool] | None,
+    *,
+    rate_limited: Callable[[], bool] | None = None,
+) -> list:
+    """One provider's ``search(album, edition)``; when that finds nothing, a last one by the title without its edition."""
+    found = search(album, edition) or []
+    bare_album = None if found else cover_provider_matching.bare_album_title(album, edition)
+    if bare_album and not any(callable(ended) and ended() for ended in (should_cancel, rate_limited)):
+        found = search(bare_album, None, **cover_provider_matching.BARE_TITLE_SEARCH) or []
+    return found
 
 
 def _search_service_cover_candidates(
@@ -353,20 +386,27 @@ def _search_service_cover_candidates(
     def service_enabled(service_name: str) -> bool:
         return not enabled_service_names or service_name in enabled_service_names
 
+    def by_title(search: Callable[..., list], **options) -> Callable[[], list]:
+        return lambda: _search_by_title(
+            lambda title, title_edition, **plan: search(artist, title, title_edition, year, user_agent, **plan),
+            album, edition, should_cancel, **options,
+        )
+
+    def search_apple(*args, **plan) -> list[CoverCandidate]:
+        return cover_provider_runtime.search_apple_candidates(
+            *args,
+            # The pages of Apple's web search are read once, not again for the bare title.
+            allow_web_fallback=allow_apple_web_fallback and not plan,
+            should_cancel=should_cancel,
+            **plan,
+        )
+
+    def search_genius(*args, match_score=cover_provider_matching.match_score, **_plan) -> list[CoverCandidate]:
+        return cover_provider_runtime.search_genius_candidates(*args, match_score=match_score)
+
     early_primary_service_searches = [
-        (
-            "apple",
-            lambda: cover_provider_runtime.search_apple_candidates(
-                artist,
-                album,
-                edition,
-                year,
-                user_agent,
-                allow_web_fallback=allow_apple_web_fallback,
-                should_cancel=should_cancel,
-            ),
-        ),
-        ("deezer", lambda: cover_provider_runtime.search_deezer_candidates(artist, album, edition, year, user_agent)),
+        ("apple", by_title(search_apple)),
+        ("deezer", by_title(cover_provider_runtime.search_deezer_candidates)),
     ]
     early_primary_service_searches = cover_provider_matching.order_provider_items(
         early_primary_service_searches,
@@ -379,7 +419,7 @@ def _search_service_cover_candidates(
         if service_enabled(service_name)
     ]
     youtube_music_searches = [
-        ("youtube_music", lambda: cover_provider_runtime.search_youtube_music_candidates(artist, album, edition, year, user_agent)),
+        ("youtube_music", by_title(cover_provider_runtime.search_youtube_music_candidates)),
     ]
     youtube_music_searches = [
         (service_name, search_fn)
@@ -387,7 +427,9 @@ def _search_service_cover_candidates(
         if service_enabled(service_name)
     ]
     spotify_searches = [
-        ("spotify", lambda: cover_provider_runtime.search_spotify_candidates(artist, album, edition, year, user_agent)),
+        ("spotify", by_title(
+            cover_provider_runtime.search_spotify_candidates, rate_limited=cover_provider_spotify.spotify_rate_limited,
+        )),
     ]
     spotify_searches = [
         (service_name, search_fn)
@@ -557,7 +599,7 @@ def _search_service_cover_candidates(
     )
     if not primary_has_acceptable:
         run_service_searches([
-            ("genius", lambda: cover_provider_runtime.search_genius_candidates(artist, album, edition, year, user_agent)),
+            ("genius", by_title(search_genius)),
         ] if service_enabled("genius") else [])
         if callable(should_cancel) and should_cancel():
             return build_lookup_matches_from_candidates(all_candidates, lookup_group="services")

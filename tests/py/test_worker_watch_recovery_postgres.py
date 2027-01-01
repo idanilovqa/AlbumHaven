@@ -121,8 +121,11 @@ def test_live_after_a_full_rescan_in_worker_mode_the_workers_watcher_is_re_armed
     watching.web_host.start(supervise=False, watch=False)
     web_source = RecordingEventSource.created[1]
     # The watcher lost track of this root: the page shows "Library watcher needs attention".
+    # The other root's folder does not exist, so the watcher's first catch-up records a problem of its own for it,
+    # whenever it gets there. Recorded after the scan started, that one rightly outlives the recovery.
+    root_id = fixture.roots[0]["id"]
     _problem(watching, 0)
-    assert _problem_roots(watching) == [fixture.roots[0]["id"]]
+    assert root_id in _problem_roots(watching)
     before_scan = len(worker_source.calls)
 
     _walk(monkeypatch, fixture, {watching.kept["path"]: watching.kept})
@@ -132,7 +135,8 @@ def test_live_after_a_full_rescan_in_worker_mode_the_workers_watcher_is_re_armed
         web_state, fixture.config, logging.getLogger("web"), force=True, scan_mode="manual_full_rescan")
     assert _wait(lambda: web_state["scan_outcome"] == "completed" and not web_state["scan_in_progress"]), (
         web_state["scan_outcome"], web_state["last_error"])
-    assert _wait(lambda: _problem_roots(watching) == [], 30), "the recovery cleared the problem"
+    assert _wait(lambda: root_id not in _problem_roots(watching), 30), (
+        f"the recovery cleared the problem: {_problem_roots(watching)} {_recover_jobs(watching)}")
 
     after_scan = worker_source.calls[before_scan:]
     assert web_source.calls.count("start") == 0, "web never watches in worker mode"

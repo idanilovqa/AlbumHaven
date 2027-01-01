@@ -13,7 +13,7 @@ import {
   finalizeResponseOverlapCleanup,
 } from '../helpers/failureSafeCleanup.js';
 import { waitForLibraryStartupEntryVisible } from '../helpers/realAppBenchmarkHelpers.js';
-import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
+import { createWatchedAlbumFixture, waitForReplayedLibraryChanges } from '../helpers/libraryFilesystemWatcherFixture.js';
 import { observeGalleryTraffic, readGalleryRuntimeState } from '../helpers/passiveGalleryDiagnostics.js';
 import { isSearchLooseTracksPrefetchUrl } from '../helpers/productionViewObserver.js';
 import { planHeldDragForObservedHeights, prepositionSwipeDistance } from '../helpers/heldTouchDragPlan.js';
@@ -664,6 +664,8 @@ test.describe('FTC-GALLERY-NAV-035 synthetic-large native response overlap', () 
     test('real continuation response during wheel sequence keeps gallery coordinates stable', async ({
       galleryActions, navigationPanelActions, page,
     }, testInfo) => {
+      // The case before removed its watched album: a gallery opened before the replay would start over mid-wheel.
+      await waitForReplayedLibraryChanges();
       const ui = await openRootGallery(page, galleryActions, navigationPanelActions, 'cards');
       await positionWithWheelBeforeContinuation(ui, page);
       const loadedBefore = await readLoadedAlbumCount(page);

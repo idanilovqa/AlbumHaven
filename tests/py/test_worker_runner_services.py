@@ -90,6 +90,26 @@ def test_web_process_runners_host_no_services_because_the_lifespan_owns_them(mod
     assert events == [] and runner.services == [] and runner._loop is None
 
 
+def test_the_status_check_runs_at_each_heartbeat_and_a_failing_one_ends_nothing():
+    checks: list = []
+    twice = threading.Event()
+
+    def check():
+        checks.append(threading.current_thread().name)
+        if len(checks) == 2:
+            twice.set()
+        raise RuntimeError("no database")
+
+    runner = BackgroundRunner({}, registry=Registry(), roles=(), mode="web", store=_Store(), instances=_Instances(),
+                              status_check=check, heartbeat_seconds=0.05)
+    runner.start()
+    try:
+        assert twice.wait(10)
+        assert set(checks) == {"albumhaven-worker-maintenance"}
+    finally:
+        runner.stop(timeout_seconds=5)
+
+
 def test_a_service_that_fails_to_start_is_logged_and_the_rest_start():
     events: list = []
     registry = Registry()

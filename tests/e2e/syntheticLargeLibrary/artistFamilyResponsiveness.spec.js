@@ -157,14 +157,11 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       await artistFamilyActions.waitForChipActive(source, false);
       const hoverState = await artistFamilyActions.readChipHoverState(source);
       expect(hoverState.after.backgroundColor).not.toBe(hoverState.before.backgroundColor);
+      expect(hoverState.after.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
       expect(hoverState.after.labelDecoration).toBe('none');
       expect(hoverState.after.transitionProperty).toContain('background-color');
       expect(hoverState.after.transitionDuration).not.toBe('0s');
-      const combineHoverState = await artistFamilyActions.readCombineHoverState();
-      expect(combineHoverState.after.backgroundColor).not.toBe(combineHoverState.before.backgroundColor);
-      expect(combineHoverState.after.backgroundColor).toBe(hoverState.after.backgroundColor);
-      expect(combineHoverState.after.transitionProperty).toContain('background-color');
-      expect(combineHoverState.after.transitionDuration).not.toBe('0s');
+      await artistFamilyActions.expectSwitchRowsWithoutFill();
       await artistFamilyActions.clickChipByName(source);
       await artistFamilyActions.waitForChipActive(source, true);
       await artistFamilyActions.dragAcrossChips(source, target);
@@ -613,11 +610,10 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       timingMs: cosmicAlbumDetailsOpenMs,
     });
 
+    const cosmicAlbumClose = await trackModalActions.watchTimedClose({ targetMs: ALBUM_CLOSE_TARGET_MS });
     const cosmicAlbumDetailsCloseMs = await stepLogger.step('Close the Cosmic Cathedral album details and wait for the gallery to settle', async () => (
       measureActionTime(
-        async () => {
-          await trackModalActions.clickClose();
-        },
+        cosmicAlbumClose.clickClose,
         async () => {
           await trackModalActions.waitForClosed({ timeout: 60000 });
         },
@@ -628,6 +624,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       label: 'Closed the Cosmic Cathedral album details',
       timingMs: cosmicAlbumDetailsCloseMs,
     });
+    await cosmicAlbumClose.finish('cosmicAlbumDetailsCloseMs', cosmicAlbumDetailsCloseMs);
 
     await stepLogger.step('Sample idle memory after the Cosmic Cathedral modal round-trip', async () => {
       await artistFamilyLocalReport.recordPeakMemoryCheckpoint({
@@ -890,6 +887,7 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       cosmicPrimaryOnlyChipMs,
       cosmicAlbumDetailsOpenMs,
       cosmicAlbumDetailsCloseMs,
+      numericArtistFamilyGalleryReadyMs: numericArtistSelectionMs,
       treeNealSelectionMs,
       treeNealGalleryReadyMs,
       nealFirstAlbumOpenMs: firstAlbumOpenMs,

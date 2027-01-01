@@ -258,6 +258,27 @@ def test_resolve_fails_closed_for_cycles_and_missing_or_cross_library_targets():
     assert missing_repository.resolve(album_id=4)["status"] == "unresolved"
 
 
+def test_resolve_opens_the_named_album_itself_when_its_songs_left_and_came_back():
+    looped = {"cycle_detected": True}
+    song = {"C:/Music/a.mp3"}
+    others = [{**_candidate(7, "artist::album"), **looped}, {**_candidate(None, "", depth=16), **looped}]
+    repository, _connection = _repository(
+        [{**_candidate(4, "artist::extras", depth=2, matched_paths=1, requested_paths=1), **looped}, *others])
+    without_songs, _connection = _repository([{**_candidate(4, "artist::extras", depth=2), **looped}, *others])
+
+    for identity in ({"album_id": 4, "album_key": "artist::extras"}, {"album_id": 4}, {"album_key": "artist::extras"}):
+        result = repository.resolve(**identity, track_paths=song)
+        assert result["status"] == "current" and result["album"]["album_id"] == 4, identity
+        # Without the card's songs nothing proves the album: a looping lineage is invalid.
+        assert without_songs.resolve(**identity)["status"] == "invalid", identity
+
+    # An album that is not the one named, or does not hold all of the card's songs, is never guessed.
+    assert repository.resolve(album_id=4, album_key="artist::other", track_paths=song)["status"] == "invalid"
+    assert repository.resolve(album_id=7, album_key="artist::album", track_paths=song)["status"] == "invalid"
+    assert repository.resolve(album_id=4, album_key="artist::extras",
+                              track_paths={*song, "C:/Music/b.mp3"})["status"] == "invalid"
+
+
 def test_resolve_rejects_synthetic_unknown_successors():
     unknown = {
         **_candidate(417655, "unknown artist::"),

@@ -8,7 +8,8 @@ function buildInPageTabsHtml({ id, label, tabs = [], selectedKey } = {}) {
   }).join('')}</div>`;
 }
 const mountedInPageTabs = new WeakSet();
-function mountInPageTabs(tablist) {
+// `onSelect` gets the chosen tab's key, by click or key, where the host redraws one panel instead of showing another.
+function mountInPageTabs(tablist, { onSelect } = {}) {
   if (!tablist || mountedInPageTabs.has(tablist)) return;
   mountedInPageTabs.add(tablist);
   const buttons = () => [...tablist.querySelectorAll('[data-in-page-tab]')];
@@ -22,6 +23,7 @@ function mountInPageTabs(tablist) {
       const panel = panelId ? tablist.ownerDocument.getElementById(panelId) : null;
       if (panel) panel.hidden = !active;
     }
+    onSelect?.(target.dataset.inPageTab);
   };
   tablist.addEventListener('click', event => select(event.target.closest('[data-in-page-tab]')));
   tablist.addEventListener('keydown', event => {
@@ -32,7 +34,8 @@ function mountInPageTabs(tablist) {
     event.preventDefault();
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? enabled.length - 1
       : (index + (event.key === 'ArrowRight' ? 1 : -1) + enabled.length) % enabled.length;
-    select(enabled[next]);
+    // Focus first: a redraw in onSelect keeps it.
     enabled[next].focus();
+    select(enabled[next]);
   });
 }

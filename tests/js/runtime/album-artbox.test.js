@@ -46,7 +46,7 @@ test('AlbumArtbox renders a crossed-circle missing state and its bottom-right ac
   const html = context.buildAlbumArtboxHtml({
     state: 'missing',
     label: 'SMPTe missing cover',
-    actionHtml: '<span class="small-alert">Album not found</span>',
+    actionHtml: '<span class="small-alert">Files missing</span>',
   });
 
   assert.match(html, /class="album-artbox album-artbox--missing"/);
@@ -58,7 +58,7 @@ test('AlbumArtbox renders a crossed-circle missing state and its bottom-right ac
   assert.match(html, /album-artbox__missing-slash/);
   assert.doesNotMatch(html, /M38 32a6 6/);
   assert.match(html, /album-artbox__action/);
-  assert.match(html, /Album not found/);
+  assert.match(html, /Files missing/);
 });
 
 test('AlbumArtbox renders the same crossed-disc artwork for an ordinary empty cover state', () => {

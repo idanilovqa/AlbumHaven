@@ -773,3 +773,9 @@ def test_a_batch_main_select_reads_only_its_keyed_relations(flags):
     outside = re.sub(r"select (\w+)\.\* from library\.\w+ \1 where", "", main)
     assert not re.search(r"library\.(local_tracks|local_track_files|local_artists|local_albums|library_roots)\b",
                          outside), "the main select names a library table outside a keyed lookup"
+
+
+def test_a_keyed_load_finds_its_files_with_one_read():
+    """The probe by track returns what the later steps need, so a file is read twice: found, then its own row."""
+    sql = inventory_module._non_album_candidates_sql(keyed_tracks=True, all_roots=True, unlimited=True)
+    assert sql.count("from library.local_track_files") == 2

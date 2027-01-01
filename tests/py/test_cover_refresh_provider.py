@@ -3,15 +3,19 @@ from tests.py.cover_unit_safety import cover_unit_transports
 
 import hashlib
 import io
+from threading import Event
 import time
 from types import SimpleNamespace
 
 import pytest
 
+from music_app.services import cover_artist_site
 from music_app.services import cover_refresh_provider
 from music_app.services import cover_provider_apple
 from music_app.services import cover_provider_deezer
 from music_app.services import cover_provider_http
+from music_app.services.cover_judgment import read_picture
+from music_app.services.cover_known_album import KnownAlbum
 from music_app.services.cover_provider_candidates import CoverCandidate
 from music_app.services.cover_provider_cache import CoverSearchCache
 
@@ -597,6 +601,41 @@ def test_search_primary_remote_cover_uses_only_configured_apple_service(monkeypa
     assert [item["resolver"] for item in trace] == ["_search_apple"]
 
 
+def test_the_first_automatic_search_builds_the_ssl_context_before_any_time_limit_starts(monkeypatch):
+    from music_app.services import cover_provider_deadline
+
+    now = [100.0]
+    clock = SimpleNamespace(perf_counter=lambda: now[0], time=time.time)
+    monkeypatch.setattr(cover_refresh_provider, "time", clock)
+    monkeypatch.setattr(cover_provider_deadline, "time", clock)
+    monkeypatch.setattr(cover_provider_http, "_HTTP_SSL_CONTEXT", None)
+
+    def slow_build():
+        now[0] += 4.0
+        return "ssl-context"
+
+    monkeypatch.setattr(cover_provider_http, "_build_http_ssl_context", slow_build)
+    # The album's limit equals one provider's, so time taken from either shows in what the provider has left.
+    monkeypatch.setattr(cover_refresh_provider, "_AUTOMATIC_ALBUM_BUDGET_SECONDS", 7.0)
+    monkeypatch.setattr(cover_refresh_provider, "_AUTOMATIC_PROVIDER_BUDGET_SECONDS", 7.0)
+    monkeypatch.setattr(cover_refresh_provider.Config, "ENABLED_MUSIC_SERVICES", frozenset({"deezer"}))
+    monkeypatch.setattr(cover_refresh_provider.Config, "COVER_PROVIDER_GROUPS", frozenset({"music_services"}))
+    left = []
+
+    def search(*_args, **_kwargs):
+        cover_provider_http._http_ssl_context()  # what the provider's first request does
+        left.append(cover_provider_deadline.remaining_automatic_cover_seconds(float("inf")))
+
+    monkeypatch.setattr(cover_refresh_provider, "_search_deezer", search)
+
+    cover_refresh_provider.search_primary_remote_cover(
+        "Artist", "Album", None, 2001, "AlbumHavenTests/1.0",
+        allow_apple_web_fallback=False, has_local_cover=False,
+    )
+
+    assert left == [7.0]
+
+
 def test_search_primary_remote_cover_keeps_default_automatic_services(monkeypatch):
     calls: list[str] = []
 
@@ -685,6 +724,118 @@ def test_automatic_query_variants_use_yearless_retry_when_no_normalization():
         ("Artist", "Album", None, 2001),
         ("Artist", "Album", None, None),
     ]
+
+
+_EDITION_TITLE = "Harbour Lights [Limited Digipack Edition]"
+
+
+def _record_primary_searches(monkeypatch, *, finds=lambda _provider, _album: False):
+    """Every music service answers from `finds(provider, album)`; returns the titles each was asked for."""
+    asked = {}
+
+    def provider(name):
+        def search(_artist, album, _edition, _year, _user_agent, **_kwargs):
+            asked.setdefault(name, []).append(album)
+            return CoverCandidate(
+                source=name, url=f"https://images.example/{name}.jpg", width=1200, height=1200, score=0.95,
+                matched_artist="Example Band", matched_album="Harbour Lights",
+            ) if finds(name, album) else None
+        return search
+
+    for name in ("apple", "deezer", "youtube_music", "spotify"):
+        monkeypatch.setattr(cover_refresh_provider, f"_search_{name}", provider(name))
+    monkeypatch.setattr(cover_refresh_provider, "_search_bandcamp", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(cover_refresh_provider.cover_provider_spotify, "spotify_cooldown_until", lambda: 0)
+    return asked
+
+
+def _search_album(album, *, edition=None, has_local_cover=False):
+    return cover_refresh_provider.search_primary_remote_cover(
+        "Example Band", album, edition, 2010, "AlbumHavenTests/1.0",
+        allow_apple_web_fallback=False, has_local_cover=has_local_cover,
+    )
+
+
+def test_a_title_with_its_edition_is_searched_once_more_without_it(monkeypatch):
+    asked = _record_primary_searches(
+        monkeypatch, finds=lambda provider, album: provider == "spotify" and album == "Harbour Lights",
+    )
+    selected, _trace = _search_album(_EDITION_TITLE)
+    assert selected.source == "spotify"
+    assert asked == {
+        name: [_EDITION_TITLE, "Harbour Lights"] for name in ("apple", "deezer", "youtube_music", "spotify")
+    }
+
+
+@pytest.mark.parametrize("edition, searches", [("Limited Digipack Edition", 2), ("Live", 1), ("2011 Remix", 1)])
+def test_an_edition_in_its_own_tag_is_left_out_of_one_more_search(monkeypatch, edition, searches):
+    asked = _record_primary_searches(monkeypatch)
+    _search_album("Harbour Lights", edition=edition)
+    assert asked == {name: ["Harbour Lights"] * searches for name in ("apple", "deezer", "youtube_music", "spotify")}
+
+
+def test_the_bare_search_names_no_edition(monkeypatch):
+    queries = []
+
+    def get_json(url, _user_agent, *, service="remote", context="", **_kwargs):
+        queries.append(context)
+        return {"data": []}
+
+    monkeypatch.setattr(cover_refresh_provider, "_http_get_json", get_json)
+    cover_refresh_provider._run_automatic_provider(
+        cover_refresh_provider._search_deezer, ("Example Band", "Harbour Lights", "Digipack Edition", 2010, "Tests/1.0"),
+        5.0, bare_album="Harbour Lights",
+    )
+    assert ["Digipack" in query for query in queries] == [True, True, False]
+
+
+def test_the_bare_title_is_not_searched_when_the_full_title_was_found(monkeypatch):
+    asked = _record_primary_searches(monkeypatch, finds=lambda _provider, _album: True)
+    assert _search_album(_EDITION_TITLE)[0] is not None
+    assert all(titles == [_EDITION_TITLE] for titles in asked.values())
+
+
+@pytest.mark.parametrize("album, has_local_cover", [
+    (_EDITION_TITLE, True), ("Harbour Lights", False), ("Harbour Lights (Live)", False),
+])
+def test_no_bare_search_for_an_album_with_a_cover_or_without_an_edition_note(monkeypatch, album, has_local_cover):
+    asked = _record_primary_searches(monkeypatch)
+    _search_album(album, has_local_cover=has_local_cover)
+    assert all(titles == [album] for titles in asked.values())
+
+
+@pytest.mark.parametrize("selection", [
+    {}, {"selected_cover_path": "Z:/missing/chosen.png"},
+    {"selected_remote_cover_url": "https://images.example/chosen.png"},
+])
+def test_a_saved_cover_choice_counts_as_a_cover(tmp_path, selection):
+    seen = []
+
+    def search(**kwargs):
+        seen.append(kwargs["has_local_cover"])
+        return None, [{"resolver": "_search_apple", "status": "no_candidate"}]
+
+    cover_refresh_provider.ensure_best_cover_for_folder(
+        tmp_path, "Example Band", _EDITION_TITLE, None, 2010, {".png"}, CoverSearchCache(), "AlbumHavenTests/1.0",
+        search_remote_cover_func=search, **selection,
+    )
+    assert seen == [bool(selection)]
+
+
+def test_the_bare_search_sends_one_request_per_provider(monkeypatch):
+    requests = []
+
+    def get_json(url, _user_agent, *, service="remote", context="", **_kwargs):
+        requests.append((service, context))
+        return {"results": []} if service == "apple" else {"data": []}
+
+    monkeypatch.setattr(cover_refresh_provider, "_http_get_json", get_json)
+    cover_refresh_provider._search_apple(
+        "Example Band", "Harbour Lights", None, 2010, "Tests/1.0", allow_web_fallback=False, bare_title=True,
+    )
+    cover_refresh_provider._search_deezer("Example Band", "Harbour Lights", None, 2010, "Tests/1.0", bare_title=True)
+    assert [service for service, _context in requests] == ["apple", "deezer"]
+    assert all("2010" not in context for _service, context in requests)
 
 
 def test_automatic_service_wrappers_request_two_query_api_paths(monkeypatch):
@@ -948,6 +1099,114 @@ def test_bandcamp_only_group_skips_music_services(monkeypatch):
 
     assert selected is None
     assert [item["resolver"] for item in trace] == ["_search_bandcamp"]
+
+
+def test_largest_copy_of_a_picture_comes_from_any_service_and_another_picture_never(monkeypatch):
+    def cover(source, edge, *, other=False):
+        image = pytest.importorskip("PIL.Image").new("RGB", (edge, edge), "#c77f1a")
+        image.paste("#101010" if other else "#ffffff", (0, 0, edge // 2, edge // 3))
+        target = io.BytesIO()
+        image.save(target, "PNG")
+        return CoverCandidate(source=source, url=f"https://images.example/{source}.png", width=edge, height=edge, score=1.0,
+                              raw_bytes=target.getvalue())
+
+    answers = {"apple": cover("apple", 1300), "deezer": cover("deezer", 1500), "spotify": cover("spotify", 1800, other=True)}
+    for source in ("apple", "deezer", "youtube_music", "spotify"):
+        monkeypatch.setattr(cover_refresh_provider, f"_search_{source}", lambda *_args, source=source, **_kwargs: answers.get(source))
+    monkeypatch.setattr(cover_refresh_provider.cover_provider_spotify, "spotify_cooldown_until", lambda: 0)
+    on_bandcamp = []
+    monkeypatch.setattr(cover_refresh_provider, "_search_bandcamp", lambda *_args, **_kwargs: on_bandcamp.append(1))
+    signature = read_picture(cover("archive", 900).raw_bytes)[0]
+
+    def largest():
+        return cover_refresh_provider.largest_copy(signature, "Test Artist", "Quiet Harbour", 2001, "AlbumHavenTests/1.0",
+                                                   enabled_provider_groups=None, known=KnownAlbum())
+
+    assert (largest().source, largest().width, on_bandcamp) == ("deezer", 1500, [])
+    found = cover_refresh_provider.covers_found("Test Artist", "Quiet Harbour", 2001, "AlbumHavenTests/1.0",
+                                                enabled_provider_groups=None, known=KnownAlbum())
+    assert {(cover.source, cover.width) for cover in found} == {("apple", 1300), ("deezer", 1500), ("spotify", 1800)}
+    answers.update(apple=None, deezer=None)
+    assert largest() is None and on_bandcamp == [1]
+
+
+def _bandcamp_by_the_artists_site(monkeypatch, look):
+    asked = []
+
+    def search_bandcamp(*_args, known, sites, **_kwargs):
+        asked.append(known.pages if known else ())
+        if known and known.pages:
+            return CoverCandidate(source="bandcamp", url="https://images.example/bandcamp.jpg", width=1200, height=1200, score=1.0)
+        sites.append("https://testartist.example/")
+
+    monkeypatch.setattr(cover_refresh_provider, "_search_bandcamp", search_bandcamp)
+    monkeypatch.setattr(cover_refresh_provider.cover_artist_site, "look", look)
+    selected, trace = cover_refresh_provider.search_primary_remote_cover(
+        "Test Artist", "Quiet Harbour", None, 2001, "AlbumHavenTests/1.0", allow_apple_web_fallback=False,
+        has_local_cover=False, enabled_provider_groups=frozenset({"bandcamp"}))
+    return selected, [(item["resolver"], item["status"]) for item in trace], asked
+
+
+def test_artists_site_that_links_to_bandcamp_leads_the_search_there(monkeypatch):
+    address = "https://testartist.bandcamp.com/album/qh"
+
+    selected, trace, asked = _bandcamp_by_the_artists_site(
+        monkeypatch, lambda *_args, **_kwargs: cover_artist_site.SitePages(bandcamp=(address,)))
+
+    assert selected.source == "bandcamp" and asked == [(), (address,)]
+    assert trace == [("_search_bandcamp", "no_candidate"), ("_bandcamp_on_artist_site", "matched"), ("_search_bandcamp", "matched")]
+
+
+def test_artists_site_that_is_not_read_in_time_ends_the_search_and_is_no_answer(monkeypatch):
+    released = Event()
+    monkeypatch.setattr(cover_refresh_provider, "_AUTOMATIC_PROVIDER_BUDGET_SECONDS", 0.1)
+    try:
+        selected, trace, asked = _bandcamp_by_the_artists_site(monkeypatch, lambda *_args, **_kwargs: released.wait(5))
+    finally:
+        released.set()
+
+    assert (selected, asked) == (None, [()])
+    # A search with a timeout is believed for hours, not weeks, so a later run asks again.
+    assert trace == [("_search_bandcamp", "no_candidate"), ("_bandcamp_on_artist_site", "timeout")]
+
+
+@pytest.mark.parametrize("look, status", [
+    (lambda *_args, **_how: cover_artist_site.SitePages(), "no_candidate"), (lambda *_args, **_how: 1 / 0, "timeout")])
+def test_only_an_artists_site_that_was_asked_can_have_no_address_to_give(monkeypatch, look, status):
+    assert _bandcamp_by_the_artists_site(monkeypatch, look)[1][-1] == ("_bandcamp_on_artist_site", status)
+
+
+def test_the_turn_at_an_artists_site_is_waited_for_beyond_the_limit_of_the_search(monkeypatch):
+    address = "https://testartist.bandcamp.com/album/qh"
+    monkeypatch.setattr(cover_refresh_provider, "_AUTOMATIC_PROVIDER_BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(cover_refresh_provider, "_AUTOMATIC_ALBUM_BUDGET_SECONDS", 0.4)
+
+    def look(*_args, should_stop, waiting, **_kwargs):
+        with waiting():
+            time.sleep(0.8)
+        return cover_artist_site.SitePages(unread=True) if should_stop() else cover_artist_site.SitePages(bandcamp=(address,))
+
+    selected, trace, asked = _bandcamp_by_the_artists_site(monkeypatch, look)
+
+    # The album's own limit moves along too: Bandcamp is still asked with the address.
+    assert selected.source == "bandcamp" and asked == [(), (address,)] and trace[1] == ("_bandcamp_on_artist_site", "matched")
+
+
+def test_a_search_for_other_covers_says_when_the_artists_site_was_not_read(monkeypatch):
+    def search_bandcamp(*_args, sites, **_kwargs):
+        sites.append("https://testartist.example/")
+
+    monkeypatch.setattr(cover_refresh_provider, "_search_bandcamp", search_bandcamp)
+    names = ("Test Artist", "Quiet Harbour", 2001, "AlbumHavenTests/1.0")
+    how = {"enabled_provider_groups": frozenset({"bandcamp"}), "known": KnownAlbum()}
+    monkeypatch.setattr(cover_refresh_provider.cover_artist_site, "look", lambda *_args, **_how: cover_artist_site.SitePages())
+    assert cover_refresh_provider.covers_found(*names, **how) == []
+
+    monkeypatch.setattr(cover_refresh_provider.cover_artist_site, "look", lambda *_args, **_how: cover_artist_site.SitePages(unread=True))
+    with pytest.raises(cover_refresh_provider.AutomaticCoverSearchFailed):
+        cover_refresh_provider.covers_found(*names, **how)
+    # A larger copy of a picture that is at hand already is only an improvement.
+    assert cover_refresh_provider.largest_copy("signature", *names, **how) is None
 
 
 def test_bandcamp_only_group_reaches_resolver_from_album_refresh(tmp_path):
@@ -1382,6 +1641,46 @@ def test_user_controlled_cover_accepts_better_same_art_upgrade_and_marks_guard_p
     }
 
 
+@pytest.mark.parametrize("judged", [False, True])
+@pytest.mark.parametrize("found, edge, grows", [("amber", 1600, True), ("blue", 1600, False), ("amber", 300, False)])
+def test_a_chosen_covers_file_grows_only_into_a_larger_scan_of_the_same_picture(tmp_path, found, edge, grows, judged):
+    """Real pictures in a folder of the test's own, compared by the search itself: the file of a cover chosen in the app
+    is replaced by a larger scan of that picture, and by nothing else. The cover check being on changes none of it."""
+    from PIL import Image
+
+    from music_app.services.cover_judgment import read_picture
+    from music_app.services.picture_signature import same_picture
+    from tests.py.test_cover_judgment import art
+
+    folder = tmp_path / "Artist" / "Album"
+    folder.mkdir(parents=True)
+    cover = folder / "cover.jpg"
+    cover.write_bytes(art("amber", 500))
+    before = cover.read_bytes()
+    candidate = CoverCandidate(
+        source="apple", url="https://images.example/found.jpg", raw_bytes=art(found, edge), width=edge, height=edge,
+        score=0.99, matched_artist="Artist", matched_album="Album")
+    kept_as_the_users = []
+
+    def guard(write_action, *, cover_selection_origin):
+        kept_as_the_users.append(getattr(write_action, "preserve_user_ownership", False))
+        return write_action()
+
+    _selected, downloaded, _detail = cover_refresh_provider.ensure_best_cover_for_folder(
+        folder, "Artist", "Album", None, 2001, {".jpg"}, CoverSearchCache(), "AlbumHavenTests/1.0",
+        cover_selection_origin="user", cover_selection_provenance="explicit", reject_if_user_controlled=True,
+        replacements_are_judged=judged, automatic_write_guard=guard,
+        search_remote_cover_func=lambda **_kwargs: (candidate, []))
+
+    if not grows:
+        assert (cover.read_bytes(), downloaded, kept_as_the_users) == (before, False, [])
+        return
+    with Image.open(cover) as shown:
+        assert shown.size == (edge, edge)
+    assert same_picture(read_picture(cover.read_bytes())[0], read_picture(before)[0])
+    assert (downloaded, kept_as_the_users) == (True, [True]) and sorted(path.name for path in folder.iterdir())[-1] == "cover.jpg"
+
+
 def test_same_art_upgrade_of_a_chosen_non_cover_file_targets_cover_jpg(tmp_path, monkeypatch):
     """Owner 2026-12-07, FTC-COVERS-019: the upgrade writes cover.jpg and leaves the chosen file untouched."""
     folder = tmp_path / "Artist" / "Album"
@@ -1545,3 +1844,150 @@ def test_automatic_cover_write_guard_blocks_before_write_or_commits_with_origin(
         ("accepted-guard", "automatic"),
         ("write", "automatic"),
     ]
+
+
+def _bandcamp_match(year=2010):
+    return [(1.35, "https://f4.bcbits.com/img/a123_10.jpg", {"album": "Harbour Lights", "artist": "Example Band", "year": year})]
+
+
+def _search_bandcamp_only(run=None):
+    return cover_refresh_provider.search_primary_remote_cover(
+        "Example Band", "Harbour Lights", None, 2010, "AlbumHavenTests/1.0",
+        allow_apple_web_fallback=False, has_local_cover=False,
+        enabled_provider_groups=frozenset({"bandcamp"}), search_run=run,
+    )
+
+
+def test_a_bandcamp_match_is_returned_when_the_time_ends_before_its_image(monkeypatch):
+    from music_app.services import cover_provider_bandcamp
+    from music_app.services.cover_provider_deadline import AutomaticCoverDeadlineExceeded
+
+    def out_of_time(**_kwargs):
+        raise AutomaticCoverDeadlineExceeded()
+
+    monkeypatch.setattr(cover_refresh_provider, "_select_largest_candidate", out_of_time)
+    monkeypatch.setattr(
+        cover_provider_bandcamp, "_build_bandcamp_matches",
+        lambda *_args, **_kwargs: [("label-catalog:example.bandcamp.com", _bandcamp_match())],
+    )
+    selected, trace = _search_bandcamp_only()
+    assert (selected.source, selected.url, selected.raw_bytes) == ("bandcamp", _bandcamp_match()[0][1], None)
+    assert trace[-1]["status"] == "matched"
+
+
+def test_an_unmeasured_match_is_measured_when_its_image_is_read(tmp_path):
+    image = pytest.importorskip("PIL.Image")
+    buffer = io.BytesIO()
+    image.new("RGB", (1600, 1500), "red").save(buffer, "PNG")
+    candidate = CoverCandidate(source="bandcamp", url="https://f4.bcbits.com/img/a123_10.jpg", score=1.35)
+
+    cover, downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
+        tmp_path, "Example Band", "Harbour Lights", None, 2010, {".jpg"}, CoverSearchCache(), "AlbumHavenTests/1.0",
+        search_remote_cover_func=lambda **_kwargs: (candidate, [{"resolver": "_search_bandcamp", "status": "matched"}]),
+        http_get_bytes_func=lambda *_args, **_kwargs: buffer.getvalue(),
+    )
+
+    assert (cover, downloaded, detail["reason"]) == (tmp_path / "cover.jpg", True, "cover_written")
+    assert (candidate.width, candidate.height) == (1600, 1500)
+
+
+def test_a_late_bandcamp_match_is_not_reported_as_a_timeout(monkeypatch):
+    monkeypatch.setattr(cover_refresh_provider, "_AUTOMATIC_PROVIDER_BUDGET_SECONDS", 0.01)
+    found = CoverCandidate(source="bandcamp", url="https://f4.bcbits.com/img/a1_10.jpg", score=1.35)
+
+    def slow_match(*_args, **_kwargs):
+        time.sleep(0.05)
+        return found
+
+    monkeypatch.setattr(cover_refresh_provider, "_search_bandcamp", slow_match)
+    selected, trace = _search_bandcamp_only()
+    assert selected is found
+    assert trace[-1]["status"] == "matched"
+
+
+def test_albums_of_a_run_take_turns_at_bandcamp_and_the_wait_is_not_search_time(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Lock
+
+    from music_app.services.cover_provider_deadline import remaining_automatic_cover_seconds
+
+    monkeypatch.setattr(cover_refresh_provider, "_AUTOMATIC_PROVIDER_BUDGET_SECONDS", 5.0)
+    active, together, remaining, shared, lock = [], [], [], [], Lock()
+
+    def search(*_args, account_albums, **_kwargs):
+        with lock:
+            active.append(1)
+            together.append(len(active))
+        remaining.append(remaining_automatic_cover_seconds(float("inf")))
+        shared.append(id(account_albums))
+        time.sleep(0.4)
+        with lock:
+            active.pop()
+
+    monkeypatch.setattr(cover_refresh_provider, "_search_bandcamp", search)
+    run = cover_refresh_provider.AutomaticCoverSearchRun()
+    with ThreadPoolExecutor(3) as pool:
+        traces = [future.result()[1] for future in [pool.submit(_search_bandcamp_only, run) for _ in range(3)]]
+    assert together == [1, 1, 1]
+    assert min(remaining) > 4.5  # Waiting 0.4 s and 0.8 s for the turn took nothing from the limit of 5 s.
+    assert len(set(shared)) == 1
+    assert [trace[-1]["status"] for trace in traces] == ["no_candidate"] * 3
+
+
+def _search_with_statuses(folder, cache, statuses, **options):
+    searched = []
+
+    def search(**_kwargs):
+        searched.append(True)
+        return None, [{"resolver": f"_search_{index}", "status": status} for index, status in enumerate(statuses)]
+
+    _cover, _downloaded, detail = cover_refresh_provider.ensure_best_cover_for_folder(
+        folder, "Example Band", "Harbour Lights", None, 2010, {".jpg"}, cache, "AlbumHavenTests/1.0",
+        search_remote_cover_func=search, **options,
+    )
+    return bool(searched), detail
+
+
+def test_a_miss_with_a_timeout_is_remembered_for_twelve_hours(tmp_path, monkeypatch):
+    cache, statuses = CoverSearchCache(), ["no_candidate", "no_candidate", "timeout"]
+    now = [1_000_000.0]
+    monkeypatch.setattr(cover_refresh_provider.time, "time", lambda: now[0])
+    searched, detail = _search_with_statuses(tmp_path, cache, statuses)
+    assert (searched, detail["reason"]) == (True, "remote_search_timed_out")
+    assert cache.get(detail["cache_key"])["incomplete"] == "timeout"
+
+    now[0] += 11 * 3600
+    searched, detail = _search_with_statuses(tmp_path, cache, statuses)
+    assert (searched, detail["reason"]) == (False, "negative_cache_ttl_active")
+    # A rescan someone starts asks again.
+    assert _search_with_statuses(tmp_path, cache, statuses, negative_cache_ttl_seconds=0.0)[0] is True
+    assert _search_with_statuses(tmp_path, cache, statuses, force_search=True)[0] is True
+    now[0] += 13 * 3600
+    assert _search_with_statuses(tmp_path, cache, ["no_candidate"])[0] is True
+
+    # The later search in which every provider answered is a full miss again.
+    now[0] += 13 * 3600
+    assert "incomplete" not in cache.get(detail["cache_key"])
+    assert _search_with_statuses(tmp_path, cache, statuses)[0] is False
+
+
+@pytest.mark.parametrize("statuses", [
+    ["no_candidate", "failed"], ["no_candidate", "timeout", "failed"], ["exception", "no_candidate"],
+])
+def test_a_miss_with_a_failure_is_remembered_for_one_hour(tmp_path, monkeypatch, statuses):
+    cache, now = CoverSearchCache(), [1_000_000.0]
+    monkeypatch.setattr(cover_refresh_provider.time, "time", lambda: now[0])
+    assert _search_with_statuses(tmp_path, cache, statuses)[0] is True
+    now[0] += 0.9 * 3600
+    assert _search_with_statuses(tmp_path, cache, statuses)[0] is False
+    now[0] += 0.2 * 3600
+    assert _search_with_statuses(tmp_path, cache, statuses)[0] is True
+
+
+@pytest.mark.parametrize("statuses", [
+    ["timeout", "timeout"], ["failed", "failed"], ["timeout", "exception"], ["failed"],
+])
+def test_a_search_without_any_answer_is_not_remembered(tmp_path, statuses):
+    cache = CoverSearchCache()
+    _searched, detail = _search_with_statuses(tmp_path, cache, statuses)
+    assert cache.get(detail["cache_key"]) is None

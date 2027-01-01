@@ -14,6 +14,7 @@ const RUNTIME_FILES = [
   'markup-format-helpers.js',
   'album-artbox.js',
   'gallery-main-components.js',
+  'gallery-album-types.js',
   'gallery-main-state.js',
   'gallery-main-interactions.js',
 ];

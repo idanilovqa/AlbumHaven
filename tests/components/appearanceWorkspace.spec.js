@@ -153,9 +153,10 @@ for (const width of [900, 901, 1024, 1280]) {
     const geometry = await detail.evaluate((element) => ({ client: element.clientWidth, scroll: element.scrollWidth }));
     expect(geometry.scroll).toBeLessThanOrEqual(geometry.client + 1);
     const panels = page.locator('.appearance-album-page__panel');
-    await expect(panels).toHaveCount(3);
+    // Layout, Library sources, Covers and Transliteration (D2 row 21).
+    await expect(panels).toHaveCount(4);
     const detailBox = await detail.boundingBox();
-    for (let index = 0; index < 3; index += 1) {
+    for (let index = 0; index < 4; index += 1) {
       const [panelBox, controlsBox, previewBox] = await Promise.all([
         panels.nth(index), panels.nth(index).locator('.appearance-album-page__controls'), panels.nth(index).locator('.appearance-album-page__preview'),
       ].map(item => item.boundingBox()));
@@ -298,9 +299,9 @@ test('Album page on a phone stacks each group: switches first, the group live pr
   const geometry = await detail.evaluate(element => ({ client: element.clientWidth, scroll: element.scrollWidth }));
   expect(geometry.scroll).toBeLessThanOrEqual(geometry.client + 1);
   const panels = page.locator('.appearance-album-page__panel');
-  await expect(panels).toHaveCount(3);
+  await expect(panels).toHaveCount(4);
   let previousBottom = -Infinity;
-  for (let index = 0; index < 3; index += 1) {
+  for (let index = 0; index < 4; index += 1) {
     const controls = panels.nth(index).locator('.appearance-album-page__controls');
     const preview = panels.nth(index).locator('.appearance-album-page__preview');
     await expect(preview).toBeVisible();
@@ -429,6 +430,7 @@ async function mountArtistFamilyCards(page, appearanceMode) {
   }
   await page.locator('html').evaluate(element => {
     element.style.setProperty('--appearance-card', 'rgb(17, 17, 17)');
+    element.style.setProperty('--appearance-ink', 'rgb(57, 60, 50)');
     element.style.setProperty('--appearance-control', 'rgb(20, 80, 45)');
     element.style.setProperty('--appearance-item-hover', 'rgb(24, 110, 55)');
     element.style.setProperty('--appearance-item-selected', 'rgb(28, 130, 65)');
@@ -450,9 +452,9 @@ test('light Artist Family selection uses a translucent green fill through hover 
   await expect(unselected).toHaveCSS('background-color', 'rgb(255, 247, 229)');
   await expect(selected).toHaveCSS('background-color', 'color(srgb 0.294118 0.756863 0.45098 / 0.2)');
   await expect(selected).toHaveCSS('border-color', 'rgb(75, 193, 115)');
-  await expect(selectedName).toHaveCSS('color', 'rgb(8, 56, 32)');
+  await expect(selectedName).toHaveCSS('color', 'rgb(57, 60, 50)');
   await expect(selectedCount).toHaveCSS('background-color', 'color(srgb 0.872941 0.93051 0.817569)');
-  await expect(selectedCount).toHaveCSS('color', 'rgb(8, 56, 32)');
+  await expect(selectedCount).toHaveCSS('color', 'rgb(57, 60, 50)');
   await expect(selected.locator('.artist-family-panel__marker')).toHaveCSS('visibility', 'visible');
 
   await unselected.hover();

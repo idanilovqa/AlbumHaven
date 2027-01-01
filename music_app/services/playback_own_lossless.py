@@ -129,14 +129,83 @@ def _next_wavpack_block(source: BinaryIO, block: _WavpackBlock) -> _WavpackBlock
     return _wavpack_block_at(_read_block(source, offset, _WAVPACK_HEADER.size), 0, offset)
 
 
-def _read_wavpack(source: BinaryIO, size: int, start_frame: int) -> OwnAudio | None:
-    audio_end = _audio_end(source, size)
-    first = _probe_wavpack(source, 0, audio_end)
+def _wavpack_stream_offset(path: Path) -> int:
+    """Where a WavPack file's stream starts. A file that begins with a block header starts at 0 (one 4-byte
+    read); a disc image wrapping the stream (an ".iso.wv" rip) starts at its first block, found by the bounded
+    search; a file with no block is left at 0."""
+    with path.open("rb") as source:
+        if source.read(4) == b"wvpk":
+            return 0
+        first = _probe_wavpack(source, 0, _audio_end(source, source.seek(0, 2)))
+    return first.offset if first is not None else 0
+
+
+def ffmpeg_input(path: Path, *, name: str | None = None) -> str:
+    """The FFmpeg input naming a library file: its path, or for a WavPack stream inside a disc image the file
+    from its first block (FFmpeg's subfile protocol), since FFmpeg reads WavPack only from byte 0. Only a
+    ``.wv`` file is read, and a plain one only for its first 4 bytes. ``name`` spells the path (default
+    ``str(path)``)."""
+    name = str(path) if name is None else name
+    if path.suffix.casefold() != ".wv":
+        return name
+    try:
+        offset = _wavpack_stream_offset(path)
+    except OSError:
+        return name
+    return f"subfile,,start,{offset},end,0,,:{name}" if offset else name
+
+
+def ffmpeg_input_arguments(path: Path) -> tuple[str, ...]:
+    """FFmpeg's "-i" naming a library file (``ffmpeg_input``), after the options its input needs: a CD image's
+    raw audio (``cd_image``) is read as what it is, 16-bit stereo at 44.1 kHz, from its first audio sector to the
+    end of its last audio track. An image that cannot be read raises RuntimeError with its reason: FFmpeg would
+    guess raw sectors as some other codec and play noise."""
+    if path.suffix.casefold() != ".mdf":
+        return ("-i", ffmpeg_input(path))
+    from music_app.services.cd_image import CD_SAMPLE_RATE, CdImageError, read_cd_image
+
+    try:
+        start, end = read_cd_image(path).audio_bytes
+    except CdImageError as error:
+        raise RuntimeError(f"CD image is not readable: {error}") from None
+    return ("-f", "s16le", "-ar", str(CD_SAMPLE_RATE), "-ac", "2", "-i", f"subfile,,start,{start},end,{end},,:{path}")
+
+
+def wavpack_length_seconds(path: Path) -> float | None:
+    """A WavPack file's length from its first block, wherever the stream starts in the file (``_wavpack_rate``)."""
+    try:
+        with path.open("rb") as source:
+            first = _probe_wavpack(source, 0, _audio_end(source, source.seek(0, 2)))
+    except (OSError, ValueError, struct.error):
+        return None
+    rate = _wavpack_rate(first)
+    return first.total / rate if rate else None
+
+
+def wavpack_holds_dsd(path: Path) -> bool:
+    """Whether a WavPack file's stream (wherever it starts in the file) is DSD audio, by its first block's flag."""
+    with path.open("rb") as source:
+        first = _probe_wavpack(source, 0, _audio_end(source, source.seek(0, 2)))
+    return bool(first is not None and first.flags & _WAVPACK_DSD)
+
+
+def _wavpack_rate(first: _WavpackBlock | None) -> int | None:
+    """The sample rate of a stream that starts at ``first`` with its stored total, at a rate WavPack's table
+    names (never DSD); None for any other."""
     if first is None or first.index != 0 or first.total is None:
         return None
     rate_index = (first.flags >> _WAVPACK_RATE_SHIFT) & 0xF
+    if first.flags & _WAVPACK_DSD or rate_index >= len(_WAVPACK_RATES):
+        return None
+    return _WAVPACK_RATES[rate_index]
+
+
+def _read_wavpack(source: BinaryIO, size: int, start_frame: int) -> OwnAudio | None:
+    audio_end = _audio_end(source, size)
+    first = _probe_wavpack(source, 0, audio_end)
+    rate = _wavpack_rate(first)
     # Only mono or stereo in one block per group, at a rate the header names, and never DSD.
-    if first.flags & _WAVPACK_DSD or not first.flags & _WAVPACK_FINAL or rate_index >= len(_WAVPACK_RATES):
+    if rate is None or not first.flags & _WAVPACK_FINAL:
         return None
     if not 0 <= start_frame < first.total:
         return None
@@ -145,7 +214,7 @@ def _read_wavpack(source: BinaryIO, size: int, start_frame: int) -> OwnAudio | N
         return None
     return OwnAudio(
         "wavpack",
-        _WAVPACK_RATES[rate_index],
+        rate,
         b"",
         ((b"", block.offset, audio_end),),
         start_frame - block.index,

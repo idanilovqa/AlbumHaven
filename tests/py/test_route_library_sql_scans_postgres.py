@@ -465,4 +465,5 @@ def test_route_reads_library_tables_by_key_at_production_library_size(library, i
         run=run,
         budgets=entry["budgets"],
         growth=(entry["growth"]["metric"], entry["growth"]["largeMinusSmallMax"]),
+        small_reads_by_key=True,
     )

@@ -384,7 +384,7 @@ def rebuild_featured_artist_rows(*, apply: bool) -> RepairReport:
     with _connect(database_url) as connection:
         if apply:
             _ensure_apply_ready(connection)
-            connection.execute(inventory_publication_advisory_lock_sql())
+            connection.execute(inventory_publication_advisory_lock_sql(caller="maintenance"))
         candidate_rows = connection.execute(
             _owner_equivalent_featured_candidates_sql()
         ).fetchall()

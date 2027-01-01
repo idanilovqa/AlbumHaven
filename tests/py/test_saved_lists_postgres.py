@@ -127,11 +127,12 @@ def test_a_file_whose_tag_cut_its_title_short_is_still_found(db, music):
 
 
 def test_a_missing_song_is_counted_once_and_a_file_type_the_library_does_not_read_is_named(db, music):
-    """Owner, 2026-12-29: an album of .opus files, listed twice, read as twice as many songs, with no reason."""
+    """Owner, 2026-12-29: an album of files the library could not read, listed twice, read as twice as many songs, with no reason.
+    The library reads .opus and .ape since; .mpc and .tak stand for what it does not."""
     preview = read(db, music, entry(f"{ROOT}\\Orlo\\Static Bloom\\02 Rooftops.flac"),
-                   entry("Music\\Kest\\Dusk\\01 Low.opus", "Kest", "Dusk", "Low"),
-                   entry("D:\\New\\Dusk\\01 Low.opus", "Kest", "Dusk", "Low"), entry("X:\\gone.mp3", "Kest", "Dusk", "High"))
-    assert preview["missing_names"] == ["Kest - Low (.opus files are not supported yet)", "Kest - High"]
+                   entry("Music\\Kest\\Dusk\\01 Low.mpc", "Kest", "Dusk", "Low"),
+                   entry("D:\\New\\Dusk\\01 Low.mpc", "Kest", "Dusk", "Low"), entry("X:\\gone.mp3", "Kest", "Dusk", "High"))
+    assert preview["missing_names"] == ["Kest - Low (.mpc files are not supported yet)", "Kest - High"]
     assert (preview["songs"], preview["missing"], preview["repeated"]) == (1, 2, 1)
 
 
@@ -151,10 +152,10 @@ def test_the_songs_of_a_cue_sheet_are_the_librarys_one_file_until_it_splits_it(d
         owner.commit()
     entries = [cue_entry(f"{folder}\\Kest - Dusk.cue", "Kest", "Dusk", title, number, "Kest - Dusk.flac")
                for number, title in enumerate(["Low", "High"], 1)]
-    unread = cue_entry("D:\\Music\\Orin\\CDImage.ape.cue", "Orin", "Tide", "Ebb", 1, "CDImage.ape")
+    unread = cue_entry("D:\\Music\\Orin\\CDImage.tak.cue", "Orin", "Tide", "Ebb", 1, "CDImage.tak")
     preview = read(db, music, *entries, unread)
     assert (preview["songs"], preview["repeated"], preview["missing"], preview["without_album"]) == (1, 0, 1, 1)
-    assert preview["missing_names"] == ["Orin - Ebb (.ape files are not supported yet)"]
+    assert preview["missing_names"] == ["Orin - Ebb (.tak files are not supported yet)"]
     assert songs(db, imported(db, music, preview, PLAYLIST)) == [whole]
 
     # Once the library has split the file, each entry is its own song, also one whose names were corrected since.

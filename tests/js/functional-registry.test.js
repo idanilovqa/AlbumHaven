@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { FUNCTIONAL_CASE_COUNT } = require('../../scripts/ci/validate-functional-shards.cjs');
 const { proveRegistry } = require('../../scripts/ci/prove-functional-registry.cjs');
 
 const CONFIG = 'playwright.config.js';
@@ -62,7 +63,7 @@ test('the proof reads the contract with shards from a git ref, and refuses one w
   const gitShow = (ref) => { refs.push(ref); return JSON.stringify(asShards); };
   assert.equal(main(['--before-ref', 'abc1234'], { write: (text) => lines.push(text), gitShow }), 0, lines.join(''));
   assert.deepEqual(refs, ['abc1234']);
-  assert.match(lines.join(''), /425 cases, \d+ isolated or setup-group invocations, every case and its constraints unchanged/);
+  assert.match(lines.join(''), new RegExp(`${FUNCTIONAL_CASE_COUNT} cases, \\d+ isolated or setup-group invocations, every case and its constraints unchanged`));
   assert.throws(() => main(['--before-ref', 'abc1234'], { write: () => {}, gitShow: () => JSON.stringify({ cases: registry.cases }) }),
     /abc1234 holds no shards to prove the registry against/);
   assert.throws(() => main([], { write: () => {}, gitShow }), /--before <file> or --before-ref <git ref>/);
@@ -85,7 +86,7 @@ test('a case count off by one names the constant, its file and the number to set
   const extra = { ...contract.cases[0], case: 'FTC-NEW-001 a case added to the spec' };
   contract.cases.push(extra);
   const errors = validator.validateFunctionalShardContract(contract, []);
-  assert.ok(errors.includes(`functional contract owns 426 cases; expected 425: if the new case is meant, set FUNCTIONAL_CASE_COUNT in scripts/ci/validate-functional-shards.cjs to 426`), errors.join('\n'));
+  assert.ok(errors.includes(`functional contract owns ${FUNCTIONAL_CASE_COUNT + 1} cases; expected ${FUNCTIONAL_CASE_COUNT}: if the new case is meant, set FUNCTIONAL_CASE_COUNT in scripts/ci/validate-functional-shards.cjs to ${FUNCTIONAL_CASE_COUNT + 1}`), errors.join('\n'));
   assert.ok(errors.includes(`functional suite ${extra.suite} owns ${validator.FUNCTIONAL_SUITES[extra.suite].cases + 1} cases; expected ${validator.FUNCTIONAL_SUITES[extra.suite].cases}: `
     + `if the new case is meant, set FUNCTIONAL_SUITES['${extra.suite}'].cases in scripts/ci/validate-functional-shards.cjs to ${validator.FUNCTIONAL_SUITES[extra.suite].cases + 1}`), errors.join('\n'));
 });

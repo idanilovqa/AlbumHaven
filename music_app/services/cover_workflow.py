@@ -42,6 +42,7 @@ _ALBUM_RELEASE_PART_FOLDER_RE = re.compile(
     re.IGNORECASE,
 )
 _LOCAL_COVER_SELECTION_LOCKS_GUARD = Lock()
+_REVISION_PIECE_BYTES = 1024 * 1024
 _LOCAL_COVER_SELECTION_LOCKS: dict[str, tuple[Lock, int]] = {}
 
 
@@ -607,10 +608,19 @@ def write_new_cover_file(album_root: Path, prepared_bytes: bytes, file_name: str
     stem, suffix = Path(file_name).stem, Path(file_name).suffix
     target = album_root / file_name
     attempt = 2
-    while target.exists():
-        target = album_root / f"{stem}-{attempt}{suffix}"
-        attempt += 1
-    _atomic_replace_file_bytes(target, prepared_bytes)
+    while True:
+        try:
+            with suppress_library_watch_events((target,)):
+                target.open("xb").close()  # The name is taken before the bytes are written: two writers never share it.
+            break
+        except FileExistsError:
+            target = album_root / f"{stem}-{attempt}{suffix}"
+            attempt += 1
+    try:
+        _atomic_replace_file_bytes(target, prepared_bytes)
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
     return target
 
 
@@ -909,24 +919,6 @@ def begin_prepared_remote_cover_promotion(
     return promotion
 
 
-def begin_remote_cover_promotion(
-    album_root: Path,
-    raw_bytes: bytes,
-    *,
-    serialize_selection: bool = False,
-    reuse_matching_local: bool = False,
-) -> LocalCoverPromotion | None:
-    prepared_bytes = prepare_remote_cover_bytes_for_authoritative_write(raw_bytes)
-    if prepared_bytes is None:
-        return None
-    return begin_prepared_remote_cover_promotion(
-        album_root,
-        prepared_bytes,
-        serialize_selection=serialize_selection,
-        reuse_matching_local=reuse_matching_local,
-    )
-
-
 def begin_external_cover_write_promotion(
     album_root: Path,
     *,
@@ -1088,7 +1080,17 @@ def run_serialized_cover_selection(
 
 def cover_revision_for_path(cover_path: Path) -> str:
     """Return the stable revision of the exact bytes served as the local cover."""
-    return hashlib.sha256(cover_path.read_bytes()).hexdigest()
+    return cover_revision_and_stamp(cover_path)[0]
+
+
+def cover_revision_and_stamp(cover_path: Path) -> tuple[str, tuple[int, int]]:
+    """The revision, read a piece at a time whatever the file's size, and the (date, size) it was read under."""
+    digest = hashlib.sha256()
+    with cover_path.open("rb") as file:
+        stored = os.fstat(file.fileno())
+        while piece := file.read(_REVISION_PIECE_BYTES):
+            digest.update(piece)
+    return digest.hexdigest(), (stored.st_mtime_ns, stored.st_size)
 
 
 def prepare_local_cover_image(path: Path, image_dimensions) -> tuple[tuple, str]:

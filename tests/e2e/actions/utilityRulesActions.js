@@ -1,4 +1,5 @@
-import { expect } from '@playwright/test';
+import { waitForState } from '../helpers/clockScope.js';
+import { expect } from '../helpers/clockExpect.js';
 
 export class UtilityRulesActions {
   constructor(utilityRulesTab) {
@@ -47,8 +48,7 @@ export class UtilityRulesActions {
 
   async openProblemExclusions() {
     await this.utilityRulesTab.problemExclusionsRule.click();
-    await this.utilityRulesTab.ruleTitle.filter({ hasText: 'Problem exclusions' })
-      .waitFor({ state: 'visible', timeout: 60000 });
+    await waitForState(this.utilityRulesTab.ruleTitle.filter({ hasText: 'Problem exclusions' }), { state: 'visible', timeout: 60000 });
   }
 
   async cancelRevertConfirmation() {
@@ -210,7 +210,7 @@ export class UtilityRulesActions {
     const row = this.utilityRulesTab.exclusionRowByKey(rowKey);
     await this.utilityRulesTab.revertButtonForRow(row).click();
     await this.utilityRulesTab.revertYes.click();
-    await row.waitFor({ state: 'detached', timeout: 60000 });
+    await waitForState(row, { state: 'detached', timeout: 60000 });
     const response = await acknowledgement;
     if (!response.ok()) {
       throw new Error(`Problem Exclusion revert returned HTTP ${response.status()}.`);
@@ -225,7 +225,7 @@ export class UtilityRulesActions {
     const row = this.utilityRulesTab.exclusionRowByKey(rowKey);
     await this.utilityRulesTab.revertButtonForRow(row).click();
     await this.utilityRulesTab.revertYes.click();
-    await row.waitFor({ state: 'detached', timeout: 60000 });
+    await waitForState(row, { state: 'detached', timeout: 60000 });
     const response = await acknowledgement;
     if (!response.ok()) {
       throw new Error(`Problem Exclusion revert returned HTTP ${response.status()}.`);
@@ -301,10 +301,9 @@ export class UtilityRulesActions {
 
   async waitForExclusionAcknowledged(text) {
     const row = this.utilityRulesTab.exclusionRowContaining(text);
-    await row.waitFor({ state: 'visible', timeout: 60000 });
-    await this.utilityRulesTab.pendingExclusionRowContaining(text)
-      .waitFor({ state: 'hidden', timeout: 60000 });
-    await this.utilityRulesTab.revertButtonForRow(row).waitFor({ state: 'visible', timeout: 60000 });
+    await waitForState(row, { state: 'visible', timeout: 60000 });
+    await waitForState(this.utilityRulesTab.pendingExclusionRowContaining(text), { state: 'hidden', timeout: 60000 });
+    await waitForState(this.utilityRulesTab.revertButtonForRow(row), { state: 'visible', timeout: 60000 });
     if (await this.utilityRulesTab.revertButtonForRow(row).isDisabled()) {
       throw new Error('Acknowledged Problem Exclusion row kept Revert rule disabled.');
     }

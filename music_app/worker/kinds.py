@@ -17,6 +17,7 @@ from music_app.services.folder_file_counts import run_backfill_job as run_folder
 from music_app.services.foobar_import import SYNC_JOB_KIND as FOOBAR_SYNC_JOB_KIND
 from music_app.services.foobar_import import run_sync_job as run_foobar_sync_job
 from music_app.services.gallery_membership_catch_up import CATCH_UP_JOB_KIND, run_catch_up_job
+from music_app.services import album_separation_drain, one_time_grouping_passes, series_tree_projection
 from music_app.services.lastfm_history_import import IMPORT_JOB_KIND as LASTFM_IMPORT_JOB_KIND
 from music_app.services.lastfm_history_import import run_import_job as run_lastfm_import_job
 from music_app.services.lastfm_love_sync import LOVE_SEND_JOB_KIND as LASTFM_LOVE_SEND_JOB_KIND
@@ -103,6 +104,13 @@ def register(registry: Registry) -> None:
     registry.add_kind(JobKind(ALBUM_TOPS_JOB_KIND, "projections", run_album_tops_job))
     # The Problematic Files pass: the backfill when no ready index exists, then every marked album.
     registry.add_kind(JobKind(MAINTENANCE_JOB_KIND, "projections", run_maintenance_job))
+    # The Series tree pass (0398): its one-time backfill, then every marked album.
+    registry.add_kind(JobKind(series_tree_projection.JOB_KIND, "projections",
+                              series_tree_projection.run_maintenance_job))
+    # Album separation (0464): the albums its triggers queued, batch by batch.
+    registry.add_kind(JobKind(album_separation_drain.JOB_KIND, "projections", album_separation_drain.run_drain_job))
+    # The one-time grouping passes (0464): regroup, carry, copy labels, once per library, batch by batch.
+    registry.add_kind(JobKind(one_time_grouping_passes.JOB_KIND, "projections", one_time_grouping_passes.run_job))
     # The one-time folder file count walk (0362): it lists the library's folders, so it runs on the scan lane.
     registry.add_kind(JobKind(FOLDER_COUNT_JOB_KIND, "scan", run_folder_count_backfill_job))
     # Slice 4: library scans; the worker's own library state holds the file cache. A scan whose worker died runs

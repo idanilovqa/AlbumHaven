@@ -25,6 +25,7 @@ export class PageHeaders extends BasePage {
     this.settingsPageBack = this.settingsPageHeader.locator('.page-gallery-bar__back');
     this.settingsPageScroller = page.locator('[data-settings-outlet] .settings-main');
     this.mobilePageTitle = page.locator('#mobile-page-title');
+    this.seriesKindEdit = this.galleryHeader.locator('[data-series-kind-edit]');
     this.gallerySummary = this.galleryHeader.locator('[data-gallery-context-summary]');
     // The kept side panel's heading (it names the shown tree: Artists or Custom Collections).
     this.treeHeading = page.locator('#library-navigation-heading');
@@ -76,8 +77,55 @@ export class PageHeaders extends BasePage {
     return { treeBaseline: tree, titleBaseline: title, treeMiddle: runs.tree.middle, foldMiddle: runs.foldMiddle };
   }
 
+  /** Records for `durationMs`, frame by frame, where the shown phone header's title is drawn. */
+  async startTitleRecording(durationMs = 8000) {
+    // parity-check: allow-read-only-measurement-evaluate -- records the title's place in every frame of the next navigations
+    this.titleRecording = await this.page.evaluateHandle(({ selectors, durationMs }) => {
+      const places = [];
+      const until = performance.now() + durationMs;
+      let finish;
+      const done = new Promise((resolve) => { finish = resolve; });
+      const range = document.createRange();
+      const shown = el => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+      const read = () => {
+        const header = selectors.headers.map(selector => [...document.querySelectorAll(selector)].find(shown)).find(Boolean);
+        const text = header && [...header.querySelectorAll(selectors.title)].find(node => shown(node) && node.textContent.trim());
+        if (text) {
+          range.selectNodeContents(text);
+          const rect = range.getBoundingClientRect();
+          const place = `${rect.top.toFixed(1)}:${rect.height.toFixed(1)}`;
+          if (!places.includes(place)) places.push(place);
+        }
+        if (performance.now() < until) requestAnimationFrame(read);
+      };
+      requestAnimationFrame(read);
+      setTimeout(finish, durationMs);
+      return { places, done };
+    }, { selectors: SLOTS, durationMs });
+  }
+
+  /** Waits until the recording window has passed and returns every place the title stood at. */
+  async finishTitleRecording() {
+    // parity-check: allow-read-only-measurement-evaluate -- wait out the read-only recording window and return its places
+    const places = await this.titleRecording.evaluate(async (recording) => { await recording.done; return [...recording.places]; });
+    await this.titleRecording.dispose();
+    return places;
+  }
+
+  /** Where the shown header's two text lines are drawn, for comparing one screen's text with another's. */
+  async readTextPlace() {
+    const { title, summary } = await this.readHeader();
+    return {
+      title: { top: title.run.top, height: title.run.height, fontSize: title.fontSize },
+      subLine: summary && { top: summary.run.top, height: summary.run.height, fontSize: summary.fontSize },
+    };
+  }
+
   // The visible header's pieces: each control's box and its icon's centre, the title
   // text run, the summary text run and the header box, plus the hamburger's resting ring.
+  // A leading icon stands level with the title's lowercase letters: this far below the middle of the title's line.
+  static ICON_DROP = 2;
+
   async readHeader() {
     // parity-check: allow-read-only-measurement-evaluate -- read the visible header's slot geometry and resting outline
     return this.page.evaluate((selectors) => {

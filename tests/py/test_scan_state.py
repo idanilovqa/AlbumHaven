@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from config import Config
 from music_app.services.library_roots import library_root_cache_identity, save_library_root_settings
-from music_app.services import library_indexing, scan_state, state as state_module
+from music_app.services import foreground_requests, library_indexing, scan_state, state as state_module
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION
 from tests.py.runtime_testing import configure_test_app_paths
 
@@ -550,9 +550,6 @@ def test_refresh_library_state_reuses_persisted_relation_views_after_restart(
     persisted_relation_views = {
         "artists": ["Artist"],
         "artists_sidebar": [{"artist": "Artist", "count": 1}],
-        "family_to_artists": {"Family": {"Artist", "Guest"}},
-        "folder_related": {"Artist": {"Guest"}},
-        "sidebar_families": [{"family": "Family", "artists": ["Artist", "Guest"], "count": 2}],
         "alias_to_canonical": {"Artist": "Artist"},
         "canonical_to_aliases": {"Artist": ["Artist"]},
     }
@@ -991,14 +988,59 @@ def test_refresh_library_state_defers_atomic_save_to_relation_refresh(
     assert library_state["albums"] == rebuilt_albums
 
 
+@pytest.mark.parametrize(("meanwhile", "reads", "starts_from"), (
+    (None, 0, "loaded"), ("inventory", 1, "published"), ("cover", 1, "published"), ("roots", 1, "loaded"),
+))
+def test_a_library_loaded_for_the_scan_is_read_again_only_when_something_was_published_since(
+    runtime_config, runtime_logger, library_state, monkeypatch, meanwhile, reads, starts_from,
+):
+    """By the revisions of that load, never by time: the publication here keeps the scan time."""
+    adapter = _install_scan_cache_adapter(monkeypatch, FakeScanCacheAdapter(
+        file_cache={"published": {"path": "published"}}, last_scan=1.0, relation_views={"artists": ["Artist"]},
+        root_identity=library_root_cache_identity(runtime_config)))
+    at = {"cover": 5, "inventory": 7}
+    adapter.load_cover_mutation_revision = lambda: at["cover"]
+    adapter.load_inventory_mutation_revision = lambda: at["inventory"]
+    library_state.update({
+        "file_cache": {"loaded": {"path": "loaded"}}, "albums": [SimpleNamespace(key="loaded")], "last_scan": 1.0,
+        "relation_views": {"artists": ["Artist"]},
+        scan_state.LOADED_REVISIONS_KEY: scan_state.stored_library_revisions(runtime_config),
+    })
+    if meanwhile == "roots":
+        settings = FakePostgresLibraryRootSettingsStore(runtime_config).load_settings()
+        settings["main_library_roots"].append({"id": "added", "path": str(Path(runtime_config["MUSIC_DIR"]).parent / "added")})
+        FakePostgresLibraryRootSettingsStore(runtime_config).save_settings(settings)
+    elif meanwhile:
+        at[meanwhile] += 1
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda *_args: [])
+    walked = []
+
+    def walk(**options):
+        walked.append(set(options["publication_state"]["file_cache"]))
+        raise scan_state.ScanCancelled()
+
+    scan_state.refresh_library_state(
+        library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
+        scan_music_incremental=walk, refresh_relation_views=lambda **_kwargs: None,
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda **_: None,
+    )
+
+    assert [call[0] for call in adapter.calls] == ["load"] * reads
+    assert walked == [{starts_from}]
+    assert scan_state.LOADED_REVISIONS_KEY not in library_state, "it speaks for one scan"
+
+
 def test_a_scan_cancelled_during_its_cache_read_leaves_the_read_and_never_walks(
     runtime_config,
     runtime_logger,
     library_state,
     monkeypatch,
 ):
-    """The scan's own whole read of the scan cache asks, page by page, whether its scan was cancelled."""
-    from music_app.services.scan_cache_persistence import ScanCacheReadStopped, _read_stop
+    """The scan's own whole read of the scan cache asks, at each pause point, whether its scan was cancelled."""
+    from music_app.services import foreground_requests
+    from music_app.services.scan_cache_persistence import ScanCacheReadStopped
 
     asked = []
 
@@ -1006,11 +1048,13 @@ def test_a_scan_cancelled_during_its_cache_read_leaves_the_read_and_never_walks(
         backend = "fake"
 
         def load_snapshot(self, _root_identity):
-            stop_requested = _read_stop.get()
-            asked.append(stop_requested())  # before the cancel: the read goes on
+            foreground_requests.pause()  # before the cancel: the read goes on
+            asked.append("went on")
             library_state["scan_generation"] += 1  # the Cancel, or the stopping worker
-            asked.append(stop_requested())
-            raise ScanCacheReadStopped()
+            with pytest.raises(ScanCacheReadStopped) as stopped:
+                foreground_requests.pause()
+            asked.append("stopped")
+            raise stopped.value
 
     library_state.update({"file_cache": {}, "albums": [], "last_scan": 0.0, "relation_views": {"artists": []}})
     monkeypatch.setattr(scan_state, "_scan_cache_adapter", lambda cfg: CancelledDuringRead())
@@ -1028,8 +1072,121 @@ def test_a_scan_cancelled_during_its_cache_read_leaves_the_read_and_never_walks(
         start_background_cover_refresh=lambda **_: None,
     )
 
-    assert asked == [False, True]
-    assert _read_stop.get() is None, "the question is asked only during that read"
+    assert asked == ["went on", "stopped"]
+    foreground_requests.pause()  # the question is asked only during that read
+
+
+def test_no_full_collector_pass_runs_while_a_scan_loads_and_groups_the_stored_library(
+    runtime_config, runtime_logger, library_state, monkeypatch,
+):
+    """Such a pass walks everything loaded so far and stops every request for that long."""
+    import gc
+
+    usual, during = gc.get_threshold()[2], {}
+
+    class StoredLibrary:
+        backend = "fake"
+
+        def load_snapshot(self, _root_identity):
+            during["load"] = gc.get_threshold()[2]
+            return {"/music/a.mp3": {"path": "/music/a.mp3"}}, 1.0, {}, 0.0, None
+
+    def grouped(_file_cache, _separate_release_keys):
+        during["grouping"] = gc.get_threshold()[2]
+        during["lets others have the interpreter"] = foreground_requests._gives_up.get()
+        library_state["scan_generation"] += 1  # cancelled here: the rest of the scan is not this test's
+        return []
+
+    library_state.update({"file_cache": {}, "albums": [], "last_scan": 0.0, "relation_views": {"artists": []}})
+    monkeypatch.setattr(scan_state, "_scan_cache_adapter", lambda cfg: StoredLibrary())
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", grouped)
+    try:
+        scan_state.refresh_library_state(
+            library_state, config=runtime_config, logger=runtime_logger, force=False, cache_lock=scan_state.Lock(),
+            scan_music_incremental=lambda **_kwargs: pytest.fail("a cancelled scan walks nothing"),
+            refresh_relation_views=lambda **_kwargs: None,
+            start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+            start_background_cover_refresh=lambda **_: None,
+        )
+    finally:
+        gc.unfreeze()
+
+    assert during["load"] > 1_000 * usual and during["grouping"] > 1_000 * usual, during
+    assert gc.get_threshold()[2] == usual
+    assert during["lets others have the interpreter"] and not foreground_requests._gives_up.get()
+
+
+def _entry(path, title, mtime):
+    return {"path": path, "title": title, "artist": "Artist", "album_artist": "Artist", "album": "Album",
+            "mtime": mtime, "metadata_schema_version": FILE_METADATA_SCHEMA_VERSION}
+
+
+@pytest.mark.parametrize("in_memory", [False, True], ids=["empty memory", "library in memory"])
+def test_the_stored_library_is_indexed_before_the_lock_and_keeps_what_was_saved_meanwhile(
+    runtime_config, runtime_logger, library_state, monkeypatch, in_memory,
+):
+    """Requests take that lock: 14,673 albums held it for about 0.3 s. A tag save between the stored library's read
+    and its publication stays."""
+    from music_app.services.library_album_index import LibraryAlbumIndex, library_album_index, merge_file_cache_entries
+
+    paths = [str(Path(f"/music/Artist/Album/{number:02}.flac")) for number in range(1, 4)]
+    stored = {path: _entry(path, "Stored", 1.0) for path in paths}
+    lock, reads, indexed = scan_state.Lock(), [], []
+
+    class StoredLibrary:
+        backend = "fake"
+
+        def load_snapshot(self, _root_identity):
+            return deepcopy(stored), 2.0, {"artists": ["Artist"]}, 1.0, None
+
+    class Index(LibraryAlbumIndex):
+        def __init__(self, albums, **options):
+            if not indexed:
+                def read():
+                    reads.append(lock.acquire(timeout=1))
+                    if reads[-1]:
+                        lock.release()
+
+                reader = Thread(target=read)
+                reader.start()
+                reader.join()
+                merge_file_cache_entries(library_state, {paths[1]: _entry(paths[1], "Saved meanwhile", 5.0)})
+            indexed.append(len(albums))
+            super().__init__(albums, **options)
+
+    library_state.update({
+        "file_cache": deepcopy(stored) if in_memory else {}, "albums": [], "last_scan": 0.0,
+        "relation_views": {"artists": []},
+    })
+    monkeypatch.setattr(scan_state, "_scan_cache_adapter", lambda cfg: StoredLibrary())
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda cfg: set())
+    monkeypatch.setattr("music_app.services.library_album_index.LibraryAlbumIndex", Index)
+    monkeypatch.setattr(scan_state, "LibraryAlbumIndex", Index, raising=False)
+    at_the_walk = {}
+
+    def walk(**_kwargs):
+        at_the_walk.update({
+            path: (library_state["file_cache"][path]["title"],
+                   [track.title for album in library_album_index(library_state).albums_with_any_track([path])
+                    for track in album.tracks if str(track.path) == path])
+            for path in paths
+        })
+        raise scan_state.ScanCancelled("the walk is not this test's")
+
+    scan_state.refresh_library_state(
+        library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=lock,
+        scan_music_incremental=walk, refresh_relation_views=lambda **_kwargs: None,
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda **_: None,
+    )
+
+    assert reads == [True], "a request could not take the lock while the albums were indexed"
+    assert at_the_walk == {
+        paths[0]: ("Stored", ["Stored"]),
+        paths[1]: ("Saved meanwhile", ["Saved meanwhile"]),
+        paths[2]: ("Stored", ["Stored"]),
+    }
 
 
 def test_scan_cache_adapter_selects_postgres_when_adapter_is_available(runtime_config, monkeypatch):
@@ -1688,10 +1845,10 @@ def test_scan_publishes_finished_album_folders_before_its_final_publication(
     revisions = iter([8, 10] if interleaved else [8, 9])
 
     def persist_targeted_inventory_mutation(
-        *, root_id, active_file_entries, rebase_under_lock, expected_cover_mutation_revision,
+        *, root_id, active_file_entries, rebase_under_lock, expected_cover_mutation_revision, caller,
     ):
         # Covers saved after the scan began win over its batches (P9-CI-033): each batch carries its start.
-        assert expected_cover_mutation_revision == 4
+        assert expected_cover_mutation_revision == 4 and caller == "scan_batch"
         published.append((root_id, sorted(rebase_under_lock({}))))
         return {"inventory_mutation_revision": next(revisions)}
 
@@ -1974,6 +2131,31 @@ def test_progressive_batch_keeps_a_tag_edit_saved_after_the_scan_read_the_folder
 
     assert scan_state._without_newer_publications(scanned, latest) == {"C:/m/A/02.mp3": scanned["C:/m/A/02.mp3"]}
     assert scan_state._without_newer_publications(scanned, {}) == scanned
+
+
+@pytest.mark.parametrize(("stored", "at_start", "stored_wins"), [
+    ({"album": "New"}, {"album": "Old"}, True),
+    ({"album": "Old", "exception_type": "Rarity"}, {"album": "Old"}, True),
+    # Nobody changed the record since the scan began: the scan's reading of the file repairs it.
+    ({"album": "Wrong"}, {"album": "Wrong"}, False),
+    # The scan published this reading itself, or a save wrote what the scan read.
+    ({"album": "Old"}, {"album": "Before"}, False),
+    # A year the record holds as a number and the scan as text is the same year.
+    ({"album": "Old", "year": 2026}, {"album": "Old", "year": "2026"}, False),
+    # Not known at the scan's start, so nothing shows that a save changed it.
+    ({"album": "New"}, None, False),
+    # An older reader's record still gives way to a fresh reading.
+    ({"album": "New", "metadata_schema_version": 5}, {"album": "Old", "metadata_schema_version": 5}, False),
+])
+def test_at_equal_file_times_a_tag_saved_since_the_scan_began_wins(stored, at_start, stored_wins):
+    common = {"mtime": 100.0, "size": 20}
+    scanned = {**common, "metadata_schema_version": 6, "album": "Old"}
+    stored = {**common, "metadata_schema_version": 6, **stored}
+    started = {} if at_start is None else {"song": {**common, "metadata_schema_version": 6, **at_start}}
+
+    kept = scan_state._without_newer_publications({"song": scanned}, {"song": stored}, started)
+
+    assert kept == ({} if stored_wins else {"song": scanned})
 
 
 def test_force_scan_repairs_legacy_rating_metadata_before_guarded_seed_publication(
@@ -2833,6 +3015,88 @@ def test_superseded_full_scan_republishes_with_newer_published_files(
     }
     assert library_state["scan_outcome"] == "completed"
     assert library_state["albums"][0].key == "albums-of-4"
+
+
+def _songs_of_one_file_time(**albums):
+    return {path: {"path": path, "album": album, "mtime": 100.0, "size": 20, "metadata_schema_version": 6}
+            for path, album in albums.items()}
+
+
+def test_a_save_during_the_scans_load_stays_in_the_live_library_at_equal_file_times():
+    at_start = _songs_of_one_file_time(saved="Old", untouched="Old", reloaded="Old")
+    live = {**at_start, **_songs_of_one_file_time(saved="New", reloaded="Old")}
+    loaded = _songs_of_one_file_time(saved="Old", untouched="Old", reloaded="Old")
+
+    assert scan_state._entries_saved_since(live, at_start, loaded) == {"saved": live["saved"]}
+
+
+def test_a_catch_up_keeps_a_tag_saved_since_its_reading_at_equal_file_times():
+    from music_app.services.targeted_library_reconciliation import _without_later_publications
+
+    stored = _songs_of_one_file_time(saved="Old", wrong="Wrong", reread="Before")
+    latest = _songs_of_one_file_time(saved="New", wrong="Wrong", reread="Old")
+    read = _songs_of_one_file_time(saved="Old", wrong="Old", reread="Old")
+
+    # A record nobody changed since is repaired; one that already holds this reading is written as before.
+    assert _without_later_publications(read, stored, latest) == {path: read[path] for path in ("wrong", "reread")}
+
+
+@pytest.mark.parametrize("loaded_by_the_scan", [True, False], ids=["loaded-by-the-scan", "already-in-memory"])
+def test_a_save_into_the_live_library_wins_over_the_scan_at_equal_file_times(
+    runtime_config, runtime_logger, library_state, monkeypatch, loaded_by_the_scan,
+):
+    """A save replaces entries inside the live library, which a scan that loaded it shares: the scan must still know
+    the tags it began with."""
+    from music_app.services.library_album_index import merge_file_cache_entries
+
+    started = {"path": "song", "album": "Old", "mtime": 100.0, "size": 20, "metadata_schema_version": 6}
+    saved = {**started, "album": "New"}
+    published = []
+
+    class SavingAdapter(FakeScanCacheAdapter):
+        def load_cover_mutation_revision(self):
+            return 11
+
+        def load_inventory_mutation_revision(self):
+            return 23
+
+        def load_inventory_published_since(self, _since_epoch):
+            return {"song": dict(saved)}, set()
+
+        def persist_targeted_inventory_mutation(self, *, rebase_under_lock, **_options):
+            published.append(rebase_under_lock({"song": dict(saved)}))
+            return {"inventory_mutation_revision": 24}
+
+    adapter = SavingAdapter(file_cache={"song": started}, last_scan=1.0, relation_views={"artists": [{"name": "A"}]})
+    _install_scan_cache_adapter(monkeypatch, adapter)
+    monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda _cfg: set())
+    monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda _cache, _keys: [])
+    library_state.update({
+        "file_cache": {} if loaded_by_the_scan else {"song": dict(started)}, "albums": [], "last_scan": 1.0,
+        "relation_views": {"artists": [{"name": "A"}]},
+    })
+    attempts = []
+
+    def scan(**options):
+        read = dict(started)
+        merge_file_cache_entries(library_state, {"song": dict(saved)})
+        options["on_entries_ready"]("root", {"folder": {"song": read}}, True, frozenset({"song"}))
+        return {"song": read}, 55.0
+
+    def refresh(**options):
+        attempts.append(options["publication_state"]["file_cache"]["song"]["album"])
+        if len(attempts) == 1:
+            raise scan_state.ScanCacheInventorySuperseded("a tag edit was saved")
+
+    scan_state.refresh_library_state(
+        library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
+        scan_music_incremental=scan, refresh_relation_views=refresh,
+        start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
+        start_background_cover_refresh=lambda **_: None,
+    )
+
+    assert published == [{}], "the batch put the scan's older tags back"
+    assert attempts == ["Old", "New"], "the final publication did not take the saved tags"
 
 
 def test_stale_scan_generation_does_not_publish_rating_seed_intent(

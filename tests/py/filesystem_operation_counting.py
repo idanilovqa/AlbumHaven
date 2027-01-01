@@ -69,7 +69,9 @@ def _counted(function, counts: OperationCounts, metric: str, depth: _Depth, *, g
 
     @functools.wraps(function)
     def call(*args, **kwargs):
-        if depth.value == 0 and not _observer_thread():
+        # A file object made for a descriptor opens nothing: the `os.open` that gave it was counted.
+        wraps_descriptor = metric == "open_calls" and args and isinstance(args[0], int)
+        if depth.value == 0 and not wraps_descriptor and not _observer_thread():
             counts.count(metric)
             _record_thread(counts, metric)
         depth.value += 1

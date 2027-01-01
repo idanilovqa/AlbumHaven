@@ -30,6 +30,7 @@ import threading
 from collections.abc import Callable
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi.dependencies import models
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import PlainTextResponse
 
@@ -182,8 +183,17 @@ def _is_server_task(_task: asyncio.Task) -> bool:
     return False
 
 
+def reopen_without_stopped_apps() -> int:
+    """`reopen_runtime`, once nothing holds the stopped app: FastAPI remembers what kind of function each route
+    handler is, and through the handler the whole app."""
+    for remembered in (models._is_gen_callable_cached, models._is_async_gen_callable_cached,
+                       models._is_coroutine_callable_cached):
+        remembered.cache_clear()
+    return reopen_runtime()
+
+
 def _reset_runtime() -> tuple[int, tuple[str, ...]]:
-    return reopen_runtime(), reset_process_state()
+    return reopen_without_stopped_apps(), reset_process_state()
 
 
 async def _wait_for(condition: asyncio.Condition, predicate: Callable[[], bool]) -> bool:

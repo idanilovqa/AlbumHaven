@@ -9,7 +9,8 @@ import hmac
 
 from fastapi import HTTPException, Request, status
 
-from music_app.services.client_surfaces import client_surface_from_request
+from music_app.services.capabilities import PHONE_APP_DENIED_ACTIONS
+from music_app.services.client_surfaces import client_surface_from_request, request_is_from_phone_app
 from music_app.services.local_folder_access import can_open_client_folder
 from music_app.services.current_actor_asgi import current_actor_from_request, resolve_current_actor_in_worker
 from music_app.services.allowed_actions import AllowedActions
@@ -90,9 +91,7 @@ def _authorize(
         request.app.state.policy_evaluator = evaluator
     if not isinstance(evaluator, PolicyEvaluator):
         raise RuntimeError("Policy evaluator configuration is invalid.")
-    if action == "library.files.open_location" and not can_open_client_folder(request):
-        constraints = replace(constraints, request_origin_allowed=False)
-    result = evaluator.evaluate(context, constraints=constraints)
+    result = evaluator.evaluate(context, constraints=_narrowed_by_request(request, action, constraints))
     request.state.policy_evaluation = result
     if not actor.is_authenticated:
         raise HTTPException(
@@ -147,12 +146,21 @@ def allowed_actions_for_request(
             if callable(constraint_resolver)
             else PolicyEvaluationConstraints()
         )
-        if action == "library.files.open_location" and not can_open_client_folder(request):
-            constraints = replace(constraints, request_origin_allowed=False)
         decisions.append(
-            evaluator.evaluate(context, constraints=constraints).decision
+            evaluator.evaluate(context, constraints=_narrowed_by_request(request, action, constraints)).decision
         )
     return AllowedActions.from_decisions(decisions)
+
+
+def _narrowed_by_request(
+    request: Request, action: str, constraints: PolicyEvaluationConstraints,
+) -> PolicyEvaluationConstraints:
+    """What only the request can tell: whether this client may open folders, and the phone app from a browser."""
+    if action == "library.files.open_location" and not can_open_client_folder(request):
+        constraints = replace(constraints, request_origin_allowed=False)
+    if action in PHONE_APP_DENIED_ACTIONS and request_is_from_phone_app(request):
+        constraints = replace(constraints, client_surface_allowed=False)
+    return constraints
 
 
 def _library_scope(actor, action: str, explicit_library_id: int | None) -> int | None:

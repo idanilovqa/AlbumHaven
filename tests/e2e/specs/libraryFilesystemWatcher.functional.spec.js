@@ -16,6 +16,7 @@ import { recordAlbumCardFrames } from '../helpers/libraryRootFrames.js';
 import {
   observeCoverRequests, recordArtboxPictureFrames, recordCoverStackFrames, recordLightboxFrames,
 } from '../helpers/albumDetailsArtFrames.js';
+import { restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 const ARTIST = 'Watcher Reconciliation Artist';
 const TARGET_ALBUM = 'Watcher Reconciliation Album';
@@ -2317,9 +2318,12 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
   managedAppLifecycle,
   page,
   searchToolbarActions,
+  settingsModalAppBarActions,
   stepLogger,
   testArtifacts,
   trackModalActions,
+  utilityProblematicFilesActions,
+  utilityTabBarActions,
 }) => {
   test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
   test.setTimeout(240000);
@@ -2449,7 +2453,7 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
       expect(compactBounds.width).toBeLessThanOrEqual(32);
       await alert.root.hover();
       await expect.poll(async () => (await alert.root.boundingBox())?.width ?? 0).toBeGreaterThan(100);
-      await expect(alert.text).toHaveText('Album not found');
+      await expect(alert.text).toHaveText('Files missing');
     });
 
     await stepLogger.step('Show the full missing alert, disable unsafe actions, and render no track table', async () => {
@@ -2524,7 +2528,7 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
 
     // Owner rule (2026-11-08, corrected 2026-11-18): only New Arrivals removes an untouched deleted album
     // by itself. These albums are in the Main Library, so after a confirmed removal the next deletion
-    // still reconciles live and leaves an "Album not found" card for the owner to confirm.
+    // still reconciles live and leaves a "Files missing" card for the owner to confirm.
     await stepLogger.step('Delete an untouched Main Library album after a removal and show its missing card live', async () => {
       await searchToolbarActions.search(ARTIST, { submitWithEnter: true });
       await searchToolbarActions.waitForQuery(ARTIST);
@@ -2536,11 +2540,27 @@ test('FTC-LIBROOTS-016 / 017 / 018 reconciles filesystem changes and confirms mi
         .toHaveAttribute('data-album-artbox-state', 'missing', { timeout: 60000 });
       const alert = galleryActions.galleryPage.albumCard.missingAlertByAlbumName(LATER_ALBUM);
       await alert.root.hover();
-      await expect(alert.text).toHaveText('Album not found');
+      await expect(alert.text).toHaveText('Files missing');
       await expect(galleryActions.galleryPage.albumCard.cardByAlbumName(EARLIER_ALBUM)).toHaveCount(1);
       await expect(appBarActions.appBar.errorToasts).toHaveCount(0);
       const identity = await queryPersistedAlbumIdentity({ artist: ARTIST, album: LATER_ALBUM, year: 2009 });
       expect(identity.album_ids).toHaveLength(1);
+    });
+
+    // The removed album is gone from Problematic Files too; the album deleted since is listed there as
+    // "Files missing", so the search itself is proven to find the artist's missing albums.
+    await stepLogger.step('List only the unconfirmed missing album in Problematic Files', async () => {
+      await settingsModalAppBarActions.openSettings();
+      await utilityTabBarActions.openTab('problematic-files');
+      await utilityProblematicFilesActions.waitForReady();
+      await utilityProblematicFilesActions.search(ARTIST);
+      await utilityProblematicFilesActions.waitForSearchResults(ARTIST);
+      const listedAlbums = async () => (await utilityProblematicFilesActions.readCompleteListItems())
+        .map((item) => [TARGET_ALBUM, LATER_ALBUM].find((album) => item.title.includes(album)) || null);
+      await expect.poll(async () => (await listedAlbums()).filter(Boolean),
+        { timeout: 60000, intervals: [500, 1000, 2000] }).toEqual([LATER_ALBUM]);
+      await utilityProblematicFilesActions.selectListItemByIndex((await listedAlbums()).indexOf(LATER_ALBUM));
+      expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons).toContain('Files missing');
     });
   } catch (error) {
     originalFailure = error;
@@ -4004,7 +4024,7 @@ test('FTC-LIBROOTS-027 a tag edited while the app is stopped shows after the res
       if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
       else if (originalFailure) throw originalFailure;
     } finally {
-      if (catchUpTurnedOn) await managedAppLifecycle.restart();
+      if (catchUpTurnedOn) await restartForNextCase(managedAppLifecycle);
     }
   }
 });

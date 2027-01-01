@@ -57,11 +57,14 @@ def test_a_read_looks_its_families_up_by_key():
     for by_pattern in (False, True):
         sql = " ".join(_keyed_alias_entries_sql(by_pattern=by_pattern).split())
         families = sql.split("families as materialized (", 1)[1].split("), members as (", 1)[0]
-        assert "entries.section = 'canonical_to_aliases'" in families
-        assert "entries.entry_key = any(array(select distinct matched.canonical from matched))" in families
+        assert "entry.section = 'canonical_to_aliases'" in families
+        # One probe of the primary key per name: against an array of names the planner counts on ten of them and
+        # reads a table of a few pages whole.
+        assert "entry.entry_key = wanted.canonical offset 0" in families
         members = sql.split("), members as (", 1)[1].split(") select ", 1)[0]
-        assert "entries.section = 'alias_to_canonical'" in members
-        assert "entries.entry_key = any(array(select distinct family_members.name from family_members))" in members
+        assert "entry.section = 'alias_to_canonical'" in members
+        assert "entry.entry_key = family_members.name offset 0" in members
+        assert "any(array(" not in sql
         assert "canonicals" not in sql
 
 

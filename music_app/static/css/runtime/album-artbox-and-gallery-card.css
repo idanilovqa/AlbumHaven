@@ -133,13 +133,19 @@
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
   padding: 6px;
   backdrop-filter: blur(10px);
+  /* A long menu on a short screen scrolls inside itself. */
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
 }
 
 .album-card-context-menu[hidden] {
   display: none;
 }
 
+/* Block items: the menu's width ends after its longest item (inline-block items would add
+   up their widths side by side while the fixed menu sizes itself). */
 .album-card-context-menu-item {
+  display: block;
   width: 100%;
   appearance: none;
   border: 0;
@@ -173,3 +179,11 @@
 .send-to-list__menu--left { right: calc(100% + 6px); left: auto; }
 .send-to-list__menu .album-card-context-menu-item { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .send-to-list__note { margin: 0; padding: 8px 10px; opacity: 0.7; }
+/* A gallery card that is picked, not opened (the section editor). */
+.gallery-pick-card { display: grid; align-content: start; gap: 3px; min-width: 0; padding: 4px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: grab; touch-action: pan-y; -webkit-touch-callout: none; user-select: none; }
+.gallery-pick-card:hover { background: var(--dropdown-item-hover-background, var(--appearance-item-hover, color-mix(in srgb, var(--panel) 82%, white 8%))); }
+.gallery-pick-card:focus-visible { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-play, #55c7ff)); outline-offset: 1px; }
+.gallery-pick-card > .album-artbox { border-radius: 5px; pointer-events: none; }
+.gallery-pick-card__title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: .76rem; line-height: 1.25; overflow-wrap: anywhere; }
+.gallery-pick-card__artist { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gallery-pick-card__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; color: var(--muted); font-size: .7rem; }

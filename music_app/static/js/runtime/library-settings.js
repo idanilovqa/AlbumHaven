@@ -65,6 +65,8 @@ function normalizeLibrarySettingsPayload(raw) {
   normalized.move_policy.preferred_main_write_root = String(movePolicy.preferred_main_write_root || '').trim();
   normalized.move_policy.move_new_arrivals_to = String(movePolicy.move_new_arrivals_to || '').trim();
   normalized.metadata_corrections = source.metadata_corrections === 'write_tags' ? 'write_tags' : 'display_only';
+  normalized.rare_lossless_format = source.rare_lossless_format === 'mp3' ? 'mp3' : 'flac';
+  normalized.cover_fixes = source.cover_fixes === 'off' ? 'off' : 'automatic';
   return normalized;
 }
 
@@ -209,11 +211,27 @@ function applyLibrarySettingsFieldTarget(target) {
 }
 
 function handleLibrarySettingsClick(event) {
-  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-library-metadata-corrections]')) { event.preventDefault(); return true; }
+  if (librarySettingsReadOnlyClient() && event.target.closest('[data-add-library-root], [data-remove-library-root], [data-browse-library-root], [data-library-policy-trigger], [id^="library-auto-move-"], [data-save-library-settings], [data-library-metadata-corrections], [data-library-rare-lossless-format], #library-cover-fixes')) { event.preventDefault(); return true; }
+  const coverFixes = event.target.closest('#library-cover-fixes');
+  if (coverFixes) {
+    event.preventDefault();
+    if (coverFixes.disabled || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true) return true;
+    const draft = getLibrarySettingsDraft();
+    draft.cover_fixes = draft.cover_fixes === 'off' ? 'automatic' : 'off';
+    renderUtilityModalContent();
+    document.getElementById?.(coverFixes.id)?.focus({ preventScroll: true });
+    return true;
+  }
   const correctionMode = event.target.closest('[data-library-metadata-corrections]');
   if (correctionMode) {
     if (correctionMode.disabled || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true) { event.preventDefault(); return true; }
     getLibrarySettingsDraft().metadata_corrections = correctionMode.getAttribute('data-library-metadata-corrections');
+    return true;
+  }
+  const rareFormat = event.target.closest('[data-library-rare-lossless-format]');
+  if (rareFormat) {
+    if (rareFormat.disabled || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true) { event.preventDefault(); return true; }
+    getLibrarySettingsDraft().rare_lossless_format = rareFormat.getAttribute('data-library-rare-lossless-format');
     return true;
   }
   const toggle = event.target.closest('[id^="library-auto-move-"]');
@@ -480,6 +498,30 @@ function buildLibraryDataCorrectionsSection(draft) {
     ${buildUtilitySectionHeading('Library data corrections', 'library-data-corrections-heading')}
     <p class="library-settings-section-description">Corrects text metadata across your whole library.</p>
     <div class="library-settings-policy-grid" role="radiogroup" aria-labelledby="library-data-corrections-heading">${options}</div>
+    <div class="library-settings-policy-grid">
+      ${buildGallerySwitchHtml({ id: 'library-cover-fixes', label: 'Fix certain cover problems automatically', checked: draft.cover_fixes !== 'off', disabled })}
+      <p class="library-settings-section-description">When an album shows another recording's cover and its own cover is in its folder, the app uses that one. No file is written; Undo is in Cover Look Up.</p>
+    </div>
+  </section>`;
+}
+
+const LIBRARY_RARE_LOSSLESS_FORMATS = [
+  { value: 'flac', label: 'FLAC' },
+  { value: 'mp3', label: 'MP3 (quality loss)' },
+];
+
+// The format a split writes a disc image's songs in (musicbrainz_one_file_steps); FLAC and MP3 files are never converted.
+function buildLibraryRareLosslessFormatSection(draft) {
+  const actions = ensureLibrarySettingsState().allowedActions || {};
+  const disabled = librarySettingsReadOnlyClient() || actions['library.settings.manage'] !== true;
+  const options = LIBRARY_RARE_LOSSLESS_FORMATS.map(format => `<label class="appearance-option ui-radio-option">
+      <input type="radio" name="library-rare-lossless-format" value="${format.value}" data-library-rare-lossless-format="${format.value}"
+        ${draft.rare_lossless_format === format.value ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${format.label}</span>
+    </label>`).join('');
+  return `<section class="library-settings-section" aria-labelledby="library-rare-lossless-format-heading">
+    ${buildUtilitySectionHeading('Convert rare lossless formats to', 'library-rare-lossless-format-heading')}
+    <p class="library-settings-section-description">Used when you approve converting or splitting .wv, .iso.wv, .ape, .tta, .dsf or .mdf files. FLAC, WAV, MP3, M4A, OGG and Opus files are never converted.</p>
+    <div class="library-settings-policy-grid" role="radiogroup" aria-labelledby="library-rare-lossless-format-heading">${options}</div>
   </section>`;
 }
 
@@ -530,6 +572,7 @@ function buildUtilityLibrarySettingsDetail() {
         </div>
       </section>
       ${buildLibraryDataCorrectionsSection(draft)}
+      ${buildLibraryRareLosslessFormatSection(draft)}
     </div>
   `;
 }
@@ -625,11 +668,10 @@ function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect
   const close = () => {
     if (closed) return; closed = true;
     clearTriggerAnchor(menu); menu.remove(); trigger.setAttribute('aria-expanded', 'false');
-    document.removeEventListener('pointerdown', outside, true); window.removeEventListener('resize', position);
+    document.removeEventListener('pointerdown', outside, true);
     observer?.disconnect(); utilityFoobarFormatCleanup = null; utilityChoiceTrigger = null;
   };
-  const position = () => {
-    if (!trigger.isConnected) { close(); return; }
+  const place = () => {
     const rect = trigger.getBoundingClientRect(); menu.style.position = 'fixed'; menu.style.zIndex = '130';
     const maxWidth = window.innerWidth - 16;
     let menuWidth = Math.min(280, maxWidth);
@@ -643,13 +685,13 @@ function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect
       : window.innerHeight;
     const vertical = resolveUtilityChoiceDropdownVerticalPlacement(rect, menu.scrollHeight, viewportBottom);
     menu.style.top = `${vertical.top}px`; menu.style.maxHeight = `${vertical.maxHeight}px`;
-    syncTriggerAnchor(menu, trigger);
   };
   const outside = event => { if (!menu.contains(event.target) && !trigger.contains(event.target)) close(); };
   const observer = typeof MutationObserver === 'function' ? new MutationObserver(() => { if (menu.hidden || !trigger.isConnected) close(); }) : null;
   observer?.observe(document.body, {childList:true,subtree:true,attributes:true,attributeFilter:['hidden']});
-  utilityFoobarFormatCleanup = close; utilityChoiceTrigger = trigger; trigger.setAttribute('aria-expanded', 'true'); position();
-  document.addEventListener('pointerdown', outside, true); window.addEventListener('resize', position);
+  utilityFoobarFormatCleanup = close; utilityChoiceTrigger = trigger; trigger.setAttribute('aria-expanded', 'true');
+  syncTriggerAnchor(menu, trigger, { place });
+  document.addEventListener('pointerdown', outside, true);
   menu.addEventListener('click', event => {
     const choice = event.target.closest('[data-foobar-format]'); if (!choice) return;
     const value = choice.getAttribute('data-foobar-format');

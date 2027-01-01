@@ -200,6 +200,58 @@ test('the album year reaches only an album-details-capable shell', async () => {
   assert.ok(commands(older.bridge, 'playback.loadQueue')[0].payload.items.every(item => !('year' in item)));
 });
 
+// The player's own naming (player-loop-playback.js), run as the page runs it.
+function withPlayerShownArtist(harness) {
+  const source = fs.readFileSync(path.join(runtimeDir, 'player-loop-playback.js'), 'utf8').replaceAll('\r\n', '\n');
+  const start = source.indexOf('function albumTrackShownArtist(');
+  assert.ok(start >= 0, 'player-loop-playback.js names a queue track by its album');
+  vm.runInContext(source.slice(start, source.indexOf('\n}\n', start) + 3), harness.context);
+  return harness;
+}
+
+test('the notification names the artist as the card does, and the tag stays the identity', async () => {
+  const album = {
+    album_artist: 'Android Acceptance', display_artist: 'Quillmere Duo',
+    tracks: [
+      { path: tracks[0].path, artist: 'Android Acceptance' },
+      { path: tracks[1].path, artist: 'A Guest' },
+      { path: tracks[2].path, artist: 'andriod acceptance', display_artist: 'Corrected Artist' },
+    ],
+  };
+  const queued = [tracks[0], { ...tracks[1], artist: 'A Guest' }, { ...tracks[2], artist: 'andriod acceptance' }];
+  const current = withPlayerShownArtist(createHarness());
+  current.context.state.player.playbackQueue = { tracks: queued, currentIndex: 0, albumSnapshot: album };
+  await current.api.start(queued[0]);
+  const [load] = commands(current.bridge, 'playback.loadQueue');
+  assert.deepEqual(load.payload.items.map(item => item.displayArtist), ['Quillmere Duo', undefined, 'Corrected Artist']);
+  assert.deepEqual(load.payload.items.map(item => item.artist), ['Android Acceptance', 'A Guest', 'andriod acceptance'],
+    'claims, scrobbles and listens keep the tag');
+
+  // The album the queue continues into is named by its own card, not the playing album's.
+  const nextTrack = { ...tracks[0], path: 'C:/Music/Next Album/01 Open.flac', title: 'Open', artist: 'Brackenfold Choir' };
+  const nextAlbum = { album_artist: 'Brackenfold Choir', display_artist: 'Ember Choir', tracks: [{ path: nextTrack.path, artist: 'Brackenfold Choir' }] };
+  const continuing = withPlayerShownArtist(createHarness());
+  continuing.context.state.player.playbackQueue = { tracks: queued, currentIndex: 0, albumSnapshot: album, albumRef: 'first' };
+  continuing.context.resolveNextPlaybackContextQueue = queue => (queue.albumRef === 'first'
+    ? { albumRef: 'second', tracks: [nextTrack], albumSnapshot: nextAlbum } : null);
+  await continuing.api.start(queued[0]);
+  const continued = commands(continuing.bridge, 'playback.loadQueue')[0].payload.items;
+  assert.deepEqual(continued.map(item => [item.queueGroup, item.displayArtist ?? item.artist]),
+    [[0, 'Quillmere Duo'], [0, 'A Guest'], [0, 'Corrected Artist'], [1, 'Ember Choir']]);
+
+  const withoutDisplayArtist = {
+    ...handshakePayload,
+    capabilities: handshakePayload.capabilities.filter(name => name !== 'playback.display_artist.v1'),
+  };
+  const older = withPlayerShownArtist(createHarness({
+    respond: message => (message.name === 'bridge.handshake' ? withoutDisplayArtist : null),
+  }));
+  older.context.state.player.playbackQueue = { tracks: queued, currentIndex: 0, albumSnapshot: album };
+  await older.api.start(queued[0]);
+  assert.ok(commands(older.bridge, 'playback.loadQueue')[0].payload.items.every(item => !('displayArtist' in item)),
+    'an older shell refuses an unknown item field, so it never gets one');
+});
+
 test('resume tokens reach only a resumption-capable shell and artwork needs a valid token', async () => {
   const withoutResumption = {
     ...handshakePayload,
@@ -425,6 +477,207 @@ test('a page opened on a stale song follows a pressed song and then the advance 
   assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '-2:58', mini: tracks[2].path, miniTime: '0:02 / 3:00' });
   bridge.event('playback.position', state(revision, 'playing', 5000, 2));
   assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '-2:55', mini: tracks[2].path, miniTime: '0:05 / 3:00' });
+});
+
+/** Android's answer to `playback.snapshot`, given when the test settles: after every event sent before. */
+function answeringSnapshot(live) {
+  return message => (message.name === 'playback.snapshot' ? { ok: true, ...live() } : null);
+}
+
+// Owner report, 2026-12-23 (stable 31): three songs played with the app in the background; the
+// returned page ran through each of them, its row and mini player racing through every position,
+// before it reached the song playing. The events Android sent meanwhile all arrive on the return.
+// The page asks Android what plays now and shows only that.
+test('a returned page shows the song playing now, never the songs and positions played while it was away', async () => {
+  let live = state(1, 'playing', 59000, 2);
+  const { api, bridge, calls, context } = createHarness({ respond: answeringSnapshot(() => live) });
+  const { player } = withPlayer(context);
+  const rendered = withRenderedPlayer(context);
+  await api.start(tracks[0]);
+  context.state.player.current = tracks[0];
+  bridge.event('playback.state', state(1, 'playing', 170000));
+  bridge.event('playback.position', state(1, 'playing', 171000));
+  const left = { tracks: player.tracks.length, calls: calls.length };
+
+  // The return, then everything Android sent since the page left, in order.
+  assert.equal(context.resyncAndroidNativePlayback(), true);
+  const shown = [];
+  const backlog = (name, payload) => {
+    bridge.event(name, payload);
+    shown.push(rendered());
+  };
+  for (let index = 0; index < 3; index += 1) {
+    if (index) backlog('playback.currentItem', { ...state(1, 'playing', 0, index), reason: 'advance' });
+    if (index) backlog('playback.state', state(1, 'playing', 0, index));
+    for (let positionMs = index ? 250 : 171250; positionMs < (index === 2 ? 59000 : 180000); positionMs += 250) {
+      backlog('playback.position', state(1, 'playing', positionMs, index));
+    }
+  }
+  assert.ok(shown.length > 900, 'the page was away for whole songs');
+  assert.deepEqual([...new Set(shown.map(JSON.stringify))].map(JSON.parse),
+    [{ row: tracks[0].path, rowTime: '2:51 / 3:00', mini: tracks[0].path, miniTime: '2:51 / 3:00' }],
+    'the row and the mini player stay as they were left while the old events arrive');
+  assert.equal(player.tracks.length, left.tracks);
+  assert.equal(calls.length, left.calls);
+
+  await settle();
+  assert.deepEqual(player.tracks.slice(left.tracks).map(([trackPath]) => trackPath), [tracks[2].path],
+    'one move, to the song playing now');
+  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '0:59 / 3:00', mini: tracks[2].path, miniTime: '0:59 / 3:00' });
+  assert.equal(commands(bridge, 'playback.snapshot').length, 1);
+  assert.equal(commands(bridge, 'playback.loadQueue').length, 1);
+
+  // From then on the page follows Android as before.
+  bridge.event('playback.position', state(1, 'playing', 61000, 2));
+  assert.deepEqual(rendered(), { row: tracks[2].path, rowTime: '1:01 / 3:00', mini: tracks[2].path, miniTime: '1:01 / 3:00' });
+
+  // A pause from the notification while the page was away again: the page pauses as after such a
+  // pause it heard, and sends none back.
+  live = state(1, 'paused', 90000, 2);
+  context.resyncAndroidNativePlayback();
+  bridge.event('playback.position', state(1, 'playing', 70000, 2));
+  bridge.event('playback.state', { ...state(1, 'paused', 90000, 2), initiator: 'system' });
+  assert.equal(api.snapshot().paused, false);
+  await settle();
+  assert.equal(api.snapshot().paused, true);
+  assert.equal(api.snapshot().currentTime, 90);
+  assert.equal(commands(bridge, 'playback.pause').length, 0);
+});
+
+// The positions of an hour away, sent by an app that still sends them to a hidden page, arrive before
+// the page is shown again: none redraws the player, the song Android moved to is still followed, and
+// the time is the last one given.
+test('positions that reach a hidden page redraw nothing and keep the time and the song', async () => {
+  const { api, bridge, calls, context } = createHarness();
+  const { player } = withPlayer(context);
+  let draws = 0;
+  context.updatePlayerUi = () => { draws += 1; };
+  await api.start(tracks[0]);
+  context.state.player.current = tracks[0];
+  bridge.event('playback.state', state(1, 'playing', 1000));
+  context.document = { visibilityState: 'hidden' };
+  const before = { draws, calls: calls.length };
+
+  for (let positionMs = 1250; positionMs < 180000; positionMs += 250) bridge.event('playback.position', state(1, 'playing', positionMs));
+  assert.deepEqual({ draws, calls: calls.length }, before);
+  assert.equal(api.snapshot().currentTime, 179.75);
+  bridge.event('playback.position', state(1, 'playing', 500, 1));
+  assert.deepEqual(player.tracks.map(([trackPath]) => trackPath), [tracks[1].path]);
+
+  context.document.visibilityState = 'visible';
+  bridge.event('playback.position', state(1, 'playing', 750, 1));
+  assert.equal(calls.at(-1)[0], 'position');
+  assert.equal(calls.at(-1)[1].currentTime, 0.75);
+});
+
+// Song and state changes that waited reach the page while it is still hidden. It applies none of
+// them: it asks Android once what plays now, so the first frame of the return is already current.
+// A song that ended the queue while the page was hidden still starts the next one.
+test('a hidden page shows what Android plays now, not the song changes that waited for it', async () => {
+  let live = state(1, 'playing', 42000, 2);
+  const { api, bridge, calls, context } = createHarness({ respond: answeringSnapshot(() => live) });
+  const { player } = withPlayer(context);
+  await api.start(tracks[0]);
+  context.state.player.current = tracks[0];
+  bridge.event('playback.state', state(1, 'playing', 1000));
+  context.document = { visibilityState: 'hidden' };
+
+  bridge.event('playback.currentItem', { ...state(1, 'playing', 0, 1), reason: 'advance' });
+  bridge.event('playback.state', state(1, 'playing', 0, 1));
+  bridge.event('playback.position', state(1, 'playing', 250, 1));
+  bridge.event('playback.currentItem', { ...state(1, 'playing', 0, 2), reason: 'advance' });
+  assert.deepEqual(player.tracks, []);
+  await settle();
+  assert.deepEqual(player.tracks.map(([trackPath]) => trackPath), [tracks[2].path]);
+  assert.equal(api.snapshot().currentTime, 42);
+  assert.equal(commands(bridge, 'playback.snapshot').length, 1);
+
+  live = state(1, 'ended', 180000, 2);
+  bridge.event('playback.state', state(1, 'ended', 180000, 2));
+  await settle();
+  assert.equal(calls.at(-1)[0], 'ended');
+  assert.equal(calls.at(-1)[1].trackPath, tracks[2].path);
+});
+
+// Hosted FTC-SHELL-028 on a slow phone: the first frame of the return showed the right song 2.1 s behind,
+// because the answer waited that long before the page handled it. Android names when it read a position,
+// and the page adds the time since: to the answer, and to the events that waited behind it.
+test('a position handled late on a slow phone shows where the song is now', async () => {
+  const NOW = 1_793_613_600_000;
+  const at = (payload, lateMs) => ({ ...payload, positionAtMs: NOW - lateMs });
+  let live = at(state(1, 'playing', 15000, 2), 2100);
+  const { api, bridge, context } = createHarness({ respond: answeringSnapshot(() => live) });
+  withPlayer(context);
+  vm.runInContext(`Date.now = () => ${NOW};`, context);
+  await api.start(tracks[0]);
+  context.state.player.current = tracks[0];
+  bridge.event('playback.state', state(1, 'playing', 1000));
+  const shown = () => api.snapshot().currentTime;
+
+  context.resyncAndroidNativePlayback();
+  await settle();
+  assert.equal(shown(), 17.1);
+  bridge.event('playback.position', at(state(1, 'playing', 15250, 2), 1850));
+  assert.equal(shown(), 17.1, 'an event that waited behind the answer never pulls the time back');
+
+  bridge.event('playback.position', at(state(1, 'playing', 179500, 2), 2100));
+  assert.equal(shown(), 180, "never past the song's end");
+  bridge.event('playback.position', at(state(1, 'playing', 20000, 2), -5000));
+  assert.equal(shown(), 20, 'a clock set back meanwhile adds nothing');
+  bridge.event('playback.position', at(state(1, 'playing', 20250, 2), 3_600_000));
+  assert.equal(shown(), 20.25, 'nor does a clock set forward');
+  bridge.event('playback.position', state(1, 'playing', 21000, 2));
+  assert.equal(shown(), 21, 'an older app names no moment');
+
+  api.native.loop = { kind: 'long-loop', startSeconds: 10, endSeconds: 30, sentRate: 0 };
+  bridge.event('playback.position', at(state(1, 'playing', 29000, 2), 2100));
+  assert.equal(shown(), 30, "never past the loop's end");
+  api.native.loop = null;
+
+  live = at(state(1, 'paused', 40000, 2), 2100);
+  context.resyncAndroidNativePlayback();
+  await settle();
+  assert.equal(shown(), 40, 'a paused song has not gone on');
+});
+
+// The page's own Pause, pressed while the return's question is unanswered, is not undone by a state
+// Android gave before it took the pause: the page asks again after its command.
+test('a pause pressed on the returned page is kept over the state Android gave before it', async () => {
+  const answers = [state(1, 'playing', 30000), state(1, 'paused', 30500)];
+  const { api, bridge, context } = createHarness({ respond: answeringSnapshot(() => answers.shift()) });
+  const { player } = withPlayer(context);
+  await api.start(tracks[0]);
+  context.state.player.current = tracks[0];
+  bridge.event('playback.state', state(1, 'playing', 1000));
+
+  context.resyncAndroidNativePlayback();
+  await api.pause();
+  await settle();
+
+  assert.equal(commands(bridge, 'playback.snapshot').length, 2);
+  assert.deepEqual(player.toggles, [], 'the earlier answer never resumes the paused page');
+  assert.equal(api.snapshot().paused, true);
+  assert.equal(api.snapshot().currentTime, 30.5);
+});
+
+// Nothing is asked of a shell that plays no queue of this page, and an unanswered question does not
+// leave the page deaf.
+test('a return with no native queue asks nothing, and a refused question leaves the page following events', async () => {
+  const refusing = message => (message.name === 'playback.snapshot'
+    ? { ok: false, error: { code: 'failed', message: 'No answer' } } : null);
+  const { api, bridge, context } = createHarness({ respond: refusing });
+  const { player } = withPlayer(context);
+  assert.equal(context.resyncAndroidNativePlayback(), false);
+  assert.equal(commands(bridge, 'playback.snapshot').length, 0);
+
+  await api.start(tracks[0]);
+  context.state.player.current = tracks[0];
+  bridge.event('playback.state', state(1, 'playing', 1000));
+  assert.equal(context.resyncAndroidNativePlayback(), true);
+  await settle();
+  bridge.event('playback.position', state(1, 'playing', 2000, 1));
+  assert.deepEqual(player.tracks.map(([trackPath]) => trackPath), [tracks[1].path]);
+  assert.equal(api.snapshot().currentTime, 2);
 });
 
 test('transport commands name the applied revision and continuity reuses the native queue', async () => {

@@ -5,6 +5,7 @@ import { expect, test } from '../support/baseFixtures.js';
 import { GalleryActions } from '../actions/index.js';
 import { GalleryPage } from '../poms/index.js';
 import { keptPages, primeCopy, registeredWorkers, visibleAlbumNames, LIBRARY_PATH } from '../helpers/instantReturnHelpers.js';
+import { restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 test.use({ serviceWorkers: 'allow' });
 
@@ -41,6 +42,6 @@ test('FTC-IAR-W28 with ALBUM_HAVEN_APP_COPY=off the next visit still loads the l
     await expect(library.galleryPage.appCopyOfflineNotice).toHaveCount(0);
   } finally {
     await context.setOffline(false);
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
 });

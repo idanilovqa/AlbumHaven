@@ -16,7 +16,7 @@ for (const width of [320, 390]) for (const layout of ['classic_bar', 'stacked_ba
       await page.addStyleTag({ path: path.join(staticRoot, 'css', file) });
     }
     await page.addScriptTag({ content: 'function escapeHtml(v){return String(v || "");} function usesMobilePageLayout(){return true;}' });
-    for (const file of ['alert-components.js', 'gallery-main-components.js', 'album-details-components.js', 'mobile-navigation.js']) {
+    for (const file of ['alert-components.js', 'gallery-main-components.js', 'gallery-card-component.js', 'album-details-components.js', 'mobile-navigation.js']) {
       await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime', file) });
     }
     await page.evaluate((layout) => {
@@ -72,7 +72,8 @@ for (const width of [320, 390]) for (const layout of ['classic_bar', 'stacked_ba
       expect(onTop).toBe(true);
       return;
     }
-    const size = layout === 'stacked_bar' ? 22 : 28;
+    // The phone card's 24px glyph (D2 rows 38/39); Compact keeps its smaller 22px.
+    const size = layout === 'stacked_bar' ? 22 : 24;
     for (const box of [hoardBox, arrivalsBox]) {
       expect(Math.round(box.width)).toBe(size);
       expect(box.y - artBox.y).toBeGreaterThanOrEqual(4);
@@ -140,7 +141,7 @@ test('Album Details keeps the Gallery header offset and tightens its identity li
           <header class="gallery-bar" data-gallery-bar-instance="gallery"></header>
         </main>
         <main class="shell-main-surface has-mobile-page" data-album-surface>
-          <header id="mobile-page-header" class="mobile-page-header">
+          <header id="mobile-page-header" class="gallery-bar mobile-page-header" data-gallery-bar-layout="mobile-primary">
             <button data-mobile-back></button>
             <div class="gallery-bar__context">
               <h1 id="mobile-page-title" class="gallery-bar__title">Album</h1>
@@ -169,7 +170,7 @@ test('Album Details keeps the Gallery header offset and tightens its identity li
   }));
 
   expect(styles.albumTop).toBe(styles.galleryTop);
-  expect(styles.headerTitleMinHeight).toBe('0px');
+  expect(styles.headerTitleMinHeight, 'the shared title line, not the 40px of a control').toBe('22px');
   expect(Number.parseFloat(styles.headerIdentityGap)).toBeLessThanOrEqual(3);
   expect(Number.parseFloat(styles.identityGap)).toBeLessThanOrEqual(3);
 });

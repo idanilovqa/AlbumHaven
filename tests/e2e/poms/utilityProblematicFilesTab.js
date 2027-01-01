@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { BasePage } from './basePage.js';
 import { trackFileNames } from '../helpers/trackReferences.js';
 import { UtilityMainBody } from './utilityMainBody.js';
@@ -28,8 +28,11 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.mainBody = new UtilityMainBody(page, testInfo);
     this.listItems = page.locator(this.listItemSelector);
     this.sidebarListItems = page.locator(`${this.sidebarListSelector} ${this.listItemSelector}`);
+    this.sidebarList = page.locator(this.sidebarListSelector);
     // "Loading more results…" under the last row while more pages follow.
     this.listFooter = page.locator(`${this.sidebarListSelector} [data-problematic-list-footer]`);
+    // Albums listed only for a MusicBrainz data correction (Delivery 2, S4).
+    this.musicBrainzCorrectionListItems = page.locator('[data-problematic-album-key^="musicbrainz-correction:"]');
     this.activeListItem = page.locator(this.activeListItemSelector);
     this.listEmptyState = page.locator(this.listEmptyStateSelector).first();
     this.detailEmptyState = page.locator('#utility-problematic-detail .utility-empty-state').first();
@@ -37,6 +40,10 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.artistDetailSelector = '#utility-problematic-detail [data-musicbrainz-artist-problem]';
     this.detailScroller = page.locator(this.detailScrollerSelector).first();
     this.detailArtist = page.locator('#utility-problematic-detail .utility-detail-meta').first();
+    this.detailCoverButton = this.mainBody.detailCover.locator('[data-open-lightbox]');
+    this.detailCoverPicture = this.detailCoverButton.locator('img');
+    this.lightbox = page.locator('#image-lightbox');
+    this.lightboxImage = page.locator('#image-lightbox-image');
     this.detailLinks = this.mainBody.detail.locator(
       'a[href], [data-open-musicbrainz-url]',
     );
@@ -47,6 +54,8 @@ export class UtilityProblematicFilesTab extends BasePage {
       + '#utility-problematic-detail .musicbrainz-artist-problem .utility-album-problem-labels .alert-label, '
       + '#utility-problematic-detail [data-cue-sheet-problem] ~ .utility-album-problem-labels .alert-label',
     );
+    // An album's undone data corrections: their one Redo.
+    this.redoCorrectionButton = this.mainBody.detail.getByRole('button', { name: 'Redo', exact: true });
     this.detailCueSheetProblemMessage = page.locator('#utility-problematic-detail [data-cue-sheet-problem-message]');
     this.detailCueSheetSummary = page.locator('#utility-problematic-detail [data-cue-sheet-problem] .utility-detail-summary');
     this.detailTrackRows = page.locator(this.problematicTrackRowSelector);
@@ -58,11 +67,13 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.suggestedEditChoices = page.locator('#utility-problematic-detail [data-problem-suggestion-id]');
     this.suggestedEditRows = this.suggestedEditChoices;
     this.suggestedEditsApplyButton = page.locator('#utility-problematic-detail [data-apply-problem-suggestions]');
+    // An unmatched album's own "Apply": it connects the picked release, where one is suggested.
+    this.releaseApplyButton = page.locator('#utility-problematic-detail [data-album-match-apply]');
     this.detailOpenInExplorerButton = page.locator('[data-open-problematic-album-folder="1"]').first();
     this.detailEditTagsButton = page.locator('[data-open-tag-editor="1"]').first();
     this.detailDiscogsButton = page.locator('[data-find-on-discogs="1"]').first();
     this.detectedProblemsHeading = page.getByRole('heading', { name: 'Detected problems', exact: true });
-    this.trackProblemsTable = page.locator('#utility-problematic-detail [data-cdt-frame="outline"][role="table"]');
+    this.trackProblemsTable = page.locator('#utility-problematic-detail').getByRole('table', { name: 'Detected problems', exact: true });
     this.trackProblemHeaders = this.trackProblemsTable.locator('[role="columnheader"]');
     this.trackProblemReasonCells = this.trackProblemsTable.locator('[role="cell"][data-cdt-column="reason"]');
     this.trackProblemRows = this.trackProblemsTable.locator('[role="row"][data-cdt-row-key]');
@@ -94,6 +105,9 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.musicBrainzIdentityRows = this.musicBrainzIdentityTable.locator('.compact-data-table-row');
     this.musicBrainzAssignedToast = page.locator('#toast-layer .toast').filter({ hasText: 'MBID assigned.' });
     this.musicBrainzKeptToast = page.locator('#toast-layer .toast').filter({ hasText: 'Current MBID kept.' });
+    // "MBID: Artist undecided" files one album under the chosen artist.
+    this.musicBrainzAssignAlbumArtistButton = this.mainBody.detail.getByRole('button', { name: 'Assign artist', exact: true });
+    this.musicBrainzAlbumArtistAssignedToast = page.locator('#toast-layer .toast').filter({ hasText: 'Artist assigned.' });
     this.duplicateCopies = page.locator('.duplicate-copy-review__copy');
     this.deleteDuplicateCopyDialog = page.getByRole('dialog', { name: 'Delete duplicate copy?' });
     this.deleteDuplicateCopyConfirmButton = this.deleteDuplicateCopyDialog.getByRole('button', { name: 'Delete copy' });
@@ -114,7 +128,7 @@ export class UtilityProblematicFilesTab extends BasePage {
   }
 
   musicBrainzArtistLink(name) {
-    return this.mainBody.detail.getByRole('button', { name: `Open ${name} on MusicBrainz`, exact: true });
+    return this.musicBrainzIdentityTable.getByRole('link', { name: `Open ${name} on MusicBrainz`, exact: true });
   }
 
   async readMusicBrainzIdentityPresentation() {
@@ -133,7 +147,7 @@ export class UtilityProblematicFilesTab extends BasePage {
           cellCount: cells.length,
           cellLines: cells.slice(1).every((cell) => parseFloat(getComputedStyle(cell).borderLeftWidth) > 0),
           radioInIdentity: Boolean(cells[0]?.querySelector('input[type="radio"]')),
-          iconOnlyAction: Boolean(action?.querySelector('.action-button')) && !(action?.textContent || '').trim(),
+          iconOnlyAction: Boolean(action?.querySelector('a.ui-external-link--icon-only')) && !(action?.textContent || '').trim(),
           fullHeightAction: Boolean(actionBox)
             && Math.abs(actionBox.top - rowBox.top) <= 1
             && Math.abs(actionBox.bottom - rowBox.bottom) <= 1,
@@ -227,6 +241,20 @@ export class UtilityProblematicFilesTab extends BasePage {
       }))));
   }
 
+  missingAlbumAction(label) {
+    return this.page.locator('#utility-problematic-detail .on-page-alert__actions').getByRole('button', { name: label, exact: true });
+  }
+
+  // The line under a MusicBrainz tag, and the album's MusicBrainz look up.
+  get detailMetaLines() { return this.page.locator('#utility-problematic-detail p.utility-detail-meta'); }
+
+  // What each source of "What was looked at" answered, in an album no release was found for.
+  get detailLookedAtAnswers() { return this.page.locator('#utility-problematic-detail .utility-detail-looked-at__detail'); }
+
+  get musicBrainzAlbumLookupButton() {
+    return this.page.locator('#utility-problematic-detail').getByRole('button', { name: 'Look up again', exact: true });
+  }
+
   // The first album-level problem label, the height the tag display toggle matches.
   get firstAlbumProblemPill() { return this.page.locator(this.albumProblemPillSelector).first(); }
 
@@ -263,12 +291,18 @@ export class UtilityProblematicFilesTab extends BasePage {
     });
   }
 
-  // A short search result keeps the list at its end, so behind it the page loads the rest of the unfiltered list and
-  // its artists, one page after another. Read-only: nothing is left to load and no page is on its way.
+  // A short search result keeps the list at its end, so behind it the page loads the search's own pages and the
+  // artists, one page after another; without a search it loads the whole list. Read-only: nothing is left to load and
+  // no page is on its way.
   async waitForRemainingPagesLoaded(options = {}) {
     await this.waitForPageCondition(() => {
       const utility = typeof state === 'undefined' ? null : state.utility;
-      return utility?.problematicFilesComplete === true && utility.problematicArtistHasMore === false
+      if (!utility || typeof problematicServerQuery !== 'function') return false;
+      const query = problematicServerQuery().key;
+      const listRead = query
+        ? utility.problematicServerSearchSettledQuery === query && !utility.problematicServerSearchHasMore
+        : utility.problematicFilesComplete === true;
+      return listRead && utility.problematicArtistHasMore === false
         && !utility.problematicPageLoadPromise && !utility.problematicArtistLoadPromise;
     }, { timeout: options.timeout || 60000 });
   }
@@ -502,7 +536,7 @@ export class UtilityProblematicFilesTab extends BasePage {
   }
 
   get trackProblemTableSelector() {
-    return '[data-cdt-frame="outline"][role="table"]';
+    return '[role="table"][aria-label="Detected problems"]';
   }
 
   get columnHeaderSelector() {
@@ -570,5 +604,20 @@ export class UtilityProblematicFilesTab extends BasePage {
     return this.listItems.filter({
       has: this.page.locator(this.listItemTitleSelector).filter({ hasText: albumTitleWithOptionalYear(albumTitle) }),
     }).first();
+  }
+
+  listItemByKey(key) {
+    return this.page.locator(`[data-problematic-album-key="${key}"]`).first();
+  }
+
+  // Every label of the selected album, MusicBrainz's too (``albumProblemPills`` are only those with an exception).
+  get detailAlbumLabels() {
+    return this.page.locator(['.utility-album-problem-labels', '.utility-album-problem-content']
+      .map((place) => `#utility-problematic-detail ${place} .alert-label`).join(', '));
+  }
+
+  // The selected album's "MBID: Album not found" label (S5); list rows carry no issue line.
+  get detailMusicBrainzHasNoInfoLabel() {
+    return this.detailAlbumLabels.filter({ hasText: 'MBID: Album not found' });
   }
 }

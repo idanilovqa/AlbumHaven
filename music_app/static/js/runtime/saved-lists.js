@@ -1095,7 +1095,7 @@ function playlistImportRowHtml(entry, index, withEntries) {
   return `<li class="saved-list-import saved-list-form" data-playlist-import="${index}">
     <div class="saved-list-import__name">
       <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(preview.title)}" data-playlist-import-title${preview.ref ? '' : ' disabled'}></label>
-      <div>${ButtonComponent.renderTextSwitch({ attribute: 'data-playlist-import-kind', label: 'Import as', onLabel: 'Album Top', onValue: 'album_top', offLabel: 'Playlist', offValue: 'playlist' })}${
+      <div>${ButtonComponent.renderTextSwitch({ attribute: 'data-playlist-import-kind', label: 'Import as', choice: true, onLabel: 'Album Top', onValue: 'album_top', offLabel: 'Playlist', offValue: 'playlist' })}${
     note(preview.kind === 'album_top' && 'Suggested: whole albums')}</div>
     </div>
     <div class="saved-list-form__field" data-playlist-import-order><span>Order</span>${albumTopOrderPickerHtml(entry.order)}${note(preview.relisten && 'Suggested: relisten by year')}</div>

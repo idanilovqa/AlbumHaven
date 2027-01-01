@@ -1,0 +1,15 @@
+{# StepFlow: the steps something goes through, in their order, joined by arrows, each with how many are there now. A script fills
+   the counts. Styled in admin-server.css.
+   steps: {key, name, note, icon (a picture's address) or path (an SVG path), tone ('' | paid)} each; one without a note has no count. #}
+{% macro step_flow(label, steps) -%}
+<ol class="step-flow" aria-label="{{ label }}">
+  {%- for step in steps %}
+  <li class="step-flow__step{% if step.tone %} step-flow__step--{{ step.tone }}{% endif %}" data-step-flow="{{ step.key }}">
+    <span class="step-flow__icon" aria-hidden="true">{% if step.icon %}<img src="{{ step.icon }}" alt="" width="20" height="20">{% else %}<svg viewBox="0 0 24 24"><path d="{{ step.path }}"/></svg>{% endif %}</span>
+    <strong class="step-flow__name">{{ step.name }}</strong>
+    <span class="step-flow__count" data-step-flow-count></span>
+    <span class="step-flow__note">{{ step.note }}</span>
+  </li>
+  {%- endfor %}
+</ol>
+{%- endmacro %}

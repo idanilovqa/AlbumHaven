@@ -1176,6 +1176,18 @@ def refresh_library(library_state):
     assert scans == [("refresh_library:refresh:name", "rejected")]
 
 
+def test_an_open_with_a_timeout_is_a_network_opener_and_not_a_file(tmp_path: Path):
+    _write(tmp_path, "music_app/services/remote.py", """
+def refresh_remote(opener, requests):
+    return [opener.open(request, timeout=5) for request in requests]
+
+def refresh_local(paths):
+    return [path.open("rb") for path in paths]
+""")
+    hazards = discovery.analyze_python_repository(tmp_path)["hazards"]
+    assert [(hazard["function"], hazard["operation"]) for hazard in hazards] == [("refresh_local", "Path.open")]
+
+
 def test_a_receiver_built_by_a_third_party_call_is_not_an_app_method(tmp_path: Path):
     _write(tmp_path, "music_app/services/images.py", """
 from PIL import Image
@@ -1258,6 +1270,43 @@ def decode(blobs, paths):
 """)
     probes = [hazard["line"] for hazard in _hazards(tmp_path, "BI-06")]
     assert probes == [8]
+
+
+def test_a_urllib_opener_reads_the_network_and_every_other_open_a_file(tmp_path: Path):
+    _write(tmp_path, "music_app/routes/openers.py", """
+import urllib.request
+from urllib.request import build_opener as make
+
+@router.post("/network")
+def network(urls):
+    opener = urllib.request.build_opener()
+    return [opener.open(url) for url in urls], [make().open(url) for url in urls]
+
+@router.post("/parameter")
+def parameter(paths, opener=None):
+    if opener is None:
+        opener = urllib.request.build_opener()
+    return [opener.open() for path in paths]
+
+@router.post("/rebound")
+def rebound(paths):
+    opener = urllib.request.build_opener()
+    for opener in paths:
+        opener.open()
+
+@router.post("/own")
+def own(paths):
+    opener = build_opener()
+    return [opener.open(path) for path in paths]
+
+@router.get("/loop")
+async def loop(url):
+    opener = urllib.request.build_opener()
+    return opener.open(url)
+""")
+    files = {hazard["function"] for hazard in _hazards(tmp_path, "BI-06") if hazard["operation"] == "Path.open"}
+    assert files == {"parameter", "rebound", "own"}
+    assert _event_loop_operations(tmp_path)["loop"] == ["urllib.request.OpenerDirector.open"]
 
 
 def _event_loop_operations(tmp_path: Path) -> dict[str, list[str]]:

@@ -603,7 +603,7 @@ def test_relation_refresh_and_targeted_publication_use_consistent_lock_order(gal
     fixture.seed(fixture.first, fixture.second, added, startup_baseline=False)
     concurrent = fixture.entry("Concurrent/Fourth/four.flac", artist="Concurrent", album="Fourth")
     refresh_locked, target_attempted = Event(), Event()
-    inventory_lock = relations.inventory_publication_advisory_lock_sql()
+    inventory_lock = relations.inventory_publication_advisory_lock_sql().split(" /*")[0]
     relation_lock = relations.relation_projection_advisory_lock_sql()
     lock_order = {False: [], True: []}
 
@@ -622,13 +622,13 @@ def test_relation_refresh_and_targeted_publication_use_consistent_lock_order(gal
         def __getattr__(self, name):
             return getattr(self.connection, name)
 
-        def execute(self, query, params=None):
-            statement = str(query)
+        def execute(self, query, params=None, **options):
+            statement = str(query).split(" /*")[0]  # without the caller's name
             if statement in (inventory_lock, relation_lock):
                 lock_order[self.targeted].append(statement)
             if self.targeted and statement == inventory_lock:
                 target_attempted.set()
-            result = self.connection.execute(query, params)
+            result = self.connection.execute(query, params, **options)
             if not self.targeted and statement == inventory_lock:
                 refresh_locked.set()
                 assert target_attempted.wait(10)
@@ -666,96 +666,6 @@ def test_relation_refresh_and_targeted_publication_use_consistent_lock_order(gal
     assert not aliases["projection_stale_reason"]
     assert "Concurrent" in aliases["alias_to_canonical"]
     assert "Added" in aliases["alias_to_canonical"]
-
-
-def test_targeted_publication_coexists_with_legacy_relation_only_publisher(gallery_inventory, monkeypatch):
-    from threading import Event
-    from music_app.services import relation_projection_postgres as relations
-    from music_app.services import scan_cache_persistence as persistence
-
-    fixture = gallery_inventory
-    added = fixture.entry("Added/Third/three.flac", artist="Added", album="Third")
-    fixture.seed(fixture.first, fixture.second, added)
-    relations.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
-    concurrent = fixture.entry("Concurrent/Fourth/four.flac", artist="Concurrent", album="Fourth")
-    family_locked, release_publisher = Event(), Event()
-    replace_families = relations.replace_artist_family_projection_in_transaction
-
-    def pause_legacy_publisher(*args, **kwargs):
-        result = replace_families(*args, **kwargs)
-        family_locked.set()
-        assert release_publisher.wait(10)
-        return result
-
-    class Connection:
-        def __init__(self, connection, *, targeted):
-            self.connection = connection
-            self.targeted = targeted
-
-        def __enter__(self):
-            self.connection.__enter__()
-            return self
-
-        def __exit__(self, *args):
-            return self.connection.__exit__(*args)
-
-        def __getattr__(self, name):
-            return getattr(self.connection, name)
-
-        def execute(self, query, params=None):
-            statement = str(query)
-            if not self.targeted and statement == relations.inventory_publication_advisory_lock_sql():
-                # Emulate the old publisher protocol using real SQL everywhere else.
-                return self.connection.execute("select 1")
-            if self.targeted and statement == relations.relation_projection_advisory_lock_sql():
-                # The fixed writer waits before touching metadata or family rows.
-                release_publisher.set()
-            result = self.connection.execute(query, params)
-            if self.targeted and statement == persistence._increment_inventory_mutation_revision_sql():
-                # Without the early relation lock, reproduce metadata/family inversion.
-                release_publisher.set()
-            return result
-
-    def connect(database_url, *, targeted):
-        connection = isolatedPostgres._connect(database_url)
-        connection.execute("set statement_timeout = '5s'")
-        return Connection(connection, targeted=targeted)
-
-    def publish_legacy_relations():
-        # An older process owns only the relation lock and publishes only legacy tables.
-        with connect(fixture.runtime_url, targeted=False) as connection:
-            connection.execute(relations.relation_projection_advisory_lock_sql())
-            snapshot = connection.execute(persistence._load_scan_snapshot_sql()).fetchone()["scan_cache"]
-            relations.replace_artist_family_projection_in_transaction(
-                connection, snapshot["relation_views"],
-                relations_last_built=snapshot["relations_last_built"], legacy=True,
-            )
-            connection.execute(persistence._save_scan_snapshot_sql(), {"scan_cache": Jsonb(snapshot)})
-
-    monkeypatch.setattr(relations, "replace_artist_family_projection_in_transaction", pause_legacy_publisher)
-    adapter = persistence.PostgresScanCacheAdapter(
-        fixture.config, connect=lambda url: connect(url, targeted=True),
-    )
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        refresh = executor.submit(publish_legacy_relations)
-        try:
-            assert family_locked.wait(10)
-            mutation = executor.submit(
-                adapter.persist_targeted_inventory_mutation,
-                root_id=fixture.roots[0]["id"],
-                active_file_entries={concurrent["path"]: concurrent},
-            )
-            mutation.result(timeout=15)
-            refresh.result(timeout=15)
-        finally:
-            release_publisher.set()
-    # The watcher publication leaves its relations to the queued background refresh.
-    relations.ensure_relation_projection_ready(fixture.config, connect=isolatedPostgres._connect)
-    aliases = browse.PostgresLibraryBrowseRepository(
-        fixture.config, connect=isolatedPostgres._connect,
-    )._load_relation_alias_maps()
-    assert not aliases["projection_stale_reason"]
-    assert "Concurrent" in aliases["alias_to_canonical"]
 
 
 @pytest.mark.parametrize('sort_name', [None, 'Owner custom sort'])
@@ -859,11 +769,11 @@ def test_first_anchored_request_after_republish_ignores_stale_statistics(gallery
             def __init__(self, connection):
                 self.connection, self.bounds = connection, []
 
-            def execute(self, query, params=None):
+            def execute(self, query, params=None, **options):
                 text = str(query)
                 if "library.gallery_membership_artists" in text or "library.gallery_membership_entries" in text:
                     self.bounds.append((text, dict(params or {})))
-                return self.connection.execute(query, params)
+                return self.connection.execute(query, params, **options)
 
             def __getattr__(self, name):
                 return getattr(self.connection, name)
@@ -918,6 +828,87 @@ def test_first_anchored_request_after_republish_ignores_stale_statistics(gallery
     for plan in explained:
         buffers = plan["Plan"]["Shared Hit Blocks"] + plan["Plan"]["Shared Read Blocks"]
         assert buffers < 1000, f"a membership read read {buffers} buffers: {json.dumps(plan)[:400]}"
+
+
+def test_an_out_of_date_gallery_is_republished_once_and_a_current_one_is_left_alone(gallery_inventory):
+    """Live tree update: after a MusicBrainz pass the worker republishes a gallery
+    whose sources changed (as a split label does, 0258); a current gallery is neither rebuilt
+    nor reported. The lagging header catches up by key or in the background catch-up, whose
+    batches open pages pick up through the inventory revision."""
+    fixture = gallery_inventory
+    before = gallery.gallery_process_revision()
+    assert not gallery.refresh_gallery_projection_if_out_of_date(fixture.config, connect=isolatedPostgres._connect)
+    assert gallery.gallery_process_revision() == before
+
+    with isolatedPostgres._connect(fixture.setup_url) as writer:
+        assert writer.execute(MUTATIONS[0][1]).rowcount > 0
+    assert gallery.refresh_gallery_projection_if_out_of_date(fixture.config, connect=isolatedPostgres._connect)
+
+    def ready():
+        with isolatedPostgres._connect(fixture.runtime_url) as connection:
+            return gallery._ready_header(connection, gallery.gallery_projection_context(connection),
+                                         fixture.view_state) is not None
+
+    deadline = monotonic() + 30
+    while not ready() and monotonic() < deadline:
+        sleep(0.05)
+    assert ready(), "the out-of-date gallery was republished"
+
+    published = gallery.gallery_process_revision()
+    assert not gallery.refresh_gallery_projection_if_out_of_date(fixture.config, connect=isolatedPostgres._connect)
+    sleep(0.2)
+    assert gallery.gallery_process_revision() == published
+
+
+def _bump_builder(monkeypatch, *, servable_previous):
+    previous = gallery.BUILDER_VERSION
+    monkeypatch.setattr(gallery, "BUILDER_VERSION", f"{previous}-next")
+    monkeypatch.setattr(gallery, "SERVABLE_PREVIOUS_BUILDER_VERSIONS", (previous,) if servable_previous else ())
+    refreshes = []
+    monkeypatch.setattr(gallery, "_schedule_gallery_projection_refresh",
+                        lambda *args, **kwargs: refreshes.append(kwargs))
+    return refreshes
+
+
+def test_builder_bump_keeps_serving_the_previous_gallery_until_the_new_one_is_published(
+    gallery_inventory, monkeypatch,
+):
+    """A builder bump never answers 503 while
+    the new builder's first snapshot is prepared; the scope swaps when it is published."""
+    fixture = gallery_inventory
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    paged = {"gallery_page_size": "8"}
+    before = repository.build_root_startup_preview_payload(query_params=paged)
+    refreshes = _bump_builder(monkeypatch, servable_previous=True)
+
+    during = repository.build_root_startup_preview_payload(query_params=paged)
+    sidebar = repository.build_projected_root_sidebar_payload(query_params={})
+
+    assert during["gallery_page"]["projection_stale"] is True
+    assert during["gallery_page"]["revision"] == before["gallery_page"]["revision"]
+    assert [album["key"] for group in during["artist_groups"] for album in group["albums"]] == [
+        album["key"] for group in before["artist_groups"] for album in group["albums"]]
+    assert sidebar["artists_sidebar"] == before["artists_sidebar"]
+    # The scope's owners (startup, scans, the watcher, tag saves) build the new builder's scope (6.5).
+    assert refreshes == [], "a stale read never schedules a preparation"
+
+    assert gallery.ensure_gallery_projection_ready(fixture.config, connect=isolatedPostgres._connect)["built"] > 0
+    after = repository.build_root_startup_preview_payload(query_params=paged)
+    assert after["gallery_page"].get("projection_stale") is not True
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert gallery._ready_header(connection, fixture.context, fixture.view_state) is not None
+
+
+def test_builder_bump_without_a_servable_previous_gallery_is_pending_as_before(gallery_inventory, monkeypatch):
+    fixture = gallery_inventory
+    repository = browse.PostgresLibraryBrowseRepository(fixture.config, connect=isolatedPostgres._connect)
+    refreshes = _bump_builder(monkeypatch, servable_previous=False)
+
+    with pytest.raises(browse.GalleryProjectionPending):
+        repository.build_root_startup_preview_payload(query_params={"gallery_page_size": "8"})
+    with pytest.raises(browse.GalleryProjectionPending):
+        repository.build_projected_root_sidebar_payload(query_params={})
+    assert refreshes == []
 
 
 def test_a_cover_look_up_save_journals_one_album_and_its_owner_drains_it_alone(gallery_inventory, monkeypatch):

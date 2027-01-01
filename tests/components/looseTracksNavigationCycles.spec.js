@@ -1,3 +1,5 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { mountLooseTracksShell } = require('./helpers/looseTracksShell.js');
 
@@ -10,6 +12,24 @@ const ROWS = 3000;
 const CYCLES = 12;
 const MOBILE = { width: 375, height: 812 };
 const DESKTOP = { width: 1440, height: 900 };
+const staticRoot = path.resolve(__dirname, '../../music_app/static');
+
+// The library page's own stylesheets, in its order.
+const indexStylesheets = () => [...new Set(fs.readFileSync(path.resolve(__dirname, '../../music_app/templates/index.html'), 'utf8')
+  .match(/css\/[\w/-]+\.css/g))].filter(file => fs.existsSync(path.join(staticRoot, file)));
+
+const settled = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(
+  () => requestAnimationFrame(() => setTimeout(resolve, 0))))));
+
+// Waits for the CSS transitions running now, and fails with their names when one does not end.
+const transitionsEnded = page => page.evaluate((limitMs) => {
+  const running = document.getAnimations().filter(animation => animation instanceof CSSTransition);
+  return Promise.race([
+    Promise.allSettled(running.map(animation => animation.finished)),
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`Transitions still running after ${limitMs} ms, before the opening: ${
+      running.filter(animation => animation.playState !== 'finished').map(animation => animation.transitionProperty).join(', ')}`)), limitMs)),
+  ]).then(() => {});
+}, 5000);
 
 // Counts what outlives a cycle: listeners on window/document/media queries (node listeners die with their
 // nodes), connected observers, pending timers and requestAnimationFrame callbacks per idle second.
@@ -165,3 +185,43 @@ page errors: ${errors.join(' | ')}`); });
     expectBounded(samples);
   });
 }
+
+// One opening restyles the gallery's cards whole once, as the page takes their place. Its other style passes reach a
+// few named parts of a card at most: a ":has() ... *" rule makes each of them restyle every element of every card.
+// Counted in elements, not time; 100 rows are drawn in one piece, so none arrive later. Adding the stylesheets moves
+// --player-height, which :root animates and every element inherits: each frame of that restyles the whole page, and a
+// fast machine opened Loose Tracks before it was over (7143 elements). So what runs before the opening ends first. Without genres or Latin titles on the cards the opening restyled 2132 elements.
+const RESTYLED_AT_MOST = 2150;
+test('opening Loose Tracks on a phone restyles whole gallery cards once', async ({ page, browser }) => {
+  await page.setViewportSize(MOBILE);
+  const errors = await mountLooseTracksShell(page, Array.from({ length: 100 }, (_, index) => ({
+    path: `/fixture/loose-${index}.flac`, title: `Loose track ${index}`, artist: `Fixture artist ${index % 40}`,
+    year_label: '1999', duration_seconds: 180,
+  })));
+  for (const file of indexStylesheets()) await page.addStyleTag({ path: path.join(staticRoot, file) });
+  await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/gallery-card-component.js') });
+  const restyled = async (cards) => {
+    const elements = await page.evaluate((count) => {
+      const gallery = document.getElementById('albums-scroll');
+      gallery.innerHTML = Array.from({ length: count }, (_, index) => buildGalleryCardHtml({ identity: `card-${index}`,
+        title: `Fixture album ${index}`, artist: 'Fixture artist', year: '1999', trackCount: 11, lengthDisplay: '44:10',
+        sourceCategories: ['main'], displayMode: 'cards', artboxHtml: '<div class="album-artbox"><span></span></div>' })).join('');
+      return gallery.querySelectorAll('*').length;
+    }, cards);
+    await transitionsEnded(page);
+    await settled(page);
+    await browser.startTracing(page, { categories: ['disabled-by-default-devtools.timeline', 'devtools.timeline'] });
+    await page.evaluate(() => openNonAlbumModal({ libraryWide: true }));
+    await settled(page);
+    const { traceEvents } = JSON.parse((await browser.stopTracing()).toString());
+    await page.evaluate(() => closeNonAlbumModal());
+    await settled(page);
+    return { elements, restyled: traceEvents.filter(event => event.name === 'UpdateLayoutTree')
+      .reduce((sum, event) => sum + (event.args?.elementCount || 0), 0) };
+  };
+  await restyled(0);
+  const opening = await restyled(60);
+  expect(opening.elements, 'the cards were drawn').toBeGreaterThan(600);
+  expect(opening.restyled, `elements restyled beside ${opening.elements} elements of cards`).toBeLessThanOrEqual(RESTYLED_AT_MOST);
+  expect(errors).toEqual([]);
+});

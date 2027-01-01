@@ -54,6 +54,8 @@ APP_COPY_REDACTED_KEYS = (
     "scan_current_path",
     "display_path",
 )
+# What the worker puts in place of each redacted value (withoutDataPaths in app-copy-worker.js).
+_KEPT_COPY_TOKEN = re.compile(r"offline:\d+")
 APP_COPY_CACHE_CONTROL = "private, no-store"
 MAX_COPY_AGE = timedelta(days=7)
 # Leave the server as cover references (cover_reference_boundary.py) or are emptied by the worker.
@@ -114,6 +116,11 @@ def fits_app_copy(payload: object, address_values: Iterable[str]) -> bool:
             elif isinstance(item, (dict, list, tuple)):
                 pending.append((field, item))
     return True
+
+
+def names_kept_copy(value: object) -> bool:
+    """Whether [value] is the worker's stand-in for a path: a page shown from the kept copy sends it back as one."""
+    return isinstance(value, str) and _KEPT_COPY_TOKEN.fullmatch(value) is not None
 
 
 def app_copy_account(actor: Any) -> str:

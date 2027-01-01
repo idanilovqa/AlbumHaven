@@ -167,10 +167,13 @@ def log_published_albums(
                        change_log_params(library_id, generation, album_ids, album_keys))
 
 
-def catch_up_lagging_headers(connection: Any, config: Mapping[str, object]) -> dict[str, object]:
+def catch_up_lagging_headers(connection: Any, config: Mapping[str, object], *,
+                             read_current_keys: bool = False) -> dict[str, object]:
     """In the caller's transaction: patch each header behind the current generation with the albums logged above
     its own generation. Headers whose gap the log does not cover are handed to the background catch-up, which
-    the caller starts after its commit (``start_queued_catch_up``). Returns the scope keys of each kind."""
+    the caller starts after its commit (``start_queued_catch_up``). Returns the scope keys of each kind; a refused
+    one is as it was. ``read_current_keys``, for a try after a refused one: beside the keys the log names, the key each
+    logged album has now, which the save that got in between may have changed."""
     from music_app.services import gallery_projection_postgres as gallery
 
     if not gallery._membership_installed(connection):
@@ -191,15 +194,19 @@ def catch_up_lagging_headers(connection: Any, config: Mapping[str, object]) -> d
     refused: list[str] = []
     if covered:
         oldest = min(int(header["source_generation"]) for header in covered)
+        keys = """log.album_keys || array(
+            select albums.album_key from library.local_albums albums where albums.id = log.album_id
+          ) as album_keys""" if read_current_keys else "log.album_keys"
         logged = connection.execute(
-            """select album_id, album_keys from library.gallery_membership_change_log
-               where library_id = %s and generation > %s""",
+            f"""select log.album_id, {keys} from library.gallery_membership_change_log log
+               where log.library_id = %s and log.generation > %s""",
             (library_id, oldest),
         ).fetchall()
         album_ids = sorted({int(row["album_id"]) for row in logged} - {0})
         album_keys = sorted({str(key) for row in logged for key in row["album_keys"] or ()})
         publish_all = gallery._header_membership_publisher(connection, config, context, album_keys, album_ids, {})
-        refused = publish_all([(header, int(header["source_generation"])) for header in covered])
+        refused = publish_all([(header, int(header["source_generation"])) for header in covered],
+                              refuse_other_keys=True)
     if uncovered:
         _queue_catch_up(connection, library_id, [str(header["scope_key"]) for header in uncovered])
     return {
@@ -268,8 +275,12 @@ _COVERAGE_SQL = """
        and libraries.name = 'Local Library' and libraries.library_kind = 'local'
       where owners.owner_key = 'local-bootstrap-owner' limit 1)
     select scope.library_id, coalesce(array_agg(headers.scope_key) filter (
-             -- A library whose log was never started covers nothing below the current generation.
-             where headers.source_generation < coalesce(state.covered_from_generation, projection.generation)),
+             -- A library whose log was never started covers nothing below the current generation. While a save's
+             -- replay is still open, that is the generation before the first journaled album: the replay brings
+             -- the scopes from there to the current one.
+             where headers.source_generation < coalesce(state.covered_from_generation, least(projection.generation,
+               (select min(open_replay.first_gallery_generation) from library.local_relation_dirty_albums open_replay
+                where open_replay.library_id = scope.library_id)))),
              '{}') as uncovered,
            exists (select 1 from library.gallery_membership_catch_up waiting
                    where waiting.library_id = scope.library_id) as waiting
@@ -446,7 +457,7 @@ def run_catch_up_batch(
         # The inventory lock first, as every inventory writer takes it. The batch locks the gallery state row
         # (patch_gallery_membership) and then moves the inventory revision; a save holding this lock has moved the
         # revision when its album write invalidates the gallery. Without it the two deadlocked (PR Gates, a6a06f016).
-        connection.execute(inventory_publication_advisory_lock_sql())
+        connection.execute(inventory_publication_advisory_lock_sql(caller="gallery_catch_up"))
         context = gallery.gallery_projection_context(connection)
         if not context:
             return False

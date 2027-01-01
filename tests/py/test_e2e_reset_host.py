@@ -47,7 +47,7 @@ def token(monkeypatch):
     for thread in stopped_workers:
         thread.join(30)
     del stopped_workers
-    runtime_shutdown.reopen_runtime()
+    e2eResetHost.reopen_without_stopped_apps()
 
 
 # A module-level owner the stand-in apps hand their leaked work to, as an app could hand a worker to
@@ -192,7 +192,9 @@ def test_a_reset_request_without_the_exact_token_is_forbidden(token, supplied):
     asyncio.run(scenario())
 
 
-def test_quiesce_stops_the_app_and_resume_serves_a_new_one(token):
+def test_quiesce_stops_the_app_and_resume_serves_a_new_one(token, monkeypatch):
+    # Executors that earlier tests of this process closed are forgotten by a resume too, so they are not counted.
+    monkeypatch.setattr(runtime_shutdown, "_REGISTERED_EXECUTORS", [])
     stubs = StubApps()
     owned = ["stale"]
     process_state_registry.register_process_state("test.owned", owned.clear)

@@ -804,3 +804,12 @@ def test_split_release_is_recorded_from_consecutive_track_halves(
         assert rows[0]['artist_key'] is None
         assert {key for key, kind in ((r['artist_key'], r['featured_kind']) for r in credits) if kind == 'owner' and key} \
             == {name.casefold() for name in dict.fromkeys(track_artists)}
+
+
+def test_songs_tagged_with_a_placeholder_for_an_album_are_stored_without_one(monkeypatch):
+    monkeypatch.setattr(scan_cache_persistence, 'Jsonb', None)
+    for album, stored in (('Album inconnu', []), ('Unknown Album', []), ('Named One', ['Named One'])):
+        cache = _file_cache(album=album, album_artist='Control Signal Lead', track_artists=('Control Signal Lead',) * 2)
+        _, albums, _, tracks, _ = scan_cache_persistence._inventory_rows_from_albums(cache, [])
+        assert [row['title'] for row in albums] == stored
+        assert len(tracks) == 2 and all(bool(row['album_key']) is bool(stored) for row in tracks)

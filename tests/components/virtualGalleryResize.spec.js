@@ -4,6 +4,7 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '../..');
 const source = fs.readFileSync(path.join(root, 'music_app/static/js/runtime/virtual-artist-grid.js'), 'utf8');
+const galleryAlbumTypes = path.join(root, 'music_app/static/js/runtime/gallery-album-types.js');
 const galleryMainState = path.join(root, 'music_app/static/js/runtime/gallery-main-state.js');
 
 // Component fixture: the real grid class, row CSS and browser ResizeObserver in a full-width gallery, so a
@@ -12,6 +13,7 @@ async function mountGallery(page, width) {
   await page.setViewportSize({ width, height: 900 });
   await page.setContent('<style>body{margin:0}</style><div id="albums-scroll" style="height:900px;overflow:auto;overflow-anchor:none"><div id="albums-spacer-top"></div><div id="artist-groups"></div><div id="albums-spacer-bottom"></div></div>');
   await page.addStyleTag({ path: path.join(root, 'music_app/static/css/runtime/non-album-and-player.css') });
+  await page.addScriptTag({ path: galleryAlbumTypes });
   await page.addScriptTag({ path: galleryMainState });
   await page.addScriptTag({ content: `${source.slice(0, source.indexOf('const virtualGrid ='))}; window.Grid = VirtualArtistGrid;` });
   await page.evaluate(async () => {

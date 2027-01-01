@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from music_app.services.library_inventory_postgres import read_without_sequential_scans
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 
 
@@ -37,7 +38,8 @@ class PostgresMissingAlbumRemovalService:
         self._root_health_check = root_health_check
 
     def keep_missing(self, album_key: object) -> None:
-        """Record "Keep as missing": a kept album is the user's and is never removed automatically."""
+        """Record "Keep": a kept album is the user's and is never removed automatically, and Problematic Files does
+        not list it until its files change again (``library_browse_postgres._missing_album_is_kept``)."""
         normalized_key = str(album_key or "").strip()
         if not normalized_key:
             raise ValueError("Invalid album key")
@@ -68,7 +70,7 @@ class PostgresMissingAlbumRemovalService:
                 # resolve ownership after publication is locked, then publish the
                 # removal's relation journal before commit, so the gallery baseline
                 # never trails a removed album.
-                connection.execute(inventory_publication_advisory_lock_sql())
+                connection.execute(inventory_publication_advisory_lock_sql(caller="missing_album_removal"))
                 connection.execute(relation_projection_advisory_lock_sql())
                 gallery_context_before = gallery_projection_context(connection)
                 root_ids: list[str] = []
@@ -79,10 +81,12 @@ class PostgresMissingAlbumRemovalService:
                             _missing_album_root_ids_sql(), {"album_key": normalized_key},
                         ).fetchall()
                     ]
-                row = connection.execute(
+                # The function and the triggers its deletes fire look rows up by key; on a small library the
+                # planner would scan whole tables for each.
+                row = read_without_sequential_scans(connection, lambda: connection.execute(
                     _confirm_missing_album_removal_sql(),
                     {"album_key": normalized_key},
-                ).fetchone()
+                ).fetchone())
                 result = _row_mapping(row)
                 if not result.get("album_found"):
                     raise MissingAlbumNotFound()
@@ -118,6 +122,11 @@ class PostgresMissingAlbumRemovalService:
                     if not healthy:
                         # This also rolls back changes made by the SQL function.
                         raise MissingAlbumRootUnavailable()
+                # The removal's own track deletes queued the album for separation (0464), as an earlier write may
+                # have; it is gone, so nothing of it is left to decide.
+                from music_app.services.album_separation_drain import drop_marks_of_gone_albums
+
+                drop_marks_of_gone_albums(connection)
                 publish_affected_relation_projection_or_defer(
                     connection, album_keys=(normalized_key,), reason="missing_album_removal",
                     config=self._config,
@@ -146,16 +155,23 @@ def _connect(database_url: str):
     return _leased_connection(database_url)
 
 
+# With the reason its files are missing now, as library_browse_postgres._album_missing_reason names it.
 _KEEP_MISSING_SQL = """
     update library.local_albums albums
-       set metadata = albums.metadata || jsonb_build_object('missing_kept_at', now()::text)
+       set metadata = albums.metadata || jsonb_build_object('missing_kept_at', now()::text, 'missing_kept_reason', (
+             select case when bool_or(files.metadata #>> '{scan_cache,missing_reason}' = 'unreachable') then 'unreachable'
+                         when bool_and(files.metadata #>> '{scan_cache,missing_reason}' is not distinct from 'deleted')
+                           then 'deleted' end
+             from library.local_tracks tracks
+             join library.local_track_files files on files.track_id = tracks.id
+             where tracks.album_id = albums.id))
       from app.bootstrap_owners owners
       join library.libraries libraries
         on libraries.owner_account_id = owners.account_id
        and libraries.name = 'Local Library' and libraries.library_kind = 'local'
      where owners.owner_key = 'local-bootstrap-owner'
        and albums.library_id = libraries.id and albums.album_key = %(album_key)s
-    returning albums.id
+    returning albums.id, library.mark_problematic_album_dirty(albums.library_id, albums.id)
 """
 
 

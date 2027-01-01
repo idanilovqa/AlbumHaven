@@ -9,16 +9,21 @@ import logging
 from pathlib import Path
 from time import perf_counter
 
+from music_app.services import foreground_requests
 from music_app.services.relation_projection_builder import (
     COMPATIBILITY_SEMANTICS_SQL, CURRENT_ALIAS_POLICY, LEGACY_ALIAS_POLICY,
     _album_facts, _display_choice, _is_va_name, _low_value_artist_key,
-    _normalize_key, build_component_relation_views, build_postgres_relation_views, serialized_family_key,
+    _normalize_key, build_component_relation_views, build_postgres_relation_views, could_be_alias_of,
+    serialized_container_key,
 )
 from music_app.services.edit_tag_timings import persistence_stage
+from music_app.services.keyset_pages import pages_by_key
 from music_app.services.relation_projection_postgres import _first_row
 
-_LIST_KEYS = {'artists': None, 'artists_sidebar': 'artist', 'sidebar_families': 'family'}
-_MAP_KEYS = ('alias_to_canonical', 'canonical_to_aliases', 'family_to_artists', 'folder_related')
+_LIST_KEYS = {'artists': None, 'artists_sidebar': 'artist'}
+_MAP_KEYS = ('alias_to_canonical', 'canonical_to_aliases')
+# Sections of the folder family (until 0622): a copy captured before it may still carry them.
+_RETIRED_KEYS = frozenset({'family_to_artists', 'folder_related', 'sidebar_families'})
 _CONTEXT = """
     select libraries.id as library_id,
       libraries.metadata #> '{scan_cache,relation_projection}' as metadata,
@@ -65,13 +70,14 @@ def _fact_records(rows, album_keys):
         grouped[int(row['album_id'])].append(dict(row))
     records = []
     for fact in _album_facts(rows):
+        foreground_requests.give_way()
         names = set((fact.album_artist, *fact.artists)) - {''}
         connections = {
             prefix + key for name in names if not _low_value(name)
             for prefix, key in (('artist:', _normalize_key(name)), ('signature:', _low_value_artist_key(name)))
             if key
         }
-        connections.update('container:' + serialized_family_key(location.library_root_id, location.relative_parts[:2])
+        connections.update('container:' + serialized_container_key(location.library_root_id, location.relative_parts[:2])
                            for location in fact.locations)
         low_names = sorted(name for name in names if _low_value(name))
         records.append({
@@ -88,25 +94,21 @@ def _view_entries(views):
     result = []
     for section, member in _LIST_KEYS.items():
         for value in views.get(section, []):
+            foreground_requests.give_way()
             key = str(value if member is None else value[member])
-            names = value.get('artists', []) if section == 'sidebar_families' else [key]
-            result.append({'section': section, 'entry_key': key, 'payload': value, 'artist_names': sorted(set(names)),
-                           'low_value_keys': sorted({_normalize_key(name) for name in names if _low_value(name)})})
+            result.append({'section': section, 'entry_key': key, 'payload': value, 'artist_names': [key]})
     for section in _MAP_KEYS:
         for key, value in views.get(section, {}).items():
-            values = [value] if isinstance(value, str) else sorted(value) if isinstance(value, set) else list(value)
-            names = values if section == 'family_to_artists' else [key] if section == 'folder_related' else [key, *values]
-            result.append({'section': section, 'entry_key': key, 'payload': values if isinstance(value, set) else value,
-                           'artist_names': sorted(set(names)),
-                           'low_value_keys': sorted({_normalize_key(name) for name in [*names, *values] if _low_value(name)})})
+            foreground_requests.give_way()
+            names = [value] if isinstance(value, str) else sorted(value)
+            result.append({'section': section, 'entry_key': key,
+                           'payload': names if isinstance(value, set) else value,
+                           'artist_names': sorted({key, *names})})
     for entry in result:
-        entry['sort_key'] = str(entry['payload'].get('label') or entry['entry_key']).casefold() if entry['section'] == 'sidebar_families' else entry['entry_key'].casefold()
-        if entry['section'] in {'family_to_artists', 'sidebar_families'}:
-            family = json.loads(entry['entry_key'])
-            entry['connection_keys'] = ['container:' + json.dumps(family[:3], ensure_ascii=False, separators=(',', ':'))]
-            entry['artist_names'] = [name for name in entry['artist_names'] if not _low_value(name)]
-        else:
-            entry['connection_keys'] = sorted({'low:' + _normalize_key(name) for name in entry['artist_names'] if _low_value(name)})
+        foreground_requests.give_way()
+        low_value_keys = sorted({_normalize_key(name) for name in entry['artist_names'] if _low_value(name)})
+        entry.update(low_value_keys=low_value_keys, sort_key=entry['entry_key'].casefold(),
+                     connection_keys=['low:' + key for key in low_value_keys])
     return result
 
 
@@ -137,17 +139,26 @@ def _holding_sql(columns, table, column, values, library_id, conditions=''):
           where library_id + 0 = {library_id}{conditions} and {column} @> array[wanted.value] offset 0) held"""
 
 
-def _entries_naming_sql(columns, table, sections=''):
+def _entries_naming_sql(columns, table):
     """Entries of library %s naming any of the names %s or holding any of the connection keys %s, each once
     (``_holding_sql``)."""
     searched = '(select {} from searched)'.format
     return f"""with searched as materialized (
           select %s::bigint as library_id, %s::text[] as names, %s::text[] as connections)
         select distinct on (section, entry_key) {columns} from (
-          {_holding_sql('*', table, 'artist_names', searched('names'), searched('library_id'), sections)}
+          {_holding_sql('*', table, 'artist_names', searched('names'), searched('library_id'))}
           union all
-          {_holding_sql('*', table, 'connection_keys', searched('connections'), searched('library_id'), sections)}
+          {_holding_sql('*', table, 'connection_keys', searched('connections'), searched('library_id'))}
         ) entry"""
+
+
+def _alias_names_sql(table):
+    """The names of each alias entry of library %s that holds any of the names %s (``_holding_sql``). The section is
+    tested without its btree too (``section || ''``): PostgreSQL 18 walks an index by its second column alone, and
+    each name then read every alias entry of the library."""
+    return f"""with searched as materialized (select %s::bigint as library_id, %s::text[] as names)
+        {_holding_sql('artist_names', table, 'artist_names', '(select names from searched)',
+                      '(select library_id from searched)', " and section || '' = 'canonical_to_aliases'")}"""
 
 
 def _upsert_entries(connection, library_id, entries, *, compatibility=False):
@@ -160,46 +171,103 @@ def _upsert_entries(connection, library_id, entries, *, compatibility=False):
         {'library_id': library_id, 'rows': _jsonb(entries)})
 
 
-_FACT_COLUMNS = ('album_id bigint', 'album_key text', 'source_rows jsonb', 'connection_keys text[]',
-                 'low_value_keys text[]', 'low_value_artists jsonb')
-_ENTRY_COLUMNS = ('section text', 'entry_key text', 'payload jsonb', 'sort_key text', 'artist_names text[]',
-                  'connection_keys text[]', 'low_value_keys text[]')
+# A full publication reads and writes its tables in pages of at most this many rows and characters. As one parameter,
+# the facts of a large library took one statement of 4 s, and requests beside it waited up to 1.4 s.
+_PAGE_ROWS = 500
+_PAGE_CHARACTERS = 256 * 1024
 
 
-def _diff_publication_sql(table, columns, key):
-    """One statement that makes the library's rows of ``table`` equal the desired rows (U6.3b): it deletes the
-    stored rows whose key is not desired and writes only the desired rows that differ from the stored ones.
-    Unchanged rows are filtered out before ``on conflict``, which would lock (and log) them even when an
-    update ``where`` refuses them."""
-    names = [column.split()[0] for column in columns]
-    compared = [name for name in names if name not in key]
-    same_key = ' and '.join(f'stored.{name}=desired.{name}' for name in key)
-    return f"""with desired as (
-          select * from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(columns)})),
-        removed as (
-          delete from {table} stored where stored.library_id=%(library_id)s
-            and not exists (select 1 from desired where {same_key})
-          returning 1),
-        written as (
-          insert into {table} (library_id,{','.join(names)})
-          select %(library_id)s,{','.join('desired.' + name for name in names)} from desired
-          where not exists (select 1 from {table} stored where stored.library_id=%(library_id)s and {same_key}
-            and ({','.join('stored.' + name for name in compared)})
-              is not distinct from ({','.join('desired.' + name for name in compared)}))
-          on conflict (library_id,{','.join(key)}) do update
-            set {','.join(f'{name}=excluded.{name}' for name in compared)}
-          returning 1)
-        select (select count(*) from removed) + (select count(*) from written) as changed"""
+def _json_pages(records):
+    """``records`` as JSON arrays, one per page. A record larger than a page is a page of its own."""
+    texts, characters = [], 0
+    for record in foreground_requests.giving_way(records):
+        text = json.dumps(record)
+        if texts and (len(texts) >= _PAGE_ROWS or characters + len(text) > _PAGE_CHARACTERS):
+            yield '[' + ','.join(texts) + ']'
+            texts, characters = [], 0
+        texts.append(text)
+        characters += len(text)
+    if texts:
+        yield '[' + ','.join(texts) + ']'
+
+
+def _delete_undesired_rows(connection, table, key, library_id, desired):
+    """Delete the library's stored rows whose key no record has; the stored keys are read by page, in key order.
+    Returns the row id of each stored row that stays, by key, for `_write_changed_rows_sql`.
+
+    A row is deleted at its row id, and only while it has an undesired key. One that moved since its page was read is
+    not there: when fewer rows than asked for are deleted, the page is deleted again by key."""
+    names = ','.join(name for name, _type in key)
+    unwanted = f"unnest({','.join(f'%({name})s::{kind}[]' for name, kind in key)}) as undesired({names})"
+    wanted = {tuple(record[name] for name, _type in key) for record in foreground_requests.giving_way(desired)}
+    undesired, kept = [], {}
+    for page in pages_by_key(connection, table, {'library_id': library_id}, key, _PAGE_ROWS, ('ctid',)):
+        foreground_requests.give_way()
+        for row in page:
+            row_key = tuple(row[name] for name, _type in key)
+            if row_key in wanted:
+                kept[row_key] = str(row['ctid'])
+            else:
+                undesired.append((str(row['ctid']), *row_key))
+    for start in range(0, len(undesired), _PAGE_ROWS):
+        row_ids, *columns = zip(*undesired[start:start + _PAGE_ROWS])
+        parameters = {'library_id': library_id, **{name: list(values) for (name, _type), values in zip(key, columns)}}
+        # `+ 0` and `is true` leave the row ids as the only way in: an index would read the library for every page.
+        deleted = connection.execute(f"""delete from {table} where ctid = any(%(row_ids)s::tid[])
+              and library_id + 0 = %(library_id)s and (({names}) in (select {names} from {unwanted})) is true""",
+            {**parameters, 'row_ids': list(row_ids)})
+        if deleted.rowcount < len(row_ids):
+            connection.execute(f"""delete from {table} where ctid = any(array(
+                  select (select stored.ctid from {table} stored where stored.library_id=%(library_id)s
+                    and {' and '.join(f'stored.{name}=undesired.{name}' for name, _type in key)})
+                  from {unwanted}))""", parameters)
+    return kept
+
+
+def _write_changed_rows_sql(table, columns, key):
+    """Write the rows of one page that differ from the stored ones (U6.3b). Unchanged rows are filtered out before
+    ``on conflict``, which would lock (and log) them even when an update ``where`` refuses them. The stored row is read
+    at its row id (``stored_at``): by its key, a table whose statistics are older than its rows was read whole for
+    every record. A row that moved is not there, and one with another key does not compare equal: both are written.
+    The library and the key are compared with the values, not in the subquery's ``where``, so no index is chosen."""
+    names = [name for name, _type in columns]
+    key_names = [name for name, _type in key]
+    compared = [name for name in names if name not in key_names]
+    return f"""insert into {table} (library_id,{','.join(names)})
+        select %(library_id)s,{','.join('desired.' + name for name in names)}
+        from jsonb_to_recordset(%(rows)s::jsonb) as desired({','.join(f'{name} {kind}' for name, kind in columns)},stored_at tid)
+        where (select (stored.library_id,{','.join('stored.' + name for name in names)})
+              is not distinct from (%(library_id)s,{','.join('desired.' + name for name in names)})
+            from {table} stored where stored.ctid=desired.stored_at) is not true
+        on conflict (library_id,{','.join(key_names)}) do update
+          set {','.join(f'{name}=excluded.{name}' for name in compared)}"""
+
+
+def _write_table_diff(connection, table, columns, key, library_id, records):
+    """Make the library's rows of ``table`` equal ``records``: delete the rows no record names, then write only the
+    records that differ from the stored rows, a page at a time in the caller's transaction."""
+    kept = _delete_undesired_rows(connection, table, key, library_id, records)
+    write = _write_changed_rows_sql(table, columns, key)
+    keyed = ((kept.get(tuple(record[name] for name, _type in key)), record) for record in records)
+    for rows in _json_pages(record if stored_at is None else {**record, 'stored_at': stored_at}
+                            for stored_at, record in keyed):
+        connection.execute(write, {'library_id': library_id, 'rows': rows})
+
+
+_FACT_KEY = (('album_id', 'bigint'),)
+_FACT_COLUMNS = (*_FACT_KEY, ('album_key', 'text'), ('source_rows', 'jsonb'), ('connection_keys', 'text[]'),
+                 ('low_value_keys', 'text[]'), ('low_value_artists', 'jsonb'))
+_ENTRY_KEY = (('section', 'text'), ('entry_key', 'text'))
+_ENTRY_COLUMNS = (*_ENTRY_KEY, ('payload', 'jsonb'), ('sort_key', 'text'), ('artist_names', 'text[]'),
+                  ('connection_keys', 'text[]'), ('low_value_keys', 'text[]'))
 
 
 def _write_facts_diff(connection, library_id, records):
-    connection.execute(_diff_publication_sql('library.local_relation_album_facts', _FACT_COLUMNS, ('album_id',)),
-                       {'library_id': library_id, 'rows': _jsonb(records)})
+    _write_table_diff(connection, 'library.local_relation_album_facts', _FACT_COLUMNS, _FACT_KEY, library_id, records)
 
 
 def _write_entries_diff(connection, library_id, entries, *, compatibility=False):
-    connection.execute(_diff_publication_sql(_entry_table(compatibility), _ENTRY_COLUMNS, ('section', 'entry_key')),
-                       {'library_id': library_id, 'rows': _jsonb(entries)})
+    _write_table_diff(connection, _entry_table(compatibility), _ENTRY_COLUMNS, _ENTRY_KEY, library_id, entries)
 
 
 def replace_scoped_relation_projection(connection, rows, views, *, metadata, relations_last_built=None):
@@ -214,8 +282,10 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
     ids = sorted({int(row['album_id']) for row in rows})
     keys = {row['id']: row['album_key'] for row in connection.execute(
         'select id,album_key from library.local_albums where library_id=%s and id=any(%s)', (library_id, ids)).fetchall()}
-    _write_facts_diff(connection, library_id, _fact_records(rows, keys))
-    _write_entries_diff(connection, library_id, _view_entries(serialize_relation_views(views)))
+    with persistence_stage('publication.facts'):
+        _write_facts_diff(connection, library_id, _fact_records(rows, keys))
+    with persistence_stage('publication.entries'):
+        _write_entries_diff(connection, library_id, _view_entries(serialize_relation_views(views)))
     connection.execute("""insert into library.local_relation_projection_state(library_id,builder_version,source_fingerprint,last_publication_xid)
         values (%s,%s,%s,pg_current_xact_id()) on conflict(library_id) do update
         set builder_version=excluded.builder_version,source_fingerprint=excluded.source_fingerprint,
@@ -223,14 +293,13 @@ def replace_scoped_relation_projection(connection, rows, views, *, metadata, rel
         (library_id, RELATION_PROJECTION_BUILDER_VERSION, metadata['source_fingerprint']))
 
     legacy_views = build_postgres_relation_views(rows, alias_policy=LEGACY_ALIAS_POLICY)
-    _write_entries_diff(connection, library_id, _view_entries(legacy_views), compatibility=True)
+    with persistence_stage('publication.entries'):
+        _write_entries_diff(connection, library_id, _view_entries(legacy_views), compatibility=True)
     stamp = float(relations_last_built or context.get('relations_last_built') or 0)
     from music_app.services import relation_projection_postgres as relations
-    from music_app.services.artist_family_postgres import replace_artist_family_projection_in_transaction
-    relations.replace_artist_search_projection_in_transaction(
-        connection, legacy_views, metadata=metadata, relations_last_built=stamp, legacy=True)
-    replace_artist_family_projection_in_transaction(
-        connection, legacy_views, relations_last_built=stamp, legacy=True)
+    with persistence_stage('publication.search_tables'):
+        relations.replace_artist_search_projection_in_transaction(
+            connection, legacy_views, metadata=metadata, relations_last_built=stamp, legacy=True)
     _store_compatibility_state(connection, library_id, metadata, stamp)
 
 
@@ -250,7 +319,7 @@ def _restore_low_value_counts(connection, library_id, views, keys):
     groups = defaultdict(Counter)
     for row in rows:
         groups[row['key']][row['name']] = int(row['count'])
-    for section in ('alias_to_canonical', 'canonical_to_aliases', 'folder_related'):
+    for section in _MAP_KEYS:
         views[section] = {name: value for name, value in views[section].items() if _normalize_key(name) not in keys}
     views['artists'] = [name for name in views['artists'] if _normalize_key(name) not in keys]
     views['artists_sidebar'] = [row for row in views['artists_sidebar'] if _normalize_key(row['artist']) not in keys]
@@ -262,43 +331,7 @@ def _restore_low_value_counts(connection, library_id, views, keys):
         views['artists_sidebar'].append({'artist': canonical, 'count': sum(counts.values())})
         views['canonical_to_aliases'][canonical] = sorted(counts, key=str.casefold)
         views['alias_to_canonical'].update({name: canonical for name in counts})
-    for section in ('family_to_artists', 'folder_related'):
-        views[section] = {
-            (canonical_names.get(_normalize_key(name), name) if section == 'folder_related' else name):
-            {canonical_names.get(_normalize_key(member), member) for member in members}
-            for name, members in views[section].items()
-        }
-    for row in views['sidebar_families']:
-        row['artists'] = sorted({canonical_names.get(_normalize_key(name), name) for name in row['artists']}, key=str.casefold)
-        row['count'] = len(row['artists'])
     return canonical_names
-
-
-def _refresh_low_value_family_references(connection, library_id, views, canonical_names, *, compatibility=False):
-    if not canonical_names:
-        return []
-    previous = connection.execute(f"""select section,entry_key,payload from {_entry_table(compatibility)}
-        where library_id=%s and section in ('family_to_artists','sidebar_families','folder_related')
-          and low_value_keys && %s::text[]""", (library_id, sorted(canonical_names))).fetchall()
-    related = {name: set() for name in canonical_names.values()}
-    changed = []
-    for row in previous:
-        section, key, payload = row['section'], row['entry_key'], row['payload']
-        members = payload['artists'] if section == 'sidebar_families' else payload
-        renamed = sorted({canonical_names.get(_normalize_key(name), name) for name in members}, key=str.casefold)
-        if section == 'family_to_artists':
-            for name in related:
-                if name in renamed:
-                    related[name].update(set(renamed) - {name})
-        if renamed != sorted(members, key=str.casefold):
-            changed.append(row)
-            if section == 'sidebar_families':
-                replacement = {**payload, 'artists': renamed, 'count': len(renamed)}
-                views[section] = [entry for entry in views[section] if entry['family'] != key] + [replacement]
-            else:
-                views[section][key] = set(renamed)
-    views['folder_related'].update({name: members for name, members in related.items() if members})
-    return changed
 
 
 def _artist_connection_keys(names):
@@ -308,11 +341,12 @@ def _artist_connection_keys(names):
 
 
 def _load_affected_component(connection, library_id, old, new, cancel_requested, *, include_compatibility=False):
-    """Coappearance supplies counts; only aliases and actual families propagate."""
+    """Coappearance supplies counts; only aliases propagate."""
     from music_app.services import relation_projection_postgres as relations
     names = _names([*old, *new])
     component = {row['album_id']: row for row in new}
     containers = {key for row in [*old, *new] for key in row['connection_keys'] if key.startswith('container:')}
+    changed_containers = frozenset(containers)
     searched = set()
     queried = None
     while True:
@@ -321,14 +355,11 @@ def _load_affected_component(connection, library_id, old, new, cancel_requested,
             # Last round read the entries of these names and containers and searched their keys: nothing is left.
             break
         queried = (set(names), set(containers))
-        # Removed alias/family edges need their surviving owners refreshed too.
-        searched_entries = (library_id, sorted(names), sorted(containers))
-        alias_sections = " and section in ('canonical_to_aliases','family_to_artists')"
-        previous = connection.execute(_entries_naming_sql(
-            'artist_names', _entry_table(False), alias_sections), searched_entries).fetchall()
+        # Removed alias edges need their surviving owners refreshed too.
+        previous = connection.execute(_alias_names_sql(_entry_table(False)), (library_id, sorted(names))).fetchall()
         if include_compatibility:
-            previous.extend(connection.execute(_entries_naming_sql(
-                'artist_names', _entry_table(True), alias_sections), searched_entries).fetchall())
+            previous.extend(connection.execute(
+                _alias_names_sql(_entry_table(True)), (library_id, sorted(names))).fetchall())
         names.update(name for entry in previous for name in entry['artist_names'])
         keys = _artist_connection_keys(names) | containers
         batch = keys - searched
@@ -352,13 +383,16 @@ def _load_affected_component(connection, library_id, old, new, cancel_requested,
                 [source for record in component.values() for source in record['source_rows']],
                 alias_policy=LEGACY_ALIAS_POLICY,
                 cooperate=(lambda: relations._cooperate_with_foreground(cancel_requested)) if cancel_requested is not None else None))
+        # A folder neighbour that comes or goes can decide how the others' names join: which single artist a
+        # collaboration belongs to, and the groups that already exist in its folder.
+        neighbours = _names(record for record in component.values()
+                            if changed_containers.intersection(record['connection_keys']))
         for policy_views in alias_views:
             for canonical, aliases in policy_views['canonical_to_aliases'].items():
-                if names.intersection([canonical, *aliases]):
+                if (names if len(aliases) < 2 else names | neighbours).intersection([canonical, *aliases]):
                     names.update([canonical, *aliases])
-            for members in policy_views['family_to_artists'].values():
-                if names.intersection(members):
-                    names.update(members)
+        names.update(neighbour for neighbour in views['alias_to_canonical'].keys() - names
+                     if any(could_be_alias_of(neighbour, name) for name in names))
         # Loading a soundtrack for A's count must not walk B's discography.
         target_keys = _artist_connection_keys(names)
         for record in component.values():
@@ -377,9 +411,6 @@ def _restrict_component_views(views, names):
     views['artists_sidebar'] = [entry for entry in views['artists_sidebar'] if entry['artist'] in canonical_names]
     views['alias_to_canonical'] = {name: canonical for name, canonical in views['alias_to_canonical'].items() if canonical in canonical_names}
     views['canonical_to_aliases'] = {name: aliases for name, aliases in views['canonical_to_aliases'].items() if name in canonical_names}
-    views['folder_related'] = {name: members for name, members in views['folder_related'].items() if name in canonical_names}
-    views['family_to_artists'] = {key: members for key, members in views['family_to_artists'].items() if canonical_names.intersection(members)}
-    views['sidebar_families'] = [entry for entry in views['sidebar_families'] if entry['family'] in views['family_to_artists']]
     return views
 
 
@@ -387,15 +418,17 @@ def published_aliases(connection, library_id, names):
     """The published alias-to-canonical entries of exactly `names`, read by key on `connection`."""
     if not names:
         return {}
-    # One name at a time by its whole primary key. The section comes as a joined value, not as a constant, so 0341's
-    # partial indexes, whose condition names it, cannot answer: a planner without statistics chose the folded one and
-    # read the whole alias section for each name. Matching the folded names as well made that index serve, but folded
-    # every name twice while the publication held the inventory lock and the next save waited for it.
-    rows = connection.execute("""select entry.entry_key,entry.payload from unnest(%(names)s::text[]) wanted(name)
-        cross join unnest(array['alias_to_canonical']) part(section)
-        cross join lateral (select entry_key,payload from library.local_relation_projection_entries
-          where library_id=%(library_id)s and section=part.section and entry_key=wanted.name limit 1) entry""",
-        {"library_id": library_id, "names": sorted(names)}).fetchall()
+    # The folded match changes nothing (a key's folding equals its own name's) but lets the 0341 folded index,
+    # which leads with library_id and section, narrow by key too: a planner without statistics picked it and
+    # scanned the whole alias section through it (the never-analysed save contract read every album's alias).
+    # Planned for its own names at every call (prepare=False): the plan the server keeps for a repeated statement
+    # knows neither how many names come nor which, and read 2,000 names twice as slowly.
+    rows = connection.execute("""select entry_key,payload from library.local_relation_projection_entries
+        where library_id=%(library_id)s and section='alias_to_canonical' and entry_key=any(%(names)s::text[])
+          and library.fold_search_accents(pg_catalog.regexp_replace(entry_key, '\\s+', ' ', 'g')) = any(array(
+            select library.fold_search_accents(pg_catalog.regexp_replace(name, '\\s+', ' ', 'g'))
+            from unnest(%(names)s::text[]) name))""",
+        {"library_id": library_id, "names": sorted(names)}, prepare=False).fetchall()
     return {row['entry_key']: row['payload'] for row in rows}
 
 
@@ -406,9 +439,11 @@ def _scan_journal_receipt(connection, library_id):
 
 
 def _relation_views_equal(left, right):
-    if not isinstance(left, dict) or not isinstance(right, dict) or left.keys() != right.keys():
+    if not isinstance(left, dict) or not isinstance(right, dict):
         return False
-    if left.keys() != (set(_LIST_KEYS) | set(_MAP_KEYS)):
+    left, right = ({section: value for section, value in views.items() if section not in _RETIRED_KEYS}
+                   for views in (left, right))
+    if not left.keys() == right.keys() == {*_LIST_KEYS, *_MAP_KEYS}:
         return False
     def members(values):
         if not isinstance(values, (list, tuple, set)) or not all(isinstance(value, str) for value in values):
@@ -418,15 +453,11 @@ def _relation_views_equal(left, right):
         # Preserve every field and duplicate; only unordered member collections move.
         if not all(isinstance(views[section], dict) for section in _MAP_KEYS):
             raise TypeError('Relation mappings must be objects')
-        for section in ('artists_sidebar', 'sidebar_families'):
-            if not isinstance(views[section], list) or not all(isinstance(row, dict) for row in views[section]):
-                raise TypeError('Relation sidebar rows must be objects')
-        result = {**views, 'artists': members(views['artists'])}
-        for section in ('family_to_artists', 'folder_related', 'canonical_to_aliases'):
-            result[section] = {key: members(values) for key, values in views[section].items()}
-        result['sidebar_families'] = [
-            {**row, 'artists': members(row['artists'])} for row in views['sidebar_families']]
-        return result
+        sidebar = views['artists_sidebar']
+        if not isinstance(sidebar, list) or not all(isinstance(row, dict) for row in sidebar):
+            raise TypeError('Relation sidebar rows must be objects')
+        return {**views, 'artists': members(views['artists']), 'canonical_to_aliases': {
+            key: members(values) for key, values in views['canonical_to_aliases'].items()}}
     try:
         return canonical(left) == canonical(right)
     except (AttributeError, KeyError, TypeError):
@@ -567,6 +598,10 @@ STRAY_RULE_CTES = """        ), paired_albums as materialized (
                     source_sizes.track_count > small_sizes.track_count
                     and stray_track.title_identity <> ''
                     and source_track.title_identity=stray_track.title_identity
+                    -- A separate file still carries its track number: the song is a copy
+                    -- at its own place on the album only; a missing number never matches.
+                    and source_track.track_number=stray_track.track_number
+                    and source_track.disc=stray_track.disc
                     and stray_track.duration_seconds > 0
                     and source_track.duration_seconds > 0
                     and abs(source_track.duration_seconds-stray_track.duration_seconds) <= 2
@@ -637,7 +672,7 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
         ), active_tracks as materialized (
           select tracks.id, tracks.album_id,
             library.duplicate_identity_text(tracks.title) as title_identity,
-            tracks.duration_seconds,
+            tracks.duration_seconds, tracks.track_number, coalesce(nullif(tracks.disc_number, 0), 1) as disc,
             row_number() over (
               partition by tracks.album_id
               order by coalesce(tracks.disc_number, 1),
@@ -685,6 +720,34 @@ def _refresh_stray_duplicate_ownership(connection, library_id, album_ids):
     return {int(row['id']) for row in rows}
 
 
+def separation_tracks_select(batch_ids: str, *, whole_journal: bool) -> str:
+    """The facts read's column of the batch's separation tracks (album_separation_postgres), as one JSON array;
+    null for a replay of the whole journal, which may name every album of the library and leaves separation to
+    the one-time regroup backfill."""
+    if whole_journal:
+        return "null::jsonb"
+    from music_app.services.album_separation_postgres import separation_tracks_sql
+    return f"(select coalesce(jsonb_agg(to_jsonb(tracks)), '[]'::jsonb) from ({separation_tracks_sql(batch_ids)}) tracks)"
+
+
+# The albums a write names by id, by key or by a file's path, each a keyed read. The paths' tracks are read by
+# key (a path names one file) and their library checked on those rows: a tracks.library_id predicate let the
+# planner, without statistics, AND in the library_id-prefixed index and walk the library even with no path given.
+_NAMED_ALBUMS = """with path_tracks as materialized (
+          select track.library_id, track.album_id from library.local_track_files files
+          cross join lateral (select keyed.library_id, keyed.album_id from library.local_tracks keyed
+            where keyed.id=files.track_id offset 0) track
+          where files.private_path=any(%(paths)s::text[]))
+        select id,album_key from library.local_albums
+        where library_id=%(library_id)s and id=any(%(album_ids)s::bigint[])
+        union select id,album_key from library.local_albums
+        where library_id=%(library_id)s and album_key=any(%(album_keys)s::text[])
+        union select albums.id,albums.album_key from path_tracks
+          cross join lateral (select keyed.id,keyed.album_key from library.local_albums keyed
+            where keyed.id=path_tracks.album_id offset 0) albums
+          where path_tracks.library_id=%(library_id)s"""
+
+
 def publish_affected_relation_projection(connection, *, album_ids=(), album_keys=(), track_paths=(), reason='structural_tag_edit', config=None, cancel_requested=None, expected_gallery_generation=None, prepare_compatibility=False, compatibility_preparer=None, keyed_only=False, replay_batch_albums=None, context=None):
     """``context`` is ``_CONTEXT`` as the caller read it in this transaction, under both publication locks."""
     from music_app.services import relation_projection_postgres as relations
@@ -715,6 +778,7 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
     ids = set(album_ids)
     keys = set(album_keys)
     legacy_views = None
+    whole_journal = False
     if replay_pending:
         # A batch of the journal by key; a library-wide replay (a marker, changed evidence) proves the whole of it.
         batch = replay_batch_albums and not (fingerprint_changed or prepare_compatibility)
@@ -728,7 +792,8 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
                                        (library_id,)).fetchall()
         ids.update(row['album_id'] for row in dirty)
         keys.update(key for row in dirty for key in row['album_keys'])
-        if fingerprint_changed or any(row['album_id'] < 0 for row in dirty) or prepare_compatibility:
+        whole_journal = bool(fingerprint_changed or any(row['album_id'] < 0 for row in dirty) or prepare_compatibility)
+        if whole_journal:
             if keyed_only:
                 # The reconciliation job replays by key only; proving the legacy contract is the backfill's.
                 raise relations.RelationReconciliationRequired(
@@ -776,30 +841,43 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
             ids.add(row['album_id'])
             keys.update(row['album_keys'])
     # One indexed lookup per kind of reference: an OR across them read every album of the library.
-    # The paths' tracks are read by key (a path names one file) and their library checked on those rows:
-    # a tracks.library_id predicate let the planner, without statistics, AND in the library_id-prefixed
-    # index and walk the library even with no path given.
-    current_albums =connection.execute("""with path_tracks as materialized (
-          select track.library_id, track.album_id from library.local_track_files files
-          cross join lateral (select keyed.library_id, keyed.album_id from library.local_tracks keyed
-            where keyed.id=files.track_id offset 0) track
-          where files.private_path=any(%(paths)s::text[]))
-        select id,album_key from library.local_albums
-        where library_id=%(library_id)s and id=any(%(album_ids)s::bigint[])
-        union select id,album_key from library.local_albums
-        where library_id=%(library_id)s and album_key=any(%(album_keys)s::text[])
-        union select albums.id,albums.album_key from path_tracks
-          cross join lateral (select keyed.id,keyed.album_key from library.local_albums keyed
-            where keyed.id=path_tracks.album_id offset 0) albums
-          where path_tracks.library_id=%(library_id)s
+    current_albums =connection.execute(_NAMED_ALBUMS + """
         union all select 0 as id, null as album_key where exists (
           select 1 from path_tracks where library_id=%(library_id)s and album_id is null)""",
         {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys), 'paths': sorted({variant for path in track_paths for variant in (str(path), str(Path(path)))})}).fetchall()
     ids.update(row['id'] for row in current_albums)
     ids.update(_refresh_stray_duplicate_ownership(connection, library_id, ids))
-    old = connection.execute("""select * from library.local_relation_album_facts
-        where library_id=%s and (album_id=any(%s::bigint[]) or album_key=any(%s::text[]))""",
-        (library_id, sorted(ids), sorted(keys))).fetchall()
+    from music_app.services.album_separation_postgres import matching_parameters, store_album_separation_parts
+    from music_app.services.copy_folder_links import COPY_LINK_CTES
+
+    # The copy links of these albums (copy_folder_links) are refreshed in this read, which they never change: the
+    # albums they relink are read with the rest, and named in the last row, whose facts are null. That row also
+    # carries the batch's tracks for its separation parts (0422), decided from the tracks alone. A replay of the
+    # whole journal (a library-wide marker, changed evidence) may name every album: it leaves separation to the
+    # one-time regroup backfill, so no read aggregates the library's tracks.
+    batch_ids = "array(select unnest(%(album_ids)s::bigint[]) union select id from copy_linked)"
+    separation_tracks = separation_tracks_select(batch_ids, whole_journal=whole_journal)
+    rows = connection.execute(f"""with {COPY_LINK_CTES}
+        select facts.*, null::bigint[] as copy_linked_ids, null::jsonb as separation_tracks
+        from library.local_relation_album_facts facts
+        where facts.library_id=%(library_id)s and (facts.album_key=any(%(album_keys)s::text[])
+          or facts.album_id=any({batch_ids}))
+        union all
+        select (null::library.local_relation_album_facts).*, array(select id from copy_linked), {separation_tracks}""",
+        {'library_id': library_id, 'album_ids': sorted(ids), 'album_keys': sorted(keys),
+         'copy_album_ids': sorted(album_id for album_id in ids if album_id and album_id > 0),
+         **matching_parameters(config)}).fetchall()
+    old = [{key: value for key, value in row.items() if key not in ('copy_linked_ids', 'separation_tracks')}
+           for row in rows if row['copy_linked_ids'] is None]
+    last = next(row for row in rows if row['copy_linked_ids'] is not None)
+    ids.update(last['copy_linked_ids'])
+    if last['separation_tracks'] is not None and (
+            changed := store_album_separation_parts(connection, library_id, last['separation_tracks'])):
+        # The albums whose parts changed, a part album its tracks were moved to included, are published with
+        # this batch: the journal rows the move wrote are consumed here, not left for another drain.
+        ids.update(row['id'] for row in connection.execute(
+            'select id from library.local_albums where library_id=%s and album_key=any(%s::text[])',
+            (library_id, list(changed))).fetchall())
     ids.update(row['album_id'] for row in old)
     keys.update(row['album_key'] for row in old)
     if not replay_pending:
@@ -871,10 +949,8 @@ def publish_affected_relation_projection(connection, *, album_ids=(), album_keys
                 alias_policy=LEGACY_ALIAS_POLICY,
             ), affected_names)
             _patch_entry_contract(connection, library_id, legacy_component, affected_names, compatibility=True)
-            _patch_family_links(connection, legacy_component, affected_names, stamp, legacy=True)
             _patch_search_rows(connection, legacy_component, affected_names, metadata, stamp, legacy=True)
-    with persistence_stage('relation_publication.family_and_search'):
-        _patch_family_links(connection, views, affected_names | set(views['folder_related']), stamp)
+    with persistence_stage('relation_publication.search'):
         _patch_search_rows(connection, views, affected_names, metadata, stamp)
     removals = defaultdict(list)
     for entry in previous_entries:
@@ -946,16 +1022,10 @@ def _publish_own_gallery_membership(connection, options):
             if context is None:
                 return
             library_id = context['library_id']
-            rows = connection.execute(
-                '''select albums.id, albums.album_key from library.local_albums albums
-                   where albums.library_id=%(library_id)s
-                     and (albums.id=any(%(ids)s::bigint[]) or albums.album_key=any(%(keys)s::text[])
-                          or albums.id in (select tracks.album_id from library.local_track_files files
-                                           join library.local_tracks tracks on tracks.id=files.track_id
-                                           where tracks.library_id=%(library_id)s
-                                             and files.private_path=any(%(paths)s::text[])))''',
-                {'library_id': library_id, 'ids': sorted(album_ids), 'keys': sorted(album_keys),
-                 'paths': track_paths}).fetchall()
+            # By key: one condition over all three made the planner read every album of the library.
+            rows = connection.execute(_NAMED_ALBUMS, {
+                'library_id': library_id, 'album_ids': sorted(album_ids), 'album_keys': sorted(album_keys),
+                'paths': track_paths}).fetchall()
             album_ids.update(int(row['id']) for row in rows)
             album_keys.update(str(row['album_key']) for row in rows if row['album_key'])
             # The keys these albums had before the write (a vacated album is gone from local_albums): its
@@ -1007,8 +1077,6 @@ def _patch_entry_contract(connection, library_id, views, affected_names, *, comp
           and entry.entry_key=any(array[doomed.entry_key])""",
         {'library_id': library_id, 'names': sorted(affected_names), 'connections': sorted(entry_connections)})
     _upsert_entries(connection, library_id, entries, compatibility=compatibility)
-    previous_entries.extend(_refresh_low_value_family_references(connection, library_id, views, canonical_low_names, compatibility=compatibility))
-    _upsert_entries(connection, library_id, _view_entries(views), compatibility=compatibility)
     return previous_entries, low_display_albums
 
 
@@ -1041,15 +1109,25 @@ def _compatibility_state(connection, library_id, *, context=None):
     return state
 
 
-def _store_compatibility_state(connection, library_id, metadata, relations_last_built):
-    connection.execute("""insert into library.local_relation_compatibility_state
+def _store_compatibility_state(connection, library_id, metadata, relations_last_built, *, gallery_context=False):
+    """Upsert the library's compatibility state; with ``gallery_context``, also return the gallery projection
+    context (gallery_projection_context) as it stands after the upsert, which changes no gallery row."""
+    from music_app.services.gallery_projection_postgres import GALLERY_PROJECTION_CONTEXT_SQL
+
+    returning = (f""" returning (select to_jsonb(context) from ({GALLERY_PROJECTION_CONTEXT_SQL}) context)
+        as gallery_context""" if gallery_context else "")
+    cursor = connection.execute("""insert into library.local_relation_compatibility_state
       (library_id,legacy_semantics,current_semantics,source_fingerprint,relations_last_built,last_publication_xid)
       values (%s,%s,%s,%s,%s,pg_current_xact_id())
       on conflict(library_id) do update set
         legacy_semantics=excluded.legacy_semantics,current_semantics=excluded.current_semantics,
         source_fingerprint=excluded.source_fingerprint,relations_last_built=excluded.relations_last_built,last_publication_xid=excluded.last_publication_xid,
-        pending_scan_receipt=NULL,pending_scan_xid=NULL""",
+        pending_scan_receipt=NULL,pending_scan_xid=NULL""" + returning,
       (library_id, LEGACY_ALIAS_POLICY, CURRENT_ALIAS_POLICY, metadata['source_fingerprint'], relations_last_built))
+    if not gallery_context:
+        return None
+    row = _first_row(cursor) if cursor is not None else None
+    return (row or {}).get('gallery_context') if isinstance(row, Mapping) else (row[0] if row else None)
 
 
 def _prepare_compatibility_in_transaction(connection, context, metadata, captured_legacy_views, *, cancel_requested=None, progress=None):
@@ -1080,14 +1158,10 @@ def _prepare_compatibility_in_transaction(connection, context, metadata, capture
     step('Writing compatibility evidence')
     connection.execute('delete from library.local_relation_compatibility_entries where library_id=%s', (library_id,))
     _upsert_entries(connection, library_id, _view_entries(legacy), compatibility=True)
-    from music_app.services import relation_projection_postgres as relations
-    from music_app.services.artist_family_postgres import replace_artist_family_projection_in_transaction
     stamp = float(context.get('relations_last_built') or 0)
     for views, legacy_policy in ((current, False), (legacy, True)):
         relations.replace_artist_search_projection_in_transaction(
             connection, views, metadata=metadata, relations_last_built=stamp, legacy=legacy_policy)
-        replace_artist_family_projection_in_transaction(
-            connection, views, relations_last_built=stamp, legacy=legacy_policy)
     _store_compatibility_state(connection, library_id, metadata, stamp)
 
 
@@ -1106,11 +1180,14 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
     metadata['status'] = 'ready'
     connection.execute('update library.local_relation_projection_state set source_fingerprint=%s,last_publication_xid=pg_current_xact_id() where library_id=%s',
                        (metadata['source_fingerprint'], library_id))
-    _store_compatibility_state(connection, library_id, metadata, result['relations_last_built'])
+    gallery_context = _store_compatibility_state(
+        connection, library_id, metadata, result['relations_last_built'], gallery_context=config is not None)
     bridge_started = perf_counter()
     # 0312: the relation views live only in their indexed rows. The library row keeps just the projection
     # marker, written when a replay changes it; a save that leaves it as it was never rewrites the row.
     if metadata != (context.get('metadata') or {}):
+        # Its gallery triggers may move the generation: the context is read again below.
+        gallery_context = None
         connection.execute("""update library.libraries set metadata=jsonb_set(metadata,
             '{scan_cache,relation_projection}',%(metadata)s::jsonb),updated_at=now() where id=%(library_id)s""",
             {'library_id': library_id, 'metadata': _jsonb(metadata)})
@@ -1123,7 +1200,7 @@ def _finish_publication(connection, context, metadata, result, *, reason, config
             gallery_membership_headers_behind,
         )
         # Read once: the checks below and the patch that follows share these headers.
-        membership = gallery_membership_baseline(connection)
+        membership = gallery_membership_baseline(connection, context=gallery_context)
         baseline_ready = gallery_membership_baseline_ready(
             connection, result['first_gallery_generation'], baseline=membership)
         # R3: the journal is never emptied ahead of the headers. A save leaves these albums journaled when a
@@ -1260,7 +1337,7 @@ def prepare_relation_compatibility(config, *, connect=None, cancel_requested=Non
     preparer = partial(_prepare_compatibility_in_transaction, cancel_requested=cancel_requested, progress=step)
     connector = connect or relations._connect
     with connector(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection, relations._cancel_active_connection_on_request(connection, cancel_requested):
-        connection.execute(relations.inventory_publication_advisory_lock_sql())
+        connection.execute(relations.inventory_publication_advisory_lock_sql(caller="relation_upgrade"))
         connection.execute(relations.relation_projection_advisory_lock_sql())
         context = _first_row(connection.execute(_CONTEXT))
         if not context or context.get('normalized_builder_version') != relations.RELATION_PROJECTION_BUILDER_VERSION:
@@ -1462,8 +1539,9 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
     # One connection; each batch commits its own transaction, which releases both locks before the next.
     with connector(config['ALBUM_HAVEN_APP_DATABASE_URL']) as connection, relations._cancel_active_connection_on_request(connection, cancel_requested):
         while True:
-            connection.execute(relations.inventory_publication_advisory_lock_sql())
+            connection.execute(relations.inventory_publication_advisory_lock_sql(caller="relation_replay"))
             connection.execute(relations.relation_projection_advisory_lock_sql())
+            held_from = perf_counter()  # every save waits for these two locks: the line below says how long
             # The journal's size rides on the context read: one statement per batch.
             context = _first_row(connection.execute(
                 'select context.*, (select count(*) from library.local_relation_dirty_albums dirty'
@@ -1483,8 +1561,9 @@ def ensure_pending_relation_projection_ready(config, *, connect=None, cancel_req
             replayed['batches'] += 1
             replayed['albums'] += processed
             remaining = pending - processed
-            logging.getLogger(__name__).info('Relation journal replay batch=%s albums=%s remaining=%s',
-                                             replayed['batches'], processed, remaining)
+            logging.getLogger(__name__).info('Relation journal replay batch=%s albums=%s remaining=%s held_ms=%.0f',
+                                             replayed['batches'], processed, remaining,
+                                             (perf_counter() - held_from) * 1000)
             if remaining <= 0:
                 # Albums journaled after this batch's count are the next drain's: their writers queue it.
                 if progress is not None:
@@ -1518,20 +1597,6 @@ def load_current_relation_state(config, *, connect=None):
             'relation_patch_revision': int(row.get('inventory_mutation_revision') or 0)}
 
 
-def _patch_family_links(connection, views, affected_names, stamp, *, legacy=False):
-    from music_app.services import artist_family_postgres as family
-    from music_app.services.library_inventory_postgres import local_inventory_identity_key
-    rows = family._projection_rows(views, relations_last_built=stamp,
-        relationship_source=family._LEGACY_RELATIONSHIP_SOURCE if legacy else family._RELATIONSHIP_SOURCE)
-    params = {'rows': _jsonb(rows), 'row_count': len(rows), 'relationship_source': family._LEGACY_RELATIONSHIP_SOURCE if legacy else family._RELATIONSHIP_SOURCE,
-              'affected_keys': sorted({local_inventory_identity_key(name) for name in affected_names})}
-    if rows:
-        count = _first_row(connection.execute(family._count_artist_family_projection_replacement_rows_sql(), params))
-        if int(count.get('replacement_row_count') or 0) != len(rows):
-            raise RuntimeError('Affected artist-family projection did not resolve every identity.')
-    connection.execute(family._replace_artist_family_projection_sql(legacy=legacy), params)
-
-
 def _patch_search_rows(connection, views, affected_names, metadata, stamp, *, legacy=False):
     from music_app.services import relation_projection_postgres as relations
     from music_app.services.library_inventory_postgres import local_inventory_identity_key
@@ -1558,8 +1623,7 @@ def apply_relation_view_patch(current, patch):
         retained = [value for value in current.get(section, [])
                     if str(value if member is None else value[member]) not in removed | replacement.keys()]
         result[section] = sorted([*retained, *replacement.values()],
-                                key=lambda value: (str(value.get('label') or value['family']).casefold(), value['family'])
-                                if section == 'sidebar_families' else (str(value if member is None else value[member]).casefold(),))
+                                key=lambda value: str(value if member is None else value[member]).casefold())
     for section in _MAP_KEYS:
         removed = set(removals.get(section, []))
         result[section] = {key: value for key, value in current.get(section, {}).items() if key not in removed}

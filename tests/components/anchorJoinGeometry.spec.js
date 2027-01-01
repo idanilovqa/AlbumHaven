@@ -36,11 +36,15 @@ const sectionMenuHtml = template('index.html')
 const sourcesMenuHtml = template('index.html')
   .match(/<div class="gallery-anchored-menu" id="gallery-sources-menu"[\s\S]*?<\/div>/)[0];
 
+const albumTypesMenuHtml = template('index.html')
+  .match(/<div class="gallery-anchored-menu" id="gallery-album-types-menu"[\s\S]*?\n {6}<\/div>/)[0];
+
 const SCRIPTS = [
   'js/button-component.js',
   'js/runtime/trigger-anchor.js',
   'js/runtime/account-menu.js',
   'js/runtime/gallery-main-components.js',
+  'js/runtime/gallery-album-types.js',
   'js/runtime/gallery-main-interactions.js',
   'js/runtime/status-ui-helpers.js',
   'js/runtime/browser-dialog-helpers.js',
@@ -79,8 +83,7 @@ async function mountApp(page, width) {
     <div id="tag-editor-modal"><form class="tag-editor-form" data-edit-tags-host></form></div>
     <div class="confirm-modal" id="app-form-modal" hidden>
       <div class="confirm-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="app-form-title">
-        <div class="app-form-header"><h3 class="confirm-modal-title" id="app-form-title"></h3><span data-app-form-close-host></span></div>
-        <div class="confirm-modal-text" id="app-form-description" hidden></div>
+        <div class="app-form-header"><div class="app-form-heading"><h3 class="confirm-modal-title" id="app-form-title"></h3><div class="confirm-modal-text" id="app-form-description" hidden></div></div><span data-app-form-close-host></span></div>
         <div id="app-form-content"></div>
         <p id="app-form-error" role="alert"></p>
         <div class="confirm-modal-actions">
@@ -100,7 +103,7 @@ async function mountApp(page, width) {
     window.usesMobilePageLayout = () => Number(window.innerWidth) <= 900;
     window.state = {
       status: {}, ui: {}, utility: {},
-      gallery: { mainState: { sources: {}, albumTypes: [], view: 'grid' } },
+      gallery: { mainState: { sources: {}, hiddenAlbumTypes: [], view: 'grid' } },
       view: { selected_artist: 'Harbor Lights', query: '', surface: { active: 'albums' } },
     };
     window.ensureGalleryMainState = () => window.state.gallery.mainState;
@@ -110,7 +113,7 @@ async function mountApp(page, width) {
     window.getGalleryFamilyContextKey = () => '';
   });
   for (const script of SCRIPTS) await page.addScriptTag({ path: path.join(staticRoot, script) });
-  await page.evaluate(({ sourcesMenu, sectionControl, sectionMenu, editTagsDropdown }) => {
+  await page.evaluate(({ sourcesMenu, albumTypesMenu, sectionControl, sectionMenu, editTagsDropdown }) => {
     const { renderActionButton } = window.ButtonComponent;
     const icon = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/></svg>';
     const toolbar = document.querySelector('[data-toolbar-right]');
@@ -135,13 +138,8 @@ async function mountApp(page, width) {
       title: 'Harbor Lights Family', albumTotal: '13 albums', bodyHtml: '<p>Harbor Lights</p>',
     });
     document.querySelector('[data-artist-family-panel]').id = 'artist-family-panel';
-    const albumTypes = document.createElement('div');
-    albumTypes.innerHTML = `<div class="gallery-anchored-menu" id="gallery-album-types-menu" data-anchored-surface="album-types" data-trigger-anchor-context="content" role="group" aria-label="Album types" hidden>
-      <span class="gallery-menu-title">Album types</span>
-      ${['Studio', 'EP', 'Live', 'Demo', 'Compilation', 'Single'].map(label => `<button class="gallery-type-choice" type="button" aria-pressed="true"><span aria-hidden="true">✓</span>${label}</button>`).join('')}
-      <div class="gallery-menu-divider"></div>
-      <button class="gallery-menu-action" type="button">Customize</button></div>`;
-    document.querySelector('#shell-main-surface').appendChild(albumTypes.firstElementChild);
+    // Without an album the menu has no type row: the shortest it gets, and the side line fades over a share of its height.
+    document.querySelector('#shell-main-surface').insertAdjacentHTML('beforeend', albumTypesMenu);
     // Problematic Files search field, as partials/search-input.html renders it with the filter action.
     document.querySelector('[data-problem-filter-host]').innerHTML = `<div class="search-input-wrap search-field">
       <div class="search-field-control ui-input-action">
@@ -160,7 +158,7 @@ async function mountApp(page, width) {
     document.getElementById('mobile-settings-actions').innerHTML = sectionControl;
     document.body.insertAdjacentHTML('beforeend', sectionMenu);
     document.querySelector('[data-edit-tags-host]').innerHTML = editTagsDropdown;
-  }, { sourcesMenu: sourcesMenuHtml, sectionControl: sectionControlHtml, sectionMenu: sectionMenuHtml,
+  }, { sourcesMenu: sourcesMenuHtml, albumTypesMenu: albumTypesMenuHtml, sectionControl: sectionControlHtml, sectionMenu: sectionMenuHtml,
     editTagsDropdown: editTagsDropdownHtml });
 }
 
@@ -169,7 +167,7 @@ async function mountApp(page, width) {
 async function openProblemFilter(page, { selected }) {
   await page.evaluate(({ selected }) => {
     document.getElementById('utility-modal').hidden = false;
-    window.getProblemReasonTypes = () => ['Album not found', 'Encoding problem', 'Missing cover art', 'Missing year'];
+    window.getProblemReasonTypes = () => ['Files missing', 'Encoding problem', 'Missing cover art', 'Missing year'];
     Object.assign(state.utility, { problematicFilesComplete: true, selectedProblemFilters: selected, problemDropdownOpen: true });
     renderProblemFilterControls({
       problemFilterButton: document.getElementById('utility-problem-filter-button'),
@@ -181,7 +179,7 @@ async function openProblemFilter(page, { selected }) {
 // Log History reuses the same field button as its "Period" anchor
 // (utility-renderers-and-actions.js) and opens the shared anchored app form.
 async function openLogHistoryPeriod(page) {
-  await openProblemFilter(page, { selected: ['Album not found'] });
+  await openProblemFilter(page, { selected: ['Files missing'] });
   await page.evaluate(() => {
     const button = document.getElementById('utility-problem-filter-button');
     const menu = document.getElementById('utility-problem-filter-menu');
@@ -227,7 +225,7 @@ const dropdowns = [
     anchor: '#gallery-sources-button', surface: '#gallery-sources-menu' },
   { name: 'PF filter', flush: ['right'], open: page => openProblemFilter(page, { selected: [] }),
     anchor: '#utility-problem-filter-button', surface: '#utility-problem-filter-menu' },
-  { name: 'PF filter with a selection', flush: ['right'], open: page => openProblemFilter(page, { selected: ['Album not found'] }),
+  { name: 'PF filter with a selection', flush: ['right'], open: page => openProblemFilter(page, { selected: ['Files missing'] }),
     anchor: '#utility-problem-filter-button', surface: '#utility-problem-filter-menu' },
   { name: 'Appearance sections', flush: ['right'], open: openAppearanceSections,
     anchor: '.mobile-settings-section-control', surface: '#mobile-settings-subsection-menu' },
@@ -294,7 +292,7 @@ for (const width of [1440, 390]) {
       });
     };
     const render = state => page.evaluate(({ open, selected }) => {
-      window.getProblemReasonTypes = () => ['Album not found', 'Encoding problem', 'Missing cover art', 'Missing year'];
+      window.getProblemReasonTypes = () => ['Files missing', 'Encoding problem', 'Missing cover art', 'Missing year'];
       Object.assign(window.state.utility, { problematicFilesComplete: true, selectedProblemFilters: selected, problemDropdownOpen: open });
       renderProblemFilterControls({
         problemFilterButton: document.getElementById('utility-problem-filter-button'),
@@ -303,8 +301,8 @@ for (const width of [1440, 390]) {
     }, state);
     await render({ open: false, selected: [] });
     const closed = await box();
-    for (const state of [{ open: true, selected: [] }, { open: true, selected: ['Album not found'] },
-      { open: false, selected: ['Album not found'] }]) {
+    for (const state of [{ open: true, selected: [] }, { open: true, selected: ['Files missing'] },
+      { open: false, selected: ['Files missing'] }]) {
       await render(state);
       expect(await box(), `icon position with ${JSON.stringify(state)}`).toEqual(closed);
     }

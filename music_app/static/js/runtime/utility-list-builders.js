@@ -181,6 +181,11 @@ function buildUtilitySectionHeading(title, id = '') {
   return `<h4 class="utility-section-heading"${id ? ` id="${escapeHtml(id)}"` : ''}><span class="utility-detail-section-title">${escapeHtml(title)}</span><span class="gallery-divider__line" aria-hidden="true"></span></h4>`;
 }
 
+// The same heading over a section that folds, its chevron left of the name (partials/section-heading.html, ui_section_fold).
+function buildUtilitySectionFold(title, contentHtml, { open = true } = {}) {
+  return `<details class="utility-section-fold"${open ? ' open' : ''}><summary class="utility-section-heading"><svg class="utility-section-fold__chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="m5 4 6 4-6 4z"/></svg><h4 class="utility-detail-section-title">${escapeHtml(title)}</h4><span class="gallery-divider__line" aria-hidden="true"></span></summary><div class="utility-section-fold__body">${contentHtml}</div></details>`;
+}
+
 // A subsection label under a section heading, in the gallery's release-type group style.
 function buildUtilitySubsectionLabel(title, id = '') {
   return `<h5 class="subsection-label"${id ? ` id="${escapeHtml(id)}"` : ''}><span>${escapeHtml(title)}</span></h5>`;
@@ -471,14 +476,29 @@ function buildMusicBrainzReleaseSearchUrl(album) {
   return `https://musicbrainz.org/search?query=${encodeURIComponent(query)}&type=release&method=indexed`;
 }
 
+// A detail's Discogs and MusicBrainz buttons, drawn once, in its header: each opens the page a finding of the
+// detail names (the album's release on MusicBrainz, the edition Discogs lists), else, with `search`, a search for the album.
+function buildDetailServiceLinksHtml(album, { search = false } = {}) {
+  const release = [album?.musicbrainz_edition_gaps, album?.musicbrainz_edition_mapping, album?.musicbrainz_copied_lengths,
+    album?.musicbrainz_tracks_to_combine, album?.musicbrainz_one_file].map((finding) => finding?.musicbrainz_url).find(Boolean);
+  const page = (service, href) => (href
+    ? ButtonComponent.renderExternalServiceLink({ service, variant: 'icon', subject: 'this edition', href }) : '');
+  return [
+    page('musicbrainz', release)
+      || (search ? ButtonComponent.renderActionButton({ ariaLabel: 'Find on MusicBrainz', title: 'Find on MusicBrainz', presentation: 'bare', className: 'ui-external-link--musicbrainz', iconClass: 'ui-external-link__icon', attributes: { 'data-open-musicbrainz-url': buildMusicBrainzReleaseSearchUrl(album) } }) : ''),
+    page('discogs', album?.musicbrainz_edition_missing?.discogs_url)
+      || (search ? ButtonComponent.renderActionButton({ ariaLabel: 'Find on Discogs', title: 'Find on Discogs', presentation: 'bare', className: 'ui-external-link--discogs', iconClass: 'ui-external-link__icon', attributes: { 'data-find-on-discogs': '1' } }) : ''),
+  ].join('');
+}
+
 function buildUtilityCollapsibleSection(sectionKey, title, contentHtml) {
   const collapsed = Boolean(state.utility.collapsedSections?.[sectionKey]);
   const cardClass = String(sectionKey || '').startsWith('rule-problem-ignore:') ? ' utility-detail-section-card' : '';
   return `
     <div class="utility-detail-section${cardClass} ${collapsed ? 'is-collapsed' : ''}">
       <button class="utility-section-toggle" type="button" data-utility-section-toggle="${escapeHtml(sectionKey)}" aria-expanded="${collapsed ? 'false' : 'true'}">
-        <span class="utility-detail-section-title">${escapeHtml(title)}</span>
         <span class="utility-section-chevron" aria-hidden="true">›</span>
+        <span class="utility-detail-section-title">${escapeHtml(title)}</span>
       </button>
       <div class="utility-section-content" ${collapsed ? 'hidden' : ''}>
         ${contentHtml}
@@ -487,7 +507,9 @@ function buildUtilityCollapsibleSection(sectionKey, title, contentHtml) {
   `;
 }
 
-function buildDetectedProblemsHtml(album) {
+// Problem labels sit under the entry's info block; sectionsHtml (its copies and album
+// folders) follows them, before Detected problems.
+function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '') {
   const albumMissing = String(album?.inventory_status || '').trim().toLowerCase() === 'missing';
   if (albumMissing) {
     const canRemove = Boolean(album?.allowed_actions?.['library.inventory.manage']);
@@ -496,16 +518,17 @@ function buildDetectedProblemsHtml(album) {
       <div class="utility-album-problem-list">
         <div class="utility-problem-level-heading"><span>ALBUM-LEVEL PROBLEMS</span></div>
         <div class="utility-album-problem-content">
-          ${buildAlertLabelHtml({ severity: 'error', message: 'Album not found' })}
+          ${buildAlertLabelHtml({ severity: 'error', message: 'Files missing' })}
         </div>
       </div>
+      ${sectionsHtml}
       ${buildMissingAlbumDetailsHtml({
         canRemove,
         albumKey: album.key,
+        canRescan: false,
         reason: album.missing_reason,
-        rescanMessage: typeof getMissingAlbumRescanResult === 'function' ? getMissingAlbumRescanResult(album.key)?.message : '',
-        rescanRunning: typeof isMissingAlbumRescanRunning === 'function' && isMissingAlbumRescanRunning(album.key),
       })}
+      ${musicBrainzHtml}
     `;
   }
   const rows = (Array.isArray(album?.track_problem_rows) ? album.track_problem_rows : []).map(row => ({ ...row }));
@@ -529,13 +552,15 @@ function buildDetectedProblemsHtml(album) {
     const matching = getIgnorableProblemRows(album).filter(row => normalizeProblemFilterReason(row.reason) === normalizeProblemFilterReason(item.reason));
     const keys = matching.map(row => String(row.row_key || '')).filter(Boolean);
     return buildAlertLabelHtml({
-      severity: 'error', message: item.reason === 'Missing year' ? 'Missing year' : item.display_reason || item.reason, interactive: true,
+      severity: musicBrainzLabelSeverity(item.reason), message: item.reason === 'Missing year' ? 'Missing year' : item.display_reason || item.reason, interactive: true,
       pressed: keys.length > 0 && keys.every(key => state.utility.problemExclusionSelections?.[key]),
       disabled: !keys.length,
       className: 'utility-problem-exclusion-pill',
       attributes: { 'data-album-problem-type': normalizeProblemFilterReason(item.reason), 'data-problem-exclusion-reason': item.reason },
     });
-  }).join('');
+  }).join('') + (album?.cover_not_found && albumRows.some(item => item.reason === 'Missing cover art')
+    ? buildAlertLabelHtml({ severity: 'info', message: 'Found no cover for the album', wrap: true }) : '')
+    + buildMusicBrainzLabelRowHtml(album, albumRows.map(item => item.reason));
   const tableRows = rows.map((row, rowIndex) => {
     const track = row.folderNeighbor
       ? { title: row.track_title, track_number: row.track_number, artist: row.album_title }
@@ -561,21 +586,23 @@ function buildDetectedProblemsHtml(album) {
               'data-problem-exclusion-reason': normalizeProblemFilterReason(reason), 'data-problem-exclusion-row-index': rowIndex },
           });
         }).join('')}</span>`,
-        suggested: suggestions.length ? `<span class="utility-suggestion-labels">${suggestions.map(proposal => buildAlertLabelHtml({
+        // What is wrong with a file nothing can be played from, in the server's own sentence.
+        suggested: (row.problem_sentence ? `<span class="utility-detail-meta" data-problem-sentence>${escapeHtml(row.problem_sentence)}</span>` : '') + (suggestions.length ? `<span class="utility-suggestion-labels">${suggestions.map(proposal => buildAlertLabelHtml({
           severity: 'info', message: formatProblemSuggestionLabel(proposal, {
             original: !showConverted && Boolean(repairFor(proposal.path, proposal.field)),
-          }), interactive: true,
+          }), wrap: true, interactive: true,
           pressed: Boolean(state.utility.proposalSelections?.[proposal.id]),
           disabled: !album.allowed_actions?.['library.files.edit_tags'] || Boolean(state.utility.proposalApplyBusy),
           className: 'utility-problem-suggestion', attributes: { 'data-problem-suggestion-id': proposal.id, 'data-label-intent': 'proposal' },
         })).join('')}</span>` : neighborSuggestions.length
           ? `<span class="utility-suggestion-labels">${neighborSuggestions.map(proposal => buildAlertLabelHtml({
-            severity: 'info', message: formatProblemSuggestionLabel(proposal),
+            severity: 'info', message: formatProblemSuggestionLabel(proposal), wrap: true,
           })).join('')}</span>`
-          : buildProblemCurrentValuesHtml(row.folderNeighbor ? row.current_values : (row.current_values || []).map(item => {
+          : !row.folderNeighbor && reasons.includes('Duplicate files') && buildDuplicateOtherCopiesHtml(album, row)
+          || buildProblemCurrentValuesHtml(row.folderNeighbor ? row.current_values : (row.current_values || []).map(item => {
             const repair = repairFor(row.path, item?.field);
             return repair && showConverted ? { ...item, value: `${repair.original} → ${repair.repaired}` } : item;
-          })),
+          }))),
       },
     };
   }).filter(Boolean);
@@ -595,6 +622,8 @@ function buildDetectedProblemsHtml(album) {
   const selected = Object.values(state.utility.proposalSelections || {}).some(Boolean);
   return `<div class="sr-only" data-problem-exclusion-status role="status" tabindex="-1"></div>
     <div class="utility-album-problem-labels">${albumProblems}</div>
+    ${sectionsHtml}
+    ${musicBrainzHtml}
     ${table ? `<h4 class="utility-detail-section-title">Detected problems</h4><div class="utility-detected-table">${table}</div>` : ''}
     ${albumProblems || tableRows.length || separateActions || getIgnoredRepairRowKeys().length ? `<div class="utility-detected-actions">
       ${separateActions}
@@ -603,10 +632,33 @@ function buildDetectedProblemsHtml(album) {
     </div>` : ''}`;
 }
 
-function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-review') {
+// A Duplicate files row names its song's other copies: the same disc, track number and title
+// in another copy of the Duplicate copies table, each a text link that opens that copy.
+function buildDuplicateOtherCopiesHtml(album, row, idPrefix = 'problematic-duplicate-review') {
   const copies = Array.isArray(album?.duplicate_copy_review) ? album.duplicate_copy_review : [];
+  const tracksOf = copy => (Array.isArray(copy?.tracks) ? copy.tracks : []);
+  const fileName = String(row?.filename || '');
+  const own = copies.flatMap(copy => tracksOf(copy).map(track => ({ copy, track })))
+    .find(({ track }) => (track.path && track.path === row?.path) || (!track.path && track.file_name === fileName));
+  if (!own || own.track.track_number == null) return '';
+  const songKey = track => [track.disc_number || 1, track.track_number, String(track.title || '').trim().toLocaleLowerCase()].join('|');
+  const key = songKey(own.track);
+  const links = copies.filter(copy => copy !== own.copy).flatMap(copy => tracksOf(copy)
+    .filter(track => track.track_number != null && songKey(track) === key)
+    .slice(0, 1)
+    .map(track => `<span class="duplicate-copy-link"><button class="ui-text-link" type="button" data-open-duplicate-copy="${escapeHtml(`${idPrefix}-${copies.indexOf(copy) + 1}`)}">Copy ${escapeHtml(copy.copy_number)}</button><span class="utility-detail-meta">${escapeHtml([copy.album_title || copy.folder_name, `${track.track_number}. ${track.title || track.file_name || ''}`].filter(Boolean).join(' · '))}</span></span>`));
+  return links.length ? `<span class="duplicate-copy-links" data-duplicate-other-copies>Same song in ${links.join('')}</span>` : '';
+}
+
+// `options` lists other folder sets in the same tables (an album's folders, for Combine): their copies, the
+// section title, each copy's label, whether a copy may be deleted, and actions above the tables.
+function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-review', {
+  copies: listed = album?.duplicate_copy_review, title = 'Duplicate copies',
+  labelOf = copy => `Copy ${copy.copy_number}`, deletable = true, actionsHtml = '',
+} = {}) {
+  const copies = Array.isArray(listed) ? listed : [];
   if (copies.length < 2) return '';
-  const canDelete = album?.allowed_actions?.['library.inventory.manage'] === true
+  const canDelete = deletable && album?.allowed_actions?.['library.inventory.manage'] === true
     && album?.allowed_actions?.['library.covers.delete'] === true;
   const lengthLabel = (seconds) => {
     if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return 'Unknown';
@@ -627,7 +679,7 @@ function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-r
     { key: 'mobile-technical', label: 'Technical / length', visibility: 'mobile' },
   ]);
   const content = copies.map((copy, copyIndex) => {
-    const copyLabel = `Copy ${copy.copy_number}`;
+    const copyLabel = labelOf(copy);
     const deleteButton = canDelete && copy.copy_ref
       ? ButtonComponent.renderActionButton({
         icon: 'delete',
@@ -687,11 +739,56 @@ function buildDuplicateCopyReviewHtml(album, idPrefix = 'problematic-duplicate-r
         ...(copy.copy_ref ? { 'data-copy-ref': copy.copy_ref } : {}),
       },
       summaryAttributes: { id },
-      summaryHtml: `<span class="duplicate-copy-review__summary"><span><strong>${escapeHtml(copyLabel)}</strong> · ${escapeHtml(copy.track_count)} ${copy.track_count === 1 ? 'track' : 'tracks'} · ${escapeHtml(lengthLabel(copy.total_duration_seconds))}</span>${meta(copy.folder_path || copy.folder_name || 'Unknown folder')}</span>${deleteButton}`,
+      summaryHtml: `<span class="duplicate-copy-review__summary"><span><strong>${escapeHtml(copyLabel)}</strong>${copy.album_title ? ` · ${escapeHtml(copy.album_title)}` : ''} · ${escapeHtml(copy.track_count)} ${copy.track_count === 1 ? 'track' : 'tracks'} · ${escapeHtml(lengthLabel(copy.total_duration_seconds))}</span>${meta(copy.folder_path || copy.folder_name || 'Unknown folder')}</span>${deleteButton}`,
       contentHtml: table,
     });
   }).join('');
-  return `<section class="utility-detail-section duplicate-copy-review"><h4 class="utility-detail-section-title">Duplicate copies</h4>${content}</section>`;
+  return `<section class="utility-detail-section duplicate-copy-review"><h4 class="utility-detail-section-title">${escapeHtml(title)}</h4>${actionsHtml}${content}</section>`;
+}
+
+// One album in several album folders lists each folder like a copy. Combine, above the tables, folds them to
+// one choosable row per folder; the chosen folder keeps the album and the others' music files move into it.
+// The albums of one edition list every one of their folders the same way, each with its disc, under
+// "Albums of this edition". The phone app moves no files, so it lists the folders without Combine.
+function buildAlbumFolderReviewHtml(album) {
+  const folders = Array.isArray(album?.folder_review) ? album.folder_review : [];
+  if (folders.length < 2) return '';
+  const albumKey = String(album?.key || '');
+  const editionReview = album?.folder_review_edition === true;
+  const title = editionReview ? 'Albums of this edition' : 'Album folders';
+  const movesFiles = !(typeof isAndroidShell === 'function' && isAndroidShell());
+  const combine = movesFiles && state.utility.albumCombine?.albumKey === albumKey ? state.utility.albumCombine : null;
+  const labelOf = folder => (editionReview && folder.disc_number
+    ? `Folder ${folder.copy_number} · Disc ${folder.disc_number}` : `Folder ${folder.copy_number}`);
+  const canCombine = album?.allowed_actions?.['library.files.move'] === true
+    && album?.allowed_actions?.['library.files.edit_tags'] === true;
+  const actions = (...buttons) => `<div class="utility-detected-actions">${buttons.join('')}</div>`;
+  if (!combine) {
+    return buildDuplicateCopyReviewHtml(album, 'problematic-folder-review', {
+      copies: folders, title, labelOf, deletable: false,
+      actionsHtml: movesFiles ? actions(ButtonComponent.renderButton({ label: 'Combine', variant: 'primary', disabled: !canCombine || Boolean(state.utility.albumCombinePending), attributes: { 'data-album-combine-start': '1' } })) : '',
+    });
+  }
+  const table = buildUtilityCompactTable({
+    id: 'problematic-folder-combine', ariaLabel: 'Choose the folder to keep',
+    headers: 'visible', density: 'compact', frame: 'outline', overflow: 'none', selection: 'single',
+    columns: 'minmax(0,1fr)', columnsConfig: [{ key: 'folder', label: 'Choose the folder to keep' }],
+    rows: folders.map(folder => {
+      const ref = String(folder.copy_ref || '');
+      const count = Number(folder.track_count || 0);
+      return { key: ref || String(folder.copy_number), ariaSelected: Boolean(ref) && combine.keepRef === ref, cells: {
+        folder: buildCompactDataTableChoice({
+          name: 'album-combine-keep', value: ref, checked: Boolean(ref) && combine.keepRef === ref,
+          ariaLabel: `Keep ${labelOf(folder)}`, attributes: { 'data-album-combine-keep': ref },
+          labelHtml: `<span><strong>${escapeHtml(labelOf(folder))}</strong> · ${escapeHtml(count)} ${count === 1 ? 'track' : 'tracks'}</span><span class="duplicate-copy-review__meta">${escapeHtml(folder.folder_path || folder.folder_name || 'Unknown folder')}</span>`,
+        }),
+      } };
+    }),
+  });
+  return `<section class="utility-detail-section duplicate-copy-review" data-album-combine><h4 class="utility-detail-section-title">${escapeHtml(title)}</h4>${actions(
+    ButtonComponent.renderButton({ label: 'Combine into this folder', variant: 'primary', disabled: !combine.keepRef || Boolean(state.utility.albumCombinePending), attributes: { 'data-album-combine-confirm': '1' } }),
+    ButtonComponent.renderButton({ label: 'Cancel', variant: 'secondary', attributes: { 'data-album-combine-cancel': '1' } }),
+  )}${table}</section>`;
 }
 
 // Open In File Explorer for the selected entry (an album, or a CUE sheet without album).
@@ -756,12 +853,7 @@ function buildProblematicAlbumDetail(album) {
     deferPreview: true,
   });
   return `
-    <div class="utility-detail-header">
-      <div class="utility-detail-cover">${cover}</div>
-      <div class="utility-detail-summary">
-        <h3 class="utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">${escapeHtml(displayName)}</button></h3>
-        <div class="utility-detail-meta">${escapeHtml(displayArtist)}</div>
-        <div class="utility-detail-meta">Year: ${escapeHtml(album.year ?? 'Unknown')}</div>
+    ${buildUtilityAlbumDetailHeaderHtml({ cover, title: displayName, artist: displayArtist, year: album.year, meta: `
         <div class="utility-detail-meta">Tracks: ${Array.isArray(album.tracks) ? album.tracks.length : 0}</div>
         ${album.edition ? `<div class="utility-detail-meta">Edition: ${escapeHtml(album.edition)}</div>` : ''}
         <div class="utility-detail-meta">File types: ${escapeHtml(fileTypeText)}</div>
@@ -770,24 +862,44 @@ function buildProblematicAlbumDetail(album) {
           <button class="utility-repair-toggle ${showRepairedDisplay ? 'is-active' : ''}" type="button" data-toggle-problematic-display-repair="1" aria-pressed="${showRepairedDisplay ? 'true' : 'false'}">
             ${showRepairedDisplay ? 'Displaying: converted tags' : 'Displaying: original tags'}
           </button>
-        ` : ''}
-      </div>
-      <div class="utility-detail-header-actions">
+        ` : ''}`, actions: `
         <div class="utility-detail-service-actions">
-          ${ButtonComponent.renderActionButton({ ariaLabel: 'Find on Discogs', title: 'Find on Discogs', presentation: 'bare', className: 'ui-external-link--discogs', iconClass: 'ui-external-link__icon', attributes: { 'data-find-on-discogs': '1' } })}
-          ${ButtonComponent.renderActionButton({ ariaLabel: 'Find on MusicBrainz', title: 'Find on MusicBrainz', presentation: 'bare', className: 'ui-external-link--musicbrainz', iconClass: 'ui-external-link__icon', attributes: { 'data-open-musicbrainz-url': buildMusicBrainzReleaseSearchUrl(album) } })}
+          ${buildDetailServiceLinksHtml(album, { search: true })}
         </div>
         <div class="utility-detail-context-actions">
           ${buildProblematicOpenFolderButtonHtml(!album.allowed_actions?.['library.files.open_location'])}
           ${hasCoverProblemReason ? ButtonComponent.renderActionButton({ ariaLabel: 'Fetch cover', title: 'Fetch cover', icon: 'cover', presentation: 'bare', className: 'album-details-header__action', disabled: !album.allowed_actions?.['library.covers.fetch'], attributes: { 'data-fetch-problematic-cover': '1' } }) : ''}
           ${ButtonComponent.renderActionButton({ ariaLabel: 'Edit Tags', title: 'Edit Tags', presentation: 'bare', className: 'track-modal-edit-tags album-details-header__action', iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit', disabled: !album.allowed_actions?.['library.files.edit_tags'], attributes: { 'data-open-tag-editor': '1' } })}
-        </div>
-      </div>
-    </div>
+        </div>` })}
     ${moveActionsHtml ? buildUtilityCollapsibleSection('moves', 'Move Album', moveActionsHtml) : ''}
-    ${buildDetectedProblemsHtml(album)}
-    ${buildDuplicateCopyReviewHtml(album)}
+    ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album, { beside: true }),
+    buildDuplicateCopyReviewHtml(album) + buildAlbumFolderReviewHtml(album))}
+    ${buildMatchedAlbumLinkHtml(album)}
+    ${album.musicbrainz_correction ? buildMusicBrainzCorrectionHtml(album) : ''}
   `;
+}
+
+// The header every album detail of Problematic Files starts with: the cover, the album's name as the link that opens
+// Album Details, its artist and its year. `meta` holds the detail's further lines, `actions` its header buttons.
+function buildUtilityAlbumDetailHeaderHtml({ cover, title, artist, year, meta = '', actions = '' }) {
+  return `<div class="utility-detail-header">
+      <div class="utility-detail-cover">${cover}</div>
+      <div class="utility-detail-summary">
+        <h3 class="utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">${escapeHtml(title)}</button></h3>
+        <div class="utility-detail-meta">${escapeHtml(artist)}</div>
+        <div class="utility-detail-meta">Year: ${escapeHtml(year ?? 'Unknown')}</div>
+        ${meta}
+      </div>
+      ${actions ? `<div class="utility-detail-header-actions">${actions}</div>` : ''}
+    </div>`;
+}
+
+// The album a detail's name opens in Album Details: an item listed by a MusicBrainz label or a correction alone is
+// no album of the list's own, so it opens by its album's key.
+function problematicAlbumDetailsTarget(item) {
+  const albumKey = String(item?.musicbrainz_album_key || item?.musicbrainz_correction?.album_key || '');
+  const listedByKey = albumKey && (isMusicBrainzAlbumProblem(item) || item?.entity_kind === 'musicbrainz_correction');
+  return listedByKey ? { album_key: albumKey, key: albumKey, title: item.name || '', preview_only: true, tracks: [] } : item;
 }
 
 function getSelectedProblematicAlbum() {
@@ -1011,6 +1123,7 @@ async function openPlayerTrackAlbum(track, modalOptions = {}) {
     if (response.ok && payload?.ok && payload.album) {
       // A track that changed meanwhile opens nothing rather than the previous album.
       if (String(state.player.current?.path || '') !== path) return false;
+      if (typeof applyArtistLabels === 'function') applyArtistLabels(payload.artist_labels);
       openTrackModal(payload.album, modalOptions);
       return true;
     }
@@ -1565,14 +1678,6 @@ function enrichFinalizedAlbumsWithOptimisticModalTracks(finalizedAlbums, optimis
   });
 }
 
-function compareAlbumsWithinGalleryGroup(left, right) {
-  const yearCompare = Number(left?.year ?? 9999) - Number(right?.year ?? 9999);
-  if (yearCompare) return yearCompare;
-  const nameCompare = String(left?.name || '').localeCompare(String(right?.name || ''), undefined, { sensitivity: 'base' });
-  if (nameCompare) return nameCompare;
-  return String(left?.edition || '').localeCompare(String(right?.edition || ''), undefined, { sensitivity: 'base' });
-}
-
 function groupAlbumsForCurrentView(albums) {
   const buckets = new Map();
   (albums || []).forEach((album) => {
@@ -1954,12 +2059,6 @@ function synchronizeCurrentViewAlbumIndex() {
 // never lays them again (the overlay itself commits through here; FTC-TAGS-043's reload recursion).
 const UPDATED_ALBUMS_COMMIT_OPTIONS = Object.freeze({ trackSidebarReveal: false, overlayPendingTagEdits: false });
 
-// The selected artist's own albums: those it is not only featured on.
-function countOwnAlbums(groups) {
-  return (groups || []).flatMap((group) => group?.albums || [])
-    .filter((album) => album && album.artist_relationship !== 'featured').length;
-}
-
 function trackCreditsArtist(track, artist) {
   // The edited value: a track's ``artists`` list is the one before the save.
   return String(track?.artist || '').trim().toLocaleLowerCase() === String(artist || '').trim().toLocaleLowerCase();
@@ -1974,11 +2073,6 @@ function albumStillCreditsArtist(album, artist, tagEdits) {
 
 function countGroupAlbums(groups) {
   return (groups || []).reduce((sum, group) => sum + (group?.albums || []).length, 0);
-}
-
-function albumCreditsArtistThroughout(album, artist) {
-  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
-  return tracks.length > 0 && tracks.every((track) => trackCreditsArtist(track, artist));
 }
 
 // Removes from ``groups`` the albums with a track credited to ``artist`` and returns them; emptied groups go too.
@@ -2134,9 +2228,9 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
         (artist) => artist !== selectedArtist,
         false,
       );
-    // Some of the artist's album went to another Album Artist and stays in its folder: whether the folder now
-    // makes that artist family is the server's folder rule, which the page cannot read. The page stays as it
-    // is while the save is written and draws the server's answer once (owner, 11-29).
+    // Some of the artist's album went to another Album Artist: whether that name is another spelling of this
+    // artist, whose albums this page shows, is the server's answer. The page stays as it is while the save is
+    // written and draws that answer once (owner, 11-29).
     const selectedKey = selectedArtist.toLocaleLowerCase();
     const albumArtistKeys = new Set(candidates.map((album) => String(album?.album_artist || '').trim().toLocaleLowerCase()));
     const editsAlbumArtist = Object.values(options.tagEdits || {}).some((edit) => edit && 'album_artist' in edit);
@@ -2147,18 +2241,14 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     // As the server builds the page, an album one of whose tracks credits the artist is on its page, under
     // Featured On; the family lists only the albums the page does not.
     const featuredFromFamily = takeAlbumsCreditingArtist(allFamilyGroups, selectedArtist);
-    // The artist lost its last own album while tracks of the edit are still credited to it (only featured now).
-    const lostOwnAlbums = hasMountedRoleGroups && featuredFromFamily.length > 0
-      && countOwnAlbums(state.view.primary_artist_groups) > 0 && countOwnAlbums(primaryGroups) === 0;
-    if (lostOwnAlbums) {
-      if (featuredFromFamily.some((album) => albumCreditsArtistThroughout(album, selectedArtist))) {
-        // Still a family member through an album it is credited on throughout: only the server knows the family.
-        return candidates;
-      }
-      // As the server builds it (owner, 11-29): with no own album and none credited throughout, the artist is in
-      // no family; it keeps its page with the albums its tracks are still credited on.
-      allFamilyGroups.length = 0;
-    }
+    // An edit makes nobody family: an album that goes to an artist outside the family leaves this page.
+    const familyArtistKeys = new Set([
+      ...(Array.isArray(state.view.related_artists) ? state.view.related_artists : []),
+      ...((hasMountedRoleGroups ? state.view.family_artist_groups : state.view.artist_groups) || [])
+        .map((group) => group.artist),
+    ].map((artist) => String(artist || '').trim().toLocaleLowerCase()));
+    const isFamilyArtist = (artist) => familyArtistKeys.has(String(artist || '').trim().toLocaleLowerCase());
+    allFamilyGroups.splice(0, allFamilyGroups.length, ...allFamilyGroups.filter((group) => isFamilyArtist(group.artist)));
     if (featuredFromFamily.length) {
       const featured = featuredFromFamily.map((album) => ({ ...album, artist_relationship: 'featured' }));
       const own = primaryGroups.find((group) => String(group?.artist || '') === selectedArtist);
@@ -2180,14 +2270,14 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     const nextFamilyArtists = [
       ...allFamilyGroups.map((group) => String(group.artist || '').trim()),
       ...featuredFromFamily.map((album) => String(album?.album_artist || '').trim()),
-    ].filter((artist) => artist && artist !== selectedArtist);
-    // An artist whose mounted family group this edit emptied (an undone credit move) is no longer family.
+    ].filter((artist) => artist !== selectedArtist && isFamilyArtist(artist));
+    // The page lists only the family's artists it shows albums of.
     const emptiedFamilyArtists = new Set(
       ((hasMountedRoleGroups ? state.view.family_artist_groups : state.view.artist_groups) || [])
         .map((group) => String(group.artist || '').trim())
         .filter((artist) => artist && artist !== selectedArtist && !nextFamilyArtists.includes(artist)),
     );
-    const allFamilyArtists = lostOwnAlbums ? [] : Array.from(new Set([
+    const allFamilyArtists = Array.from(new Set([
       ...(Array.isArray(state.view.related_artists) ? state.view.related_artists : [])
         .filter((artist) => !emptiedFamilyArtists.has(String(artist || '').trim())),
       ...nextFamilyArtists,
@@ -2387,9 +2477,13 @@ async function settleProblematicSaveTaskMutation(taskId, { reconcileSelection = 
     const restoreOwnedScroll = () => {
       if (retainedContent && !retainedContent.isConnected && 'isConnected' in retainedContent) return;
       if (retainedContent) {
+        // The line under the last row while more pages load goes away again: its height holds no place.
+        const loadingLine = list.querySelector?.('[data-problematic-list-footer]');
+        const loadingLineHeight = loadingLine
+          ? Math.max(0, retainedContent.offsetTop - loadingLine.offsetTop) : 0;
         const naturalScrollHeight = Math.max(
           0,
-          Number(list.scrollHeight || 0) - retainedContentHeight,
+          Number(list.scrollHeight || 0) - retainedContentHeight - loadingLineHeight,
         );
         retainedContentHeight = Math.max(0, targetScrollHeight - naturalScrollHeight);
         retainedContent.style.flex = `0 0 ${retainedContentHeight}px`;
@@ -2810,19 +2904,17 @@ async function watchSaveTask(taskId, context = {}) {
         // refetch below still runs and corrects the cards.
         if ((completionMessage || unsaved) && !completionAnnounced) {
           completionAnnounced = true;
-          const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
-            .map((warning) => String(warning || '').trim())
-            .filter(Boolean);
-          const hasCompletionWarning = completionWarnings.length > 0;
-          if (unsaved) showRepairAlert([unsaved.message, ...completionWarnings].join(' '), 'warning', null, unsaved.options);
-          else showRepairAlert(
-            [completionMessage, ...completionWarnings].join(' '),
-            hasCompletionWarning ? 'warning' : 'success',
-            hasCompletionWarning ? 8000 : 2000,
-            {
-              title: hasCompletionWarning ? 'Tags saved with warning' : 'Tags updated',
-            },
-          );
+          if (unsaved) {
+            const completionWarnings = (Array.isArray(data.warnings) ? data.warnings : [])
+              .map((warning) => String(warning || '').trim())
+              .filter(Boolean);
+            showRepairAlert([unsaved.message, ...completionWarnings].join(' '), 'warning', null, unsaved.options);
+          } else {
+            const completion = buildTagEditCompletionAlert(context.tagEditAlert, data);
+            showRepairAlert(completion.message, completion.severity,
+              completion.severity === 'warning' ? 8000 : 2000, { title: completion.title });
+          }
+          if (context.musicBrainzUnlinked) announceMusicBrainzLookup('album');
         }
         viewRequestIdAtCompletion ??= latestViewRequestId();
         const committedInventoryMutationRevision = Number(data.inventory_mutation_revision);
@@ -2909,7 +3001,28 @@ async function watchSaveTask(taskId, context = {}) {
           structuralTagEditRequiresMountedGalleryChildReplacement
           && !finalizedAlbumsCoverOriginalMembership
         );
+        // A save that left a chosen file unsaved is drawn from the server's answer alone. The save's revision is
+        // committed before the gallery lists a new album, so an answer that shows one of the save's albums must
+        // show each of them the page showed; until then the page keeps what it drew and asks again.
+        const namesSameAlbum = (left, right) => {
+          const rightAliases = getAlbumRuntimeIdentityAliases(right);
+          return Array.from(getAlbumRuntimeIdentityAliases(left)).some((alias) => rightAliases.has(alias))
+            || albumsShareLogicalReleaseIdentity(left, right);
+        };
+        const savedAlbumsShown = finalizedAlbums.filter((saved) => (
+          preRefreshVisibleAlbums.some((visible) => namesSameAlbum(visible, saved))
+        ));
+        const answerListsTheSavedAlbumsItShows = (responseData) => {
+          if (!structuralPartialMembershipRequiresCanonicalRefresh) return true;
+          const answered = [
+            responseData?.primary_artist_groups, responseData?.family_artist_groups, responseData?.artist_groups,
+          ].flatMap((groups) => (Array.isArray(groups) ? groups : []))
+            .flatMap((group) => (Array.isArray(group?.albums) ? group.albums : []));
+          const listed = savedAlbumsShown.filter((saved) => answered.some((entry) => namesSameAlbum(entry, saved)));
+          return !listed.length || listed.length === savedAlbumsShown.length;
+        };
         let modalUpdatedAlbums = finalizedAlbums;
+        let modalAlbumsOnPage = false;
         let viewRefreshed = destinationViewReconciled;
         let viewReconciledLocally = false;
         const currentViewContainsAffectedAlbum = () => {
@@ -2995,6 +3108,7 @@ async function watchSaveTask(taskId, context = {}) {
                   shouldApplyResponse: responseData => (
                     !mutationWasSuperseded()
                     && responseContainsCommittedInventoryMutation(responseData)
+                    && answerListsTheSavedAlbumsItShows(responseData)
                   ),
                 },
               ));
@@ -3039,6 +3153,7 @@ async function watchSaveTask(taskId, context = {}) {
               }
               if (viewRefreshed && originalAlbum && !modalUpdatedAlbums.length) {
                 modalUpdatedAlbums = collectVisibleAlbumsUnique();
+                modalAlbumsOnPage = true;
               }
             } catch (refreshError) {
               console.warn('[AlbumHaven][SaveTask] Saved tags, but failed to refresh the view.', refreshError);
@@ -3116,6 +3231,7 @@ async function watchSaveTask(taskId, context = {}) {
             originalAlbum,
             modalUpdatedAlbums,
             {
+              albumsOnPage: modalAlbumsOnPage,
               patchVisibleState: !viewRefreshed,
               preserveHydratedModalAfterCanonicalSave: (
                 viewRefreshed
@@ -3164,6 +3280,7 @@ async function watchSaveTask(taskId, context = {}) {
                     originalAlbum,
                     modalUpdatedAlbums,
                     {
+                      albumsOnPage: true,
                       patchVisibleState: !viewRefreshed,
                       preserveHydratedModalAfterCanonicalSave: true,
                     },
@@ -3372,6 +3489,8 @@ function completeTagEditMergeDestination(candidate) {
   return candidate;
 }
 
+// ``albumsOnPage``: the save named no albums, so these are all the page's. The saved one may have left the page (it
+// went to an artist outside the family): then none of them stands for it, and Album Details keeps what it shows.
 function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options = {}) {
   const trackModal = document.getElementById('track-modal');
   const modalOpen = Boolean(trackModal && !trackModal.hidden);
@@ -3392,7 +3511,7 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
     ].map((alias) => String(alias || '').trim()).filter(Boolean));
     const sourceAliasOwner = candidates.find((candidate) => (
       albumsShareLogicalReleaseIdentity(candidate, originalAlbum)
-    )) || candidates[0];
+    )) || (options.albumsOnPage ? null : candidates[0]);
     cacheTagEditCandidateAlbums(candidates, sourceAliasOwner, aliases, {
       tagEditMutationClaim: options.tagEditMutationClaim || null,
     });
@@ -3425,7 +3544,9 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
   const updatedAlbum = remainingSourceAlbum
     || updatedCurrentAlbum
     || getUpdatedAlbumForTrackPaths(candidates, originalPaths)
-    || candidates[0];
+    || (options.albumsOnPage
+      ? candidates.find((candidate) => albumsShareLogicalReleaseIdentity(candidate, currentAlbum))
+      : candidates[0]);
   if (!updatedAlbum) return;
   const failedSaveModalAlbum = preserveHydratedModalAfterFailedSave(
     updatedAlbum,
@@ -3471,8 +3592,8 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
 }
 
 // `coverFields`: the change was a cover save, which never changes the album. The open release keeps its identity,
-// tracks, release tabs and second artbox and takes only the saved cover fields (owner 2026-12-11, Dragonland -
-// Holy War: rebuilding the releases from the save's answer dropped the second artbox and closed Album Details).
+// tracks, release tabs and second artbox and takes only the saved cover fields (rebuilding the releases from the
+// save's answer dropped the second artbox and closed Album Details).
 function updateTrackModalIfStillShowingAlbum(originalAlbum, updatedAlbums, options = {}) {
   const modalOpen = !document.getElementById('track-modal')?.hidden;
   if (!modalOpen) return;
@@ -3581,6 +3702,15 @@ function applyRepairResultToProblematicFiles(originalAlbum, updatedAlbum) {
 function normalizeProblemFilterReason(reason) {
   const normalized = String(reason || '').trim();
   if (normalized === 'Inconsistent year' || normalized.startsWith('Year mismatch')) return 'Year mismatch';
+  // Retired names (a filter saved under one still finds the label that replaced it).
+  if (normalized === 'MBID: No matching edition') return 'MBID: Edition missing on MusicBrainz';
+  if (normalized === 'Album not found') return 'Files missing';
+  if (normalized === 'MusicBrainz has no info') return 'MBID: Album not found';
+  if (normalized === 'MusicBrainz: artist undecided') return 'MBID: Artist undecided';
+  // The two labels "Broken Files" replaced.
+  if (normalized === 'Empty audio file' || normalized === 'Damaged audio file') return 'Broken Files';
+  // Retired: the app rating wins over a file's rating tag, so a filter for it is dropped.
+  if (normalized === 'File rating mismatch') return '';
   return normalized.startsWith('Incomplete track order:')
     ? 'Incomplete track order'
     : normalized;
@@ -3630,8 +3760,20 @@ function getCommittedProblematicList(name, sources) {
   return list;
 }
 
+// Albums listed only for a MusicBrainz correction page in beside the list (musicbrainz-corrections.js).
+// Without them the source is one shared empty array, so the committed lists stay cached.
+const NO_PROBLEMATIC_CORRECTION_ITEMS = Object.freeze([]);
+function problematicCorrectionItems() {
+  return typeof musicBrainzCorrectionListItems === 'function'
+    ? musicBrainzCorrectionListItems() : NO_PROBLEMATIC_CORRECTION_ITEMS;
+}
+
 function getProblematicBaseList() {
-  return getCommittedProblematicList('base', [state.utility.problematicFiles, state.utility.problematicArtistItems]);
+  return getCommittedProblematicList('base', [
+    state.utility.problematicFiles,
+    state.utility.problematicArtistItems,
+    problematicCorrectionItems(),
+  ]);
 }
 
 function getAllProblematicList() {
@@ -3639,6 +3781,7 @@ function getAllProblematicList() {
     state.utility.problematicFiles,
     state.utility.problematicArtistItems,
     state.utility.problematicServerSearchItems,
+    problematicCorrectionItems(),
   ]);
 }
 
@@ -3693,22 +3836,30 @@ function getProblemReasonTypes() {
     list.reasonTypes = Array.from(reasons).sort((a, b) => a.localeCompare(b));
   }
   const current = list.reasonTypes;
+  let types;
   if (state.utility.problematicFilesComplete === true) {
     state.utility.completeProblemReasonTypes = Array.from(new Set([
       ...(state.utility.completeProblemReasonTypes || []),
       ...current,
     ])).sort((a, b) => a.localeCompare(b));
-    return state.utility.completeProblemReasonTypes;
+    types = state.utility.completeProblemReasonTypes;
+  } else {
+    types = Array.from(new Set([...(state.utility.completeProblemReasonTypes || []), ...current]))
+      .sort((a, b) => a.localeCompare(b));
   }
-  return Array.from(new Set([...(state.utility.completeProblemReasonTypes || []), ...current]))
-    .sort((a, b) => a.localeCompare(b));
+  // Albums needing a MusicBrainz correction load only through this filter.
+  const correction = Number(state.utility.musicBrainzCorrectionAlbumCount) > 0 && typeof MUSICBRAINZ_DATA_CORRECTION_LABEL === 'string'
+    ? normalizeProblemFilterReason(MUSICBRAINZ_DATA_CORRECTION_LABEL) : '';
+  return correction && !types.includes(correction) ? [...types, correction].sort((a, b) => a.localeCompare(b)) : types;
 }
 
 function albumMatchesProblemFilters(album, selectedFilters = state.utility.selectedProblemFilters || []) {
-  const selected = Array.isArray(selectedFilters) ? selectedFilters : [];
+  const selected = (Array.isArray(selectedFilters) ? selectedFilters : [])
+    .map((reason) => normalizeProblemFilterReason(reason))
+    .filter(Boolean);
   if (!selected.length) return true;
   const reasons = new Set(getAlbumProblemFilterReasons(album));
-  return selected.some((reason) => reasons.has(normalizeProblemFilterReason(reason)));
+  return selected.some((reason) => reasons.has(reason));
 }
 
 function getAlbumProblemFilterSortIndex(album) {
@@ -3721,24 +3872,55 @@ function getAlbumProblemFilterSortIndex(album) {
 
 const renderedProblemFilterOptions = new WeakMap();
 
-function renderProblemFilterControls(els) {
-  const reasonTypes = getProblemReasonTypes();
-  const selected = state.utility.selectedProblemFilters || [];
+// An option of a utility search box's filter menu; `counted`: with room for its number at the end.
+function buildUtilityFilterOptionHtml({ attribute, value, label, counted = false }) {
+  return `<button class="utility-problem-filter-option" type="button" ${attribute}="${escapeHtml(value)}" role="option" aria-selected="false">
+    <span class="utility-problem-filter-check" aria-hidden="true"></span>
+    <span class="utility-problem-filter-label">${escapeHtml(label)}</span>${counted ? '<span class="utility-problem-filter-count"></span>' : ''}
+  </button>`;
+}
+
+// Marked in place, an option keeps its place and the focus.
+function markUtilityFilterOption(option, picked) {
+  if ((option.getAttribute('aria-selected') === 'true') === picked) return;
+  option.classList.toggle('is-selected', picked);
+  option.setAttribute('aria-selected', String(picked));
+  option.querySelector('.utility-problem-filter-check').innerHTML = picked
+    ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>' : '';
+}
+
+// The arrow keys, Home and End over a filter menu's options, from its button or an option.
+function focusUtilityFilterOption(options, { key, target }) {
+  const current = options.indexOf(target);
+  const next = key === 'Home' ? 0 : key === 'End' ? options.length - 1
+    : current < 0 ? (key === 'ArrowUp' ? options.length - 1 : 0)
+      : (current + (key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+  options[next]?.focus();
+}
+
+// `own`: another tab's filter in the same button and menu, as `{ options, selected, title }` of option names; its
+// tab hears a pick (the click handler asks the open tab).
+function renderProblemFilterControls(els, own = null) {
+  const reasonTypes = own ? own.options : getProblemReasonTypes();
+  const selected = own ? own.selected : state.utility.selectedProblemFilters || [];
   const selectedSet = new Set(selected);
-  const completeReasonTypesAvailable = state.utility.problematicFilesComplete === true
+  const completeReasonTypesAvailable = Boolean(own) || state.utility.problematicFilesComplete === true
     || Boolean((state.utility.completeProblemReasonTypes || []).length);
+  // A picked type stays offered after its last row leaves (a resolved Retry), so it can be cleared.
+  const options = completeReasonTypesAvailable
+    ? Array.from(new Set([...reasonTypes, ...selected])).sort((a, b) => a.localeCompare(b)) : [];
   if (!completeReasonTypesAvailable) state.utility.problemDropdownOpen = false;
 
   if (els.problemFilterButton) {
     const countSuffix = selected.length ? ` (${selected.length})` : '';
     els.problemFilterButton.setAttribute('aria-label', `Filters${countSuffix}`);
-    els.problemFilterButton.setAttribute('title', `Filter by problem type${countSuffix}`);
+    els.problemFilterButton.setAttribute('title', `${own?.title || 'Filter by problem type'}${countSuffix}`);
     els.problemFilterButton.classList.toggle('is-active', Boolean(selected.length));
     // The ActionButton indicator dot, in its error tone (data-indicator-tone in the template), says some types are on.
     els.problemFilterButton.setAttribute('data-indicator', selected.length ? 'dot' : 'none');
     els.problemFilterButton.setAttribute('aria-expanded', state.utility.problemDropdownOpen ? 'true' : 'false');
     els.problemFilterButton.hidden = false;
-    els.problemFilterButton.disabled = !completeReasonTypesAvailable || !reasonTypes.length;
+    els.problemFilterButton.disabled = !options.length;
   }
 
   if (els.problemFilterMenu) {
@@ -3746,12 +3928,11 @@ function renderProblemFilterControls(els) {
     if (state.utility.problemDropdownOpen && typeof syncTriggerAnchor === 'function') {
       if (typeof activateTriggerSurface === 'function') activateTriggerSurface(els.problemFilterMenu, () => {
         state.utility.problemDropdownOpen = false;
-        renderProblemFilterControls(els);
+        renderProblemFilterControls(els, own);
       });
       syncTriggerAnchor(els.problemFilterMenu, els.problemFilterButton);
     }
     else if (typeof clearTriggerAnchor === 'function') clearTriggerAnchor(els.problemFilterMenu);
-    const options = completeReasonTypesAvailable ? reasonTypes : [];
     const optionsKey = JSON.stringify([completeReasonTypesAvailable, options]);
     // List refreshes and picks re-render the controls while the menu is open: the options are rebuilt
     // only when the reasons change, keeping the menu's scroll position either way, and a pick
@@ -3759,12 +3940,7 @@ function renderProblemFilterControls(els) {
     if (renderedProblemFilterOptions.get(els.problemFilterMenu) !== optionsKey) {
       const scrollTop = els.problemFilterMenu.querySelector?.('.trigger-anchor-scroll')?.scrollTop || 0;
       const optionsHtml = options.length
-        ? options.map((reason) => `
-          <button class="utility-problem-filter-option" type="button" data-problem-filter-value="${escapeHtml(reason)}" role="option" aria-selected="false">
-            <span class="utility-problem-filter-check" aria-hidden="true"></span>
-            <span class="utility-problem-filter-label">${escapeHtml(reason)}</span>
-          </button>
-        `).join('')
+        ? options.map((reason) => buildUtilityFilterOptionHtml({ attribute: 'data-problem-filter-value', value: reason, label: reason })).join('')
         : completeReasonTypesAvailable ? '<div class="utility-problem-filter-empty">No problem types found.</div>' : '';
       els.problemFilterMenu.innerHTML = `<div class="trigger-anchor-scroll">${optionsHtml}</div>`;
       const scroller = els.problemFilterMenu.querySelector?.('.trigger-anchor-scroll');
@@ -3772,13 +3948,7 @@ function renderProblemFilterControls(els) {
       renderedProblemFilterOptions.set(els.problemFilterMenu, optionsKey);
     }
     (els.problemFilterMenu.querySelectorAll?.('[data-problem-filter-value]') || []).forEach((option) => {
-      const picked = selectedSet.has(option.getAttribute('data-problem-filter-value'));
-      if ((option.getAttribute('aria-selected') === 'true') === picked) return;
-      option.classList.toggle('is-selected', picked);
-      option.setAttribute('aria-selected', String(picked));
-      option.querySelector('.utility-problem-filter-check').innerHTML = picked
-        ? '<svg viewBox="0 0 16 16"><path d="M3.5 8.5 6.5 11.5 12.5 4.5"/></svg>'
-        : '';
+      markUtilityFilterOption(option, selectedSet.has(option.getAttribute('data-problem-filter-value')));
     });
   }
 }
@@ -3813,7 +3983,10 @@ function getFilteredProblematicAlbums() {
   if (serverKey && !settled && state.utility.problematicServerSearchPendingQuery === serverKey) return [];
   const list = settled ? getAllProblematicList() : getProblematicBaseList();
   const selectedFilters = state.utility.selectedProblemFilters || [];
-  if (!query && !selectedFilters.length) return list.items;
+  // Correction-only rows (paged in through their filter) stay hidden once it is cleared.
+  const hidesCorrectionRows = Number(state.utility.musicBrainzCorrectionAlbumCount) > 0
+    && typeof musicBrainzCorrectionRowsWanted === 'function' && !musicBrainzCorrectionRowsWanted(selectedFilters);
+  if (!query && !selectedFilters.length && !hidesCorrectionRows) return list.items;
   // A view is filtered once per committed list, query and selected problem types.
   const viewKey = JSON.stringify([query, selectedFilters]);
   if (list.filtered?.key !== viewKey) {
@@ -3825,6 +3998,7 @@ function getFilteredProblematicAlbums() {
 function filterProblematicAlbums(items, query) {
   const filtered = items.filter((album) => {
     if (!albumMatchesProblemFilters(album)) return false;
+    if (typeof isMusicBrainzCorrectionRowShown === 'function' && !isMusicBrainzCorrectionRowShown(album)) return false;
     if (!query) return true;
     const repairRows = Array.isArray(album.repair_preview_rows) ? album.repair_preview_rows : [];
     const trackTitles = Array.isArray(album.tracks) ? album.tracks.map((track) => String(track.title || '')) : [];
@@ -4192,7 +4366,7 @@ function isFoobarMissingProblem(item) {
   return item?.entity_kind === 'foobar_missing';
 }
 
-// A CUE sheet whose audio file has no album is listed on its own (owner, 2026-12-11): its entry names the sheet
+// A CUE sheet whose audio file has no album is listed on its own: its entry names the sheet
 // file and the problem, and has no album to open, edit or play.
 function isCueSheetProblem(item) {
   return item?.entity_kind === 'cue_sheet';
@@ -4208,8 +4382,7 @@ function buildCueSheetProblemDetail(item) {
     item.cue_title ? `Title: ${item.cue_title}` : '',
     trackCount ? `${trackCount} track${trackCount === 1 ? '' : 's'}` : '',
   ].filter(Boolean);
-  // Its folder reaches path readers only (owner, 2026-12-11: "put path to the cue sheet, so user can open it ... for
-  // owners only"; "The path should be the path to the folder, not to the file"), and opens only where this client
+  // Its path is the sheet's folder, not the file; it reaches path readers only and opens only where this client
   // may open one. Its Path row and problem label sit where an album's do.
   const folders = Array.isArray(item.open_directory_paths) ? item.open_directory_paths : [];
   const canOpenFolder = Boolean(item.allowed_actions?.['library.files.open_location']) && folders.length > 0;
@@ -4230,6 +4403,45 @@ function buildCueSheetProblemDetail(item) {
     <p class="utility-detail-meta" data-cue-sheet-problem-message>${escapeHtml(item.problem_message || '')}</p>`;
 }
 
+// "MBID: Missing relationship": Discogs lists an artist as a member of a band and MusicBrainz relates the two in no
+// way. The entry is the pair: both artists with their pages on either side, and where the link can be added.
+function isMissingRelationshipProblem(item) {
+  return item?.entity_kind === 'musicbrainz_relationship';
+}
+
+function buildMissingRelationshipProblemDetail(item) {
+  const { band = {}, member = {}, former = false } = item.relationship || {};
+  const bandName = String(band.name || '').trim() || 'Unknown band';
+  const memberName = String(member.name || '').trim() || 'Unknown artist';
+  const pages = [['band', 'Band', bandName, band], ['member', former ? 'Former member' : 'Member', memberName, member]];
+  const link = (service, subject, href) => ButtonComponent.renderExternalServiceLink({ service, subject, href });
+  const table = buildUtilityCompactTable({
+    id: 'problematic-missing-relationship', ariaLabel: 'The band and its member',
+    columns: 'minmax(96px,.6fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr)',
+    columnsConfig: [{ key: 'role', label: 'Role' }, { key: 'name', label: 'Artist' },
+      { key: 'musicbrainz', label: 'MusicBrainz' }, { key: 'discogs', label: 'Discogs' }],
+    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
+    rows: pages.map(([key, role, name, artist]) => ({ key, cells: {
+      role: escapeHtml(role), name: escapeHtml(name),
+      musicbrainz: link('musicbrainz', name, artist.musicbrainz_url),
+      discogs: link('discogs', name, artist.discogs_url),
+    } })),
+  });
+  const edit = band.musicbrainz_url
+    ? ButtonComponent.renderTextLink({ href: `${band.musicbrainz_url}/edit`, label: `Edit ${bandName} on MusicBrainz` }) : '';
+  return `<div class="utility-detail-header" data-missing-relationship-problem="${escapeHtml(item.key)}">
+      <div class="utility-detail-cover">${buildAlbumArtboxHtml({ state: 'missing', label: `Artist ${bandName}` })}</div>
+      <div class="utility-detail-summary">
+        <h3 class="utility-detail-title">${escapeHtml(bandName)}</h3>
+        <div class="utility-detail-meta">${escapeHtml(`${former ? 'Former member' : 'Member'}: ${memberName}`)}</div>
+      </div>
+    </div>
+    <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: String(item.problem_reasons?.[0] || '') })}</div>
+    <p class="utility-detail-meta">${escapeHtml(`Discogs lists ${memberName} as a ${former ? 'former member' : 'member'} of ${bandName}. MusicBrainz has no relationship between the two.`)}</p>
+    <div class="utility-detected-table">${table}</div>
+    ${edit ? `<p class="utility-detail-meta">To add it: ${edit}, then add ${escapeHtml(memberName)} under Relationships as a member, with the Discogs page as the source.</p>` : ''}`;
+}
+
 function readMusicBrainzArtistMbid(value) {
   const trimmed = String(value || '').trim();
   const urlMatch = trimmed.match(/^https:\/\/musicbrainz\.org\/artist\/([0-9a-f-]{36})\/?$/i);
@@ -4247,10 +4459,18 @@ function getMusicBrainzArtistProblemView(detail = {}) {
   return 'provider';
 }
 
+// A match its albums' release credits made: matched, yet still to confirm.
+function hasMusicBrainzUnconfirmedCurrentMatch(detail = {}) {
+  return getMusicBrainzArtistProblemView(detail) === 'multiple' && detail.match_state === 'matched'
+    && Boolean(detail.artist_mbid);
+}
+
 function getMusicBrainzArtistProblemIdentityRows(detail = {}) {
   const view = getMusicBrainzArtistProblemView(detail);
   const candidates = Array.isArray(detail.candidates) ? detail.candidates : [];
-  if (view !== 'conflict' || !detail.artist_mbid) return candidates.map((candidate) => ({ ...candidate, role: 'candidate' }));
+  if ((view !== 'conflict' && !hasMusicBrainzUnconfirmedCurrentMatch(detail)) || !detail.artist_mbid) {
+    return candidates.map((candidate) => ({ ...candidate, role: 'candidate' }));
+  }
   const current = {
     artist_mbid: detail.artist_mbid,
     canonical_name: detail.canonical_name || detail.local_artist_name,
@@ -4280,49 +4500,75 @@ function formatMusicBrainzNextRetry(value) {
   return formatMusicBrainzAttemptTime(value);
 }
 
-function buildMusicBrainzExternalLinkHtml(url, label, { disabled = false, className = '' } = {}) {
+// A field's button that opens the MusicBrainz page of what is typed: it keeps its place, switched off, while the
+// field names no page. A link to a known page is ButtonComponent.renderExternalServiceLink instead.
+function buildMusicBrainzExternalLinkHtml(url, label, {
+  disabled = false, className = '', title = 'Open artist page', disabledTitle = 'Enter a valid artist URL or MBID first',
+} = {}) {
   return ButtonComponent.renderActionButton({
     ariaLabel: label,
-    title: disabled ? 'Enter a valid artist URL or MBID first' : 'Open artist page',
-    icon: 'external',
+    title: disabled ? disabledTitle : title,
+    // The service's badge, as the header's Find on MusicBrainz button draws it; never the generic external icon.
     presentation: 'bare',
-    className,
+    className: `${className} ui-external-link--musicbrainz`.trim(),
+    iconClass: 'ui-external-link__icon',
     disabled,
     attributes: { 'data-open-musicbrainz-url': disabled ? '' : url },
   });
 }
 
-function buildMusicBrainzIdentityTableHtml(detail, ui) {
-  const view = getMusicBrainzArtistProblemView(detail);
-  const rows = getMusicBrainzArtistProblemIdentityRows(detail);
+// The shared identity table (X4: name, details and MBID each on their own line). It draws
+// only the rows and selection it is given. A row: mbid, name, prefix, facts, evidence, url.
+// mobile: CompactDataTable's narrow mode ('stack' keeps the evidence and link on a phone).
+function buildMusicBrainzIdentityTableHtml({
+  rows, selectedMbid, ariaLabel, targetLabel, emptyHtml = '', mobile = 'preserve', inputName = 'musicbrainz-artist-identity',
+  id = 'musicbrainz-artist-identities', linkTitle = 'Open artist page',
+}) {
   const tableRows = rows.map((row) => {
-    const selected = ui.selectedMbid === row.artist_mbid;
-    const prefix = row.role === 'current' ? 'Currently assigned: ' : row.role === 'suggested' ? 'Suggested: ' : '';
-    const facts = [row.country, row.artist_kind, row.disambiguation].filter(Boolean).join(' · ');
-    const name = `${prefix}${row.canonical_name || 'Unknown artist'}`;
+    const selected = selectedMbid === row.mbid;
+    const name = `${row.prefix || ''}${row.name}`;
     return {
-      key: row.artist_mbid,
+      key: row.mbid,
       ariaSelected: selected,
       className: selected ? 'is-selected' : '',
       cells: {
-        target: `<label class="musicbrainz-identity-choice"><input class="musicbrainz-identity-radio" type="radio" name="musicbrainz-artist-identity" value="${escapeHtml(row.artist_mbid)}" data-musicbrainz-select-identity="${escapeHtml(row.artist_mbid)}"${selected ? ' checked' : ''} aria-label="Select ${escapeHtml(name)}"><span class="musicbrainz-identity-copy"><span class="musicbrainz-identity-line"><strong>${escapeHtml(name)}</strong>${facts ? `<small>${escapeHtml(facts)}</small>` : ''}</span><span class="musicbrainz-identity-mbid">${escapeHtml(row.artist_mbid)}</span></span></label>`,
-        reason: `<span class="musicbrainz-identity-evidence">${escapeHtml(row.evidence_summary || 'Name only')}</span>`,
-        action: buildMusicBrainzExternalLinkHtml(row.musicbrainz_url, `Open ${row.canonical_name || 'artist'} on MusicBrainz`),
+        target: `<label class="musicbrainz-identity-choice"><input class="musicbrainz-identity-radio" type="radio" name="${escapeHtml(inputName)}" value="${escapeHtml(row.mbid)}" data-musicbrainz-select-identity="${escapeHtml(row.mbid)}"${selected ? ' checked' : ''} aria-label="Select ${escapeHtml(name)}"><span class="musicbrainz-identity-copy"><span class="musicbrainz-identity-line"><strong>${escapeHtml(name)}</strong>${row.facts ? `<small>${escapeHtml(row.facts)}</small>` : ''}</span><span class="musicbrainz-identity-mbid">${escapeHtml(row.mbid)}</span></span></label>`,
+        reason: `<span class="musicbrainz-identity-evidence">${escapeHtml(row.evidence || '')}</span>`,
+        // The service's badge link; a row without a valid page shows none.
+        action: ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: row.name, href: row.url, title: linkTitle }),
       },
     };
   });
   return buildUtilityCompactTable({
-    id: 'musicbrainz-artist-identities',
-    ariaLabel: view === 'conflict' ? 'MusicBrainz identity comparison' : 'MusicBrainz artist candidates',
+    id,
+    ariaLabel,
     columns: 'minmax(220px,1.4fr) minmax(160px,1fr) 44px',
     actionTrackWidth: '44px',
     columnsConfig: [
-      { key: 'target', label: view === 'conflict' ? 'Artist identity / MBID' : 'Candidate artist / MBID' },
+      { key: 'target', label: targetLabel },
       { key: 'reason', label: 'Local evidence' },
       { key: 'action', label: 'Actions', action: true, header: 'screen-reader' },
     ],
-    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'preserve', frame: 'outline',
+    headers: 'visible', density: 'compact', overflow: 'local', mobile, frame: 'outline',
     selection: 'single', rows: tableRows,
+    emptyHtml,
+  });
+}
+
+function buildMusicBrainzArtistProblemTableHtml(detail, ui) {
+  const conflict = getMusicBrainzArtistProblemView(detail) === 'conflict';
+  return buildMusicBrainzIdentityTableHtml({
+    rows: getMusicBrainzArtistProblemIdentityRows(detail).map((row) => ({
+      mbid: row.artist_mbid,
+      name: row.canonical_name || 'Unknown artist',
+      prefix: row.role === 'current' ? 'Currently assigned: ' : row.role === 'suggested' ? 'Suggested: ' : '',
+      facts: [row.country, row.artist_kind, row.disambiguation].filter(Boolean).join(' · '),
+      evidence: row.evidence_summary || 'Name only',
+      url: row.musicbrainz_url,
+    })),
+    selectedMbid: ui.selectedMbid,
+    ariaLabel: conflict ? 'MusicBrainz identity comparison' : 'MusicBrainz artist candidates',
+    targetLabel: conflict ? 'Artist identity / MBID' : 'Candidate artist / MBID',
     emptyHtml: '<p class="utility-detail-meta">No candidate artists are stored yet. Retry to search again.</p>',
   });
 }
@@ -4341,8 +4587,12 @@ function buildMusicBrainzManualResolutionHtml(detail, ui) {
       <p class="utility-detail-meta">Find the correct artist on MusicBrainz, then paste the artist page URL or bare artist MBID here. Album Haven verifies the entity before assignment.</p>
       <label class="musicbrainz-manual-field-label" for="musicbrainz-manual-artist">MusicBrainz artist URL or MBID</label>
       <div class="musicbrainz-manual-field-row">
-        <input id="musicbrainz-manual-artist" class="musicbrainz-manual-field" type="text" autocomplete="off" spellcheck="false" placeholder="Paste artist URL or MBID" value="${escapeHtml(ui.manualValue || '')}" data-musicbrainz-manual-artist="1"${actionsAvailable ? '' : ' disabled'}>
-        ${buildMusicBrainzExternalLinkHtml(mbid ? `https://musicbrainz.org/artist/${mbid}` : '', 'Open entered artist on MusicBrainz', { disabled: !mbid })}
+        <div class="search-field musicbrainz-manual-field">
+          <div class="search-field-control ui-input-action">
+            <input id="musicbrainz-manual-artist" type="search" autocomplete="off" spellcheck="false" placeholder="Paste artist URL or MBID" value="${escapeHtml(ui.manualValue || '')}" data-musicbrainz-manual-artist="1"${actionsAvailable ? '' : ' disabled'}>
+            <span class="search-field-action">${buildMusicBrainzExternalLinkHtml(mbid ? `https://musicbrainz.org/artist/${mbid}` : '', 'Open entered artist on MusicBrainz', { disabled: !mbid, className: 'search-field-button' })}</span>
+          </div>
+        </div>
         ${ButtonComponent.renderButton({ label: 'Find manually', attributes: { 'data-open-musicbrainz-url': searchUrl } })}
       </div>
       <div class="musicbrainz-manual-helper${ui.validationError ? ' is-error' : ''}" role="status" aria-live="polite">${escapeHtml(helper)}</div>
@@ -4368,6 +4618,9 @@ function buildMusicBrainzProviderStatusHtml(detail, view) {
     <p class="utility-detail-meta">${escapeHtml(guidance)}</p>`;
 }
 
+const MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL = 'MBID: Album not found';
+const MUSICBRAINZ_EDITION_MISSING_LABEL = 'MBID: Edition missing on MusicBrainz';
+
 function buildMusicBrainzArtistProblemDetail(item) {
   const detail = item?.musicbrainz_detail;
   if (item?.musicbrainz_detail_failed) {
@@ -4388,14 +4641,17 @@ function buildMusicBrainzArtistProblemDetail(item) {
     actions = ButtonComponent.renderButton({ label: 'Assign MBID', variant: 'primary', disabled: !actionsAvailable || !ui.validated || ui.busy, attributes: { 'data-musicbrainz-assign': '1' } });
   } else if (view === 'multiple' || view === 'conflict') {
     body = `<h4 class="utility-detail-section-title">${view === 'conflict' ? 'Identity comparison' : 'Candidate artists'}</h4>
-      <div class="utility-detected-table">${buildMusicBrainzIdentityTableHtml(detail, ui)}</div>`;
-    const canAssign = Boolean(ui.selectedMbid) && ui.selectedMbid !== (view === 'conflict' ? detail.artist_mbid : null);
-    actions = `${view === 'conflict' && detail.artist_mbid ? ButtonComponent.renderButton({ label: 'Keep current MBID', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-keep-current': '1' } }) : ''}
+      <div class="utility-detected-table">${buildMusicBrainzArtistProblemTableHtml(detail, ui)}</div>`;
+    const hasCurrent = view === 'conflict' || hasMusicBrainzUnconfirmedCurrentMatch(detail);
+    const canAssign = Boolean(ui.selectedMbid) && ui.selectedMbid !== (hasCurrent ? detail.artist_mbid : null);
+    actions = `${hasCurrent && detail.artist_mbid ? ButtonComponent.renderButton({ label: 'Keep current MBID', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-keep-current': '1' } }) : ''}
       ${ButtonComponent.renderButton({ label: 'Assign MBID', variant: 'primary', disabled: !actionsAvailable || !canAssign || ui.busy, attributes: { 'data-musicbrainz-assign': '1' } })}`;
   } else {
     body = buildMusicBrainzProviderStatusHtml(detail, view);
     actions = ButtonComponent.renderButton({ label: 'Retry now', variant: 'primary', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-retry': '1' } });
   }
+  actions = `${actionsAvailable ? buildMusicBrainzLookupButtonHtml({ subject: 'artist', disabled: ui.busy }) : ''}${item.problem_reasons?.includes('MBID: Not found') && typeof buildContributionButtonHtml === 'function'
+    ? buildContributionButtonHtml('local_artist_id', item.local_artist_id, 'Add to MusicBrainz') : ''}${actions}`;
   const pendingDots = view === 'pending'
     ? '<span class="artist-musicbrainz-pending" aria-hidden="true"><span data-pending-dot>.</span><span data-pending-dot>.</span><span data-pending-dot>.</span></span>'
     : '';
@@ -4412,6 +4668,553 @@ function buildMusicBrainzArtistProblemDetail(item) {
     ${body}
     ${ui.error ? buildOnPageAlertHtml({ severity: 'error', title: 'MusicBrainz action failed', message: ui.error }) : ''}
     <div class="utility-detected-actions">${actions}</div>`;
+}
+
+// G: the album menu's lookup for an artist entry, also when it already has a match.
+function buildMusicBrainzLookupButtonHtml({ subject, disabled = false }) {
+  if (typeof canRequestMusicBrainzLookups !== 'function' || !canRequestMusicBrainzLookups()) return '';
+  return ButtonComponent.renderButton({
+    label: `Search MusicBrainz for the ${subject}`, disabled, attributes: { 'data-musicbrainz-lookup': subject },
+  });
+}
+
+function isMusicBrainzAlbumProblem(item) {
+  return item?.entity_kind === 'musicbrainz_album';
+}
+
+// What the decided edition says about the album's tracklist: the gap labels (musicbrainz_problem_labels.py names
+// them too) and every detail line, kept together.
+const MUSICBRAINZ_EDITION_WORDING = {
+  missingTracks: 'MBID: Missing tracks',
+  missingCd: 'MBID: Missing CD',
+  tracksToCombine: 'MBID: Tracks need combining',
+  tracksLine: (count, disc) => `MusicBrainz's edition has ${count} tracks on disc ${disc}; these aren't in your files:`,
+  discLine: (disc, count, tracks) => `${disc} of ${count} isn't in your files (${tracks} tracks).`,
+  mappingLine: "No MusicBrainz edition has your tracklist. On the closest edition, your tracks add up to these longer tracks:",
+  mappingColumns: { title: 'Track on MusicBrainz', length: 'Length', local: 'Your tracks', together: 'Together' },
+  copiedLine: 'MusicBrainz gives these tracks the same title and the same length to the second, so the length is likely copied from one to another:',
+  copiedColumns: { track: 'Track', title: 'Title on MusicBrainz', length: 'On MusicBrainz', local: 'Your file' },
+  combineLine: 'On MusicBrainz these files are one track. Join them into one file, or keep them as its parts:',
+  combineSuggestion: 'Suggested: join these files into one track',
+};
+
+// An album MusicBrainz has no release of (S5): its label and lookup. A listed album shows
+// them beneath its detected problems; an album listed only for this has this detail.
+// MusicBrainz album labels sit in the entry's problem-label row with its other problems; their explanations and tables follow it. Detected problems is the per-track table alone.
+// A problem with the local copy is red; a suggestion, or a gap on MusicBrainz's side, is yellow.
+const MUSICBRAINZ_PROBLEM_LABELS = ['MBID: Extra local tracks', MUSICBRAINZ_EDITION_MISSING_LABEL,
+  MUSICBRAINZ_EDITION_WORDING.missingTracks,
+  MUSICBRAINZ_EDITION_WORDING.missingCd, MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'File may be cut off'];
+const MUSICBRAINZ_UNKNOWN_TYPE_LABEL = 'MBID: Unknown album type';
+const MUSICBRAINZ_SUGGESTION_LABELS = ['MBID: Match not confirmed', 'MBID: Remote info update needed',
+  MUSICBRAINZ_EDITION_WORDING.tracksToCombine, 'MBID: Rare edition',
+  'File split suggested', "Track from a release you don't have",
+  'MBID: Bonus disc of another album', 'MBID: Edition split across albums', 'MBID: Lengths differ slightly',
+  'Discogs: Missing the album', 'Discogs: Missing the edition', 'MBID: Recordings unclear', MUSICBRAINZ_UNKNOWN_TYPE_LABEL,
+  'Cover looks wrong'];
+// Only informs: nothing is wrong with the album or its match.
+const MUSICBRAINZ_INFO_LABELS = ['MBID: Lineup unknown'];
+const MUSICBRAINZ_ALBUM_LABELS = [...MUSICBRAINZ_PROBLEM_LABELS, ...MUSICBRAINZ_SUGGESTION_LABELS, ...MUSICBRAINZ_INFO_LABELS];
+function musicBrainzLabelSeverity(reason) {
+  if (MUSICBRAINZ_INFO_LABELS.includes(reason)) return 'info';
+  return MUSICBRAINZ_SUGGESTION_LABELS.includes(reason) ? 'warning' : 'error';
+}
+function buildMusicBrainzLabelRowHtml(album, shown = []) {
+  return (Array.isArray(album?.problem_reasons) ? album.problem_reasons : [])
+    .filter(reason => MUSICBRAINZ_ALBUM_LABELS.includes(reason) && !shown.includes(reason))
+    .map(reason => buildAlertLabelHtml({ severity: musicBrainzLabelSeverity(reason), message: reason })).join('')
+    + (album?.musicbrainz_artist_undecided && !shown.includes(MUSICBRAINZ_ARTIST_UNDECIDED_LABEL)
+      ? buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_ARTIST_UNDECIDED_LABEL }) : '')
+    + (album?.musicbrainz_unlinked && !shown.includes(MUSICBRAINZ_DATA_CORRECTION_LABEL)
+      ? buildAlertLabelHtml({ severity: 'warning', message: MUSICBRAINZ_DATA_CORRECTION_LABEL }) : '');
+}
+
+// An album row's problem detail is built from its files; its MusicBrainz labels come from the index with the row
+// (the server's carry_labels for the first opened album). The row keeps them, so a label's filter still lists it.
+function withRowMusicBrainzLabels(item, detail) {
+  const labels = [...MUSICBRAINZ_ALBUM_LABELS, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL,
+    ...(typeof MUSICBRAINZ_DATA_CORRECTION_LABEL === 'string' ? [MUSICBRAINZ_DATA_CORRECTION_LABEL] : [])];
+  const reasons = Array.isArray(detail?.problem_reasons) ? detail.problem_reasons : [];
+  const carried = (Array.isArray(item?.problem_reasons) ? item.problem_reasons : [])
+    .filter((reason) => labels.includes(reason) && !reasons.includes(reason));
+  return { ...item, ...detail, problem_reasons: [...reasons, ...carried] };
+}
+
+// Whether the album is matched with no release for certain: its detail offers one (unmatched-album-detail.js).
+function isUnmatchedAlbum(album) {
+  return Boolean(album?.musicbrainz_unlinked?.album_key
+    || (album?.musicbrainz_album_key && [MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'MBID: Match not confirmed'].some((label) => album.problem_reasons?.includes(label))));
+}
+
+// The panel of the album's connected resources, under its sections; an unmatched album's detail holds its own.
+function buildMatchedAlbumLinkHtml(album) {
+  return album?.musicbrainz_album_key && !isUnmatchedAlbum(album) ? buildAlbumLinkHtml(album) : '';
+}
+
+// Whether the album's detail has the button that opens Cover Look Up for its wrong cover.
+function offersCoverLookUp(album) {
+  return Boolean(album?.problem_reasons?.includes('Cover looks wrong')) && window.AlbumHavenCapabilities?.allows?.('library.covers.lookup') !== false;
+}
+
+// `beside`: these stand among an album's other problems, whose own buttons the detail already has.
+function buildMusicBrainzAlbumSectionsHtml(album, { beside = false } = {}) {
+  const reasons = Array.isArray(album?.problem_reasons) ? album.problem_reasons : [];
+  const sections = [
+    album?.musicbrainz_artist_undecided ? buildMusicBrainzArtistUndecidedBodyHtml(album) : '',
+    buildMusicBrainzRemoteInfoHtml(album),
+    album?.musicbrainz_edition_gaps ? buildMusicBrainzEditionGapsHtml(album.musicbrainz_edition_gaps) : '',
+    album?.musicbrainz_edition_mapping ? buildMusicBrainzEditionMappingHtml(album.musicbrainz_edition_mapping) : '',
+    album?.musicbrainz_bonus_disc_of ? buildMusicBrainzBonusDiscHtml(album.musicbrainz_bonus_disc_of) : '',
+    album?.musicbrainz_tracks_to_combine ? buildMusicBrainzTracksToCombineHtml(album.musicbrainz_tracks_to_combine) : '',
+    album?.musicbrainz_one_file ? buildMusicBrainzOneFileHtml(album.musicbrainz_one_file) : '',
+    album?.musicbrainz_web_match ? buildMusicBrainzWebMatchHtml(album.musicbrainz_web_match) : '',
+    album?.musicbrainz_edition_missing && reasons.includes(MUSICBRAINZ_EDITION_MISSING_LABEL) ? buildMusicBrainzEditionMissingHtml(album.musicbrainz_edition_missing) : '',
+    album?.musicbrainz_edition_parts ? buildMusicBrainzEditionPartsHtml(album.musicbrainz_edition_parts) : '',
+    album?.discogs_lacks ? buildDiscogsLacksHtml(album) : '',
+    isUnmatchedAlbum(album) ? buildUnmatchedAlbumHtml(album)
+      : album?.musicbrainz_research ? buildAlbumResearchNoteHtml(album.musicbrainz_research) : '',
+    album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
+    album?.musicbrainz_unclear_recordings ? buildMusicBrainzUnclearRecordingsHtml(album.musicbrainz_unclear_recordings) : '',
+    reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
+    reasons.includes(MUSICBRAINZ_UNKNOWN_TYPE_LABEL) ? '<p class="utility-detail-meta">Neither MusicBrainz nor Discogs says what type of release this is.</p>' : '',
+    reasons.includes('MBID: Lineup unknown') ? '<p class="utility-detail-meta">Neither MusicBrainz, Discogs nor the web pages found name anybody who plays or sings on this album, except any guests.</p>' : '',
+  ];
+  // An unmatched album's detail ends with these buttons itself, beside its own.
+  const footer = isUnmatchedAlbum(album) ? '' : buildMusicBrainzAlbumFooterHtml(album, { beside });
+  // A detail has one solid button: the wrong cover's only where no other part drew one.
+  const solid = beside || [...sections, footer].some((html) => html.includes('ui-button--primary'));
+  return [...sections, reasons.includes('Cover looks wrong') ? buildWrongCoverDetailHtml(album, { beside: solid }) : '', footer].join('');
+}
+
+// The labels that say MusicBrainz lacks something: each can be prepared for it (Delivery 8). What only Discogs lacks is
+// in the MusicBrainz editor's list with a link to Discogs; this button names MusicBrainz, so no Discogs label shows it.
+const MUSICBRAINZ_ADD_LABELS = [MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, MUSICBRAINZ_EDITION_MISSING_LABEL];
+const MUSICBRAINZ_FIX_LABELS = ['MBID: Remote info update needed', MUSICBRAINZ_UNKNOWN_TYPE_LABEL];
+
+// The buttons an album's labels ask for, null where there is none: choose the type no source gives, and prepare the
+// MusicBrainz edit.
+function musicBrainzAlbumButtons(album) {
+  const albumKey = album?.musicbrainz_album_key;
+  const has = (labels) => Boolean(albumKey) && labels.some((label) => album.problem_reasons?.includes(label));
+  const [adds, fixes] = [has(MUSICBRAINZ_ADD_LABELS), has(MUSICBRAINZ_FIX_LABELS)];
+  return {
+    type: has([MUSICBRAINZ_UNKNOWN_TYPE_LABEL]) && canChooseAlbumTypes()
+      ? { label: 'Choose type', attributes: { 'data-choose-album-type': albumKey } } : null,
+    edit: (adds || fixes) && typeof contributionButton === 'function'
+      ? contributionButton('album_key', albumKey, !fixes ? 'Add to MusicBrainz' : !adds ? 'Fix in MusicBrainz' : undefined) : null,
+  };
+}
+
+// They stand in the footer every detail shares. The edit is the solid one, except beside an album's other problems.
+function buildMusicBrainzAlbumFooterHtml(album, { beside = false } = {}) {
+  const { type, edit } = musicBrainzAlbumButtons(album);
+  if (!type && !edit) return '';
+  return buildDetailFooterHtml({ apply: beside ? null : edit, others: [type, beside ? edit : null].filter(Boolean) });
+}
+
+function canChooseAlbumTypes() {
+  return typeof openGalleryAlbumTypeEditor === 'function'
+    && window.AlbumHavenCapabilities?.allows?.('library.artist_subsections.manage') === true;
+}
+
+// The type editor over the selected album alone. A type saved for it ends its label: with no other problem the album
+// leaves the list. The server marked it for the index in the same save.
+async function chooseProblematicAlbumType(item) {
+  const saved = await openGalleryAlbumTypeEditor({ ...item, key: item.musicbrainz_album_key || item.key, album_ref: '', type_key: 'unknown' });
+  if (!saved || saved.type_key === 'unknown') return;
+  ['problematicFiles', 'problematicServerSearchItems'].forEach((owner) => {
+    state.utility[owner] = (state.utility[owner] || []).flatMap((listed) => {
+      if (listed?.key !== item.key) return [listed];
+      const settled = { ...listed, ...saved, problem_reasons: (listed.problem_reasons || []).filter((reason) => reason !== MUSICBRAINZ_UNKNOWN_TYPE_LABEL) };
+      return settled.problem_reasons.length || settled.musicbrainz_artist_undecided || settled.musicbrainz_unlinked ? [settled] : [];
+    });
+  });
+  renderProblematicFiles();
+}
+
+// "MBID: Rare edition": what makes it rare, then the releases the matcher suggests in its place, when it stored any.
+function buildMusicBrainzRareEditionHtml(suggestions) {
+  const table = buildMusicBrainzSuggestedReleasesHtml(Array.isArray(suggestions) ? suggestions : [], {
+    id: 'problematic-musicbrainz-rare-suggestions', ariaLabel: 'Suggested MusicBrainz releases',
+  });
+  return `<p class="utility-detail-meta">This album matches a rare edition: a bootleg, a pseudo-release or an unofficial release. It is kept as it is.</p>${table ? `<div class="utility-detected-table">${table}</div>` : ''}`;
+}
+
+// "MBID: Bonus disc of another album": the local album whose edition holds this disc, as a link that opens it, and
+// the disc. The Edits Queue item that adds the disc to that album clears it.
+function buildMusicBrainzBonusDiscHtml(bonus) {
+  const title = String(bonus?.title || '').trim();
+  const position = Number(bonus?.disc_position);
+  if (!title || !Number.isInteger(position) || position < 1) return '';
+  const discTitle = String(bonus.disc_title || '').trim();
+  const link = `<button type="button" class="ui-text-link" data-open-album-key="${escapeHtml(bonus.album_key || '')}" data-open-album-title="${escapeHtml(title)}">${escapeHtml(title)}</button>`;
+  return `<p class="utility-detail-meta">Bonus disc of ${link}${escapeHtml(`, CD ${position}${discTitle ? ` • ${discTitle}` : ''}`)}</p>`;
+}
+
+// An album matched to an exact edition: the edition's tracks its files lack, disc by disc, and its discs no file
+// holds (the server lists audio discs only).
+function buildMusicBrainzEditionGapsHtml(gaps) {
+  const tracks = Array.isArray(gaps.missing_tracks) ? gaps.missing_tracks : [];
+  const discs = [...new Set(tracks.map((track) => track.disc))];
+  const trackTables = discs.map((disc) => {
+    const lacking = tracks.filter((track) => track.disc === disc);
+    const table = buildUtilityCompactTable({
+      id: `problematic-musicbrainz-missing-tracks-${disc}`, ariaLabel: `Tracks missing from disc ${disc}`,
+      columns: '56px minmax(0,1fr)',
+      columnsConfig: [{ key: 'track', label: 'Track' }, { key: 'title', label: 'Title on MusicBrainz' }],
+      headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
+      rows: lacking.map((track) => ({ key: `${disc}.${track.position}`, cells: {
+        track: escapeHtml(track.position), title: escapeHtml(track.title || '—'),
+      } })),
+    });
+    return `<p class="utility-detail-meta">${escapeHtml(MUSICBRAINZ_EDITION_WORDING.tracksLine(lacking[0].disc_track_count, disc))}</p>
+      <div class="utility-detected-table">${table}</div>`;
+  });
+  const discName = (item) => `${item.format || 'Disc'} ${item.position}`;
+  const line = (text) => `<p class="utility-detail-meta">${escapeHtml(text)}</p>`;
+  const missing = (Array.isArray(gaps.missing_discs) ? gaps.missing_discs : []).map((item) => (
+    line(MUSICBRAINZ_EDITION_WORDING.discLine(discName(item), item.disc_count, item.track_count))));
+  return [...trackTables, ...missing].join('');
+}
+
+// An album holding one disc of an edition other albums of yours hold the rest of, or part of a disc whose rest they
+// hold: names them and the choice.
+function buildMusicBrainzEditionPartsHtml(parts) {
+  const others = parts.others || [];
+  const disc = Number(parts.disc_number);
+  const halves = others.length > 0 && others.every((other) => Number(other.disc_number) === disc);
+  let opening;
+  if (halves) {
+    const titles = others.map((other) => `"${other.title || ''}"`);
+    const named = titles.length > 1 ? `albums ${titles.slice(0, -1).join(', ')} and ${titles[titles.length - 1]}` : `album ${titles[0]}`;
+    const whole = Number(parts.total_discs) > 1 ? `CD ${disc} of its edition` : 'the album';
+    opening = `This album holds part of ${whole}; the rest of it is your ${named}.`;
+  } else {
+    const named = others.map((other) => `CD ${other.disc_number} is your album "${other.title || ''}"`);
+    opening = `This album is CD ${disc} of a ${parts.total_discs}-CD edition. ${named.join('; ')}.`;
+  }
+  const sentence = `${opening} No album of yours holds the whole edition.`
+    + ' Combine them to keep the edition as one album, or leave them as they are.';
+  return `<p class="utility-detail-meta">${escapeHtml(sentence)}</p>`;
+}
+
+// An edition MusicBrainz lacks: Discogs lists it (with its release), or only the files hold it.
+function buildMusicBrainzEditionMissingHtml(missing) {
+  const where = missing.source === 'discogs_edition' ? 'Discogs has it' : 'your files hold it';
+  return `<p class="utility-detail-meta">${escapeHtml(`MusicBrainz lacks this edition; ${where}.`)}</p>`;
+}
+
+// An album of one file holding a whole release by length: split it into the release's tracks.
+function buildMusicBrainzOneFileHtml(oneFile) {
+  return `<p class="utility-detail-meta">${escapeHtml(`This file is the whole release by length (${musicBrainzEditionLength(oneFile.total_seconds)}). Split it into its ${oneFile.track_count} tracks?`)}</p>`;
+}
+
+// A web page that is the album with a difference; and, for files that each hold several of its tracks, where those
+// begin: a proposal, nothing is split.
+function buildMusicBrainzWebMatchHtml(match) {
+  const tracks = Array.isArray(match.tracks) ? match.tracks : [];
+  const severalDiscs = new Set(tracks.map((track) => track.file_disc)).size > 1;
+  const table = tracks.length ? `<div class="utility-detected-table">${buildUtilityCompactTable({
+    id: 'problematic-musicbrainz-web-match', ariaLabel: 'Tracks in your files', headers: 'visible', density: 'compact',
+    overflow: 'local', mobile: 'stack', frame: 'outline', columns: 'minmax(0,1fr) 80px 80px 80px',
+    columnsConfig: [{ key: 'title', label: 'Title' }, { key: 'file', label: 'File' }, { key: 'start', label: 'Starts at' },
+      { key: 'length', label: 'Length' }],
+    rows: tracks.map((track, index) => ({ key: String(index), cells: {
+      title: escapeHtml(track.title || '—'), file: escapeHtml(`${severalDiscs ? `${track.file_disc}-` : ''}${track.file}`),
+      start: escapeHtml(track.start_s > 0 ? musicBrainzEditionLength(track.start_s) : '0:00'),
+      length: escapeHtml(musicBrainzEditionLength(track.length_s)),
+    } })),
+  })}</div>` : '';
+  return `<p class="utility-detail-meta">MusicBrainz lacks this album; ${albumResearchLinkHtml(match.url, match.site)} has it. ${
+    escapeHtml(match.note || '')}</p>${table}`;
+}
+
+// A length in seconds as m:ss, or h:mm:ss from an hour; a dash for none.
+function musicBrainzEditionLength(seconds) {
+  const total = Math.round(Number(seconds));
+  if (!(total > 0)) return '—';
+  const pad = (value) => String(value).padStart(2, '0');
+  const [hours, minutes] = [Math.floor(total / 3600), Math.floor((total % 3600) / 60)];
+  return hours ? `${hours}:${pad(minutes)}:${pad(total % 60)}` : `${minutes}:${pad(total % 60)}`;
+}
+
+// A table of an edition's tracks under its line, with the release page.
+function buildMusicBrainzEditionTracksHtml(edition, { id, ariaLabel, line, columns, columnsConfig, cells, note = '', phone = { mobile: 'stack' } }) {
+  const tracks = Array.isArray(edition.tracks) ? edition.tracks : [];
+  const table = buildUtilityCompactTable({
+    id, ariaLabel, columns, columnsConfig, headers: 'visible', density: 'compact', overflow: 'local',
+    ...phone, frame: 'outline',
+    rows: tracks.map((track) => ({ key: `${track.disc}.${track.position}`, cells: cells(track) })),
+  });
+  return `<p class="utility-detail-meta">${escapeHtml(line)}</p>
+    <div class="utility-detected-table">${table}</div>${note ? `<p class="utility-detail-meta">${escapeHtml(note)}</p>` : ''}`;
+}
+
+// "MBID: Recordings unclear": the album's tracks whose recording on its edition is in doubt, compared with what the
+// edition has at their place, in the compare table every detail shares. What they show together is the server's to
+// decide ("rename" or "reorder"), and rests on every one of their lengths. A track opens its Song info, where a reviewer
+// names its recording.
+const MUSICBRAINZ_UNCLEAR_RECORDING_REASONS = {
+  title_conflict: 'MusicBrainz has another title at this place',
+  length_conflict: 'MusicBrainz has another length at this place',
+  position_unclear: 'Its place on the edition is unclear',
+  credit_conflict: 'MusicBrainz has another artist at this place',
+  recording_missing: 'The edition has no recording at this place',
+  provider_exhausted: 'MusicBrainz did not answer in several attempts',
+};
+function buildMusicBrainzUnclearRecordingsHtml(unclear) {
+  const tracks = Array.isArray(unclear.tracks) ? unclear.tracks : [];
+  const rows = tracks.map((track) => ({ key: track.track_id, position: track.position, title: track.title,
+    titleAttributes: { 'data-open-song-info': track.track_id }, titleHint: 'Song info',
+    remoteTitle: track.release_title, seconds: track.seconds, remoteSeconds: track.release_seconds, change: track.proposed,
+    note: track.artist && track.release_artist ? `Artist on MusicBrainz: ${track.release_artist}; in your file: ${track.artist}`
+      : MUSICBRAINZ_UNCLEAR_RECORDING_REASONS[track.reason] }));
+  return `${buildDetailCompareTableHtml({ id: 'problematic-musicbrainz-unclear-recordings', ariaLabel: 'Your tracks and MusicBrainz',
+    finding: unclear.finding, line: 'The recording of these tracks is not known.', rows })}${
+    unclear.finding ? buildDetailEvidenceHtml([tracks.length === 1 ? 'Length' : `All ${tracks.length} lengths`]) : ''}${
+    unclear.musicbrainz_url ? buildDetailLookedAtHtml([{ label: 'The album\u2019s MusicBrainz release', url: unclear.musicbrainz_url,
+      detail: `${tracks.length} track${tracks.length === 1 ? '' : 's'} compared` }]) : ''}`;
+}
+
+// An album no edition matches: the closest edition's tracks that several of its tracks add up to.
+function buildMusicBrainzEditionMappingHtml(mapping) {
+  const words = MUSICBRAINZ_EDITION_WORDING.mappingColumns;
+  return buildMusicBrainzEditionTracksHtml(mapping, {
+    id: 'problematic-musicbrainz-edition-mapping', ariaLabel: 'Tracks your tracks add up to',
+    line: MUSICBRAINZ_EDITION_WORDING.mappingLine, columns: 'minmax(0,1.4fr) 80px minmax(0,1fr) 80px',
+    columnsConfig: [{ key: 'title', label: words.title }, { key: 'length', label: words.length },
+      { key: 'local', label: words.local }, { key: 'together', label: words.together }],
+    cells: (track) => ({
+      title: escapeHtml(track.title || '—'), length: escapeHtml(musicBrainzEditionLength(track.length_s)),
+      local: escapeHtml((Array.isArray(track.local_tracks) ? track.local_tracks : []).join(', ')),
+      together: escapeHtml(musicBrainzEditionLength(track.local_s)),
+    }),
+  });
+}
+
+// The exact edition's tracks several files hold as its parts: each file, and their sum as the proof. Joining them is a
+// suggestion only.
+function buildMusicBrainzTracksToCombineHtml(combine) {
+  const words = MUSICBRAINZ_EDITION_WORDING.mappingColumns;
+  return buildMusicBrainzEditionTracksHtml(combine, {
+    id: 'problematic-musicbrainz-tracks-to-combine', ariaLabel: 'Tracks your files hold as parts',
+    line: MUSICBRAINZ_EDITION_WORDING.combineLine, note: MUSICBRAINZ_EDITION_WORDING.combineSuggestion,
+    columns: 'minmax(0,1.2fr) 80px minmax(0,1.4fr) 80px',
+    columnsConfig: [{ key: 'title', label: words.title }, { key: 'length', label: words.length },
+      { key: 'local', label: words.local }, { key: 'together', label: words.together }],
+    cells: (track) => ({
+      title: escapeHtml(track.title || '—'), length: escapeHtml(musicBrainzEditionLength(track.length_s)),
+      local: (Array.isArray(track.files) ? track.files : []).map((file) => escapeHtml(
+        `${file.track_number}. ${file.title || '—'} · ${musicBrainzEditionLength(file.length_s)}`)).join('<br>'),
+      together: escapeHtml(musicBrainzEditionLength(track.local_s)),
+    }),
+  });
+}
+
+// A table of track lengths on phones: one cell a track, its number and title on one line and each length under it
+// with its column's name. The column headers are for screen readers only.
+const MUSICBRAINZ_LENGTHS_PHONE = { mobile: 'grouped', mobileColumns: 'minmax(0,1fr)', mobileHeaders: 'hidden' };
+const musicBrainzLengthsColumns = (columns) => [...columns.map((column) => ({ ...column, visibility: 'desktop' })),
+  { key: 'summary', label: 'Track', visibility: 'mobile' }];
+// ``lengths``: each as [its column's name, its cell]. ``other``: another title of the track, with its column's name.
+function buildMusicBrainzLengthsSummaryHtml(number, title, lengths, other = null) {
+  const named = ([name, html]) => `${escapeHtml(name)}: ${html}`;
+  return `<span class="utility-track-problem-file">${escapeHtml(`${number}. ${title}`)}</span><span class="utility-detail-meta">${
+    other ? `<span class="utility-detail-meta-label">${named(other)}</span>` : ''}${lengths.map(named).join(' · ')}</span>`;
+}
+
+// An edition whose tracks repeat one title and one length: MusicBrainz's data needs the update.
+function buildMusicBrainzCopiedLengthsHtml(copied) {
+  const words = MUSICBRAINZ_EDITION_WORDING.copiedColumns;
+  return buildMusicBrainzEditionTracksHtml(copied, {
+    id: 'problematic-musicbrainz-copied-lengths', ariaLabel: 'Tracks repeating a title and its length',
+    line: MUSICBRAINZ_EDITION_WORDING.copiedLine, columns: '56px minmax(0,1.4fr) 100px 80px',
+    columnsConfig: musicBrainzLengthsColumns([{ key: 'track', label: words.track }, { key: 'title', label: words.title },
+      { key: 'length', label: words.length }, { key: 'local', label: words.local }]),
+    phone: MUSICBRAINZ_LENGTHS_PHONE,
+    cells: (track) => {
+      const length = escapeHtml(musicBrainzEditionLength(track.length_s));
+      const local = escapeHtml(musicBrainzEditionLength(track.local_s));
+      return {
+        track: escapeHtml(track.position), title: escapeHtml(track.title || '—'), length, local,
+        summary: buildMusicBrainzLengthsSummaryHtml(track.position, track.title || '—', [[words.length, length], [words.local, local]]),
+      };
+    },
+  });
+}
+
+// The releases suggested for an album without a confirmed match, each with its local evidence and the shared
+// service badges to its MusicBrainz and, when known, Discogs page. ``prefix`` leads each release name; ``oneLine`` keeps
+// name and year on one line where the table has the width (stacked on phones).
+function buildMusicBrainzSuggestedReleasesHtml(suggestions, {
+  id, ariaLabel, heading = 'Suggested match', prefix = 'Suggested: ', oneLine = false,
+}) {
+  return suggestions.length ? buildUtilityCompactTable({
+    id, ariaLabel, columns: 'minmax(0,1.4fr) minmax(0,1fr) 72px', actionTrackWidth: '72px',
+    columnsConfig: [{ key: 'release', label: heading }, { key: 'evidence', label: 'Local evidence' },
+      { key: 'action', label: 'Actions', action: true, header: 'screen-reader' }],
+    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
+    rows: suggestions.map((suggestion, index) => {
+      const subject = suggestion.title || 'the release';
+      const links = [['musicbrainz', suggestion.musicbrainz_url], ['discogs', suggestion.discogs_url]]
+        .map(([service, href]) => href && ButtonComponent.renderExternalServiceLink({ service, variant: 'icon', subject, href }))
+        .filter(Boolean);
+      return { key: suggestion.release_group_mbid || `${id}-${index}`, cells: {
+        release: `<span class="musicbrainz-identity-line${oneLine ? ' musicbrainz-identity-line--one-line' : ''}">${prefix ? `<span>${escapeHtml(prefix)}</span>` : ''}<strong>${escapeHtml(suggestion.title || 'Unknown release')}</strong>${suggestion.year ? `<small>${escapeHtml(suggestion.year)}</small>` : ''}</span>`,
+        action: links.length ? `<span class="ui-external-link-list">${links.join('')}</span>` : '',
+        evidence: `<span class="musicbrainz-identity-evidence">${escapeHtml(musicBrainzSuggestionEvidence(suggestion))}</span>`,
+      } };
+    }),
+  }) : '';
+}
+
+// "MBID: Remote info update needed" names the field MusicBrainz lacks; a missing value is a problem label.
+function buildMusicBrainzRemoteLengthsHtml(remote) {
+  const words = MUSICBRAINZ_EDITION_WORDING.copiedColumns;
+  const rows = Array.isArray(remote?.rows) ? remote.rows : [];
+  const lengthLabel = seconds => (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
+    ? `${Math.floor(Math.round(seconds) / 60)}:${String(Math.round(seconds) % 60).padStart(2, '0')}` : '—');
+  const table = buildUtilityCompactTable({
+    id: 'problematic-musicbrainz-remote-lengths', ariaLabel: 'Tracks without a length on MusicBrainz',
+    columns: '56px minmax(0,1.2fr) minmax(0,1.2fr) 80px minmax(110px,0.8fr)',
+    columnsConfig: musicBrainzLengthsColumns([{ key: 'track', label: 'Track' }, { key: 'here', label: 'Title here' },
+      { key: 'remote', label: words.title }, { key: 'length', label: 'Length here' },
+      { key: 'remoteLength', label: words.length }]),
+    headers: 'visible', density: 'compact', overflow: 'local', ...MUSICBRAINZ_LENGTHS_PHONE, frame: 'outline',
+    rows: rows.map((row) => {
+      const number = row.track_number ?? '—';
+      const here = row.title_here || '—';
+      const remoteTitle = escapeHtml(row.title_musicbrainz || '—');
+      const length = escapeHtml(lengthLabel(row.length_here));
+      const remoteLength = buildAlertLabelHtml({ severity: 'info', message: 'No length' });
+      return { key: `${row.disc_number}.${row.track_number}`, cells: {
+        track: escapeHtml(number), here: escapeHtml(here), remote: remoteTitle, length, remoteLength,
+        summary: buildMusicBrainzLengthsSummaryHtml(number, here, [['Length here', length], [words.length, remoteLength]],
+          remoteTitle === escapeHtml(here) ? null : [words.title, remoteTitle]),
+      } };
+    }),
+  });
+  return `<p class="utility-detail-meta">MusicBrainz has no ${escapeHtml(remote.field || 'track length')} for ${escapeHtml(remote.missing)} of this release's ${escapeHtml(remote.total)} tracks. Missing on MusicBrainz: ${escapeHtml(remote.field || 'track length')}. Adding them on MusicBrainz clears this.</p>
+    <div class="utility-detected-table">${table}</div>`;
+}
+
+// "MBID: Remote info update needed": what MusicBrainz lacks for the album, sorted by kind, each kind under its own
+// section heading (the server stores the genre reason as musicbrainz_remote_reasons, the lengths as their rows).
+const MUSICBRAINZ_REMOTE_KINDS = { genre: 'Genre', lengths: 'Missing track lengths', copied: 'Repeated track lengths' };
+const MUSICBRAINZ_REMOTE_GENRE_TEXT = 'MusicBrainz has no genre for this album.';
+function buildMusicBrainzRemoteInfoHtml(album) {
+  const reasons = Array.isArray(album?.musicbrainz_remote_reasons) ? album.musicbrainz_remote_reasons : [];
+  const kinds = [
+    ['genre', reasons.includes('genre')
+      ? `<p class="utility-detail-meta" data-musicbrainz-remote-genre>${escapeHtml(MUSICBRAINZ_REMOTE_GENRE_TEXT)}</p>` : ''],
+    ['lengths', album?.musicbrainz_remote_lengths ? buildMusicBrainzRemoteLengthsHtml(album.musicbrainz_remote_lengths) : ''],
+    ['copied', album?.musicbrainz_copied_lengths ? buildMusicBrainzCopiedLengthsHtml(album.musicbrainz_copied_lengths) : ''],
+  ];
+  return kinds.filter(([, html]) => html)
+    .map(([kind, html]) => `<div data-musicbrainz-remote-kind="${kind}">${buildUtilitySectionHeading(MUSICBRAINZ_REMOTE_KINDS[kind])}${html}</div>`)
+    .join('');
+}
+
+function buildMusicBrainzAlbumProblemDetail(item) {
+  const title = String(item.name || 'Unknown Album');
+  const undecided = item.musicbrainz_artist_undecided;
+  const links = buildDetailServiceLinksHtml(item);
+  return `${buildUtilityAlbumDetailHeaderHtml({
+    cover: buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}`, interactive: true }),
+    title, artist: item.album_artist || 'Unknown Artist', year: item.year,
+    meta: undecided?.track_count ? `<div class="utility-detail-meta">Tracks: ${escapeHtml(undecided.track_count)}</div>` : '',
+    actions: links ? `<div class="utility-detail-service-actions">${links}</div>` : '',
+  })}
+    <div class="utility-album-problem-labels">${buildMusicBrainzLabelRowHtml(item)}</div>
+    ${buildMusicBrainzAlbumSectionsHtml(item)}
+    ${buildMatchedAlbumLinkHtml(item)}`;
+}
+
+// A split name's album the evidence could not decide (rows P1, P2): the favoured
+// artist is proposed, and only Assign artist files the album.
+const MUSICBRAINZ_ARTIST_UNDECIDED_LABEL = 'MBID: Artist undecided';
+
+function canReviewMusicBrainzMatches() {
+  return window.AlbumHavenCapabilities?.allows?.('library.metadata_matches.review') === true;
+}
+
+function getMusicBrainzArtistUndecidedSelection(item) {
+  const chosen = item.musicbrainz_undecided_ui?.selectedMbid;
+  return chosen || item.musicbrainz_artist_undecided.candidates.find((artist) => artist.favoured)?.artist_mbid || null;
+}
+
+function buildMusicBrainzArtistUndecidedBodyHtml(item) {
+  const undecided = item.musicbrainz_artist_undecided;
+  const ui = item.musicbrainz_undecided_ui || {};
+  const selectedMbid = getMusicBrainzArtistUndecidedSelection(item);
+  const rows = undecided.candidates.map((artist) => ({
+    mbid: artist.artist_mbid,
+    name: artist.canonical_name || 'Unknown artist',
+    prefix: artist.favoured ? 'Suggested: ' : '',
+    facts: artist.disambiguation || [artist.country, artist.artist_kind].filter(Boolean).join(' · '),
+    evidence: [
+      Number(artist.found) > 0 ? `${artist.found} of ${artist.sampled} sampled recordings` : 'No sampled recordings',
+      artist.folder_album ? `same folder as ${artist.folder_album}` : '',
+    ].filter(Boolean).join('; '),
+    url: artist.musicbrainz_url,
+  }));
+  const table = buildMusicBrainzIdentityTableHtml({
+    rows, selectedMbid, ariaLabel: 'MusicBrainz artist candidates', targetLabel: 'Candidate artist / MBID',
+  });
+  const assign = ButtonComponent.renderButton({
+    label: 'Assign artist', variant: 'primary',
+    disabled: !selectedMbid || ui.busy || !canReviewMusicBrainzMatches(),
+    attributes: { 'data-musicbrainz-assign-album-artist': '1' },
+  });
+  return `<p class="utility-detail-meta">${undecided.candidates.length} artists have this name. Choose one:</p>
+    <h4 class="utility-detail-section-title">Candidate artists</h4>
+    <div class="utility-detected-table">${table}</div>
+    ${ui.error ? buildOnPageAlertHtml({ severity: 'error', title: 'MusicBrainz action failed', message: ui.error }) : ''}
+    <div class="utility-detected-actions">${assign}</div>`;
+}
+
+async function assignMusicBrainzAlbumArtist(item) {
+  const artistMbid = getMusicBrainzArtistUndecidedSelection(item);
+  const ui = item.musicbrainz_undecided_ui || (item.musicbrainz_undecided_ui = {});
+  if (!artistMbid || ui.busy || !canReviewMusicBrainzMatches()) return;
+  ui.busy = true;
+  ui.error = '';
+  renderProblematicFiles({ preserveProblematicTree: true });
+  try {
+    const response = await fetch('/api/musicbrainz/albums/artist', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ album_key: item.musicbrainz_artist_undecided.album_key, artist_mbid: artistMbid }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(payload?.detail || 'MusicBrainz action failed.');
+    if (typeof showToast === 'function') showToast('Artist assigned.', 'info', 2600);
+    await loadProblematicFiles(true);
+    void refreshGalleryArtistMusicBrainzStatus({ force: true });
+  } catch (error) {
+    ui.error = error?.message || 'MusicBrainz action failed.';
+  } finally {
+    ui.busy = false;
+    renderProblematicFiles({ preserveProblematicTree: true });
+  }
+}
+
+function handleMusicBrainzArtistUndecidedEvent(event) {
+  const choosing = event.type === 'change' && event.target?.matches?.('[data-musicbrainz-select-identity]');
+  const assigning = event.type === 'click' && event.target?.closest?.('[data-musicbrainz-assign-album-artist]');
+  // Utility clicks and keystrokes all pass here: only this entry's own look up the selection.
+  if (!choosing && !assigning) return false;
+  const item = getSelectedProblematicAlbum();
+  if (!item?.musicbrainz_artist_undecided) return false;
+  if (choosing) {
+    const ui = item.musicbrainz_undecided_ui || (item.musicbrainz_undecided_ui = {});
+    ui.selectedMbid = event.target.value;
+    renderProblematicFiles({ preserveProblematicTree: true });
+    return true;
+  }
+  event.preventDefault();
+  void assignMusicBrainzAlbumArtist(item);
+  return true;
 }
 
 async function loadMusicBrainzArtistProblemDetail(item, { force = false, render = true } = {}) {
@@ -4546,8 +5349,115 @@ function syncMusicBrainzManualStatus(ui) {
   if (assign) ButtonComponent.setDisabled(assign, !ui.validated || Boolean(ui.busy));
 }
 
+// An album's MusicBrainz or Discogs changes that wait for approval in Settings > Edits Queue.
+function problematicPendingCorrectionRows(album) {
+  const rows = album?.musicbrainz_correction?.corrections;
+  return Array.isArray(rows) ? rows.filter((row) => row.mode === 'review' && row.state === 'pending') : [];
+}
+
+// An album's changes the user undid, also those no longer listed in the Edits Queue. A CUE sheet's is redone only
+// where files may be written.
+function problematicUndoneCorrectionRows(album) {
+  const rows = album?.musicbrainz_correction?.corrections;
+  const writes = window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') === true;
+  return Array.isArray(rows) ? rows.filter((row) => row.state === 'undone' && (writes || row.kind !== 'one_file_cue')) : [];
+}
+
+// Waiting changes offer the queue at their row and Approve, undone ones Redo, through Edits Queue's own routes.
+function buildProblematicCorrectionActionsHtml(album) {
+  if (!canReviewMusicBrainzCorrections()) return '';
+  const waiting = problematicPendingCorrectionRows(album).length > 0;
+  const buttons = [
+    waiting && { label: 'Go to Edits Queue', variant: 'secondary', attributes: { 'data-problematic-edits-queue-open': '1' } },
+    problematicUndoneCorrectionRows(album).length > 0
+      && { label: 'Redo', variant: waiting ? 'secondary' : 'primary', attributes: { 'data-problematic-edits-queue-redo': '1' } },
+    waiting && { label: 'Approve', variant: 'primary', attributes: { 'data-problematic-edits-queue-approve': '1' } },
+  ].filter(Boolean);
+  return buttons.length ? `<div class="utility-detected-actions">${buttons.map(ButtonComponent.renderButton).join('')}</div>` : '';
+}
+
+function selectedProblematicItem() {
+  const key = String(state.utility.selectedProblematicKey || '');
+  return [...(state.utility.problematicFiles || []), ...(state.utility.problematicArtistItems || []),
+    ...(state.utility.problematicServerSearchItems || []), ...musicBrainzCorrectionListItems()]
+    .find((item) => String(item?.key || '') === key) || null;
+}
+
+// The queue's row key: the album's key and the change's own five fields.
+function problematicCorrectionRowKey(album, row) {
+  return Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, key === 'album_key' ? album.musicbrainz_correction.album_key : row[key]]));
+}
+
+// The album as stored now. Once it needs no correction it loses the label, and with no other problem leaves the list.
+async function reloadProblematicCorrectionAlbum(album) {
+  if (isMusicBrainzCorrectionProblem(album)) {
+    await loadMusicBrainzCorrectionDetail(album, { changed: true });
+    const rows = album.musicbrainz_correction.corrections;
+    if (rows && !rows.some((row) => row.mode === 'review' || row.state === 'undone')) removeMusicBrainzCorrectionListItem(album.musicbrainz_correction.album_key);
+  } else {
+    const named = album.musicbrainz_correction;
+    const loaded = await loadProblematicAlbumDetail(album.key, true);
+    // The detail names the correction anew while one is needed; else the row still holds the one from before.
+    if (loaded && loaded.musicbrainz_correction === named) {
+      const { musicbrainz_correction: _settled, ...rest } = loaded;
+      const settled = { ...rest, problem_reasons: (loaded.problem_reasons || []).filter((reason) => loaded.musicbrainz_unlinked
+        || reason !== MUSICBRAINZ_DATA_CORRECTION_LABEL) };
+      ['problematicFiles', 'problematicServerSearchItems'].forEach((owner) => {
+        state.utility[owner] = (state.utility[owner] || []).flatMap((item) => (item?.key !== album.key ? [item]
+          : settled.problem_reasons.length ? [settled] : []));
+      });
+      // Its row among the albums listed only for a correction, hidden while its own row named one, would come back.
+      if (named) removeMusicBrainzCorrectionListItem(named.album_key);
+    }
+  }
+  renderProblematicFiles();
+}
+
+const PROBLEMATIC_CORRECTION_ACTIONS = {
+  approve: { section: 'review', rows: problematicPendingCorrectionRows, done: 'approved' },
+  redo: { section: 'applied', rows: problematicUndoneCorrectionRows, done: 'redone' },
+};
+
+async function decideProblematicCorrection(album, action) {
+  const { section, rows: chosen, done } = PROBLEMATIC_CORRECTION_ACTIONS[action];
+  const failed = `The changes could not be ${done}.`;
+  const rows = chosen(album).map((row) => problematicCorrectionRowKey(album, row));
+  if (!rows.length || album.musicbrainz_correction_deciding) return;
+  album.musicbrainz_correction_deciding = true;
+  let decided = 0;
+  try {
+    for (let start = 0; start < rows.length; start += EDITS_QUEUE_PICK_LIMIT) {
+      const response = await fetch(`/api/musicbrainz/corrections/rows/${action}`, { method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ section, rows: rows.slice(start, start + EDITS_QUEUE_PICK_LIMIT) }) });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(payload?.detail || failed);
+      decided += Number(payload?.decided || 0);
+    }
+    if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
+    else showToast(`${decided} change${decided === 1 ? '' : 's'} ${done}.`, 'success', 2200);
+  } catch (error) {
+    showToast(error?.message || failed, 'error', 3200);
+    // Turns already sent are saved: show what is stored.
+    if (!decided) return;
+  } finally {
+    album.musicbrainz_correction_deciding = false;
+  }
+  await reloadProblematicCorrectionAlbum(album);
+}
+
 function handleMusicBrainzArtistProblemEvent(event) {
   const target = event.target;
+  const queueAction = event.type === 'click'
+    && ['approve', 'redo', 'open'].find((action) => target?.closest?.(`[data-problematic-edits-queue-${action}]`));
+  const queued = queueAction && selectedProblematicItem();
+  if (queued) {
+    event.preventDefault();
+    const [first] = problematicPendingCorrectionRows(queued);
+    if (queueAction !== 'open') void decideProblematicCorrection(queued, queueAction);
+    else if (first) openEditsQueueRow({ ...problematicCorrectionRowKey(queued, first), kind: first.kind });
+    return true;
+  }
   const externalLink = target?.closest?.('[data-open-musicbrainz-url]');
   if (event.type === 'click' && externalLink) {
     event.preventDefault();
@@ -4555,6 +5465,16 @@ function handleMusicBrainzArtistProblemEvent(event) {
     if (url && /^https:\/\/musicbrainz\.org\//.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
     return true;
   }
+  if (handleMusicBrainzArtistUndecidedEvent(event)) return true;
+  if (typeof handleDiscogsLacksEvent === 'function' && handleDiscogsLacksEvent(event)) return true;
+  if (typeof handleAlbumLinkEvent === 'function' && handleAlbumLinkEvent(event)) return true;
+  const untyped = event.type === 'click' && target?.closest?.('[data-choose-album-type]') && selectedProblematicItem();
+  if (untyped) {
+    event.preventDefault();
+    void chooseProblematicAlbumType(untyped);
+    return true;
+  }
+  if (typeof handleUnmatchedAlbumEvent === 'function' && handleUnmatchedAlbumEvent(event)) return true;
   const item = getSelectedMusicBrainzArtistProblem();
   if (!item) return false;
   const ui = item.musicbrainz_ui || (item.musicbrainz_ui = {});
@@ -4586,6 +5506,11 @@ function handleMusicBrainzArtistProblemEvent(event) {
       'MusicBrainz retry queued.',
       { refreshSurvivingDetail: true },
     );
+    return true;
+  }
+  if (target?.closest?.('[data-musicbrainz-lookup]')) {
+    event.preventDefault();
+    void requestMusicBrainzLookup({ targetKind: 'artist', localArtistId: item.local_artist_id });
     return true;
   }
   if (target?.closest?.('[data-musicbrainz-keep-current]')) {
@@ -4799,4 +5724,10 @@ function syncProblemExclusionSelection() {
   });
   const action = document.querySelector?.('[data-open-exclusion-confirm]');
   if (action) ButtonComponent.setDisabled(action, !getIgnoredRepairRowKeys().length || !getSelectedProblematicAlbum()?.allowed_actions?.['library.rules.manage']);
+}
+
+// Every text of the look-up by sound, for the Edits Queue and MusicBrainz Info.
+function soundLookupText(kind, { agreeing = 0, songs = 0 } = {}) {
+  return { sound_release: 'Release found by sound', suggested: `Found by sound: ${agreeing} of ${songs} ${songs === 1 ? 'song is' : 'songs are'} on this release`,
+    loose_track: 'Found by sound', not_found: 'Not found by sound', several_releases: 'Several different songs found by sound' }[kind] || '';
 }

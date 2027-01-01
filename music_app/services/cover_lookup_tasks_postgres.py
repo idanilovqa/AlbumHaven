@@ -12,6 +12,7 @@ from typing import Any
 
 from music_app.services.postgres_connections import pooled_connection as _pooled_connection
 from music_app.services.album_identity_lineage_postgres import album_path_ownership_sql
+from music_app.services.edit_tag_timings import persistence_lap
 from music_app.services.postgres_connections import leased_connection as _leased_connection
 
 try:  # pragma: no cover - exercised only when the optional runtime driver exists.
@@ -348,11 +349,15 @@ class CoverLookupTasksPostgresAdapter:
         ]
         if not rows:
             return
+        lap = persistence_lap()
         with self._connect_to_database() as connection:
+            lap("connection_wait")
             with _transaction(connection):
                 _ensure_bootstrap_context(connection)
                 for row in rows:
                     _execute_notification_upsert(connection, row)
+                lap("statements")
+            lap("commit")
 
     def delete_notifications(self, task_ids: set[str]) -> set[str]:
         normalized_ids = sorted({_text(task_id) for task_id in task_ids if _text(task_id)})
@@ -1007,6 +1012,10 @@ def _load_notification_summaries_sql() -> str:
                         'album_artist', task_document.album_payload -> 'album_artist',
                         'artist', task_document.album_payload -> 'artist',
                         'year', task_document.album_payload -> 'year',
+                        'display_title', task_document.album_payload -> 'display_title',
+                        'display_artist', task_document.album_payload -> 'display_artist',
+                        'display_year', task_document.album_payload -> 'display_year',
+                        'artist_corrected', task_document.album_payload -> 'artist_corrected',
                         'cover_path', task_document.album_payload -> 'cover_path',
                         'cover_preview_url', task_document.album_payload -> 'cover_preview_url',
                         'cover_revision', task_document.album_payload -> 'cover_revision',
@@ -1214,6 +1223,10 @@ def _load_notification_summary_page_sql(
                   'album_artist', task_document.album_payload -> 'album_artist',
                   'artist', task_document.album_payload -> 'artist',
                   'year', task_document.album_payload -> 'year',
+                  'display_title', task_document.album_payload -> 'display_title',
+                  'display_artist', task_document.album_payload -> 'display_artist',
+                  'display_year', task_document.album_payload -> 'display_year',
+                  'artist_corrected', task_document.album_payload -> 'artist_corrected',
                   'cover_path', task_document.album_payload -> 'cover_path',
                   'cover_preview_url', task_document.album_payload -> 'cover_preview_url',
                   'cover_revision', task_document.album_payload -> 'cover_revision',

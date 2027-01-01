@@ -67,8 +67,8 @@ test('FTC-LOOSE-SEARCH-001 a loose-only artist\'s track opens from search and it
     // Owner rule (2026-11-29): the rarity asks first and clears the tracks' Album tags; they become loose.
     await tagEditorActions.setException('Non-album rarity', { albumRule: 'confirm' });
     await tagEditorActions.applyAndWaitForSavedFiles({
-      savedNotificationDelivery: 'status-page',
-      beforeSavedNotification: () => trackModalActions.close(),
+      savedNotificationDelivery: 'where-shown',
+      afterSavedNotification: () => trackModalActions.close(),
     });
     await galleryActions.expectAlbumAbsentFromSettledGallery({ artist: ARTIST, album: ALBUM, query: '' });
   });

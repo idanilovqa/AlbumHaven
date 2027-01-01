@@ -1544,11 +1544,17 @@ async function waitForFunctionalFixtureBackgroundIdle(child, port, options = {})
       // Absent on an app without the Problematic Files index (older fixtures).
       && lastStatus.problematic_index_in_progress !== true
       // The one-time file identity backfill (migration 0358) stats every file after start-up, and the folder
-      // file count backfill (migration 0362) walks every root; the started image keeps both completions, so
+      // file count backfill (migration 0362) walks every root, and the empty album retirement (migration 0431)
+      // walks every album and artist; the started image keeps their completions, so
       // no case pays for them. Absent on an app without them; the shard runner checks their persisted
       // completion (functional-golden-image.py backfills), so a backfill not yet started never reads as done.
       && lastStatus.file_identity_backfill_in_progress !== true
       && (lastStatus.folder_file_counts_backfill === null || lastStatus.folder_file_counts_backfill === undefined)
+      && (lastStatus.empty_album_retirement_backfill ?? null) === null
+      // The one-time read of stored files without a length (migration 0954).
+      && (lastStatus.audio_read_check_backfill ?? null) === null
+      // The one-time grouping passes (migration 0464): regroup, carry and copy labels after start-up.
+      && (lastStatus.grouping_passes ?? null) === null
     );
     consecutiveIdlePolls = idle ? consecutiveIdlePolls + 1 : 0;
     if (consecutiveIdlePolls >= stablePollCount) return;
@@ -2014,7 +2020,7 @@ function describeControlStepFailure(error, phase) {
 async function cleanupManagedWatcherFixture(childEnv, options = {}) {
   const { resolveWritableFixtureMediaRoot } = await import('../tests/e2e/helpers/fixtureMediaRoot.js');
   const ownedDirectoryName = String(options.ownedDirectoryName || 'watcher-reconciliation').trim();
-  if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects', 'cue-structure-boundary', 'missing-track-playback', 'watcher-cover-shuffle', 'watcher-full-size-art', 'watcher-saved-covers', 'watcher-release-save', 'cue-sheet-without-album', 'lossless-formats-playback', 'lossy-formats-playback', 'watcher-viewer-arrows', 'watcher-viewer-steps'].includes(ownedDirectoryName)) {
+  if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects', 'cue-structure-boundary', 'missing-track-playback', 'watcher-cover-shuffle', 'watcher-full-size-art', 'watcher-saved-covers', 'watcher-release-save', 'cue-sheet-without-album', 'lossless-formats-playback', 'lossy-formats-playback', 'watcher-viewer-arrows', 'watcher-viewer-steps', 'damaged-audio-files', 'files-missing'].includes(ownedDirectoryName)) {
     throw new Error('Watcher cleanup requires a runner-owned directory identity.');
   }
   const mediaRoot = resolveWritableFixtureMediaRoot(childEnv, {
@@ -2212,7 +2218,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
       ? String(request.ownedDirectoryName || 'watcher-reconciliation').trim()
       : null;
     if (operation === 'watcher-cleanup'
-        && !['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects', 'cue-structure-boundary', 'missing-track-playback', 'watcher-cover-shuffle', 'watcher-full-size-art', 'watcher-saved-covers', 'watcher-release-save', 'cue-sheet-without-album', 'lossless-formats-playback', 'lossy-formats-playback', 'watcher-viewer-arrows', 'watcher-viewer-steps'].includes(ownedDirectoryName)) {
+        && !['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects', 'cue-structure-boundary', 'missing-track-playback', 'watcher-cover-shuffle', 'watcher-full-size-art', 'watcher-saved-covers', 'watcher-release-save', 'cue-sheet-without-album', 'lossless-formats-playback', 'lossy-formats-playback', 'watcher-viewer-arrows', 'watcher-viewer-steps', 'damaged-audio-files', 'files-missing'].includes(ownedDirectoryName)) {
       throw new Error('Watcher cleanup requires a runner-owned directory identity.');
     }
     // A restart may start the app with its device copy switched off (ALBUM_HAVEN_APP_COPY=off).
@@ -2283,6 +2289,12 @@ function createManagedIsolatedAppRestartController(options = {}) {
           writeJsonAtomically(ackPath, { nonce: request.nonce, status: 'stopped' }, controlFileRetryOptions);
           return true;
         }
+        // The replacement after a fixture's cleanup is the next case's app; an invocation's only case has none.
+        if (request.operation === 'watcher-cleanup' && childEnv.ALBUM_HAVEN_E2E_LAST_CASE === '1') {
+          phase = 'publish-ready';
+          writeJsonAtomically(ackPath, { nonce: request.nonce, status: 'ready' }, controlFileRetryOptions);
+          return true;
+        }
 
         phase = 'start-replacement';
         const replacementEnv = {
@@ -2293,7 +2305,7 @@ function createManagedIsolatedAppRestartController(options = {}) {
           ...(request.appCopy === 'off' ? { ALBUM_HAVEN_APP_COPY: 'off' } : {}),
           ...(request.galleryCatchUpPacing === 'observable' ? {
             ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_ALBUMS: '1',
-            ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_PAUSE_MS: '400',
+            ALBUM_HAVEN_GALLERY_CATCH_UP_BATCH_PAUSE_MS: '100',
           } : {}),
           ...(request.changeCatchUp === 'on' ? { ALBUM_HAVEN_LIBRARY_CHANGE_CATCH_UP: 'on' } : {}),
         };
@@ -3399,6 +3411,7 @@ function readPortOwningProcesses(port, options = {}) {
   const runCommandFn = options.runCommandFn || runCommand;
   const result = runCommandFn('C:\\Windows\\System32\\NETSTAT.EXE', ['-ano'], {
     stdio: 'pipe',
+    maxBuffer: 64 * 1024 * 1024, // a test's closed connections stay listed for minutes, by the thousand
     windowsHide: true,
   });
   if (result.error) {

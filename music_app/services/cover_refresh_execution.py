@@ -18,6 +18,9 @@ from music_app.services.album_cover_candidate_snapshots_postgres import (
     AlbumCoverCandidateSnapshotRepository,
 )
 from music_app.services.cache import persist_cover_selection_in_shared_transaction
+from music_app.services.cover_judgment_postgres import cover_is_left_to_check, matched_cover_facts
+from music_app.services.cover_known_album import known_album
+from music_app.services.cover_other_recordings import NOT_ITS_OWN, why_not_put_in
 from music_app.services.cover_workflow import (
     begin_external_cover_write_promotion,
     complete_local_image_promotion,
@@ -36,6 +39,7 @@ from music_app.services.cover_provider_candidates import (
 from music_app.services.cover_lookup_runtime import remember_remote_cover_card_preview
 from music_app.services.cover_provider_outcomes_postgres import persist_cover_provider_outcomes
 from music_app.services.cover_remote_image_downloads import sniff_image_mime_type
+from music_app.services.musicbrainz_correction_display import corrected_names, names_to_search_by
 from music_app.services.edit_state import rebuild_affected_albums_in_state
 from music_app.services.library_roots import configured_library_root_paths_snapshot, library_category_label
 from music_app.services.ordered_cover_references import OrderedCoverSelectionConflict
@@ -293,6 +297,9 @@ def _build_automatic_cover_write_guard(
         )
         replace_legacy_user = bool(getattr(write_action, "replace_legacy_user_selection", False))
         legacy_revision = getattr(write_action, "legacy_selected_cover_revision", None)
+        # The cover check names the (origin, revision) it judged, and publishes in the commit's own lock.
+        expected_state = ("user", legacy_revision) if replace_legacy_user else getattr(write_action, "expected_cover_state", None)
+        show_committed = getattr(write_action, "show_committed", None)
         expected_cover_revision = str(
             getattr(write_action, "expected_cover_revision", "") or ""
         ).strip()
@@ -352,6 +359,8 @@ def _build_automatic_cover_write_guard(
                         rollback_local_image_promotion(promotion)
                         raise
                     complete_local_image_promotion(promotion)
+                    if show_committed is not None:
+                        show_committed(written_holder["path"])
                     return result
 
             persistence_origin = "user" if preserve_user_ownership else "automatic"
@@ -367,8 +376,8 @@ def _build_automatic_cover_write_guard(
                 reject_if_mixed_album_folder=True,
                 replaced_cover_paths=replaced_cover_paths,
                 replacement_is_same_art=same_art,
-                reject_if_explicit_selection=replace_legacy_user,
-                expected_cover_state=("user", legacy_revision) if replace_legacy_user else None,
+                reject_if_explicit_selection=expected_state is not None,
+                expected_cover_state=expected_state,
                 expected_cover_selection_origin=(
                     "user" if preserve_user_ownership else None
                 ),
@@ -418,6 +427,31 @@ def _build_automatic_cover_write_guard(
     return automatic_write_guard
 
 
+def _why_not_for_the_matched_release(config: Mapping[str, object], job: Mapping[str, object], image_extensions: set[str],
+                                     ) -> Callable[[CoverCandidate], str | None]:
+    """This search knows an album by artist, title and year alone, and its second try leaves the year out: a
+    re-recording got the original's cover that way. Asked only once a cover is found, and once for the album."""
+    from music_app.services.library_hydration import find_cover_for_track_folder
+
+    known: dict[str, object] = {}
+
+    def why_not(candidate: CoverCandidate) -> str | None:
+        if not known:
+            facts = matched_cover_facts(config, job.get("track_paths") or ())
+            shown = None if facts is None else (
+                cover_refresh_provider.validated_selected_cover_path(str(job["selected_cover_path"])) if job.get("selected_cover_path")
+                else find_cover_for_track_folder(Path(job["folder"]), image_extensions))
+            known.update(facts=facts, shown=shown.read_bytes() if shown else None)
+        facts = known["facts"]
+        if facts is None:
+            return None
+        reason = why_not_put_in(candidate.raw_bytes, candidate.matched_year, facts, shown=known["shown"])
+        # A cover the user chose is only offered a better one, never given it (``ensure_best_cover_for_folder``).
+        return None if reason == NOT_ITS_OWN and job.get("cover_selection_origin") == "user" else reason
+
+    return why_not
+
+
 def execute_cover_job(
     *,
     job: dict[str, object],
@@ -441,12 +475,14 @@ def execute_cover_job(
     artist = str(job.get("artist") or "")
     album = str(job.get("album") or "")
     try:
+        artist, album, year = names_to_search_by(
+            {"album_artist": artist, "name": album, "year": job.get("year"), **(job.get("corrected_names") or {})})
         provider_kwargs = {
             "folder": folder,
             "artist": artist,
             "album": album,
             "edition": str(job.get("edition") or "").strip() or None,
-            "year": int(job["year"]) if isinstance(job.get("year"), int) else None,
+            "year": year,
             "image_extensions": image_extensions,
             "cache": cover_cache,
             "user_agent": user_agent,
@@ -467,6 +503,8 @@ def execute_cover_job(
                 provider_kwargs[field] = job.get(field)
         if "selected_cover_path" in job:
             provider_kwargs["selected_cover_path"] = job["selected_cover_path"]
+        if config is not None and cover_is_left_to_check(config, job.get("track_paths") or ()):
+            provider_kwargs["replacements_are_judged"] = True
         effective_candidate_callback = candidate_callback or job.get("candidate_callback")
         if callable(effective_candidate_callback):
             provider_kwargs["candidate_callback"] = effective_candidate_callback
@@ -502,9 +540,13 @@ def execute_cover_job(
             provider_kwargs["automatic_write_guard"] = effective_write_guard
         if enabled_provider_groups is not None:
             provider_kwargs["enabled_provider_groups"] = enabled_provider_groups
-        if search_run is not None:
+        search_options = {} if search_run is None else {"search_run": search_run}
+        if config is not None:
+            search_options["why_not"] = _why_not_for_the_matched_release(config, job, image_extensions)
+            search_options["known_album"] = lambda: known_album(config, job.get("track_paths") or ())
+        if search_options:
             provider_kwargs["search_remote_cover_func"] = lambda **kwargs: (
-                cover_refresh_provider.search_primary_remote_cover(**kwargs, search_run=search_run)
+                cover_refresh_provider.search_primary_remote_cover(**kwargs, **search_options)
             )
         return cover_refresh_provider.ensure_best_cover_for_folder(**provider_kwargs)
     except OrderedCoverSelectionConflict:
@@ -735,6 +777,12 @@ def _run_cover_jobs(
                 album_id,
                 exc,
             )
+
+    # Read once every search has its start time: a name changed after that makes the search count as one by the old name.
+    album_ids = {id(job): job.get("album_id") or resolved_album_ids.get(id(job)) for job in reachable_jobs}
+    corrected = corrected_names(config, album_ids.values()) or {}
+    for job in reachable_jobs:
+        job["corrected_names"] = corrected.get(album_ids[id(job)])
 
     def settle_candidate_publisher(
         job: dict[str, object], detail: Mapping[str, object] | None

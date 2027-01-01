@@ -1,0 +1,18 @@
+/* HoverLabel: the app's label for text its box cuts off, in place of the browser's native
+   tooltip. One shared element, placed under its anchor by hover-label.js; it never takes the pointer. */
+.hover-label {
+  position: fixed;
+  z-index: 1000;
+  max-width: 280px;
+  padding: 4px 8px;
+  border: 1px solid var(--appearance-line, var(--border));
+  border-radius: 6px;
+  background: var(--appearance-control, var(--panel));
+  color: var(--appearance-ink, var(--text));
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  box-shadow: 0 6px 18px rgb(0 0 0 / .45);
+  pointer-events: none;
+}
+.hover-label[hidden] { display: none; }

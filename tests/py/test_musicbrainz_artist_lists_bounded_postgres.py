@@ -144,7 +144,6 @@ def library(monkeypatch):
                    from library.local_artists where library_id = %(library)s and id %% 4 = 0""",
                 {"library": library_id},
             )
-            whole = [dict(row) for row in connection.execute(_WHOLE_ATTENTION_SQL).fetchall()]
             library_state.owner_account_id = connection.execute(
                 "select owner_account_id from library.libraries where id = %s", (library_id,)
             ).fetchone()["owner_account_id"]
@@ -154,6 +153,7 @@ def library(monkeypatch):
             for table in _SEEDED_TABLES:
                 if connection.execute("select to_regclass(%s) is not null as present", (table,)).fetchone()["present"]:
                     connection.execute(f"analyze {table}")
+            whole = [dict(row) for row in connection.execute(_WHOLE_ATTENTION_SQL).fetchall()]
         return library_id, whole
 
     yield SimpleNamespace(setup_url=setup_url, runtime_url=runtime_url, seed=seed, state=library_state)
@@ -342,6 +342,20 @@ def _assign(app, _repository, whole):
     assert (status, payload) == (200, {"assigned": True}), payload
 
 
+def _assign_first(app, _repository, whole):
+    # Each run assigns another artist, so the measured one queues that artist's first album comparison.
+    problems = [row["local_artist_id"] for row in whole if row["problem_occurrence_id"] is not None]
+    assigned = _ASSIGNED.setdefault(id(whole), [])
+    artist_id = problems[len(assigned)]
+    assigned.append(artist_id)
+    status, payload = _send(app, "PUT", f"/api/musicbrainz/artists/{artist_id}/match",
+                            {"artist_mbid": MBID, "evidence_summary": "Chosen by hand."})
+    assert (status, payload) == (200, {"assigned": True}), payload
+
+
+_ASSIGNED: dict[int, list[int]] = {}
+
+
 def _retry(app, _repository, whole):
     # Each run retries another artist with no queued lookup (the seed queues odd ids), so it inserts a job.
     unqueued = [row["local_artist_id"] for row in whole if not row["job"]]
@@ -393,6 +407,7 @@ def _budgets(interaction_id):
     (PROBLEMATIC_ID, _problematic_first_page),
     (VALIDATE_ID, _validate),
     (ASSIGN_ID, _assign),
+    (ASSIGN_ID, _assign_first),
     (RETRY_ID, _retry),
     (SYNC_ID, _sync_request),
     (SYNC_PROGRESS_ID, _sync_progress),
@@ -404,6 +419,10 @@ def test_live_musicbrainz_artist_lists_read_one_page_of_rows(library, interactio
         interaction_id=interaction_id, small=SMALL, large=PRODUCTION,
         run=lambda size: _measured(library, size, interaction),
         budgets=budgets, growth=growth,
+        # A first assignment also writes the rows a repeated one leaves alone. PostgreSQL reads a library of 20 whole
+        # for each, so that size is held to reading by key; the limit and the growth bound hold at 14,000. Reads inside
+        # trigger functions are covered only by the limit at 14,000.
+        small_reads_by_key=interaction is _assign_first,
     )
 
 
@@ -443,3 +462,29 @@ def _queued_artist_keys(setup_url):
             """select artists.artist_key, artists.id from ops.metadata_enrichment_jobs jobs
                join library.local_artists artists on artists.id = jobs.local_artist_id
                where jobs.state = 'queued'""").fetchall()}
+
+
+@pytest.mark.parametrize("found", ["queued", "leased", "retry_wait"])
+def test_live_a_manual_assignment_queues_its_own_artists_album_comparison_once(library, found):
+    """A second assignment starts the first one's comparison again, waiting or at work, and adds none."""
+    from music_app.services.musicbrainz_release_identity_postgres import JOB_KIND
+
+    _library_id, whole = library.seed(SMALL)
+    app, _repository = _counted_app(library.runtime_url, OperationCounts(),
+                                    owner_account_id=library.state.owner_account_id)
+
+    _assign(app, _repository, whole)
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        leased = found == "leased"
+        connection.execute(
+            """update ops.metadata_enrichment_jobs set state = %s, lease_owner = %s, next_attempt_at = now() + interval '1 day',
+                      lease_expires_at = case when %s then now() + interval '10 minutes' end where job_kind = %s""",
+            (found, "worker-1" if leased else None, leased, JOB_KIND))
+    _assign(app, _repository, whole)
+
+    with isolatedPostgres._connect(library.setup_url) as connection:
+        jobs = connection.execute(
+            """select local_artist_id, reason, state, lease_owner, next_attempt_at <= now() as due
+               from ops.metadata_enrichment_jobs where job_kind = %s""", (JOB_KIND,)).fetchall()
+    assert [tuple(dict(row).values()) for row in jobs] == [
+        (_problem_artist(whole), "artist_identity_changed", "queued", None, True)]

@@ -13,12 +13,12 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from starlette.datastructures import QueryParams
 from starlette.responses import Response
-from starlette.routing import Match
 
 from music_app.services.current_actor_asgi import current_actor_from_request
 from music_app.services.foreground_requests import mark_request_step
 from music_app.services.policy_asgi import require_action
 from music_app.services.policy import ResourceScope
+from music_app.services.route_templates import matched_route_path
 from music_app.services.auth_session_csrf import issue_session_csrf, matches_session_csrf
 
 
@@ -49,6 +49,22 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("PUT", "/admin/server/preview-storage"): "system.preview_storage.manage",
     ("POST", "/admin/server/preview-storage/cancel"): "system.preview_storage.cancel",
     ("POST", "/admin/server/preview-storage/retry"): "system.preview_storage.retry",
+    ("GET", "/admin/server/album-research"): "system.preview_storage.read",
+    ("GET", "/admin/server/cover-checks"): "system.preview_storage.read",
+    ("PUT", "/admin/server/cover-checks"): "system.preview_storage.manage",
+    ("GET", "/admin/server/edition-covers"): "system.preview_storage.read",
+    ("PUT", "/admin/server/edition-covers"): "system.preview_storage.manage",
+    ("GET", "/admin/server/title-translations"): "system.preview_storage.read",
+    ("PUT", "/admin/server/title-translations"): "system.preview_storage.manage",
+    ("PUT", "/admin/server/title-translations/languages"): "system.preview_storage.manage",
+    ("GET", "/admin/server/album-research/steps"): "system.preview_storage.read",
+    ("PUT", "/admin/server/album-research"): "system.preview_storage.manage",
+    ("POST", "/admin/server/album-research/free-steps"): "system.preview_storage.manage",
+    ("POST", "/admin/server/album-research/page-lists/try-again"): "system.preview_storage.manage",
+    ("POST", "/admin/server/ai-runs"): "system.preview_storage.manage",
+    ("POST", "/admin/server/ai-first-runs"): "system.preview_storage.manage",
+    ("POST", "/admin/server/ai-runs/stop"): "system.preview_storage.manage",
+    ("POST", "/admin/server/ai-notices/seen"): "system.preview_storage.read",
     ("GET", "/admin/server/library-watch-recovery"): "system.library_watch_recovery.read",
     ("PUT", "/admin/server/library-watch-recovery"): "system.library_watch_recovery.manage",
     ("GET", "/account"): "account.self.read",
@@ -70,6 +86,10 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/status"): "app.status.read",
     ("POST", "/account/library-warning/dismiss"): "account.self.library_warning.dismiss",
     ("GET", "/view-data"): "library.browse.read",
+    ("GET", "/series-tree"): "library.browse.read",
+    ("GET", "/api/discogs/artists/relationships"): "library.browse.read",
+    ("POST", "/api/discogs/albums/not-on-discogs"): "library.metadata_matches.review",
+    ("GET", "/api/artists/biography"): "library.browse.read",
     ("GET", "/api/live/library-events"): "library.browse.read",
     ("GET", "/library/loose-tracks"): "library.browse.read",
     ("GET", "/library/list-search"): "library.browse.read",
@@ -85,8 +105,11 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("GET", "/utilities/cue-editor"): "library.files.edit_tags",
     ("GET", "/utilities/problematic-files/duplicate-copy-preview"): "library.inventory.manage",
     ("POST", "/utilities/problematic-files/duplicate-copy-remove"): "library.inventory.manage",
+    ("POST", "/utilities/problematic-files/album-combine"): "library.files.move",
+    ("GET", "/utilities/album-combine-tags/{job_id}"): "library.files.move",
     ("GET", "/home-data"): "library.browse.read",
     ("GET", "/home/recent-albums"): "library.browse.read",
+    ("GET", "/album-covers"): "library.browse.read",
     ("GET", "/album-details"): "library.browse.read",
     ("GET", "/utilities/problematic-files"): "library.problems.read",
     ("GET", "/utilities/problematic-files/detail"): "library.problems.read",
@@ -111,6 +134,54 @@ _PRIVATE_ROUTE_ACTIONS = {
         "PUT",
         "/api/musicbrainz/artists/{local_artist_id}/match",
     ): "library.metadata_matches.review",
+    ("POST", "/api/musicbrainz/lookups"): "catalogue.enrichment.request",
+    ("GET", "/api/musicbrainz/lookups"): "library.problems.read",
+    ("GET", "/api/musicbrainz/lookups/target"): "library.problems.read",
+    ("GET", "/api/musicbrainz/lookups/batches/{batch_id}"): "library.problems.read",
+    ("POST", "/api/musicbrainz/lookups/batches/{batch_id}/dismiss"): "catalogue.enrichment.request",
+    ("GET", "/api/musicbrainz/corrections"): "library.problems.read",
+    ("GET", "/api/musicbrainz/corrections/albums"): "library.problems.read",
+    ("GET", "/api/musicbrainz/corrections/edits"): "library.problems.read",
+    ("GET", "/api/musicbrainz/corrections/edits/filter"): "library.problems.read",
+    ("GET", "/api/musicbrainz/corrections/edits/{kind}"): "library.problems.read",
+    ("GET", "/api/musicbrainz/corrections/flat"): "library.problems.read",
+    ("POST", "/api/musicbrainz/corrections/rows/{action}"): "library.metadata_matches.review",
+    ("GET", "/api/musicbrainz/corrections/rows/run"): "library.problems.read",
+    ("POST", "/api/musicbrainz/corrections/clear-applied"): "library.metadata_matches.review",
+    ("PUT", "/api/musicbrainz/corrections/settings"): "library.metadata_matches.review",
+    ("PUT", "/api/musicbrainz/corrections/move-target"): "library.files.move",
+    ("POST", "/api/musicbrainz/corrections/written-cue/undo"): "library.files.edit_tags",
+    # Undo from Log History: the handler also needs Edit tags, or Move for moved files, as the write it undoes.
+    ("GET", "/api/musicbrainz/corrections/history/undo"): "library.problems.read",
+    ("POST", "/api/musicbrainz/corrections/history/undo"): "library.metadata_matches.review",
+    ("GET", "/api/musicbrainz/corrections/split-plan"): "library.problems.read",
+    ("GET", "/api/musicbrainz/corrections/convert-plan"): "library.problems.read",
+    ("POST", "/api/musicbrainz/corrections/write"): "library.files.edit_tags",
+    ("GET", "/api/musicbrainz/corrections/write"): "library.problems.read",
+    ("POST", "/api/musicbrainz/corrections/write/{run_id}/dismiss"): "library.files.edit_tags",
+    ("POST", "/api/musicbrainz/corrections/notice/dismiss"): "library.metadata_matches.review",
+    ("PUT", "/api/musicbrainz/series/{mbid}/kind"): "library.metadata_matches.review",
+    ("PUT", "/api/musicbrainz/albums/artist"): "library.metadata_matches.review",
+    ("GET", "/api/songs/{track_id}"): "library.browse.read",
+    ("POST", "/api/songs/{track_id}/lookup"): "catalogue.enrichment.request",
+    ("PUT", "/api/songs/{track_id}/recording"): "library.metadata_matches.review",
+    ("GET", "/api/musicbrainz/albums/identity"): "library.album_identity.edit",
+    ("POST", "/api/musicbrainz/albums/identity/verify"): "library.album_identity.edit",
+    ("POST", "/api/musicbrainz/albums/identity/web-page/verify"): "library.album_identity.edit",
+    ("GET", "/api/musicbrainz/albums/identity/web-page"): "library.album_identity.edit",
+    ("PUT", "/api/musicbrainz/albums/identity/web-page"): "library.album_identity.edit",
+    ("POST", "/api/musicbrainz/albums/identity/web-page/paste"): "library.album_identity.edit",
+    ("GET", "/api/musicbrainz/albums/identity/web-page/tag-source"): "library.album_identity.edit",
+    ("PUT", "/api/musicbrainz/albums/identity/web-page/tag-source"): "library.album_identity.edit",
+    ("PUT", "/api/musicbrainz/albums/identity"): "library.album_identity.edit",
+    ("PUT", "/api/library/artist-sections"): "library.artist_subsections.manage",
+    ("PUT", "/api/library/album-types"): "library.artist_subsections.manage",
+    ("GET", "/api/contributions"): "library.musicbrainz_contributions.manage",
+    ("GET", "/api/contributions/about"): "library.musicbrainz_contributions.manage",
+    ("GET", "/api/contributions/{item_id}"): "library.musicbrainz_contributions.manage",
+    ("GET", "/api/contributions/{item_id}/returned/{return_key}"): "library.musicbrainz_contributions.manage",
+    ("PUT", "/api/contributions/{item_id}/state"): "library.musicbrainz_contributions.manage",
+    ("GET", "/api/musicbrainz/albums/new-album-check"): "library.files.edit_tags",
     ("GET", "/utilities/rules"): "library.rules.read",
     ("GET", "/utilities/log-history"): "library.logs.read",
     ("POST", "/utilities/log-history/export"): "library.logs.export",
@@ -173,7 +244,6 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/api/library/albums/{album_key:path}/keep-missing"): "library.inventory.manage",
     ("POST", "/cancel-refresh-api"): "library.refresh.cancel",
     ("POST", "/library/relations/retry"): "library.relations.retry",
-    ("GET", "/refresh"): "library.refresh.read",
     ("GET", "/library-settings"): "library.settings.read",
     ("GET", "/library-settings/browse"): "library.filesystem.browse",
     ("POST", "/library-settings"): "library.settings.manage",
@@ -183,7 +253,7 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/versions/ignore"): "library.versions.manage",
     ("POST", "/versions/mark"): "library.versions.manage",
     ("POST", "/versions/unmark"): "library.versions.manage",
-    ("POST", "/utilities/move-album"): "library.files.move",
+    ("POST", "/utilities/move-album"): "library.albums.move",
     ("GET", "/utilities/save-task/{task_id}"): "library.tasks.read",
     ("POST", "/open-album-location"): "library.files.open_location",
     ("POST", "/utilities/repair-album"): "library.files.repair",
@@ -199,6 +269,8 @@ _PRIVATE_ROUTE_ACTIONS = {
     ("POST", "/utilities/cover-lookup/task/{task_id}/mark-action-taken"): "library.covers.tasks.manage",
     ("POST", "/utilities/cover-lookup/gallery"): "library.covers.lookup",
     ("POST", "/utilities/cover-lookup/gallery/listing-version"): "library.covers.lookup",
+    ("POST", "/utilities/cover-lookup/check"): "library.covers.write",
+    ("GET", "/utilities/cover-lookup/changes"): "library.problems.read",
     ("POST", "/utilities/cover-lookup/gallery/mark-seen"): "library.covers.tasks.manage",
     ("POST", "/utilities/cover-lookup/start"): "library.covers.lookup",
     ("POST", "/utilities/cover-lookup/task/{task_id}/cancel"): "library.covers.lookup.cancel",
@@ -356,9 +428,10 @@ def install_private_route_boundary(app: FastAPI) -> None:
     @app.middleware("http")
     async def require_private_authentication(request: Request, call_next):
         _redact_lifecycle_link_query(request)
-        if _is_public(request.method, request.url.path):
+        # Always the routed path: `request.url` is rebuilt from the client's Host header.
+        if _is_public(request.method, request.scope["path"]):
             return await call_next(request)
-        route_path = _matched_route_path(app, request)
+        route_path = matched_route_path(app, request.method, request.scope["path"]) or request.scope["path"]
         action = private_action_for_route(request.method, route_path) or "app.access"
         if (request.method == "GET" and route_path == "/playback/waveform"
                 and str(request.query_params.get("loop_id") or "").strip()):
@@ -394,7 +467,7 @@ def install_private_route_boundary(app: FastAPI) -> None:
             if (
                 exc.status_code == 401
                 and request.method.upper() in _READ_METHODS
-                and request.url.path in _APP_SHELL_PATHS
+                and request.scope["path"] in _APP_SHELL_PATHS
             ):
                 return RedirectResponse("/login", status_code=303)
             if (
@@ -551,14 +624,6 @@ def csrf_mode_for_route(method: str, route_path: str) -> str:
     return "session_header"
 
 
-def _matched_route_path(app: FastAPI, request: Request) -> str:
-    for route in app.routes:
-        match, _child_scope = route.matches(request.scope)
-        if match is Match.FULL:
-            return str(getattr(route, "path", request.url.path))
-    return request.url.path
-
-
 def _private_resource(request: Request, route_path: str) -> ResourceScope | None:
     if route_path in {"/track", "/cover", "/playback/waveform"}:
         loop_id = str(request.query_params.get("loop_id") or "").strip()
@@ -571,15 +636,15 @@ def _private_resource(request: Request, route_path: str) -> ResourceScope | None
         if track_reference and route_path == "/playback/waveform":
             return ResourceScope("media", _privacy_reference(track_reference, request))
     if route_path == "/cover/{reference}":
-        return ResourceScope("cover", _safe_reference(request.url.path.rsplit("/", 1)[-1], request))
+        return ResourceScope("cover", _safe_reference(request.scope["path"].rsplit("/", 1)[-1], request))
     if route_path == "/loops/media/{loop_id}":
         return ResourceScope(
-            "loop", _safe_reference(request.url.path.rsplit("/", 1)[-1], request)
+            "loop", _safe_reference(request.scope["path"].rsplit("/", 1)[-1], request)
         )
     if route_path == "/loops/pitch-preview/{preview_id}":
         return ResourceScope(
             "loop_preview",
-            _safe_reference(request.url.path.rsplit("/", 1)[-1], request),
+            _safe_reference(request.scope["path"].rsplit("/", 1)[-1], request),
         )
     if route_path == "/utilities/cover-lookup/remote-image":
         remote_ref = str(request.query_params.get("url") or "").strip()

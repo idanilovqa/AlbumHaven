@@ -63,8 +63,8 @@ def test_shared_hydration_strictly_reads_without_sanitizing_saving_or_prewarming
     from music_app.services import library_hydration as hydration
     from tests.py.test_library_hydration import FakeSelectedScanCacheAdapter
 
-    views = {"artists": ["fixture"], "artists_sidebar": [], "sidebar_families": [],
-             "alias_to_canonical": {}, "canonical_to_aliases": {}, "family_to_artists": {}, "folder_related": {}}
+    views = {"artists": ["fixture"], "artists_sidebar": [],
+             "alias_to_canonical": {}, "canonical_to_aliases": {}}
     adapter = FakeSelectedScanCacheAdapter({"fixture": {"path": "fixture"}}, 1, views)
     monkeypatch.setattr(hydration, "library_root_cache_identity", lambda _config: "fixture")
     monkeypatch.setattr(hydration, "load_separate_release_keys", lambda _config: set())

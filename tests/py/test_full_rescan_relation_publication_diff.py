@@ -1,11 +1,11 @@
 """U6.3b: a Full Rescan's relation publication writes only the rows that changed.
 
 `save_snapshot(rebuild_relation_projection=True)` computes the relation projection in full and writes each of
-its seven tables as a diff. The diff from empty tables is the full rebuild, so the oracle runs in the same
-database: after each diffed publication a savepoint deletes the library's rows from the seven tables, reruns
+its five tables as a diff. The diff from empty tables is the full rebuild, so the oracle runs in the same
+database: after each diffed publication a savepoint deletes the library's rows from the five tables, reruns
 the same publication, and must find the same rows (ids and the per-row "last written" stamps excluded).
 Randomized edit sequences, with keyed watcher publications interleaved so that diffs also start from
-keyed-written state, drive it. A rescan that changes nothing must write or delete no row of any of the seven
+keyed-written state, drive it. A rescan that changes nothing must write or delete no row of any of the five
 tables: every row keeps its row version (`xmin`).
 
 Without the isolated database these tests fail rather than skip.
@@ -32,7 +32,7 @@ _SEEDS = (11, 23, 47, 59, 71, 83)
 _STEPS = 20
 _ALBUMS = 200
 
-# The seven tables a full relation publication writes, with what identifies a row's content: the
+# The five tables a full relation publication writes, with what identifies a row's content: the
 # surrogate `id` and the per-row "last written" stamps are not part of it.
 _PUBLISHED_TABLES = {
     "library.local_relation_album_facts":
@@ -45,12 +45,6 @@ _PUBLISHED_TABLES = {
         "normalized_artist_key, canonical_artist_name, builder_version",
     "library.local_artist_search_projection":
         "normalized_artist_key, canonical_artist_name, builder_version",
-    "library.local_artist_family_links_current":
-        "artist_id, related_artist_id, relationship_weight, source_family, source_ref,"
-        " metadata - 'relations_last_built' as metadata",
-    "library.local_artist_family_links":
-        "artist_id, related_artist_id, relationship_weight, source_family, source_ref,"
-        " metadata - 'relations_last_built' as metadata",
 }
 
 _ARTISTS = [f"Artist {index:02d}" for index in range(24)]
@@ -102,7 +96,8 @@ class RelationLibrary:
                     "path": str(path), "mtime": 1_720_000_000.0 + self.edits, "size": 13,
                     "album": album["title"], "album_artist": album["album_artist"], "artist": artist,
                     "title": album.get("track_title", f"Track {number:02d}"), "track_number": number,
-                    "disc_number": 1, "duration_seconds": 60, "year": 2026, "edition": "", "album_rating": 0,
+                    "disc_number": album.get("discs", {}).get(number, 1), "duration_seconds": album.get("seconds", 60),
+                    "year": album.get("year", 2026), "edition": "", "album_rating": 0,
                     "library_root_id": _ROOT_ID, "library_root_category": "main_library", "exception_type": None,
                 }
         return entries
@@ -213,7 +208,6 @@ def _published_rows(connection) -> dict[str, list]:
 
 def _rebuilt_from_empty(setup_url: str, config) -> dict[str, list]:
     """The same publication, run in a rolled-back savepoint over emptied tables: the full rebuild."""
-    from music_app.services.artist_family_postgres import replace_artist_family_projection_in_transaction
     from music_app.services.cache import deserialize_relation_views, serialize_relation_views
     from music_app.services.relation_projection_postgres import (
         build_relation_views_from_postgres_rows, load_relation_source_rows_sql,
@@ -234,7 +228,6 @@ def _rebuilt_from_empty(setup_url: str, config) -> dict[str, list]:
                 )
             rows = list(connection.execute(load_relation_source_rows_sql()).fetchall())
             payload = serialize_relation_views(build_relation_views_from_postgres_rows(config, rows))
-            replace_artist_family_projection_in_transaction(connection, payload, relations_last_built=published["stamp"])
             replace_artist_search_projection_in_transaction(
                 connection, payload, metadata=published["metadata"], relations_last_built=published["stamp"])
             replace_scoped_relation_projection(
@@ -247,7 +240,7 @@ def _rebuilt_from_empty(setup_url: str, config) -> dict[str, list]:
 
 @pytest.fixture
 def isolated_library(tmp_path):
-    from music_app.services import gallery_projection_postgres
+    from music_app.services import gallery_projection_postgres, scoped_relation_projection
     from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
 
     if not (os.environ.get(isolatedPostgres.SETUP_DATABASE_ENV) and os.environ.get(isolatedPostgres.RUNTIME_DATABASE_ENV)):
@@ -261,6 +254,9 @@ def isolated_library(tmp_path):
     patches = pytest.MonkeyPatch()
     # Queued publications run where a step asks for them instead.
     patches.setattr(gallery_projection_postgres, "_queue", lambda *_a, **_k: None)
+    # A few rows a page, so that 200 albums cross many pages.
+    patches.setattr(scoped_relation_projection, "_PAGE_ROWS", 7)
+    patches.setattr(gallery_projection_postgres, "_MEMBERSHIP_PAGE_ROWS", 7)
 
     def build(seed: int) -> RelationLibrary:
         library = RelationLibrary(runtime_url, tmp_path / f"music-{seed}", seed)
@@ -318,13 +314,11 @@ _ROW_KEYS = {
     "library.local_relation_compatibility_entries": "section, entry_key",
     "library.local_artist_search_projection_current_entries": "normalized_artist_key",
     "library.local_artist_search_projection": "normalized_artist_key",
-    "library.local_artist_family_links_current": "artist_id, related_artist_id, relationship_weight, source_family",
-    "library.local_artist_family_links": "artist_id, related_artist_id, relationship_weight, source_family",
 }
 
 
 def test_unchanged_full_rescan_writes_no_published_row(isolated_library):
-    """Idempotence: a rescan that changes nothing writes or deletes no row of the seven tables. It also
+    """Idempotence: a rescan that changes nothing writes or deletes no row of the five tables. It also
     catches builder output that is not deterministic."""
     setup_url, build = isolated_library
     library = build(_SEEDS[0])
@@ -339,3 +333,293 @@ def test_unchanged_full_rescan_writes_no_published_row(isolated_library):
     after = _row_versions(setup_url)
     rewritten = {table: len(before[table] ^ after[table]) for table in _ROW_KEYS if before[table] != after[table]}
     assert not rewritten, f"an unchanged Full Rescan wrote or deleted published rows: {rewritten}"
+
+
+# What a gallery scope holds. A tree block is a position, not content: a patched scope may cut its blocks elsewhere,
+# but every artist keeps the rank a page reads through them.
+_GALLERY_TABLES = {
+    "library.gallery_membership_entries":
+        "scope_key, artist_id, album_key, artist_sort, artist_display, album_year, album_sort, payload",
+    "library.gallery_membership_artists":
+        "scope_key, artist_id, artist_sort, artist_name, artist_display, occurrence_count",
+    "library.gallery_membership_headers":
+        "scope_key, album_count, occurrence_count, artist_count",
+}
+
+
+def _gallery_rows(setup_url: str) -> dict[str, list]:
+    reads = {table: f"select {columns} from {table}" for table, columns in _GALLERY_TABLES.items()}
+    reads["the artists' ranks"] = """select artist.scope_key, artist.artist_id, tree.rank
+        from library.gallery_membership_artists artist cross join lateral
+          library.gallery_artist_tree_rank(artist.library_id, artist.scope_key, artist.artist_id) tree"""
+    with isolatedPostgres._connect(setup_url) as connection:
+        return {
+            name: sorted(json.dumps(dict(row), sort_keys=True, default=str)
+                         for row in connection.execute(read).fetchall())
+            for name, read in reads.items()
+        }
+
+
+def _build_missing_gallery_scopes(library) -> None:
+    from music_app.services.gallery_projection_postgres import ensure_gallery_projection_ready
+
+    ensure_gallery_projection_ready(library.config, connect=isolatedPostgres._connect)
+
+
+def _membership_versions(setup_url: str) -> dict[tuple[str, str, str], str]:
+    with isolatedPostgres._connect(setup_url) as connection:
+        return {
+            (row["scope_key"], row["artist_id"], row["album_key"]): row["xmin"]
+            for row in connection.execute("""select scope_key, artist_id, album_key, xmin::text as xmin
+                from library.gallery_membership_entries""").fetchall()
+        }
+
+
+def _add_albums_of_every_kind(library) -> None:
+    """Values that could read back from the database as another type or spelling than they were written with."""
+    library.add_album(year=None)
+    library.add_album(year="1987", title="A Year As Text")
+    library.add_album(title="Two Discs", track_artists=["Artist 01"] * 4, discs={3: 2, 4: 2}, seconds=61.25)
+    library.add_album(title="Several Artists", album_artist="Various Artists",
+                      track_artists=["Artist 02", "Artist 03 feat. Artist 04", "Artist 05 & Artist 06"])
+    library.add_album(title="\u201cAccents\u201d \u00c9t\u00e9", album_artist="Bj\u00f6rk \u00c9l\u00e8ve",
+                      track_artists=["Bj\u00f6rk \u00c9l\u00e8ve"] * 2)
+    library.add_album(title="Unknown", album_artist="", track_artists=["", ""])
+    library.add_album(title="Goes Missing")
+
+
+def test_a_rescan_that_changes_nothing_moves_every_scope_to_the_current_generation(isolated_library):
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(20):
+        library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+    before = _membership_versions(setup_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("update library.gallery_projection_state set generation = generation + 1")
+        connection.commit()
+    library.full_rescan()
+    assert _membership_versions(setup_url) == before
+    with isolatedPostgres._connect(setup_url) as connection:
+        behind = connection.execute("""select count(*) as headers, count(*) filter (
+              where header.source_generation <> state.generation) as behind
+            from library.gallery_membership_headers header
+            join library.gallery_projection_state state using (library_id)""").fetchone()
+    assert behind["headers"] and behind["behind"] == 0, behind
+
+
+def test_a_rescan_repairs_an_artist_whose_stored_count_drifted(isolated_library):
+    """No album changed: only the artists' own rows are wrong, one count and one row that is gone."""
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(40):
+        library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+    table = "library.gallery_membership_artists"
+    right = _gallery_rows(setup_url)[table]
+    with isolatedPostgres._connect(setup_url) as connection:
+        for change, position in ((f"update {table} set occurrence_count = occurrence_count + 5", 0),
+                                 (f"delete from {table}", 1)):
+            connection.execute(f"""{change} where (scope_key, artist_id) in (select scope_key, artist_id from (
+                select scope_key, artist_id, row_number() over (partition by scope_key order by artist_id) as position
+                from {table}) numbered where position = {position + 1})""")
+        connection.commit()
+    assert _gallery_rows(setup_url)[table] != right
+    library.full_rescan()
+    assert _gallery_rows(setup_url)[table] == right
+
+
+def test_a_rescan_repairs_wrong_counts_beside_a_changed_album_and_moves_the_generation_once(isolated_library, caplog):
+    """A repair hands its albums over twice, first to go and then to come back, in the publication of the changed one."""
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(60):
+        library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+
+    def generation():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return connection.execute("select generation from library.gallery_projection_state").fetchone()["generation"]
+
+    def rescan_with_a_changed_album(number):
+        artist = library.albums[number]["album_artist"]
+        library.albums[number].update(album_artist="An Artist Of Its Own", track_artists=["An Artist Of Its Own"] * 2)
+        library.edits += 1
+        before = generation()
+        library.full_rescan()
+        return artist, generation() - before
+
+    _artist, moved = rescan_with_a_changed_album(0)
+    # One of the wrong counts is the changed album's own artist, the other one's albums stay as they are.
+    wrong = {library.albums[1]["album_artist"]}
+    wrong.add(next(album["album_artist"] for album in library.albums.values()
+                   if album["album_artist"] not in {*wrong, "An Artist Of Its Own"}))
+    with isolatedPostgres._connect(setup_url) as connection:
+        planted = connection.execute("""update library.gallery_membership_artists
+            set occurrence_count = occurrence_count + 5 where artist_name = any(%s)""", (sorted(wrong),)).rowcount
+        connection.commit()
+    assert planted >= 2
+    caplog.clear()
+    assert rescan_with_a_changed_album(1)[1] == moved
+    assert "2 artists were counted wrong and are written again" in caplog.text
+    with isolatedPostgres._connect(setup_url) as connection:
+        totals = connection.execute("""select header.artist_count, header.occurrence_count,
+              header.source_generation = state.generation as current,
+              (select count(*) from library.gallery_membership_artists artist
+                where (artist.library_id, artist.scope_key) = (header.library_id, header.scope_key)) as artists,
+              (select count(*) from library.gallery_membership_entries entry
+                where (entry.library_id, entry.scope_key) = (header.library_id, header.scope_key)) as memberships,
+              (select coalesce(sum(block.artist_count), 0) from library.gallery_artist_tree_blocks block
+                where (block.library_id, block.scope_key) = (header.library_id, header.scope_key)) as in_blocks,
+              (select coalesce(sum(upper.artist_count), 0) from library.gallery_artist_tree_upper_blocks upper
+                where (upper.library_id, upper.scope_key) = (header.library_id, header.scope_key)) as in_upper_blocks
+            from library.gallery_membership_headers header
+            join library.gallery_projection_state state using (library_id)""").fetchall()
+    assert any(scope["artists"] for scope in totals)
+    for scope in totals:
+        assert scope["current"], scope
+        assert scope["artist_count"] == scope["artists"] == scope["in_blocks"] == scope["in_upper_blocks"], scope
+        assert scope["occurrence_count"] == scope["memberships"], scope
+    _assert_gallery_equals_a_rebuild(library, setup_url, "wrong counts beside a changed album")
+
+
+def test_a_rescan_logs_an_artist_left_over_without_any_membership(isolated_library, caplog):
+    """The gallery function never removed such a row, whether it was handed one album or all of them."""
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(20):
+        library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+    library.full_rescan()
+    assert "without a membership" not in caplog.text, "a sound gallery was reported"
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("""insert into library.gallery_membership_artists
+              (library_id, scope_key, artist_id, artist_sort, artist_name, artist_display, occurrence_count)
+            select library_id, scope_key, 'left over', array['left over'], 'Left Over', 'Left Over', 1
+            from library.gallery_membership_headers order by scope_key limit 1""")
+        connection.commit()
+    library.full_rescan()
+    assert "Not repaired: 1 artists without a membership" in caplog.text
+
+
+@pytest.mark.parametrize("statistics", ["not analyzed since it grew", "analyzed"])
+def test_membership_pages_read_the_scope_once(isolated_library, statistics):
+    """20,000 memberships in one scope: 21 pages read each row once. With a statement per page, a table without
+    statistics was fetched and sorted anew for every page."""
+    from music_app.services import gallery_projection_postgres as gallery
+    from music_app.services.keyset_pages import pages_by_key
+
+    table = "library.gallery_membership_entries"
+    rows_read = """select coalesce(seq_tup_read, 0) + coalesce(idx_tup_fetch, 0) as read
+                   from pg_stat_xact_user_tables where relid = %s::regclass"""
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+    with isolatedPostgres._connect(setup_url) as connection:
+        header = connection.execute("select library_id, scope_key from library.gallery_membership_headers limit 1").fetchone()
+        connection.execute(f"""insert into {table}
+            select %(library_id)s, %(scope_key)s, 'artist ' || number / 3, 'album ' || number, array['a'], 'a', 2000, 'a', '{{}}'
+            from generate_series(1, 20000) number""", header)
+        if statistics == "analyzed":
+            connection.execute(f"analyze {table}")
+        stored = connection.execute(f"""select artist_id, album_key from {table}
+            where library_id=%(library_id)s and scope_key=%(scope_key)s order by artist_id, album_key""", header).fetchall()
+        held = connection.execute(f"select count(*) as n from {table}").fetchone()["n"]
+        before = connection.execute(rows_read, (table,)).fetchone()["read"]
+        pages = list(pages_by_key(connection, table, dict(header), gallery._MEMBERSHIP_KEY, 1000,
+                                  gallery._MEMBERSHIP_COLUMNS))
+        read = connection.execute(rows_read, (table,)).fetchone()["read"] - before
+        connection.rollback()
+
+    print(f"{statistics}: {len(pages)} pages, {read} rows read, {len(stored)} in the scope, {held} in the table")
+    assert max(map(len, pages)) <= 1000 and len(pages) >= 20
+    assert [(row["artist_id"], row["album_key"]) for page in pages for row in page] == [
+        (row["artist_id"], row["album_key"]) for row in stored]
+    assert len(stored) <= read <= held, "a row was read more than once"
+
+
+def test_a_full_rescan_rewrites_only_the_changed_albums_gallery_rows(isolated_library):
+    """One changed album made every scope that shows it rewrite all of its rows, under the inventory lock."""
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(_ALBUMS):
+        library.add_album()
+    _add_albums_of_every_kind(library)
+    library.full_rescan()
+    del library.albums[max(library.albums)]  # its files are gone: a missing album
+    library.edits += 1
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+    before = _membership_versions(setup_url)
+    assert len({album_key for _scope, _artist, album_key in before}) > 100, "the gallery scopes hold too few albums"
+
+    library.full_rescan()
+    assert _membership_versions(setup_url) == before, "a rescan that changed nothing rewrote gallery rows"
+
+    album = library.albums[0]
+    album["album_artist"] = next(name for name in _ARTISTS if name != album["album_artist"])
+    album["track_artists"] = [album["album_artist"] for _ in album["track_artists"]]
+    library.edits += 1
+    library.full_rescan()
+    after = _membership_versions(setup_url)
+    rewritten = {key[2] for key, _version in set(before.items()) ^ set(after.items())}
+    assert rewritten, "the changed album did not reach the gallery"
+    assert len(rewritten) <= 2, f"one changed album rewrote the gallery rows of {len(rewritten)} albums"
+
+
+def _assert_gallery_equals_a_rebuild(library, setup_url: str, label: str) -> None:
+    patched = _gallery_rows(setup_url)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.gallery_membership_headers")
+        connection.commit()
+    _build_missing_gallery_scopes(library)
+    rebuilt = _gallery_rows(setup_url)
+    assert all(rebuilt.values()), "every gallery table needs rows for this case to prove anything"
+    mismatched = [name for name in rebuilt if patched[name] != rebuilt[name]]
+    assert not mismatched, f"{label}: the rescans' gallery differs from a rebuild in {mismatched}"
+
+
+@pytest.mark.parametrize("seed", _SEEDS[:3])
+def test_gallery_scopes_after_rescans_equal_a_rebuild_over_random_edits(isolated_library, seed):
+    setup_url, build = isolated_library
+    library = build(seed)
+    for _ in range(_ALBUMS):
+        library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+    for _ in range(_STEPS // 2):
+        library.edit()
+        library.full_rescan()
+    _assert_gallery_equals_a_rebuild(library, setup_url, f"seed {seed}")
+
+
+def test_gallery_scopes_equal_a_rebuild_after_one_album_changed_was_added_or_was_removed(isolated_library):
+    setup_url, build = isolated_library
+    library = build(_SEEDS[0])
+    for _ in range(_ALBUMS):
+        library.add_album()
+    library.full_rescan()
+    _build_missing_gallery_scopes(library)
+
+    def change():
+        library.albums[0].update(album_artist="An Artist Of Its Own", track_artists=["An Artist Of Its Own"] * 2)
+
+    def add():
+        library.add_album(album_artist="Zoe Added", track_artists=["Zoe Added"] * 2)
+
+    def remove():
+        del library.albums[1]
+
+    for step in (change, add, remove):
+        before = _membership_versions(setup_url)
+        library.edits += 1
+        step()
+        library.full_rescan()
+        assert _membership_versions(setup_url) != before, f"{step.__name__}: the album did not reach the gallery"
+        _assert_gallery_equals_a_rebuild(library, setup_url, f"one album, {step.__name__}")

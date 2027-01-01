@@ -51,7 +51,7 @@
   .gallery-bar.is-controls-below { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; gap: 2px 16px; }
   .gallery-bar.is-controls-below > .gallery-bar__context { display: contents; }
   .gallery-bar.is-controls-below .gallery-bar__title { grid-column: 1 / -1; grid-row: 1; }
-  .gallery-bar.is-controls-below .gallery-bar__summary { grid-column: 1; grid-row: 2; margin: 0; }
+  .gallery-bar.is-controls-below .gallery-bar__summary { grid-column: 1; grid-row: 2; align-self: start; margin: 0; }
   .gallery-bar.is-controls-below > .gallery-bar__actions { grid-column: 2; grid-row: 2; }
 }
 .gallery-view-choice:not(:disabled):not([aria-disabled='true']) { cursor: pointer; }
@@ -88,6 +88,10 @@
 .gallery-switch[aria-checked="true"] .gallery-switch__knob,
 .gallery-switch__input:checked + .gallery-switch__track .gallery-switch__knob { transform: translateX(16px); }
 .gallery-switch[hidden], .gallery-menu-action[hidden] { display: none; }
+.gallery-switch--inline { width: auto; }
+/* The track alone in a table's column: it starts where the column's header does. */
+.gallery-switch--bare { width: auto; min-height: 28px; padding: 0; }
+.gallery-switch--bare .gallery-switch__control { margin-left: 0; }
 /* Three-position variant: 0 (left, off), 1 (middle, palette accent), 2 (right, on). */
 .gallery-switch--tri .gallery-switch__track { width: 54px; flex-basis: 54px; }
 .gallery-switch--tri[data-switch-position="0"] { color: var(--appearance-muted, var(--muted)); }
@@ -111,12 +115,17 @@
 }
 /* Sources keep plain rows; shared dropdown rules own hover. */
 #gallery-sources-menu .gallery-switch { border: 0; border-radius: 0; background: transparent; }
-#gallery-sources-menu .gallery-switch:focus-visible .gallery-switch__track { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-play, #55c7ff)); outline-offset: 2px; }
 .gallery-type-choice > span { width: 17px; height: 17px; display: grid; place-items: center; border: 1px solid var(--border); border-radius: 5px; color: transparent; }
 .gallery-type-choice[aria-pressed="true"] > span { border-color: var(--appearance-play, #4bc173); background: var(--appearance-play, #4bc173); color: white; }
+/* "Unknown type" and its Fix button share one line, as do the types the user chose and Change. */
+.gallery-type-row { display: flex; align-items: center; gap: 6px; padding-right: 8px; }
+.gallery-type-row > .gallery-type-choice { flex: 1 1 auto; width: auto; min-width: 0; }
+.gallery-type-row__name { flex: 1 1 auto; display: flex; align-items: center; min-width: 0; min-height: 40px; padding: 0 8px; }
 .gallery-type-choice[disabled] { opacity: .55; cursor: default; }
 .gallery-type-choice[disabled]:hover { background: transparent; outline: 0; }
-.gallery-menu-divider { height: 1px; margin: 5px 8px; background: var(--border); }
+/* A menu's groups: a line parts two groups that both show something, so no line is ever first, last or doubled. */
+.gallery-menu-group:not(:has(> :not([hidden]))) { display: none; }
+.gallery-menu-group:has(> :not([hidden])) ~ .gallery-menu-group:has(> :not([hidden]))::before { content: ""; display: block; height: 1px; margin: 5px 8px; background: var(--border); }
 .gallery-menu-action.ui-button { justify-content: flex-start; }
 .gallery-anchored-menu .gallery-menu-action.ui-button {
   border-color: transparent;
@@ -148,6 +157,16 @@
 .utility-section-heading { display: flex; align-items: center; gap: 10px; margin: 0; }
 /* Settings pages name their divider colour --line; the gallery and Settings dialog use --border. */
 .utility-section-heading > .gallery-divider__line { flex: 1 1 auto; min-width: 24px; background: var(--border, var(--line)); }
+/* A section that folds: the same heading, its chevron left of the name. */
+.utility-section-fold { min-width: 0; }
+.utility-section-fold > summary { gap: 8px; min-height: 32px; cursor: pointer; list-style: none; }
+.utility-section-fold > summary::-webkit-details-marker { display: none; }
+.utility-section-fold > summary:focus-visible { outline: 2px solid var(--appearance-focus-outline, var(--accent, #60a5fa)); outline-offset: 2px; border-radius: 4px; }
+.utility-section-fold > summary > .utility-detail-section-title { margin: 0; }
+.utility-section-fold__chevron { flex: none; width: 14px; height: 14px; fill: var(--muted); transition: transform 180ms ease; }
+.utility-section-fold[open] > summary > .utility-section-fold__chevron { transform: rotate(90deg); }
+.utility-section-fold__body { display: grid; gap: 12px; min-width: 0; padding: 10px 0 18px; }
+@media (prefers-reduced-motion: reduce) { .utility-section-fold__chevron { transition: none; } }
 .artist-family-panel__primary-divider { width: 100%; margin: 2px 0 12px; }
 .family-artist-header { grid-template-columns: minmax(0, auto) auto minmax(0, 1fr) auto; height: 32px; box-sizing: border-box; padding-top: 2px; margin: 0 0 10px; }
 .family-artist-header:has(.artist-musicbrainz-status:not(:empty)) { grid-template-columns: minmax(0, auto) auto auto minmax(0, 1fr) auto; }
@@ -164,21 +183,23 @@
 
 .artist-family-panel[hidden] { display: none; }
 .artist-family-panel.is-open { clip-path: inset(-1px 0 0 0); opacity: 1; }
-.artist-family-panel > header { flex: 0 0 auto; min-height: 70px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--border); }
+/* One inset for the whole panel: the header, the switch row and the list's rows start and end on the same two
+   lines. The list keeps room for its scrollbar whether or not it scrolls, so the rows above it keep the same room. */
+.artist-family-panel { --artist-family-panel-inset: 16px; }
+.artist-family-panel > header, .artist-family-panel__combine-row { overflow: hidden; scrollbar-gutter: stable; }
+.artist-family-panel > header { flex: 0 0 auto; min-height: 70px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px var(--artist-family-panel-inset); border-bottom: 1px solid var(--border); }
 .artist-family-panel__heading { min-width: 0; width: 100%; }
 .artist-family-panel__title-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
 .artist-family-panel__title-row h2 { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.artist-family-panel__combine-row { contain: inline-size; flex: 0 0 auto; padding: 8px 16px; border-bottom: 1px solid var(--border); }
-.artist-family-panel__combine-row .gallery-switch { width: 100%; min-height: 34px; gap: 8px; padding: 0; justify-content: space-between; font-size: .78rem; }
-.artist-family-panel__combine-row .gallery-switch__track { width: 31px; height: 18px; }
-.artist-family-panel__combine-row .gallery-switch__knob { width: 14px; height: 14px; }
+.artist-family-panel__combine-row { contain: inline-size; flex: 0 0 auto; display: flex; justify-content: space-between; gap: 12px; padding: 8px var(--artist-family-panel-inset); border-bottom: 1px solid var(--border); }
+.artist-family-panel__combine-row .gallery-switch { width: auto; min-width: 0; min-height: 34px; gap: 8px; padding: 0; justify-content: space-between; font-size: .78rem; }
 .artist-family-panel h2 { margin: 0; font-size: 1rem; }
 .artist-family-panel__heading p { contain: inline-size; margin: 4px 0 0; color: var(--muted); font-size: .75rem; line-height: 1.25; }
 .artist-family-panel [data-gallery-family-panel-total] { flex: 0 0 auto; }
-.artist-family-panel__body { min-width: 0; min-height: 0; overflow: auto; padding: 15px; scrollbar-gutter: stable; }
+.artist-family-panel__body { min-width: 0; min-height: 0; overflow: auto; padding: 15px var(--artist-family-panel-inset); scrollbar-gutter: stable; }
 .artist-family-panel__artist {
   width: 100%; height: 60px; box-sizing: border-box; display: flex; align-items: center;
-  margin-bottom: 10px; padding: 5px 22px 5px 8px; border: 1px solid; border-radius: 16px;
+  margin-bottom: 10px; padding: 5px 8px; border: 1px solid; border-radius: 16px;
   font: inherit; font-weight: 500; text-align: left; cursor: pointer; user-select: none;
 }
 :root .artist-family-panel__artist {
@@ -188,6 +209,7 @@
   outline: none !important;
 }
 :root .artist-family-panel__artist.is-active { border-color: var(--appearance-play, #4bc173); }
+.artist-family-panel__body > .utility-section-heading { margin: 16px 0 10px; }
 .artist-family-panel__marker { flex: 0 0 5px; height: 28px; margin-right: 6px; border-radius: 999px; background: var(--appearance-play, #4bc173); visibility: hidden; }
 .artist-family-panel__artist.is-active .artist-family-panel__marker { visibility: visible; }
 .artist-family-panel__artwork { flex: 0 0 48px; height: 48px; margin-right: 14px; }
@@ -216,6 +238,21 @@
 :root .artist-info-overlay__full-page:is(:hover, :focus-visible, :active) { border: 0; outline: none !important; background: var(--artist-info-full-page-background, transparent) !important; box-shadow: none; }
 .artist-info-overlay__full-page:disabled { color: color-mix(in srgb, var(--appearance-accent, var(--appearance-player-accent, #55c7ff)) 45%, transparent); cursor: default; }
 .gallery-card-info .album-subtitle { white-space: nowrap; text-overflow: ellipsis; }
+/* The romanized name beside an original-script artist name, dimmed (approved J3). */
+.gallery-artist-romanized { color: var(--muted); }
+/* An album title's Latin form: its own line on phone album rows only (b3-1d3, mobile-layout.css); desktop cards carry
+   it in the title, lighter than the title (.gallery-card__title-latin-inline, D2 U1). */
+.gallery-card-info .gallery-card__title-latin { display: none; }
+.gallery-card__title-latin-inline { font-weight: 500; }
+/* Settings "Exclude languages" (D2 row 21) hides a shown Latin form at once; the next render drops it. */
+:root[data-excluded-latin-languages~="jpn"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="jpn"],
+:root[data-excluded-latin-languages~="zho"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="zho"],
+:root[data-excluded-latin-languages~="kor"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="kor"],
+:root[data-excluded-latin-languages~="ell"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="ell"],
+:root[data-excluded-latin-languages~="ara"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="ara"],
+:root[data-excluded-latin-languages~="heb"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="heb"],
+:root[data-excluded-latin-languages~="tha"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="tha"],
+:root[data-excluded-latin-languages~="other"] .gallery-card-info :is(.gallery-card__title-latin, .gallery-card__title-latin-inline)[data-latin-language="other"] { display: none; }
 .album-card .album-subtitle.gallery-card__metadata { display: flex; align-items: baseline; gap: 4px; }
 .gallery-card__artist { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .gallery-card__year { flex: 0 0 auto; }
@@ -401,7 +438,6 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
   max-width: calc(100% - 18px);
   pointer-events: none;
 }
-.gallery-card__source-actions--details { display: none; }
 .gallery-card__status-group { display: contents; }
 .album-card .gallery-source-action { flex: none; pointer-events: none; }
 .album-card .gallery-source-action--duplicate { position: absolute; right: 9px; bottom: 9px; }

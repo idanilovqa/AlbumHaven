@@ -11,12 +11,14 @@ from music_app.services.cover_provider_http import (
     _http_request_headers,
     _http_ssl_context,
     _sanitize_url_for_log,
+    retry_after_seconds,
 )
 from music_app.services.foreground_requests import mark_request_step
+from music_app.services.public_http import open_public_url
 
 
 MAX_REMOTE_IMAGE_BYTES = 32 * 1024 * 1024
-IMAGE_ACCEPT_HEADER = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
+IMAGE_ACCEPT_HEADER = "image/avif,image/webp,image/apng,image/*;q=0.8"
 _LOGGER = logging.getLogger(__name__)
 _FALLBACK_MIME_TYPE = "application/octet-stream"
 _EXTENSION_ALLOWED_FALLBACK_TYPES = {"", _FALLBACK_MIME_TYPE}
@@ -35,7 +37,6 @@ _IMAGE_EXTENSION_MIME_TYPES = {
     ".jpeg": "image/jpeg",
     ".jpg": "image/jpeg",
     ".png": "image/png",
-    ".svg": "image/svg+xml",
     ".webp": "image/webp",
 }
 
@@ -46,6 +47,9 @@ class RemoteImageFetchResult:
     mime_type: str
     reason: str
     final_url: str
+    # Of an answer that is an error: its HTTP status, and the seconds the server asks to wait.
+    status: int | None = None
+    retry_after: float | None = None
 
 
 def fetch_remote_image(
@@ -70,7 +74,7 @@ def fetch_remote_image(
     try:
         ssl_context = _http_ssl_context()
         mark_request_step("remote_cover_certificates_ready")
-        with urllib.request.urlopen(request, timeout=15, context=ssl_context) as response:
+        with open_public_url(request, timeout=15, context=ssl_context) as response:
             final_url = str(getattr(response, "url", normalized_url) or normalized_url)
             header_mime = _content_type_mime(_response_header(response, "Content-Type"))
             inferred_mime = _infer_mime_type(header_mime, final_url)
@@ -114,7 +118,7 @@ def fetch_remote_image(
                     final_url,
                 )
             sniffed_mime = sniff_image_mime_type(payload)
-            if not _payload_allowed(header_mime, final_url, sniffed_mime):
+            if not sniffed_mime:
                 _LOGGER.debug(
                     "Remote image payload rejected service=%s context=%s url=%s content_type=%s",
                     service,
@@ -128,9 +132,8 @@ def fetch_remote_image(
                     "unsupported_content_type",
                     final_url,
                 )
-            if sniffed_mime and not inferred_mime.startswith("image/"):
-                inferred_mime = sniffed_mime
-            return RemoteImageFetchResult(payload, inferred_mime, "ok", final_url)
+            # The bytes decide the type: a declared one could make this origin serve markup.
+            return RemoteImageFetchResult(payload, sniffed_mime, "ok", final_url)
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError) as exc:
         _LOGGER.debug(
             "Remote image fetch failed service=%s context=%s url=%s error=%r",
@@ -139,7 +142,10 @@ def fetch_remote_image(
             _sanitize_url_for_log(normalized_url),
             exc,
         )
-        return RemoteImageFetchResult(None, _FALLBACK_MIME_TYPE, "candidate_download_failed", normalized_url)
+        refused = isinstance(exc, urllib.error.HTTPError)
+        return RemoteImageFetchResult(None, _FALLBACK_MIME_TYPE, "candidate_download_failed", normalized_url,
+                                      status=exc.code if refused else None,
+                                      retry_after=retry_after_seconds(exc) if refused else None)
     except Exception as exc:
         _LOGGER.debug(
             "Remote image fetch unexpected failure service=%s context=%s url=%s error=%r",
@@ -173,16 +179,6 @@ def _content_type_rejected_before_read(header_mime: str, final_url: str) -> bool
     if header_mime in _OBVIOUS_NON_IMAGE_TYPES:
         return True
     return True
-
-
-def _payload_allowed(header_mime: str, final_url: str, sniffed_mime: str) -> bool:
-    if header_mime.startswith("image/"):
-        return True
-    if _extension_mime_type(final_url).startswith("image/"):
-        return True
-    if header_mime in _EXTENSION_ALLOWED_FALLBACK_TYPES and sniffed_mime.startswith("image/"):
-        return True
-    return False
 
 
 def _infer_mime_type(header_mime: str, final_url: str) -> str:

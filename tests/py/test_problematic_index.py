@@ -20,6 +20,18 @@ def _failing_repository(database_url):
     )
 
 
+def test_only_the_index_batch_reads_musicbrainz_labels_with_its_scope():
+    """A save's scope answers three columns. The labels are the index batch's: read by a save too, they made its
+    scope statement three to four times slower, and the save threw them away."""
+    save, batch = (" ".join(sql.split()) for sql in (problematic_index._SCOPE_SQL, problematic_index._STORED_SCOPE_SQL))
+
+    assert "musicbrainz" not in save.lower()
+    assert "as musicbrainz_labels from scoped" in batch
+    for sql in (save, batch):
+        assert "select scoped.id as album_id, albums.album_key, coalesce(array(" in sql
+        assert "{labels}" not in sql and "{old_identities}" not in sql
+
+
 def test_a_failed_maintenance_pass_backs_off_instead_of_restarting_on_every_poll(monkeypatch):
     """sandbox2 (11-19): a backfill without DELETE on its table restarted on each 2 s poll,
     re-evaluating ~2,700 albums every time."""
@@ -264,6 +276,22 @@ def test_a_card_read_during_a_library_scan_leaves_the_marks_to_the_background_pa
             assert queued == [repository], "the waiting marks were not handed to the background pass"
     finally:
         _forget(repository)
+
+
+@pytest.mark.parametrize("job, evaluated", [({"state": "running"}, []), ({"state": "queued"}, ["albums"]), (None, ["albums"])])
+def test_a_card_read_during_the_workers_library_scan_leaves_the_marks_to_the_background_pass(monkeypatch, job, evaluated):
+    """In worker mode the scan runs in the other process: only its job row says so here."""
+    evaluations, opened, queued, asked = [], [], [], []
+    repository = _marked_index_repository(20, opened)
+    _ready_index(monkeypatch, evaluations, queued)
+    monkeypatch.setattr(problematic_index, "_in_worker", lambda _repository: True)
+    monkeypatch.setattr(problematic_index, "_live_job", lambda _repository, kind: asked.append(kind) or job)
+    try:
+        assert problematic_index.duplicate_results_readable(repository) is True
+    finally:
+        _forget(repository)
+    assert asked == ["library.scan"], "the scan's job is read once"
+    assert evaluations == evaluated
 
 
 def test_a_card_read_with_no_library_scan_still_evaluates_a_saves_few_marks_inline(monkeypatch):

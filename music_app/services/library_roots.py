@@ -38,7 +38,17 @@ METADATA_CORRECTIONS_KEY = "metadata_corrections"
 METADATA_CORRECTIONS_DISPLAY_ONLY = "display_only"
 METADATA_CORRECTIONS_WRITE_TAGS = "write_tags"
 _METADATA_CORRECTIONS_MODES = (METADATA_CORRECTIONS_DISPLAY_ONLY, METADATA_CORRECTIONS_WRITE_TAGS)
+# "Convert rare lossless formats to": the format the files a split makes of a disc image (".iso.wv") are written in,
+# "flac" (default, no quality loss) or "mp3" (320 kbps).
+RARE_LOSSLESS_FORMAT_KEY = "rare_lossless_format"
+RARE_LOSSLESS_FORMATS = ("flac", "mp3")
+# "Fix certain cover problems automatically": "automatic" (default) lets the cover check select an album's own cover
+# that is a file of its folder in place of another recording's, without writing a file; "off" only tells.
+COVER_FIXES_KEY = "cover_fixes"
+COVER_FIXES = ("automatic", "off")
 _CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY = "_library_root_paths_snapshot"
+# The same roots with their ids, stored and dropped with the paths.
+_CONFIGURED_ROOTS_SNAPSHOT_KEY = "_library_roots_snapshot"
 # Moves with every roots save, so a read that started before one never publishes over it.
 _CONFIGURED_ROOT_PATHS_GENERATION_KEY = "_library_root_paths_snapshot_generation"
 # Guards the snapshot and its generation, and serializes saves. Reads of the roots run outside it: several cover
@@ -64,6 +74,12 @@ def _store_configured_root_paths_snapshot(
 ) -> tuple[Path, ...]:
     root_paths = _root_paths_from_settings(settings)
     config[_CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY] = root_paths
+    config[_CONFIGURED_ROOTS_SNAPSHOT_KEY] = tuple(
+        (str(root.get("id") or ""), Path(str(root["path"])))
+        for category_key in _ROOT_KEYS
+        for root in list(settings.get(category_key) or [])
+        if isinstance(root, dict) and str(root.get("path") or "").strip()
+    ) if isinstance(settings, dict) else ()
     return root_paths
 
 
@@ -120,6 +136,7 @@ def save_library_root_settings(config: dict[str, object], raw_payload: object, *
             # The process-wide snapshot holds the bootstrap library's roots, never a
             # scoped library's; drop it so the next reader reloads the global roots.
             config.pop(_CONFIGURED_ROOT_PATHS_SNAPSHOT_KEY, None)
+            config.pop(_CONFIGURED_ROOTS_SNAPSHOT_KEY, None)
             _next_root_paths_generation(config)
             return result
     from music_app.services.persistence_selection import select_runtime_persistence_adapter
@@ -150,6 +167,15 @@ def configured_library_root_paths_snapshot(
         else load_library_root_settings(config)
     )
     return _keep_root_paths_read_at(config, settings, generation)
+
+
+def configured_library_roots_snapshot(config: dict[str, object]) -> tuple[tuple[str, Path], ...]:
+    """Each configured root's (id, path), from the snapshot ``configured_library_root_paths_snapshot`` holds and
+    loads: no read while that snapshot is held."""
+    configured_library_root_paths_snapshot(config)
+    with _CONFIGURED_ROOT_PATHS_SNAPSHOT_LOCK:
+        held = config.get(_CONFIGURED_ROOTS_SNAPSHOT_KEY)
+    return held if isinstance(held, tuple) else ()
 
 
 def normalize_library_root_settings(raw_payload: object, *, fallback_main_root: Path) -> dict[str, object]:
@@ -271,6 +297,28 @@ def _with_resolved_paths(payload: dict[str, object]) -> dict[str, object]:
     return resolved
 
 
+def refuse_new_roots_outside(bases: list[str], current: dict[str, object], submitted: dict[str, object]) -> None:
+    """A folder added as a library root must be inside a folder the operator opened for the library. Roots already
+    saved stay valid. A path is compared as written before anything looks it up: on Windows a lookup of a network
+    path already signs in to the server it names."""
+    allowed = {_path_key(path) for base in bases for path in (Path(os.path.abspath(base)), _resolved_path(base))}
+    known = {_path_key(path) for path in _root_paths_from_settings(current)}
+
+    def inside(path: Path) -> bool:
+        return _path_key(path) in known or any(_path_key(folder) in allowed for folder in (path, *path.parents))
+
+    policy = submitted.get("move_policy")
+    # A move policy names a root by its id or by its path.
+    named = [value for value in (policy.values() if isinstance(policy, dict) else ()) if re.search(r"[\\/:~]", str(value))]
+    for category in _ROOT_KEYS:
+        entries = submitted.get(category)
+        named += [entry.get("path") if isinstance(entry, dict) else entry for entry in entries] if isinstance(entries, list) else []
+    for value in named:
+        text = str(value or "").strip()
+        if text and not (inside(Path(os.path.abspath(os.path.expanduser(text)))) and inside(_resolved_path(text))):
+            raise ValueError(f"This folder is outside the folders opened for the library on the server: {text}")
+
+
 def _root_entry_id(entry: dict[str, object], *, category: str, index: int) -> str:
     return str(entry.get("id") or f"{category}-{index}").strip()
 
@@ -283,6 +331,8 @@ def empty_library_root_settings() -> dict[str, object]:
         _NEW_ARRIVALS_ROOTS_KEY: [],
         "move_policy": {},
         METADATA_CORRECTIONS_KEY: METADATA_CORRECTIONS_DISPLAY_ONLY,
+        RARE_LOSSLESS_FORMAT_KEY: RARE_LOSSLESS_FORMATS[0],
+        COVER_FIXES_KEY: COVER_FIXES[0],
     }
 
 
@@ -319,6 +369,8 @@ def _normalize_library_root_settings_payload(
         _NEW_ARRIVALS_ROOTS_KEY: new_arrivals_roots,
         "move_policy": move_policy,
         METADATA_CORRECTIONS_KEY: _normalize_metadata_corrections(payload.get(METADATA_CORRECTIONS_KEY)),
+        RARE_LOSSLESS_FORMAT_KEY: _normalize_rare_lossless_format(payload.get(RARE_LOSSLESS_FORMAT_KEY)),
+        COVER_FIXES_KEY: _normalize_cover_fixes(payload.get(COVER_FIXES_KEY)),
     }
 
 
@@ -327,6 +379,20 @@ def _normalize_metadata_corrections(value: object) -> str:
     if mode not in _METADATA_CORRECTIONS_MODES:
         raise ValueError(f"Library Data Corrections must be one of: {', '.join(_METADATA_CORRECTIONS_MODES)}.")
     return mode
+
+
+def _normalize_rare_lossless_format(value: object) -> str:
+    chosen = str(value or RARE_LOSSLESS_FORMATS[0]).strip()
+    if chosen not in RARE_LOSSLESS_FORMATS:
+        raise ValueError(f"Convert rare lossless formats to must be one of: {', '.join(RARE_LOSSLESS_FORMATS)}.")
+    return chosen
+
+
+def _normalize_cover_fixes(value: object) -> str:
+    chosen = str(value or COVER_FIXES[0]).strip()
+    if chosen not in COVER_FIXES:
+        raise ValueError(f"Fix certain cover problems automatically must be one of: {', '.join(COVER_FIXES)}.")
+    return chosen
 
 
 def get_primary_music_root(config: dict[str, object]) -> Path:
@@ -447,6 +513,8 @@ def library_root_cache_identity(config: dict[str, object]) -> str:
 def library_root_settings_identity(settings: dict[str, object]) -> str:
     payload = dict(settings)
     payload.pop(METADATA_CORRECTIONS_KEY, None)
+    payload.pop(RARE_LOSSLESS_FORMAT_KEY, None)
+    payload.pop(COVER_FIXES_KEY, None)
     serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
 
@@ -640,6 +708,27 @@ class RootRelativeParts:
             if parts and all(part not in {"", ".", ".."} for part in parts):
                 return tuple(parts)
         return None
+
+
+def library_folder_line(folder: object, roots: Iterable[dict[str, object]]) -> str:
+    """A folder as a dialog names it without its disk path: its library root's name and the path below that root
+    ("Main Library\\Artist\\Album"), the root being the longest of ``roots`` ({path, category}) that holds it.
+    Outside every root, or at a root itself, the folder's own name. Lexical: nothing is read."""
+    text = str(folder or "").strip()
+    if not text:
+        return ""
+    windows = bool(re.match(r"^[A-Za-z]:[\\/]", text)) or "\\" in text
+    best: tuple[str, ...] | None = None
+    category: object = None
+    for root in roots:
+        root_path = str(root.get("path") or "").strip() if isinstance(root, dict) else ""
+        # The root as configured, parsed in the folder's own flavour (a Path would turn "/srv" into "\\srv").
+        parts = RootRelativeParts((root_path,))(text) if root_path else None
+        if parts and (best is None or len(parts) < len(best)):
+            best, category = parts, root.get("category")
+    if best is None:
+        return (PureWindowsPath if windows else PurePosixPath)(text).name
+    return ("\\" if windows else "/").join((library_category_label(category), *best))
 
 
 def _normcase(path_type: type, text: str) -> str:

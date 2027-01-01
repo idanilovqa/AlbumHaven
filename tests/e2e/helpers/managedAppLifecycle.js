@@ -241,7 +241,7 @@ export function createManagedAppLifecycle(options = {}) {
         ...(changeCatchUp === undefined ? {} : { changeCatchUp }),
       });
     },
-    // The gallery's catch-up after a restore at the test-only pacing (one album per batch, 400 ms apart), so its
+    // The gallery's catch-up after a restore at the test-only pacing (one album per batch, 100 ms apart), so its
     // progress can be watched; the next plain restart runs it at the production pacing again.
     restartWithObservableGalleryCatchUp() {
       return scheduleRestart('restart', { galleryCatchUpPacing: 'observable' });
@@ -252,7 +252,7 @@ export function createManagedAppLifecycle(options = {}) {
     },
     cleanupWatcherFixture(ownedDirectoryName = 'watcher-reconciliation') {
       const normalizedName = String(ownedDirectoryName || '').trim();
-      if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects', 'cue-structure-boundary', 'missing-track-playback', 'watcher-cover-shuffle', 'watcher-full-size-art', 'watcher-saved-covers', 'watcher-release-save', 'cue-sheet-without-album', 'lossless-formats-playback', 'lossy-formats-playback', 'watcher-viewer-arrows', 'watcher-viewer-steps'].includes(normalizedName)) {
+      if (!['watcher-reconciliation', 'watcher-artist-collation-curly', 'watcher-grouped-feature-credit', 'gallery-native-response-overlap', 'generated-preview-storage', 'disc-part-folder-duplicates', 'problematic-files-missing-album', 'watcher-problematic-live', 'watcher-rule-gone', 'auto-apply-first-cover', 'problematic-files-owner-defects', 'cue-structure-boundary', 'missing-track-playback', 'watcher-cover-shuffle', 'watcher-full-size-art', 'watcher-saved-covers', 'watcher-release-save', 'cue-sheet-without-album', 'lossless-formats-playback', 'lossy-formats-playback', 'watcher-viewer-arrows', 'watcher-viewer-steps', 'damaged-audio-files', 'files-missing'].includes(normalizedName)) {
         return Promise.reject(new Error('Watcher cleanup requires a runner-owned directory identity.'));
       }
       return scheduleRestart('watcher-cleanup', { ownedDirectoryName: normalizedName });

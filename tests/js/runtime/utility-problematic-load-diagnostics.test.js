@@ -55,18 +55,15 @@ test('an empty filtered window advances the bounded owner before declaring no ma
   assert.match(rendererSource, /!items\.length && moreToLoad\)[\s\S]{0,80}loadNextProblematicServerSearchPage/);
 });
 
-test('virtual paging advances server, album, and Artist owners for settled searches', () => {
+test('virtual paging under a search advances its own pages and the Artist owner, never the whole list', () => {
   const nearEndStart = rendererSource.indexOf('onNearEnd: (');
-  const nearEndSource = rendererSource.slice(nearEndStart, nearEndStart + 700);
-  // Between the search's page and the list's pages stands only the failed-page rule: a render does not ask again.
-  assert.match(
-    nearEndSource,
-    /if \(problematicServerQuery\(\)\.key\) void loadNextProblematicServerSearchPage\(\);\s*(?:\/\/[^\n]*\s*)*if \(state\.utility\.problematicPageLoadFailed === true && !scrolled\) return;\s*void loadNextProblematicFilesPage\(\);\s*void loadNextProblematicArtistPage\(\);/,
-  );
+  const nearEndSource = rendererSource.slice(nearEndStart, nearEndStart + 1300);
+  assert.match(nearEndSource, /if \(searching\) void loadNextProblematicServerSearchPage\(\);/);
+  assert.match(nearEndSource, /problematicPageLoadFailed === true && !scrolled\) return;\s*if \(!searching\) void loadNextProblematicFilesPage\(\);\s*void loadNextProblematicArtistPage\(\);/);
   assert.doesNotMatch(
     rendererSource,
     /!items\.length && activeSearchQuery\.length < 2\s*&& \(state\.utility\.problematicHasMore \|\| state\.utility\.problematicArtistHasMore\)/,
-    'settled searches must keep filling matching rows from the album and Artist owners',
+    'settled searches must keep filling matching rows from the Artist owner',
   );
 });
 
@@ -637,6 +634,115 @@ test('a search before the complete list arrives adds the server matches beyond t
   assert.equal(calls.renders, 1);
 });
 
+function loadFilterHelper(items) {
+  const helper = loadSearchHelper({ has_more: false, items });
+  vm.runInContext(listBuilderSource.slice(
+    listBuilderSource.indexOf('function normalizeProblemFilterReason('),
+    listBuilderSource.indexOf('function getProblematicAlbumIssueLabel('),
+  ), helper.context, { filename: listBuilderPath });
+  const filterBy = async (reasons) => {
+    helper.context.state.utility.selectedProblemFilters = reasons;
+    helper.context.scheduleProblematicServerSearch();
+    await helper.runTimers();
+  };
+  const shown = () => Array.from(helper.context.getFilteredProblematicAlbums(), (item) => (
+    [item.key, Array.from(item.problem_reasons).join(), item.detail_loaded === true]));
+  return { ...helper, filterBy, shown };
+}
+
+test('a filter answer replaces the rows loaded before it, so an album whose problem changed is listed', async () => {
+  const gone = { key: 'gone', name: 'Gone Album', problem_reasons: ['Files missing'], detail_loaded: false };
+  const { context, filterBy, shown } = loadFilterHelper([gone]);
+  const { utility } = context.state;
+  utility.problematicFiles = [
+    { ...gone, problem_reasons: ['Missing cover art'], detail_loaded: true },
+    { key: 'other', name: 'Other Album', problem_reasons: ['Missing cover art'] },
+  ];
+  await filterBy(['Files missing']);
+  assert.deepEqual(shown(), [['gone', 'Files missing', false]]);
+  await filterBy([]);
+  assert.deepEqual(shown(), [['gone', 'Files missing', false], ['other', 'Missing cover art', false]],
+    'the cleared filter shows the newer row too');
+
+  // Read again since: the list's row is the newer one until the search answers again.
+  await filterBy(['Files missing']);
+  utility.problematicFiles = [{ ...gone, problem_reasons: ['Missing cover art'] }];
+  assert.deepEqual(shown(), []);
+});
+
+test('a filter answer renews what else the list shows of an album, and an open detail whose problems changed', async () => {
+  const answer = (key) => ({ key, name: 'New Title', album_artist: 'New Artist', problem_reasons: ['Files missing'], detail_loaded: false });
+  const { context, filterBy } = loadFilterHelper([answer('listed'), answer('open')]);
+  const { utility } = context.state;
+  utility.problematicFiles = [
+    { ...answer('listed'), name: 'Old Title', album_artist: 'Old Artist' },
+    { ...answer('open'), name: 'Old Title', problem_reasons: ['Missing cover art'], detail_loaded: true },
+  ];
+  await filterBy(['Files missing']);
+  assert.deepEqual(Array.from(utility.problematicFiles, (item) => [item.name, item.album_artist, item.detail_loaded]),
+    [['New Title', 'New Artist', false], ['New Title', 'New Artist', false]]);
+});
+
+test('a filter answer keeps an open detail with the same problems and the album a running save makes', async () => {
+  const row = (key, reason) => ({ key, name: key, problem_reasons: [reason], detail_loaded: false });
+  const { context, filterBy, shown } = loadFilterHelper([row('open', 'Files missing'), row('saving', 'Files missing')]);
+  const { utility } = context.state;
+  utility.problematicFiles = [
+    { ...row('open', 'Files missing'), detail_loaded: true }, row('saving', 'Year mismatch'),
+  ];
+  utility.pendingProblematicSaveTasks = { 7: { optimisticAlbums: [{ key: 'saving' }] } };
+  await filterBy(['Files missing']);
+  assert.deepEqual(shown(), [['open', 'Files missing', true]]);
+});
+
+test('a filter answer asked before the list was refreshed never replaces the refreshed rows', async () => {
+  const row = (reason) => ({ key: 'album', name: 'Album', problem_reasons: [reason], detail_loaded: false });
+  for (const olderAnswerFirst of [false, true]) {
+    const { context, runTimers } = loadFilterHelper([]);
+    const { utility } = context.state;
+    utility.problematicFiles = [row('Missing cover art')];
+    const asked = [];
+    const answers = [];
+    context.fetch = (url) => {
+      asked.push(String(url));
+      answers.push(createDeferred());
+      return answers.at(-1).promise;
+    };
+    const reply = async (index, item) => {
+      answers[index].resolve({ ok: true, status: 200, async json() {
+        return { ok: true, complete: true, has_more: false, items: [item], operational_items: [] };
+      } });
+      await new Promise((resolve) => setImmediate(resolve));
+    };
+    utility.selectedProblemFilters = ['Missing cover art'];
+    context.scheduleProblematicServerSearch();
+    await runTimers();
+    const refresh = context.loadProblematicFiles(true, { render: false });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(asked, ['/utilities/problematic-files?limit=50&reason=Missing+cover+art', '/utilities/problematic-files?limit=50']);
+
+    if (olderAnswerFirst) await reply(0, row('Missing cover art'));
+    await reply(1, row('Files missing'));
+    await refresh;
+    if (!olderAnswerFirst) await reply(0, row('Missing cover art'));
+    assert.deepEqual(Array.from(utility.problematicFiles, (item) => Array.from(item.problem_reasons).join()), ['Files missing']);
+    assert.notEqual(utility.problematicServerSearchPendingQuery, '', 'the filter is asked again after the refresh');
+  }
+});
+
+test('a later page of a filter answer replaces older loaded rows too', async () => {
+  const { context, filterBy, shown } = loadFilterHelper([]);
+  const { utility } = context.state;
+  utility.problematicFiles = [{ key: 'late', name: 'Late', problem_reasons: ['Missing cover art'] }];
+  await filterBy(['Files missing']);
+  utility.problematicServerSearchHasMore = true;
+  context.fetch = async () => ({ ok: true, async json() {
+    return { items: [{ key: 'late', name: 'Late', problem_reasons: ['Files missing'] }] };
+  } });
+  await context.loadNextProblematicServerSearchPage();
+  assert.deepEqual(shown(), [['late', 'Files missing', false]]);
+});
+
 test('a settled zero-result server search stops the pending state', async () => {
   const { context, calls, runTimers } = loadSearchHelper({
     complete: true,
@@ -876,6 +982,58 @@ test('the Settings-intent prefetch skips other tabs and an already open modal', 
 
   assert.deepEqual(requested, []);
 });
+
+// The real preload queue beside the real list load: what the two share is the server that answers them.
+function loadHelperWithAlbumPreloads(answers) {
+  const queueSource = fs.readFileSync(path.join(path.dirname(helperPath), 'track-modal-lightbox-helpers.js'), 'utf8');
+  const albumRequests = [];
+  const loaded = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: true } }; },
+    async fetch() { return answers.shift()(); },
+    TRACK_MODAL_SPECULATIVE_PREWARM_LIMIT: 2,
+    TRACK_MODAL_VISIBLE_PREWARM_CARD_LIMIT: 24,
+    trackModalQueuedPrewarmKeys: [],
+    trackModalActiveSpeculativePrewarms: 0,
+    trackModalSpeculativePrewarmControllers: new Set(),
+    trackModalAlbumDetailsLoads: new Map(),
+    getCachedHydratedTrackModalAlbum() { return null; },
+    getIndexedAlbum(key) { return { key }; },
+    albumRequiresHydration() { return true; },
+    getTrackModalAlbumKeyAliases(key) { return [key]; },
+    async loadTrackModalAlbumDetails(key) { albumRequests.push(key); },
+  });
+  const queueStart = queueSource.search(/(?:let trackModalPrewarmsHeldBy|function queueTrackModalAlbumDetailsPrewarm\()/);
+  vm.runInContext(queueSource.slice(queueStart, queueSource.indexOf('function cancelTrackModalAlbumDetailsPrewarms(')), loaded.context);
+  return { ...loaded, albumRequests };
+}
+
+for (const [outcome, answer] of [
+  ['answered', () => ({ ok: true, status: 200, async json() { return { complete: true, items: [] }; } })],
+  ['failed', () => { throw new Error('offline'); }],
+]) {
+  test(`opening the account menu holds album preloads back until the list has ${outcome}`, async () => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    // Later Artist pages of the list hold nothing back: they stay unanswered here.
+    const { context, albumRequests } = loadHelperWithAlbumPreloads([
+      () => gate.then(answer), () => new Promise(() => {}),
+    ]);
+
+    context.prefetchProblematicFilesForSettingsIntent();
+    const list = context.state.utility.loadPromise;
+    ['alpha', 'beta', 'gamma'].forEach((key) => context.queueTrackModalAlbumDetailsPrewarm(key));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(albumRequests, [], 'no preload competes with the list');
+
+    release();
+    await list;
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(albumRequests, ['gamma', 'beta', 'alpha'], 'the held preloads leave once, the latest first');
+
+    context.queueTrackModalAlbumDetailsPrewarm('delta');
+    assert.equal(albumRequests.at(-1), 'delta', 'and later ones leave at once');
+  });
+}
 
 test('optimistic problematic-file mutations wait through a paint before rollback', async () => {
   const scheduledFrames = [];
@@ -2993,6 +3151,70 @@ test('status summary refresh removes deleted selected albums without fetching ob
   assert.deepEqual(requested, ['/utilities/problematic-files?limit=50']);
 });
 
+for (const answers of ['before', 'after']) {
+  test(`a refresh answered ${answers} the save of its selected album is accepted asks nothing of that album (FTC-UTIL-PROBLEMS-007)`, async () => {
+    const list = createDeferred();
+    const requested = [];
+    const errors = [];
+    const { context, calls } = loadHelper({
+      console: { ...console, info() {}, error: (...args) => errors.push(args.join(' ')) },
+      async fetch(url) {
+        requested.push(String(url));
+        // The save has already changed the album on the server.
+        if (String(url).includes('/detail?')) return { ok: false, status: 404, async json() { return { error: 'Problematic album not found.' }; } };
+        return list.promise;
+      },
+    });
+    const paths = ['Owner/Saved/01.flac'];
+    Object.assign(context.state.utility, { loaded: true, activeTab: 'problematic-files', selectedProblematicKey: 'saved',
+      problematicFiles: [{ key: 'kept', detail_loaded: false },
+        { key: 'saved', track_paths: paths, problem_reasons: ['Missing cover art'], detail_loaded: true }],
+      problematicMutation: { taskId: 'save', albumKey: 'saved' } });
+    const acceptSave = () => {
+      Object.assign(context.state.utility, { problematicMutation: null, selectedProblematicKey: '', problematicSelectionCleared: true,
+        problematicFiles: context.state.utility.problematicFiles.filter((item) => item.key !== 'saved') });
+      context.rememberSettledProblematicSave('saved', new Set(paths), null);
+    };
+    const refresh = context.loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
+    if (answers === 'after') acceptSave();
+    list.resolve({ ok: true, status: 200, async json() { return { items: [{ key: 'kept', detail_loaded: false },
+      { key: 'saved', track_paths: paths, problem_reasons: ['Missing cover art'], year: 1988, pending: true, detail_loaded: false }] }; } });
+    await refresh;
+    if (answers === 'before') {
+      const listed = context.state.utility.problematicFiles.find((item) => item.key === 'saved');
+      assert.equal(listed.detail_loaded, false, 'a save that fails leaves the changed row to be read again');
+      assert.notEqual(listed.detail_load_failed, true);
+      acceptSave();
+    }
+    assert.deepEqual(requested, ['/utilities/problematic-files?limit=50']);
+    assert.deepEqual(Array.from(context.state.utility.problematicFiles, (item) => item.key), ['kept']);
+    assert.deepEqual([errors, calls.toasts], [[], []]);
+  });
+}
+
+for (const moment of ['is being saved', 'has just been saved']) {
+test(`a detail read answered 404 while its album ${moment} reports no failure (FTC-UTIL-PROBLEMS-007)`, async () => {
+  const detail = createDeferred();
+  const errors = [];
+  const { context, calls } = loadHelper({
+    console: { ...console, info() {}, error: (...args) => errors.push(args.join(' ')) },
+    fetch: async () => detail.promise,
+  });
+  Object.assign(context.state.utility, { loaded: true, selectedProblematicKey: 'saved',
+    problematicFiles: [{ key: 'saved', detail_loaded: false }] });
+  const read = context.loadProblematicAlbumDetail('saved', true);
+  if (moment === 'is being saved') context.state.utility.problematicMutation = { taskId: 'save', albumKey: 'saved' };
+  else {
+    context.state.utility.problematicFiles = [];
+    context.rememberSettledProblematicSave('saved', new Set(['Owner/Saved/01.flac']), null);
+  }
+  detail.resolve({ ok: false, status: 404, async json() { return { error: 'Problematic album not found.' }; } });
+  assert.equal(await read, null);
+  assert.notEqual(context.state.utility.problematicFiles[0]?.detail_load_failed, true);
+  assert.deepEqual([errors, calls.toasts], [[], []]);
+});
+}
+
 test('a refresh reads the kept detail of a selected album pinned past the page again (FTC-NON-ALBUM-014)', async () => {
   const requested = [];
   const { context } = loadHelper({ async fetch(url) {
@@ -3712,6 +3934,37 @@ test('a background refresh keeps the open detail whose album row did not change,
   assert.equal(detailReads(), afterFirst + 1, "the album's own changed row reads its detail again");
 });
 
+test('an assigned artist leaves the list although a background refresh was reading it (FTC-MBID-003)', async () => {
+  const answers = [];
+  const { context } = loadHelper({
+    getUtilityModalElements() { return { overlay: { hidden: false } }; },
+    fetch() { return new Promise((resolve) => { answers.push(resolve); }); },
+  });
+  const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+  const album = { key: 'other', name: 'Other', problem_reasons: ['Missing year'], detail_loaded: false };
+  const artist = { key: 'musicbrainz-artist:6', name: 'Invented Artist', problem_reasons: ['MBID: Not found'], detail_loaded: false };
+  const answer = async (items) => {
+    answers.shift()({ ok: true, status: 200, async json() { return { complete: true, has_more: false, items }; } });
+    await settle();
+  };
+  const listed = () => [...context.state.utility.problematicFiles, ...context.state.utility.problematicArtistItems]
+    .map((item) => item.key).join();
+  Object.assign(context.state.utility, { loaded: true, problematicFiles: [album], problematicArtistItems: [artist],
+    problematicArtistHasMore: false });
+
+  const background = context.loadProblematicFiles(true, { preserveSelectedDetail: true, keepUnchangedDetail: true });
+  await settle();
+  const asked = context.loadProblematicFiles(true); // the assignment is saved; its own refresh
+  await settle();
+  assert.equal(answers.length, 1, 'one list is read at a time');
+  await answer([{ ...album }, { ...artist }]);
+  await background;
+  assert.equal(answers.length, 1, 'the list is read again after the assignment');
+  await answer([{ ...album }]);
+  await asked;
+  assert.equal(listed(), album.key);
+});
+
 test('a reload keeps a settled save over its album\'s pending index row until a read shows the album evaluated (FTC-UTIL-PROBLEMS-017)', async () => {
   const pages = [];
   const json = (body) => ({ ok: true, status: 200, async json() { return body; } });
@@ -3764,11 +4017,11 @@ test('a save whose album left the list stays gone while the index still serves i
   assert.equal(context.state.utility.problematicSettledSaves.length, 0);
 });
 
-// FTC-UTIL-PROBLEMS-010 (run 51153258270): three albums answered as "Album not found" never showed under that
+// FTC-UTIL-PROBLEMS-010 (run 51153258270): three albums answered as "Files missing" never showed under that
 // filter. Every order of a live refresh (the summary load) and the filter's server query must end with the
 // rows listed and drawn, and with no query left pending while nothing is in flight to answer it.
 const OWNED_MISSING = ['missing-a', 'missing-b', 'missing-c'].map((key) => ({
-  key, name: `PF Missing Album ${key}`, album_artist: 'PF Missing Artist', problem_reasons: ['Album not found'],
+  key, name: `PF Missing Album ${key}`, album_artist: 'PF Missing Artist', problem_reasons: ['Files missing'],
   detail_loaded: false,
 }));
 const SHOWN_PAGE = Array.from({ length: 100 }, (_value, index) => ({
@@ -3842,7 +4095,7 @@ function loadOrderHelper() {
     refreshAnswer: answerSummary,
     // The filter menu's click (bootstrap-utility-event-handlers.js).
     filter: async () => {
-      context.state.utility.selectedProblemFilters = ['Album not found'];
+      context.state.utility.selectedProblemFilters = ['Files missing'];
       context.scheduleProblematicServerSearch();
       context.renderUtilityModalContent();
     },

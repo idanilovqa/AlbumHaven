@@ -153,7 +153,8 @@ def published_library(monkeypatch, tmp_path):
             _store_loose_copies(setup_url, stored_loose - 1)
         isolatedPostgres.settle_maintenance(setup_url)
         app.state.published = {"setup_url": setup_url, "runtime_url": runtime_url, "albums": albums,
-                               "artists": artists, "first_album_key": _first_album_key(runtime_url)}
+                               "artists": artists, "first_album_key": _first_album_key(runtime_url),
+                               "first_album_ids": _first_album_ids(runtime_url)}
         return app
 
     try:
@@ -167,6 +168,13 @@ def _first_album_key(runtime_url: str) -> str:
     with isolatedPostgres._connect(runtime_url) as connection:
         row = connection.execute("select album_key from library.local_albums order by title limit 1").fetchone()
     return row["album_key"] if isinstance(row, dict) else row[0]
+
+
+def _first_album_ids(runtime_url: str) -> str:
+    """The same number of albums in the smallest library and the largest, as one covers request names them."""
+    with isolatedPostgres._connect(runtime_url) as connection:
+        rows = connection.execute("select id from library.local_albums order by id limit %s", (SMALL,)).fetchall()
+    return ",".join(str(row["id"] if isinstance(row, dict) else row[0]) for row in rows)
 
 
 def _request(app, path: str, query: dict[str, object] | None = None, *, status: int = 200):
@@ -366,11 +374,14 @@ ROUTES = {
     "py:routes/web_asgi.py#news_center": ("/news", {}),
     "py:routes/api_read_asgi_routes.py#home_data": ("/home-data", {}),
     "py:routes/api_read_asgi_routes.py#library_loose_tracks": ("/library/loose-tracks", {}),
-    "py:routes/api_read_asgi_routes.py#album_details": ("/album-details", None),
+    "py:routes/api_read_asgi_routes.py#album_details": (
+        "/album-details", lambda _size, published: {"album_key": published["first_album_key"]}),
+    "py:routes/api_read_asgi_routes.py#album_covers": (
+        "/album-covers", lambda _size, published: {"ids": published["first_album_ids"]}),
     "py:routes/api_wave_a_asgi_routes.py#utility_rules": ("/utilities/rules", {}),
     # A window from the middle of the tree (0374): its rank is walked over the counted blocks.
     "py:routes/api_read_asgi_routes.py#library_artist_tree": (
-        "/library/artist-tree", lambda size: {"start": str(size // 2), "size": "200"}),
+        "/library/artist-tree", lambda size, _published: {"start": str(size // 2), "size": "200"}),
 }
 
 # What each entry's cardinalities count, and the library that holds that many of it (the rest at its small size).
@@ -384,6 +395,7 @@ UNITS = {
     "py:routes/api_read_asgi_routes.py#home_data": "tracks",
     "py:routes/api_read_asgi_routes.py#library_loose_tracks": "stored loose tracks",
     "py:routes/api_read_asgi_routes.py#album_details": "artists",
+    "py:routes/api_read_asgi_routes.py#album_covers": "artists",
     "py:routes/api_wave_a_asgi_routes.py#utility_rules": "albums",
     "py:routes/api_read_asgi_routes.py#library_artist_tree": "artists",
 }
@@ -417,10 +429,12 @@ def _registered_groups() -> dict[tuple[str, int, int], list[str]]:
 
 
 @pytest.mark.parametrize("group", sorted(_registered_groups()), ids=lambda group: f"{group[0]}-{group[2]}")
-def test_live_library_routes_read_a_bounded_number_of_table_rows(published_library, monkeypatch, group):
+def test_live_library_routes_read_a_bounded_number_of_table_rows(published_library, monkeypatch, group,
+                                                                        record_property):
     """BI-20: each route reads no more table rows than its registered scanned_rows budget, and they grow no more
     than its registered growth, at the entry's own cardinalities on a real migrated database. Real-Postgres
-    contracts hold scanned_rows only; each route's other budgets are its fake-backed tests'."""
+    contracts hold scanned_rows only; each route's other budgets are its fake-backed tests'. The measured rows are
+    recorded as properties of the test in the run's JUnit XML, so a passing run shows them too."""
     from tests.py.bounded_interactions import _checked_in_entries
 
     unit, small, production = group
@@ -431,14 +445,13 @@ def test_live_library_routes_read_a_bounded_number_of_table_rows(published_libra
         results[size] = {}
         for interaction_id in interaction_ids:
             path, query = ROUTES[interaction_id]
-            if query is None:
-                query = {"album_key": app.state.published["first_album_key"]}
-            elif callable(query):
-                query = query(size)
+            if callable(query):
+                query = query(size, app.state.published)
             counts = measure(monkeypatch, app, path, query)
             print(f"{interaction_id} at {size} {unit}: scanned_rows={counts.scanned_rows} "
                   f"unmeasured_reads={counts.unmeasured_reads} sql_statements={counts.sql_statements}; "
                   f"largest reads: {largest_reads(counts)}")
+            record_property(f"scanned_rows {interaction_id} at {size} {unit}", counts.scanned_rows)
             results[size][interaction_id] = OperationCounts(
                 scanned_rows=counts.scanned_rows, unmeasured_reads=counts.unmeasured_reads)
             results[size][interaction_id].scanned_by_statement = getattr(counts, "scanned_by_statement", [])
@@ -794,3 +807,83 @@ def test_live_whole_library_lists_open_by_the_page_at_any_library_size(published
         except AssertionError as error:
             failures.append(str(error))
     assert not failures, "\n".join(failures)
+
+
+# ---- A MusicBrainz series' gallery (0943) -----------------------------------------------------------------------
+
+# Both series fill two pages of 200 albums (series_tree_projection.PAGE_SIZE).
+SERIES_SMALL, SERIES_LARGE = 400, 1600
+# A page of 200 albums: each with its place, its stored card, its artist and the reader's own overlays.
+SERIES_PAGE_SCANNED_ROWS = 4000
+# Planner choice between two indexes of one small table; never a row per album of the series.
+SERIES_GROWTH = 20
+WHOLE_SERIES = "00000000-0000-4000-8000-00000000a002"
+
+
+def _series_of_every_album(app) -> None:
+    """Every album of the published library in one series, each by a release group of its own."""
+    from datetime import datetime, timezone
+
+    from music_app.services import series_tree_projection
+
+    with isolatedPostgres._connect(app.state.published["setup_url"]) as connection:
+        params = {"series": WHOLE_SERIES, "library": connection.execute(
+            "select id from library.libraries where name = 'Local Library'").fetchone()["id"]}
+        connection.execute("insert into integration.musicbrainz_series (mbid, name, series_type, refreshed_at)"
+                           " values (%(series)s, 'Every Album', 'Release group series', now())", params)
+        connection.execute(
+            "insert into integration.musicbrainz_release_groups (mbid, title, first_release_date, refreshed_at)"
+            " select md5(album_key)::uuid, title, (1970 + id %% 40)::text, now()"
+            " from library.local_albums where library_id = %(library)s", params)
+        connection.execute(
+            "insert into integration.musicbrainz_release_group_series (release_group_mbid, series_mbid, ordering_key)"
+            " select md5(album_key)::uuid, %(series)s, id from library.local_albums where library_id = %(library)s", params)
+        connection.execute(
+            "insert into library.local_album_musicbrainz_releases (library_id, album_key, state, release_group_mbid,"
+            " decision_source, matcher_version, observed_at) select library_id, album_key, 'release_group',"
+            " md5(album_key)::uuid, 'automatic', 2, now() from library.local_albums where library_id = %(library)s",
+            params)
+    with isolatedPostgres._connect(app.state.published["runtime_url"]) as connection:
+        while series_tree_projection.backfill_batch(connection, observed_at=datetime.now(timezone.utc)) is not None:
+            pass
+        while series_tree_projection.drain(connection):
+            pass
+    isolatedPostgres.settle_maintenance(app.state.published["setup_url"])
+
+
+def test_live_a_series_opens_by_the_page_at_any_size(published_library, monkeypatch):
+    """A page of a series reads its albums' stored cards, by the published gallery's own scope: no song and no file,
+    and the count without its albums."""
+    from music_app.services import library_browse_postgres as browse
+
+    def no_songs():
+        raise AssertionError("an album of the page was built from its songs")
+
+    def measured(app):
+        _series_of_every_album(app)
+        monkeypatch.setattr(browse, "_series_page_rows_sql", no_songs)
+        view = {"surface": "albums", "series": WHOLE_SERIES}
+        shown = {}
+
+        def check(_app, body):
+            shown.update(_json(body))
+            assert len(shown["artist_groups"][0]["albums"]) == 200
+            assert shown["album_count"] == app.state.published["albums"]
+            assert all(album["track_count_preview"] == 1 for album in shown["artist_groups"][0]["albums"])
+
+        results = {"series, first page": measure(monkeypatch, app, "/view-data", view, check=check)}
+        cursor = shown["gallery_page"]["next_cursor"]
+        results["series, later page"] = measure(
+            monkeypatch, app, "/view-data", {**view, "gallery_cursor": cursor}, check=check)
+        for name, counts in results.items():
+            print(f"{name} at {app.state.published['albums']} albums: scanned_rows={counts.scanned_rows} "
+                  f"sql_statements={counts.sql_statements}; largest reads: {largest_reads(counts)}")
+        return results
+
+    results = {size: measured(published_library(size)) for size in (SERIES_SMALL, SERIES_LARGE)}
+    for name in results[SERIES_SMALL]:
+        budgets, growth = {"scanned_rows": SERIES_PAGE_SCANNED_ROWS}, ("scanned_rows", SERIES_GROWTH)
+        registry = _focused(name, budgets, growth, SERIES_SMALL)
+        registry["interactions"][0]["cardinalities"]["production"] = SERIES_LARGE
+        measure_scale_pair(interaction_id=name, small=SERIES_SMALL, large=SERIES_LARGE, budgets=budgets, growth=growth,
+                           registry=registry, run=lambda size, name=name: results[size][name])

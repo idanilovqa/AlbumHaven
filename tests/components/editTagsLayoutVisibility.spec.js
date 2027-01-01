@@ -17,7 +17,7 @@ async function renderAlbumDetailsHeader(page) {
   await page.addScriptTag({ content: 'function escapeHtml(v){return String(v || "");}' });
   // The real load-time classification sets html[data-client-profile].
   await page.addScriptTag({ path: path.join(staticRoot, 'js', 'client-device-preferences.js') });
-  for (const file of ['button-component.js', 'runtime/album-details-components.js']) {
+  for (const file of ['button-component.js', 'runtime/gallery-main-components.js', 'runtime/album-details-components.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
   }
   await page.evaluate(() => {

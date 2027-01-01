@@ -81,7 +81,7 @@ def test_request_timeout_accounts_for_elapsed_automatic_budget(monkeypatch, cloc
             raise urllib.error.URLError("transient test transport failure")
         return BytesIO(b'{"ok": true}')
 
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", request)
+    monkeypatch.setattr(musicbrainz_http, "open_url", request)
     with automatic_cover_budget(5.0) if automatic else nullcontext():
         payload, _meta = musicbrainz_http.get_json("https://example.test/release", "Test", timeout=5.0)
     assert payload == {"ok": True}
@@ -106,7 +106,7 @@ def test_automatic_wait_observes_cancellation(monkeypatch, clock, wait_at, failu
             raise ValueError("invalid transport payload")
         raise urllib.error.URLError("transient test transport failure")
 
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", request)
+    monkeypatch.setattr(musicbrainz_http, "open_url", request)
     with automatic_cover_budget(5.0):
         payload, meta = musicbrainz_http.get_json(
             "https://example.test/release", "Test", should_cancel=lambda: now[0] >= 100.05,
@@ -130,7 +130,7 @@ def test_automatic_wait_expires_without_negative_caching(monkeypatch, clock, wai
         calls.append(True)
         raise urllib.error.URLError("transient test transport failure")
 
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", request)
+    monkeypatch.setattr(musicbrainz_http, "open_url", request)
     with automatic_cover_budget(0.1), pytest.raises(AutomaticCoverDeadlineExceeded):
         musicbrainz_http.get_json("https://example.test/release", "Test")
     assert len(calls) == (1 if wait_at == "retry" else 0)
@@ -161,7 +161,7 @@ def test_final_transport_failure_after_deadline_is_not_negative_cached(monkeypat
             raise ValueError("invalid transport payload")
         raise urllib.error.URLError("transient test transport failure")
 
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", request)
+    monkeypatch.setattr(musicbrainz_http, "open_url", request)
     with automatic_cover_budget(5.0) if automatic else nullcontext():
         with pytest.raises(AutomaticCoverDeadlineExceeded) if automatic else nullcontext():
             musicbrainz_http.get_json("https://example.test/release", "Test")
@@ -188,7 +188,7 @@ def test_get_json_stops_before_retry_when_lookup_is_canceled(monkeypatch):
         canceled = True
         raise urllib.error.URLError("fixture request released after save cancellation")
 
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", fail_first_request)
+    monkeypatch.setattr(musicbrainz_http, "open_url", fail_first_request)
     monkeypatch.setattr(musicbrainz_http, "_wait_for_slot", lambda: None)
     monkeypatch.setattr(
         musicbrainz_http.time,
@@ -220,7 +220,7 @@ def test_get_json_preserves_direct_lookup_404_and_does_not_cache_it(monkeypatch)
         request_count += 1
         raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, BytesIO(b"{}"))
 
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", return_404)
+    monkeypatch.setattr(musicbrainz_http, "open_url", return_404)
 
     first = musicbrainz_http.get_json(
         "https://mirror.test/ws/2/artist/fixture-id", "AlbumHaven/Test", cache_failures=False,
@@ -244,7 +244,7 @@ def test_shared_transport_default_still_negative_caches_failures(monkeypatch):
         request_count += 1
         raise urllib.error.HTTPError(request.full_url, 404, "Not Found", {}, BytesIO(b"{}"))
 
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", return_404)
+    monkeypatch.setattr(musicbrainz_http, "open_url", return_404)
 
     first = musicbrainz_http.get_json("https://mirror.test/ws/2/release/fixture-id", "AlbumHaven/Test")
     second = musicbrainz_http.get_json("https://mirror.test/ws/2/release/fixture-id", "AlbumHaven/Test")
@@ -267,7 +267,7 @@ def test_get_json_caches_only_a_valid_success(monkeypatch):
         request_count += 1
         return _JsonResponse(b'{"id":"fixture-artist"}')
 
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", return_artist)
+    monkeypatch.setattr(musicbrainz_http, "open_url", return_artist)
 
     first = musicbrainz_http.get_json("https://mirror.test/ws/2/artist/fixture-artist", "AlbumHaven/Test")
     second = musicbrainz_http.get_json("https://mirror.test/ws/2/artist/fixture-artist", "AlbumHaven/Test")
@@ -287,7 +287,7 @@ def test_get_json_preserves_retryable_status_without_negative_cache(monkeypatch)
         status = 429 if request_count == 1 else 503
         raise urllib.error.HTTPError(request.full_url, status, "Unavailable", {}, BytesIO(b"{}"))
 
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", fail)
+    monkeypatch.setattr(musicbrainz_http, "open_url", fail)
 
     rate_limited = musicbrainz_http.get_json(
         "https://mirror.test/ws/2/artist/a", "AlbumHaven/Test", cache_failures=False,
@@ -315,7 +315,7 @@ def test_get_json_classifies_timeout_and_invalid_json_without_caching(monkeypatc
         return response
 
     monkeypatch.setattr(musicbrainz_http, "_MAX_ATTEMPTS", 1)
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", respond)
+    monkeypatch.setattr(musicbrainz_http, "open_url", respond)
 
     timeout = musicbrainz_http.get_json(
         "https://mirror.test/ws/2/artist/timeout", "AlbumHaven/Test", cache_failures=False,
@@ -338,7 +338,7 @@ def test_blocked_service_unavailable_is_not_retried_inside_the_same_call(monkeyp
         request_count += 1
         raise urllib.error.HTTPError(request.full_url, 503, "Unavailable", {}, BytesIO(b"Rate limit exceeded"))
 
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", blocked)
+    monkeypatch.setattr(musicbrainz_http, "open_url", blocked)
 
     payload, metadata = musicbrainz_http.get_json(
         "https://mirror.test/ws/2/artist/blocked", "AlbumHaven/Test", cache_failures=False,
@@ -365,7 +365,7 @@ def test_loopback_mirror_skips_public_throttle_lock_and_block(monkeypatch):
 
     monkeypatch.setattr(musicbrainz_http, "_REQUEST_LOCK", ExplodingLock())
     monkeypatch.setattr(
-        musicbrainz_http.urllib.request, "urlopen", lambda *_args, **_kwargs: _JsonResponse(b'{"id":"local"}'),
+        musicbrainz_http, "open_url", lambda *_args, **_kwargs: _JsonResponse(b'{"id":"local"}'),
     )
 
     payload, metadata = musicbrainz_http.get_json("http://127.0.0.1:5050/ws/2/artist/x", "AlbumHaven/Test")
@@ -395,7 +395,7 @@ def test_unreachable_local_mirror_is_skipped_without_retries(monkeypatch, clock)
         requests.append(request.full_url)
         raise urllib.error.URLError(ConnectionRefusedError("refused"))
 
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(musicbrainz_http, "open_url", refuse)
     mirror = "http://127.0.0.1:5050/ws/2/artist/a?fmt=json&inc=url-rels"
 
     assert musicbrainz_http.get_json(mirror, "AlbumHaven/Test") == (
@@ -425,7 +425,7 @@ def test_a_local_mirror_request_that_runs_out_of_time_keeps_the_mirror_in_use(mo
             raise error
         return BytesIO(b'{"releases": []}')
 
-    monkeypatch.setattr(musicbrainz_http.urllib.request, "urlopen", slow)
+    monkeypatch.setattr(musicbrainz_http, "open_url", slow)
     mirror = "http://127.0.0.1:5050/ws/2/release/?query=x&fmt=json"
 
     assert musicbrainz_http.get_json(mirror, "AlbumHaven/Test") == (
@@ -435,3 +435,41 @@ def test_a_local_mirror_request_that_runs_out_of_time_keeps_the_mirror_in_use(mo
     assert not musicbrainz_http.mirror_unavailable(mirror)
     assert musicbrainz_http.get_json(mirror, "AlbumHaven/Test")[0] == {"releases": []}
     assert calls == [mirror, mirror]
+
+
+def test_a_skipped_mirror_is_an_outage_to_retry_not_an_invalid_answer():
+    from music_app.services.musicbrainz_client import _transport_classification
+
+    assert _transport_classification({"status": "mirror_unavailable", "cache_hit": False, "attempt": 0}) == (
+        "provider_unavailable")
+    assert _transport_classification({"status": "mirror_unavailable"}, discovered_by_search=True) == (
+        "provider_unavailable")
+
+
+
+def test_the_answers_kept_are_bounded_by_their_size_the_latest_used_ones(monkeypatch):
+    """A run over a whole library asks tens of thousands of addresses once each, some megabytes long."""
+    clock = [1000.0]
+    monkeypatch.setattr(musicbrainz_http.time, "time", lambda: clock[0])
+    monkeypatch.setattr(musicbrainz_http, "_URL_CACHE", {})
+    monkeypatch.setattr(musicbrainz_http, "_MAX_CACHED_BYTES", 100)
+
+    def store(number, size):
+        musicbrainz_http._set_cached_value(f"http://127.0.0.1/{number}", "json", {"number": number}, size=size)
+
+    def read(number):
+        return musicbrainz_http._get_cached_value(f"http://127.0.0.1/{number}", "json")
+
+    for number in range(3):
+        store(number, 30)
+    assert read(0) == {"number": 0}  # used again: the latest now
+    store(3, 30)
+    assert len(musicbrainz_http._URL_CACHE) == 3 and read(1) is None and read(0) and read(2) and read(3)
+    store(4, 90)
+    assert len(musicbrainz_http._URL_CACHE) == 1 and read(4) == {"number": 4}
+    store(5, 500)
+    assert read(5) is None and read(4) == {"number": 4}, "an answer larger than the limit is not kept"
+    # An expired answer leaves when the next one comes, asked for again or not.
+    clock[0] += musicbrainz_http._SUCCESS_CACHE_TTL_SECONDS + 1
+    store(6, 1)
+    assert len(musicbrainz_http._URL_CACHE) == 1

@@ -658,6 +658,18 @@ test('readPortOwningProcesses ignores the localized state column', () => {
   assert.deepEqual(owners, [777]);
 });
 
+test('readPortOwningProcesses reads a list of tens of thousands of closed connections', () => {
+  const closed = '  TCP    127.0.0.1:50000        127.0.0.1:4173         TIME_WAIT       0\\r\\n';
+  const listener = '  TCP    127.0.0.1:4173         0.0.0.0:0              LISTENING       777\\r\\n';
+  const owners = _private.readPortOwningProcesses(4173, {
+    // A child process answers in netstat's place, so the real limit of its output applies.
+    runCommandFn: (_command, _args, options) => spawnSync(process.execPath,
+      ['-e', `process.stdout.write('${closed}'.repeat(40000) + '${listener}')`], options),
+  });
+
+  assert.deepEqual(owners, [777]);
+});
+
 test('readPortOwningProcesses fails closed when netstat fails', () => {
   assert.throws(
     () => _private.readPortOwningProcesses(4173, {
@@ -3924,7 +3936,7 @@ test('functional fixture startup waits for a stable idle production status befor
   );
 });
 
-test('functional fixture background idle waits for the file identity and folder file count backfills', async () => {
+test('functional fixture background idle waits for every one-time start-up backfill', async () => {
   const child = createFakeChildProcess(5458);
   const idle = {
     scan_in_progress: false,
@@ -3937,6 +3949,11 @@ test('functional fixture background idle waits for the file identity and folder 
     { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: { roots_done: 0, roots_total: 1 } },
     { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
     { ...idle, file_identity_backfill_in_progress: true, folder_file_counts_backfill: null },
+    { ...idle, file_identity_backfill_in_progress: false, empty_album_retirement_backfill: { checked: 0 } },
+    { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
+    { ...idle, file_identity_backfill_in_progress: false, audio_read_check_backfill: { checked: 0 } },
+    { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
+    { ...idle, file_identity_backfill_in_progress: false, grouping_passes: 'Regrouped 250 of 900 albums' },
     { ...idle, file_identity_backfill_in_progress: false, folder_file_counts_backfill: null },
     { ...idle, file_identity_backfill_in_progress: false },
   ];
@@ -3946,8 +3963,8 @@ test('functional fixture background idle waits for the file identity and folder 
     sleepFn: async () => {},
     stablePollCount: 2,
   });
-  // Idle only on two reads in a row with neither running (a missing field is an app without that backfill).
-  assert.equal(reads, 6);
+  // Idle only on two reads in a row with none running (a missing field is an app without that backfill).
+  assert.equal(reads, 11);
 });
 
 const FIXTURE_COVER_REF = 'fixtureCoverRef0000000';
@@ -5235,6 +5252,36 @@ for (const cleanupFails of [false, true]) {
   });
 }
 
+test('after an invocation\'s only case the watcher cleanup starts no app for a next one', async () => {
+  const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-watcher-last-case-'));
+  const events = [];
+  let controller;
+  try {
+    controller = _private.createManagedIsolatedAppRestartController({
+      childEnv: { ALBUM_HAVEN_E2E_TEMP_ROOT: ownedRoot, ALBUM_HAVEN_E2E_LAST_CASE: '1' }, ownedIsolatedTempRoot: ownedRoot,
+      initialChild: createFakeChildProcess(5565), ports: [4320, 4322], autoStart: false,
+      async stopManagedIsolatedAppFn() { events.push('stop'); },
+      async cleanupWatchedInventoryFn() { events.push('cleanup'); },
+      async startManagedIsolatedAppFn(_environment, options) {
+        events.push('start');
+        const replacement = createFakeChildProcess(5566);
+        options.onSpawnFn(replacement);
+        return replacement;
+      },
+    });
+    const run = async (request) => {
+      fs.writeFileSync(path.join(controller.controlDirectory, 'restart-request.json'), JSON.stringify(request));
+      assert.equal(await controller.processPendingRequest(), true);
+      return JSON.parse(fs.readFileSync(path.join(controller.controlDirectory, 'restart-ack.json'), 'utf8')).status;
+    };
+    assert.equal(await run({ nonce: 'last-1', operation: 'watcher-cleanup' }), 'ready');
+    assert.deepEqual(events, ['stop', 'cleanup'], 'the files and rows still go, with no writer running');
+    assert.equal(controller.getCurrentChild(), null);
+    assert.equal(await run({ nonce: 'last-2' }), 'ready');
+    assert.deepEqual(events, ['stop', 'cleanup', 'start'], 'a restart the case asks for still starts the app');
+  } finally { await controller?.close(); fs.rmSync(ownedRoot, { recursive: true, force: true }); }
+});
+
 test('a managed restart may start the app with its device copy switched off, and only a restart may', async () => {
   const ownedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-restart-copy-off-'));
   const started = [];
@@ -5292,7 +5339,7 @@ test('a managed restart may pace the gallery catch-up so its progress can be wat
     await controller.processPendingRequest();
     request({ nonce: 'production-pacing' });
     await controller.processPendingRequest();
-    assert.deepEqual(started, [['1', '400'], [undefined, undefined]], 'the next plain restart paces it as in production');
+    assert.deepEqual(started, [['1', '100'], [undefined, undefined]], 'the next plain restart paces it as in production');
 
     request({ nonce: 'fast', galleryCatchUpPacing: 'fast' });
     await assert.rejects(controller.processPendingRequest(), /only make the gallery catch-up observable/);

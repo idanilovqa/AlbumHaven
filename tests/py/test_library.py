@@ -330,7 +330,7 @@ def test_build_albums_from_file_cache_keeps_dominant_artist_for_one_off_guest_al
     ]
 
 
-def test_build_albums_from_file_cache_preserves_persisted_non_compilation_family_members():
+def test_build_albums_from_file_cache_preserves_persisted_non_compilation_members():
     album_name = "Non-Compilation Cross-Credits"
     album_artist = "Control Signal Lead"
     member_artists = ("Control Signal Lead", "Control Signal Partner")
@@ -363,10 +363,6 @@ def test_build_albums_from_file_cache_preserves_persisted_non_compilation_family
         albums,
         {"MUSIC_DIR": Path("C:/Music")},
     )
-    assert persisted_relation_views["folder_related"] == {
-        "Control Signal Lead": {"Control Signal Partner"},
-        "Control Signal Partner": {"Control Signal Lead"},
-    }
     assert persisted_relation_views["alias_to_canonical"][
         "Control Signal Lead / Control Signal Partner"
     ] == "Control Signal Lead"
@@ -382,11 +378,6 @@ def test_build_albums_from_file_cache_preserves_persisted_non_compilation_family
         }
     )
     assert inferred_albums[0].is_compilation is True
-    inferred_relation_views = build_relation_views(
-        inferred_albums,
-        {"MUSIC_DIR": Path("C:/Music")},
-    )
-    assert inferred_relation_views["folder_related"] == {}
 
 
 def test_build_albums_from_file_cache_infers_split_from_two_track_artists():

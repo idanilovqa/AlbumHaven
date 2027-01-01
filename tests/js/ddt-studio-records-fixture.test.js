@@ -22,14 +22,17 @@ test('restores renamed physical album tags together with the original mixed year
 from pathlib import Path
 from mutagen.id3 import ID3, TALB, TDRC, TRCK, TPE1, TPE2
 import sys
+silence = (b'\\xff\\xfb\\x90\\x00' + bytes(413)) * 80  # two seconds of MPEG frames
 for number in range(1, 17):
+    track = Path(sys.argv[1]) / f'{number:02}. Студийная запись {number}.mp3'
+    track.write_bytes(silence)
     tags = ID3()
     tags.add(TALB(encoding=3, text=['temporary renamed release']))
     tags.add(TDRC(encoding=3, text=['1988']))
     tags.add(TRCK(encoding=3, text=['18']))
     tags.add(TPE1(encoding=3, text=['temporary artist']))
     tags.add(TPE2(encoding=3, text=['temporary album artist']))
-    tags.save(Path(sys.argv[1]) / f'{number:02}. Студийная запись {number}.mp3')
+    tags.save(track)
 `, albumDirectory], { windowsHide: true });
   let expectedTypoAlbumRows = 1;
   const restoreFixture = (typoArtistAlbum) => restoreDdtStudioRecordsFixture({
@@ -356,7 +359,11 @@ test('isolates the Studio Records scenario before and after its mutations', () =
     spec,
     /import \{ restoreDdtStudioRecordsFixture \} from '\.\.\/helpers\/ddtStudioRecordsFixture\.js';/,
   );
-  for (const hook of ['beforeEach', 'afterEach']) {
+  // After a case the app starts again only when another case follows (libraryForNextCase.js).
+  for (const [hook, start] of [
+    ['beforeEach', 'await managedAppLifecycle.restart();'],
+    ['afterEach', 'await restartForNextCase(managedAppLifecycle);'],
+  ]) {
     const body = spec.match(
       new RegExp(`test\\.${hook}\\(async \\(\\{ managedAppLifecycle \\}\\) => \\{([\\s\\S]*?)\\n\\}\\);`),
     )?.[1];
@@ -369,7 +376,7 @@ test('isolates the Studio Records scenario before and after its mutations', () =
     );
     assert.ok(
       body.indexOf('await restoreDdtStudioRecordsFixture();')
-        < body.indexOf('await managedAppLifecycle.restart();'),
+        < body.indexOf(start),
       `${hook} must restore the authoritative fixture before restarting the app`,
     );
   }

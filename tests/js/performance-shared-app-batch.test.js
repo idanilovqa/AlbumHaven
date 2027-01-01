@@ -27,14 +27,14 @@ test('every shared-app batch member is a stateless target and each shard keeps i
       assert.deepEqual(batch.planSharedAppUnits(shard).filter((unit) => unit.includes(held[0])), [held]);
     }
   }
-  // From the checked-in times the plan runs large-library-browse and playback-media whole in one job each. With
-  // 14 production-library targets it puts search-all-artists and artist-family in different jobs, so each
-  // starts its own app.
+  // From the checked-in times the plan runs large-library-browse and playback-media whole in one job each, and
+  // search-all-artists with artist-family in one production-library job.
   assert.deepEqual(
     shardTargets.flatMap((shard) => batch.planSharedAppUnits(shard).filter((unit) => unit.length > 1)).sort(),
     [
       [...batch.SHARED_APP_BATCHES['large-library-browse']],
       [...batch.SHARED_APP_BATCHES['playback-media']],
+      ['search-all-artists', 'artist-family'],
     ].sort(),
   );
 });
@@ -133,4 +133,21 @@ test('the matrix list check fails a batch whose selection differs from its membe
     '--config=playwright.performance.config.cjs',
     '--config=playwright.synthetic-large-library.config.cjs',
   ]);
+});
+
+// A target without a report of its own (the Artist Tree target) names the report folders its cases publish.
+test('relocateTargetHistory carries every named report folder of a member, and only those', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'album-haven-shared-app-batch-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const batchHistory = path.join(root, 'batch', 'history');
+  for (const report of ['jumps', 'continuation', 'windows', 'other']) {
+    fs.mkdirSync(path.join(batchHistory, report), { recursive: true });
+    fs.writeFileSync(path.join(batchHistory, report, 'index.json'), '{}');
+  }
+  // A part of the target that the planner cut off ran only some of its cases: a folder not written is skipped.
+  batch.relocateTargetHistory(batchHistory, path.join(root, 'target'), [undefined, 'jumps', 'continuation', 'windows', 'not-run']);
+  for (const report of ['jumps', 'continuation', 'windows']) {
+    assert.ok(fs.existsSync(path.join(root, 'target', 'history', report, 'index.json')), report);
+  }
+  assert.deepEqual(fs.readdirSync(batchHistory), ['other']);
 });

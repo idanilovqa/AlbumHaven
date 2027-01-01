@@ -24,7 +24,7 @@ class InProcessReservation:
         self._released = False
 
     @contextmanager
-    def verified_media_write(self, _raw_path, _loaded_entry, **_options):
+    def verified_media_write(self, _raw_path):
         """No stored identities here: every write proceeds (the real check runs against Postgres)."""
         yield
 
@@ -135,6 +135,7 @@ class InProcessMediaWriteReservations:
         self,
         resource_keys: set[str] | frozenset[str],
         *,
+        caller: str = "unnamed",
         cancel_event: Event | None = None,
     ) -> InProcessReservation | None:
         granted = Event()
@@ -155,6 +156,8 @@ class InProcessMediaWriteReservations:
     async def acquire_async(
         self,
         resource_keys: set[str] | frozenset[str],
+        *,
+        caller: str = "unnamed",
     ) -> InProcessReservation:
         loop = asyncio.get_running_loop()
         granted = loop.create_future()

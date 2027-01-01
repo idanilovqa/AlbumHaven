@@ -11,6 +11,7 @@ import {
   removeAlbumDetailsOwnerFixture,
 } from '../helpers/albumDetailsOwnerFixture.js';
 import { displayedDurationSeconds, summaryLineSeconds } from '../helpers/displayedDuration.js';
+import { rescanForNextCase, restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 const NAMED_DISC_LABEL = `CD 2 • ${NAMED_DISC_SUBTITLE}`;
 const PHONE = { width: 390, height: 844 };
@@ -37,12 +38,9 @@ test.afterEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =>
     if (ownedFixture) await removeAlbumDetailsOwnerFixture(ownedFixture);
   } finally {
     ownedFixture = null;
-    await managedAppLifecycle.restart();
+    await restartForNextCase(managedAppLifecycle);
   }
-  await galleryActions.goto();
-  await galleryActions.waitForGalleryReady();
-  await appBarActions.triggerFullRescanAndWait();
-  await appBarActions.waitForScanAndCoverRefreshIdle();
+  await rescanForNextCase({ galleryActions, appBarActions });
 });
 
 test('FTC-ALBUM-DETAILS-041 Album Details gives a named second disc its own length in disc-tag order, keeps a long title on one line without moving Close, and pans only overflowing track credits', { tag: '@area:album-details' }, async ({

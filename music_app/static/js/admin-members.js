@@ -19,6 +19,9 @@
     const sync = () => {
       const selected = selectedRoles();
       const inherited = new Set(selected.flatMap((input) => JSON.parse(input.dataset.roleGrants)));
+      // A capability that comes only with a role is no choice of its own.
+      const roleOnly = (input) => Boolean(input.dataset.presetOnlyReason) && !inherited.has(input.value);
+      for (const input of inputs) if (roleOnly(input)) direct.delete(input.value);
       const requiredBy = new Map();
       for (const key of new Set([...direct, ...inherited])) {
         for (const required of prerequisites[key] || []) {
@@ -34,9 +37,10 @@
           continue;
         }
         const reasons = [];
+        if (roleOnly(input)) reasons.push(input.dataset.presetOnlyReason);
         if (inherited.has(input.value)) reasons.push('Included by a selected role');
         if (requiredBy.has(input.value)) reasons.push(`Required by ${requiredBy.get(input.value).join(', ')}`);
-        input.checked = direct.has(input.value) || reasons.length > 0;
+        input.checked = !roleOnly(input) && (direct.has(input.value) || reasons.length > 0);
         input.disabled = reasons.length > 0;
         input.title = reasons.join('. ');
         const description = input.closest?.('.gallery-switch')?.querySelector('small');

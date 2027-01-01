@@ -555,6 +555,16 @@ def test_only_the_proactor_selects_own_wait_counts_as_idle(stack):
     assert not _idle_in_proactor_poll(_synthetic_frame(*stack))
 
 
+def test_the_reported_stack_is_where_most_samples_were_not_where_the_last_one_was():
+    """The last sample can fall just after the blocking call, in whatever the loop thread does next."""
+    after_the_block = _LOOP_RUNNING + (("C:/app/routes.py", "next_step"),)
+    watchdog = _stalled_watchdog_with_samples(_REQUEST_WORK, _REQUEST_WORK, after_the_block)
+
+    watchdog._observe()
+
+    assert "in blocking_handler" in "".join(watchdog._stack.format())
+
+
 def test_a_block_that_waits_without_cpu_still_fails_and_reports_an_on_time_sampler():
     """Run 51058187926's shape: the loop thread waits in a call that releases the GIL and uses no CPU. The
     sampler, free to run, keeps sampling it, so the stall is request work and fails; the report says how late
@@ -591,6 +601,8 @@ def _slow_first_reads(monkeypatch, seconds: float) -> None:
 def test_a_traceback_formatted_on_the_event_loop_fails_on_a_slow_first_read(monkeypatch):
     import logging
 
+    # Python's own records: the app's logging leaves the source lines out on the loop (test_app_logging.py).
+    monkeypatch.setattr(logging, "_logRecordFactory", logging.LogRecord)
     _slow_first_reads(monkeypatch, 0.35)
     logger = logging.getLogger("tests.watchdog.loop_traceback")
 

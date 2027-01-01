@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import http.client
 import json
 import logging
+import re
 import threading
+import urllib.error
 import urllib.parse
-from collections.abc import Callable
+import urllib.request
+from collections.abc import Callable, Iterable
 
 from config import Config
+from music_app.services.cover_known_album import KnownAlbum
+from music_app.services.cover_provider_http import _http_request_headers, _http_ssl_context, retry_after_seconds
 from music_app.services.music_identity_matching import (
     automatic_artist_identity_match_allowed,
     same_artist_identity,
@@ -18,8 +24,13 @@ _MUSICBRAINZ_RELEASE_CACHE_LOCK = threading.Lock()
 _MUSICBRAINZ_RELEASE_CACHE: dict[str, list[dict]] = {}
 _BANDCAMP_CONTEXT_CACHE_LOCK = threading.Lock()
 _BANDCAMP_CONTEXT_CACHE: dict[str, tuple[list[str], list[str]]] = {}
+# Of a compilation's many artists, whose links are read.
+_KNOWN_ARTISTS = 3
+_DISCOGS_ARTIST = re.compile(r"https?://(?:www\.)?discogs\.com/(?:[a-z]{2}/)?artist/(\d+)", re.IGNORECASE)
 _CAA_MAX_RELEASE_FETCHES = 12
 _CAA_MIN_IMAGE_EDGE = 500
+_CAA_MAX_FRONTS = 4
+_CAA_MAX_LIST_BYTES = 4 * 1024 * 1024
 
 Normalize = Callable[[str], str]
 ParseYear = Callable[[object], int | None]
@@ -252,16 +263,14 @@ def search_musicbrainz_release_candidates(
     return release_candidates
 
 
-def _musicbrainz_bandcamp_relation_urls(payload: object) -> list[str]:
-    relations = payload.get("relations") if isinstance(payload, dict) else []
+def bandcamp_addresses(resources: Iterable[object]) -> list[str]:
     urls: list[str] = []
     seen: set[str] = set()
-    for relation in relations if isinstance(relations, list) else []:
-        if not isinstance(relation, dict):
+    for resource in resources:
+        try:
+            split = urllib.parse.urlsplit(str(resource or "").strip())
+        except ValueError:
             continue
-        relation_url = relation.get("url") if isinstance(relation.get("url"), dict) else {}
-        resource = str((relation_url or {}).get("resource") or "").strip()
-        split = urllib.parse.urlsplit(resource)
         host = str(split.hostname or "").casefold()
         if (
             split.scheme not in {"http", "https"}
@@ -276,6 +285,16 @@ def _musicbrainz_bandcamp_relation_urls(payload: object) -> list[str]:
             seen.add(normalized)
             urls.append(normalized)
     return urls
+
+
+def _outside_links(payload: object) -> list[tuple[str, str]]:
+    """The outside addresses of a MusicBrainz artist, label or release, each with what the link says it is."""
+    relations = payload.get("relations") if isinstance(payload, dict) else []
+    return [
+        (str(relation.get("type") or "").casefold(), str(relation["url"].get("resource") or "").strip())
+        for relation in (relations if isinstance(relations, list) else [])
+        if isinstance(relation, dict) and isinstance(relation.get("url"), dict) and not relation.get("ended")
+    ]
 
 
 def fetch_musicbrainz_bandcamp_context(
@@ -293,16 +312,24 @@ def fetch_musicbrainz_bandcamp_context(
     http_get_json: JsonGetter,
     log_event: LogEvent | None,
     should_cancel: Callable[[], bool] | None = None,
-) -> dict[str, list[str]]:
+    known: KnownAlbum | None = None,
+    discogs_artist_urls: Callable[[str], list[str] | None] = lambda _artist_id: [],
+) -> dict[str, object]:
+    """The Bandcamp addresses stored for the album. With ``known`` the ids of its matched release are asked for their links
+    at once, and nothing is searched for by name. ``site_urls``: the artist's official website. ``unanswered``: a place
+    that was asked did not answer, so finding nothing proves nothing."""
     empty_context = {
         "artists": [],
         "labels": [],
         "artist_account_urls": [],
         "label_account_urls": [],
+        "site_urls": [],
+        "unanswered": False,
     }
     if callable(should_cancel) and should_cancel():
         return empty_context
-    releases = search_release_candidates(
+    known_artist_ids = list(known.artist_mbids[:_KNOWN_ARTISTS]) if known is not None else []
+    releases = [] if known_artist_ids else search_release_candidates(
         artist=artist,
         album=album,
         edition=edition,
@@ -338,8 +365,9 @@ def fetch_musicbrainz_bandcamp_context(
 
     artists: list[str] = []
     labels: list[str] = []
-    artist_ids: list[str] = []
+    artist_ids: list[str] = known_artist_ids
     label_ids: list[str] = []
+    unanswered = False
     for _score, release in ranked_releases[:12]:
         for credit in release.get("artist-credit") or []:
             if not isinstance(credit, dict):
@@ -372,6 +400,7 @@ def fetch_musicbrainz_bandcamp_context(
             log_event=log_event,
             should_cancel=should_cancel,
         )
+        unanswered = search_payload is None
         artist_items = search_payload.get("artists") if isinstance(search_payload, dict) else []
         best_artist_id = ""
         best_artist_name = ""
@@ -411,8 +440,10 @@ def fetch_musicbrainz_bandcamp_context(
             matched_artist_score=round(best_artist_score, 4),
         )
 
+    links: dict[str, list[tuple[str, str]]] = {"artist": [], "label": [], "release-group": [], "release": []}
+
     def relation_urls(entity_type: str, entity_ids: list[str]) -> list[str]:
-        found: list[str] = []
+        nonlocal unanswered
         for entity_id in entity_ids:
             if callable(should_cancel) and should_cancel():
                 break
@@ -424,13 +455,26 @@ def fetch_musicbrainz_bandcamp_context(
                 log_event=log_event,
                 should_cancel=should_cancel,
             )
-            for url in _musicbrainz_bandcamp_relation_urls(payload):
-                if url not in found:
-                    found.append(url)
-        return found
+            unanswered = unanswered or payload is None
+            links[entity_type].extend(_outside_links(payload))
+        return bandcamp_addresses(address for _kind, address in links[entity_type])
 
-    artist_account_urls = relation_urls("artist", artist_ids)
+    # The album's own page where one is kept, then the links stored for its artist, its release group and its release.
+    artist_account_urls = bandcamp_addresses(known.pages) if known is not None else []
+    artist_account_urls = artist_account_urls or relation_urls("artist", artist_ids)
+    if known is not None and not artist_account_urls:
+        artist_account_urls = (relation_urls("release-group", [mbid for mbid in (known.release_group_mbid,) if mbid])
+                               or relation_urls("release", [mbid for mbid in (known.release_mbid,) if mbid]))
     label_account_urls = relation_urls("label", label_ids)
+    if not artist_account_urls and not label_account_urls:
+        for _kind, address in links["artist"]:
+            if callable(should_cancel) and should_cancel():
+                break
+            if (discogs_artist := _DISCOGS_ARTIST.match(address)) is not None:
+                addresses = discogs_artist_urls(discogs_artist[1])
+                unanswered = unanswered or addresses is None
+                artist_account_urls = bandcamp_addresses(addresses or [])
+                break
     _emit(
         log_event,
         "MusicBrainz Bandcamp context resolved",
@@ -446,6 +490,8 @@ def fetch_musicbrainz_bandcamp_context(
         "labels": labels,
         "artist_account_urls": artist_account_urls,
         "label_account_urls": label_account_urls,
+        "site_urls": list(dict.fromkeys(address for kind, address in links["artist"] if kind == "official homepage")),
+        "unanswered": unanswered,
     }
 
 
@@ -609,6 +655,49 @@ def _release_artist_credit(release: dict[str, object]) -> tuple[str, list[str]]:
         for credit in credits
     ).strip()
     return rendered or ", ".join(names), names
+
+
+class CoverArtUnavailable(Exception):
+    """The Cover Art Archive did not answer, which says nothing about what it has. ``after``: the seconds it asks to wait."""
+
+    def __init__(self, after: float | None = None) -> None:
+        super().__init__(after)
+        self.after = after or 0.0
+
+
+def read_cover_art_json(url: str, *, user_agent: str) -> dict:
+    """The archive's list of a release's pictures; empty when it has none (404)."""
+    request = urllib.request.Request(url, headers=_http_request_headers(url, user_agent, "application/json"))
+    try:
+        with urllib.request.urlopen(request, timeout=20, context=_http_ssl_context()) as response:
+            payload = json.loads(response.read(_CAA_MAX_LIST_BYTES))
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return {}
+        raise CoverArtUnavailable(retry_after_seconds(error)) from None
+    except (OSError, ValueError, http.client.HTTPException):
+        raise CoverArtUnavailable from None
+    return payload if isinstance(payload, dict) else {}
+
+
+def cover_art_archive_fronts(
+    entity: str, mbid: str, *, user_agent: str, read_json: Callable[..., dict] = read_cover_art_json,
+) -> list[dict[str, str]]:
+    """The front pictures of one 'release' or 'release-group', by its id alone: nothing is searched or matched."""
+    payload = read_json(_provider_url(Config.COVER_ART_ARCHIVE_BASE_URL, f"{entity}/{urllib.parse.quote(mbid, safe='')}"),
+                        user_agent=user_agent)
+    fronts = []
+    for image in payload.get("images") or []:
+        url = _https(image.get("image")) if isinstance(image, dict) and image.get("front") else ""
+        if url:
+            thumbnails = image.get("thumbnails") if isinstance(image.get("thumbnails"), dict) else {}
+            fronts.append({"url": url, "thumbnail_url": _https(thumbnails.get("500") or thumbnails.get("large")) or url})
+    return fronts[:_CAA_MAX_FRONTS]
+
+
+def _https(url: object) -> str:
+    text = str(url or "").strip()
+    return "https://" + text.removeprefix("http://") if text.startswith("http://") else text if text.startswith("https://") else ""
 
 
 def search_cover_art_archive_candidates(

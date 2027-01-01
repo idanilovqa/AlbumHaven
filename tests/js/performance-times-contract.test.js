@@ -101,6 +101,10 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [150, 50, 200],
       ci: [150, 50, 200],
     },
+    'artist-tree-scroll-navigation.rootHtmlAfterBrowsingMs': {
+      local: [150, 50, 200],
+      ci: [150, 50, 200],
+    },
     'artist-tree-scroll-navigation.jumpAlignedMs': {
       local: [800, 400, 1200],
       ci: [800, 400, 1200],
@@ -119,9 +123,9 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [800, 400, 1200],
       ci: [800, 400, 1200],
     },
-    'utility-problematic-files-isolated-postgres.coldProblematicApiMs': {
+    'utility-problematic-files-isolated-postgres.firstOpenProblematicApiMs': {
       local: [1000, 200, 1200],
-      ci: [280, 127, 407],
+      ci: [170, 79, 249],
     },
     'utility-problematic-files-isolated-postgres.problematicReadyMs': {
       local: [500, 200, 700],
@@ -141,11 +145,11 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'playback-start.maximumStartMs': {
       local: [900, 200, 1100],
-      ci: [1250, 606, 1856],
+      ci: [780, 382, 1162],
     },
     'app-open-all-artists.visibleUiReadyMs': {
       local: [2100, 400, 2500],
-      ci: [1050, 482, 1532],
+      ci: [950, 468, 1418],
     },
     'search-browse.searchBrowseReadyMs': {
       local: [800, 400, 1200],
@@ -153,7 +157,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'artist-family.treeNealSelectionMs': {
       local: [100, 200, 300],
-      ci: [100, 94, 194],
+      ci: [100, 56, 156],
     },
     'all-artists-local-managed-chrome.selectedArtistSelectionMs': {
       local: [100, 200, 300],
@@ -201,7 +205,7 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     },
     'selected-artist.notificationDrawerCloseMs': {
       local: [500, 300, 800],
-      ci: [320, 155, 475],
+      ci: [310, 147, 457],
     },
     'selected-artist.galleryReturnMs': {
       local: [800, 400, 1200],
@@ -236,9 +240,13 @@ test('checked-in timing authority contains the approved local and CI triplets', 
       local: [1000, 400, 1400],
       ci: [1000, 400, 1400],
     },
+    'notification-history.galleryCoverLookupModalReadyMs': {
+      local: [1000, 400, 1400],
+      ci: [1000, 400, 1400],
+    },
     'notification-history.galleryScrollMs': {
       local: [800, 400, 1200],
-      ci: [230, 103, 333],
+      ci: [220, 110, 330],
     },
     'loose-tracks-open.libraryWideOpenMs': {
       local: [1600, 400, 2000],
@@ -268,6 +276,53 @@ test('checked-in timing authority contains the approved local and CI triplets', 
     'search-during-scan.scanArtistSearchMs': {
       local: [1000, 400, 1400],
       ci: [920, 459, 1379],
+    },
+    // A trivial read during each step of a scan in the server's own process: 1.5 times the largest of six runs with
+    // the cure, and at least 50 ms above it for the slowest read. The middle and the 95th percentile get no such
+    // room: one slow read moves neither. The publication is sampled in its first 20 s. Its median rests on both runner
+    // models measured, AMD EPYC 9V45 and 7763: 1.5 times 26 ms, from the slower 7763. Its 282 and 958 come from three
+    // runs on the 9V45 and held on the 7763. They hold two known waits: one of 580 to 640 ms a scan, 6 to 7 s after
+    // the grouping, and those of 200 to 320 ms while a gallery is published again. When these are cured, both come
+    // down.
+    'search-during-scan.loadPressP50Ms': {
+      local: [50, 200, 250],
+      ci: [20, 9, 29],
+    },
+    'search-during-scan.loadPressP95Ms': {
+      local: [80, 200, 280],
+      ci: [50, 22, 72],
+    },
+    'search-during-scan.loadPressMaxMs': {
+      local: [250, 200, 450],
+      ci: [75, 36, 111],
+    },
+    'search-during-scan.groupingPressP50Ms': {
+      local: [60, 200, 260],
+      ci: [40, 16, 56],
+    },
+    'search-during-scan.groupingPressP95Ms': {
+      local: [80, 200, 280],
+      ci: [55, 23, 78],
+    },
+    'search-during-scan.groupingPressMaxMs': {
+      local: [350, 200, 550],
+      ci: [320, 159, 479],
+    },
+    'search-during-scan.publicationPressP50Ms': {
+      local: [50, 200, 250],
+      ci: [26, 13, 39],
+    },
+    'search-during-scan.publicationPressP95Ms': {
+      local: [200, 200, 400],
+      ci: [190, 92, 282],
+    },
+    'search-during-scan.publicationPressMaxMs': {
+      local: [760, 200, 960],
+      ci: [640, 318, 958],
+    },
+    'presses-during-scan-worker.pressP50Ms': {
+      local: [50, 200, 250],
+      ci: [16, 8, 24],
     },
     'root-album-browse.rootAlbumBrowseApiMs': {
       local: [6000, 400, 6400],

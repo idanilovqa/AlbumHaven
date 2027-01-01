@@ -24,6 +24,7 @@ const viewStateHelperPath = path.join(__dirname, '..', '..', '..', 'music_app', 
 const viewStateHelperSource = fs.readFileSync(viewStateHelperPath, 'utf8');
 const modalHelperPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'modal-and-overlay-helpers.js');
 const modalHelperSource = fs.readFileSync(modalHelperPath, 'utf8');
+const galleryAlbumTypesPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-album-types.js');
 const galleryMainStateHelperPath = path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'runtime', 'gallery-main-state.js');
 const galleryMainStateHelperSource = fs.readFileSync(galleryMainStateHelperPath, 'utf8');
 
@@ -352,6 +353,7 @@ function createContext(options = {}) {
   };
 
   vm.createContext(context);
+  vm.runInContext(fs.readFileSync(galleryAlbumTypesPath, 'utf8'), context, { filename: galleryAlbumTypesPath });
   vm.runInContext(galleryMainStateHelperSource, context, { filename: galleryMainStateHelperPath });
   vm.runInContext(helperSource, context, { filename: helperPath });
   return { context, calls };
@@ -510,6 +512,27 @@ test('touch long press opens the album card context menu and consumes the synthe
   }), true);
   assert.equal(clickPrevented, true);
   assert.equal(clickStopped, true);
+});
+
+test('a second finger cancels a waiting album card long press: a held pinch opens no menu', () => {
+  const { context, calls } = createContext();
+  const album = { key: 'quiet-harbor::night-atlas' };
+  const opened = [];
+  const trigger = { getAttribute: name => (name === 'data-album-key' ? album.key : null) };
+  const card = { querySelector: () => trigger };
+  const target = { closest: selector => (selector === '.album-card' ? card : null) };
+  context.resolveGalleryCardAlbum = key => (key === album.key ? album : null);
+  context.showAlbumCardContextMenu = (...args) => opened.push(args);
+
+  context.handleGalleryBootstrapPointerDown({ pointerType: 'touch', isPrimary: true, pointerId: 8, clientX: 140, clientY: 280, target });
+  const longPressTimer = calls.scheduledSearchCommits.find(({ delay }) => delay === 500);
+  assert.ok(longPressTimer);
+  context.handleGalleryBootstrapPointerDown({ pointerType: 'touch', isPrimary: false, pointerId: 9, clientX: 250, clientY: 280, target });
+
+  assert.equal(longPressTimer.cleared, true);
+  longPressTimer.callback();
+  assert.deepEqual(opened, []);
+  assert.equal(calls.scheduledSearchCommits.filter(({ delay }) => delay === 500).length, 1);
 });
 
 test('scroll movement cancels an artist tree long press before the menu opens', () => {
@@ -1303,6 +1326,8 @@ test('handleGalleryBootstrapClick restores the cached root browse view before re
     selected_artist: '',
     selected_album_top: '',
     album_top: null,
+    selected_series: '',
+    series: null,
     all_artists_active: true,
     gallery_scope: 'all',
     visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
@@ -1386,6 +1411,22 @@ test('handleGalleryBootstrapClick falls back to the server round-trip when no ca
     restoreFocus: false,
   }]);
   assert.equal(calls.suspendSelectedArtistCoverLoadsForUserAction, 1);
+});
+
+test('All artists from a series gallery leaves the series: it asks for the All artists gallery, not the series again', () => {
+  const { context, calls } = createContext({ useProductionBuildApiUrl: true });
+  context.state.view.selected_series = 'series-mbid-1';
+  context.state.view.series = { mbid: 'series-mbid-1', name: 'Fixture Series' };
+  const { event, wasPrevented } = createAllArtistsEvent();
+
+  context.handleGalleryBootstrapClick(event);
+
+  assert.equal(wasPrevented(), true);
+  assert.equal(calls.fetchAndRender.length, 1);
+  const url = new URL(calls.fetchAndRender[0].url, 'http://local.test');
+  assert.equal(url.searchParams.has('series'), false, calls.fetchAndRender[0].url);
+  assert.equal(context.state.ui.pendingSidebarAllArtistsActive, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.closeArtistsDrawer)), [{ restoreFocus: false }]);
 });
 
 test('handleGalleryBootstrapClick ignores the retired Home sidebar target', () => {
@@ -1791,6 +1832,64 @@ test('artist tree context action closes the menu before scrolling the root galle
   assert.equal(hidden, true);
   assert.equal(requestedArtist, 'A Forest Of Stars');
   assert.deepEqual(JSON.parse(JSON.stringify(calls.closeArtistsDrawer)), [{ restoreFocus: false }]);
+});
+
+// MusicBrainz Delivery 2: 4B collapsible group headings, 5B the series menu.
+function seriesTreeClick(context, matches) {
+  let prevented = false;
+  context.handleGalleryBootstrapClick({
+    target: { closest: (selector) => matches[selector] || null },
+    preventDefault() { prevented = true; },
+  });
+  return prevented;
+}
+
+test('4B: a Series tree heading toggles its group, re-renders the tree and keeps focus there', () => {
+  const { context, calls } = createContext();
+  const toggled = [];
+  const focused = [];
+  context.toggleSeriesTreeGroup = (kind) => { toggled.push(kind); return true; };
+  context.document.querySelector = (selector) => (
+    selector === '[data-series-tree-group="featured_in"]' ? { focus: () => focused.push(selector) } : null);
+  const heading = { getAttribute: (name) => (name === 'data-series-tree-group' ? 'featured_in' : null) };
+
+  assert.equal(seriesTreeClick(context, { '[data-series-tree-group]': heading }), true);
+  assert.deepEqual(toggled, ['featured_in']);
+  assert.equal(calls.renderSidebar, 1);
+  assert.deepEqual(focused, ['[data-series-tree-group="featured_in"]']);
+  assert.deepEqual(calls.fetchAndRender, []);
+});
+
+for (const [chosen, saved] of [['featured_in', 'featured_in'], ['series', 'series'], ['', null]]) {
+  test(`5B: the series menu saves "${chosen || 'Use MusicBrainz default'}" for its series and closes`, () => {
+    const { context } = createContext();
+    const saves = [];
+    let hidden = false;
+    context.hideArtistTreeContextMenu = () => { hidden = true; };
+    context.saveSeriesKind = (...args) => { saves.push(args); return Promise.resolve(true); };
+    const menu = { dataset: { series: 'pitchfork', artist: '' } };
+    const choice = {
+      getAttribute: (name) => (name === 'data-series-tree-kind' ? chosen : null),
+      closest: (selector) => (selector === '#artist-tree-context-menu' ? menu : null),
+    };
+
+    assert.equal(seriesTreeClick(context, { '#artist-tree-context-menu [data-series-tree-kind]': choice }), true);
+    assert.equal(hidden, true);
+    assert.deepEqual(saves, [['pitchfork', saved]]);
+  });
+}
+
+test('U3: the series header edit icon opens its series type menu under the icon', () => {
+  const { context } = createContext();
+  const opened = [];
+  context.showSeriesTreeContextMenu = (...args) => { opened.push(args); return true; };
+  const icon = {
+    getAttribute: (name) => (name === 'data-series-kind-edit' ? 'pitchfork' : null),
+    getBoundingClientRect: () => ({ left: 40, bottom: 72, top: 50, right: 60 }),
+  };
+
+  assert.equal(seriesTreeClick(context, { '[data-series-kind-edit]': icon }), true);
+  assert.deepEqual(opened, [[40, 72, 'pitchfork']]);
 });
 
 test('switching primary artist preserves the active search and requested-artist provenance', () => {
@@ -2845,6 +2944,7 @@ test('handleSidebarArtistSelectionClick does not reconcile a complete cached sel
     family_artist_groups: [],
     artist_groups: [{ artist: 'Neal Morse', albums: completeAlbums }],
     artists_sidebar: [{ artist: 'Neal Morse', count: 10 }],
+    artist_sections: ['Neal Morse', 'Cosmic Cathedral', 'The Neal Morse Band'].map((artist) => ({ artist, sections: [], albums: {} })),
     artist_count: 1,
     album_count: 10,
   };
@@ -2874,6 +2974,54 @@ test('handleSidebarArtistSelectionClick does not reconcile a complete cached sel
   assert.equal(context.state.view.primary_artist_groups[0].albums.length, 10);
   assert.deepEqual(calls.fetchAndRender, []);
   assert.deepEqual(calls.scheduledSearchCommits, []);
+});
+
+test('handleSidebarArtistSelectionClick asks the server once for an artist whose sections are not loaded', () => {
+  const completeAlbums = Array.from({ length: 10 }, (_, index) => ({
+    key: `neal-morse-${index + 1}`,
+  }));
+  const cachedSelectedArtistView = {
+    query: 'The Neal Morse Band',
+    selected_artist: 'Neal Morse',
+    all_artists_active: false,
+    gallery_scope: 'all',
+    visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
+    related_filter_artists: [],
+    primary_filter_active: false,
+    primary_artist_groups: [{ artist: 'Neal Morse', albums: completeAlbums }],
+    family_artist_groups: [],
+    artist_groups: [{ artist: 'Neal Morse', albums: completeAlbums }],
+    artists_sidebar: [{ artist: 'Neal Morse', count: 10 }],
+    artist_count: 1,
+    album_count: 10,
+  };
+  const { context, calls } = createContext({ cachedSelectedArtistView });
+  context.state.view = {
+    ...context.state.view,
+    query: 'The Neal Morse Band',
+    selected_artist: 'The Neal Morse Band',
+    all_artists_active: false,
+    gallery_scope: 'all',
+    visible_library_categories: ['main_library', 'hoard', 'new_arrivals'],
+    related_filter_artists: [],
+    primary_filter_active: false,
+    artist_groups: [{ artist: 'The Neal Morse Band', albums: [{ key: 'nmb-one' }] }],
+    primary_artist_groups: [{ artist: 'The Neal Morse Band', albums: [{ key: 'nmb-one' }] }],
+    family_artist_groups: [],
+    artists_sidebar: [
+      { artist: 'Neal Morse', count: 10 },
+      { artist: 'The Neal Morse Band', count: 10 },
+    ],
+  };
+  const { event } = createSidebarArtistEvent('Neal Morse');
+
+  context.handleSidebarArtistSelectionClick(event);
+
+  assert.equal(context.state.view.selected_artist, 'Neal Morse');
+  assert.equal(context.state.view.primary_artist_groups[0].albums.length, 10);
+  // The page is drawn from what is loaded at once; one timed request then brings the artist's sections.
+  assert.deepEqual(calls.fetchAndRender, []);
+  assert.equal(calls.scheduledSearchCommits.length, 1);
 });
 
 test('Album Details removal action opens the shared missing-album confirmation', () => {
@@ -3053,6 +3201,39 @@ test('handleSidebarArtistSelectionClick ignores a complete cached family view fo
   assert.equal(calls.fetchAndRender.length, 1);
 });
 
+test('an album whose corrected title alone matches the search keeps its artist\'s gallery as a tag title match does', () => {
+  const clickWith = (album) => {
+    const { context, calls } = createContext();
+    context.state.view = {
+      ...context.state.view,
+      query: 'winter embers', selected_artist: 'Lead Artist', all_artists_active: false,
+      artist_sections: ['Lead Artist', 'Family Artist'].map((artist) => ({ artist, sections: [], albums: {} })),
+      related_filter_artists: [], primary_filter_active: false,
+      search_context: {
+        selected_artist: 'Lead Artist', artist_name_match_artists: ['Lead Artist'],
+        direct_match_artists: ['Lead Artist'], related_match_artists: ['Family Artist'],
+      },
+      related_artists: ['Family Artist'],
+      primary_artist_groups: [{ artist: 'Lead Artist', albums: [{ key: 'lead-one', name: 'Lead One' }] }],
+      family_artist_groups: [{ artist: 'Family Artist', albums: [{ key: 'family-one', ...album }] }],
+      artist_groups: [],
+      artists_sidebar: [{ artist: 'Lead Artist', count: 1 }, { artist: 'Family Artist', count: 1 }],
+    };
+    // The clicked artist is outside the search's classified artists only when the search never named it.
+    context.state.view.search_context.related_match_artists = [];
+    context.handleSidebarArtistSelectionClick(createSidebarArtistEvent('Family Artist').event);
+    return JSON.stringify([context.state.view, calls.fetchAndRender.map((call) => call)]);
+  };
+  const byTag = clickWith({ name: 'Winter Embers' });
+  const byCorrection = clickWith({ name: 'wntr embrs', display_title: 'Winter Embers' });
+  const neither = clickWith({ name: 'wntr embrs', display_title: 'Another Title' });
+  const comparable = (value) => value.replaceAll('"name":"Winter Embers"', '"album"')
+    .replaceAll('"name":"wntr embrs","display_title":"Winter Embers"', '"album"')
+    .replaceAll('"name":"wntr embrs","display_title":"Another Title"', '"album"');
+  assert.equal(comparable(byCorrection), comparable(byTag));
+  assert.notEqual(comparable(neither), comparable(byTag));
+});
+
 test('tree selection preserves search while promoting a visible family group to primary', () => {
   const speedMenu = { hidden: false };
   const { context, calls } = createContext({
@@ -3063,6 +3244,7 @@ test('tree selection preserves search while promoting a visible family group to 
   });
   context.state.view = {
     ...context.state.view,
+    artist_sections: ['Neal Morse', 'Cosmic Cathedral', 'The Neal Morse Band'].map((artist) => ({ artist, sections: [], albums: {} })),
     query: 'Neal Morse',
     selected_artist: 'Neal Morse',
     all_artists_active: false,
@@ -3311,6 +3493,7 @@ test('no-query sidebar family selection reuses the complete mounted family witho
   ];
   context.state.view = {
     ...context.state.view,
+    artist_sections: ['Neal Morse', 'Cosmic Cathedral', 'The Neal Morse Band'].map((artist) => ({ artist, sections: [], albums: {} })),
     query: '',
     payload_tier: 'full',
     initial_view_partial: false,
@@ -4579,7 +4762,7 @@ test('selecting a different tree artist preserves search and resets filters whil
   };
   context.state.gallery.mainState = context.createGalleryMainState({
     sources: { main_library: false, new_arrivals: false, hoard: true },
-    albumTypes: ['compilation'],
+    hiddenAlbumTypes: ['compilation'],
     view: 'covers',
     familyArtists: ['Cosmic Cathedral'],
     familySelectionExplicit: true,
@@ -4606,7 +4789,7 @@ test('selecting a different tree artist preserves search and resets filters whil
   assert.equal(context.state.ui.pendingSearchClearOnBlur, false);
   assert.deepEqual(JSON.parse(JSON.stringify(context.state.gallery.mainState)), {
     sources: { main_library: true, new_arrivals: true, hoard: true },
-    albumTypes: ['studio', 'ep', 'compilation'],
+    hiddenAlbumTypes: [],
     view: 'covers',
     familyArtists: [],
     showFeaturedOn: true,
@@ -7142,6 +7325,26 @@ async function galleryLinkToViewAlreadyShown() {
   return { requests };
 }
 
+test('a series row leaves the Status page as an artist row does; another link leaves it open', () => {
+  const seriesLink = { href: 'http://localhost/albums?series=series-1', matches: selector => selector === '[data-sidebar-series]' };
+  const otherLink = { href: 'http://localhost/albums', matches: () => false };
+  for (const [name, link, shown, expected] of [
+    ['a series row on the Status page', seriesLink, true, 1],
+    ['a series row over a gallery', seriesLink, false, 0],
+    ['another link on the Status page', otherLink, true, 0],
+  ]) {
+    const { context } = capturedGalleryHandlers();
+    let left = 0;
+    context.abandonScanPageForNavigation = () => { left += 1; return true; };
+    context.state.ui.scanPageReturnContext = shown ? { view: {} } : null;
+    context.state.ui.forceScanPageVisible = false;
+
+    context.handleGalleryBootstrapClick(clickEvent({ 'a[data-nav="1"]': link }));
+
+    assert.equal(left, expected, name);
+  }
+});
+
 test('request capture: gallery links and similar-artist chips request their own view once per click', async () => {
   const id = 'js:runtime/bootstrap-gallery-event-handlers.js#handleGalleryBootstrapClick';
   await measureInteractionContract(id, {
@@ -7405,6 +7608,7 @@ function sourcesGallery(albums) {
     inventory_mutation_revision: 0,
   }, respond);
   const { context } = handlers;
+  vm.runInContext(fs.readFileSync(galleryAlbumTypesPath, 'utf8'), context, { filename: galleryAlbumTypesPath });
   vm.runInContext(galleryMainStateHelperSource, context, { filename: galleryMainStateHelperPath });
   vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'gallery-main-interactions.js'), 'utf8'), context);
   context.state.gallery.mainState = context.createGalleryMainState({});

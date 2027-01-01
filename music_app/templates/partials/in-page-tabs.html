@@ -1,0 +1,9 @@
+{# Server-rendered twin of static/js/runtime/in-page-tabs.js: mountInPageTabs() operates the same markup.
+   tabs: (key, label, panel id) each; the first is selected. #}
+{% macro in_page_tabs(id, label, tabs) -%}
+<div class="in-page-tabs" id="{{ id }}" role="tablist" aria-label="{{ label }}">
+  {%- for key, text, panel in tabs -%}
+  <button type="button" role="tab" id="{{ id }}-{{ key }}" data-in-page-tab="{{ key }}" aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ 0 if loop.first else -1 }}" aria-controls="{{ panel }}">{{ text }}</button>
+  {%- endfor -%}
+</div>
+{%- endmacro %}

@@ -40,8 +40,10 @@ def test_root_gallery_phase_diagnostics_preserve_payload_and_exclude_private_dat
     class Connection:
         def execute(self, sql, params=None):
             calls.append(sql)
-            if sql in (browse._root_gallery_membership_sql(), browse._root_gallery_page_rows_sql()):
+            if sql in (browse._root_gallery_membership_sql(), browse._root_gallery_page_rows_sql(facts=frozenset())):
                 result = rows
+            elif sql == browse._PAGE_ARTIST_FACTS_SQL:
+                result = []
             elif sql == browse._relation_alias_maps_sql():
                 result = [{"alias_to_canonical": {}, "canonical_to_aliases": {}}]
             else:
@@ -85,7 +87,7 @@ def test_root_gallery_phase_diagnostics_preserve_payload_and_exclude_private_dat
             repository.build_root_startup_preview_payload(query_params=query_params)
         assert calls[-2:] == ["rollback", "close"]
         assert browse._root_gallery_membership_sql() not in calls
-        assert browse._root_gallery_page_rows_sql() not in calls
+        assert browse._root_gallery_page_rows_sql(facts=frozenset()) not in calls
         assert support_state_calls == []
         assert not [record for record in caplog.records if record.msg == "Root gallery preparation completed %s"]
         return

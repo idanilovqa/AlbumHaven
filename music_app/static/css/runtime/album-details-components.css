@@ -8,19 +8,109 @@
 }
 .album-details-header__identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .album-details-header__primary { margin: 0; min-width: 0; font-size: 1.05rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album-details-header__aka { color: var(--muted); font-weight: 400; }
+.album-details-header__edition { color: var(--muted); }
+/* The words a long title leaves out (fitAlbumDetailsTitle): in the text, without size, behind a "…" a space apart. */
+.album-details-header__rest { font-size: 0; }
+.album-details-header__rest::before { content: "…"; margin-inline-start: 0.35em; color: var(--muted); font-size: var(--album-details-title-size, 1.05rem); font-weight: 400; }
 .album-details-header__secondary,
 .album-details-header__tags { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 0.74rem; }
 .album-details-header__release-type,
-.album-details-header__tag { --album-details-tag-accent: var(--appearance-player-accent, #55c7ff); display: inline-flex; align-items: center; min-height: 24px; padding: 2px 8px; border: 1px solid color-mix(in srgb, var(--album-details-tag-accent) 42%, transparent); border-radius: 999px; color: var(--album-details-tag-accent); font-weight: 750; }
+.album-details-header__tag { --album-details-tag-accent: var(--appearance-player-accent, #55c7ff); display: inline-flex; align-items: center; box-sizing: border-box; min-height: 24px; padding: 2px 8px; border: 1px solid color-mix(in srgb, var(--album-details-tag-accent) 42%, transparent); border-radius: 999px; color: var(--album-details-tag-accent); font-weight: 750; line-height: 18px; }
+/* One line of text fills a label's 24 px box exactly (18 + padding + border), so a label drawn as a block to
+   end in "…" (the edition, a lone genre) keeps its text on the centre the others share. */
+/* A line too long for its layout: the genres give way first (to one shortened pill), then the edition ends in "…". */
+.album-details-header__tags,
+.album-details-header__secondary { min-width: 0; }
+.album-details-header__release-type { flex: none; }
+.album-details-header__tag { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The edition is a secondary label: grey (the muted text colour) where the type label is blue. Its text is the full grey,
+   its outline three quarters of it. This one rule is its whole look. */
+.album-details-header__tag:not(.album-details-header__tag--missing) { --album-details-tag-accent: var(--appearance-muted, #9aa7b6); border-color: color-mix(in srgb, var(--album-details-tag-accent) 75%, transparent); color: var(--album-details-tag-accent); font-weight: 600; }
+.album-details-header .album-details-header__genres { flex-shrink: 1000; min-width: 6rem; }
+/* The artist's romanized name: desktop shows only its hover text; phones show this line (J3). */
+.album-details-header .album-details-header__romanized { display: none; color: var(--muted); }
 .album-details-header__tag--missing { --album-details-tag-accent: var(--appearance-error, #ef5350); }
 .album-details-source-markers { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .album-details-cover-source-markers { justify-content: flex-start; min-height: 24px; margin: 0; }
+/* MusicBrainz series (layouts 1B and 4A): the label on its own line, then each series under it,
+   indented, one per line, across the panel's full width; Series and Featured In alike, on web and phone. A name
+   longer than the line wraps one indent deeper (by margin: the shared text link owns its padding), so it is never
+   read as the next series. Each name is the shared text link: plain text, underlined only on hover. */
+.album-details-series { display: flex; flex-direction: column; align-items: stretch; gap: 2px; margin-top: 14px; }
+.album-details-series--inline + .album-details-series--inline { margin-top: 6px; }
+.album-details-series > .section-split-label { margin: 0; padding: 0; }
+.album-details-series__label { color: var(--muted); white-space: nowrap; }
+.album-details-series__names { display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-width: 0; }
+.album-details-series__link { display: block; width: auto; margin-left: 2.25em; text-indent: -1.25em; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+/* The facts below the tracks: two columns on the web, one on a phone; Release closes them across the full width. */
+.album-details-facts--columns { columns: 2; column-gap: 20px; padding: 14px 12px 0; }
+.album-details-facts--columns > .album-details-series { margin: 0 0 14px; break-inside: avoid; }
+/* A column drops the last margin before a block across the full width. */
+.album-details-facts--columns > [data-album-details-fact="release"],
+.album-details-facts--columns > [data-album-details-fact="did_you_know"] { column-span: all; }
+.album-details-facts--columns > [data-album-details-fact="release"] { margin-top: 14px; }
+.album-details-facts > [data-album-details-fact="did_you_know"] { margin: 14px 0; }
+.album-details-facts .album-details-series,
+.album-details-facts .album-details-series__link { font-size: .84rem; line-height: 1.4; }
+/* Label and value pairs in two columns down the whole section: who and what they play, a line's name and its names.
+   A thin line across both columns parts one pair from the next; the gaps are the cells' own, so it has no hole. */
+.album-details-facts__pairs { display: grid; grid-template-columns: fit-content(55%) minmax(0, 1fr); gap: 0; align-items: start; }
+.album-details-facts__pairs :is(.album-details-facts__left, .album-details-facts__right, .album-details-facts__wide) { padding-block: 5px; border-top: 1px solid color-mix(in srgb, var(--appearance-line, var(--border)) 65%, transparent); }
+.album-details-facts__pairs > :first-child,
+.album-details-facts__pairs > :first-child + .album-details-facts__right { border-top: 0; }
+.album-details-facts__pairs .album-details-facts__left { padding-inline: 1em 16px; }
+.album-details-facts__pairs .album-details-facts__wide { padding-inline-start: 1em; }
+.album-details-facts__pairs .album-details-series__link { margin-left: 0; text-indent: 0; }
+.album-details-facts__left { white-space: normal; overflow-wrap: anywhere; }
+.album-details-facts__left--person { color: inherit; }
+.album-details-facts__left--person + .album-details-facts__right { color: var(--muted); }
+.album-details-facts__wide,
+.album-details-facts__pairs > .album-details-facts__toggle,
+.album-details-facts__pairs > .album-details-facts__rest > .album-details-facts__toggle { grid-column: 1 / -1; }
+.album-details-facts__pairs > .album-details-facts__toggle,
+.album-details-facts__pairs > .album-details-facts__rest > .album-details-facts__toggle { margin-inline-start: 1em; }
+.album-details-facts__toggle { justify-self: start; align-self: flex-start; }
+.album-details-facts__rest { display: contents; }
+.album-details-facts__rest[hidden] { display: none; }
+/* Trivia is sentences under the tables' section header, at the indent of the rows above. The same thin line parts two of
+   them: across the whole section, or within one page's facts above their own text only, so its name reads as theirs. */
+.album-details-facts__told { display: grid; grid-template-columns: minmax(0, 1fr); padding-inline-start: 1em; font-size: .84rem; }
+.album-details-facts__told + .album-details-facts__told,
+.album-details-facts__trivia-text + .album-details-facts__trivia-text { border-top: 1px solid color-mix(in srgb, var(--appearance-line, var(--border)) 65%, transparent); }
+.album-details-facts__trivia-text { max-width: 62ch; margin: 0; padding-block: 12px; color: var(--appearance-ink, var(--text)); font-size: .92rem; line-height: 1.55; overflow-wrap: anywhere; }
+.album-details-facts__source { min-width: 0; margin-top: -6px; padding-bottom: 12px; }
+.album-details-facts__trivia--beside > .album-details-facts__told { grid-template-columns: minmax(0, 1fr) 8.5rem; column-gap: 20px; }
+.album-details-facts__trivia--beside .album-details-facts__trivia-text { grid-column: 1; }
+/* Its line of text stands on the level of the fact's first one. */
+.album-details-facts__trivia--beside .album-details-facts__source { grid-column: 2; margin-top: 0; padding-block: 14px 12px; }
+/* Phone: the album's genres under the cover (the page header carries none). */
+.album-details-genres { margin-top: 10px; }
 :root[data-library-source-icons="false"] .album-details-source-markers { display: none; }
 /* Release pages under the album art: one line, official icon, only the name underlines on hover. */
-.album-details-service-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 10px; }
+.album-details-service-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin-top: 10px; color: var(--appearance-ink, var(--text)); font-size: .8rem; font-weight: 600; }
 .album-details-service-link { display: inline-flex; align-items: center; gap: 7px; color: var(--appearance-ink, var(--text)); font-size: .8rem; font-weight: 600; text-decoration: none; }
 .album-details-service-link__icon { flex: 0 0 16px; width: 16px; height: 16px; border-radius: 3px; }
+/* The drawn icon of a site without one of its own is lines, in the name's colour. */
+svg.album-details-service-link__icon { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* Any other site: a name of any length, so it takes at most half a line, cut short. */
+.album-details-service-link--web { min-width: 0; max-width: min(100%, max(50% - 8px, 120px)); }
+/* Dark marks on a clear ground stay visible on dark themes. */
+.album-details-service-link--web img { background: #fff; }
+/* These marks are too light for a white or light ground: they stand on a dark one in every theme. */
+.album-details-service-link--web img:is([src$="/melon-favicon-16.png"], [src$="/muziekweb-favicon-32.png"], [src$="/spotify-icon-green.svg"], [src$="/yandex-favicon-32.png"]) { background: #17202b; }
+/* White on a mid-grey tile of its own: the tile a little darker, so the mark reads. */
+.album-details-service-link--web img[src$="/itunes-favicon-16.png"] { filter: brightness(.85) contrast(1.3); }
+.album-details-service-link--web .album-details-service-link__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .album-details-service-link:is(:hover, :focus-visible) .album-details-service-link__label { text-decoration: underline; }
+/* The source of a text: small and dimmed beside it, its whole name shown, its icon level with the first line. A finger gets
+   more room than the words take. */
+.album-details-service-link--quiet { position: relative; align-items: flex-start; gap: 6px; max-width: 100%; color: var(--appearance-muted, var(--muted)); font-size: .76rem; font-weight: 400; line-height: 1.45; }
+.album-details-service-link--quiet .album-details-service-link__icon { flex-basis: 14px; width: 14px; height: 14px; margin-top: calc((1.45em - 14px) / 2); }
+.album-details-service-link--quiet .album-details-service-link__label { white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 720px), (pointer: coarse) {
+  .album-details-service-link--quiet::after { content: ''; position: absolute; inset: -13px -8px; }
+}
 .album-details-header__actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; margin-left: auto; }
 .album-details-header__selection-count { color: var(--appearance-muted, var(--muted)); font-size: 0.75rem; white-space: nowrap; }
 .album-details-header__selection-status { display: inline-flex; align-items: center; gap: 2px; }
@@ -49,9 +139,10 @@
   -webkit-mask-image: url('/static/images/icons/tabler-x.svg');
   mask-image: url('/static/images/icons/tabler-x.svg');
 }
-.album-details-header[data-album-details-layout="stacked_bar"] { align-items: flex-start; }
-.album-details-header[data-album-details-layout="stacked_bar"] .album-details-header__identity { display: grid; gap: 5px; }
-.album-details-header[data-album-details-layout="stacked_bar"] .album-details-header__actions { align-self: flex-start; }
+/* Large cover and Compact: the names on the first line, every label on the second. */
+.album-details-header:is([data-album-details-layout="classic_bar"], [data-album-details-layout="stacked_bar"]):not([data-album-details-variant="copy"]) { align-items: flex-start; }
+.album-details-header:is([data-album-details-layout="classic_bar"], [data-album-details-layout="stacked_bar"]):not([data-album-details-variant="copy"]) .album-details-header__identity { display: grid; gap: 5px; }
+.album-details-header:is([data-album-details-layout="classic_bar"], [data-album-details-layout="stacked_bar"]):not([data-album-details-variant="copy"]) .album-details-header__actions { align-self: flex-start; }
 .track-modal-cover-rating { width: min(100%, 260px); height: 26px; margin: 10px auto 0; }
 #track-modal.is-mobile-page .track-modal-cover-rating { display: none; }
 .track-modal-rating { display: none; }
@@ -61,8 +152,8 @@
 /* INT-040 (owner): the actions keep the other layouts' top-of-header position instead of centering beside the tall title. */
 .album-details-header[data-album-details-layout="editorial_canvas"] .album-details-header__actions { grid-column: 2; grid-row: 1; align-self: start; }
 .album-details-header[data-album-details-layout="editorial_canvas"] .album-details-header__primary {
-  font-size: clamp(1.35rem, 2.5vw, 2rem);
-  line-height: 1.15;
+  font-size: 1.25rem; /* the phone's Centered cover title */
+  line-height: 1.25;
   white-space: normal;
   overflow-wrap: anywhere;
   display: -webkit-box;
@@ -71,7 +162,6 @@
 }
 
 @media (max-width: 720px) {
-  .album-details-header[data-album-details-layout="classic_bar"] .album-details-header__identity { flex-direction: column; align-items: flex-start; }
   .album-details-header__tags { flex-wrap: wrap; }
   .album-details-header__primary { font-size: 0.95rem; }
 }

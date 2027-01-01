@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+import os
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
 
 import pytest
+from mutagen import MutagenError
 
 from music_app.services import edit_workflows as edit_workflows_module
+from music_app.services.edit_tag_timings import file_write_step
 from music_app.services.edit_workflows import handle_edit_tags_request, handle_repair_album_request
 from music_app.services.metadata import TagVerificationError
 from music_app.services.scan_cache_persistence import (
@@ -33,6 +37,21 @@ def _logger_stub():
         error=lambda *args, **kwargs: None,
         exception=lambda *args, **kwargs: None,
     )
+
+
+def _refused_write(path, step):
+    """A refused open as the writer reports it: mutagen wraps the OS error in its own without "from"."""
+    try:
+        try:
+            with file_write_step(step):
+                try:
+                    raise PermissionError(13, "Permission denied", path)
+                except OSError as error:
+                    raise MutagenError(error)  # noqa: B904 - as mutagen does
+        except MutagenError as error:
+            raise RuntimeError(f"Could not save tags for {path}: {error}") from error
+    except RuntimeError as error:
+        return error
 
 
 def test_edit_workflows_tests_do_not_use_flask_fixture_or_app_context():
@@ -288,6 +307,11 @@ def test_separate_release_only_repair_path_still_succeeds_and_invalidates_projec
         "separate_release_keys": ["artist::album::deluxe"],
     })
 
+    nothing_repaired, status = run({
+        "selected_rows": [f"{track_path}::title"], "ignored_rows": [], "separate_release_keys": [],
+    })
+
+    assert (status, nothing_repaired["ok"]) == (409, False) and nothing_repaired["error"]
     assert no_selected_result["ok"] is True
     assert no_selected_result["changed_count"] == 0
     assert zero_changed_result["ok"] is True
@@ -969,14 +993,13 @@ def test_year_that_does_not_verify_is_put_back_and_never_called_read_only(config
     assert media_writes[2:] == [(path, {"year": "2000"}) for path in paths]
 
 
-def test_file_that_cannot_be_written_keeps_the_read_only_stage(config, monkeypatch):
-    monkeypatch.setattr(edit_workflows_module, "_RESTORE_RETRY_SECONDS", 0)
+def test_file_that_cannot_be_written_keeps_the_read_only_stage(config):
     path = str((config["MUSIC_DIR"] / "Artist" / "Album" / "01 locked.mp3").resolve())
     media_writes: list[str] = []
 
     def apply_repairs(raw_path, repairs):
         media_writes.append(raw_path)
-        raise RuntimeError(f"Could not save tags for {raw_path}") from PermissionError(13, "Access is denied")
+        raise _refused_write(raw_path, "save")
 
     _changed, _skipped, failure = edit_workflows_module._run_edit_jobs(
         album={"name": "Album", "album_artist": "Artist", "tracks": [{"path": path}]},
@@ -995,8 +1018,8 @@ def test_file_that_cannot_be_written_keeps_the_read_only_stage(config, monkeypat
 
     assert failure["failure_stage"] == "media_write"
     assert failure["edit_outcome"] == "failed_rolled_back"
-    # Retried as a possible passing lock, then failed; a file that was never written is not restored.
-    assert media_writes == [path] * edit_workflows_module._RESTORE_ATTEMPTS
+    # Windows does not say another program holds it, so there is one try; a file never written is not restored.
+    assert media_writes == [path]
 
 
 def _missing_file_error(path):
@@ -1149,6 +1172,40 @@ def test_a_missing_file_among_three_saves_the_other_two_and_names_the_one_not_sa
     assert touched["queued"][0]["tag_edit_unsaved_paths"] == [paths[1]]
 
 
+def _replaced_file_error(_path):
+    from music_app.services.media_write_reservations import MediaFileChanged
+    from music_app.services.tag_edit_left_alone import ANOTHER_FILE_IN_ITS_PLACE
+
+    return MediaFileChanged(ANOTHER_FILE_IN_ITS_PLACE)
+
+
+@pytest.mark.parametrize("edits", [{"genre": "Jazz"}, {"album": "Other"}], ids=["genre", "album"])
+def test_a_file_exchanged_in_the_middle_of_a_save_is_left_out_and_named(config, edits):
+    """The save checked its files and wrote the first; then another file took the second's place. As with a missing
+    file, the others stay saved: the edited song is not at that path any more."""
+    result, paths, media, touched = _three_track_edit(config, edits=edits, failing_error=_replaced_file_error)
+
+    assert not isinstance(result, tuple), result
+    assert result["ok"] is True
+    assert result["unsaved_tracks"] == [{
+        "path": paths[1], "title": "Song 2", "file_name": "02 cut.mp3", "reason": "another file has taken its place"}]
+    assert [write for write in touched["writes"] if write[1] != edits] == [], "nothing is put back"
+    assert [write[0] for write in touched["writes"]] == paths, "the exchanged file is not tried again"
+    assert touched["history"][0]["failed_files"] == [
+        {"name": "02 cut.mp3", "reason": "another file has taken its place"}]
+    assert touched["queued"][0]["tag_edit_unsaved_paths"] == [paths[1]]
+
+
+def test_a_save_whose_every_file_was_exchanged_tells_the_page_that_nothing_was_saved(config):
+    result, _paths, _media, _touched = _three_track_edit(
+        config, edits={"genre": "Jazz"}, failing_error=_replaced_file_error, failing_index=(0, 1, 2))
+
+    payload, _status = result
+    assert payload["code"] == "file_replaced"
+    assert payload["error"] == "Another file has taken this song's place, so nothing was saved."
+    assert "failure_stage" not in payload
+
+
 def _fail(message):
     def raise_error(*_args, **_kwargs):
         raise RuntimeError(message)
@@ -1187,9 +1244,7 @@ def test_a_save_that_kept_every_file_neither_narrows_its_record_nor_names_unsave
     assert "tag_edit_unsaved_paths" not in touched["queued"][0]
 
 
-def test_a_file_that_cannot_be_written_is_not_saved_while_the_others_are(config, monkeypatch):
-    monkeypatch.setattr(edit_workflows_module, "_RESTORE_RETRY_SECONDS", 0)
-
+def test_a_file_that_cannot_be_written_is_not_saved_while_the_others_are(config):
     result, paths, media, touched = _three_track_edit(config, edits={"title": "New"}, failing_error=_read_only_error)
 
     assert result["ok"] is True
@@ -1212,8 +1267,7 @@ def test_a_file_that_does_not_keep_the_value_is_put_back_while_the_others_are_sa
     assert [media[path]["genre"] for path in paths] == ["Jazz", "Rock", "Jazz"]
 
 
-def test_an_unsaved_file_that_cannot_be_put_back_fails_the_whole_save_as_before(config, monkeypatch):
-    monkeypatch.setattr(edit_workflows_module, "_RESTORE_RETRY_SECONDS", 0)
+def test_an_unsaved_file_that_cannot_be_put_back_fails_the_whole_save_as_before(config):
     result, paths, media, touched = _three_track_edit(
         config, edits={"genre": "Jazz"}, failing_error=lambda path: TagVerificationError(f"{path}: genre"),
         put_back_fails=True,
@@ -1230,9 +1284,8 @@ _IDENTITY_EDITS = [{"year": "2001"}, {"album": "Renamed"}, {"album_artist": "Oth
 
 
 def _read_only_error(path):
-    error = RuntimeError(f"Could not save tags for {path}")
-    error.__cause__ = PermissionError(13, "Access is denied")
-    return error
+    """A file whose permissions refuse the write, as the writer reports it."""
+    return _refused_write(path, "save")
 
 
 @pytest.mark.parametrize("edits", _IDENTITY_EDITS)
@@ -1258,11 +1311,10 @@ def test_an_edit_that_moves_tracks_between_albums_saves_partly_when_every_failed
 @pytest.mark.parametrize("edits", _IDENTITY_EDITS)
 @pytest.mark.parametrize("failing", ["read_only", "missing_and_read_only"])
 def test_an_edit_that_moves_tracks_between_albums_fails_whole_when_a_present_file_fails(
-    config, monkeypatch, edits, failing,
+    config, edits, failing,
 ):
     """Owner (2026-12-08): any failure other than a missing file still fails an album-moving save as a whole: a
     file that is there but not saved would stay behind as a second album."""
-    monkeypatch.setattr(edit_workflows_module, "_RESTORE_RETRY_SECONDS", 0)
     if failing == "read_only":
         failing_error, failing_index = _read_only_error, (1,)
     else:
@@ -1280,6 +1332,17 @@ def test_an_edit_that_moves_tracks_between_albums_fails_whole_when_a_present_fil
     (field,) = edits
     old_value = {"year": "2000", "album": "Album", "album_artist": "Artist", "edition": ""}[field]
     assert media[paths[0]][field] == old_value
+
+
+@pytest.mark.parametrize("failing_error", [_missing_file_error, _read_only_error], ids=["missing", "read_only"])
+def test_a_save_asked_for_whole_puts_every_file_back_when_one_fails(config, failing_error):
+    result, paths, media, touched = _three_track_edit(
+        config, edits={"title": "Night Tide"}, failing_error=failing_error, all_or_nothing=True)
+
+    payload, status = result
+    assert status == 500 and payload["edit_outcome"] == "failed_rolled_back" and "unsaved_tracks" not in payload
+    assert [media[path]["title"] for path in paths] == ["Song 1", "Song 2", "Song 3"]
+    assert touched["queued"] == [] and touched["verified"] == []
 
 
 def test_an_exception_edit_saves_partly_and_drops_the_unsaved_tracks_exception(config):
@@ -1328,7 +1391,7 @@ def test_a_suggestion_batch_keeps_the_all_or_nothing_rule(config):
     assert touched["queued"] == []
 
 
-def test_a_file_held_open_for_a_moment_after_a_save_is_written_once_it_is_free(config, tmp_path):
+def test_a_file_held_open_for_a_moment_after_a_save_is_written_once_it_is_free(config, tmp_path, monkeypatch):
     """2026-12-06, sandbox1: 32 s after a save, the next save of the same MP3 met "[Errno 13] Permission denied"
     (another program held the just-saved file) and the page said "Read-only files". The writer meets the lock as
     mutagen reports it until the holder lets go 0.3 s later; the write waits for it and the save succeeds."""
@@ -1338,11 +1401,14 @@ def test_a_file_held_open_for_a_moment_after_a_save_is_written_once_it_is_free(c
     path.write_bytes(b"old")
     released = threading.Event()
     attempts: list[int] = []
+    monkeypatch.setattr(
+        edit_workflows_module, "windows_open_error", lambda _path, writing: 0 if released.is_set() else 32,
+    )
 
     def apply_repairs(raw_path, repairs):
         attempts.append(1)
         if not released.is_set():
-            raise RuntimeError(f"Could not save tags for {raw_path}") from PermissionError(13, "Permission denied")
+            raise _refused_write(raw_path, "save")
         Path(raw_path).write_bytes(repairs["year"].encode())
         return raw_path, True, list(repairs)
 
@@ -1428,6 +1494,7 @@ def test_three_file_edit_rejects_field_mismatch_and_compensates_all_completed_wr
 
 def test_edit_tags_prepares_durable_intent_before_media_and_marks_verified(config):
     track_path = str((config["MUSIC_DIR"] / "Artist" / "Album" / "song.mp3").resolve())
+    file_before = [1234, 1790000000.25]
     events: list[object] = []
     queued: list[dict[str, object]] = []
 
@@ -1441,6 +1508,8 @@ def test_edit_tags_prepares_durable_intent_before_media_and_marks_verified(confi
             "file_cache": {
                 track_path: {
                     "path": track_path,
+                    "size": 1234,
+                    "mtime": 1790000000.25,
                     "album": "Album",
                     "album_artist": "Artist",
                     "exception_type": "Non-album rarity",
@@ -1469,6 +1538,7 @@ def test_edit_tags_prepares_durable_intent_before_media_and_marks_verified(confi
         prevalidate_structural_tag_edit=lambda **_kwargs: None,
         prepare_tag_edit_intent=lambda *, changes: events.append(("prepared", changes)) or "intent-1",
         mark_tag_edit_files_verified=lambda intent_id: events.append(("verified", intent_id)),
+        check_rating_choice=lambda _updates: None,
     )
 
     assert result["ok"] is True
@@ -1480,6 +1550,8 @@ def test_edit_tags_prepares_durable_intent_before_media_and_marks_verified(confi
                     "path": track_path,
                     "old_values": {"album": "Album", "exception_type": "Non-album rarity"},
                     "requested_values": {"album": "", "exception_type": ""},
+                    "file_before": file_before,
+                    "file_number": "",  # this save holds no reservation, so nobody looked
                 }
             ],
         ),
@@ -1490,10 +1562,94 @@ def test_edit_tags_prepares_durable_intent_before_media_and_marks_verified(confi
     timing_snapshot = queued[0]["timing_recorder"].snapshot()
     assert timing_snapshot["operation_id"] == "save-1"
     assert timing_snapshot["phase_timings_ms"]["reservation_wait"] == 0.0
+    assert timing_snapshot["phase_timings_ms"]["edit_validation"] >= 0
+    assert timing_snapshot["phase_timings_ms"]["rating_question"] >= 0
     assert timing_snapshot["phase_timings_ms"]["intent_prepare"] >= 0
     assert timing_snapshot["phase_timings_ms"]["media_writes"] >= 0
     assert timing_snapshot["phase_timings_ms"]["files_verified_checkpoint"] >= 0
     assert queued[0]["exception_updates"] == {track_path: ""}
+
+
+def _rating_choice_save(config, check, *, missing_second=False):
+    track_path = str((config["MUSIC_DIR"] / "Artist" / "Album Two" / "song.mp3").resolve())
+    missing = str((config["MUSIC_DIR"] / "Artist" / "Album Two" / "gone.mp3").resolve())
+    paths = [track_path, missing] if missing_second else [track_path]
+    events: list[object] = []
+    queued: list[dict[str, object]] = []
+
+    def write(path, repairs):
+        if path == missing:
+            raise _missing_file_error(path)
+        events.append(("media", path))
+        return path, True, list(repairs)
+
+    result = handle_edit_tags_request(
+        album={"name": "Album Two", "album_artist": "Artist", "tracks": [{"path": path} for path in paths]},
+        updates={path: {"album": "Album"} for path in paths},
+        requested_track_paths=set(paths),
+        config=config,
+        logger=_logger_stub(),
+        get_state=lambda: {"file_cache": {path: {"path": path, "album": "Album Two", "album_artist": "Artist"}
+                                          for path in paths},
+                           "separate_release_keys": set()},
+        create_save_task=lambda _kind: "save-1",
+        queue_finalize_save_task=lambda **kwargs: queued.append(dict(kwargs)),
+        apply_repairs_worker=write,
+        update_cache_entry_after_repairs=lambda path, entry, repairs: {**entry, **repairs, "path": str(path)},
+        build_affected_album_dicts=lambda *_args, **_kwargs: [],
+        load_separate_release_keys=lambda _config: set(),
+        normalize_exception_value=lambda value: str(value or "").strip(),
+        append_log_history=lambda *_args, **_kwargs: None,
+        log_app_event=lambda *_args, **_kwargs: None,
+        structural_edit_fields={"album"},
+        edit_write_workers=1,
+        save_track_exception_override=lambda *_args: None,
+        prevalidate_structural_tag_edit=lambda **_kwargs: None,
+        prepare_tag_edit_intent=lambda *, changes: events.append(("prepared",)) or "intent-1",
+        mark_tag_edit_files_verified=lambda intent_id: events.append(("verified",)),
+        check_rating_choice=lambda updates: events.append(("checked", sorted(updates))) or check(),
+    )
+    return track_path, result, events, queued
+
+
+def test_edit_tags_asks_which_rating_to_keep_before_it_journals_or_writes_anything(config):
+    from music_app.services.rating_choice import RatingChoiceRequired
+
+    def refuse():
+        raise RatingChoiceRequired({"error": "rating_choice_required", "ratings_ref": "rc1.1.x", "copies": []})
+
+    track_path, result, events, queued = _rating_choice_save(config, refuse)
+
+    assert result == ({"ok": False, "error": "rating_choice_required", "ratings_ref": "rc1.1.x", "copies": []}, 409)
+    assert events == [("checked", [track_path])], "the save journaled or wrote before asking"
+    assert queued == []
+
+
+def test_a_partial_save_keeps_only_the_joins_whose_moved_files_were_all_saved(config):
+    """A file not saved keeps its album a track: that join is not made, and carries no choice."""
+    missing = str((config["MUSIC_DIR"] / "Artist" / "Album Two" / "gone.mp3").resolve())
+    saved = str((config["MUSIC_DIR"] / "Artist" / "Album Two" / "song.mp3").resolve())
+    broken, whole = {"rating": 8, "moved_paths": [saved, missing]}, {"rating": 5, "moved_paths": [saved]}
+
+    _path, result, _events, queued = _rating_choice_save(
+        config, lambda: {"account_id": 3, "library_id": 1, "joins": [broken, whole]}, missing_second=True)
+    assert (result[0] if isinstance(result, tuple) else result).get("unsaved_tracks"), result
+    assert queued[0]["rating_choice"]["joins"] == [whole]
+
+    _path, _result, _events, queued = _rating_choice_save(
+        config, lambda: {"account_id": 3, "library_id": 1, "joins": [broken]}, missing_second=True)
+    assert "rating_choice" not in queued[0], "a partial save wrote a choice for a join it does not make"
+
+
+def test_edit_tags_hands_the_checked_choice_to_the_save_task_and_none_when_nothing_was_asked(config):
+    plan = {"account_id": 3, "library_id": 1, "joins": [{"rating": 8, "moved_paths": ["a"]}]}
+
+    track_path, _result, events, queued = _rating_choice_save(config, lambda: plan)
+    assert events[:2] == [("checked", [track_path]), ("prepared",)]
+    assert queued[0]["rating_choice"] == plan
+
+    _track_path, _result, _events, queued = _rating_choice_save(config, lambda: None)
+    assert "rating_choice" not in queued[0]
 
 
 def test_edit_tags_checkpoint_failure_after_media_write_still_queues_intent_finalization(
@@ -2064,7 +2220,8 @@ def test_album_rename_releases_reservation_when_no_changes_remain(config):
 
 
 def test_failed_edit_restores_a_file_another_process_holds_briefly(config, monkeypatch):
-    monkeypatch.setattr(edit_workflows_module, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(edit_workflows_module, "_RESTORE_RETRY_SECONDS", 0)
+    monkeypatch.setattr(edit_workflows_module, "windows_open_error", lambda _path, writing: 32)
     first, second = (
         str((config["MUSIC_DIR"] / "ДДТ" / "Ремиксы" / f"{index:02} track.mp3").resolve())
         for index in (1, 2)
@@ -2078,10 +2235,7 @@ def test_failed_edit_restores_a_file_another_process_holds_briefly(config, monke
             raise RuntimeError("second write failed")
         if repairs["album"] == "Ремиксы" and held_restores:
             held_restores -= 1
-            try:
-                raise PermissionError("file is in use")
-            except PermissionError as exc:
-                raise RuntimeError(f"Could not save tags for {path}: {exc}") from exc
+            raise _refused_write(path, "save")
         albums[path] = repairs["album"]
         return path, True, ["album"]
 
@@ -2220,3 +2374,199 @@ def test_an_exception_save_on_a_track_with_an_album_tag_clears_that_tag_in_the_f
     assert payload["ok"] is True
     assert written == [{"album": ""}]
     assert saved_overrides == [(track_path, "Interview")]
+
+
+class _RatingWriter:
+    """The route's album rating writer: this account's own app.album_ratings rows (edit_tags_album_rating)."""
+
+    account_id = 3
+
+    def __init__(self):
+        self.written: list[dict[str, object]] = []
+
+    def write(self, ratings, connection=None):
+        self.written.append(dict(ratings))
+
+
+def _album_rating_save(config, edits, *, writer=None, file_rating=6, cached=True):
+    """An Edit Tags save of one track with ``edits``; its file carries the rating tag ``file_rating``."""
+    track_path = str((config["MUSIC_DIR"] / "Artist" / "Album Two" / "song.mp3").resolve())
+    events: list[object] = []
+    queued: list[dict[str, object]] = []
+    result = handle_edit_tags_request(
+        album={"name": "Album Two", "album_artist": "Artist", "tracks": [{"path": track_path}]},
+        updates={track_path: dict(edits)},
+        requested_track_paths={track_path},
+        config=config,
+        logger=_logger_stub(),
+        get_state=lambda: {"file_cache": {track_path: {"path": track_path, "album": "Album Two",
+                                                        "album_artist": "Artist", "title": "Song",
+                                                        "album_rating": file_rating}} if cached else {},
+                           "separate_release_keys": set()},
+        create_save_task=lambda _kind: "save-1",
+        queue_finalize_save_task=lambda **kwargs: queued.append(dict(kwargs)),
+        apply_repairs_worker=lambda path, repairs: events.append(("media", path, dict(repairs))) or (
+            path, True, list(repairs)),
+        update_cache_entry_after_repairs=lambda path, entry, repairs: {**entry, **repairs, "path": str(path)},
+        build_affected_album_dicts=lambda *_args, **_kwargs: events.append(("albums",)) or [],
+        load_separate_release_keys=lambda _config: set(),
+        normalize_exception_value=lambda value: str(value or "").strip(),
+        append_log_history=lambda *_args, **_kwargs: None,
+        log_app_event=lambda *_args, **_kwargs: None,
+        structural_edit_fields={"album"},
+        edit_write_workers=1,
+        save_track_exception_override=lambda *_args: None,
+        prepare_tag_edit_intent=lambda *, changes: events.append(("prepared", changes)) or "intent-1",
+        mark_tag_edit_files_verified=lambda intent_id: events.append(("verified",)),
+        **({"album_rating_writer": writer} if writer is not None else {}),
+    )
+    return track_path, result, events, queued
+
+
+@pytest.mark.parametrize("cached", [True, False], ids=["cached", "not-in-the-request-cache"])
+@pytest.mark.parametrize(("typed", "written"), [("8", 8), ("", None)], ids=["set", "cleared"])
+def test_a_save_changing_only_the_album_rating_writes_the_app_rating_and_touches_no_file(config, typed, written,
+                                                                                        cached):
+    writer = _RatingWriter()
+
+    path, result, events, queued = _album_rating_save(config, {"album_rating": typed}, writer=writer, cached=cached)
+
+    assert writer.written == [{path: written}]
+    assert events == [], "a rating-only save read albums, journaled or wrote a file"
+    assert result["skipped_files"] == []
+    assert queued == [], "a rating-only save made a save task"
+    assert result["ok"] is True and result["save_task_id"] == ""
+    assert result["committed_values"] == {path: {"album_rating": typed}}
+
+
+def test_a_save_with_other_fields_hands_the_rating_to_the_save_task_and_never_to_a_file(config):
+    writer = _RatingWriter()
+
+    path, result, events, queued = _album_rating_save(config, {"album_rating": "8", "title": "New Song"},
+                                                      writer=writer)
+
+    assert result["ok"] is True
+    assert [event[2] for event in events if event[0] == "media"] == [{"title": "New Song"}]
+    prepared = [event[1] for event in events if event[0] == "prepared"]
+    assert prepared and all("album_rating" not in change["requested_values"] for change in prepared[0])
+    assert writer.written == [], "the rating was written before the save's own transaction"
+    assert queued[0]["album_ratings"] == {"account_id": 3, "ratings": {path: 8}}
+
+
+@pytest.mark.parametrize("typed", ["11", "0", "eight", "7.5"])
+def test_an_album_rating_outside_one_to_ten_is_refused_and_nothing_is_written(config, typed):
+    writer = _RatingWriter()
+
+    _path, result, events, queued = _album_rating_save(config, {"album_rating": typed}, writer=writer)
+
+    assert result[1] == 400 and "rating" in result[0]["error"].lower()
+    assert (writer.written, events, queued) == ([], [], [])
+
+
+def test_an_album_rating_without_an_account_is_refused(config):
+    _path, result, events, queued = _album_rating_save(config, {"album_rating": "8"})
+
+    assert result[1] == 403
+    assert (events, queued) == ([], [])
+
+
+def test_a_rating_that_cannot_be_saved_fails_readably(config):
+    class Failing(_RatingWriter):
+        def write(self, ratings, connection=None):
+            raise RuntimeError("database unavailable")
+
+    _path, result, events, queued = _album_rating_save(config, {"album_rating": "8"}, writer=Failing())
+
+    assert result[1] == 500 and result[0] == {"ok": False, "error": "The album rating could not be saved. Try again."}
+    assert (events, queued) == ([], [])
+
+
+def _approved_edit(config, tmp_path, monkeypatch, *, meanwhile, before_write=None):
+    """Two songs' titles saved over what the library read of them; ``meanwhile`` says what each real file holds now."""
+    from mutagen.id3 import ID3, TIT2
+
+    paths = [str(tmp_path / f"0{number} song.mp3") for number in (1, 2)]
+    for path in paths:
+        tags = ID3()
+        tags.add(TIT2(encoding=3, text="Harbour Glass"))
+        tags.save(path, padding=lambda _info: 200)
+    read = {path: {"path": path, "title": "Harbour Glass", "album": "Album", "album_artist": "Artist", "artist": "Artist",
+                   "size": Path(path).stat().st_size, "mtime": Path(path).stat().st_mtime} for path in paths}
+    for path, title in meanwhile(paths).items():
+        found = Path(path).stat()
+        tags = ID3(path)
+        tags["TIT2"].text = [title]
+        tags.save(path, padding=lambda info: info.padding)
+        os.utime(path, ns=(found.st_atime_ns, found.st_mtime_ns))
+        assert Path(path).stat().st_size == found.st_size, "neither its size nor its time tells of the change"
+
+    def titles():
+        return [str(ID3(path)["TIT2"].text[0]) for path in paths]
+
+    monkeypatch.setattr("music_app.services.metadata.read_metadata_for_file",
+                        lambda path: {"title": str(ID3(str(path))["TIT2"].text[0]), "size": path.stat().st_size,
+                                      "mtime": path.stat().st_mtime})
+    asked_again, history = [], []
+
+    @contextmanager
+    def verified_media_write(path):
+        if before_write is not None:
+            before_write(path)
+        yield
+
+    def apply_repairs(path, repairs):
+        tags = ID3(path)
+        tags["TIT2"].text = [repairs["title"]]
+        tags.save(path)
+        return path, True, list(repairs)
+
+    result = handle_edit_tags_request(
+        structural_tag_edit_reservation=SimpleNamespace(
+            stored_identity=lambda _path: None, read_again=lambda path, *, by_its_tags=False: asked_again.append((path, by_its_tags)), songs_checked=lambda _checked: None,
+            verified_media_write=verified_media_write, release=lambda: None),
+        album={"name": "Album", "album_artist": "Artist", "tracks": [{"path": path} for path in paths]},
+        updates={path: {"title": "Harbor Glass"} for path in paths}, requested_track_paths=set(paths), config=config,
+        logger=_logger_stub(), get_state=lambda: {"file_cache": read}, create_save_task=lambda _kind: "save-1",
+        queue_finalize_save_task=lambda **_kwargs: None, apply_repairs_worker=apply_repairs,
+        update_cache_entry_after_repairs=lambda path, entry, repairs: {**entry, **repairs},
+        build_affected_album_dicts=lambda *_args, **_kwargs: [], load_separate_release_keys=lambda _config: set(),
+        normalize_exception_value=str, append_log_history=lambda _config, entry: history.append(entry),
+        log_app_event=lambda *_args, **_kwargs: None, structural_edit_fields=set(), edit_write_workers=1,
+        save_track_exception_override=lambda *_args: "", approved_over=read)
+    return result, paths, titles(), asked_again, history
+
+
+def test_a_tag_another_program_changed_is_not_written_over_though_the_files_size_and_time_say_nothing(
+        config, tmp_path, monkeypatch):
+    result, paths, titles, asked_again, history = _approved_edit(
+        config, tmp_path, monkeypatch, meanwhile=lambda paths: {paths[1]: "Harbour Glass (Live)"})
+
+    assert titles == ["Harbour Glass", "Harbour Glass (Live)"], "nothing of the save is written"
+    payload, status = result
+    assert (status, payload["code"], payload["changed_files"]) == (409, "tags_changed", [paths[1]])
+    assert payload["error"] == "02 song.mp3 is no longer the file the library read, so nothing of this album was written."
+    assert asked_again == [(paths[1], True)] and len(history) == 1
+
+
+def test_a_file_changed_between_the_check_and_its_own_write_is_left_alone(config, tmp_path, monkeypatch):
+    from mutagen.id3 import ID3
+
+    def meanwhile(path):
+        if path.endswith("02 song.mp3"):
+            tags = ID3(path)
+            tags["TIT2"].text = ["Harbour Glass (Live)"]
+            tags.save(path)
+            os.utime(path, (1_000_000, 1_000_000))
+
+    result, paths, titles, _asked_again, _history = _approved_edit(
+        config, tmp_path, monkeypatch, meanwhile=lambda _paths: {}, before_write=meanwhile)
+
+    assert titles == ["Harbor Glass", "Harbour Glass (Live)"]
+    assert [track["path"] for track in result["unsaved_tracks"]] == [paths[1]]
+
+
+def test_files_that_hold_what_the_library_read_or_already_the_new_value_are_written(config, tmp_path, monkeypatch):
+    result, _paths, titles, asked_again, _history = _approved_edit(
+        config, tmp_path, monkeypatch, meanwhile=lambda paths: {paths[0]: "Harbor Glass"})
+
+    assert result["ok"] is True and titles == ["Harbor Glass"] * 2 and asked_again == []

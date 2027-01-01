@@ -44,6 +44,8 @@
   const MAX_PAGES = 4;
   const MAX_COVER_BYTES = 200 * 1024 * 1024;
   const KEPT_COVER_PREFIX = '/__album-haven-cover/';
+  // How a kept cover's key ends at the page's display size (DISPLAY_COVER_MAX_SIZE).
+  const DISPLAY_COVER_KEY_END = '/480';
   const MAX_COVER_FILLS = 120;
   const KEEP_WAIT_MS = 200;
   // The one threshold for no answer (owner, 2026-12-06), shared with the page
@@ -67,6 +69,12 @@
   const COPY_MARKER = '<meta name="album-haven-app-copy" content="cache"';
   // The page's Offline line as its template writes it, hidden.
   const HIDDEN_OFFLINE_LINE = /(<[^>]*\bid="app-copy-offline-notice"[^>]*?)\s+hidden(?=[\s>])/;
+  // The page's own app-copy.js as its template loads it, and text no inline script may hold.
+  const CLIENT_TAG = /<script src="(\/static\/js\/app-copy\.js\?v=[^"]+)" defer><\/script>/;
+  const CLIENT_PATH = '/static/js/app-copy.js';
+  // On a kept page: its app-copy.js is inside it, or was not kept, so an ordinary start shows it as stored.
+  const CLIENT_SETTLED_HEADER = 'X-Album-Haven-App-Copy-Client';
+  const ENDS_INLINE_SCRIPT = /<\/script|<!--/i;
   const SIGN_IN_PAGES = /^\/(?:login|accept-invitation|password-reset|password-recovery)(?:\/|$)/;
   const SIGN_IN_POSTS = new Set(['/login', '/logout']);
   // Library data the page reads: kept as answered, so views already seen open again offline.
@@ -102,7 +110,7 @@
     'gallery_cursor', 'gallery_anchor_artist', 'gallery_page_direction', 'gallery_page_size', 'omit_sidebar',
     'payload_tier', 'all_artists',
   ];
-  const ARTIST_VIEW_PARAMS = ['artist', 'family_display'];
+  const ARTIST_VIEW_PARAMS = ['artist', 'family_display', 'family_albums'];
   // An artist view narrowed further than the artist (a search or a filter) is never made up.
   const NARROWING_PARAMS = ['q', 'related_artist', 'primary_filter', 'genre', 'mood', 'style', 'duration_min', 'duration_max'];
   // A file path that escaped the server's list, alone or as a URL parameter: the answer is then not
@@ -184,8 +192,21 @@
     };
     // Raised by every forget: a page or cover fetched before it is never stored after it.
     let generation = 0;
+    // Raised by every forget and by every cover saved anew: a cover asked for before it may be the old
+    // picture, and is not kept.
+    let coverGeneration = 0;
     // When a reachability check last found the server down; 0 once the server answers one.
     let unreachableAt = 0;
+    // The server has answered a page or library data since it was last found down.
+    let answeredSince = false;
+    const heardFrom = (response) => {
+      if (!gatewayFailure(response)) answeredSince = true;
+      return response;
+    };
+    const foundUnreachable = () => {
+      unreachableAt = now();
+      answeredSince = false;
+    };
     // The Android app's tabs opened from a kept page, by client id, with the build that page loads.
     const openedFromCopy = new Map();
     // The build the server last named on its data; kept pages of another build go once (serverBuild).
@@ -249,6 +270,7 @@
 
     function forget() {
       generation += 1;
+      coverGeneration += 1;
       pendingData.clear();
       return exclusive(async () => {
         await coverQueue;
@@ -311,6 +333,48 @@
       }
     }
 
+    // [html] with the kept app-copy.js of its own build in place of that script's tag, so the page never
+    // depends on a request for it. As an inline module it runs once, in the tag's deferred place. The tag
+    // stays when the script is not kept or cannot stand inside a page.
+    async function withClient(cache, html) {
+      const tag = CLIENT_TAG.exec(html);
+      const kept = tag ? await cache.match(new URL(tag[1], origin).href).catch(() => null) : null;
+      const client = kept ? await kept.text() : '';
+      if (!client || ENDS_INLINE_SCRIPT.test(client)) return html;
+      return html.replace(tag[0], () => `<script type="module">${client}</script>`);
+    }
+
+    const putPage = (cache, key, html) => cache.put(new URL(key, origin).href, new Response(html, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8', [CLIENT_SETTLED_HEADER]: '1' },
+    }));
+
+    const settlePage = async (cache, key, page) => putPage(cache, key, await withClient(cache, await page.text()));
+
+    // The app-copy.js of build [version] was just kept: the pages of that build kept before it get it now,
+    // once per build, so showing one never costs more than reading it.
+    async function settlePages(cache, version) {
+      const { pages } = await readMeta(cache);
+      for (const key of Object.keys(pages).filter(kept => pages[kept].version === version)) {
+        const page = await cache.match(new URL(key, origin).href);
+        if (page) await settlePage(cache, key, page);
+      }
+    }
+
+    // The pages an earlier worker kept get their app-copy.js once this one has taken over, so no start has to
+    // add it. Each is read and written in a turn of its own: a page saved meanwhile is found as saved, other
+    // writes wait for one page at most, and a page that fails stays as it was. A start waits for none of it.
+    async function settleEarlierPages() {
+      const kept = await accountCache();
+      if (!kept) return;
+      for (const key of Object.keys((await readMeta(kept.cache)).pages)) {
+        await quietly(exclusive(async () => {
+          const target = await accountCache();
+          const page = await target?.cache.match(new URL(key, origin).href);
+          if (page && !page.headers.has(CLIENT_SETTLED_HEADER)) await settlePage(target.cache, key, page);
+        }));
+      }
+    }
+
     // [page.running]: the page is the one starting now, so its version's assets stay while it runs.
     // [page.beside]: Home kept beside the saved view, which stays the last view.
     // True when this page started the copy.
@@ -331,9 +395,7 @@
         started = !target;
         const cache = target ? target.cache : await caches.open(CACHE_PREFIX + account);
         const key = pageKey(url);
-        await cache.put(new URL(key, origin).href, new Response(html, {
-          headers: { 'Content-Type': 'text/html; charset=utf-8' },
-        }));
+        await putPage(cache, key, await withClient(cache, html));
         const meta = await readMeta(cache);
         const version = response.headers.get(VERSION_HEADER) || '';
         const expiresAt = Number(response.headers.get(EXPIRES_HEADER)) || undefined;
@@ -365,7 +427,7 @@
       // The copy is cloned before anyone reads the answer.
       const arrived = fetch(new Request(url.href, {
         headers: { [COPY_HEADER]: '1' }, credentials: 'same-origin', cache: 'no-store', redirect: 'manual',
-      })).then(answer => ({
+      })).then(heardFrom).then(answer => ({
         answer,
         signedOut: answer.type === 'opaqueredirect' || (answer.status >= 300 && answer.status < 400),
         copy: answer.status === 200 && answer.headers.get(COPY_HEADER)
@@ -382,7 +444,6 @@
       return arrived.then(({ answer }) => answer);
     }
 
-    // The kept copy of [url] when it may still be shown, marked as the version now running.
     // The kept copy of [url] when it may still be shown, read without changing anything; null otherwise.
     async function readCopy(url) {
       const target = await accountCache();
@@ -396,44 +457,48 @@
     // [copy] is shown: its version is now the one running. Recorded in turn with the other writes,
     // never awaited: on a busy computer that turn can take seconds.
     function shown(copy) {
-      if (copy.served !== copy.version) {
-        void quietly(exclusive(async () => {
-          const current = await readMeta(copy.cache);
-          current.served = copy.version;
-          await writeMeta(copy.cache, current);
-        }));
-      }
-      return copy.response;
+      if (copy.served === copy.version) return;
+      void quietly(exclusive(async () => {
+        const current = await readMeta(copy.cache);
+        current.served = copy.version;
+        await writeMeta(copy.cache, current);
+      }));
     }
 
     async function freshCopy(url) {
       const copy = await readCopy(url);
-      return copy ? shown(copy) : null;
+      if (!copy) return null;
+      shown(copy);
+      return keptAnswer(copy.cache, copy.response);
     }
 
     // With the server unreachable, an address never kept (an artist opened after the last save) is
     // answered at that address by Home, or the last view, kept and marked as standing in: the page
     // then shows the view asked for, named and saying why it cannot load, never another view.
-    async function standInCopy(url) {
+    async function standInCopy(url, ...attributes) {
       const target = await accountCache();
       if (!target) return null;
       const meta = await readMeta(target.cache);
       for (const key of ['/', meta.last]) {
         if (!key || key === pageKey(url) || !isFresh(meta.pages[key])) continue;
         const kept = await target.cache.match(new URL(key, origin).href);
-        if (kept) return marked(kept, 'data-view-missing');
+        if (kept) return keptAnswer(target.cache, kept, ...attributes, 'data-view-missing');
       }
       return null;
     }
 
-    // [copy] with [attribute]="1" on its copy marker, for the page to read (app-copy.js). A copy
-    // shown because the server gave no answer also arrives with its Offline line shown: app-copy.js
-    // may itself be held behind that server, and the line never waits for a script (the page's
-    // inline app-copy-offline-line.js takes it away again at the server's first answer).
-    async function marked(copy, attribute) {
-      let html = (await copy.text()).replace(COPY_MARKER, `${COPY_MARKER} ${attribute}="1"`);
-      if (attribute === 'data-unanswered') html = html.replace(HIDDEN_OFFLINE_LINE, '$1');
-      return new Response(html, { headers: copy.headers });
+    // [copy] as it is shown: as stored, or with each of [attributes]="1" on its copy marker, for the page to
+    // read (app-copy.js). A copy shown because the server gave no answer also arrives with its Offline line
+    // shown: a script still loaded by tag may be held behind that server, and the line never waits for one
+    // (the page's inline app-copy-offline-line.js takes it away again at the server's first answer). A page
+    // of an earlier worker that settleEarlierPages has not reached yet gets its app-copy.js here.
+    async function keptAnswer(cache, copy, ...attributes) {
+      const settled = copy.headers.has(CLIENT_SETTLED_HEADER);
+      if (settled && !attributes.length) return copy;
+      let html = await copy.text();
+      if (attributes.length) html = html.replace(COPY_MARKER, [COPY_MARKER, ...attributes.map(name => `${name}="1"`)].join(' '));
+      if (attributes.includes('data-unanswered')) html = html.replace(HIDDEN_OFFLINE_LINE, '$1');
+      return new Response(settled ? html : await withClient(cache, html), { headers: copy.headers });
     }
 
     // A browser waits for the server, however slow, while it can answer: a slow connection is not
@@ -448,8 +513,9 @@
       // on a busy computer reading the cache alone took seconds.
       const ready = (async () => {
         const kept = await readCopy(url);
-        const copy = kept ? kept.response : await standInCopy(url);
-        return copy ? { kept, response: await marked(copy, 'data-unanswered') } : null;
+        const response = kept ? await keptAnswer(kept.cache, kept.response, 'data-unanswered')
+          : await standInCopy(url, 'data-unanswered');
+        return response ? { kept, response } : null;
       })().catch(() => null);
       const answer = await answeredOrUnreachable(answered);
       if (answer === NO_ANSWER) {
@@ -479,7 +545,8 @@
       const copy = await readCopy(url);
       if (!copy) return pageAnswer(await fetchPage(url, { running: true }, event));
       if (event?.resultingClientId) openedFromCopy.set(event.resultingClientId, copy.version);
-      return pageAnswer(shown(copy));
+      shown(copy);
+      return pageAnswer(await keptAnswer(copy.cache, copy.response));
     }
 
     // The Android app opens a kept page at once, of the build it was kept under: after a deploy, a
@@ -534,7 +601,7 @@
         });
         const answer = await Promise.race([answered, verdict]);
         timers.forEach(clearTimeout);
-        if (answer === NO_ANSWER) unreachableAt = now();
+        if (answer === NO_ANSWER) foundUnreachable();
         if (answer !== CHECKED) return answer;
         unreachableAt = 0;
         waitMs = noAnswerMs;
@@ -551,6 +618,7 @@
         if (fetchedIn !== generation) return;
         await cache.put(request, kept);
         if (url.pathname.startsWith('/static/') && url.searchParams.has('v')) (await listedIndex())?.assets.add(url.href);
+        if (url.pathname === CLIENT_PATH) await settlePages(cache, url.searchParams.get('v'));
       }));
     }
 
@@ -584,21 +652,45 @@
       return response;
     }
 
+    // [arrived], or what [readKept] finds once it has had no answer for noAnswerMs, at once while the
+    // server is known unavailable: a page's `load` waits for its images, and a held one kept it
+    // loading for minutes. Sends no check of its own, so many covers never ask many times. The request
+    // goes on, and its answer is kept when it comes; with nothing kept it is waited for.
+    async function answeredOrKept(arrived, event, readKept) {
+      const known = unreachableAt && !answeredSince && now() - unreachableAt < UNREACHABLE_KNOWN_MS;
+      if (!known) {
+        let timer;
+        const waited = new Promise((resolve) => { timer = setTimeout(() => resolve(NO_ANSWER), noAnswerMs); });
+        try {
+          const answer = await Promise.race([arrived, waited]);
+          if (answer !== NO_ANSWER) return answer;
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      event?.waitUntil?.(quietly(arrived));
+      return (await readKept()) || arrived;
+    }
+
     // Unversioned assets (images, fonts) stay network-first; the copy only stands in when the server
-    // cannot be reached or fails at its gateway (a tunnel without its server answers 530).
+    // cannot be reached, gives no answer, or fails at its gateway (a tunnel without its server answers 530).
     async function asset(request, event) {
       const target = await accountCache();
+      const readKept = async () => (target ? await target.cache.match(request) : null);
+      const arrived = fetch(request).then((response) => {
+        if (target && response.status === 200 && !noStore(response)) keepAsset(event, target.cache, request, response.clone());
+        return response;
+      });
       let response;
       try {
-        response = await fetch(request);
+        response = await answeredOrKept(arrived, event, readKept);
       } catch (error) {
         await keptSoFar(request.url);
-        const kept = target ? await target.cache.match(request) : null;
+        const kept = await readKept();
         if (kept) return kept;
         throw error;
       }
       if (target && response.status >= 500) return (await target.cache.match(request)) || response;
-      if (target && response.status === 200 && !noStore(response)) keepAsset(event, target.cache, request, response.clone());
       return response;
     }
 
@@ -644,11 +736,20 @@
       return kept || null;
     }
 
+    // The cover under [key], or for the display size the original under the
+    // same reference: a copy may hold no other of a cover only a player has shown. A sharper size gets
+    // none: an original kept before a save would replace the newer small cover on the page.
+    async function keptCover(cache, key) {
+      const kept = await seenCover(cache, key);
+      return kept || !key.endsWith(DISPLAY_COVER_KEY_END) ? kept
+        : seenCover(cache, `${key.slice(0, -DISPLAY_COVER_KEY_END.length)}/original`);
+    }
+
     async function keepCover(key, response, fetchedIn) {
       const body = await response.arrayBuffer();
       await coverTurn(async () => {
         const target = await accountCache();
-        if (!target || fetchedIn !== generation) return;
+        if (!target || fetchedIn !== coverGeneration) return;
         const { cache } = target;
         const index = await readKeptIndex(cache);
         if (index.covers.get(key) !== body.byteLength) {
@@ -669,26 +770,49 @@
       });
     }
 
+    // Drops every size kept under [references]: a saved cover keeps its reference while its file is rewritten.
+    async function forgetCovers(references) {
+      const saved = new Set(references);
+      const isSaved = key => saved.has(key.split('/').at(-2));
+      const savedIn = generation;
+      coverGeneration += 1;
+      for (const key of unseenCovers.keys()) if (isSaved(key)) unseenCovers.delete(key);
+      await coverTurn(async () => {
+        const target = await accountCache();
+        if (!target || savedIn !== generation) return;
+        const index = await readKeptIndex(target.cache);
+        for (const [key, bytes] of index.covers) {
+          if (!isSaved(key)) continue;
+          index.covers.delete(key);
+          index.coverBytes -= bytes;
+          await target.cache.delete(key, { ignoreSearch: true });
+        }
+      });
+    }
+
     // A cover from the server, as today, kept under its reference; offline or on a gateway error,
-    // the one kept there.
+    // the one kept there; with no answer too (answeredOrKept).
     async function cover(request, event) {
       const target = await accountCache();
       const key = coverKey(request.url);
       if (!target || !key) return fetch(request);
-      const fetchedIn = generation;
+      const fetchedIn = coverGeneration;
+      const arrived = fetch(request).then((response) => {
+        if (response.status === 200 && !noStore(response)) {
+          const copy = response.clone();
+          later(event, () => keepCover(key, copy, fetchedIn));
+        }
+        return response;
+      });
       let response;
       try {
-        response = await fetch(request);
+        response = await answeredOrKept(arrived, event, () => keptCover(target.cache, key));
       } catch (error) {
-        const kept = await seenCover(target.cache, key);
+        const kept = await keptCover(target.cache, key);
         if (kept) return kept;
         throw error;
       }
-      if (response.status >= 500) return (await seenCover(target.cache, key)) || response;
-      if (response.status === 200 && !noStore(response)) {
-        const copy = response.clone();
-        later(event, () => keepCover(key, copy, fetchedIn));
-      }
+      if (response.status >= 500) return (await keptCover(target.cache, key)) || response;
       return response;
     }
 
@@ -748,7 +872,7 @@
         read += 1;
         unseenCovers.delete(key);
         if (covers.has(key)) continue;
-        const fetchedIn = generation;
+        const fetchedIn = coverGeneration;
         const response = await fetch(new Request(url, { credentials: 'same-origin' }));
         if (response.status === 200 && !noStore(response)) await keepCover(key, response, fetchedIn);
       }
@@ -778,6 +902,8 @@
     function galleryPlace(url) {
       if (url.pathname !== '/view-data' || url.searchParams.get('surface') !== 'albums') return null;
       if (url.searchParams.has('artist') || !url.searchParams.has('gallery_page_size')) return null;
+      // A series' pages follow its own order and are kept by their address alone.
+      if (url.searchParams.has('series')) return null;
       return {
         base: galleryBase(url),
         cursor: readCursor(url.searchParams.get('gallery_cursor')),
@@ -1141,7 +1267,7 @@
       headers.set(COPY_HEADER, '1');
       const fetchedIn = generation;
       // Past the browser's HTTP cache, like the page: it would store the answer with its file paths.
-      const arrived = fetch(new Request(request, { headers, cache: 'no-store' })).then((response) => {
+      const arrived = fetch(new Request(request, { headers, cache: 'no-store' })).then(heardFrom).then((response) => {
         if (response.status === 200 && response.headers.get(COPY_HEADER)) {
           const copy = response.clone();
           later(event, () => keepData(url, copy, fetchedIn, event));
@@ -1178,7 +1304,7 @@
           const checked = await Promise.race([settled, serverReachable(keptCheckMs)]);
           // A check that fails to connect is the verdict already; one with no answer yet is not.
           if (checked === 'down') {
-            unreachableAt = now();
+            foundUnreachable();
             kept.headers.set(SERVER_VERDICT_HEADER, 'unavailable');
           }
           if (checked === 'down' || checked === 'silent') return kept;
@@ -1234,9 +1360,12 @@
       await page.kept;
     }
 
-    // The page asks to keep its current view, to forget every copy, or whether a copy exists.
+    // The page asks to keep its current view, to forget every copy or the covers it saved anew, or
+    // whether a copy exists. This worker asks itself to settle the pages kept before it.
     async function message(data) {
       if (data?.type === 'forget') await forget();
+      if (data?.type === 'covers-saved') await forgetCovers(data.references);
+      if (data?.type === 'settle-pages') await settleEarlierPages();
       if (data?.type === 'save') {
         const url = new URL(String(data.url || ''), origin);
         if (url.origin === origin && isAppPage(url)) {
@@ -1295,11 +1424,14 @@
       caches: root.caches, fetch: root.fetch.bind(root), origin: root.location.origin, mode, clients: root.clients,
     });
     root.addEventListener('install', event => event.waitUntil(worker.install(event).then(() => root.skipWaiting())));
-    // After a new format, the open app pages save as their own saves do. Each is a message to this
-    // worker: activation holds every request, and a save's fills must not.
+    // After a new format, the open app pages save as their own saves do; within one, the pages kept so far
+    // are settled. Each is a message to this worker: activation holds every request, and this work must not.
     root.addEventListener('activate', event => event.waitUntil(worker.activate().then(async (replaced) => {
       await root.clients.claim();
-      if (!replaced) return;
+      if (!replaced) {
+        root.registration.active?.postMessage({ type: 'settle-pages' });
+        return;
+      }
       const open = (await root.clients.matchAll({ type: 'window' })).map(client => client.url)
         .filter(url => isAppPage(new URL(url)));
       for (const url of Array.from(new Set(open)).slice(0, MAX_PAGES)) {

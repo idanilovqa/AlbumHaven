@@ -110,6 +110,23 @@ test('song activation snapshots the filtered index before pushing detail; Back f
   assert.deepEqual(traversals, [-1]);
 });
 
+for (const [count, song, line] of [
+  [3, { artist: 'Gypsum Quay', album: 'Gypsum Evenings', year: 2004 }, 'Gypsum Quay · Gypsum Evenings · 2004 · 3 saved loops'],
+  [1, { artist: 'Gypsum Quay' }, 'Gypsum Quay · 1 saved loop'],
+]) {
+  test(`a loop song's header line separates its loop count from what stands before it: ${line}`, () => {
+    const page = { kind: 'utilities', tab: 'loops', loopSongId: '1' };
+    const loops = Array.from({ length: count }, (_value, index) => ({ id: String(index + 1), title: 'Quartz Song', ...song }));
+    const context = load('mobile-navigation.js', { state: { utility: { activeTab: 'loops', loops } } });
+    vm.runInContext('mobilePageState', context).pages = [page];
+    context.resolveMobileLoopSongGroup = () => ({ representativeLoop: loops[0], loops });
+    for (const name of ['syncMobilePageShell', 'syncMobileUtilityNavigation', 'syncMobileUtilityDetail', 'writeMobilePageHistory']) context[name] = () => {};
+    context.syncMobileUtilityContext();
+    assert.equal(page.title, 'Quartz Song');
+    assert.equal(page.subtitle, line);
+  });
+}
+
 test('the mobile index mounts no loop players, and a song detail ignores the index filter', () => {
   const loops = [1, 2, 3, 4].map(id => ({ id: String(id), song_key: 'track:1' }));
   const page = { tab: 'loops' }, group = { key: 'track:1', loops };
@@ -151,7 +168,7 @@ test('phone loop picker joins its button above the player and scrolls the active
   const trigger = { getBoundingClientRect: () => ({ top: 710, bottom: 746, height: 36, left: 298, right: 366 }) };
   let joined = false;
   const context = load('utility-loop-playback.js', { cssEscape: String, window: { innerWidth: 390, innerHeight: 844 },
-    syncTriggerAnchor: (surface, anchor) => { assert.equal(surface, menu); assert.equal(anchor, trigger); joined = true; },
+    syncTriggerAnchor: (surface, anchor, { place }) => { place(); assert.equal(surface, menu); assert.equal(anchor, trigger); joined = true; },
     document: { querySelector(selector) {
       if (selector === '.global-player') return { getBoundingClientRect: () => ({ top: 769 }) };
       if (selector === '.app-bar') return { getBoundingClientRect: () => ({ bottom: 56 }) };

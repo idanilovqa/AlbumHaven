@@ -1,8 +1,4 @@
-import { expect } from '@playwright/test';
-import { AppBar } from '../poms/appBar.js';
-import { ScanPage } from '../poms/scanPage.js';
-import { AppBarActions } from '../actions/appBarActions.js';
-import { ScanPageActions } from '../actions/scanPageActions.js';
+import { expect } from './clockExpect.js';
 
 export async function acknowledgeSavedNotification(tagEditor, expectedMessage, { timeout }) {
   await expect(tagEditor.repairAlertMessage).toHaveText(expectedMessage, { timeout });
@@ -12,74 +8,11 @@ export async function acknowledgeSavedNotification(tagEditor, expectedMessage, {
   await expect(tagEditor.repairAlert).toBeHidden({ timeout });
 }
 
-// A completed save shows a timed toast that can close at any moment, even mid-click, so it is
-// confirmed without clicking: one of the presentations recorded while it was shown must carry its
-// message and a clear on-screen placement, and it must then close on its own.
+// A completed save shows a timed toast that can close before the test reads it, so it is proven from the
+// presentations recorded on the page where it appeared: one must carry its message and have been fully on
+// screen, and it must then close on its own. It floats over the gallery there, so what lies under it is not judged.
 export async function confirmTimedSavedNotification(tagEditor, presentations, expectedMessage, { timeout }) {
   await expect.poll(() => presentations.jsonValue(), { timeout })
-    .toContainEqual({ message: expectedMessage, rendered: true, withinViewport: true, overlaps: [] });
+    .toContainEqual(expect.objectContaining({ message: expectedMessage, rendered: true, withinViewport: true }));
   await expect(tagEditor.repairAlert).toBeHidden({ timeout });
-}
-
-export async function deliverSavedNotificationThroughStatus(tagEditor, expectedMessage, {
-  timeout,
-  autoDismisses,
-  beforeNavigation,
-  presentations: prearmedPresentations = null,
-}) {
-  let scan;
-  let previous;
-  let presentations = prearmedPresentations;
-  let deliveryError;
-  let restoreRequired = false;
-  try {
-    const appBar = new AppBarActions(new AppBar(tagEditor.page));
-    scan = new ScanPageActions(new ScanPage(tagEditor.page));
-    await expect(tagEditor.overlay).toBeHidden({ timeout });
-    await expect(tagEditor.confirmOverlay).toBeHidden({ timeout });
-    await tagEditor.waitForPostSaveViewRequestFinished({ timeout });
-    previous = await tagEditor.readLibraryReturnState();
-    if (autoDismisses && !presentations) {
-      presentations = await tagEditor.recordRepairAlertPresentations({ surfaceSelector: '#library-loader' });
-    }
-    await beforeNavigation?.();
-    await appBar.openStatusMenu();
-    await scan.scanPage.openStatusPage.click();
-    restoreRequired = true;
-    await scan.waitForVisible({ timeout });
-    if (autoDismisses) {
-      await scan.waitForDedicatedPageVisible({ timeout });
-      await confirmTimedSavedNotification(tagEditor, presentations, expectedMessage, { timeout });
-    } else {
-      await scan.waitForDedicatedPageVisible({ timeout });
-      await acknowledgeSavedNotification(tagEditor, expectedMessage, { timeout });
-    }
-  } catch (error) {
-    deliveryError = error;
-  } finally {
-    if (presentations) {
-      try {
-        await tagEditor.stopRecordingRepairAlertPresentations(presentations);
-      } catch (cleanupError) {
-        deliveryError = deliveryError
-          ? new AggregateError([deliveryError, cleanupError], 'Saved notification delivery and recorder cleanup failed')
-          : cleanupError;
-      }
-    }
-  }
-  if (!restoreRequired) {
-    if (deliveryError) throw deliveryError;
-    return;
-  }
-  try {
-    await scan.clickBack();
-    await scan.waitForDedicatedPageHidden({ timeout });
-    await expect.poll(() => tagEditor.readLibraryReturnState(), { timeout }).toEqual(previous);
-  } catch (restoreError) {
-    if (deliveryError) {
-      throw new AggregateError([deliveryError, restoreError], 'Saved notification delivery and library restoration failed');
-    }
-    throw restoreError;
-  }
-  if (deliveryError) throw deliveryError;
 }

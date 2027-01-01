@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 
 from tests.e2e.support import isolatedPostgres
+from tests.py.search_doubles import explain_kept_plan
 from tests.py.test_isolated_postgres_live import _dedicated_database_urls_or_skip
 from tests.py.test_search_alias_maps_postgres import _nodes, _rows_read
 
@@ -101,9 +102,10 @@ def test_live_a_file_name_match_reads_only_matching_names_at_library_scale(monke
             def __init__(self, connection):
                 self._connection = connection
 
-            def execute(self, sql, params=None):
-                executed.append((sql, params))
-                return self._connection.execute(sql, params)
+            def execute(self, sql, params=None, **options):
+                if params is not None:
+                    executed.append((sql, params))
+                return self._connection.execute(sql, params, **options)
 
             def __getattr__(self, name):
                 return getattr(self._connection, name)
@@ -114,7 +116,7 @@ def test_live_a_file_name_match_reads_only_matching_names_at_library_scale(monke
             )
             assert len(executed) == 1, "a search reads its rows in one statement"
             sql, params = executed[0]
-            plan = connection.execute("explain (analyze, buffers, format json) " + sql, params).fetchone()["QUERY PLAN"][0]
+            plan = explain_kept_plan(connection, sql, params)
 
         assert rows is not None
         file_name_matches = _cte(plan, "file_name_matches")

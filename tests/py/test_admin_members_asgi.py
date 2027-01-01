@@ -432,7 +432,8 @@ def test_nonowner_editor_exposes_roles_and_preserves_explicit_legacy_grants(path
         assert all("disabled" in item for item in checked)
     else:
         assert {item["value"] for item in hidden} == {"library.browse.read", "library.playlists.create"}
-        assert {item["value"] for item in inputs if "disabled" in item} == {"capability.move"}
+        # A member with no role has one switch locked: Move music, which comes with the Owner role only.
+        assert [item["value"] for item in inputs if "disabled" in item] == ["capability.move"]
         assert not any("checked" in item for item in switches)
 
 

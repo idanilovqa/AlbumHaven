@@ -30,7 +30,7 @@ _PLAYER_COLUMNS = (
 )
 _STORAGE_FIELDS = (*_FIELDS, "palette_id", "panel_index", *_PLAYER_COLUMNS, "waveform_recent_colors", "compact_player_style", "docked_compact_player_behavior", "docked_compact_player_regular_style", "compact_player_motion", "floating_player_edge")
 _AGGREGATE_COLUMNS = ("revision", "interaction_overrides", "selection_accent", "player_style_override", "player_recent_sets")
-_ROW_COLUMNS = (*_STORAGE_FIELDS, *_ALBUM_PAGE_FIELDS, *_ALERT_FIELDS, *_AGGREGATE_COLUMNS, "loop_control_style", "library_source_indicators", "album_art_quality_alert", "album_track_table_edge")
+_ROW_COLUMNS = (*_STORAGE_FIELDS, *_ALBUM_PAGE_FIELDS, *_ALERT_FIELDS, *_AGGREGATE_COLUMNS, "loop_control_style", "library_source_indicators", "album_art_quality_alert", "album_track_table_edge", "excluded_transliteration_languages")
 _READ_COLUMNS = ", ".join(_ROW_COLUMNS)
 _SAVED_READ_COLUMNS = ", ".join(f"saved.{name}" for name in _ROW_COLUMNS)
 _INTERACTION_COLOR_FIELDS = (
@@ -48,6 +48,9 @@ ALBUM_PLAYING_ROW_ANIMATIONS = frozenset({"enabled", "disabled"})
 ALBUM_ART_QUALITY_ALERTS = frozenset({"enabled", "disabled"})
 # "Outline track tables" (on by default).
 ALBUM_TRACK_TABLE_EDGES = frozenset({"enabled", "disabled"})
+# D2 row 21: Settings "Exclude languages", in the order the menu lists them (0425). Cyrillic is never
+# given a Latin form, so Russian is not a choice.
+EXCLUDED_TRANSLITERATION_LANGUAGES = ("jpn", "zho", "kor", "ell", "ara", "heb", "tha", "other")
 ALERT_FAMILIES = frozenset({"ember", "signal", "quiet"})
 LOOP_CONTROL_STYLES = frozenset({"capsule", "companion"})
 APPEARANCE_DEVICE_PROFILES = ("web_desktop", "mobile", "tv")
@@ -57,9 +60,9 @@ _DEVICE_SECTION_FIELDS = {
     "player": frozenset(("player_override", "player_style_override", "compact_player_style", "docked_compact_player_behavior", "docked_compact_player_regular_style", "compact_player_motion", "floating_player_edge")),
     "interaction": frozenset(("interaction_overrides", "selection_accent", "action_button_outlines")),
     "alerts": frozenset(_ALERT_FIELDS),
-    "album": frozenset((*_ALBUM_PAGE_FIELDS, "library_source_indicators", "album_art_quality_alert", "album_track_table_edge")),
+    "album": frozenset((*_ALBUM_PAGE_FIELDS, "library_source_indicators", "album_art_quality_alert", "album_track_table_edge", "excluded_transliteration_languages")),
 }
-_DEVICE_FIELD_DEFAULTS = {"library_source_indicators": _SOURCE_INDICATOR_DEFAULTS, "album_art_quality_alert": "enabled", "album_track_table_edge": "enabled", "docked_compact_player_behavior": "follow_sidebar", "docked_compact_player_regular_style": False, "compact_player_motion": "normal", "floating_player_edge": {"source": "player", "color": None}}
+_DEVICE_FIELD_DEFAULTS = {"library_source_indicators": _SOURCE_INDICATOR_DEFAULTS, "album_art_quality_alert": "enabled", "album_track_table_edge": "enabled", "excluded_transliteration_languages": [], "docked_compact_player_behavior": "follow_sidebar", "docked_compact_player_regular_style": False, "compact_player_motion": "normal", "floating_player_edge": {"source": "player", "color": None}}
 
 
 class AppearanceLoopStyleForbidden(PermissionError):
@@ -290,6 +293,14 @@ def _source_indicators(value: object) -> dict[str, bool]:
     return dict(value)
 
 
+def _excluded_transliteration_languages(value: object) -> list[str]:
+    """A list of the closed choices, kept in the menu's order, each once."""
+    if not isinstance(value, (list, tuple)) or any(language not in EXCLUDED_TRANSLITERATION_LANGUAGES
+                                                   for language in value):
+        raise ValueError("Unknown excluded transliteration language.")
+    return [language for language in EXCLUDED_TRANSLITERATION_LANGUAGES if language in value]
+
+
 def normalize_appearance_preferences(payload: object) -> dict[str, object]:
     """Preserve optional-field omission for older preference writers."""
     if not isinstance(payload, Mapping):
@@ -304,6 +315,9 @@ def normalize_appearance_preferences(payload: object) -> dict[str, object]:
     if "album_track_table_edge" in writable:
         optional["album_track_table_edge"] = _closed_choice(
             writable.pop("album_track_table_edge"), ALBUM_TRACK_TABLE_EDGES, "Unknown track table outline choice.")
+    if "excluded_transliteration_languages" in writable:
+        optional["excluded_transliteration_languages"] = _excluded_transliteration_languages(
+            writable.pop("excluded_transliteration_languages"))
     if "loop_control_style" in writable:
         optional["loop_control_style"] = _closed_choice(
             writable.pop("loop_control_style"), LOOP_CONTROL_STYLES, "Unknown loop control style.")
@@ -446,6 +460,7 @@ def expand_appearance_preferences(payload: object) -> dict[str, object]:
                 "album_details_layout": "classic_bar", "album_playing_row_animation": "enabled",
                 "alert_family": "ember", "loop_control_style": "capsule",
                 "library_source_indicators": dict(_SOURCE_INDICATOR_DEFAULTS), "album_art_quality_alert": "enabled", "album_track_table_edge": "enabled",
+                "excluded_transliteration_languages": [],
                 **normalized, "waveform_recent_colors": history, "revision": revision, **aggregate,
                 "player_recent_sets": recent_sets}
     history = _recent_colors(writable.pop("waveform_recent_colors", []))
@@ -456,6 +471,7 @@ def expand_appearance_preferences(payload: object) -> dict[str, object]:
             "album_details_layout": "classic_bar", "album_playing_row_animation": "enabled",
             "alert_family": "ember", "loop_control_style": "capsule",
             "library_source_indicators": dict(_SOURCE_INDICATOR_DEFAULTS), "album_art_quality_alert": "enabled", "album_track_table_edge": "enabled",
+                "excluded_transliteration_languages": [],
             **normalized, "waveform_recent_colors": history}
 
 
@@ -531,6 +547,7 @@ def _preferences(row: object) -> dict[str, object]:
             "library_source_indicators": values.get("library_source_indicators", _SOURCE_INDICATOR_DEFAULTS),
             "album_art_quality_alert": values.get("album_art_quality_alert", "enabled"),
             "album_track_table_edge": values.get("album_track_table_edge", "enabled"),
+            "excluded_transliteration_languages": values.get("excluded_transliteration_languages") or [],
             **{name: values.get(name) for name in _AGGREGATE_COLUMNS},
         })
     return expand_appearance_preferences({
@@ -547,6 +564,7 @@ def _preferences(row: object) -> dict[str, object]:
         "library_source_indicators": values.get("library_source_indicators", _SOURCE_INDICATOR_DEFAULTS),
             "album_art_quality_alert": values.get("album_art_quality_alert", "enabled"),
             "album_track_table_edge": values.get("album_track_table_edge", "enabled"),
+        "excluded_transliteration_languages": values.get("excluded_transliteration_languages") or [],
     })
 
 def _device_profile_preferences(row: object) -> dict[str, object]:
@@ -671,7 +689,7 @@ class PostgresAppearancePreferencesRepository:
         for profile in ("mobile", "tv"):
             raw_profile = device_profiles.get(profile, {}) if isinstance(device_profiles, Mapping) else {}
             raw_album = raw_profile.get("sections", raw_profile).get("album", {})
-            for field in ("library_source_indicators", "album_art_quality_alert", "album_track_table_edge"):
+            for field in ("library_source_indicators", "album_art_quality_alert", "album_track_table_edge", "excluded_transliteration_languages"):
                 if raw_album.get("mode") == "custom" and field not in raw_album.get("values", {}):
                     path = "{" + f"{profile},sections,album,values,{field}" + "}"
                     profile_update = (
@@ -692,7 +710,8 @@ class PostgresAppearancePreferencesRepository:
                           %s::text album_playing_row_animation, %s::text alert_family,
                           %s::text player_background, %s::text player_fill, %s::text player_edge,
                           %s::text loop_control_style, %s::boolean allow_loop_control_style,
-                          %s::jsonb library_source_indicators, %s::text album_art_quality_alert, %s::text album_track_table_edge
+                          %s::jsonb library_source_indicators, %s::text album_art_quality_alert, %s::text album_track_table_edge,
+                          %s::text[] excluded_transliteration_languages
                  ), updated as (
                    update app.user_appearance_preferences as saved
                       set main_surface_color = incoming.main_surface_color,
@@ -718,6 +737,7 @@ class PostgresAppearancePreferencesRepository:
                           library_source_indicators = coalesce(incoming.library_source_indicators, saved.library_source_indicators),
                           album_art_quality_alert = coalesce(incoming.album_art_quality_alert, saved.album_art_quality_alert),
                           album_track_table_edge = coalesce(incoming.album_track_table_edge, saved.album_track_table_edge),
+                          excluded_transliteration_languages = coalesce(incoming.excluded_transliteration_languages, saved.excluded_transliteration_languages),
                           action_button_outlines = incoming.outlines,
                           device_section_profiles = {profile_update},
                           revision = saved.revision + 1, updated_at = now()
@@ -739,7 +759,7 @@ class PostgresAppearancePreferencesRepository:
                       player_style_override, player_recent_sets, waveform_recent_colors,
                        revision, compact_player_style, docked_compact_player_behavior, docked_compact_player_regular_style, compact_player_motion, floating_player_edge, album_details_layout, album_playing_row_animation,
                       alert_family, player_background_color, player_waveform_fill_color,
-                      player_waveform_edge_color, loop_control_style, action_button_outlines, device_section_profiles, library_source_indicators, album_art_quality_alert, album_track_table_edge)
+                      player_waveform_edge_color, loop_control_style, action_button_outlines, device_section_profiles, library_source_indicators, album_art_quality_alert, album_track_table_edge, excluded_transliteration_languages)
                    select account_id, 'desktop', main_surface_color, panel_background_color,
                           palette_id, panel_index, interaction_overrides, selection_accent,
                           player_style_override, app.merge_player_recent_sets('[]'::jsonb, applied_player_set),
@@ -750,7 +770,8 @@ class PostgresAppearancePreferencesRepository:
                           alert_family, player_background, player_fill, player_edge,
                           coalesce(loop_control_style, 'capsule'), outlines, profiles,
                           coalesce(library_source_indicators, '{{"card_colors":false,"hover_outline_colors":true,"icons":true}}'::jsonb),
-                          coalesce(album_art_quality_alert, 'enabled'), coalesce(album_track_table_edge, 'enabled')
+                          coalesce(album_art_quality_alert, 'enabled'), coalesce(album_track_table_edge, 'enabled'),
+                          coalesce(excluded_transliteration_languages, '{{}}'::text[])
                      from incoming where expected_revision = 0
                        and (loop_control_style is null or loop_control_style = 'capsule' or allow_loop_control_style)
                        and (allow_loop_control_style or (
@@ -774,6 +795,7 @@ class PostgresAppearancePreferencesRepository:
             *((colors["player_override"] or {}).get(field) for field in _PLAYER_FIELDS),
             colors.get("loop_control_style"), allow_loop_control_style is True,
             _jsonb(colors.get("library_source_indicators")), colors.get("album_art_quality_alert"), colors.get("album_track_table_edge"),
+            colors.get("excluded_transliteration_languages"),
         )
         with self._connection() as connection:
             row = connection.execute(sql, params).fetchone()
@@ -833,7 +855,8 @@ class PostgresAppearancePreferencesRepository:
                             %s::text alert_family,
                             %s::text player_background, %s::text player_fill, %s::text player_edge,
                           %s::text loop_control_style, %s::boolean allow_loop_control_style,
-                          %s::jsonb library_source_indicators, %s::text album_art_quality_alert, %s::text album_track_table_edge
+                          %s::jsonb library_source_indicators, %s::text album_art_quality_alert, %s::text album_track_table_edge,
+                          %s::text[] excluded_transliteration_languages
                    ), updated as (
                      update app.user_appearance_preferences as saved
                         set main_surface_color = incoming.main_surface_color,
@@ -862,6 +885,7 @@ class PostgresAppearancePreferencesRepository:
                           library_source_indicators = coalesce(incoming.library_source_indicators, saved.library_source_indicators),
                           album_art_quality_alert = coalesce(incoming.album_art_quality_alert, saved.album_art_quality_alert),
                           album_track_table_edge = coalesce(incoming.album_track_table_edge, saved.album_track_table_edge),
+                          excluded_transliteration_languages = coalesce(incoming.excluded_transliteration_languages, saved.excluded_transliteration_languages),
                             revision = saved.revision + 1,
                             updated_at = now()
                        from incoming
@@ -878,7 +902,7 @@ class PostgresAppearancePreferencesRepository:
                       palette_id, panel_index, interaction_overrides, selection_accent,
                       player_style_override, player_recent_sets, waveform_recent_colors,
                        revision, compact_player_style, docked_compact_player_behavior, docked_compact_player_regular_style, compact_player_motion, floating_player_edge, album_details_layout, album_playing_row_animation,
-                      alert_family, player_background_color, player_waveform_fill_color, player_waveform_edge_color, loop_control_style, library_source_indicators, album_art_quality_alert, album_track_table_edge)
+                      alert_family, player_background_color, player_waveform_fill_color, player_waveform_edge_color, loop_control_style, library_source_indicators, album_art_quality_alert, album_track_table_edge, excluded_transliteration_languages)
                    select account_id, client_profile, main_surface_color, panel_background_color,
                           palette_id, panel_index, interaction_overrides, selection_accent,
                           player_style_override,
@@ -890,7 +914,8 @@ class PostgresAppearancePreferencesRepository:
                           album_details_layout, album_playing_row_animation, alert_family,
                           player_background, player_fill, player_edge, coalesce(loop_control_style, 'capsule'),
                           coalesce(library_source_indicators, '{{"card_colors":false,"hover_outline_colors":true,"icons":true}}'::jsonb),
-                          coalesce(album_art_quality_alert, 'enabled'), coalesce(album_track_table_edge, 'enabled')
+                          coalesce(album_art_quality_alert, 'enabled'), coalesce(album_track_table_edge, 'enabled'),
+                          coalesce(excluded_transliteration_languages, '{{}}'::text[])
                      from incoming where expected_revision = 0
                        and (loop_control_style is null or loop_control_style = 'capsule'
                             or allow_loop_control_style)
@@ -911,6 +936,7 @@ class PostgresAppearancePreferencesRepository:
                 *((colors["player_override"] or {}).get(field) for field in _PLAYER_FIELDS),
                 colors.get("loop_control_style"), allow_loop_control_style is True,
                 _jsonb(colors.get("library_source_indicators")), colors.get("album_art_quality_alert"), colors.get("album_track_table_edge"),
+                colors.get("excluded_transliteration_languages"),
             )
             with self._connection() as connection:
                 row = connection.execute(sql, params).fetchone()
@@ -936,7 +962,7 @@ class PostgresAppearancePreferencesRepository:
             style_column = ", compact_player_style" if "compact_player_style" in colors else ""
             style_value = ", %s::text" if "compact_player_style" in colors else ""
             style_update = "compact_player_style = excluded.compact_player_style," if "compact_player_style" in colors else ""
-            for name, cast in (("docked_compact_player_regular_style", "boolean"), ("compact_player_motion", "text"), ("floating_player_edge", "jsonb"), ("library_source_indicators", "jsonb"), ("album_art_quality_alert", "text"), ("album_track_table_edge", "text")):
+            for name, cast in (("docked_compact_player_regular_style", "boolean"), ("compact_player_motion", "text"), ("floating_player_edge", "jsonb"), ("library_source_indicators", "jsonb"), ("album_art_quality_alert", "text"), ("album_track_table_edge", "text"), ("excluded_transliteration_languages", "text[]")):
                 if name in colors:
                     style_column += f", {name}"
                     style_value += f", %s::{cast}"
@@ -974,6 +1000,8 @@ class PostgresAppearancePreferencesRepository:
                 params += (colors["album_art_quality_alert"],)
             if "album_track_table_edge" in colors:
                 params += (colors["album_track_table_edge"],)
+            if "excluded_transliteration_languages" in colors:
+                params += (colors["excluded_transliteration_languages"],)
         else:
             player = colors["player_override"] or dict.fromkeys(_PLAYER_FIELDS)
             sql = f"""with incoming as (
@@ -986,10 +1014,11 @@ class PostgresAppearancePreferencesRepository:
                              %s::boolean as docked_compact_player_regular_style,
                              %s::text as compact_player_motion, %s::jsonb as floating_player_edge,
                             %s::text as album_details_layout, %s::text as album_playing_row_animation,
-                            %s::text as alert_family, %s::jsonb as library_source_indicators, %s::text as album_art_quality_alert, %s::text as album_track_table_edge
+                            %s::text as alert_family, %s::jsonb as library_source_indicators, %s::text as album_art_quality_alert, %s::text as album_track_table_edge,
+                            %s::text[] as excluded_transliteration_languages
                    )
                    insert into app.user_appearance_preferences as saved
-                     (account_id, client_profile, {", ".join(_STORAGE_FIELDS)}, album_details_layout, album_playing_row_animation, alert_family, library_source_indicators, album_art_quality_alert, album_track_table_edge, revision)
+                     (account_id, client_profile, {", ".join(_STORAGE_FIELDS)}, album_details_layout, album_playing_row_animation, alert_family, library_source_indicators, album_art_quality_alert, album_track_table_edge, excluded_transliteration_languages, revision)
                    select account_id, client_profile, main_surface_color, panel_background_color, palette_id, panel_index,
                           player_background_color, player_waveform_fill_color, player_waveform_edge_color,
                           app.merge_waveform_recent_colors(updates || array[player_waveform_fill_color, player_waveform_edge_color]),
@@ -998,7 +1027,8 @@ class PostgresAppearancePreferencesRepository:
                        coalesce(compact_player_motion, 'normal'), coalesce(floating_player_edge, '{{"source":"player","color":null}}'::jsonb), coalesce(album_details_layout, 'classic_bar'),
                           coalesce(album_playing_row_animation, 'enabled'), coalesce(alert_family, 'ember'),
                           coalesce(library_source_indicators, '{{"card_colors":false,"hover_outline_colors":true,"icons":true}}'::jsonb),
-                          coalesce(album_art_quality_alert, 'enabled'), coalesce(album_track_table_edge, 'enabled'), 1
+                          coalesce(album_art_quality_alert, 'enabled'), coalesce(album_track_table_edge, 'enabled'),
+                          coalesce(excluded_transliteration_languages, '{{}}'::text[]), 1
                      from incoming where true
                    on conflict (account_id, client_profile) do update
                      set main_surface_color = excluded.main_surface_color,
@@ -1019,6 +1049,7 @@ class PostgresAppearancePreferencesRepository:
                          library_source_indicators = coalesce((select library_source_indicators from incoming), saved.library_source_indicators),
                          album_art_quality_alert = coalesce((select album_art_quality_alert from incoming), saved.album_art_quality_alert),
                          album_track_table_edge = coalesce((select album_track_table_edge from incoming), saved.album_track_table_edge),
+                         excluded_transliteration_languages = coalesce((select excluded_transliteration_languages from incoming), saved.excluded_transliteration_languages),
                          revision = saved.revision + 1,
                          waveform_recent_colors = app.merge_waveform_recent_colors(
                            (select updates from incoming)
@@ -1040,7 +1071,8 @@ class PostgresAppearancePreferencesRepository:
                       colors["palette_id"], colors["panel_index"],
                       player["background"], player["fill"], player["edge"], updates,
                        colors.get("compact_player_style"), colors.get("docked_compact_player_behavior"), colors.get("docked_compact_player_regular_style"), colors.get("compact_player_motion"), _jsonb(colors.get("floating_player_edge")), colors.get("album_details_layout"),
-                      colors.get("album_playing_row_animation"), colors.get("alert_family"), _jsonb(colors.get("library_source_indicators")), colors.get("album_art_quality_alert"), colors.get("album_track_table_edge"))
+                      colors.get("album_playing_row_animation"), colors.get("alert_family"), _jsonb(colors.get("library_source_indicators")), colors.get("album_art_quality_alert"), colors.get("album_track_table_edge"),
+                      colors.get("excluded_transliteration_languages"))
         with self._connection() as connection:
             row = connection.execute(sql, params).fetchone()
             if row is None:

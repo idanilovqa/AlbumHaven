@@ -27,7 +27,7 @@ class PlaybackRestoreStoreTest {
         ),
         QueueItem(
             "opaque-ref-secret-b", "Signal B", "Android Acceptance", "Playback Ownership", null, 120_000,
-            trackNumber = "2", listenKey = "lk-b", queueGroup = 1,
+            trackNumber = "2", listenKey = "lk-b", queueGroup = 1, displayArtist = "Quillmere Duo",
         ),
     )
 
@@ -51,13 +51,23 @@ class PlaybackRestoreStoreTest {
                 origin, TEST_CLIENT_ID, 6, 1, 42_000,
                 listOf(
                     RestorableItem("Signal A", "Android Acceptance", "Playback Ownership", "/playback/artwork/rt1.a", 180_000, "1", "lk-a", 0, "rt1.a", "1999"),
-                    RestorableItem("Signal B", "Android Acceptance", "Playback Ownership", null, 120_000, "2", "lk-b", 1, null),
+                    RestorableItem("Signal B", "Android Acceptance", "Playback Ownership", null, 120_000, "2", "lk-b", 1, null, displayArtist = "Quillmere Duo"),
                 ),
             ),
             loaded,
         )
         assertFalse(loaded!!.resumable)
         assertTrue(loaded.copy(currentIndex = 0).resumable)
+    }
+
+    /** A queue saved before the shown artist existed still loads, naming the tag. */
+    @Test
+    fun aQueueSavedWithoutTheShownArtistStillLoads() {
+        store.save(snapshot(), origin)
+        val older = JSONObject(storage.value!!).apply { getJSONArray("items").getJSONObject(1).remove("displayArtist") }
+        storage.value = older.toString()
+        assertEquals("", store.load(origin)!!.items[1].displayArtist)
+        assertFalse("only a shown name that differs is kept", JSONObject(storage.value!!).getJSONArray("items").getJSONObject(0).has("displayArtist"))
     }
 
     @Test
@@ -92,6 +102,7 @@ class PlaybackRestoreStoreTest {
             JSONObject(valid.toString()).apply { getJSONArray("items").getJSONObject(0).put("artworkUrl", "/cover?path=C:/Music") },
             JSONObject(valid.toString()).apply { getJSONArray("items").getJSONObject(0).put("path", "C:/Music/a.flac") },
             JSONObject(valid.toString()).apply { getJSONArray("items").getJSONObject(1).put("title", "a\u0000b") },
+            JSONObject(valid.toString()).apply { getJSONArray("items").getJSONObject(1).put("displayArtist", 5) },
         )
         tampered.forEach { json ->
             storage.value = json.toString()

@@ -14,6 +14,18 @@ display: block;
 fill: currentColor;
 stroke: none;
 }
+/* The one chosen among several, such as the resource an album's tags come from. */
+.ui-icon--chosen {
+flex: 0 0 auto;
+width: 16px;
+height: 16px;
+fill: none;
+stroke: currentColor;
+stroke-width: 2.6;
+stroke-linecap: round;
+stroke-linejoin: round;
+color: var(--accent, #60a5fa);
+}
 .ui-button {
 display: inline-flex;
 align-items: center;
@@ -65,6 +77,7 @@ font-weight: 700;
 border-color: color-mix(in srgb, var(--appearance-error, #ef5350) 80%, white);
 background: color-mix(in srgb, var(--appearance-error, #ef5350) 88%, white);
 color: #fff;
+box-shadow: 0 0 12px color-mix(in srgb, var(--appearance-error, #ef5350) 45%, transparent);
 }
 .ui-button--destructive:focus-visible {
 outline-color: color-mix(in srgb, var(--appearance-error, #ef5350) 72%, white);
@@ -73,6 +86,13 @@ outline-color: color-mix(in srgb, var(--appearance-error, #ef5350) 72%, white);
 border-color: var(--appearance-line, var(--border));
 background: var(--appearance-neutral-button-background, var(--appearance-control, var(--panel)));
 color: var(--appearance-ink, var(--text));
+}
+/* Half-hollow: the middle choice between a quiet and a primary action. */
+:root .ui-button.ui-button--tonal {
+border-color: color-mix(in srgb, var(--appearance-primary-button, var(--accent)) 60%, var(--appearance-line, var(--border)));
+background: color-mix(in srgb, var(--appearance-primary-button, var(--accent)) 18%, transparent);
+color: var(--appearance-ink, var(--text));
+font-weight: 600;
 }
 :root .ui-button.ui-button--quiet {
 border-color: var(--appearance-line, var(--border));
@@ -88,10 +108,14 @@ background: var(--appearance-item-action-hover-background, var(--appearance-hove
 border-color: color-mix(in srgb, var(--appearance-primary-button, var(--accent)) 80%, white);
 background: color-mix(in srgb, var(--appearance-primary-button, var(--accent)) 88%, white);
 color: var(--appearance-primary-button-ink, #fff);
+/* A solid action keeps its own colour under the pointer and glows a little: never the neutral hover fill. */
+box-shadow: 0 0 12px color-mix(in srgb, var(--appearance-primary-button, var(--accent)) 45%, transparent);
 }
 .ui-button:active:not(:disabled):not([aria-disabled='true']) {
 background: var(--appearance-item-action-pressed, var(--appearance-item-action-hover-background, var(--appearance-hover, #293a50)));
 }
+.ui-button--primary:active:not(:disabled):not([aria-disabled='true']) { background: color-mix(in srgb, var(--appearance-primary-button, var(--accent)) 86%, black); box-shadow: none; }
+.ui-button--destructive:active:not(:disabled):not([aria-disabled='true']) { background: color-mix(in srgb, var(--appearance-error, #ef5350) 86%, black); box-shadow: none; }
 .ui-button:focus-visible {
 outline-color: var(--appearance-interaction-outline, var(--appearance-accent, #72baff));
 }
@@ -116,6 +140,13 @@ cursor: pointer;
 user-select: none;
 }
 .ui-filter-pill__label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Lines under the label, in full: the pill grows instead of cutting them. */
+.ui-filter-pill__text { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; }
+.ui-filter-pill__detail { min-width: 0; overflow-wrap: anywhere; color: var(--muted); font-size: .72rem; font-weight: 400; line-height: 1.3; }
+/* One line each, cut with an ellipsis: the pill keeps its size. */
+.ui-filter-pill--clipped :is(.ui-filter-pill__label, .ui-filter-pill__detail) { overflow: hidden; overflow-wrap: normal; text-overflow: ellipsis; white-space: nowrap; }
+/* Listed beside the pills but not selectable. */
+.ui-filter-pill--static { gap: 10px; cursor: default; user-select: text; }
 
 /* Shared app-bar-style specialization for compact icon actions. */
 .action-button {
@@ -339,7 +370,6 @@ font-weight: 700;
 line-height: 1.2;
 white-space: nowrap;
 }
-.ui-metadata-pill--genre { background: #11202a; border: 1px solid #4199c3; color: #8bd9ff; }
 /* Country: owner-approved violet (2026-11-07). Text contrast 9.7:1 dark, 8.5:1 light. */
 .ui-metadata-pill--country {
 --ui-metadata-pill-country-fill: #1c1730;
@@ -353,6 +383,113 @@ color: var(--ui-metadata-pill-country-ink);
 --ui-metadata-pill-country-fill: #f1ecfd;
 --ui-metadata-pill-country-ink: #4a2e99;
 }
+/* Gold: every genre pill (gallery cards and header, Artist Info, Album Details, the phone album header). Its ink
+   and border are the Hoard source gold (--library-source-hoard, the gallery card's token); outside a card the same
+   values stand in. Text contrast 7.9:1 dark, 5.3:1 light. */
+.ui-metadata-pill--gold {
+--ui-metadata-pill-gold-fill: #1f1910;
+--ui-metadata-pill-gold-ink: var(--library-source-hoard, #d5a757);
+background: var(--ui-metadata-pill-gold-fill);
+border: 1px solid var(--ui-metadata-pill-gold-ink);
+color: var(--ui-metadata-pill-gold-ink);
+}
+:root[data-appearance-mode='light'] .ui-metadata-pill--gold {
+--ui-metadata-pill-gold-fill: #f8f0e1;
+--ui-metadata-pill-gold-ink: var(--library-source-hoard, #865b13);
+}
+
+/* Compact: the denser pill of a card's genre list, denser still on a phone's narrower cards. */
+.ui-metadata-pill.ui-metadata-pill--compact { box-sizing: border-box; min-height: 17px; padding: 0 6px; font-size: .68rem; line-height: 15px; }
+@media (max-width: 900px) {
+.ui-metadata-pill.ui-metadata-pill--compact { min-height: 15px; padding: 0 5px; font-size: .62rem; line-height: 13px; }
+}
+/* The number of a card's further genres, a word space after the name; its digits are of one width, so the fit knows
+   the width of any number from one. */
+.ui-metadata-pill__count { margin-left: 4px; font-weight: 800; font-variant-numeric: tabular-nums; }
+/* Label: a pill beside the Album Details header's own labels ("Album", the edition), in their box and type size
+   (.album-details-header__release-type), its tone unchanged. */
+.ui-metadata-pill.ui-metadata-pill--label { box-sizing: border-box; min-height: 24px; padding: 2px 8px; font-size: .74rem; font-weight: 750; line-height: 18px; }
+/* Pill list: pills on one line (fitMetadataPillLists hides what does not fit). Album Details shows every one where
+   they all fit, else as many whole ones as fit, then a "…" pill (a lone first pill ellipsizes) that opens the rest
+   below in a popover anchored to that pill in the surface's own colour, over its neighbours, so the header never
+   changes size. A card's list shows whole pills with no "…" pill, the last with the number of the others; that pill
+   opens the list of all. */
+.ui-metadata-pill-list { position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
+/* A card's list takes its line's free width and fits its pills into it; a header list sits among other header
+   items at its own width. */
+.ui-metadata-pill-list[data-metadata-pill-fit="count"] { flex: 1 1 0; }
+.ui-metadata-pill-list > .ui-metadata-pill { flex: none; }
+/* Shrinks only once fitted, so the fit reads every pill's own width. */
+.ui-metadata-pill-list[data-metadata-pill-shown] > .ui-metadata-pill:first-child { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* An ellipsis draws only in a block container; a flex pill would clip the name at its border with no "…". */
+.ui-metadata-pill-list[data-metadata-pill-truncated] > .ui-metadata-pill:first-child { display: block; }
+.ui-metadata-pill-list > .ui-metadata-pill[hidden] { display: none; }
+/* A card's genre wider than the card, or a card made narrower before its next fit: the name ends in "…", its number
+   stays whole. */
+.ui-metadata-pill--shortened { max-width: 100%; }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"][data-metadata-pill-shown] > .ui-metadata-pill { flex-shrink: 1; min-width: 0; }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"] > .ui-metadata-pill > .ui-metadata-pill__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"] > .ui-metadata-pill > .ui-metadata-pill__count { flex: none; }
+/* "…" is a pill like its neighbours: their box, with three drawn dots centred in it. A typed ellipsis sat on the
+   text baseline, low in the pill, spaced by the button's own font; its text stays for assistive technology. */
+button.ui-metadata-pill.ui-metadata-pill--more { margin: 0; justify-content: center; font-family: inherit; font-size: 0; cursor: pointer; }
+button.ui-metadata-pill--more::before { content: ''; flex: none; width: 3px; height: 3px; margin: 0 5px; border-radius: 50%; background: currentColor; box-shadow: -5px 0 currentColor, 5px 0 currentColor; }
+button.ui-metadata-pill--more:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+/* A card's counted pill is a button that looks like the label it was. */
+button.ui-metadata-pill[data-metadata-pill-counted] { margin: 0; font-family: inherit; cursor: pointer; }
+button.ui-metadata-pill[data-metadata-pill-counted]:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
+.ui-metadata-pill-popover {
+position: absolute;
+top: calc(100% + 4px);
+left: 0;
+z-index: 30;
+box-sizing: border-box;
+display: flex;
+flex-wrap: wrap;
+align-content: flex-start;
+gap: 3px;
+width: max-content;
+max-width: min(320px, calc(100vw - 24px));
+max-height: 40vh;
+overflow-y: auto;
+padding: 6px;
+border: 1px solid var(--border, #2a3440);
+border-radius: 10px;
+background: var(--panel, #11161d);
+box-shadow: 0 10px 24px rgb(0 0 0 / .45);
+}
+/* The gap under an open list belongs to it, so the pointer crossing to the rest has not left the list. */
+.ui-metadata-pill-list[data-metadata-pill-open]::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 5px; }
+/* A card's list opens above its pill: nothing of the card is below it, and the card clips. */
+.ui-metadata-pill-list[data-metadata-pill-fit="count"] > .ui-metadata-pill-popover { top: auto; bottom: calc(100% + 4px); }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"][data-metadata-pill-open]::after { top: auto; bottom: 100%; }
+/* Removable: a neutral pill with an x that removes the value it names (Settings excluded languages). */
+.ui-metadata-pill--removable {
+gap: 4px;
+padding-right: 3px;
+}
+.ui-metadata-pill__remove {
+display: inline-grid;
+place-items: center;
+width: 16px;
+height: 16px;
+margin: 0;
+padding: 0;
+border: 0;
+border-radius: 999px;
+background: transparent;
+color: var(--appearance-muted, #9aa7b6);
+font: inherit;
+font-size: .8rem;
+line-height: 1;
+cursor: pointer;
+}
+.ui-metadata-pill__remove:hover,
+.ui-metadata-pill__remove:focus-visible {
+color: var(--appearance-ink, #edf4fb);
+background: var(--appearance-line, #526173);
+outline: none;
+}
 
 /* External service links: a small service icon and plain text, in one left-aligned row. */
 .ui-external-link-list { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px 16px; }
@@ -365,13 +502,25 @@ text-decoration: none;
 text-underline-offset: .2em;
 outline: none;
 }
-/* Plain text with no box in any state: an underline marks hover, a thicker one keyboard focus. */
-.ui-external-link:hover { text-decoration: underline; }
+/* Plain text with no box in any state: an underline marks hover (never on a service badge), a thicker one keyboard focus. */
+.ui-external-link:not(.ui-external-link--icon-only):hover { text-decoration: underline; }
 .ui-external-link:focus-visible { text-decoration: underline; text-decoration-thickness: 2px; }
+/* The icon-only variant has no text to underline: a line drawn under the icon is its underline, thicker on focus. */
+.ui-external-link--icon-only { padding-bottom: 3px; background: linear-gradient(currentColor, currentColor) bottom / 0 0 no-repeat; }
+.ui-external-link--icon-only:focus-visible { background-size: 100% 2px; }
 /* Each service's own full-colour favicon, as MusicBrainz shows them (see images/icons/SERVICE-FAVICONS-NOTICE.txt). */
 .ui-external-link__icon { flex: 0 0 auto; width: 16px; height: 16px; background: var(--ui-external-link-icon) center / 16px 16px no-repeat; }
+/* Large: a detail's line of searches, bigger to read and to hit. */
+.ui-external-link--large { gap: 8px; min-height: 32px; font-size: 1rem; }
+.ui-external-link--large .ui-external-link__icon { width: 20px; height: 20px; background-size: 20px 20px; }
+/* Small: beside 0.74rem text, such as Edit Tags' MusicBrainz hints. */
+.ui-external-link__icon--small { width: 14px; height: 14px; background-size: 14px 14px; }
 .ui-external-link--musicbrainz { --ui-external-link-icon: url("/static/images/icons/musicbrainz-favicon-32.png"); }
 .ui-external-link--discogs { --ui-external-link-icon: url("/static/images/icons/discogs-favicon-32.png"); }
+.ui-external-link--wikipedia { --ui-external-link-icon: url("/static/images/icons/wikipedia-favicon-32.png"); }
+/* The search engines' icons the app already shows on its cover search. */
+.ui-external-link--google { --ui-external-link-icon: url("/static/images/google.ico"); }
+.ui-external-link--yandex { --ui-external-link-icon: url("/static/images/yandex.ico"); }
 /* Discogs' black record disappears on dark surfaces, so dark themes (including the default) show it in white. */
 :root:not([data-appearance-mode='light']) .ui-external-link--discogs .ui-external-link__icon { filter: invert(1); }
 
@@ -397,8 +546,28 @@ outline-offset: -3px !important;
 :root :is(input, textarea, select):not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="button"], [type="submit"], [type="reset"], [type="image"], [type="file"], [type="hidden"]):not(.ui-input-action > input, .trigger-anchor-open > input):focus {
 outline: 1px solid var(--muted, var(--appearance-muted, #9ca3af)) !important;
 outline-offset: -1px !important;
-border-color: var(--muted, var(--appearance-muted, #9ca3af)) !important;
-box-shadow: none !important;
+border-color: var(--ui-field-edge, var(--muted, var(--appearance-muted, #9ca3af))) !important;
+box-shadow: var(--ui-field-shadow, none) !important;
+}
+
+/* A warned field pulses, focused or not. Important declarations win over animations, so the
+   animation moves registered properties that the shadow reads. */
+@property --ui-field-warning-glow-ring { syntax: '<length>'; inherits: false; initial-value: 1px; }
+@property --ui-field-warning-glow-blur { syntax: '<length>'; inherits: false; initial-value: 4px; }
+@property --ui-field-warning-glow-strength { syntax: '<percentage>'; inherits: false; initial-value: 25%; }
+.ui-field-warning-glow {
+--ui-field-edge: var(--appearance-warning, #f59e0b);
+--ui-field-shadow: 0 0 0 var(--ui-field-warning-glow-ring) color-mix(in srgb, var(--ui-field-edge) 75%, transparent),
+0 0 var(--ui-field-warning-glow-blur) var(--ui-field-warning-glow-ring) color-mix(in srgb, var(--ui-field-edge) var(--ui-field-warning-glow-strength), transparent);
+border-color: var(--ui-field-edge) !important;
+box-shadow: var(--ui-field-shadow) !important;
+animation: ui-field-warning-glow 1.6s ease-in-out infinite;
+}
+@keyframes ui-field-warning-glow {
+50% { --ui-field-warning-glow-ring: 3px; --ui-field-warning-glow-blur: 22px; --ui-field-warning-glow-strength: 80%; }
+}
+@media (prefers-reduced-motion: reduce) {
+.ui-field-warning-glow { animation: none; --ui-field-warning-glow-ring: 2px; --ui-field-warning-glow-blur: 12px; --ui-field-warning-glow-strength: 55%; }
 }
 
 /* Text Switch (owner 2026-11-18): full is two equal choices, compact one button naming its state. The chosen one,
@@ -435,13 +604,38 @@ background: var(--appearance-primary-button, var(--accent)) !important;
 border-color: var(--appearance-primary-button, var(--accent)) !important;
 color: var(--appearance-primary-button-ink, #fff);
 }
+:root .ui-text-switch__option--off[aria-pressed="true"] {
+background: var(--appearance-control, color-mix(in srgb, var(--text) 12%, transparent)) !important;
+color: var(--appearance-ink, var(--text));
+}
+/* Choice: two peer options, so the selected one is solid green whichever it is. */
+:root .ui-text-switch--choice .ui-text-switch__option[aria-pressed="true"] {
+background: var(--appearance-primary-button, var(--accent)) !important;
+color: var(--appearance-primary-button-ink, #fff);
+}
 :root :is(.ui-text-switch__option, .ui-text-switch--compact):disabled { cursor: default; opacity: .55; }
+/* Small: as tall as a small Button (26px with its frame), its options as narrow as their words. */
+.ui-text-switch--small { gap: 2px; padding: 1px; border-radius: 8px; }
+:root .ui-text-switch--small .ui-text-switch__option { min-height: 22px; min-width: 0; padding: 0 7px; border-radius: 6px; }
 /* Shared server-path field (PathInput): text input plus folder-browse action inside one surface. */
 .ui-path-input { box-sizing: border-box; display: flex; align-items: center; min-width: 0; width: 100%; border: 1px solid var(--appearance-line, var(--border, var(--line))); border-radius: 10px; background: var(--appearance-control, var(--surface, var(--surface-2))); padding-right: 4px; }
 .ui-path-input input, .ui-path-input input:focus { flex: 1 1 auto; min-width: 0; min-height: 38px; padding: 0 12px; border: 0; background: transparent; color: inherit; box-shadow: none; outline: none; }
 .ui-path-input .action-button { flex: 0 0 auto; border: 0; }
-.ui-path-input:has(> input:disabled) { opacity: .45; cursor: not-allowed; }
-.ui-path-input:has(> input:disabled) input { cursor: not-allowed; }
+/* A path that can't be used says why under its box. */
+.ui-path-input--invalid { border-color: var(--red); }
+.ui-path-input-checked { display: flex; flex-direction: column; gap: 4px; min-width: 0; width: 100%; }
+.ui-path-input__error { color: var(--red); font-size: 0.8rem; }
+.ui-path-input:has(> input:disabled, > .ui-path-input__field > input:disabled) { opacity: .45; cursor: not-allowed; }
+.ui-path-input:has(> input:disabled, > .ui-path-input__field > input:disabled) input { cursor: not-allowed; }
+/* PathInput suffix: dim text drawn inline right after the typed text (or the placeholder), on the input's own text
+   line, by a ghost over the input (path-input.js bindSuffix gives it the input's font and scroll). The suffix is
+   plain dim text: no hover fill, underline or colour change. */
+.ui-path-input__field { position: relative; display: flex; flex: 1 1 auto; min-width: 0; overflow: hidden; }
+.ui-path-input__field input { flex: 1 1 auto; }
+.ui-path-input__ghost { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 12px; white-space: pre; pointer-events: none; }
+.ui-path-input__typed { flex: 0 0 auto; visibility: hidden; }
+.ui-path-input__suffix, .ui-path-input__suffix:hover { flex: 0 0 auto; color: var(--appearance-muted, var(--muted, currentColor)); opacity: .7; background: none; text-decoration: none; }
+.ui-path-input__suffix[data-path-input-suffix-editable] { pointer-events: auto; cursor: text; }
 .settings-folder-list { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
 
 /* Shared radio option: a plain native radio and its label, like the tag-writing choices in Settings (no frame). */
@@ -500,7 +694,8 @@ color: var(--appearance-primary-button-ink, #fff);
   transform: translateY(-70%) rotate(45deg);
   pointer-events: none;
 }
-/* Text link: a button that reads as inline text and is underlined only on hover/focus. */
+/* Text link: a button that reads as the text around it, in its colour and weight, with no
+   underline or fill; hover adds only an underline and the pointer; keyboard focus shows a ring. */
 .ui-text-link,
 .ui-text-link:is(:hover, :active, :focus-visible):not(:disabled) {
   padding: 0;
@@ -512,15 +707,31 @@ color: var(--appearance-primary-button-ink, #fff);
   cursor: pointer;
 }
 .ui-text-link {
+  /* It wraps as the text around it does, and a long word breaks before it leaves its place. */
+  min-width: 0;
+  max-width: 100%;
+  white-space: inherit;
+  overflow-wrap: anywhere;
   font: inherit;
+  color: inherit;
+  background: transparent;
   text-align: inherit;
   text-decoration: none;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
 }
-.ui-text-link:is(:hover, :focus-visible):not(:disabled) {
-  color: var(--text, currentColor);
+.ui-text-link:hover:not(:disabled) {
   text-decoration-line: underline;
+  cursor: pointer;
+}
+/* Underlined (Delivery 2 tag warnings): a link inside running text, such as "Use this". */
+.ui-text-link--underlined { text-decoration-line: underline; text-underline-offset: .18em; }
+/* Accent: a link that stands alone among text and changes what is shown, such as "more" and "less" of a list. */
+.ui-text-link--accent,
+.ui-text-link--accent:is(:hover, :active, :focus-visible):not(:disabled) { color: var(--appearance-accent, var(--appearance-player-accent, #55c7ff)); }
+.ui-text-link:focus-visible:not(:disabled) {
+  outline: 2px solid var(--appearance-interaction-outline, var(--appearance-accent, #72baff));
+  outline-offset: 2px;
 }
 .ui-button.ui-text-link,
 .ui-button.ui-text-link:is(:hover, :active, :focus-visible):not(:disabled) {
@@ -529,7 +740,6 @@ color: var(--appearance-primary-button-ink, #fff);
   padding: 0;
   border: 0;
   border-radius: 0;
-  outline: none;
   background: transparent;
   box-shadow: none;
 }

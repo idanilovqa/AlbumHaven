@@ -12,7 +12,8 @@ function input(value, checked = false, dataset = {}) {
     change(checked) { if (this.disabled) return; this.checked = checked; handlers.get('change')?.(); },
     click() { if (!this.disabled) handlers.get('click')?.(); } };
 }
-function fixture({ mode = 'edit', direct = ['library.browse.read', 'library.media.read'], selected = [], hidden = [] } = {}) {
+function fixture({ mode = 'edit', direct = ['library.browse.read', 'library.media.read'], selected = [], hidden = [],
+  move = { unavailableReason: 'Not implemented. Moving music is unavailable.' } } = {}) {
   const definitions = { viewer: ['capability.view'], listener: ['capability.view', 'capability.play'],
     owner: ['capability.view', 'capability.play', 'capability.edit', 'capability.move'], admin: ['capability.view', 'capability.admin'] };
   const roles = Object.entries(definitions).map(([key, grants]) => input(key, selected.includes(key), {
@@ -20,7 +21,7 @@ function fixture({ mode = 'edit', direct = ['library.browse.read', 'library.medi
   }));
   const keys = ['library.browse.read', 'library.media.read', 'capability.view', 'capability.play',
     'capability.admin', 'capability.edit', 'capability.practice', 'capability.move'];
-  const capabilities = keys.map((key) => input(key, direct.includes(key), { explicitGrant: String(direct.includes(key)), ...(key === 'capability.move' ? { unavailableReason: 'Not implemented. Moving music is unavailable.' } : {}) }));
+  const capabilities = keys.map((key) => input(key, direct.includes(key), { explicitGrant: String(direct.includes(key)), ...(key === 'capability.move' ? move : {}) }));
   const summary = { textContent: '' }, legacy = { hidden: false }, only = input('only');
   const editor = {
     dataset: { prerequisites: JSON.stringify({
@@ -175,6 +176,31 @@ test('roles-only cannot clear individual grants without a role and disables agai
   assert.deepEqual(f.direct(), ['capability.admin', 'capability.view']);
 });
 
+
+test('a capability that comes only with a role is off and locked without it, on and locked with it, and never sent as a choice', () => {
+  const reason = 'Comes with the Owner role only.';
+  // A direct grant stored before the rule is dropped from the choices at once.
+  const f = fixture({ direct: ['capability.move', 'capability.practice'], move: { presetOnlyReason: reason } });
+  const move = f.capability('capability.move');
+  const expectLockedOff = () => {
+    assert.equal(move.disabled, true);
+    assert.equal(move.checked, false);
+    assert.equal(move.title, reason);
+    assert.deepEqual(f.direct(), ['capability.practice']);
+  };
+  expectLockedOff();
+  move.change(true);
+  expectLockedOff();
+  f.role('admin').change(true);
+  expectLockedOff();
+  f.role('owner').change(true);
+  assert.equal(move.checked, true);
+  assert.equal(move.disabled, true);
+  assert.equal(move.title, 'Included by a selected role');
+  assert.deepEqual(f.direct(), ['capability.practice']);
+  f.role('owner').change(false);
+  expectLockedOff();
+});
 
 test('unimplemented Move stays disabled and unchecked through role sync and preserves ordinary saved grants', () => {
   const f = fixture({ direct: ['capability.move'] });

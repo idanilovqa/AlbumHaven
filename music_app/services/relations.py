@@ -5,8 +5,6 @@ from difflib import SequenceMatcher
 from pathlib import Path
 import re
 
-from music_app.services.family import build_family_index
-
 VA_NAMES = {
     "va",
     "v.a.",
@@ -309,42 +307,6 @@ def build_artist_alias_views(albums: list, music_dir: Path) -> dict[str, object]
 
 def build_relation_views(albums: list, config: dict, progress_callback=None) -> dict[str, object]:
     alias_views = build_artist_alias_views(albums, config["MUSIC_DIR"])
-    alias_to_canonical = alias_views["alias_to_canonical"]
-    canonical_to_aliases = alias_views["canonical_to_aliases"]
-
-    def _progress(processed: int, total: int, phase: str) -> None:
-        if progress_callback:
-            progress_callback(processed, total, phase, "local")
-
-    family_to_artists, folder_related, artists = build_family_index(config["MUSIC_DIR"], albums, progress_callback=_progress)
-
-    canonical_family_to_artists: dict[str, set[str]] = {}
-    canonical_related: dict[str, set[str]] = defaultdict(set)
-
-    for family, members in family_to_artists.items():
-        canonical_members = {alias_to_canonical.get(member, member) for member in members if alias_to_canonical.get(member, member)}
-        if len(canonical_members) < 2:
-            continue
-        canonical_family_to_artists[family] = canonical_members
-        for artist in canonical_members:
-            canonical_related[artist].update(canonical_members - {artist})
-
-    for artist, related in folder_related.items():
-        canonical_artist = alias_to_canonical.get(artist, artist)
-        for other in related:
-            canonical_other = alias_to_canonical.get(other, other)
-            if canonical_other and canonical_other != canonical_artist:
-                canonical_related[canonical_artist].add(canonical_other)
-
-    sidebar_families = [
-        {
-            "family": family,
-            "artists": sorted(list(members), key=lambda x: x.casefold()),
-            "count": len(members),
-        }
-        for family, members in sorted(canonical_family_to_artists.items(), key=lambda item: item[0].casefold())
-    ]
-
     artists_sidebar = alias_views["artists_sidebar"]
     artists = [entry["artist"] for entry in artists_sidebar]
 
@@ -354,37 +316,6 @@ def build_relation_views(albums: list, config: dict, progress_callback=None) -> 
     return {
         "artists": artists,
         "artists_sidebar": artists_sidebar,
-        "family_to_artists": canonical_family_to_artists,
-        "folder_related": {artist: set(sorted(values, key=lambda x: x.casefold())) for artist, values in canonical_related.items()},
-        "sidebar_families": sidebar_families,
-        "alias_to_canonical": alias_to_canonical,
-        "canonical_to_aliases": canonical_to_aliases,
+        "alias_to_canonical": alias_views["alias_to_canonical"],
+        "canonical_to_aliases": alias_views["canonical_to_aliases"],
     }
-
-
-
-def get_related_for_artist(selected_artist: str, relation_views: dict[str, object], config: dict) -> tuple[list[str], dict[str, object]]:
-    if not selected_artist:
-        return [], {
-            "folders_used": False,
-            "musicbrainz_enabled": False,
-            "musicbrainz_used": False,
-            "musicbrainz_cache_hit": False,
-            "musicbrainz_status": "disabled",
-        }
-
-    folder_related = relation_views.get("folder_related", {}) or {}
-    related = set(folder_related.get(selected_artist, set()))
-    if not related:
-        canonical_artist = str((relation_views.get("alias_to_canonical", {}) or {}).get(selected_artist, selected_artist) or "").strip()
-        if canonical_artist and canonical_artist != selected_artist:
-            related = set(folder_related.get(canonical_artist, set()))
-
-    meta = {
-        "folders_used": True,
-        "musicbrainz_enabled": False,
-        "musicbrainz_used": False,
-        "musicbrainz_cache_hit": False,
-        "musicbrainz_status": "disabled",
-    }
-    return sorted(related, key=lambda x: x.casefold()), meta

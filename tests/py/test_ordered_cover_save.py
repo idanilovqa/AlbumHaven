@@ -450,6 +450,24 @@ def test_unchanged_save_records_latest_request_without_primary_projection_or_rev
     assert saved.connection.revision == 0
 
 
+@pytest.mark.parametrize("recorded", [{}, {"selected_covers": [], "selected_covers_revision": 0}])
+@pytest.mark.parametrize("shown", ["local", "remote"])
+def test_no_cover_is_saved_over_a_shown_cover_that_no_selection_holds(saved, shown, recorded):
+    album = saved.connection.saved
+    album["metadata"] = {**recorded, "cover_selection_origin": "automatic"}
+    if shown == "remote":
+        album["cover_path"] = None
+        album["metadata"]["remote_cover_url"] = "https://images.example.test/front.jpg"
+
+    result = saved.save(expected_revision=0, references=[])
+
+    after = saved.connection.saved
+    assert (result["changed"], result["selected_covers_revision"]) == (True, 1)
+    assert after["cover_path"] is None and after["metadata"]["remote_cover_url"] is None
+    assert (after["metadata"]["cover_selection_origin"], after["metadata"]["cover_selection_provenance"]) == ("user", "explicit")
+    assert saved.save(expected_revision=1, references=[], mutation_id=str(uuid4()))["changed"] is False
+
+
 def test_a_saved_stack_keeps_its_main_cover_on_the_gallery_preview_path(saved):
     # Owner 2026-11-22: "Load its default 1st cover at the same priority as any other gallery cards". Without a
     # content revision the card's URL changed at each restart, expired in five minutes and read the original file.

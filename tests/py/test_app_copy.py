@@ -167,7 +167,7 @@ def test_other_responses_are_never_marked_as_copies(asgi_app, path):
 
 
 def test_copy_worker_is_served_from_the_origin_root_and_always_revalidated(asgi_app):
-    status, headers, body = run_asgi_request(asgi_app, "GET", "/app-copy-worker.js")
+    status, headers, body = run_asgi_request(asgi_app, "GET", "/app-copy-worker.js", stays_connected=True)
 
     assert status == 200
     assert headers["content-type"].startswith("text/javascript")
@@ -299,7 +299,7 @@ def test_copy_never_outlives_a_short_idle_window(asgi_app):
 def test_app_copy_switched_off_retires_the_worker_and_leaves_the_page_without_it(asgi_app, monkeypatch):
     monkeypatch.setenv("ALBUM_HAVEN_APP_COPY", "off")
 
-    status, headers, body = run_asgi_request(asgi_app, "GET", "/app-copy-worker.js")
+    status, headers, body = run_asgi_request(asgi_app, "GET", "/app-copy-worker.js", stays_connected=True)
     _page_status, _page_headers, page = run_asgi_request(asgi_app, "GET", "/")
 
     assert status == 200

@@ -13,25 +13,31 @@ from typing import Mapping
 
 from music_app.services import foreground_requests
 from music_app.services.exception_overrides import apply_exception_override
-from music_app.services.covers import image_dimensions
+from music_app.services.covers import image_dimensions, is_scans_folder
 from music_app.services.cover_workflow import cover_revision_for_path
 from music_app.services.library_hydration import find_cover_for_track_folder
-from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers
+from music_app.services.album_local_cover_integrity import clear_ambiguous_folder_covers, is_scans_fallback
 from music_app.services.library import build_albums_from_file_cache
 from music_app.services.library_album_index import publish_library_albums
 from music_app.services.library_audio_formats import LIBRARY_AUDIO_EXTENSIONS
 from music_app.services.library_roots import library_category_slug, root_definition_for_path
+from music_app.services.library_trash import is_trash_folder
 from music_app.services.storage_devices import physical_disk_key
 from music_app.services.metadata import (
     entry_awaits_cue_album_tags,
+    external_sheet_playing,
+    folder_image,
     file_metadata_schema_is_current,
     read_metadata_for_file,
     schema_upgrade_requires_file_read,
+    sheet_image,
     stored_upgrade_changed_tags,
     upgrade_stored_file_entry,
     with_cue_album_fields,
 )
-from music_app.services.cue_program import CueProgram, decode_cue_text, parse_cue_program, resolve_cue_timeline
+from music_app.services.cue_program import (
+    CueProgram, bind_cue_program, decode_cue_text, parse_cue_program, resolve_cue_timeline,
+)
 
 
 _REMOTE_COVER_KEYS = (
@@ -74,6 +80,7 @@ def _cue_media_paths(
     source_directory: Path,
     root: Path,
     supported_extensions: set[str],
+    embedded: bool,
 ) -> tuple[tuple[Path, ...], CueProgram]:
     media_paths: list[Path] = []
     problems = list(program.problems)
@@ -96,7 +103,16 @@ def _cue_media_paths(
             continue
         if resolved not in media_paths:
             media_paths.append(resolved)
+    if not media_paths and (image := (
+            # The sheet in a file's own tags is that file's; one beside it may be another album's (``sheet_image``).
+            folder_image(source_directory, program.files, supported_extensions) if embedded
+            else sheet_image(source_directory, program, supported_extensions))):
+        # A CUE sheet always wins: the folder's one image plays it, whatever its FILE line names.
+        return (image.resolve(strict=False),), bind_cue_program(program, image.name)
     return tuple(media_paths), replace(program, problems=tuple(dict.fromkeys(problems)))
+
+
+_OVERSIZED = "CUE source exceeds the size limit."
 
 
 def discover_cue_sources(
@@ -128,7 +144,8 @@ def discover_cue_sources(
             relative_path = resolved_path.relative_to(resolved_root)
         except ValueError:
             continue
-        sources: list[tuple[str, str, bytes, bool]] = []
+        # (kind, identity, bytes, the problem that stores the source invalid instead of reading it)
+        sources: list[tuple[str, str, bytes, str | None]] = []
         if resolved_path.suffix.casefold() == ".cue" and resolved_path.is_file():
             oversized = resolved_path.stat().st_size > byte_limit
             if oversized:
@@ -137,20 +154,27 @@ def discover_cue_sources(
                 with resolved_path.open("rb") as source:
                     source_bytes = source.read(byte_limit + 1)
                 oversized = len(source_bytes) > byte_limit
-            sources.append(("external", relative_path.as_posix(), source_bytes, oversized))
+            sources.append(("external", relative_path.as_posix(), source_bytes, _OVERSIZED if oversized else None))
         entry = metadata.get(str(path)) or metadata.get(str(resolved_path)) or {}
         embedded = entry.get("embedded_cue") if isinstance(entry, Mapping) else None
-        if isinstance(embedded, str) and embedded.strip():
+        # One image, one track set: an external sheet that plays the image wins over the cuesheet in its tags
+        # (``external_sheet_playing``), whichever paths this pass reads.
+        if isinstance(embedded, str) and embedded.strip() and external_sheet_playing(resolved_path) is None:
             source_bytes = embedded.encode("utf-8")
             sources.append((
                 "embedded", f"{relative_path.as_posix()}#embedded-cue", source_bytes,
-                len(source_bytes) > byte_limit,
+                _OVERSIZED if len(source_bytes) > byte_limit else None,
             ))
-        for source_kind, source_identity, source_bytes, oversized in sources:
-            if oversized:
+        # A CD image that cannot be read (``cd_image``) is its track list's stored problem.
+        image_problem = entry.get("cd_image_problem") if isinstance(entry, Mapping) else None
+        if isinstance(image_problem, str) and image_problem:
+            sources.append(("embedded", f"{relative_path.as_posix()}#embedded-cue", b"",
+                            f"CD image is not readable: {image_problem}"))
+        for source_kind, source_identity, source_bytes, problem in sources:
+            if problem:
                 source_bytes = b""
                 program = parse_cue_program("", source_name=source_identity)
-                program = replace(program, problems=("CUE source exceeds the size limit.",))
+                program = replace(program, problems=(problem,))
                 media_paths: tuple[Path, ...] = ()
             else:
                 program = parse_cue_program(decode_cue_text(source_bytes), source_name=source_identity)
@@ -159,6 +183,7 @@ def discover_cue_sources(
                     source_directory=resolved_path.parent,
                     root=resolved_root,
                     supported_extensions=supported,
+                    embedded=source_kind == "embedded",
                 )
                 media_frames: dict[str, int] = {}
                 for source_ref in program.files:
@@ -170,7 +195,13 @@ def discover_cue_sources(
                     if len(matching_paths) != 1:
                         continue
                     media_entry = metadata.get(str(matching_paths[0])) or {}
-                    duration = media_entry.get("duration_seconds") if isinstance(media_entry, Mapping) else None
+                    if not isinstance(media_entry, Mapping):
+                        continue
+                    # A CD image knows its length to the frame (its sectors); any other file, to the second.
+                    if isinstance(frames := media_entry.get("cd_image_frames"), int) and not isinstance(frames, bool):
+                        media_frames[source_ref] = max(0, frames)
+                        continue
+                    duration = media_entry.get("duration_seconds")
                     if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration):
                         media_frames[source_ref] = max(0, round(float(duration) * 75))
                 if media_frames:
@@ -276,7 +307,7 @@ def _record_scan_file_error(
 def _resolve_folder_cover_path(
     *,
     folder: Path,
-    existing_cover_value: object,
+    entry: dict[str, object],
     image_extensions: set[str],
     folder_cover_cache: dict[str, object],
 ) -> str | None:
@@ -285,14 +316,16 @@ def _resolve_folder_cover_path(
     if cached_cover_value is not _SCAN_COVER_MISSING:
         return str(cached_cover_value) if cached_cover_value else None
 
-    cover_value = str(existing_cover_value or "").strip()
-    if cover_value:
-        cover_path = Path(cover_value)
-        if cover_path.exists():
-            folder_cover_cache[folder_key] = cover_value
-            return cover_value
+    cover_value = str(entry.get("cover_path") or "").strip()
+    kept_cover = cover_value if cover_value and Path(cover_value).exists() else None
+    if kept_cover and not is_scans_fallback(entry):
+        folder_cover_cache[folder_key] = kept_cover
+        return kept_cover
 
     cover = find_cover_for_track_folder(folder, image_extensions)
+    # Only a picture that came to the album folder replaces a scan in use, never another scan.
+    if kept_cover and (cover is None or is_scans_folder(cover.parent)):
+        cover = kept_cover
     resolved_cover = str(cover) if cover else None
     folder_cover_cache[folder_key] = resolved_cover
     return resolved_cover
@@ -306,6 +339,7 @@ def _apply_cached_local_cover_metadata(
         tuple[int | None, int | None, str | None, int | None, int | None],
     ],
     record_file_error: Callable[..., None] | None = None,
+    before_opening: Callable[[], object] | None = None,
 ) -> None:
     cover_value = str(entry.get("cover_path") or "").strip()
     if not cover_value:
@@ -358,6 +392,8 @@ def _apply_cached_local_cover_metadata(
                     cover_size,
                 )
             else:
+                if before_opening is not None:
+                    before_opening()
                 try:
                     width, height = image_dimensions(cover_path, raise_errors=True)
                 except Exception as error:
@@ -428,8 +464,10 @@ def enrich_library_file_entry(
         tuple[int | None, int | None, str | None, int | None, int | None],
     ] | None = None,
     record_file_error: Callable[..., None] | None = None,
+    before_opening: Callable[[], object] | None = None,
 ) -> dict[str, object]:
-    """Apply the same root, exception, and cover enrichment as a full scan."""
+    """Apply the same root, exception, and cover enrichment as a full scan. ``before_opening`` is called before a
+    cover whose size is not known is opened."""
     enriched = dict(entry)
     enriched["path"] = str(path)
     enriched["library_root_id"] = str(root_definition.get("id") or "").strip() or None
@@ -439,7 +477,7 @@ def enrich_library_file_entry(
     apply_exception_override(enriched, dict(exception_overrides or {}))
     enriched["cover_path"] = _resolve_folder_cover_path(
         folder=path.parent,
-        existing_cover_value=enriched.get("cover_path"),
+        entry=enriched,
         image_extensions=image_extensions,
         folder_cover_cache=(folder_cover_cache if folder_cover_cache is not None else {}),
     )
@@ -449,6 +487,7 @@ def enrich_library_file_entry(
             cover_metadata_cache if cover_metadata_cache is not None else {}
         ),
         record_file_error=record_file_error,
+        before_opening=before_opening,
     )
     return enriched
 
@@ -634,7 +673,8 @@ def _iter_scandir_entries(
         for entry in entries:
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    child_dirs.append(Path(entry.path))
+                    if not is_trash_folder(entry.name):
+                        child_dirs.append(Path(entry.path))
                 else:
                     yield entry
             except OSError as error:
@@ -1138,6 +1178,10 @@ def scan_library_file_cache(
             for key in _REMOTE_COVER_KEYS:
                 if key not in entry or entry.get(key) in (None, ""):
                     entry[key] = cover_authority.get(key)
+        for held in (existing, persisted_entry):
+            if metadata_was_read and isinstance(held, dict) and held.get("kept_loose_album"):
+                # No tag of the file says so: the app wrote its album and it stays a loose track.
+                entry["kept_loose_album"] = held["kept_loose_album"]
         if (
             isinstance(persisted_entry, dict)
             and type(persisted_entry.get("is_compilation")) is bool
@@ -1165,7 +1209,7 @@ def scan_library_file_cache(
             apply_exception_override(entry, exception_overrides)
             entry["cover_path"] = _resolve_folder_cover_path(
                 folder=track_folder,
-                existing_cover_value=entry.get("cover_path"),
+                entry=entry,
                 image_extensions=image_extensions,
                 folder_cover_cache=folder_cover_cache,
             )
@@ -1180,7 +1224,9 @@ def scan_library_file_cache(
             # File tags cannot replace persisted selection authority. Album
             # source validation repairs legacy selections using this exact
             # path/revision, including when the selected image is missing.
-            for key in _LOCAL_COVER_SELECTION_KEYS:
+            # A scan nobody chose gives way to the picture just found in the album folder.
+            replaced = entry.get("cover_path") and is_scans_fallback(cover_authority) and not is_scans_fallback(entry)
+            for key in ("cover_selection_origin", "cover_selection_provenance") if replaced else _LOCAL_COVER_SELECTION_KEYS:
                 entry[key] = cover_authority.get(key)
         updated_file_cache[path_str] = entry
         if folder_completion is not None:

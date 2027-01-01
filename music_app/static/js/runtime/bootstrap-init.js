@@ -58,6 +58,7 @@ const resolvedBootstrapView = resolveGalleryDisplayPreferenceViewState(
   bootstrapState.view,
   galleryDisplayPreferenceResolutionOptions,
 );
+if (typeof applyArtistLabels === 'function') applyArtistLabels(resolvedBootstrapView.artist_labels);
 applyViewPayload(resolvedBootstrapView, { trackSidebarReveal: false });
 // The server was unreachable and this address was never kept: the kept page standing in for it
 // shows this address's view, named and saying why it cannot load, until the server answers.
@@ -227,7 +228,7 @@ updateStatusIndicator({
   relations_in_progress: Boolean(bootstrap.relationsInProgress),
   relations_processed: 0,
   relations_total: 0,
-  relations_phase: 'Building family artists',
+  relations_phase: 'Building artist names',
   relations_source: 'local',
   covers_in_progress: Boolean(bootstrap.coversInProgress),
   covers_cancelable: Boolean(bootstrap.coversCancelable),
@@ -239,6 +240,9 @@ updateStatusIndicator({
   // The first status poll compares against the revision this page was rendered at.
   ...(Number.isSafeInteger(bootstrap.inventoryMutationRevision)
     ? { inventory_mutation_revision: bootstrap.inventoryMutationRevision }
+    : {}),
+  ...(Number.isSafeInteger(bootstrap.galleryProcessRevision)
+    ? { gallery_process_revision: bootstrap.galleryProcessRevision }
     : {}),
 });
 state.wasPollingBusy = Boolean(bootstrap.scanInProgress || bootstrap.relationsInProgress);
@@ -260,7 +264,7 @@ renderLibraryLoader({
   scan_in_progress: Boolean(bootstrap.scanInProgress),
   scan_phase: String(bootstrap.scanPhase || 'idle'),
   relations_in_progress: Boolean(bootstrap.relationsInProgress),
-  relations_phase: 'Building artist families',
+  relations_phase: 'Building artist names',
   relations_source: 'local',
   covers_in_progress: Boolean(bootstrap.coversInProgress),
 });
@@ -369,6 +373,12 @@ if (viewNeverKept) {
 }
 
 document.addEventListener('contextmenu', (event) => {
+  const sidebarSeries = event.target.closest('[data-sidebar-series]');
+  if (sidebarSeries && typeof canReviewMusicBrainzCorrections === 'function' && canReviewMusicBrainzCorrections()
+      && showSeriesTreeContextMenu(event.clientX, event.clientY, sidebarSeries.getAttribute('data-sidebar-series') || '')) {
+    event.preventDefault();
+    return;
+  }
   if (event.target.closest(':is(#non-album-modal, #track-modal) [data-track-row-path]') && showLooseTracksContextMenu(event)) {
     event.preventDefault();
     return;
@@ -485,6 +495,8 @@ window.addEventListener('focus', () => {
 });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
+    // Inside the APK: the events Android sent while the page was away are not replayed.
+    if (typeof resyncAndroidNativePlayback === 'function') resyncAndroidNativePlayback();
     if (typeof reconcileBrowserPlaybackOnForeground === 'function') {
       void Promise.resolve(reconcileBrowserPlaybackOnForeground()).catch((error) => {
         console.warn('[AlbumHaven][Playback] Foreground recovery failed.', error);
@@ -538,6 +550,9 @@ window.addEventListener('resize', () => {
   hideAlbumCardContextMenu();
 });
 window.addEventListener('scroll', hideAlbumCardContextMenuOnScroll, true);
+window.addEventListener('album-haven:artist-tree-settled', () => {
+  settleAlbumCardContextMenuAfterShift();
+});
 
 if (typeof syncArtistsDrawerVisibility === 'function') {
   syncArtistsDrawerVisibility();
@@ -552,6 +567,7 @@ if (tagEditorFooter) {
     // Owner 2026-11-17: the CUE notice lives in the footer as a compact alert that expands, where alerts go.
     leadingElement: [
       document.getElementById('tag-editor-cue-alert'),
+      document.getElementById('tag-editor-musicbrainz-note'),
       document.getElementById('tag-editor-auto-number-controls'),
     ],
     secondary: { label: 'Cancel', attributes: { 'data-close-tag-editor': '1' } },

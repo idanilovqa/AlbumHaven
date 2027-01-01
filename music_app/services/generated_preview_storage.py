@@ -61,11 +61,15 @@ def _remove_empty_preview_subtree(directory: Path) -> None:
             raise
 
 
+def is_in_app_artifact_directory(path: Path, folder: Path) -> bool:
+    """Whether ``path`` is an ``.album-haven`` directory below ``folder``, or inside one: the app's own, no music."""
+    return _APP_ARTIFACT_DIRECTORY in (part.casefold() for part in path.relative_to(folder).parts)
+
+
 def is_generated_cover_artifact(path: Path, album_root: Path) -> bool:
     stem = path.stem.casefold()
-    relative_parts = path.relative_to(album_root).parts
     return (
-        _APP_ARTIFACT_DIRECTORY in (part.casefold() for part in relative_parts)
+        is_in_app_artifact_directory(path, album_root)
         or stem == _GENERATED_COVER_PREVIEW_STEM
         or stem.startswith(f"{_GENERATED_COVER_PREVIEW_STEM}-")
     )

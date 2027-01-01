@@ -95,3 +95,26 @@ test('on desktop the tab title follows every navigation', () => {
   sync();
   assert.equal(document.title, 'Album Haven v0.11.20');
 });
+
+test('an open album names the tab as its header does: the shown artist and title, without the edition', () => {
+  // The tab read the tags ("Title [Some Edition]") while the header showed the corrected title.
+  const album = { name: 'Plain Title [Boxed Edition]', display_name: 'Plain Title [Boxed Edition]',
+    display_title: 'Plain Title', display_edition: 'Boxed Edition', artist: 'tag artist', display_artist: 'Shown Artist' };
+  const desktop = load(1400);
+  desktop.context.albumDisplayArtist = (shown) => shown.display_artist || shown.artist;
+  desktop.context.getCurrentTrackModalAlbum = () => album;
+  desktop.document.getElementById('track-modal').hidden = false;
+  desktop.context.syncAlbumHavenDocumentTitle();
+  assert.equal(desktop.document.title, 'Shown Artist • Plain Title — Album Haven');
+
+  desktop.context.getCurrentTrackModalAlbum = () => ({ name: 'Tag Title', artist: 'Tag Artist' });
+  desktop.context.syncAlbumHavenDocumentTitle();
+  assert.equal(desktop.document.title, 'Tag Artist • Tag Title — Album Haven', 'tags where nothing is corrected');
+
+  const phone = load(390);
+  phone.context.albumDisplayArtist = (shown) => shown.display_artist || shown.artist;
+  phone.context.getCurrentTrackModalAlbum = () => album;
+  phone.pages.push({ kind: 'album', title: 'Plain Title', subtitle: '' });
+  phone.context.syncMobilePageShell();
+  assert.equal(phone.document.title, 'Shown Artist • Plain Title — Album Haven');
+});

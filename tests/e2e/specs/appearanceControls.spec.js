@@ -5,7 +5,7 @@ import { InteractionSurfaces, expectAnchorFollowsUnfold, expectPreviewOccludesCo
 import { SettingsModalAppBarActions } from '../actions/settingsModalAppBarActions.js';
 import { UtilityAppearanceActions } from '../actions/utilityAppearanceActions.js';
 import { UtilityTabBarActions } from '../actions/utilityTabBarActions.js';
-import { SettingsModalAppBar } from '../poms/settingsModalAppBar.js';
+import { SettingsModalAppBar, readThemeColorChannels } from '../poms/settingsModalAppBar.js';
 import { UtilityAppearanceTab } from '../poms/utilityAppearanceTab.js';
 import { UtilityTabBar } from '../poms/utilityTabBar.js';
 
@@ -455,11 +455,15 @@ test(`${CASE_ID} applies every Appearance control family to real UI and preserve
       .getAttribute('data-gallery-family-artist');
     expect(inactiveName).toBeTruthy();
     const familyHover = await artistFamilyActions.readChipHoverState(inactiveName);
-    const combineHover = await artistFamilyActions.readCombineHoverState();
     expect(familyHover.before.backgroundColor).toBe(familySelected.firstInactive.backgroundColor);
     expect(familyHover.after.backgroundColor).not.toBe(familyHover.before.backgroundColor);
-    expect(familyHover.after.backgroundColor).toBe(combineHover.after.backgroundColor);
+    const [rowFill, text, panel] = familyHover.after.rowFill;
+    const expectedFill = readThemeColorChannels(rowFill || `color-mix(in srgb, ${text} 8%, ${panel})`);
+    readThemeColorChannels(familyHover.after.backgroundColor).forEach((channel, index) => {
+      expect(Math.abs(channel - expectedFill[index]), 'an artist row takes the dropdown rows\' fill').toBeLessThanOrEqual(1);
+    });
     expect(familyHover.after.labelDecoration).toBe('none');
+    await artistFamilyActions.expectSwitchRowsWithoutFill();
 
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('appearance');

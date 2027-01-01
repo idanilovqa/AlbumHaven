@@ -30,18 +30,27 @@ function showAppFormDialog(options = {}) {
   }
   const get = name => document.getElementById(`app-form-${name}`);
   const modal = get('modal'), title = get('title'), content = get('content'), error = get('error'), cancel = get('cancel'), submit = get('submit');
+  // A second action beside the submit (alternateLabel, its result from onAlternate): a host without the button has none.
+  const alternate = options.alternateLabel ? get('alternate') : null;
   if (!modal || !title || !content || !error || !cancel || !submit) return Promise.resolve(null);
   const previousFocus = document.activeElement;
   const anchor = options.anchor;
   const anchoredPanel = anchor ? modal.querySelector('.confirm-modal-dialog') : null;
+  // options.expandable: a small reading widget with a control that gives it the whole screen, and back.
+  const expand = options.expandable ? get('expand') : null;
   const listeners = [];
-  let positionObserver = null;
+  // The actions' size: medium, or small beside a surface whose own buttons are small (the Edits Queue's Split).
+  const sizeActions = small => [cancel, submit, get('alternate')].forEach(button => {
+    button?.classList?.toggle?.('ui-button--small', small); button?.classList?.toggle?.('ui-button--medium', !small);
+  });
   const listen = (node, name, handler) => { node.addEventListener(name, handler); listeners.push([node, name, handler]); };
   let resolve; const promise = new Promise(done => { resolve = done; });
   const owner = { promise, anchor }; activeAppFormDialog = owner;
   let submitEnabled = options.submitEnabled !== false, submitting = false;
   const syncSubmit = () => { if (activeAppFormDialog === owner) submit.disabled = submitting || !submitEnabled; };
-  const headerSlots = () => title.parentElement?.querySelectorAll?.('[data-app-form-header-slot]') || [];
+  // The title stands in the header's heading, with the description under it: a slot stands beside that heading.
+  const heading = title.closest?.('.app-form-heading') || title;
+  const headerSlots = () => heading.parentElement?.querySelectorAll?.('[data-app-form-header-slot]') || [];
   const controls = { setSubmitEnabled(value) {
     if (activeAppFormDialog !== owner) return;
     submitEnabled = Boolean(value); syncSubmit();
@@ -53,46 +62,74 @@ function showAppFormDialog(options = {}) {
     if (activeAppFormDialog !== owner) return;
     headerSlots().forEach(node => node.remove());
     title.textContent = header.title || options.title || 'Settings';
-    if (header.leadingHtml) title.insertAdjacentHTML('beforebegin', `<span data-app-form-header-slot="leading">${header.leadingHtml}</span>`);
-    if (header.trailingHtml) title.insertAdjacentHTML('afterend', `<span data-app-form-header-slot="trailing">${header.trailingHtml}</span>`);
+    if (header.leadingHtml) heading.insertAdjacentHTML('beforebegin', `<span data-app-form-header-slot="leading">${header.leadingHtml}</span>`);
+    if (header.trailingHtml) heading.insertAdjacentHTML('afterend', `<span data-app-form-header-slot="trailing">${header.trailingHtml}</span>`);
+  }, setSubmitLabel(label) {
+    // One action whose meaning follows a choice in the content (row 11: Save anyway / Save).
+    if (activeAppFormDialog === owner) submit.textContent = String(label || '');
   } };
   const finish = value => {
     if (activeAppFormDialog !== owner) return;
     listeners.forEach(([node, name, handler]) => node.removeEventListener(name, handler));
-    positionObserver?.disconnect();
     options.onClose?.(content);
     headerSlots().forEach(node => node.remove());
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
-    modal.classList?.remove('app-form-reading'); submit.hidden = false;
+    modal.classList?.remove('app-form-reading', 'app-form-wide', 'app-form-sheet', 'app-form-widget', 'app-form-expanded'); submit.hidden = false;
+    if (expand) expand.hidden = true;
+    submit.classList?.remove('ui-button--tonal', 'ui-button--destructive'); submit.classList?.add('ui-button--primary'); sizeActions(false);
+    const alternateButton = get('alternate'); if (alternateButton) { alternateButton.hidden = true; alternateButton.textContent = ''; }
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
     resolve(value); previousFocus?.focus?.({ preventScroll: true });
   };
+  // A phone sheet (options.phoneSheet) slides back down through the shared bottom-sheet exit before it settles.
+  const sheet = options.phoneSheet === true && !anchor && Number(window.innerWidth || 0) > 0 && Number(window.innerWidth) <= 900;
+  // Nothing is submitted again from a sheet that is already sliding away.
+  let closing = false;
+  const close = value => {
+    if (sheet && typeof runBottomSheetExit === 'function' && runBottomSheetExit(modal, () => finish(value))) { closing = true; return; }
+    finish(value);
+  };
   owner.close = () => finish(null);
-  const apply = async event => {
+  // canDismiss: a form holding unsaved work refuses the X, Escape and the backdrop; its Cancel always closes.
+  const dismiss = () => { if (options.canDismiss?.() !== false) close(null); };
+  const apply = async (event, handler = options.onSubmit) => {
     event?.preventDefault?.();
-    if (submit.disabled || options.mode === 'reading') return;
+    // The second action does not wait for what the submit still lacks.
+    if (submitting || closing || (handler === options.onSubmit && !submitEnabled) || options.mode === 'reading') return;
     submitting = true; syncSubmit(); error.textContent = '';
-    try { const result = await options.onSubmit?.(content); if (activeAppFormDialog === owner) finish(result ?? true); }
+    try { const result = await handler?.(content); if (activeAppFormDialog === owner) close(result ?? true); }
     catch (failure) { if (activeAppFormDialog === owner) error.textContent = failure.message || 'Unable to apply changes.'; }
     finally { submitting = false; syncSubmit(); }
   };
   title.textContent = options.title || 'Settings'; content.innerHTML = options.contentHtml || ''; error.textContent = '';
   const description = get('description');
   if (description) { description.textContent = options.description || ''; description.hidden = !options.description; }
-  submit.textContent = options.submitLabel || 'Apply'; syncSubmit(); setDialogAcceptDanger(submit, options.danger); cancel.textContent = options.cancelLabel || 'Cancel';
+  submit.textContent = options.submitLabel || 'Apply'; syncSubmit();
+  // The submit's weight: primary (default), tonal for a choice that undoes one (Unapprove beside Cancel), or the
+  // destructive red for an answer that removes something (options.danger).
+  const submitVariant = options.danger ? 'destructive' : options.submitVariant === 'tonal' ? 'tonal' : 'primary';
+  setDialogAcceptDanger(submit, submitVariant === 'destructive');
+  submit.classList?.toggle('ui-button--primary', submitVariant === 'primary');
+  submit.classList?.toggle('ui-button--tonal', submitVariant === 'tonal');
+  sizeActions(options.buttonSize === 'small');
+  cancel.textContent = options.cancelLabel || 'Cancel';
   // A reading form closes from the title row's X alone (owner, 11-08: every dialog has our X).
   submit.hidden = options.mode === 'reading'; cancel.hidden = options.mode === 'reading';
+  if (alternate) { alternate.textContent = options.alternateLabel; alternate.hidden = false; }
   if (options.mode === 'reading') modal.classList?.add('app-form-reading');
   // Caught on the way down: a list inside the form scrolls too, and its scroll does not bubble. Every form shares
   // this one listener.
   content.addEventListener?.('scroll', showAppFormScrollBar, true);
   if (modal.dataset) modal.dataset.closesByButtonOnly = options.closesByButtonOnly ? '1' : '';
+  // width 'wide': a form with its actions at the reading form's width.
+  if (options.width === 'wide') modal.classList?.add('app-form-wide');
+  if (typeof cancelBottomSheetExit === 'function') cancelBottomSheetExit(modal);
+  modal.classList?.toggle?.('app-form-sheet', sheet);
   modal.hidden = false; modal.style.zIndex = '125';
   modal.querySelector?.('.confirm-modal-dialog')?.removeAttribute('hidden');
   if (anchoredPanel) {
     const boundaryElement = anchor.closest?.('.utility-modal-dialog');
-    const position = () => {
-      if (activeAppFormDialog !== owner || modal.hidden) return;
+    const place = () => {
       const rect = anchor.getBoundingClientRect();
       const searchField = boundaryElement && anchor.closest?.('.search-field-control');
       const searchRect = searchField?.getBoundingClientRect();
@@ -114,38 +151,41 @@ function showAppFormDialog(options = {}) {
         : Math.max(left, Math.min(rect.right - width, right - width));
       anchoredPanel.style.position = 'fixed'; anchoredPanel.style.left = `${panelLeft}px`; anchoredPanel.style.top = `${top}px`;
       anchoredPanel.style.width = `${width}px`; anchoredPanel.style.maxHeight = `${bottom - top}px`;
-      syncTriggerAnchor(anchoredPanel, anchor);
     };
     modal.classList.add('app-form-anchored'); anchoredPanel.setAttribute('aria-modal', 'false');
     if (typeof activateTriggerSurface === 'function') activateTriggerSurface(anchoredPanel, () => finish(null));
-    position();
+    syncTriggerAnchor(anchoredPanel, anchor, { place });
     listen(document, 'pointerdown', event => {
       if (!anchoredPanel.contains(event.target) && !anchor.contains(event.target)) finish(null);
     });
-    if (typeof window.addEventListener === 'function') listen(window, 'resize', position);
-    if (window.visualViewport?.addEventListener) listen(window.visualViewport, 'resize', position);
-    if (typeof ResizeObserver === 'function') {
-      positionObserver = new ResizeObserver(position);
-      positionObserver.observe(anchor);
-      if (boundaryElement) positionObserver.observe(boundaryElement);
-    }
   }
   if (typeof bindOverlayPointerOrigin === 'function') bindOverlayPointerOrigin(modal);
-  listen(cancel, 'click', () => finish(null)); listen(submit, 'click', apply);
+  listen(cancel, 'click', () => close(null)); listen(submit, 'click', apply);
+  if (alternate) listen(alternate, 'click', event => apply(event, options.onAlternate));
   const closeButton = get('close');
-  if (closeButton) listen(closeButton, 'click', () => finish(null));
+  if (closeButton) listen(closeButton, 'click', dismiss);
+  if (expand) {
+    const setExpanded = expanded => {
+      modal.classList.toggle('app-form-expanded', expanded);
+      expand.setAttribute('aria-expanded', String(expanded));
+      expand.setAttribute('aria-label', expanded ? 'Show as a small window' : 'Show full screen');
+    };
+    modal.classList.add('app-form-widget');
+    expand.hidden = false; setExpanded(false);
+    listen(expand, 'click', () => setExpanded(!modal.classList.contains('app-form-expanded')));
+  }
   listen(modal, 'keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!options.closesByButtonOnly) finish(null); return; }
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!options.closesByButtonOnly) dismiss(); return; }
     if (event.key !== 'Tab') return;
     const headerButtons = [...headerSlots()].flatMap(slot => [...slot.querySelectorAll('button')]);
     const leading = headerButtons.filter(button => button.closest('[data-app-form-header-slot="leading"]'));
-    const controls = [...leading, ...headerButtons.filter(button => !leading.includes(button)), get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
+    const controls = [...leading, ...headerButtons.filter(button => !leading.includes(button)), expand, get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, alternate, submit].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
   });
   // A form that holds work already done (`closesByButtonOnly`) is not lost to a stray click or Escape.
-  if (!options.closesByButtonOnly) listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) finish(null); });
+  if (!options.closesByButtonOnly) listen(modal, 'click', event => { if (typeof overlayClickStartedOnOverlay === 'function' && overlayClickStartedOnOverlay(modal, event)) dismiss(); });
   options.onMount?.(content, controls);
   const first = content.querySelectorAll('input, button, textarea, [tabindex="0"]')[0] || cancel;
   first.focus();
@@ -173,6 +213,14 @@ function showBrowserConfirm(message) {
   return Boolean(target.confirm(String(message || '')));
 }
 
+// Marks the page as having a window open. Returns what takes the mark back, unless a window under this one had set it.
+function markWindowOpen() {
+  const classes = document.body?.classList;
+  const marked = classes?.contains?.('modal-open');
+  classes?.add?.('modal-open');
+  return () => { if (!marked) classes?.remove?.('modal-open'); };
+}
+
 let activeAppConfirmDialog = null;
 
 function showAppConfirmDialog(options = {}) {
@@ -194,11 +242,13 @@ function showAppConfirmDialog(options = {}) {
   let resolveDialog;
   const promise = new Promise(resolve => { resolveDialog = resolve; });
   activeAppConfirmDialog = { promise };
+  let releaseWindowMark = () => {};
   const finish = accepted => {
     if (activeAppConfirmDialog?.promise !== promise) return;
     listeners.forEach(([element, name, handler]) => element?.removeEventListener?.(name, handler));
     modal.hidden = true;
     activeAppConfirmDialog = null;
+    releaseWindowMark();
     resolveDialog(Boolean(accepted));
     previousFocus?.focus?.();
   };
@@ -231,7 +281,7 @@ function showAppConfirmDialog(options = {}) {
   setDialogAcceptDanger(acceptButton, options.danger);
   modal.style.zIndex = '140';
   modal.hidden = false;
-  document.body?.classList?.add?.('modal-open');
+  releaseWindowMark = markWindowOpen();
   cancelButton.focus?.();
   return promise;
 }
@@ -358,6 +408,7 @@ function showLoopDeleteConfirmDialog(loopName = '') {
     resolveDialog = resolve;
   });
   activeLoopDeleteConfirmDialog = { promise };
+  let releaseWindowMark = () => {};
 
   const finish = (accepted) => {
     if (activeLoopDeleteConfirmDialog?.promise !== promise) return;
@@ -366,6 +417,7 @@ function showLoopDeleteConfirmDialog(loopName = '') {
     });
     modal.hidden = true;
     activeLoopDeleteConfirmDialog = null;
+    releaseWindowMark();
     resolveDialog(Boolean(accepted));
     previousFocus?.focus?.();
   };
@@ -399,7 +451,7 @@ function showLoopDeleteConfirmDialog(loopName = '') {
   text.textContent = `Remove "${name}"? This will delete the saved loop file.`;
   modal.style.zIndex = '125';
   modal.hidden = false;
-  document.body?.classList?.add?.('modal-open');
+  releaseWindowMark = markWindowOpen();
   cancelButton.focus?.();
   return promise;
 }

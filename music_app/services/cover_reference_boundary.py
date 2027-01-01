@@ -30,6 +30,7 @@ from urllib.parse import parse_qsl, unquote, urlencode
 
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from music_app.services.album_local_membership import DISC_FOLDER as _DISC_FOLDER
 from music_app.services.cover_references import CANDIDATE, COVER, REFERENCE_PATTERN, cover_library_id
@@ -473,6 +474,9 @@ def _encoded(rewrite: Callable[..., str], *args, **kwargs) -> bytes:
 
 
 _BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+# The largest JSON a page sends is a pasted 32 MB image, a third longer as base64.
+MAX_JSON_BODY_BYTES = 48 * 1024 * 1024
+_MAX_ANONYMOUS_BODY_BYTES = 64 * 1024
 
 
 def _header(headers: list[tuple[bytes, bytes]], name: bytes) -> str:
@@ -542,12 +546,20 @@ class CoverReferenceBoundary:
 
         headers = list(scope.get("headers") or [])
         if scope["method"] in _BODY_METHODS and "application/json" in _header(headers, b"content-type").lower():
+            # Before sign-in no route takes more than a short form.
+            signed_in = getattr(state.get("current_actor"), "is_authenticated", False)
+            body_limit = MAX_JSON_BODY_BYTES if signed_in else _MAX_ANONYMOUS_BODY_BYTES
             request_chunks = []
+            received = 0
             while True:
                 message = await receive()
                 if message["type"] != "http.request":
                     break
                 request_chunks.append(message.get("body", b""))
+                received += len(request_chunks[-1])
+                if received > body_limit:
+                    await JSONResponse({"detail": "Request body is too large."}, status_code=413)(scope, receive, send)
+                    return
                 if not message.get("more_body"):
                     break
             body = b"".join(request_chunks)

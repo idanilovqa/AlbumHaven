@@ -49,7 +49,7 @@ async function mountGallery(page, { width = 1440, height = 900, playerHeight = 6
     window.cssEscape = value => CSS.escape(value);
     window.usesMobilePageLayout = () => false;
     window.state = {
-      gallery: { mainState: { sources: {}, albumTypes: [], view: 'cards' } },
+      gallery: { mainState: { sources: {}, hiddenAlbumTypes: [], view: 'cards' } },
       view: { selected_artist: '', query: '', surface: { active: 'albums' } },
     };
     window.ensureGalleryMainState = () => window.state.gallery.mainState;
@@ -67,7 +67,7 @@ async function mountGallery(page, { width = 1440, height = 900, playerHeight = 6
     window.scheduleBrowserTimeout = (callback, delay) => setTimeout(callback, delay);
   });
   await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/button-component.js') });
-  for (const script of ['gallery-main-state.js', 'gallery-main-components.js', 'trigger-anchor.js', 'gallery-main-interactions.js']) {
+  for (const script of ['gallery-album-types.js', 'gallery-main-state.js', 'gallery-main-components.js', 'trigger-anchor.js', 'gallery-main-interactions.js']) {
     await page.addScriptTag({ path: path.join(repositoryRoot, 'music_app/static/js/runtime', script) });
   }
   // The production virtual grid, which owns the section model and the rendered dividers.
@@ -135,8 +135,8 @@ async function openFromDivider(page, artist) {
 }
 
 test.beforeEach(async ({ page }, testInfo) => {
-  await mountGallery(page, testInfo.title.includes('1200x500')
-    ? { width: 1200, height: 500, playerHeight: 76, fullPanel: true } : {});
+  const window = testInfo.title.match(/at 1200x(\d+)/);
+  await mountGallery(page, window ? { width: 1200, height: Number(window[1]), playerHeight: 76, fullPanel: true } : {});
   await page.evaluate(() => document.addEventListener('click', event => handleGalleryMainClick(event)));
 });
 
@@ -278,6 +278,53 @@ test('the header-owned panel closes once its artist\'s albums have left the gall
   expect(panel.header).toBe(ARTISTS[0]);
   expect(panel.open, 'the panel closes with its artist').toBe(false);
 });
+
+// A window made smaller with the panel open: the panel stays at its "i", above the player and inside the window, and
+// neither the gallery nor what the panel shows is scrolled for it.
+for (const [change, size] of [['shorter', { width: 1200, height: 560 }], ['narrower and shorter', { width: 1000, height: 600 }]]) {
+  test(`at 1200x800 a ${change} window leaves the gallery where it is and the open panel read where it was`, async ({ page }) => {
+    const settle = () => page.evaluate(() => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 150)));
+    // More to read than the panel is tall.
+    await page.locator('.artist-info-overlay__body p').evaluate((text) => { text.textContent = text.textContent.repeat(6); });
+    await scrollGallery(page, 40);
+    await openFromDivider(page, ARTISTS[1]);
+    await settle();
+    const body = page.locator('.artist-info-overlay__body');
+    await body.evaluate((node) => { node.scrollTop = 120; });
+    // The gallery's place is the album at its top: a narrower gallery has other rows, so another scroll position.
+    const place = async () => ({
+      gallery: await page.locator('#albums-scroll').evaluate((scroll) => {
+        const { top } = scroll.getBoundingClientRect();
+        const card = [...scroll.querySelectorAll('.album-card')].find(node => node.getBoundingClientRect().bottom >= top + 1);
+        return [card.dataset.galleryCardKey, Math.round(card.getBoundingClientRect().top - top)];
+      }),
+      read: await body.evaluate(node => node.scrollTop),
+    });
+    const before = await place();
+    expect(before.read, 'the panel is scrolled into its text').toBe(120);
+
+    await page.setViewportSize(size);
+    await settle();
+
+    expect(await readPanel(page)).toMatchObject({ open: true, panelArtist: ARTISTS[1], anchorArtist: ARTISTS[1], joined: true });
+    expect(await place(),
+      'neither the gallery nor the panel was scrolled').toEqual(before);
+    const geometry = await page.evaluate(() => {
+      const panel = document.querySelector('[data-artist-info-overlay]');
+      const { left, right, top, bottom } = panel.getBoundingClientRect();
+      // What is painted at the panel's four corners and its middle belongs to the panel.
+      const covered = [[left + 4, top + 4], [right - 4, top + 4], [left + 4, bottom - 4], [right - 4, bottom - 4], [(left + right) / 2, (top + bottom) / 2]]
+        .filter(([x, y]) => !panel.contains(document.elementFromPoint(x, y))).length;
+      return { left, right, top, bottom, covered, width: innerWidth,
+        playerTop: document.querySelector('[data-shell-slot="bottom_player"]').getBoundingClientRect().top };
+    });
+    expect(geometry.bottom, 'the panel ends above the player').toBeLessThanOrEqual(geometry.playerTop + 1);
+    expect(geometry.left, 'inside the window on the left').toBeGreaterThanOrEqual(0);
+    expect(geometry.right, 'inside the window on the right').toBeLessThanOrEqual(geometry.width);
+    expect(geometry.top, 'inside the window at the top').toBeGreaterThanOrEqual(0);
+    expect(geometry.covered, 'points of the panel covered by something else').toBe(0);
+  });
+}
 
 // The grid draws its rows again while the panel is open, through its own entry points and without a scroll.
 const REDRAWS = {

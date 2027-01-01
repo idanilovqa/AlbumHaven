@@ -1,0 +1,24 @@
+/* The section editor (gallery-section-editor.js): lanes of small gallery cards inside the shared dialog. */
+.gallery-lanes { display: grid; gap: 18px; padding: 8px 0 4px; }
+.gallery-lanes__status { position: sticky; bottom: -4px; min-height: 1.5em; margin: 8px 0 0; padding: 4px 0; background: var(--appearance-panel-background, var(--panel)); color: var(--muted); font-size: .85rem; pointer-events: none; }
+.gallery-lanes__note { margin: 0; color: var(--muted); font-size: .85rem; }
+.gallery-lane-group { min-width: 0; }
+.gallery-lane-group__heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.gallery-lane-group__heading > .gallery-divider { flex: 1 1 auto; min-width: 0; margin: 0; }
+.gallery-lane-group__lanes { display: grid; gap: 10px; }
+/* The dotted edge is always there, unseen: a lane never moves when a drag starts. */
+.gallery-lane { min-width: 0; padding: 8px 10px; border: 2px dotted transparent; border-radius: 10px; background: color-mix(in srgb, var(--text) 4%, transparent); contain: layout style; }
+.gallery-lane[data-gallery-lane-target] { border-color: var(--appearance-interaction-outline, var(--appearance-play, #55c7ff)); }
+.gallery-lane[data-gallery-lane-over] { background: color-mix(in srgb, var(--appearance-interaction-outline, var(--appearance-play, #55c7ff)) 16%, transparent); }
+.gallery-lane__heading { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.gallery-lane__name { min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.gallery-lane__heading > input { flex: 0 1 280px; min-width: 0; }
+.gallery-lane__count { margin-left: auto; color: var(--muted); font-size: .8rem; white-space: nowrap; }
+.gallery-lane__cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 10px; margin-top: 8px; }
+.gallery-lane[data-gallery-lane-empty] > .gallery-lane__cards { display: none; }
+.gallery-lane-ghost { position: fixed; z-index: 10; margin: 0; opacity: .9; pointer-events: none; will-change: transform; box-shadow: 0 12px 28px #0008; }
+[data-gallery-lane-card][data-gallery-lane-dragged] { opacity: .35; }
+/* Fix: one list of sections as wide as the dialog, headed as in the gallery. A type without an album is only its heading. */
+.gallery-lanes--types .gallery-lane-group__lanes { gap: 2px; }
+.gallery-lanes--types .gallery-lane { padding: 3px 10px; background: transparent; }
+.gallery-lanes--types .gallery-lane[data-gallery-lane-over] { background: color-mix(in srgb, var(--appearance-interaction-outline, var(--appearance-play, #55c7ff)) 16%, transparent); }

@@ -140,6 +140,15 @@ for (const options of [{ view: 'list' }, { width: 1180 }]) {
   });
 }
 
+test('a starting pinch drops the album card long press waiting under its first finger', () => {
+  const h = harness();
+  let cleared = 0;
+  h.context.clearAlbumCardLongPressGesture = () => { cleared += 1; };
+  h.gallery.emit('touchstart', h.touches());
+  assert.equal(h.calls.begin.length, 1);
+  assert.equal(cleared, 1);
+});
+
 test('reduced motion captures a stable anchor, skips animated preview and keeps final density choice', () => {
   const h = harness({ reduced: true });
   h.gallery.emit('touchstart', h.touches());

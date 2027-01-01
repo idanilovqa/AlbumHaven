@@ -118,6 +118,55 @@ def test_a_reset_after_real_writes_leaves_no_row_of_the_previous_test(replayed_b
     ), "autovacuum's counters start over, as after a replay"
 
 
+def test_an_analyze_of_the_server_while_the_tables_are_emptied_replays_the_migrations(replayed_baseline, monkeypatch):
+    """An autovacuum worker the last test's changes called can analyze a table between the comparison of its
+    statistics and the reset of its counters: the next test then began with tables that were analyzed empty."""
+    fixture, replayed = replayed_baseline
+    reset_previews = isolatedPostgres._reset_generated_preview_storage
+
+    def analyzed_meanwhile(connection):
+        reset_previews(connection)
+        connection.commit()
+        with isolatedPostgres._connect(fixture.setup_url) as worker:
+            worker.execute("analyze library.local_albums")
+
+    replays = _count_replays(monkeypatch)
+    with monkeypatch.context() as patched:
+        patched.setattr(isolatedPostgres, "_reset_generated_preview_storage", analyzed_meanwhile)
+        isolatedPostgres.reset_to_prepared_baseline(fixture.setup_url, fixture.runtime_url)
+
+    assert replays == [fixture.setup_url]
+    assert _owned_state(fixture.setup_url) == replayed
+
+
+def test_an_analyze_of_the_server_before_a_table_is_truncated_replays_the_migrations(replayed_baseline, monkeypatch):
+    """The same worker a moment earlier, on the last test's rows: the truncate takes the row count back, so the table
+    looks never analyzed, but its column statistics stay and the next test's statements are planned by them."""
+    fixture, replayed = replayed_baseline
+    fixture.seed(fixture.entry("Owner/Left Behind/01.flac", album="Left Behind"))
+    read_tables = isolatedPostgres._owned_tables
+    analyzed = []
+
+    def analyzed_after_the_comparison(connection):
+        tables = read_tables(connection)
+        if not analyzed:
+            with isolatedPostgres._connect(fixture.setup_url) as worker:
+                worker.execute("analyze library.local_albums")
+                analyzed.append(worker.execute(
+                    "select count(*) as n from pg_catalog.pg_stats"
+                    " where schemaname = 'library' and tablename = 'local_albums'").fetchone()["n"])
+        return tables
+
+    replays = _count_replays(monkeypatch)
+    with monkeypatch.context() as patched:
+        patched.setattr(isolatedPostgres, "_owned_tables", analyzed_after_the_comparison)
+        isolatedPostgres.reset_to_prepared_baseline(fixture.setup_url, fixture.runtime_url)
+
+    assert analyzed[0] > 0, "the analyze stored column statistics for the reset to notice"
+    assert replays == [fixture.setup_url]
+    assert _owned_state(fixture.setup_url) == replayed
+
+
 @pytest.mark.parametrize(
     "change",
     [

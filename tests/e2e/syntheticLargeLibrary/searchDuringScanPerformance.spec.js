@@ -1,15 +1,24 @@
 import { expect, test } from '../support/performanceFixtures.js';
 
-import { expectTimingBudget, performanceTimingBudget } from '../helpers/index.js';
+import { expectLongTaskBudget, expectTimingBudget, longTaskKey, performanceTimingBudget } from '../helpers/index.js';
 import {
   requirePostgresRuntimeEnv,
   waitForPostgresBrowseWarmRoot,
   waitForStartupWarmupComplete,
 } from '../helpers/realAppBenchmarkHelpers.js';
-import { QUERY, searchDuringScanSteps } from './searchDuringScanSteps.js';
+import { QUERY, SCAN_STEPS, searchDuringScanSteps, watchScanSteps } from './searchDuringScanSteps.js';
 
 const BUDGETS = Object.freeze(Object.fromEntries(['idleSearchMs', 'scanSearchMs', 'scanArtistSearchMs'].map(
   (key) => [key, performanceTimingBudget(`search-during-scan.${key}`)],
+)));
+// A trivial read during the scan: the scan shares the server's process here, and has to let requests go first.
+const PRESS_KEYS = SCAN_STEPS.flatMap((step) => ['P50Ms', 'P95Ms', 'MaxMs'].map((statistic) => `${step}Press${statistic}`));
+const PRESS_BUDGETS = Object.freeze(Object.fromEntries(PRESS_KEYS.map(
+  (key) => [key, performanceTimingBudget(`search-during-scan.${key}`)],
+)));
+// The main-thread freeze guard of each search: its longest browser task, by its own budget.
+const LONG_TASK_BUDGETS = Object.freeze(Object.fromEntries(Object.keys(BUDGETS).map(
+  (key) => [key, performanceTimingBudget(`search-during-scan.${longTaskKey(key)}`)],
 )));
 
 test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan', () => {
@@ -43,8 +52,14 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
       await waitForPostgresBrowseWarmRoot(page, galleryActions, navigationPanelActions);
     });
 
+    const marks = watchScanSteps();
     await steps.searchDuringFullRescan();
-    const presses = await steps.samplePressesDuringScan();
+    const presses = await steps.samplePressesByScanStep(marks);
+    const pressTimings = Object.fromEntries(SCAN_STEPS.flatMap((step) => [
+      [`${step}PressP50Ms`, presses[step].p50Ms],
+      [`${step}PressP95Ms`, presses[step].p95Ms],
+      [`${step}PressMaxMs`, presses[step].maxMs],
+    ]));
 
     await steps.recordMeasurements(searchDuringScanLocalReport, presses);
     searchDuringScanLocalReport.setMetricsPayload({
@@ -54,12 +69,22 @@ test.describe('FTC-SEARCH-SCAN-001P synthetic-large search during a full rescan'
       scanArtistSearchMs: measurements.scanArtistSearchMs.submittedMs,
       idleSearchMaxLongTaskMs: measurements.idleSearchMs.maxLongTaskMs,
       scanSearchMaxLongTaskMs: measurements.scanSearchMs.maxLongTaskMs,
-      pressP50Ms: presses.p50Ms,
-      pressP95Ms: presses.p95Ms,
-      pressMaxMs: presses.maxMs,
+      ...pressTimings,
+      presses,
     });
-    steps.expectNoLongMainThreadTask();
+    for (const [key, timingMs] of Object.entries(pressTimings)) {
+      searchDuringScanLocalReport.recordTerminalTimingOutcome(
+        PRESS_BUDGETS[key].metricId,
+        key,
+        expectTimingBudget(expect.soft, timingMs, PRESS_BUDGETS[key], key),
+      );
+    }
     for (const [key, measurement] of Object.entries(measurements)) {
+      searchDuringScanLocalReport.recordTerminalTimingOutcome(
+        LONG_TASK_BUDGETS[key].metricId,
+        longTaskKey(key),
+        expectLongTaskBudget(expect.soft, measurement, LONG_TASK_BUDGETS[key], key),
+      );
       searchDuringScanLocalReport.recordTerminalTimingOutcome(
         BUDGETS[key].metricId,
         key,

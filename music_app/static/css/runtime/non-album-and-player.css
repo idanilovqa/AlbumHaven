@@ -294,6 +294,20 @@ word-break: break-word;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+/* An edition stays in one piece: after the title where the title's last line has room for it, else on the next line. */
+.album-card[data-gallery-display="cards"] .gallery-card__edition { white-space: nowrap; }
+/* Set by fitGalleryCardEditions where that next line would be a third one: the title keeps its two lines, never
+   shortened for the edition, and the edition takes a line of its own below them, so the card is one line taller. */
+.album-card[data-gallery-display="cards"] .album-title-button[data-gallery-edition-line="below"] { display: block; -webkit-line-clamp: unset; }
+.album-card[data-gallery-display="cards"] .album-title-button[data-gallery-edition-line="below"] .gallery-card__title-name {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.album-card[data-gallery-display="cards"] .album-title-button[data-gallery-edition-line="below"] .gallery-card__edition {
+  display: block; overflow: hidden; text-overflow: ellipsis;
+}
+/* Set by syncGalleryCardMetadataMotion on a phone: a title cut at two lines fills both instead of ending early. */
+.album-card[data-gallery-display="cards"] .album-title-button.gallery-card__title--clamped,
+.album-card[data-gallery-display="cards"] .album-title-button.gallery-card__title--clamped [data-gallery-metadata-text] { word-break: break-all; }
 .album-meta-row {
 display: grid;
 grid-template-columns: minmax(0, 1fr) auto;
@@ -316,6 +330,9 @@ align-items: start;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
+/* An artist's own subsection inside a fixed one ("Early years" in Studio Albums): one step in, in the user's own case. */
+.artist-subsection-label--nested { margin-left: 44px; color: var(--text); letter-spacing: 0.02em; font-size: 0.78rem; font-weight: 650; text-transform: none; }
+
 /* Settings subsection labels: the name only, no divider or indent, close under their section heading (owner, 11-29). */
 .subsection-label { grid-template-columns: max-content; min-height: 0; margin: 0; }
 
@@ -484,6 +501,24 @@ grid-template-columns: minmax(0, 1fr) auto;
 align-items: center;
 gap: 8px;
 margin-top: 0;
+}
+/* The card's genres sit on its tracks line, between the track count and the length, so a card with genres keeps
+   the height of one without (U17). The genre box has no height of its own, its pill centred on the line: the line is
+   as high as its text, which differs by font, and never higher for a pill taller than that. The line follows the
+   stars directly; free height is below it. */
+.chip-row.chip-row--genres { --gallery-genre-line-gap: 5px; grid-template-columns: auto minmax(0, 1fr) auto; }
+/* Set by fitGalleryCardGenres on every card of a row where one card's tracks line cannot hold its genre: the pills
+   take a line of their own below, and on a desktop further lines where the row leaves the card height. */
+.chip-row.chip-row--genres[data-gallery-genre-line] { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--gallery-genre-line-gap); }
+.chip-row[data-gallery-genre-line] > .gallery-card__genre { grid-column: 1 / -1; grid-row: 2; height: auto; }
+@media (min-width: 901px) {
+.chip-row[data-gallery-genre-line] > .gallery-card__genre > .ui-metadata-pill-list { flex-wrap: wrap; }
+}
+.gallery-card__genre {
+display: flex;
+align-items: center;
+min-width: 0;
+height: 0;
 }
 .album-footer-line {
 margin-top: 6px;
@@ -1138,7 +1173,6 @@ pointer-events: none;
 }
 .player-timeline {
   touch-action: none;
-  -webkit-tap-highlight-color: transparent;
 position: absolute;
 left: 0;
 right: 0;

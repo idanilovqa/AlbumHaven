@@ -11,12 +11,15 @@ import threading
 import time
 import traceback
 from pathlib import Path
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs
 from urllib.parse import urlencode
 from urllib.parse import urlsplit
+
+from fastapi.routing import iter_route_contexts
 
 from tests.py.runtime_testing import configure_test_app_paths
 
@@ -228,6 +231,8 @@ class EventLoopWatchdog:
         self._heartbeat.cancel()
         await asyncio.gather(self._heartbeat, return_exceptions=True)
         if exc_type is None and self._worst_stall > EVENT_LOOP_STALL_LIMIT_SECONDS:
+            # Off the loop: writing the stack out reads its source files, which would stall the other requests.
+            stack = await asyncio.to_thread(self._stack.format) if self._stack else ["<not sampled>"]
             raise EventLoopStall(
                 f"the request blocked the event loop for {self._worst_stall * 1000:.0f} ms "
                 f"(limit {EVENT_LOOP_STALL_LIMIT_SECONDS * 1000:.0f} ms; "
@@ -236,7 +241,7 @@ class EventLoopWatchdog:
                 f"samples: {_describe_reasons(self._worst_stall_reasons)}; "
                 f"{_describe_sampler(self._worst_stall_lateness)}; "
                 f"innermost frames: {_describe_frames(self._worst_stall_frames)}; loop thread stack while blocked:\n"
-                f"{''.join(self._stack.format()) if self._stack else '<not sampled>'}"
+                f"{''.join(stack)}"
             )
         return False
 
@@ -268,7 +273,9 @@ class EventLoopWatchdog:
             reported = [stack for stack, reason in samples if reason is None] or [
                 stack for stack, reason in samples if reason == _IDLE
             ]
-            self._stack = reported[-1] if reported else None
+            # Where most samples were: the last one can fall just after the blocking call, in what came next.
+            frames = Counter(map(_innermost, reported))
+            self._stack = max(reversed(reported), key=lambda stack: frames[_innermost(stack)], default=None)
         self._last_beat = now
         self._last_beat_cpu = now_cpu
         self._last_beat_collections = collections
@@ -409,6 +416,7 @@ class InMemoryTrackReferences:
 
     def __init__(self, *, names_every_track: bool = True):
         self.files: set[tuple[int, str]] = set()
+        self.moved: dict[tuple[int, str], str] = {}  # A moved file's old path: the file its track has now.
         self.names_every_track = names_every_track
 
     def add(self, library_id: int, *paths) -> None:
@@ -430,6 +438,9 @@ class InMemoryTrackReferences:
 
     def is_track_file(self, library_id, path):
         return (library_id, str(path)) in self.files
+
+    def moved_path(self, library_id, path):
+        return self.moved.get((library_id, str(path)))
 
 
 def name_track_file(asgi_app, path, library_id: int = 1) -> str:
@@ -529,13 +540,13 @@ def _join_route_paths(prefix: str, path: str) -> str:
 
 
 def _iter_route_nodes(root: object) -> Iterable[tuple[object, str]]:
-    visited: set[int] = set()
+    visited: dict[int, object] = {}
 
     def walk(node: object, prefix: str = ""):
         node_id = id(node)
         if node_id in visited:
             return
-        visited.add(node_id)
+        visited[node_id] = node  # Kept, so no later node reuses the id.
 
         path = _route_path(node)
         joined_path = _join_route_paths(prefix, path) if path else prefix
@@ -551,7 +562,8 @@ def _iter_route_nodes(root: object) -> Iterable[tuple[object, str]]:
         for child_routes in child_containers:
             if not isinstance(child_routes, Iterable) or isinstance(child_routes, (str, bytes, bytearray)):
                 continue
-            for child in child_routes:
+            # An included router is one entry of `routes`; its contexts are the routes themselves.
+            for child in iter_route_contexts(child_routes):
                 yield from walk(child, child_prefix)
 
     yield from walk(root)

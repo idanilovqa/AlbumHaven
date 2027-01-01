@@ -46,9 +46,9 @@ test('a run plans every selected unit exactly once and records where its times c
 });
 
 test('a run places its unplanned jobs by the store\'s job minutes and writes them into the plan', () => {
-  const measured = { ...store(), jobMinutes: { 'Python Tests: 1/8': [[15.2, '10'], [18.52, '12']], 'A Job The Model Does Not Name': [[5, '10']] } };
+  const measured = { ...store(), jobMinutes: { 'Python Tests: 1/14': [[15.2, '10'], [18.52, '12']], 'A Job The Model Does Not Name': [[5, '10']] } };
   const planned = plan({ store: measured });
-  assert.deepEqual(planned.times.jobMinutes, { 'Python Tests: 1/8': [15.2, 18.52] });
+  assert.deepEqual(planned.times.jobMinutes, { 'Python Tests: 1/14': [15.2, 18.52] });
   assert.deepEqual(planned.run.unplannedPlacedBy, { store: 1, fallback: Object.keys(require('../ci/ci-run-model.json').unplannedJobs).length - 1 });
   assert.match(planCi.formatSummary(planned), /unplanned jobs placed by measured minutes: 1 from the store, \d+ from the checked-in fallback/);
   assert.deepEqual(plan().times.jobMinutes, {});

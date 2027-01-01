@@ -104,7 +104,7 @@ async function mountGalleryAnchor(page, name) {
   await page.evaluate(() => {
     window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
     window.state = { view: { selected_artist: '14 Bis', query: '', surface: { active: 'albums' } } };
-    window.ensureGalleryMainState = () => ({ sources: {}, albumTypes: [] });
+    window.ensureGalleryMainState = () => ({ sources: {}, hiddenAlbumTypes: [] });
     window.prefetchGallerySourceTotalsForAllScopes = () => {};
     window.hydrateDeferredNonAlbumTracksForAlbumTypes = () => {};
     window.resolveViewAlbumTop = () => '';
@@ -251,10 +251,10 @@ async function mountScrollableArtistInfo(page) {
   await page.evaluate(() => {
     window.escapeHtml = value => String(value).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
     window.state = {
-      gallery: { mainState: { sources: {}, albumTypes: [], view: 'grid' } },
+      gallery: { mainState: { sources: {}, hiddenAlbumTypes: [], view: 'grid' } },
       view: { selected_artist: '14 Bis', query: '', surface: { active: 'albums' } },
     };
-    window.ensureGalleryMainState = () => ({ sources: {}, albumTypes: [] });
+    window.ensureGalleryMainState = () => ({ sources: {}, hiddenAlbumTypes: [] });
     window.prefetchGallerySourceTotalsForAllScopes = () => {};
     window.resolveViewAlbumTop = () => '';
   });

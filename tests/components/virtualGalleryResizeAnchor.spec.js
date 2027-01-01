@@ -4,6 +4,7 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '../..');
 const source = fs.readFileSync(path.join(root, 'music_app/static/js/runtime/virtual-artist-grid.js'), 'utf8');
+const galleryAlbumTypes = path.join(root, 'music_app/static/js/runtime/gallery-album-types.js');
 const galleryMainState = path.join(root, 'music_app/static/js/runtime/gallery-main-state.js');
 
 const ALBUMS_PER_PAGE = 50;
@@ -15,6 +16,7 @@ async function mountPagedGallery(page) {
   await page.setViewportSize({ width: 1180, height: 820 });
   await page.setContent('<style>body{margin:0}</style><div id="albums-scroll" style="height:754px;overflow:auto;overflow-anchor:none"><div id="albums-spacer-top"></div><div id="artist-groups"></div><div id="albums-spacer-bottom"></div></div>');
   await page.addStyleTag({ path: path.join(root, 'music_app/static/css/runtime/non-album-and-player.css') });
+  await page.addScriptTag({ path: galleryAlbumTypes });
   await page.addScriptTag({ path: galleryMainState });
   await page.addScriptTag({ content: `${source.slice(0, source.indexOf('const virtualGrid ='))}; window.Grid = VirtualArtistGrid;` });
   await page.evaluate(({ albumsPerPage, artistCount }) => {
@@ -25,7 +27,9 @@ async function mountPagedGallery(page) {
     window.getAlbumRequestKey = album => album.key;
     window.resolveGalleryRendererMode = () => state.gallery.mainState.view;
     window.buildFamilyArtistHeaderHtml = ({ artist }) => `<div class="artist-name" style="height:42px">${artist}</div>`;
+    window.galleryGroupCardArtistNames = () => '';
     window.getGalleryArtistMusicBrainzStatus = () => ({});
+    window.galleryGroupCardArtistNames = () => '';
     window.scheduleBrowserAnimationFrame = callback => requestAnimationFrame(callback);
     window.cancelBrowserAnimationFrame = id => cancelAnimationFrame(id);
     window.clearBrowserTimeout = id => clearTimeout(id);

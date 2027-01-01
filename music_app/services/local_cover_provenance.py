@@ -45,7 +45,7 @@ def record_local_cover_provenance(
         rows.append((
             library_id, str(path), source, str(item.get("source_label") or "")[:120],
             lookup_task_id, str(item.get("candidate_id") or "")[:256] or None,
-            _album_page_url(item.get("album_url")),
+            _album_page_url(item.get("album_url")), str(item.get("edition") or "")[:120] or None,
         ))
     if not rows:
         return
@@ -54,12 +54,12 @@ def record_local_cover_provenance(
             connection.execute(
                 """/* local_cover_provenance_record */
                 insert into library.local_cover_provenance
-                    (library_id, path, source, source_label, lookup_task_id, candidate_id, album_url)
-                values (%s, %s, %s, %s, %s, %s, %s)
+                    (library_id, path, source, source_label, lookup_task_id, candidate_id, album_url, edition)
+                values (%s, %s, %s, %s, %s, %s, %s, %s)
                 on conflict (library_id, path) do update set
                     source = excluded.source, source_label = excluded.source_label,
                     lookup_task_id = excluded.lookup_task_id, candidate_id = excluded.candidate_id,
-                    album_url = excluded.album_url, created_at = now()""",
+                    album_url = excluded.album_url, edition = excluded.edition, created_at = now()""",
                 row,
             )
 
@@ -67,7 +67,7 @@ def record_local_cover_provenance(
 def load_local_cover_sources(
     config: Mapping[str, object], *, library_id: int, paths: list[str], album_id: int | None = None, connect=None,
 ) -> dict[str, dict[str, str]]:
-    """Provider of each given file that a save downloaded: {path: {source, source_label[, album_url]}}.
+    """Provider of each given file that a save downloaded: {path: {source, source_label[, album_url][, edition]}}.
 
     A file saved before its album page was recorded (0351) names the candidate it was downloaded from: that
     candidate's own album page, still held by the album's candidate snapshot or by its lookup task, is the
@@ -79,7 +79,7 @@ def load_local_cover_sources(
     with (connect or pooled_connection)(_database_url(config)) as connection:
         rows = connection.execute(
             """/* local_cover_provenance_load */
-            select provenance.path, provenance.source, provenance.source_label,
+            select provenance.path, provenance.source, provenance.source_label, provenance.edition,
                    coalesce(provenance.album_url, (
                        select candidate ->> 'album_url'
                        from (
@@ -111,6 +111,7 @@ def load_local_cover_sources(
         sources[str(row["path"])] = {
             "source": str(row["source"]), "source_label": str(row["source_label"] or ""),
             **({"album_url": album_url} if album_url else {}),
+            **({"edition": str(row["edition"])} if row.get("edition") else {}),
         }
     return sources
 

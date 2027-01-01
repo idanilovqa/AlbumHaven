@@ -211,6 +211,20 @@ def data_directory(kind: DataDirectory, *, data_dir: object) -> Path:
         raise TypeError(f"data directory kind must be a DataDirectory, not {kind!r}")
     return Path(str(data_dir)) / kind.value
 
+def _hsts_seconds() -> int:
+    value = os.environ.get("ALBUM_HAVEN_HSTS_SECONDS", "").strip() or "0"
+    if not value.isascii() or not value.isdigit():
+        raise ValueError("ALBUM_HAVEN_HSTS_SECONDS must be a whole number of seconds.")
+    return int(value)
+
+
+def _secrets_key() -> str:
+    value = os.environ.get("ALBUM_HAVEN_SECRETS_KEY", "").strip()
+    if value and len(value.encode("utf-8")) < 32:
+        raise ValueError("ALBUM_HAVEN_SECRETS_KEY must contain at least 32 UTF-8 bytes.")
+    return value
+
+
 def _library_browse_bases():
     try:
         value = json.loads(os.environ.get("ALBUM_HAVEN_LIBRARY_BROWSE_BASES", "[]"))
@@ -227,6 +241,8 @@ def _library_browse_bases():
 class Config:
     ALBUM_HAVEN_DEPLOYMENT_MODE = os.environ.get("ALBUM_HAVEN_DEPLOYMENT_MODE", "self_hosted")
     ALBUM_HAVEN_LIBRARY_BROWSE_BASES = _library_browse_bases()
+    ALBUM_HAVEN_HSTS_SECONDS = _hsts_seconds()
+    ALBUM_HAVEN_SECRETS_KEY = _secrets_key()
     _configured_music_dir = str(os.environ.get("MUSIC_DIR") or "").strip()
     MUSIC_DIR = _resolved_path(Path(_configured_music_dir)) if _configured_music_dir else None
     DATA_DIR = _resolve_data_dir(Path(os.environ.get("MUSIC_APP_DATA_DIR", str(get_default_data_dir()))))
@@ -264,6 +280,35 @@ class Config:
         "MUSICBRAINZ_ENRICHMENT_WORKER_ENABLED",
         "1" if MUSICBRAINZ_ENRICHMENT_ENABLED else "0",
     ).strip().lower() not in {"0", "false", "no"}
+    # Rollback switch of track identity: set to 0 and no album's tracks are looked up and no song page is served.
+    # Stored recordings, works and manual choices stay.
+    MUSICBRAINZ_TRACK_IDENTITY_ENABLED = (
+        os.environ.get("MUSICBRAINZ_TRACK_IDENTITY_ENABLED", "1").strip().lower() not in {"0", "false", "no"}
+    )
+    # Album research asks these keys about albums MusicBrainz lookups left open, each up to its monthly cap. No key,
+    # no research. Only these names are read. The order is a list per task, such as "claude:1,claude:2,openai:1".
+    ALBUM_HAVEN_CLAUDE_API_KEY_1 = os.environ.get("ALBUM_HAVEN_CLAUDE_API_KEY_1", "").strip()
+    ALBUM_HAVEN_CLAUDE_API_KEY_2 = os.environ.get("ALBUM_HAVEN_CLAUDE_API_KEY_2", "").strip()
+    ALBUM_HAVEN_OPENAI_API_KEY_1 = os.environ.get("ALBUM_HAVEN_OPENAI_API_KEY_1", "").strip()
+    # The official YouTube Data API, asked last about an album everything else left open. No key, no YouTube.
+    ALBUM_HAVEN_YOUTUBE_API_KEY = os.environ.get("ALBUM_HAVEN_YOUTUBE_API_KEY", "").strip()
+    # The key order, models and effort of any task (album_research_keys names them): one setting per task.
+    vars().update({name: value.strip() for name, value in os.environ.items() if name.startswith("ALBUM_HAVEN_RESEARCH_")})
+    # Whether AI research may start by itself: an hour after a switch is turned on, and for new albums. Off, only a run
+    # approved with its limits asks anything.
+    ALBUM_HAVEN_AI_AUTOMATIC_RUNS_ENABLED = (
+        os.environ.get("ALBUM_HAVEN_AI_AUTOMATIC_RUNS_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+    )
+    # Write to files and the hourly Auto submit in the Edits Queue write MusicBrainz corrections into music
+    # files. Off unless the operator turns it on.
+    ALBUM_HAVEN_MB_FILE_WRITES_ENABLED = (
+        os.environ.get("ALBUM_HAVEN_MB_FILE_WRITES_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+    )
+    # A file the app takes out of the library (a broken file, a split's original) goes to the Windows Recycle Bin.
+    # Off: it stays in its folder, ignored by the library (a server whose account's Recycle Bin nobody opens).
+    ALBUM_HAVEN_RECYCLE_BIN_ENABLED = (
+        os.environ.get("ALBUM_HAVEN_RECYCLE_BIN_ENABLED", "1").strip().lower() in {"1", "true", "yes"}
+    )
     # Artists resolved at once by the enrichment worker (1-8). Each lane claims
     # its own jobs; claims skip locked rows and writes lock per artist.
     MUSICBRAINZ_ENRICHMENT_CONCURRENCY = max(1, min(8, int(
@@ -298,6 +343,8 @@ class Config:
     DISCOGS_CONSUMER_KEY = os.environ.get("DISCOGS_CONSUMER_KEY", "").strip()
     DISCOGS_CONSUMER_SECRET = os.environ.get("DISCOGS_CONSUMER_SECRET", "").strip()
     DISCOGS_AUTH_ENABLED = bool(DISCOGS_CONSUMER_KEY and DISCOGS_CONSUMER_SECRET)
+    ACOUSTID_APP_KEY = os.environ.get("ACOUSTID_APP_KEY", "").strip()
+    ACOUSTID_USER_KEY = os.environ.get("ACOUSTID_USER_KEY", "").strip()
     SPOTIFY_CLIENT_ID = os.environ.get("SPOTIFY_CLIENT_ID", "").strip()
     SPOTIFY_CLIENT_SECRET = os.environ.get("SPOTIFY_CLIENT_SECRET", "").strip()
     SPOTIFY_MARKET = os.environ.get("SPOTIFY_MARKET", "US").strip().upper() or "US"

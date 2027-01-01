@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 
 import { resolveWritableFixtureMediaRoot } from './fixtureMediaRoot.js';
 import { resolveIsolatedE2ESetupConnection } from './isolatedPostgresConnection.js';
+import { executeFixtureSql, FIXTURE_LIBRARY_SQL } from './seriesTreeFixture.js';
 
 const require = createRequire(import.meta.url);
 const { resolvePlaywrightPython } = require('../../../scripts/playwright-python.cjs');
@@ -30,10 +31,12 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'watcher-saved-covers',
   'watcher-viewer-arrows',
   'watcher-viewer-steps',
+  'files-missing',
   'watcher-release-save',
   'cue-sheet-without-album',
   'lossless-formats-playback',
   'lossy-formats-playback',
+  'damaged-audio-files',
 ];
 
 export function resolveWatcherFixtureMediaRoot(environment = process.env) {
@@ -304,6 +307,20 @@ async function retag(trackPath, {
   ], { encoding: 'utf8', windowsHide: true });
 }
 
+// A replacement app replays the removal of a watched album some seconds after it is ready, and every gallery opened
+// before then starts over. A case that needs one unchanged gallery waits for the replay first.
+export async function waitForReplayedLibraryChanges({ timeoutMs = 60_000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let waiting = 0;
+  do {
+    waiting = Number(await executeFixtureSql(
+      `select count(*) from library.local_relation_dirty_albums where library_id = (${FIXTURE_LIBRARY_SQL})`));
+    if (!waiting) return;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  } while (Date.now() < deadline);
+  throw new Error(`${waiting} changed albums were still waiting for their replay after ${timeoutMs} ms.`);
+}
+
 export async function awaitChangeJournalPosition(mediaRoot, { timeoutSeconds = 120 } = {}) {
   resolveIsolatedE2ESetupConnection(process.env.ALBUM_HAVEN_FAKE_E2E_SETUP_DATABASE_URL);
   const { stdout } = await execFileAsync(resolvePlaywrightPython(process.env), [
@@ -406,6 +423,31 @@ export async function createWatchedCueAlbumFixture({
       },
     });
     return { mediaRoot, albumDirectory, imageName, cleanup };
+  } catch (originalFailure) {
+    return cleanup({ context, managedAppLifecycle, originalFailure });
+  }
+}
+
+// One folder holding `files` (name to bytes) as they are: no tags, and no sound a reader finds.
+export async function createDamagedFilesFixture({ folder, files, ownedDirectoryName, context, managedAppLifecycle }) {
+  const mediaRoot = resolveWatcherFixtureMediaRoot();
+  const owned = normalizeOwnedDirectoryName(ownedDirectoryName);
+  const ownedRoot = assertOwnedPath(mediaRoot, path.join(mediaRoot, 'cases', owned), owned);
+  const cleanup = (options) => cleanupWatchedAlbumFixture({ mediaRoot, ownedRoot, ownedDirectoryName: owned, ...options });
+  try {
+    if (fs.existsSync(ownedRoot)) fs.rmSync(ownedRoot, { recursive: true });
+    const directory = assertOwnedPath(mediaRoot, path.join(ownedRoot, folder), owned);
+    await materializeTaggedAlbum({
+      stagingParent: path.dirname(mediaRoot),
+      destination: directory,
+      async buildAlbum(staged) {
+        for (const [name, bytes] of Object.entries(files)) {
+          fs.mkdirSync(path.dirname(path.join(staged, name)), { recursive: true });
+          fs.writeFileSync(path.join(staged, name), bytes);
+        }
+      },
+    });
+    return { directory, pathOf: (name) => path.join(directory, name), cleanup };
   } catch (originalFailure) {
     return cleanup({ context, managedAppLifecycle, originalFailure });
   }
@@ -624,19 +666,6 @@ async function buildWatchedAlbumFixture({
         removeEmbeddedArtwork,
         isCompilation,
       });
-    },
-    // An external tagger rewrites every track's album rating tag.
-    async retagAlbumRating(rating) {
-      for (const [index, track] of tracks.entries()) {
-        await retag(track.path, {
-          trackArtist, albumArtist, album, year, title: track.title, trackNumber: index + 1,
-          discTag: `${track.discNumber}/${track.discTotal}`,
-          discSubtitle: track.discSubtitle,
-          removeEmbeddedArtwork,
-          isCompilation,
-          albumRating: rating,
-        });
-      }
     },
     createSiblingAlbum(options) {
       return createAlbum(options);

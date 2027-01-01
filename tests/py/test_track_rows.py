@@ -37,6 +37,7 @@ def test_build_track_row_payload_returns_server_owned_album_detail_shape():
         "disc_subtitle": "Main Programme",
         "title": "Track One",
         "secondary_artist": "Guest Singer",
+        "secondary_credit": [{"name": "Guest Singer", "join": ""}],
         "title_display": {
             "active_mode": "local_tags",
             "supported_modes": ["local_tags", "provider_title"],
@@ -338,6 +339,31 @@ def test_build_track_row_payload_groups_computed_featured_artists_under_one_mark
     row = build_track_row_payload(track, album=album)
 
     assert row["secondary_artist"] == "feat. Marjana Semkina, Nick D'Virgilio, Jim Grey"
+
+
+# Each name on a track's credit line is its own part, so Album Details
+# can link each one; the parts read exactly as the line does.
+@pytest.mark.parametrize(
+    ("artist", "title", "secondary", "parts"),
+    [
+        ("Guest Singer", "Signal", "Guest Singer", [{"name": "Guest Singer", "join": ""}]),
+        ("Haven Band; Ada North; Ben Sol", "Signal", "feat. Ada North, Ben Sol",
+         [{"lead": "feat. ", "name": "Ada North", "join": ", "}, {"name": "Ben Sol", "join": ""}]),
+        ("Remixer One", "Signal (feat. Ada North)", "Remixer One / feat. Ada North",
+         [{"name": "Remixer One", "join": " / "}, {"lead": "feat. ", "name": "Ada North", "join": ""}]),
+        ("Haven Band", "Signal", None, None),
+    ],
+)
+def test_a_track_credit_line_comes_as_parts_that_read_as_the_line(artist, title, secondary, parts):
+    album = SimpleNamespace(album_artist="Haven Band")
+    track = SimpleNamespace(path=r"C:\Music\Haven Band\Album\01.flac", title=title, track_number=1, disc_number=1,
+                            artist=artist, album_artist="Haven Band", duration_seconds=60)
+
+    row = build_track_row_payload(track, album=album)
+
+    assert (row["secondary_artist"], row["secondary_credit"]) == (secondary, parts)
+    if parts:
+        assert "".join(part.get("lead", "") + part["name"] + part["join"] for part in parts) == secondary
 
 
 @pytest.mark.parametrize(
@@ -920,6 +946,7 @@ def test_build_playlist_track_row_payload_wraps_shared_track_row_contract():
         "disc_subtitle": None,
         "title": "Track Three",
         "secondary_artist": "Guest Singer",
+        "secondary_credit": [{"name": "Guest Singer", "join": ""}],
         "title_display": {
             "active_mode": "local_tags",
             "supported_modes": ["local_tags", "provider_title"],
@@ -1011,6 +1038,7 @@ def test_build_playlist_track_rows_supports_object_backed_entries():
             "disc_subtitle": None,
             "title": "Track Seven",
             "secondary_artist": None,
+            "secondary_credit": None,
             "title_display": {
                 "active_mode": "local_tags",
                 "supported_modes": ["local_tags", "provider_title"],

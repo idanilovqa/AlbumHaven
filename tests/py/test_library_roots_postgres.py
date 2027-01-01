@@ -156,6 +156,8 @@ def test_postgres_library_root_settings_missing_row_returns_uninitialized_settin
         "new_arrivals_roots": [],
         "move_policy": {},
         "metadata_corrections": "display_only",
+        "rare_lossless_format": "flac",
+        "cover_fixes": "automatic",
     }
 
 

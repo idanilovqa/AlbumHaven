@@ -315,6 +315,17 @@ function getProblematicAlbumNavigationOptions(album, selected) {
       attributes: { 'data-problematic-album-key': album.key },
     };
   }
+  if (album?.entity_kind === 'musicbrainz_relationship') {
+    const bandName = String(album.name || '').trim() || 'Unknown band';
+    const artworkLabel = `Artist ${bandName}`;
+    return {
+      variant: 'wide', action: true, key: album.key, selected, label: bandName,
+      subtitle: `${String(album.album_artist || '').trim() || 'Unknown artist'} · ${String(album.problem_reasons?.[0] || '')}`,
+      artworkHtml: buildAlbumArtboxHtml({ state: 'missing', label: artworkLabel }), artworkLabel,
+      count: null, countHidden: true,
+      attributes: { 'data-problematic-album-key': album.key },
+    };
+  }
   if (album?.entity_kind === 'cue_sheet') {
     const sheetName = String(album.name || '').trim() || 'CUE sheet';
     const artworkLabel = `CUE sheet ${sheetName}`;

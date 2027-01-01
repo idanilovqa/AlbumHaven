@@ -1,3 +1,5 @@
+import { startLooks } from '../helpers/clockScope.js';
+import { startPaintedFrames } from '../helpers/paintedFrames.js';
 import { BasePage } from './basePage.js';
 import {
   getProductionViewObserver,
@@ -109,6 +111,11 @@ export class SearchToolbar extends BasePage {
     return { input, popover };
   }
 
+  // Records the search box and its suggestions as they were painted in each frame.
+  async startRecentSearchFrames() {
+    return startPaintedFrames(this.page, { control: '#search-form .search-field-control', popover: '#recent-search-popover' });
+  }
+
   get inputSelector() {
     return '#search-input';
   }
@@ -135,6 +142,12 @@ export class SearchToolbar extends BasePage {
 
   get artistHeadingSelector() {
     return '#artist-groups .artist-name, [data-gallery-bar][data-gallery-context-kind="single-artist"] [data-gallery-context-name]';
+  }
+
+  // The headings on show: a hidden Gallery bar keeps the name it had until the gallery shows again.
+  get shownArtistHeadingSelector() {
+    const [sectionHeadings, barName] = this.artistHeadingSelector.split(', ');
+    return `${sectionHeadings}, ${barName}:visible`;
   }
 
   get artistGroupsSelector() {
@@ -621,6 +634,7 @@ export class SearchToolbar extends BasePage {
     );
     const deadline = Date.now() + timeout;
     let lastObservedState = null;
+    const looks = startLooks(this.page, 'a local-only search clear');
     while (Date.now() <= deadline) {
       const initialProductionObservation = this.productionViewObserver.read();
       const initialTransitionObservation = await transitionObservation.read();
@@ -768,9 +782,10 @@ export class SearchToolbar extends BasePage {
         && !finalLoaderVisible
         && !finalSpinnerVisible
       ) {
+        looks.held();
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await looks.next(25, Math.max(1, deadline - Date.now()));
     }
     throw new Error(
       `Timed out after ${timeout} ms waiting for a local-only search clear. `
@@ -783,6 +798,7 @@ export class SearchToolbar extends BasePage {
     const timeout = Number(options.timeout || 30000);
     const deadline = Date.now() + timeout;
     let lastObservedState = null;
+    const looks = startLooks(this.page, `settled search query "${expected}"`);
     while (Date.now() <= deadline) {
       const initialObservation = this.productionViewObserver.read();
       if (initialObservation.latestFullPayloadError || initialObservation.latestGalleryPageError) {
@@ -795,7 +811,7 @@ export class SearchToolbar extends BasePage {
           activeRequestCount: initialObservation.activeRequestCount,
           pendingPayloadReadCount: initialObservation.pendingPayloadReadCount,
         };
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        await looks.next(25, Math.max(1, deadline - Date.now()));
         continue;
       }
       let bootstrapPayload = initialObservation.bootstrapPresenceEligible !== false
@@ -908,6 +924,10 @@ export class SearchToolbar extends BasePage {
         || finalObservation.pendingPayloadReadCount > 0
         || observationChanged
         || domChanged;
+      // "Nothing found" covers the gallery and its bar: only a name still on show contradicts it.
+      const appliedArtists = settledEmpty
+        ? await this.page.locator(this.shownArtistHeadingSelector).allTextContents()
+        : finalAttachedArtists;
       const customCollectionsTree = runtimeView?.customCollectionsTree || null;
       const canonicalApplied = canonicalSurface === 'home' && customCollectionsTree
         ? customCollectionsTree.current && hasAppliedCanonicalArtistSurface(
@@ -921,7 +941,7 @@ export class SearchToolbar extends BasePage {
         )
         : hasAppliedCanonicalArtistSurface(
           canonicalArtists,
-          finalAttachedArtists,
+          appliedArtists,
           { loaderVisible, payloadPresent: payloadObserved, settledEmpty },
         );
       lastObservedState = {
@@ -953,9 +973,10 @@ export class SearchToolbar extends BasePage {
         && !lastObservedState.activeLoader
         && !lastObservedState.startupHydrating
       ) {
+        looks.held();
         return;
       }
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      await looks.next(25, Math.max(1, deadline - Date.now()));
     }
     throw new Error(
       `Timed out after ${timeout} ms waiting for settled search query "${expected}". `

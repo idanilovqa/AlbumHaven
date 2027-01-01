@@ -4,6 +4,7 @@ const {
   assertProductionSearchBenchmarkInvocation,
   PRODUCTION_SEARCH_BENCHMARK_URL,
 } = require('./tests/e2e/support/productionSearchBenchmarkGuard.cjs');
+const { CHROME_LAUNCH_ARGS } = require('./scripts/playwright-runtime-flags.cjs');
 const pairedSearchReporterPath = path.join(__dirname, 'scripts', 'paired-search-calibration-reporter.cjs');
 
 assertProductionSearchBenchmarkInvocation();
@@ -32,6 +33,7 @@ module.exports = defineConfig({
   use: {
     baseURL: PRODUCTION_SEARCH_BENCHMARK_URL,
     headless: true,
+    launchOptions: { args: [...CHROME_LAUNCH_ARGS] },
     serviceWorkers: 'block',
     viewport: { width: 1440, height: 960 },
     trace: 'off',

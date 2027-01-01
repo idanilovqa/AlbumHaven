@@ -274,10 +274,18 @@
     if (startedFromCopy && inBrowser) {
       setReadOnly(true);
       if (navigator.onLine === false || unanswered) showNotice(true);
-    }
+    // The Android app opens every page from its copy, so writes work from here, before the account answers.
+    // Until now the page itself refused them (inline/app-copy-offline-line.js).
+    } else if (startedFromCopy) capabilities()?.setReadOnly?.(false);
     if (startedFromCopy) void confirmAccount();
 
-    return { startedFromCopy, viewMissing, isReadOnly: () => readOnly, adoptShell, forget, onServerAnswer,
+    // The covers under [references] were saved anew: the pictures kept of them are the old ones.
+    function forgetCovers(references) {
+      const saved = references.filter(Boolean);
+      if (saved.length) void ask({ type: 'covers-saved', references: saved }).catch(() => {});
+    }
+
+    return { startedFromCopy, viewMissing, isReadOnly: () => readOnly, adoptShell, forget, forgetCovers, onServerAnswer,
       setServerUnreachable, serverCheckSinceOnline, reconnects: () => onlineCount };
   }
 

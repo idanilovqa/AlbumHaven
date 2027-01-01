@@ -73,7 +73,6 @@ def test_shared_album_display_credit_is_never_an_artist(owner):
     names = {entry["artist"] for entry in result["artists_sidebar"]}
     assert names == {"Odric Vale", "Senna Hollis"}
     assert credit not in result["alias_to_canonical"]
-    assert all(credit not in members for members in result["family_to_artists"].values())
 
 
 def _row(
@@ -146,6 +145,15 @@ def _family_rows(
     ]
 
 
+def _share_a_folder(rows: list[dict[str, object]]) -> bool:
+    """Whether the builder placed the two ``_family_rows`` albums in one folder: only then is the second one's
+    collaboration credit an alias of the first one's artist."""
+    joint = "Artist One feat. Guest"
+    rows = [{**row, "owner_artist_name": joint, "album_artist": joint, "member_artist_name": joint}
+            if row["album_artist"] == "Artist Two" else row for row in rows]
+    return _build(rows)["alias_to_canonical"][joint] == "Artist One"
+
+
 def _build(rows: list[dict[str, object]]) -> dict[str, object]:
     return projection.build_relation_views_from_postgres_rows(
         {"MUSIC_DIR": Path(r"C:\compatibility-only")},
@@ -161,13 +169,11 @@ def test_pure_builder_module_owns_the_planned_fact_and_function_interfaces():
     PostgresRelationAlbumFact = builder.PostgresRelationAlbumFact
     location = PostgresTrackLocationFact(
         library_root_id="11",
-        root_path=r"C:\Music",
-        relative_parts=("Collective", "Shared Era", "Artist", "Album", "01.flac"),
+        relative_parts=("Collective", "Shared Era"),
     )
     album = PostgresRelationAlbumFact(
         album_id=1,
         album_artist="Artist",
-        is_compilation=False,
         artists=("Artist",),
         locations=(location,),
     )
@@ -175,10 +181,10 @@ def test_pure_builder_module_owns_the_planned_fact_and_function_interfaces():
     assert builder.PostgresTrackLocationFact is PostgresTrackLocationFact
     assert builder.PostgresRelationAlbumFact is PostgresRelationAlbumFact
     assert callable(builder.root_relative_parts)
-    assert callable(builder.serialized_family_key)
+    assert callable(builder.serialized_container_key)
     assert callable(builder.build_postgres_relation_views)
     assert album.locations == (location,)
-    assert builder.serialized_family_key("11", ("Collective", "Shared Era")) == (
+    assert builder.serialized_container_key("11", ("Collective", "Shared Era")) == (
         '["11","collective","shared era"]'
     )
 
@@ -260,57 +266,7 @@ def test_postgres_relation_builder_never_calls_filesystem_methods(monkeypatch):
             filesystem_guard.setattr(os, method, fail)
         relation_views = _build(rows)
 
-    assert relation_views["folder_related"]["Artist One"] == {"Artist Two"}
     assert relation_views["alias_to_canonical"]["Morse, Portnoy & George"] == "Morse Portnoy George"
-
-
-def test_postgres_relation_builder_keeps_only_ordinary_shared_release_evidence():
-    ordinary_rows = _family_rows(prefix=r"Projects\Ordinary Shared Release")
-    compilation_rows = [
-        _row(
-            album_id=10,
-            artist="Various Artists",
-            member=member,
-            compilation=True,
-            relative_path=rf"Compilations\VA Signal\{index:02d}.flac",
-            private_path=rf"C:\Music\Compilations\VA Signal\{index:02d}.flac",
-        )
-        for index, member in enumerate(("Sia", "VA Guest"), start=1)
-    ]
-    soundtrack_rows = [
-        _row(
-            album_id=20 + index,
-            artist=artist,
-            featured_kind="owner",
-            relation_evidence_kind="soundtrack_root",
-            relative_path=rf"Soundtracks\Shared Film\{artist}\Album\01.flac",
-            private_path=rf"C:\Music\Soundtracks\Shared Film\{artist}\Album\01.flac",
-        )
-        for index, artist in enumerate(("Sia", "Soundtrack Guest"), start=1)
-    ]
-    guest_only_rows = [
-        _row(
-            album_id=30,
-            artist="Sia",
-            member="Featured Guest",
-            featured_kind="featured_track_artist",
-            relative_path=r"Projects\Guest Credit\Sia\Album\01.flac",
-            private_path=r"C:\Music\Projects\Guest Credit\Sia\Album\01.flac",
-        )
-    ]
-
-    relation_views = _build(
-        ordinary_rows + compilation_rows + soundtrack_rows + guest_only_rows
-    )
-
-    assert relation_views["folder_related"]["Artist One"] == {"Artist Two"}
-    assert relation_views["folder_related"]["Artist Two"] == {"Artist One"}
-    for excluded_artist in ("Sia", "VA Guest", "Soundtrack Guest", "Featured Guest"):
-        assert excluded_artist not in relation_views["folder_related"]
-        assert all(
-            excluded_artist not in members
-            for members in relation_views["family_to_artists"].values()
-        )
 
 
 def test_postgres_relation_builder_keeps_legitimate_collaboration_named_children_discoverable():
@@ -346,96 +302,7 @@ def test_postgres_relation_builder_keeps_legitimate_collaboration_named_children
     relation_views = _build(rows)
 
     expected_members = {"Artist A & Artist B", "Artist C feat. Artist D"}
-    assert relation_views["folder_related"]["Artist A & Artist B"] == {
-        "Artist C feat. Artist D"
-    }
-    assert relation_views["folder_related"]["Artist C feat. Artist D"] == {
-        "Artist A & Artist B"
-    }
-    assert expected_members in [
-        set(members) for members in relation_views["family_to_artists"].values()
-    ]
     assert expected_members <= set(relation_views["artists"])
-
-
-def test_postgres_relation_builder_keeps_album_wide_track_identity_in_family_without_promoting_guests():
-    rows = [
-        _row(
-            album_id=51,
-            artist="Ария",
-            member="U.D.O.",
-            featured_kind="featured_track_artist",
-            relative_path=r"Heavy\Ария\Ария\Штиль\01.flac",
-            private_path=r"C:\Music\Heavy\Ария\Ария\Штиль\01.flac",
-        ),
-        _row(
-            album_id=52,
-            artist="Виталий Дубинин feat Владимир Холстинин",
-            member="Дубинин & Холстинин",
-            featured_kind="featured_track_artist",
-            member_artist_is_album_wide_track_artist=True,
-            relative_path=(
-                r"Heavy\Ария\Дубинин & Холстинин\Авария\01.flac"
-            ),
-            private_path=(
-                r"C:\Music\Heavy\Ария\Дубинин & Холстинин\Авария\01.flac"
-            ),
-        ),
-        _row(
-            album_id=53,
-            artist="Виталий Дубинин",
-            relative_path=(
-                r"Heavy\Ария\Виталий Дубинин\Бал-маскарад\01.flac"
-            ),
-            private_path=(
-                r"C:\Music\Heavy\Ария\Виталий Дубинин\Бал-маскарад\01.flac"
-            ),
-        ),
-    ]
-
-    relation_views = _build(rows)
-
-    assert relation_views["folder_related"]["Ария"] == {
-        "Виталий Дубинин",
-        "Дубинин & Холстинин",
-    }
-    assert "U.D.O." not in relation_views["folder_related"]["Ария"]
-
-
-def test_soundtrack_album_owner_and_track_members_do_not_join_sia_family():
-    ordinary_rows = [
-        _row(
-            album_id=40 + index,
-            artist=artist,
-            relative_path=rf"Projects\Ordinary Sia Family\{artist}\Album\01.flac",
-            private_path=rf"C:\Music\Projects\Ordinary Sia Family\{artist}\Album\01.flac",
-        )
-        for index, artist in enumerate(("Sia", "Ordinary Shared Artist"), start=1)
-    ]
-    soundtrack_owner = "Sia / Soundtrack Signal Guest"
-    soundtrack_rows = [
-        _row(
-            album_id=50,
-            artist=soundtrack_owner,
-            member=member,
-            featured_kind="featured_track_artist",
-            relation_evidence_kind="soundtrack_root",
-            relative_path=rf"Soundtracks\Shared Film\{soundtrack_owner}\Album\{index:02d}.flac",
-            private_path=rf"C:\Music\Soundtracks\Shared Film\{soundtrack_owner}\Album\{index:02d}.flac",
-        )
-        for index, member in enumerate(("Sia", "Soundtrack Signal Guest"), start=1)
-    ]
-
-    relation_views = _build(ordinary_rows + soundtrack_rows)
-
-    assert relation_views["folder_related"]["Sia"] == {"Ordinary Shared Artist"}
-    assert soundtrack_owner not in relation_views["folder_related"]["Sia"]
-    assert "Soundtrack Signal Guest" not in relation_views["folder_related"]["Sia"]
-    assert all(
-        soundtrack_owner not in members and "Soundtrack Signal Guest" not in members
-        for members in relation_views["family_to_artists"].values()
-        if "Sia" in members
-    )
 
 
 def test_connector_only_non_latin_signatures_do_not_bridge_distinct_artist_aliases():
@@ -598,11 +465,11 @@ def test_root_relative_parts_prefers_valid_stored_relative_path():
 
 
 @pytest.mark.parametrize(
-    ("root_id", "root_path", "prefix", "expected_label"),
+    ("root_id", "root_path", "prefix"),
     [
-        (11, r"C:\Music", r"Collective\Shared Era", "Collective/Shared Era"),
-        (12, r"\\server\music", r"Collective\Shared Era", "Collective/Shared Era"),
-        (13, "/srv/music", "Collective/Shared Era", "Collective/Shared Era"),
+        (11, r"C:\Music", r"Collective\Shared Era"),
+        (12, r"\\server\music", r"Collective\Shared Era"),
+        (13, "/srv/music", "Collective/Shared Era"),
     ],
     ids=["windows-drive", "windows-unc", "posix"],
 )
@@ -610,16 +477,8 @@ def test_postgres_relation_builder_uses_stored_path_flavor_lexically(
     root_id,
     root_path,
     prefix,
-    expected_label,
 ):
-    relation_views = _build(
-        _family_rows(root_id=root_id, root_path=root_path, prefix=prefix)
-    )
-
-    assert relation_views["folder_related"]["Artist One"] == {"Artist Two"}
-    assert [family["label"] for family in relation_views["sidebar_families"]] == [
-        expected_label
-    ]
+    assert _share_a_folder(_family_rows(root_id=root_id, root_path=root_path, prefix=prefix))
 
 
 def test_valid_relative_path_wins_over_nonexistent_private_path():
@@ -627,9 +486,7 @@ def test_valid_relative_path_wins_over_nonexistent_private_path():
     rows[0]["private_path"] = r"Z:\unmounted\wrong\01.flac"
     rows[1]["private_path"] = r"Z:\unmounted\wrong\02.flac"
 
-    relation_views = _build(rows)
-
-    assert relation_views["folder_related"]["Artist One"] == {"Artist Two"}
+    assert _share_a_folder(rows)
 
 
 def test_missing_relative_path_falls_back_to_lexical_root_containment():
@@ -637,9 +494,7 @@ def test_missing_relative_path_falls_back_to_lexical_root_containment():
     for row in rows:
         row["relative_path"] = None
 
-    relation_views = _build(rows)
-
-    assert relation_views["folder_related"]["Artist One"] == {"Artist Two"}
+    assert _share_a_folder(rows)
 
 
 def test_windows_fallback_containment_is_case_insensitive():
@@ -648,7 +503,7 @@ def test_windows_fallback_containment_is_case_insensitive():
         row["relative_path"] = None
         row["private_path"] = str(row["private_path"]).replace(r"c:\MUSIC", r"C:\music")
 
-    assert _build(rows)["folder_related"]["Artist One"] == {"Artist Two"}
+    assert _share_a_folder(rows)
 
 
 def test_posix_fallback_containment_is_case_sensitive():
@@ -659,15 +514,14 @@ def test_posix_fallback_containment_is_case_sensitive():
 
     relation_views = _build(rows)
 
-    assert relation_views["family_to_artists"] == {}
-    assert relation_views["folder_related"] == {}
+    assert not _share_a_folder(rows)
 
 
 @pytest.mark.parametrize(
     ("root_id", "root_path"),
     [(None, r"C:\Music"), (11, None), ("", r"C:\Music"), (11, "")],
 )
-def test_missing_root_facts_keep_artists_but_never_create_families(root_id, root_path):
+def test_missing_root_facts_keep_artists_but_never_join_them(root_id, root_path):
     rows = _family_rows()
     for row in rows:
         row["library_root_id"] = root_id
@@ -676,12 +530,11 @@ def test_missing_root_facts_keep_artists_but_never_create_families(root_id, root
     relation_views = _build(rows)
 
     assert set(relation_views["artists"]) == {"Artist One", "Artist Two"}
-    assert relation_views["family_to_artists"] == {}
-    assert relation_views["folder_related"] == {}
+    assert not _share_a_folder(rows)
 
 
 @pytest.mark.parametrize("root_kind", ["hoarding_library", "new_arrivals", "", None])
-def test_only_main_library_locations_contribute_folder_families(root_kind):
+def test_only_main_library_locations_join_artists(root_kind):
     rows = _family_rows()
     for row in rows:
         row["root_kind"] = root_kind
@@ -689,9 +542,7 @@ def test_only_main_library_locations_contribute_folder_families(root_kind):
     relation_views = _build(rows)
 
     assert set(relation_views["artists"]) == {"Artist One", "Artist Two"}
-    assert relation_views["family_to_artists"] == {}
-    assert relation_views["folder_related"] == {}
-    assert relation_views["sidebar_families"] == []
+    assert not _share_a_folder(rows)
 
 
 @pytest.mark.parametrize("root_kind", ["hoarding_library", "new_arrivals"])
@@ -709,49 +560,6 @@ def test_intake_siblings_do_not_merge_artist_aliases(root_kind):
     assert relation_views["alias_to_canonical"]["Neal Morse Band"] == "Neal Morse Band"
 
 
-@pytest.mark.parametrize("root_kind", ["hoarding_library", "new_arrivals"])
-def test_intake_soundtrack_location_does_not_exclude_main_family(root_kind):
-    main_rows = _family_rows()
-    intake_copy = {
-        **main_rows[0],
-        "root_kind": root_kind,
-        "library_root_id": 22,
-        "root_path": r"D:\Intake",
-        "relative_path": r"OST\Artist One\Album One\01.flac",
-        "relation_evidence_kind": "soundtrack_root",
-    }
-
-    relation_views = _build(main_rows + [intake_copy])
-
-    assert relation_views["folder_related"] == {
-        "Artist One": {"Artist Two"},
-        "Artist Two": {"Artist One"},
-    }
-
-
-def test_main_family_survives_with_unrelated_artists_in_intake_locations():
-    rows = _family_rows()
-    intake_rows = _family_rows(root_id=22, root_path=r"D:\Intake")
-    intake_rows[1].update(
-        album_id=3,
-        owner_artist_name="Unrelated Artist",
-        album_artist="Unrelated Artist",
-        member_artist_name="Unrelated Artist",
-    )
-    for row in intake_rows:
-        row["root_kind"] = "hoarding_library"
-
-    relation_views = _build(rows + intake_rows)
-
-    assert relation_views["folder_related"] == {
-        "Artist One": {"Artist Two"},
-        "Artist Two": {"Artist One"},
-    }
-    assert set(relation_views["artists"]) == {
-        "Artist One", "Artist Two", "Unrelated Artist",
-    }
-
-
 @pytest.mark.parametrize(
     ("relative_path", "private_path"),
     [
@@ -762,7 +570,7 @@ def test_main_family_survives_with_unrelated_artists_in_intake_locations():
     ],
     ids=["traversal", "outside-root", "mismatched-flavor", "missing-location"],
 )
-def test_invalid_location_never_creates_a_folder_family(relative_path, private_path):
+def test_invalid_location_never_joins_artists(relative_path, private_path):
     rows = _family_rows()
     for row in rows:
         row["relative_path"] = relative_path
@@ -770,8 +578,7 @@ def test_invalid_location_never_creates_a_folder_family(relative_path, private_p
 
     relation_views = _build(rows)
 
-    assert relation_views["family_to_artists"] == {}
-    assert relation_views["folder_related"] == {}
+    assert not _share_a_folder(rows)
     assert set(relation_views["artists"]) == {"Artist One", "Artist Two"}
 
 
@@ -780,42 +587,10 @@ def test_invalid_absolute_relative_path_falls_back_to_contained_private_path():
     for row in rows:
         row["relative_path"] = r"C:\invalid\absolute.flac"
 
-    relation_views = _build(rows)
-
-    assert relation_views["folder_related"]["Artist One"] == {"Artist Two"}
+    assert _share_a_folder(rows)
 
 
-def test_matching_family_labels_in_two_roots_keep_distinct_opaque_keys():
-    relation_views = _build(
-        _family_rows(root_id=11, root_path=r"C:\Music")
-        + [
-            {
-                **row,
-                "album_id": int(row["album_id"]) + 10,
-                "owner_artist_id": int(row["owner_artist_id"]) + 100,
-                "owner_artist_name": str(row["owner_artist_name"]).replace("One", "Three").replace("Two", "Four"),
-                "album_artist": str(row["album_artist"]).replace("One", "Three").replace("Two", "Four"),
-                "member_artist_name": str(row["member_artist_name"]).replace("One", "Three").replace("Two", "Four"),
-                "library_root_id": 22,
-                "root_path": r"D:\Archive",
-                "private_path": str(row["private_path"]).replace(r"C:\Music", r"D:\Archive"),
-            }
-            for row in _family_rows(root_id=11, root_path=r"C:\Music")
-        ]
-    )
-
-    families = relation_views["sidebar_families"]
-    assert [family["label"] for family in families] == [
-        "Collective/Shared Era",
-        "Collective/Shared Era",
-    ]
-    assert len({family["family"] for family in families}) == 2
-    assert all(family["family"] != family["label"] for family in families)
-    assert relation_views["folder_related"]["Artist One"] == {"Artist Two"}
-    assert relation_views["folder_related"]["Artist Three"] == {"Artist Four"}
-
-
-def test_join_expanded_rows_do_not_multiply_sidebar_counts_or_family_members():
+def test_join_expanded_rows_do_not_multiply_sidebar_counts():
     rows = _family_rows()
     expanded = [deepcopy(row) for row in rows for _ in range(250)]
 
@@ -825,67 +600,6 @@ def test_join_expanded_rows_do_not_multiply_sidebar_counts_or_family_members():
         {"artist": "Artist One", "count": 1},
         {"artist": "Artist Two", "count": 1},
     ]
-    assert relation_views["folder_related"]["Artist One"] == {"Artist Two"}
-
-
-def test_compilation_members_never_form_a_family():
-    rows = _family_rows()
-    for row in rows:
-        row["album_id"] = 99
-        row["album_artist"] = "Various Artists"
-        row["owner_artist_name"] = "Various Artists"
-        row["album_is_compilation"] = True
-
-    relation_views = _build(rows)
-
-    assert relation_views["family_to_artists"] == {}
-    assert relation_views["folder_related"] == {}
-
-
-def test_compilation_flag_does_not_discard_non_various_album_owner_from_folder_family():
-    rows = [
-        _row(
-            album_id=1,
-            artist="Devin Townsend",
-            relative_path=(
-                r"Progressive\Devin Townsend\Devin Townsend\Solo Album\01.flac"
-            ),
-            private_path=(
-                r"C:\Music\Progressive\Devin Townsend\Devin Townsend\Solo Album\01.flac"
-            ),
-        ),
-        _row(
-            album_id=2,
-            artist="IR8 / Sexoturica",
-            member="IR8",
-            compilation=True,
-            featured_kind="featured_member",
-            relative_path=(
-                r"Progressive\Devin Townsend\IR8 vs Sexoturica\Split Release\01.flac"
-            ),
-            private_path=(
-                r"C:\Music\Progressive\Devin Townsend\IR8 vs Sexoturica\Split Release\01.flac"
-            ),
-        ),
-        _row(
-            album_id=2,
-            artist="IR8 / Sexoturica",
-            member="Sexoturica",
-            compilation=True,
-            featured_kind="featured_member",
-            relative_path=(
-                r"Progressive\Devin Townsend\IR8 vs Sexoturica\Split Release\02.flac"
-            ),
-            private_path=(
-                r"C:\Music\Progressive\Devin Townsend\IR8 vs Sexoturica\Split Release\02.flac"
-            ),
-        ),
-    ]
-
-    relation_views = _build(rows)
-
-    assert relation_views["folder_related"]["Devin Townsend"] == {"IR8"}
-    assert "Sexoturica" not in relation_views["folder_related"]["Devin Townsend"]
 
 
 def test_whitespace_aliases_collapse_while_empty_signatures_stay_isolated():
@@ -915,27 +629,13 @@ def test_relation_view_serialization_breaks_casefold_ties_without_merging_aliase
         views = {
             'artists': aliases,
             'canonical_to_aliases': {'Ange': aliases},
-            'family_to_artists': {'family': aliases},
-            'folder_related': {'Ange': aliases},
-            'sidebar_families': [{'family': 'family', 'artists': aliases}],
             'artists_sidebar': [{'artist': 'Ange', 'count': 1}, {'artist': '10cc', 'count': 2}],
         }
         serialized = serialize_relation_views(views)
         assert serialized['artists'] == expected
         assert serialized['canonical_to_aliases']['Ange'] == expected
-        assert serialized['family_to_artists']['family'] == expected
-        assert serialized['folder_related']['Ange'] == expected
-        assert serialized['sidebar_families'][0]['artists'] == expected
         assert serialized['artists_sidebar'] == views['artists_sidebar']
         assert deserialize_relation_views(views)['canonical_to_aliases']['Ange'] == expected
-
-
-def test_sidebar_family_label_survives_relation_view_serialization_roundtrip():
-    relation_views = _build(_family_rows())
-
-    roundtrip = deserialize_relation_views(serialize_relation_views(relation_views))
-
-    assert roundtrip["sidebar_families"] == relation_views["sidebar_families"]
 
 
 def test_relation_builder_bounds_path_parsing_by_distinct_locations(monkeypatch, request):
@@ -977,34 +677,7 @@ def test_relation_builder_path_reuse_keeps_fallback_validation_inputs_distinct()
              private_path=r'C:\Music\Artist\Album\03.flac'),
     ]
     facts = builder._album_facts(rows)
-    assert [location.relative_parts for location in facts[0].locations] == [
-        ('Artist', 'Album', '01.flac'), ('Artist', 'Album', '03.flac'),
-    ]
-
-
-@pytest.mark.parametrize('root_path,prefix', [
-    (r'C:\Music', r'Collective\Shared Era'),
-    (r'\\server\music', r'Collective\Shared Era'),
-    ('/srv/music', 'Collective/Shared Era'),
-])
-def test_alias_only_builder_matches_full_projection_without_family_work(monkeypatch, root_path, prefix):
-    from music_app.services import relation_projection_builder as builder
-
-    rows = _family_rows(root_path=root_path, prefix=prefix)
-    rows += [
-        _row(album_id=3, artist='Artist One', member='Artist One feat. Guest',
-             root_path=root_path, relative_path='Other/Album/01.flac'),
-        _row(album_id=4, artist='ARTIST ONE', root_path=root_path,
-             relative_path='../outside.flac', private_path='/outside/invalid.flac'),
-    ]
-    expected = _build(rows)
-    def reject_family_work(*args, **kwargs):
-        pytest.fail('alias-only search must not rebuild artist-family projections')
-    monkeypatch.setattr(builder, '_build_family_views', reject_family_work)
-    actual = builder.build_postgres_relation_alias_views(rows)
-    assert actual['alias_to_canonical'] == expected['alias_to_canonical']
-    assert actual['canonical_to_aliases'] == expected['canonical_to_aliases']
-    assert actual['artists_sidebar'] == expected['artists_sidebar']
+    assert [location.relative_parts for location in facts[0].locations] == [('Artist', 'Album')]
 
 
 @pytest.fixture
@@ -1165,22 +838,6 @@ def test_alias_facts_compact_validated_containers_without_losing_fallback(monkey
     assert captured[0].artists == ('Artist One', 'Guest')
 
 
-def test_full_album_facts_preserve_family_evidence_and_track_locations():
-    from music_app.services import relation_projection_builder as builder
-
-    row = _row(album_id=1, artist='Owner', member='Collaborator',
-               relative_path='Owner/Album/01.flac', compilation=True,
-               featured_kind='featured_track_artist',
-               member_artist_is_album_wide_track_artist=True,
-               relation_evidence_kind='soundtrack_root')
-    fact, = builder._album_facts([row])
-    assert fact.is_compilation is True
-    assert fact.family_excluded is True
-    assert fact.family_artists == ('Collaborator', 'Owner')
-    assert fact.locations[0].relative_parts == ('Owner', 'Album', '01.flac')
-    assert fact.locations[0].root_path == r'C:\Music'
-
-
 def test_artist_typo_rejects_impossible_match_without_full_ratio(
     monkeypatch, isolated_artist_string_caches,
 ):
@@ -1269,9 +926,9 @@ def test_the_alias_policy_names_live_in_one_constant():
     assert literal_users == []
 
 
-def test_real_split_release_owner_credit_stays_a_family_artist():
+def test_real_split_release_owner_credit_stays_an_artist():
     # FTC-ARTIST-FAMILY-004 (Aug 12): a split release stored with its "A / B" credit as the album's own
-    # non-Various owner artist keeps that owner as an artist and folder-family member; ID-009 only drops a
+    # non-Various owner artist keeps that owner as an artist; ID-009 only drops a
     # display credit that no artist row owns.
     credit = "IR8 / Sexoturica"
     path = r"Progressive\Devin Townsend\IR8 vs Sexoturica\Split Release\01.flac"
@@ -1288,4 +945,19 @@ def test_real_split_release_owner_credit_stays_a_family_artist():
 
     assert credit in {entry["artist"] for entry in result["artists_sidebar"]}
     assert result["alias_to_canonical"][credit] == credit
-    assert any({credit, "Devin Townsend"} <= members for members in result["family_to_artists"].values())
+
+
+def test_no_family_is_guessed_from_folders():
+    """FTC-ARTIST-FAMILY-002: artists that share a folder, at any depth, are artists and nothing more."""
+    rows = [*_family_rows(), *_family_rows(prefix="Genre"), *_family_rows(prefix=r"Genre\Collective\Era")]
+    expected = {
+        "artists": ["Artist One", "Artist Two"],
+        "artists_sidebar": [{"artist": "Artist One", "count": 1}, {"artist": "Artist Two", "count": 1}],
+        "alias_to_canonical": {"Artist One": "Artist One", "Artist Two": "Artist Two"},
+        "canonical_to_aliases": {"Artist One": ["Artist One"], "Artist Two": ["Artist Two"]},
+    }
+
+    assert _build(rows) == expected
+    assert serialize_relation_views(_build(rows)) == expected
+    # A copy stored before the folder family went still opens, without it.
+    assert deserialize_relation_views({**expected, "folder_related": {"Artist One": ["Artist Two"]}}) == expected

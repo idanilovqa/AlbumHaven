@@ -181,7 +181,8 @@ def edit_route(monkeypatch, tmp_path):
         isolatedPostgres.reset_application_tables(setup_url)
 
 
-def _post_edit(route, updates, *, tracks=None):
+def _post_edit(route, updates, *, tracks=None, album=None, choice=None):
+    """``album``: the page's album where it is no longer the seeded one; ``choice``: the MusicBrainz dialog's answer."""
     from tests.py.asgi_testing import decode_json, run_asgi_request
 
     tracks = tracks if tracks is not None else [
@@ -190,8 +191,9 @@ def _post_edit(route, updates, *, tracks=None):
     status, _headers, body = run_asgi_request(route.app, "POST", "/utilities/edit-tags", json_body={
         "confirmed": True,
         "album": {"album_id": route.album["id"], "key": route.album["album_key"], "name": ALBUM,
-                  "album_artist": ARTIST, "year": 2026, "tracks": tracks},
+                  "album_artist": ARTIST, "year": 2026, "tracks": tracks, **(album or {})},
         "updates": updates,
+        **({"musicbrainz_choice": choice} if choice else {}),
     })
     elapsed = time.perf_counter() - began
     try:

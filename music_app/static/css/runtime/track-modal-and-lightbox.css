@@ -365,7 +365,8 @@
 .track-modal-cover-visual:not(.is-loading) .cover-placeholder {
   display: none;
 }
-.track-modal-cover img {
+/* Only the pictures of an artbox: the release links below it keep their own icon size. */
+.track-modal-cover-shell img {
   width: 100%;
   height: 100%;
   display: block;
@@ -821,6 +822,8 @@
   }
   .track-modal-cover:has(> .track-modal-additional-artbox) > * { flex: 0 0 auto; }
   .track-modal-cover:has(> .album-details-service-links) .track-modal-cover-shell { height: min(calc(100% - 66px), 100cqw); }
+  /* With web pages the badges can take three lines. */
+  .track-modal-cover:has(> .album-details-service-links > .album-details-service-link--web) .track-modal-cover-shell { height: min(calc(100% - 114px), 100cqw); }
   .track-modal-cover:has(> .track-modal-additional-artbox) > .album-details-service-links { margin-top: 0; }
   .track-modal-cover:has(> .track-modal-additional-artbox) > .track-modal-cover-rating { margin-top: -2px; }
 }

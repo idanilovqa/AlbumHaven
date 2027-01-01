@@ -284,6 +284,17 @@ function loadHelper(options = {}) {
         selectedIndex: 0,
       };
     },
+    decodedCoverDisplaySrc: () => options.heldCover || '',
+    coverLoads: [],
+    loadTrackModalCoverImage(image, coverSrc) {
+      context.coverLoads.push({ image, coverSrc });
+    },
+    retainedCovers: [],
+    galleryCoverPreviewCache: {
+      retainImageObjectUrl(image, objectUrl) {
+        context.retainedCovers.push({ image, objectUrl });
+      },
+    },
     hideVersionContextMenuCalls: 0,
     hideVersionContextMenu() {
       context.hideVersionContextMenuCalls += 1;
@@ -824,7 +835,9 @@ test('inventory refresh keeps an album this session renamed open until its save 
   assert.deepEqual(context.showToastCalls, []);
 });
 
-test('inventory refresh closes Album Details when the open album is gone', async () => {
+// An open album regrouped elsewhere: its lineage decides. Split into several albums, it asks which one to open;
+// one album it became opens at once; with none, Album Details closes back to the gallery's cards.
+function loadRegroupedOpenAlbum(lineageAnswer) {
   const open = {
     album_id: 17,
     key: 'artist::old',
@@ -833,21 +846,144 @@ test('inventory refresh closes Album Details when the open album is gone', async
     preview_only: false,
     tracks: [{ path: 'one' }],
   };
+  const urls = [];
   const { context } = loadHelper({
     initialAlbums: [open],
-    onFetchAlbumDetails: async () => ({
-      ok: false,
-      status: 404,
-      json: async () => ({ ok: false, error: 'Album not found' }),
-    }),
+    onFetchAlbumDetails: async ({ url }) => {
+      urls.push(url);
+      if (!url.includes('resolve_lineage=1')) {
+        return { ok: false, status: 404, json: async () => ({ ok: false, error: 'Album not found' }) };
+      }
+      return lineageAnswer;
+    },
   });
   context.state.modalReleases = [open];
   context.state.modalReleaseIndex = 0;
   context.getTrackModalElements().overlay.hidden = false;
+  const opened = [];
+  context.openTrackModal = (album) => { opened.push(album); };
+  const chooser = [];
+  return { context, urls, opened, chooser };
+}
 
-  assert.equal(await context.refreshOpenTrackModalAfterInventoryMutation(), true);
-  assert.equal(context.getTrackModalElements().overlay.hidden, true);
-  assert.deepEqual(context.showToastCalls.map(({ message }) => message), [
+test('an open album regrouped into several albums asks which one to open, and opens the chosen one', async () => {
+  const releases = [
+    { album_id: 31, album_key: 'artist::part one', name: 'Part One', year: '2001', track_count: 1 },
+    { album_id: 32, album_key: 'artist::part two', name: 'Part Two', year: '2001', track_count: 1 },
+  ];
+  const run = loadRegroupedOpenAlbum({ ok: false, status: 409, json: async () => ({
+    ok: false, resolution_kind: 'album_split', current_releases: releases }) });
+  run.context.chooseCurrentAlbumRelease = async (choices, options) => {
+    run.chooser.push({ choices, options, overlayHidden: run.context.getTrackModalElements().overlay.hidden });
+    return choices[1];
+  };
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), true);
+
+  assert.match(run.urls.at(-1), /album_id=17&resolve_lineage=1/);
+  assert.equal(run.chooser.length, 1);
+  assert.equal(run.chooser[0].options.title, 'Album regrouped');
+  assert.equal(run.chooser[0].options.message,
+    'This album was regrouped and is now split into 2 albums. Choose the one you want to open.');
+  assert.equal(run.chooser[0].overlayHidden, true, 'the stale album closes before the choice');
+  assert.deepEqual(run.opened.map((album) => [album.key, album.preview_only]), [['artist::part two', true]]);
+  assert.deepEqual(run.context.showToastCalls, []);
+});
+
+test('FTC-ALBUM-DETAILS-029 a card opened after the regroup, its details still loading, is never asked which album to open', async () => {
+  const releases = [{ album_id: 31, album_key: 'a::1', name: 'One' }, { album_id: 32, album_key: 'a::2', name: 'Two' }];
+  const run = loadRegroupedOpenAlbum({ ok: false, status: 409, json: async () => ({
+    ok: false, resolution_kind: 'album_split', current_releases: releases }) });
+  run.context.chooseCurrentAlbumRelease = async () => { throw new Error('a gallery open never asks'); };
+  // The stale card was clicked and its own details request is still out: that open gives way to the
+  // refreshed gallery when it is answered.
+  run.context.state.ui.pendingTrackModalLoadAlbumKey = 'artist::old';
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), false);
+
+  assert.ok(run.urls.every((url) => !url.includes('resolve_lineage=1')), 'no lineage is asked for');
+  assert.deepEqual(run.opened, []);
+  assert.deepEqual(run.context.showToastCalls, []);
+});
+
+// The stale card of a page that lost its status connection opens at once from details it loaded before the change:
+// no request of its own is out. The page had not heard of the change when it opened, so it gives way too.
+function openStaleCardAtOnce({ connectionLost }) {
+  const open = {
+    album_id: 17, key: 'artist::old', request_key: 'artist::old', name: 'Old Album', preview_only: false,
+    tracks: [{ path: 'one' }],
+  };
+  const releases = [{ album_id: 31, album_key: 'a::1', name: 'One' }, { album_id: 32, album_key: 'a::2', name: 'Two' }];
+  const urls = [];
+  const { context } = loadHelper({
+    initialAlbums: [open],
+    onFetchAlbumDetails: async ({ url }) => {
+      urls.push(url);
+      return url.includes('resolve_lineage=1')
+        ? { ok: false, status: 409, json: async () => ({ ok: false, resolution_kind: 'album_split', current_releases: releases }) }
+        : { ok: false, status: 404, json: async () => ({ ok: false, error: 'Album not found' }) };
+    },
+  });
+  const asked = [];
+  context.chooseCurrentAlbumRelease = async (choices) => { asked.push(choices.length); return null; };
+  context.state.status = { ...context.state.status, status_connection_lost: connectionLost };
+  context.openTrackModal(open);
+  assert.equal(context.getTrackModalElements().overlay.hidden, false, 'Album Details opened at once');
+  assert.equal(context.state.ui.pendingTrackModalLoadAlbumKey, '', 'no request of its own is out');
+  return { context, urls, asked };
+}
+
+test('FTC-ALBUM-DETAILS-029 a card opened at once while the status connection was lost is never asked which album to open', async () => {
+  const run = openStaleCardAtOnce({ connectionLost: true });
+  // The connection is back and the next status answer brings the change.
+  run.context.state.status = { ...run.context.state.status, status_connection_lost: false };
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), false);
+
+  assert.deepEqual(run.asked, []);
+  assert.ok(run.urls.every((url) => !url.includes('resolve_lineage=1')), 'no lineage is asked for');
+  assert.equal(run.context.getTrackModalElements().overlay.hidden, true, 'it gives way to the gallery');
+  assert.deepEqual(run.context.showToastCalls, []);
+});
+
+test('Album Details opened at once with the status connection up is asked which album to open', async () => {
+  const run = openStaleCardAtOnce({ connectionLost: false });
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), true);
+
+  assert.deepEqual(run.asked, [2]);
+});
+
+test('closing the regroup chooser leaves Album Details closed on the refreshed gallery', async () => {
+  const releases = [{ album_id: 31, album_key: 'a::1', name: 'One' }, { album_id: 32, album_key: 'a::2', name: 'Two' }];
+  const run = loadRegroupedOpenAlbum({ ok: false, status: 409, json: async () => ({
+    ok: false, resolution_kind: 'album_split', current_releases: releases }) });
+  run.context.chooseCurrentAlbumRelease = async () => null;
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), true);
+  assert.equal(run.context.getTrackModalElements().overlay.hidden, true);
+  assert.deepEqual(run.opened, []);
+  assert.deepEqual(run.context.showToastCalls, []);
+});
+
+test('an open album that became one other album opens that album without asking', async () => {
+  const successor = { album_id: 40, key: 'artist::merged', name: 'Merged', tracks: [{ path: 'one' }, { path: 'two' }] };
+  const run = loadRegroupedOpenAlbum({ ok: true, status: 200, json: async () => ({ ok: true, album: successor }) });
+  run.context.chooseCurrentAlbumRelease = async () => { throw new Error('a single successor never asks'); };
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), true);
+  assert.deepEqual(run.opened.map((album) => album.key), ['artist::merged']);
+  assert.deepEqual(run.context.showToastCalls, []);
+});
+
+test('inventory refresh closes Album Details when the open album is gone with no album it became', async () => {
+  const run = loadRegroupedOpenAlbum({ ok: false, status: 404, json: async () => ({ ok: false, error: 'Album not found' }) });
+  run.context.chooseCurrentAlbumRelease = async () => { throw new Error('nothing to choose'); };
+
+  assert.equal(await run.context.refreshOpenTrackModalAfterInventoryMutation(), true);
+  assert.equal(run.context.getTrackModalElements().overlay.hidden, true);
+  assert.deepEqual(run.opened, []);
+  assert.deepEqual(run.context.showToastCalls.map(({ message }) => message), [
     'This album changed—choose it again in the gallery.',
   ]);
 });
@@ -1891,12 +2027,15 @@ test('opening a mobile album recomposes it after mobile page presentation', () =
 async function run() {
   {
     const { context, trackModal } = loadHelper();
-    context.openTrackModal({ key: 'alpha', name: 'Album Alpha' });
+    context.openTrackModal({ key: 'alpha', album_id: 1, name: 'Album Alpha' });
     await flushMicrotasks();
 
     assert.equal(trackModal.hidden, false);
     assert.equal(context.state.modalReleaseIndex, 0);
     assert.equal(context.state.modalReleases.length, 2);
+    // The gallery album renders at once and asks for its details by its own id; details without
+    // MusicBrainz or Discogs data draw nothing again (INT-036; the MusicBrainz case is tested below).
+    assert.deepEqual(context.fetchCalls.map((call) => call.url), ['/album-details?album_key=alpha&album_id=1']);
     assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
     assert.equal(context.attachSharedPlayerCalls, 1);
     assert.equal(context.clearPendingSelectedArtistReconcileCalls, 1);
@@ -2123,6 +2262,7 @@ async function run() {
   {
     const hydratedAlbum = {
       key: 'hydrated-cover-album',
+      album_id: 3,
       name: 'Hydrated Cover Album',
       preview_only: false,
       tracks: [{ path: 'C:\\Music\\Hydrated Cover Album\\01 Track.flac' }],
@@ -2135,8 +2275,8 @@ async function run() {
     const resolved = await context.resolveHydratedTrackModalActionAlbum(actionButton);
 
     assert.strictEqual(resolved, hydratedAlbum);
-    // A copy without its own album id never asks by the shared key alone; the action adds no request either.
-    assert.equal(context.fetchCalls.length, 0);
+    // The only request is the open album's details (MusicBrainz fields), not the action's.
+    assert.equal(context.fetchCalls.length, 1);
   }
 
   {
@@ -2330,7 +2470,7 @@ async function run() {
     assert.equal(context.fetchCalls.length, 1);
     assert.deepEqual(context.modalSchedulingEvents, ['fetch-album-details']);
     // The shell shows the card's already-loaded preview (owner 2026-11-19), not a placeholder.
-    assert.match(trackModalCover.innerHTML, /<img src="\/cover\.png"/);
+    assert.match(trackModalCover.innerHTML, /<img data-production-cover-src="\/cover\.png"/);
     assert.deepEqual(galleryImages.map((image) => image.src), ['/cover/one', '/cover/two']);
     assert.deepEqual(galleryImages.map((image) => image.dataset.modalSuspendedSrc), [undefined, undefined]);
 
@@ -2453,7 +2593,7 @@ async function run() {
     assert.equal(elements.editTags.dataset.albumKey, 'alpha');
     assert.match(elements.subtitle.textContent, /Loading album details/);
     assert.match(elements.list.innerHTML, /Loading album details/);
-    assert.match(elements.cover.innerHTML, /<img src="\/cover\.png"/);
+    assert.match(elements.cover.innerHTML, /<img data-production-cover-src="\/cover\.png"/);
     assert.equal(elements.missingWarning.hidden, true);
     assert.equal(elements.missingWarning.innerHTML, '');
     assert.equal(context.buildAlbumDisplayCoverUrlCalls.length, 1, 'the shell resolves only the card preview URL');
@@ -3746,6 +3886,40 @@ async function run() {
   }
 
   {
+    // FTC-MBID-046: a joined bonus song's place comes only with the details. An album without any MusicBrainz or
+    // Discogs data is drawn again for it: the gallery copy lists its bonus disc among the album's own songs.
+    const galleryCopy = { key: 'alpha', album_id: 41, name: 'Album Alpha', album_artist: 'Artist Alpha',
+      tracks: [{ path: 'C:/Music/Alpha/01.flac', title: 'One' }, { path: 'C:/Music/Bonus/01.flac', title: 'Idle' }] };
+    for (const [label, mark, draws, beside = {}] of [
+      ['a bonus disc', { joined_bonus: true, joined_position: 1, edition_disc: { number: 2, title: 'Bonus EP' } }, 2],
+      ['a loose bonus song without a heading', { joined_bonus: true, joined_position: 1, section: '', release_set: true }, 2],
+      ["another edition's disc", { edition_disc: { number: 2, title: '' } }, 2],
+      ['no place apart', {}, 1],
+      ['facts below the tracks alone', {}, 2, { facts: { lineup: [{ name: 'Ada Birk', roles: 'vocals', on: '' }] } }],
+      ['a release page alone', {}, 2, { external_links: [{ provider: 'web', url: 'https://pages.example/a', name: 'Pages' }] }],
+      ['neither facts nor a page', {}, 1, { facts: {}, external_links: [] }],
+    ]) {
+      const trackRows = [{ path: galleryCopy.tracks[0].path, title: 'One' }, { path: galleryCopy.tracks[1].path, title: 'Idle', ...mark }];
+      const { context } = loadHelper({
+        initialAlbums: [galleryCopy],
+        onFetchAlbumDetails: () => ({ ok: true, status: 200, json: () => Promise.resolve({ ok: true,
+          album: { ...galleryCopy, ...beside, album_details_loaded: true, track_rows: trackRows } }) }),
+      });
+      context.applyAlbumTrackRows = () => {};
+      const button = new FakeHtmlElement('bonus-disc-open-button');
+      button.dataset.albumKey = 'alpha';
+      button.getAttribute = (name) => (name === 'data-album-key' ? 'alpha' : '');
+      context.state.view.selected_artist = 'Artist Alpha';
+      context.openTrackModalForButton(button);
+      await flushMicrotasks();
+      assert.equal(context.renderTrackModalReleaseCalls.length, draws, label);
+      const open = JSON.parse(JSON.stringify(context.state.modalReleases[context.state.modalReleaseIndex]));
+      assert.deepEqual(open.track_rows, trackRows, label);
+      if (draws === 2) assert.deepEqual([open.facts, open.external_links], [beside.facts, beside.external_links], label);
+    }
+  }
+
+  {
     const shownCover = { key: 'alpha', album_id: 41, name: 'Album Alpha', album_artist: 'Artist Alpha',
       cover_ref: 'cover-new', tracks: [{ path: 'C:\Music\Album Alpha\01 Track.flac', title: 'Track 1' }] };
     const { context } = loadHelper({
@@ -3763,6 +3937,37 @@ async function run() {
     // A cover the page already shows is never replaced by the details' copy.
     assert.equal(context.state.modalReleases[context.state.modalReleaseIndex].cover_ref, 'cover-new');
     assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
+  }
+
+  {
+    const fullAlbum = {
+      key: 'alpha',
+      album_id: 9,
+      name: 'Album Alpha',
+      album_artist: 'Artist Alpha',
+      tracks: [{ path: 'C:\\Music\\Album Alpha\\01 Track.flac', title: 'Track 1' }],
+    };
+    const { context } = loadHelper({
+      initialAlbums: [fullAlbum],
+      onFetchAlbumDetails() {
+        throw new Error('details unavailable');
+      },
+    });
+    const button = new FakeHtmlElement('selected-artist-failed-details-button');
+    button.dataset.albumKey = 'alpha';
+    button.getAttribute = (name) => (name === 'data-album-key' ? 'alpha' : '');
+    context.state.view.selected_artist = 'Artist Alpha';
+
+    const opened = context.openTrackModalForButton(button);
+    await flushMicrotasks();
+
+    // An indexed selected-artist album still opens at once, without a loading shell; its
+    // details then load in the background and, when that fails, the
+    // gallery album stays as shown with no error.
+    assert.equal(opened, true);
+    assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
+    assert.equal(context.fetchCalls.length, 1);
+    assert.deepEqual(context.showToastCalls, []);
   }
 
   {
@@ -3873,6 +4078,107 @@ for (const interruption of ['cancel', 'pinch', 'zoom', 'close', 'remaining-touch
     assert.equal(prevented, 0, 'rejected gestures retain native scrolling');
   });
 }
+
+// Regression: a gallery album carries its tracks but not the details the server
+// adds (MusicBrainz type, Series / Featured In, a.k.a. titles), so details opened from an
+// artist's gallery showed "ALBUM" and no series while search results showed both.
+test('a gallery album with its tracks opens at once, then takes the server details', async () => {
+  const details = {
+    key: 'alpha', name: 'Album Alpha', tracks: [{ path: 'C:\Music\Alpha\01.flac' }],
+    musicbrainz_release: { type_label: 'Live', alternative_titles: ['Альфа'] },
+    musicbrainz_series: [{ mbid: 's1', name: 'Pitchfork: 10/10', kind: 'series' }],
+  };
+  const { context } = loadHelper({ fetchedAlbum: details });
+  const galleryAlbum = { key: 'alpha', album_id: 7, name: 'Album Alpha', tracks: [{ path: 'C:\Music\Alpha\01.flac' }] };
+
+  context.openTrackModal(galleryAlbum);
+  assert.equal(context.renderTrackModalReleaseAlbums[0].key, 'alpha', 'no loading shell: the gallery album renders at once');
+  assert.equal(context.renderTrackModalReleaseAlbums[0].musicbrainz_release, undefined);
+  await flushMicrotasks();
+
+  assert.equal(context.fetchCalls.length, 1);
+  assert.match(context.fetchCalls[0].url, /^\/album-details\?album_key=alpha&album_id=7$/, 'by the card\'s own id');
+  const shown = context.renderTrackModalReleaseAlbums.at(-1);
+  assert.equal(shown.musicbrainz_release.type_label, 'Live');
+  assert.equal(shown.musicbrainz_series[0].name, 'Pitchfork: 10/10');
+  assert.equal(context.state.modalReleases[context.state.modalReleaseIndex], shown);
+
+  // Details already loaded: reopening asks nothing more.
+  context.openTrackModal(shown);
+  await flushMicrotasks();
+  assert.equal(context.fetchCalls.length, 1);
+});
+
+// A first-paint card carries no album id; its key alone can name several releases, so it asks
+// nothing until it is opened again from the loaded gallery (FTC-ALBUM-DETAILS-029).
+test('a gallery album without its own id opens at once and asks no details by key alone', async () => {
+  const { context } = loadHelper();
+  context.openTrackModal({ key: 'alpha', name: 'Album Alpha', tracks: [{ path: 'a' }] });
+  await flushMicrotasks();
+  assert.equal(context.renderTrackModalReleaseAlbums[0].key, 'alpha');
+  assert.equal(context.fetchCalls.length, 0);
+});
+
+// Details cached before a move still list the moved track; the gallery album already shows
+// the album without it, and stays as shown (suspected in FTC-TAGS-015's 17-for-16 editor).
+test('gallery album details with other tracks than the open album never replace it', async () => {
+  const stale = { key: 'alpha', name: 'Album Alpha', tracks: [{ path: 'a' }, { path: 'moved' }],
+    musicbrainz_release: { type_label: 'Live' } };
+  const { context } = loadHelper({ fetchedAlbum: stale });
+  const galleryAlbum = { key: 'alpha', album_id: 7, name: 'Album Alpha', tracks: [{ path: 'a' }] };
+
+  context.openTrackModal(galleryAlbum);
+  const renders = context.renderTrackModalReleaseAlbums.length;
+  await flushMicrotasks();
+
+  assert.equal(context.fetchCalls.length, 1);
+  assert.equal(context.renderTrackModalReleaseAlbums.length, renders, 'nothing is redrawn');
+  assert.deepEqual(Array.from(context.state.modalReleases[context.state.modalReleaseIndex].tracks, (track) => track.path), ['a']);
+  // Edit Tags takes the open album's tracks: the moved track is never edited from here.
+  const editButton = { dataset: {}, getAttribute: () => null, closest: () => null };
+  assert.deepEqual(Array.from(context.resolveTrackModalActionAlbum(editButton).tracks, (track) => track.path), ['a']);
+});
+
+test('gallery album details that arrive after the modal closed or moved on are dropped', async () => {
+  let resolveDetails;
+  const { context, trackModal } = loadHelper({
+    onFetchAlbumDetails: () => new Promise((resolve) => { resolveDetails = resolve; }),
+  });
+  context.openTrackModal({ key: 'alpha', album_id: 7, name: 'Album Alpha', tracks: [{ path: 'a' }] });
+  const renders = context.renderTrackModalReleaseAlbums.length;
+  trackModal.hidden = true;
+  resolveDetails({ ok: true, status: 200, json: async () => ({ ok: true, album: {
+    key: 'alpha', name: 'Album Alpha', tracks: [{ path: 'a' }], musicbrainz_release: { type_label: 'Live' } } }) });
+  await flushMicrotasks();
+  assert.equal(context.renderTrackModalReleaseAlbums.length, renders, 'a closed modal is not reopened');
+  // A missing album has no details to load.
+  context.openTrackModal({ key: 'gone', album_id: 8, name: 'Gone', tracks: [], inventory_status: 'missing' });
+  await flushMicrotasks();
+  assert.equal(context.fetchCalls.length, 1);
+});
+
+test('gallery album details land only on the album still open and keep its edition tab label', async () => {
+  const pending = new Map();
+  const { context } = loadHelper({
+    onFetchAlbumDetails: ({ url }) => new Promise((resolve) => { pending.set(url.match(/album_key=(\w+)/)[1], resolve); }),
+  });
+  const answer = (key) => pending.get(key)({ ok: true, status: 200, json: async () => ({ ok: true, album: {
+    key, name: key, tracks: [{ path: key }], musicbrainz_release: { type_label: 'Live' } } }) });
+  context.getAlbumReleaseSet = (album) => ({ releases: [{ ...album, tabLabel: 'Deluxe' }], selectedIndex: 0 });
+
+  context.openTrackModal({ key: 'alpha', album_id: 1, name: 'alpha', tracks: [{ path: 'alpha' }] });
+  context.openTrackModal({ key: 'beta', album_id: 2, name: 'beta', tracks: [{ path: 'beta' }] });
+  answer('alpha');
+  await flushMicrotasks();
+  assert.equal(context.state.modalReleases[0].key, 'beta', 'the superseded album is not shown');
+  assert.equal(context.renderTrackModalReleaseAlbums.at(-1).musicbrainz_release, undefined);
+
+  answer('beta');
+  await flushMicrotasks();
+  const shown = context.renderTrackModalReleaseAlbums.at(-1);
+  assert.equal(shown.musicbrainz_release.type_label, 'Live');
+  assert.equal(shown.tabLabel, 'Deluxe');
+});
 
 test('visible gallery cards preload the extra selected covers Album Details shows behind the main cover', async () => {
   // Owner 2026-11-16: "when opening an album with 3 covers set in the artbox, those covers take some time to
@@ -4107,6 +4413,44 @@ test('visible-card prefetch loads only the first two settled visible cards, low 
   assert.equal(context.fetchCalls.length, 3, 'a visible album never prefetched is asked for when opened');
 });
 
+test('while the Problematic Files list loads, a clicked album is asked for at once and preloads wait', async () => {
+  const fixture = visiblePrewarmFixture({ visibleCount: 6 });
+  const { context, containerEl, scrollEl } = fixture;
+  let settleList;
+  context.state.utility = { loading: true, loadPromise: new Promise((resolve) => { settleList = resolve; }) };
+
+  context.queueVisibleTrackModalAlbumDetailsPrewarm(containerEl, scrollEl);
+  assert.deepEqual(fixture.fetchedKeys(), [], 'visible cards wait');
+  context.openTrackModal(context.getIndexedAlbum('album-1'));
+  assert.deepEqual(fixture.fetchedKeys(), ['album-1'], 'the click does not');
+
+  context.state.utility.loading = false;
+  settleList();
+  await flushMicrotasks();
+  assert.deepEqual(fixture.fetchedKeys(), ['album-1', 'album-0'], 'the opened album is not asked for twice');
+});
+
+test('a held preload is dropped by a scroll, and stays held when the list is read again', async () => {
+  const fixture = visiblePrewarmFixture({ visibleCount: 6 });
+  const { context, containerEl, scrollEl } = fixture;
+  const settle = [];
+  const listLoad = () => ({ loading: true, loadPromise: new Promise((resolve) => { settle.push(resolve); }) });
+  context.state.utility = listLoad();
+  context.queueTrackModalAlbumDetailsPrewarm('album-5');
+  context.clearQueuedTrackModalAlbumDetailsPrewarms();
+  context.queueVisibleTrackModalAlbumDetailsPrewarm(containerEl, scrollEl);
+
+  context.state.utility = listLoad();
+  settle[0]();
+  await flushMicrotasks();
+  assert.deepEqual(fixture.fetchedKeys(), [], 'the newer list read holds them on');
+
+  context.state.utility.loading = false;
+  settle[1]();
+  await flushMicrotasks();
+  assert.deepEqual(fixture.fetchedKeys(), ['album-0', 'album-1']);
+});
+
 test('hovered cards queue behind the two speculative requests and drain in latest-first order', async () => {
   const fixture = visiblePrewarmFixture({ visibleCount: 6 });
   const { context } = fixture;
@@ -4138,20 +4482,33 @@ test('a new settled range replaces queued prefetches and navigation cancels them
   assert.equal(context.fetchCalls.length, 4, 'a scroll drops the queue; only in-flight requests finish');
 });
 
-test('the loading shell shows the gallery card cover and title at once', () => {
-  const { context, trackModalCover } = loadHelper({
-    onFetchAlbumDetails: () => new Promise(() => {}),
-  });
+// FTC-COVERS-014: a card clicked before its details answered. An <img> given the card's address requests the same
+// cover a second time.
+for (const heldCover of ['blob:gallery-card-cover', '']) {
+  test(`the loading shell never requests the card's cover address itself (${heldCover ? 'held' : 'not held'} by the preview cache)`, () => {
+    let loadsAtSuspension = null;
+    const { context, trackModalCover } = loadHelper({
+      heldCover,
+      onFetchAlbumDetails: () => new Promise(() => {}),
+      virtualGrid: { suspendSelectedArtistCoverLoadsForUserAction() { loadsAtSuspension = context.coverLoads.length; return 7; } },
+    });
+    const image = new FakeHtmlElement('loading-cover');
+    trackModalCover.querySelector = selector => (selector === '.track-modal-cover-visual img' ? image : null);
 
-  context.openTrackModal({
-    key: 'alpha', name: 'Album Alpha', album_artist: 'Artist', year: '1999', preview_only: true, cover_ref: 'alpha.jpg',
-  });
+    context.openTrackModal({
+      key: 'alpha', name: 'Album Alpha', album_artist: 'Artist', year: '1999', preview_only: true, cover_ref: 'alpha.jpg',
+    });
 
-  assert.equal(context.getTrackModalElements().title.textContent, 'Artist - Album Alpha - 1999');
-  assert.match(trackModalCover.innerHTML, /<img[^>]+src="\/cover\.png"/,
-    'the shell reuses the gallery preview URL that Album Details renders, already in the browser cache');
-  assert.doesNotMatch(trackModalCover.innerHTML, /Loading cover art/);
-});
+    assert.equal(context.getTrackModalElements().title.textContent, 'Artist - Album Alpha - 1999');
+    const [html] = trackModalCover.innerHTML.match(/<img[^>]*>/);
+    assert.equal((html.match(/ src="([^"]*)"/) || [])[1] || '', heldCover);
+    assert.match(html, / data-production-cover-src="\/cover\.png"/, 'the details\' render reuses this image by its address');
+    assert.doesNotMatch(trackModalCover.innerHTML, /Loading cover art/);
+    assert.deepEqual(context.coverLoads, heldCover ? [] : [{ image, coverSrc: '/cover.png' }]);
+    assert.equal(loadsAtSuspension, 0, 'the suspension cancels loads under way, so the shell starts its own after it');
+    assert.deepEqual(context.retainedCovers, heldCover ? [{ image, objectUrl: heldCover }] : []);
+  });
+}
 
 test('a trackless details answer is never kept, so the next open asks again (FTC-ALBUM-DETAILS-021)', async () => {
   // After some Artist edits the server briefly answers an album with no rows until its relation projection
@@ -4186,7 +4543,6 @@ test('a missing album is still kept although it has no tracks', async () => {
   assert.equal(await context.loadTrackModalAlbumDetails(preview.key), missing);
   assert.equal(context.getCachedHydratedTrackModalAlbum(preview.key), missing);
 });
-
 
 test('release candidate cache follows changes to the manual version family', () => {
   const album = { key: 'artist::album', name: 'Album', album_artist: 'Artist', preview_only: false,
@@ -4396,7 +4752,7 @@ test('Album Details loading its details again keeps the album\'s saved covers in
   const covers = ['one', 'two', 'three'].map((id) => ({
     selection_id: id, image_url: `/cover?library_id=1&album_id=7&selection_id=${id}`,
   }));
-  const { context } = loadHelper({ onFetchAlbumDetails: () => new Promise(() => {}) });
+  const { context } = loadHelper({ heldCover: 'blob:gallery-card-cover', onFetchAlbumDetails: () => new Promise(() => {}) });
   const { syncMobileAlbumComposition } = context;
   vm.runInContext(fs.readFileSync(path.join(path.dirname(helperPath), 'album-details-components.js'), 'utf8'), context);
   context.syncMobileAlbumComposition = syncMobileAlbumComposition;
@@ -4408,7 +4764,7 @@ test('Album Details loading its details again keeps the album\'s saved covers in
   const cover = context.getTrackModalElements().cover.innerHTML;
   assert.match(context.getTrackModalElements().list.innerHTML, /Loading album details/);
   assert.match(cover, /class="album-details-cover-stack" data-album-details-cover-count="3"/);
-  assert.match(cover, /<img src="\/cover\.png"/, 'the front stays the card preview already loaded');
+  assert.match(cover, /<img src="blob:gallery-card-cover" data-production-cover-src="\/cover\.png"/, 'the front stays the card preview already loaded');
   for (const id of ['two', 'three']) {
     assert.ok(cover.includes(`/cover?library_id=1&album_id=7&selection_id=${id}&size=480`), `${id} shows behind it`);
   }
@@ -4465,6 +4821,24 @@ async function openedThenLibraryChanged({ conditional, card = REOPEN_CARD } = {}
   context.state.gallery.albumIndex.set('alpha', card);
   return { ...loaded, before: context.fetchCalls.length };
 }
+
+test('an album\'s details add the labels of its artist before the album is drawn', async () => {
+  const labels = { split_artists: { 'Avelok (Poland)': 'Poland' } };
+  const { context } = loadHelper({
+    initialAlbums: [REOPEN_CARD],
+    onFetchAlbumDetails: () => ({
+      ok: true, status: 200, headers: { get: () => null },
+      json: async () => ({ ok: true, album: reopenDetails(), artist_labels: labels }),
+    }),
+  });
+  context.getAlbumRequestKey = productionAlbumRequestKey;
+  const applied = [];
+  context.applyArtistLabels = received => applied.push([received, context.renderTrackModalReleaseCalls.length]);
+  context.openTrackModal(REOPEN_CARD);
+  await flushMicrotasks();
+  assert.deepEqual(applied, [[labels, 0]]);
+  assert.deepEqual(context.renderTrackModalReleaseCalls, ['alpha']);
+});
 
 test('FTC-ALBUM-DETAILS-045: an album opened again after a library change shows at once from memory and asks once with its ETag', async () => {
   let answer = null;

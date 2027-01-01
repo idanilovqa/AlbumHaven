@@ -122,7 +122,7 @@ def test_ordered_conflict_raises_before_revision_or_commit_even_if_other_guards_
     assert all(index < write_index for index in revision_indices(connection))
     assert revision_indices(connection) == ([] if guarded(variant) else [write_index - 1])
     assert not any(sql == persistence._record_album_cover_changes_sql() for sql, _ in connection.operations)
-    assert connection.operations[0][0] == persistence._inventory_publication_advisory_lock_sql()
+    assert connection.operations[0][0] == persistence._inventory_publication_advisory_lock_sql(caller="cover_write")
 
 
 @pytest.mark.parametrize("variant", VARIANTS)
@@ -150,7 +150,7 @@ def test_legacy_success_retains_counts_and_bumps_revision_once_after_guard_resul
     assert connection.operations[write_index][1]["cover_revision_after_write_offset"] == int(guarded(variant))
     records = [i for i, (sql, _) in enumerate(connection.operations) if sql == persistence._record_album_cover_changes_sql()]
     assert records and min(records) > write_index
-    assert connection.operations[0][0] == persistence._inventory_publication_advisory_lock_sql()
+    assert connection.operations[0][0] == persistence._inventory_publication_advisory_lock_sql(caller="cover_write")
     assert connection.operations[write_index][1]["track_paths"] == [
         "/unavailable/album/01.flac", "/unavailable/album/02.flac",
     ]

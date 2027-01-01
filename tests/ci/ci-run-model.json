@@ -19,26 +19,31 @@
  ],
  "fallbackLevel": 1.128,
  "fallbackLevelReason": "The fallback's seconds were measured on a mix of machines: the functional jobs of 51232546184 took the fallback's prediction times 1.128 on the reference machine.",
+ "machinesMeasuredFrom": "120 jobs of the runs above and the 45 functional jobs of runs 51961943140, 52000184000 and 52012067942",
  "machines": [
   {
    "model": "AMD EPYC 7763 64-Core Processor",
-   "jobs": 40
+   "jobs": 60
   },
   {
    "model": "AMD EPYC 9V74 80-Core Processor",
-   "jobs": 36
+   "jobs": 50
   },
   {
    "model": "AMD EPYC 9V45 96-Core Processor",
-   "jobs": 22
+   "jobs": 28
   },
   {
    "model": "INTEL(R) XEON(R) PLATINUM 8573C",
-   "jobs": 16
+   "jobs": 19
   },
   {
    "model": "Intel(R) Xeon(R) 6973P-C",
-   "jobs": 6
+   "jobs": 7
+  },
+  {
+   "model": "Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz",
+   "jobs": 1
   }
  ],
  "residuals": [
@@ -141,6 +146,13 @@
    ],
    "unit": "api36-real-server"
   },
+  "Android Instrumentation (API 36 real server return)": {
+   "definition": "test_android_instrumentation",
+   "minutes": [
+    8.07
+   ],
+   "unit": "api36-real-server-return"
+  },
   "Android Instrumentation (API 36 shell and update)": {
    "definition": "test_android_instrumentation",
    "minutes": [
@@ -199,83 +211,110 @@
     5.15
    ]
   },
-  "Python Tests: 1/8": {
+  "Python Tests: 1/14": {
    "definition": "test_python",
    "minutes": [
-    13.55,
-    18.53,
-    18.52
+    20.36
    ],
    "unit": "1"
   },
-  "Python Tests: 2/8": {
+  "Python Tests: 2/14": {
    "definition": "test_python",
    "minutes": [
-    11.72,
-    11.42,
-    9.52
+    20.36
    ],
    "unit": "2"
   },
-  "Python Tests: 3/8": {
+  "Python Tests: 3/14": {
    "definition": "test_python",
    "minutes": [
-    14.3,
-    14.5,
-    8.52
+    20.36
    ],
    "unit": "3"
   },
-  "Python Tests: 4/8": {
+  "Python Tests: 4/14": {
    "definition": "test_python",
    "minutes": [
-    7.68,
-    11.98,
-    10.82
+    20.36
    ],
    "unit": "4"
   },
-  "Python Tests: 5/8": {
+  "Python Tests: 5/14": {
    "definition": "test_python",
    "minutes": [
-    10.38,
-    14.07,
-    10.48
+    20.36
    ],
    "unit": "5"
   },
-  "Python Tests: 6/8": {
+  "Python Tests: 6/14": {
    "definition": "test_python",
    "minutes": [
-    7.27,
-    12.95,
-    10.77
+    20.36
    ],
    "unit": "6"
   },
-  "Python Tests: 7/8": {
+  "Python Tests: 7/14": {
    "definition": "test_python",
    "minutes": [
-    7.87,
-    9.88,
-    10.87
+    20.36
    ],
    "unit": "7"
   },
-  "Python Tests: 8/8": {
+  "Python Tests: 8/14": {
    "definition": "test_python",
    "minutes": [
-    12.35,
-    13.22,
-    10.23
+    20.36
    ],
    "unit": "8"
+  },
+  "Python Tests: 9/14": {
+   "definition": "test_python",
+   "minutes": [
+    20.36
+   ],
+   "unit": "9"
+  },
+  "Python Tests: 10/14": {
+   "definition": "test_python",
+   "minutes": [
+    20.36
+   ],
+   "unit": "10"
+  },
+  "Python Tests: 11/14": {
+   "definition": "test_python",
+   "minutes": [
+    20.36
+   ],
+   "unit": "11"
+  },
+  "Python Tests: 12/14": {
+   "definition": "test_python",
+   "minutes": [
+    20.36
+   ],
+   "unit": "12"
+  },
+  "Python Tests: 13/14": {
+   "definition": "test_python",
+   "minutes": [
+    20.36
+   ],
+   "unit": "13"
+  },
+  "Python Tests: 14/14": {
+   "definition": "test_python",
+   "minutes": [
+    20.36
+   ],
+   "unit": "14"
   }
  },
  "draws": 1000,
  "seed": 518,
  "functionalTargets": {
-  "fromSeconds": 600,
+  "fromSeconds": 900,
+  "fromReason": "Shorter targets take more functional jobs (34 at 10 min against 16 at 16 min with the times of 2026-12-26) for a whole-run p90 within a minute of the longer ones, and those jobs hold slots every other run waits for.",
   "toSeconds": 1080,
   "stepSeconds": 60
  },
@@ -290,6 +329,7 @@
    "Android Instrumentation (API 29 playback)": 8.42,
    "Android Instrumentation (API 36 battery)": 7.1,
    "Android Instrumentation (API 36 real server)": 11.77,
+   "Android Instrumentation (API 36 real server return)": 8.07,
    "Android Instrumentation (API 36 shell and update)": 9.88,
    "Android Sandbox Unit Tests": 5.35,
    "CI Ownership Check": 1.17,
@@ -297,15 +337,21 @@
    "E2E: Production Parity": 0.25,
    "JavaScript Tests (Portable)": 5.87,
    "JavaScript Tests (Windows Contract)": 5.15,
-   "Python Tests: 1/8": 18.52,
-   "Python Tests: 2/8": 9.52,
-   "Python Tests: 3/8": 8.52,
-   "Python Tests: 4/8": 10.82,
-   "Python Tests: 5/8": 10.48,
-   "Python Tests: 6/8": 10.77,
-   "Python Tests: 7/8": 10.87,
-   "Python Tests: 8/8": 10.23
+   "Python Tests: 1/14": 20.36,
+   "Python Tests: 2/14": 20.36,
+   "Python Tests: 3/14": 20.36,
+   "Python Tests: 4/14": 20.36,
+   "Python Tests: 5/14": 20.36,
+   "Python Tests: 6/14": 20.36,
+   "Python Tests: 7/14": 20.36,
+   "Python Tests: 8/14": 20.36,
+   "Python Tests: 9/14": 20.36,
+   "Python Tests: 10/14": 20.36,
+   "Python Tests: 11/14": 20.36,
+   "Python Tests: 12/14": 20.36,
+   "Python Tests: 13/14": 20.36,
+   "Python Tests: 14/14": 20.36
   }
  },
- "unplannedMeasuredFrom": "pr-gates runs 51451595324, 51496970695 and 51505815084 (jobs' started to completed minutes; Production Parity did not run in 51496970695, so its second sample is run 51309807004's). The planner places a job by its slowest sample."
+ "unplannedMeasuredFrom": "pr-gates runs 51451595324, 51496970695 and 51505815084 (jobs' started to completed minutes; Production Parity did not run in 51496970695, so its second sample is run 51309807004's). The planner places a job by its slowest sample. The fourteen Python shards have not run yet: their minutes are calculated from tests/ci/pytest-shard-weights.json (three workers a shard and 2.5 minutes a job besides its tests), and the same number stands for them in lastRecordedRun."
 }

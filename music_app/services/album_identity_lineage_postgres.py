@@ -109,6 +109,17 @@ class AlbumIdentityLineageRepository:
             choices = sorted((_album(candidate) for candidate in path_owners), key=lambda item: item["album_id"])
             return {"status": "split", "album": None, "choices": choices}
         if lineage_loops:
+            # The album the card names, by every identity it gives, needs no lineage while it holds every song of the
+            # card: songs moved to another album and back (an undone join) loop its lineage, not its card. Without
+            # the card's songs nothing proves the album, and the loop stays invalid.
+            for candidate in live:
+                if (
+                    requested_path_count
+                    and (album_id is None or int(candidate["album_id"]) == int(album_id))
+                    and (normalized_key is None or candidate.get("album_key") == normalized_key)
+                    and int(candidate.get("matched_path_count") or 0) == requested_path_count
+                ):
+                    return {"status": "current", "album": _album(candidate), "choices": []}
             return _result("invalid")
         if not identity_matches:
             live = path_owners

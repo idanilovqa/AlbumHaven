@@ -109,3 +109,24 @@ def test_preloaded_artist_rows_are_merged_without_another_query():
     assert [item["key"] for item in payload["items"]] == [
         "musicbrainz-artist:7", "album-b", "album-k",
     ]
+
+
+def test_an_artist_musicbrainz_lacks_has_the_one_tag():
+    """The album tag stays the albums' own: an artist's automatic contribution flag adds none beside "MBID: Not found"."""
+    flagged = [{**ROWS[0], "unresolved_reason": "MBID: Not found", "musicbrainz_has_no_info": True}]
+
+    items = _page(_request(flagged))
+
+    assert items[0]["problem_reasons"] == ["MBID: Not found"]
+    assert _page(_request(ROWS))[0]["problem_reasons"] == ["MBID: Multiple matches"]
+
+
+def test_the_attention_query_reads_only_automatic_artist_contribution_flags():
+    from music_app.services.musicbrainz_enrichment_postgres import _ATTENTION_FIELDS, _artist_attention_sql
+
+    sql = " ".join(_artist_attention_sql().split())
+    assert "musicbrainz_has_no_info" in _ATTENTION_FIELDS
+    assert "from library.musicbrainz_contribution_flags flags" in sql
+    assert "flags.target_kind = 'artist'" in sql and "flags.source = 'automatic'" in sql
+    assert "flags.library_id = attention.library_id" in sql
+    assert "flags.local_artist_id = attention.local_artist_id" in sql

@@ -547,6 +547,18 @@
         {
           "config": "playwright.synthetic-large-library.config.cjs",
           "project": "synthetic-large-library",
+          "test": "tests/e2e/syntheticLargeLibrary/galleryNativeScrollStability.spec.js",
+          "case": "FTC-MBID-039 synthetic-large gallery wheeled up through rows not drawn before › desktop Cards follow the wheel alone while rows first drawn above the view take their real height"
+        },
+        {
+          "config": "playwright.synthetic-large-library.config.cjs",
+          "project": "synthetic-large-library",
+          "test": "tests/e2e/syntheticLargeLibrary/galleryNativeScrollStability.spec.js",
+          "case": "FTC-MBID-039 synthetic-large gallery dragged up through rows not drawn before › phone Cards follow the finger alone while rows first drawn above the view take their real height"
+        },
+        {
+          "config": "playwright.synthetic-large-library.config.cjs",
+          "project": "synthetic-large-library",
           "test": "tests/e2e/syntheticLargeLibrary/galleryNativeResponseOverlap.spec.js",
           "case": "FTC-GALLERY-NAV-035 synthetic-large native response overlap › mobile Cards › real continuation response during held touch keeps gallery coordinates stable"
         },
@@ -635,6 +647,12 @@
           "config": "playwright.utility-problematic-files.config.cjs",
           "project": "utility-problematic-files",
           "test": "tests/e2e/utilityProblematicFiles/utilityProblematicFiles.spec.js",
+          "case": "FTC-UTIL-PROBLEMS-010 production-path utility problematic-files UI › Problematic Files and the Edits Queue stay ready with 64,000 stored MusicBrainz data corrections"
+        },
+        {
+          "config": "playwright.utility-problematic-files.config.cjs",
+          "project": "utility-problematic-files",
+          "test": "tests/e2e/utilityProblematicFiles/utilityProblematicFiles.spec.js",
           "case": "FTC-UTIL-PROBLEMS-010 production-path utility problematic-files UI › Problematic Files renders populated Postgres summary and automatic detail"
         },
         {
@@ -648,6 +666,27 @@
           "project": "utility-problematic-files",
           "test": "tests/e2e/utilityProblematicFiles/utilityProblematicFiles.spec.js",
           "case": "FTC-UTIL-PROBLEMS-010 production-path utility problematic-files UI › FTC-UTIL-PROBLEMS-016 search before the complete list and paging and filters stay complete and bounded and Rules re-entry reloads nothing"
+        }
+      ]
+    },
+    {
+      "name": "edits-queue-long-albums",
+      "fixtureProfile": "utility-problematic-files",
+      "fixtureMode": "preloaded-release",
+      "runnerClass": "synthetic",
+      "workers": 1,
+      "defaultMember": true,
+      "calibrationState": "uncalibrated",
+      "blocking": true,
+      "targetMs": null,
+      "graceMs": null,
+      "ceilingMs": null,
+      "cases": [
+        {
+          "config": "playwright.utility-problematic-files.config.cjs",
+          "project": "utility-problematic-files",
+          "test": "tests/e2e/utilityProblematicFiles/editsQueueLongAlbums.spec.js",
+          "case": "FTC-MBID-044 production-path Edits Queue of long albums › the Edits Queue opens in time with 85,000 changes in albums of 10 to 20 songs"
         }
       ]
     },
@@ -853,6 +892,28 @@
           "project": "synthetic-large-library",
           "test": "tests/e2e/syntheticLargeLibrary/notificationHistoryPerformance.spec.js",
           "case": "FTC-NOTIFICATIONS-001P large notification history › keeps history bounded and leaves search responsive"
+        }
+      ]
+    },
+    {
+      "name": "series-tree-navigation",
+      "fixtureProfile": "synthetic-large-library",
+      "fixtureScale": "production-calibration",
+      "fixtureMode": "preloaded-release",
+      "runnerClass": "synthetic",
+      "workers": 1,
+      "defaultMember": true,
+      "calibrationState": "uncalibrated",
+      "blocking": true,
+      "targetMs": null,
+      "graceMs": null,
+      "ceilingMs": null,
+      "cases": [
+        {
+          "config": "playwright.synthetic-large-library.config.cjs",
+          "project": "synthetic-large-library",
+          "test": "tests/e2e/syntheticLargeLibrary/seriesTreeNavigation.spec.js",
+          "case": "FTC-SERIES-NAV-001P Series tree on the production-calibration library › the Series tree and a series gallery open within budget, cold and warm"
         }
       ]
     },

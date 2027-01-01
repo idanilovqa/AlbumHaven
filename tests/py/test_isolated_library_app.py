@@ -24,6 +24,7 @@ from config import Config
 from tests.e2e.support import isolatedLibraryApp, isolatedPostgres
 from music_app.services import (
     cover_provider_apple,
+    cover_artist_site,
     cover_provider_fallback_web,
     cover_provider_registry,
     relation_projection_postgres,
@@ -804,7 +805,7 @@ def test_isolated_library_launcher_is_setup_only_and_runs_the_production_asgi_ap
 
 def test_ci_runtime_installs_uvicorn_websocket_transport():
     requirements = {
-        line.strip().casefold()
+        line.strip().casefold().split("==")[0]
         for line in Path("requirements-runtime.txt").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     }
@@ -1011,6 +1012,8 @@ def _preserve_isolated_environment(monkeypatch):
         "MUSICBRAINZ_ENABLED",
         "DISCOGS_CONSUMER_KEY",
         "DISCOGS_CONSUMER_SECRET",
+        "ACOUSTID_APP_KEY",
+        "ACOUSTID_USER_KEY",
         "SPOTIFY_CLIENT_ID",
         "SPOTIFY_CLIENT_SECRET",
         "LASTFM_API_KEY",
@@ -1090,6 +1093,7 @@ def test_isolated_environment_keeps_artist_website_and_genius_discovery_on_the_f
     monkeypatch.setattr(Config, "BING_SEARCH_BASE_URL", os.environ["BING_SEARCH_BASE_URL"].strip())
     monkeypatch.setattr(Config, "DUCKDUCKGO_SEARCH_BASE_URL", os.environ["DUCKDUCKGO_SEARCH_BASE_URL"].strip())
     requested: list[str] = []
+    opened: list[str] = []
     matched_artist = {"artists": [{"id": "fixture-artist-id", "name": "Fixture Artist"}]}
 
     def http_get_json(url, *_args, **_kwargs):
@@ -1102,21 +1106,24 @@ def test_isolated_environment_keeps_artist_website_and_genius_discovery_on_the_f
         requested.append(url)
         return None
 
+    def look_on_site(url, *_args, **_kwargs):
+        opened.append(url)
+        return cover_artist_site.SitePages()
+
     def search(artist):
         return cover_provider_fallback_web.search_artist_website_candidates(
             artist, "Fixture Album", None, 2001, "album-haven-test",
-            http_get_text=http_get_text,
             http_get_json=http_get_json,
-            extract_meta_content=lambda *_args, **_kwargs: "",
-            match_score=lambda *_args, **_kwargs: 0.0,
-            parse_year=lambda _value: None,
             probe_match_candidates=lambda *_args, **_kwargs: [],
+            look_on_site=look_on_site,
             log_event=None,
         )
 
     search("Fixture Artist")
     matched_artist = {"artists": []}
     search("Fixture Artist")
+    # Only a site that MusicBrainz links is opened; without one, none is searched for.
+    assert opened == ["https://fixture-artist.example/"]
     cover_provider_fallback_web.discover_genius_album_urls_via_web_search(
         "Fixture Artist", "Fixture Album", None, 2001, "album-haven-test", http_get_text=http_get_text,
     )
@@ -2861,6 +2868,9 @@ def test_isolated_fixture_generation_builds_40_artists_400_albums_and_7200_track
     )
     assert len(compilation_entries) == 18
     assert len(control_entries) == 18
+    album_artists = {" ".join(entry["album_artist"].split()) for entry in file_cache.values()}
+    linked = {" ".join(artist.split()) for family in isolatedLibraryApp.LINKED_ARTIST_FAMILIES for artist in family}
+    assert linked <= album_artists, "every artist the fixture links by hand has an album"
     assert {
         entry["album_artist"]
         for entry in compilation_entries
@@ -2909,12 +2919,6 @@ def test_isolated_fixture_generation_builds_40_artists_400_albums_and_7200_track
             for index, entry in enumerate(control_entries, start=1)
         ],
     )
-    assert set(control_relation_views["folder_related"][isolatedLibraryApp.CONTROL_FAMILY_MEMBERS[0]]) == {
-        isolatedLibraryApp.CONTROL_FAMILY_MEMBERS[1],
-    }
-    assert set(control_relation_views["folder_related"][isolatedLibraryApp.CONTROL_FAMILY_MEMBERS[1]]) == {
-        isolatedLibraryApp.CONTROL_FAMILY_MEMBERS[0],
-    }
     assert control_relation_views["alias_to_canonical"][control_owner] == (
         isolatedLibraryApp.CONTROL_FAMILY_MEMBERS[0]
     )
@@ -3713,36 +3717,6 @@ def test_isolated_fixture_seeds_alias_parity_rows_and_nested_family_paths(tmp_pa
         path.relative_to(tmp_path / "media").parts[:2] != soundtrack_root
         for path in soundtrack_solo_paths.values()
     )
-
-    from music_app.services.relation_projection_postgres import (
-        build_relation_views_from_postgres_rows,
-    )
-
-    relation_rows = []
-    relation_root = tmp_path / "media"
-    for album_id, artist in enumerate(
-        isolatedLibraryApp.WHITESPACE_FAMILY_FIXTURES,
-        start=1,
-    ):
-        track_path = min(whitespace_paths[artist], key=str)
-        relation_rows.append({
-            "album_id": album_id,
-            "album_artist": artist,
-            "owner_artist_name": artist,
-            "member_artist_name": artist,
-            "library_root_id": "isolated-main-root",
-            "root_kind": "main_library",
-            "root_path": str(relation_root),
-            "relative_path": str(track_path.relative_to(relation_root)),
-            "private_path": str(track_path),
-        })
-    relation_views = build_relation_views_from_postgres_rows(
-        {"MUSIC_DIR": relation_root},
-        relation_rows,
-    )
-    assert relation_views["folder_related"][whitespace_display_artist] == {
-        "Signal Family Relative"
-    }
 
 
 def test_isolated_fixture_copies_playback_album_bytes_and_other_production_paths(tmp_path, monkeypatch):
@@ -6655,6 +6629,72 @@ def test_provider_storage_policy_seed_fails_unless_it_resolves_one_album(monkeyp
         isolatedLibraryApp.persist_provider_storage_policy_candidates(
             "postgresql://fixture", 4175, {"cover_id": "c"}, fixture_profile="functional-core",
         )
+
+
+def test_provider_fixture_answers_a_pasted_musicbrainz_info_release_or_group_as_the_real_client_reads_it(
+    tmp_path,
+):
+    """MusicBrainz Info's verify, through the real client, against the fake provider: a pasted release
+    or its group resolves to the fixture release credited to another artist, and its tracks fit the
+    album the FTC-MBID-009 seed gives the same tracks; an unknown id is not found."""
+    from music_app.services.musicbrainz_album_info import verify_reference
+    from music_app.services.musicbrainz_client import MusicBrainzClient
+
+    cover_path = tmp_path / "fixture.jpg"
+    cover_path.write_bytes(b"fixture-image")
+    service = isolatedLibraryApp.ProviderFixtureService(
+        0, [{"cover_id": "fixture", "staged_path": str(cover_path), "other_art_staged_path": str(cover_path),
+             "artist": "Fixture Artist",
+             "album": "Fixture Album", "year": 2024, "width": 1200, "height": 1200}],
+        itunes_search_delay_seconds=0,
+    )
+    service.start()
+    try:
+        port = service._server.server_address[1]
+
+        def loopback_get_json(url, _user_agent):
+            # The client's own parsing over this test's fixture-owned loopback server (urlopen is blocked).
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            try:
+                connection.request("GET", urlparse(url)._replace(scheme="", netloc="").geturl())
+                response = connection.getresponse()
+                body = response.read()
+            finally:
+                connection.close()
+            if response.status != 200:
+                return None, {"status": f"http_{response.status}", "http_status": response.status}
+            return json.loads(body), {"status": "ok", "http_status": 200}
+
+        client = MusicBrainzClient(base_url=f"http://127.0.0.1:{port}/musicbrainz", user_agent="Album Haven E2E test",
+                                   get_json=loopback_get_json)
+        album = {"title": isolatedLibraryApp.MUSICBRAINZ_INFO_TITLE, "year": 1998, "tracks": [
+            {"title": title, "duration_seconds": seconds, "disc_number": 1, "track_number": number}
+            for number, (title, seconds) in enumerate(isolatedLibraryApp.MUSICBRAINZ_INFO_TRACKS, start=1)]}
+
+        for pasted, entity in ((isolatedLibraryApp.MUSICBRAINZ_INFO_RELEASE_MBID, "release"),
+                               (isolatedLibraryApp.MUSICBRAINZ_INFO_GROUP_MBID, "release_group")):
+            answer = verify_reference(pasted, client=client, album=album)
+            assert (answer["status"], answer["entity"], answer["title"], answer["year"]) == (
+                "ok", entity, isolatedLibraryApp.MUSICBRAINZ_INFO_TITLE, 1998)
+            assert [(credit["artist_mbid"], credit["artist_name"]) for credit in answer["credits"]] == [
+                (isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST_MBID, isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST)]
+            count = len(isolatedLibraryApp.MUSICBRAINZ_INFO_TRACKS)
+            assert answer["tracklist"] == {"local_count": count, "remote_count": count, "agrees": True}
+            assert answer["check"]["outcome"] == "match", "saving it moves the album to its band"
+            assert (answer["decision"]["state"], answer["decision"]["release_group_mbid"],
+                    answer["decision"]["release_mbid"]) == (
+                "release", isolatedLibraryApp.MUSICBRAINZ_INFO_GROUP_MBID,
+                isolatedLibraryApp.MUSICBRAINZ_INFO_RELEASE_MBID)
+
+        # Saving files the album under that band, looked up when the library has not stored it yet.
+        found = client.lookup_artist(isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST_MBID)
+        assert (found["classification"], found["artist"]["mbid"], found["artist"]["canonical_name"]) == (
+            "matched", isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST_MBID, isolatedLibraryApp.MUSICBRAINZ_INFO_ARTIST)
+
+        unknown = "0e2e0001-0000-4000-8000-0000000009ff"
+        assert verify_reference(unknown, client=client, album=album) == {"status": "not_found"}
+    finally:
+        service.stop()
 
 
 def test_two_coverless_albums_that_share_one_cover_query_are_seeded_once():

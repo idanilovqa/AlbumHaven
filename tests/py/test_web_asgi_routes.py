@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+from functools import partial
 from pathlib import Path
 import re
 import threading
@@ -15,8 +16,11 @@ from music_app.services.loops import loop_previews_dir, loops_dir, save_loops
 from tests.py.asgi_testing import cover_reference_url, create_test_asgi_app, name_track_file
 from tests.py.asgi_testing import decode_json as _decode_json
 from tests.py.asgi_testing import collect_route_paths as _collect_route_paths
-from tests.py.asgi_testing import run_asgi_request as _run_asgi_request
+from tests.py.asgi_testing import run_asgi_request
 from tests.py.asgi_testing import runtime_app_from_asgi_app
+
+# A client that waits for the whole answer, as a page does: a file stops being sent once its client has gone.
+_run_asgi_request = partial(run_asgi_request, stays_connected=True)
 
 
 @pytest.fixture
@@ -1406,12 +1410,6 @@ def test_asgi_bootstrap_and_refresh_routes_preserve_payloads_and_redirect(app, m
         json_body={"full_rescan": True},
     )
     cancel_status, _cancel_headers, cancel_body = _run_asgi_request(asgi_app, "POST", "/cancel-refresh-api")
-    refresh_status, refresh_headers, _refresh_body = _run_asgi_request(
-        asgi_app,
-        "GET",
-        "/refresh",
-        query={"artist": "Broadcast", "q": "Tender Buttons"},
-    )
 
     assert bootstrap_status == 200
     payload = _decode_json(bootstrap_body)
@@ -1458,8 +1456,6 @@ def test_asgi_bootstrap_and_refresh_routes_preserve_payloads_and_redirect(app, m
     assert _decode_json(refresh_api_body) == {"ok": True, "full_rescan": True}
     assert cancel_status == 200
     assert _decode_json(cancel_body) == {"ok": True, "cancelled": True}
-    assert refresh_status == 302
-    assert refresh_headers["location"] == "/?refreshed=1&artist=Broadcast&q=Tender+Buttons"
     assert refresh_calls == [
         {
             "library_state": library_state,
@@ -1467,13 +1463,6 @@ def test_asgi_bootstrap_and_refresh_routes_preserve_payloads_and_redirect(app, m
             "logger": asgi_logger,
             "force": True,
             "scan_mode": "manual_full_rescan",
-        },
-        {
-            "library_state": library_state,
-            "config": asgi_app.state.config,
-            "logger": asgi_logger,
-            "force": True,
-            "scan_mode": "background",
         },
     ]
     assert cancel_calls == [library_state]
@@ -1520,6 +1509,34 @@ def test_asgi_view_data_never_hydrates_or_builds_the_in_memory_library(app, monk
     assert status == 400
     assert _decode_json(body)["error_code"] == "unsupported_view_data_request"
     assert calls == []
+
+
+def test_a_page_loaded_before_its_track_moved_plays_it_from_its_new_file(app, monkeypatch):
+    # The page still names the old path; the track's moved-path row points it at the file the track has now.
+    _authorize_loop_fixture(monkeypatch)
+    from music_app.services.library_roots import normalize_library_root_settings
+
+    settings = normalize_library_root_settings(
+        {}, fallback_main_root=Path(app.config["MUSIC_DIR"]).expanduser().resolve(strict=False))
+    app.config["ALBUM_HAVEN_APP_DATABASE_URL"] = "postgresql://album_haven_app@localhost/app"
+    monkeypatch.setattr("music_app.services.library_roots.PostgresLibraryRootSettingsStore",
+                        lambda config: SimpleNamespace(load_settings=lambda: dict(settings)))
+    old_path = (Path(app.config["MUSIC_DIR"]) / "Shared Album" / "05 - Lantern.mp3").resolve()
+    new_path = (Path(app.config["MUSIC_DIR"]) / "2019 - Various Artists - Northern Tales"
+                / "07 - Lantern Song.mp3").resolve()
+    new_path.parent.mkdir(parents=True, exist_ok=True)
+    new_path.write_bytes(b"moved-track")
+    asgi_app = _make_asgi_app(app)
+    asgi_app.state.flask_app = _FatalFlaskBridge()
+    name_track_file(asgi_app, new_path)
+    asgi_app.state.track_reference_store.moved[(1, str(old_path))] = str(new_path)
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", "/track", query={"path": str(old_path)})
+    unknown_status, *_rest = _run_asgi_request(
+        asgi_app, "GET", "/track", query={"path": str(old_path.with_name("never.mp3"))})
+
+    assert (status, body) == (200, b"moved-track")
+    assert unknown_status == 404
 
 
 def test_asgi_track_cover_and_loop_media_preserve_private_file_policy(app, monkeypatch):
@@ -1898,6 +1915,29 @@ def test_asgi_cover_serves_opaque_png_display_variant_as_jpeg(app, monkeypatch):
     assert not (cover_path.parent / ".album-haven").exists()
 
 
+@pytest.mark.parametrize("version", [None, "process-made-up-start"])
+def test_asgi_small_cover_without_a_known_revision_is_kept_by_the_browser_only_as_long_as_the_original(
+    app, monkeypatch, version,
+):
+    image_module = pytest.importorskip("PIL.Image")
+    cover_path = (Path(app.config["MUSIC_DIR"]) / "Artist" / "Album" / "cover.png").resolve()
+    cover_path.parent.mkdir(parents=True, exist_ok=True)
+    image_module.new("RGB", (1200, 1200), color=(32, 96, 160)).save(cover_path, format="PNG")
+    _configure_selected_postgres_library_roots(app.config, monkeypatch)
+    asgi_app = _make_asgi_app(app)
+    url = cover_reference_url(asgi_app, cover_path)
+
+    def cache_time(query):
+        status, headers, _ = _run_asgi_request(asgi_app, "GET", url, query=query)
+        assert status == 200
+        return headers["cache-control"]
+
+    small = {"size": "480", **({"v": version} if version else {})}
+    # Made on the first request, found ready on the second.
+    assert [cache_time({}), cache_time(small), cache_time(small)] == ["private, max-age=300"] * 3
+    assert cache_time({"size": "480", "v": "a" * 64}) == "private, max-age=31536000, immutable"
+
+
 def test_asgi_cover_snapshots_new_variant_before_relocation_can_remove_it(
     app,
     monkeypatch,
@@ -2212,14 +2252,17 @@ def test_active_scan_keeps_persisted_root_gallery_in_bootstrap(monkeypatch):
     assert startup_preview["mode"] == "full_view"
 
 
-def test_bootstrap_reports_the_inventory_revision_read_before_its_view(monkeypatch):
+def test_bootstrap_reports_the_revisions_read_before_its_view(monkeypatch):
     from music_app.routes import web_asgi
+    from music_app.services import gallery_projection_postgres as gallery
     from starlette.datastructures import QueryParams
 
     library_state = {"inventory_mutation_revision": 41}
+    monkeypatch.setattr(gallery, "_PROCESS_REVISION", 7)
 
     def build_view_while_a_mutation_commits(**_kwargs):
         library_state["inventory_mutation_revision"] = 42
+        gallery._PROCESS_REVISION = 8  # a stale tree served here is republished meanwhile
         return {"artist_groups": [], "album_count": 0, "artist_count": 0}, None, 1.0
 
     monkeypatch.setattr(web_asgi, "library_browse_postgres_is_effective", lambda _config: True)
@@ -2240,8 +2283,9 @@ def test_bootstrap_reports_the_inventory_revision_read_before_its_view(monkeypat
         request_started_epoch_ms=1,
     )
 
-    # The first status poll then sees 42 as newer and refreshes the rendered view.
+    # The first status poll then sees 42 (or publication 8) as newer and refreshes the rendered view.
     assert payload["bootstrap"]["inventoryMutationRevision"] == 41
+    assert payload["bootstrap"]["galleryProcessRevision"] == 7
 
 
 def test_explicit_home_startup_pages_through_the_published_gallery(monkeypatch):
@@ -2517,3 +2561,34 @@ def test_news_page_never_builds_the_in_memory_home(app, monkeypatch):
     payload = web_asgi._build_news_page_payload(_news_request(app, {"scan_in_progress": True}, "tab=history"))
 
     assert payload["shell_layout"]["slots"]["main_content"]["content_kind"] == "discovery_center_page"
+
+
+@pytest.mark.parametrize("address, saved, expected", [
+    ("surface=albums&artist=Velnar", True, "all"),
+    ("surface=albums&artist=Velnar", False, None),
+    ("surface=albums&artist=Velnar&family_albums=connected", True, "connected"),
+    ("surface=albums&q=Roots", True, None),
+])
+def test_an_artist_address_opens_with_the_saved_all_albums_choice(address, saved, expected):
+    from starlette.datastructures import QueryParams
+    from music_app.routes import web_asgi
+
+    context = {"client_surface_class": "private_web", "profiles": {
+        "web_desktop": {"familyAllAlbums": saved}, "mobile": {"familyAllAlbums": not saved}}}
+    query_args = web_asgi._with_saved_family_albums(QueryParams(address), context, "Mozilla/5.0 (Windows NT 10.0)")
+
+    assert query_args.get("family_albums") == expected
+    assert query_args.get("artist") == QueryParams(address).get("artist")
+
+
+def test_the_all_albums_choice_is_saved_as_a_yes_or_no_only():
+    from music_app.services.client_layout_preferences import normalize_changes, saved_family_all_albums
+
+    assert normalize_changes({"familyAllAlbums": True}) == {"familyAllAlbums": True}
+    for wrong in ("all", 1, None, {"on": True}):
+        with pytest.raises(ValueError):
+            normalize_changes({"familyAllAlbums": wrong})
+    assert saved_family_all_albums({"profiles": {"tv": {"familyAllAlbums": True}}}, "tv") is True
+    assert saved_family_all_albums({"profiles": {"tv": {"familyAllAlbums": "true"}}}, "tv") is False
+    assert saved_family_all_albums({"profiles": {}}, "tv") is False
+    assert saved_family_all_albums({}, "tv") is False

@@ -210,15 +210,17 @@ test('narrow desktop Problematic Files keeps an 84px cover beside detail metadat
   const mobileCss = collectMobileMediaCss(utilitiesCss);
   const scope = '#utility-modal:not(.is-mobile-page)[data-active-tab="problematic-files"]';
   const headerRule = cssRuleBody(mobileCss, `${scope} .utility-detail-header`);
-  const coverRule = cssRuleBody(mobileCss, `${scope} .utility-detail-cover`);
-
-  assert.match(
-    headerRule,
-    /grid-template-columns\s*:\s*84px\s+minmax\(0,\s*1fr\)/,
-  );
   assert.match(headerRule, /align-items\s*:\s*start/);
-  assert.match(coverRule, /width\s*:\s*84px/);
-  assert.match(coverRule, /height\s*:\s*84px/);
+
+  // One size owns the cover, its header column and the labels' indent; narrow desktop sets it to 84px.
+  const narrow = [...utilitiesCss.matchAll(/@media\s*\(max-width:\s*760px\)\s*\{([\s\S]*?)\r?\n\}/g)]
+    .map((block) => cssRuleBody(block[1], scope) || '').join('\n');
+  assert.match(narrow, /--utility-detail-cover-size\s*:\s*84px/);
+  assert.match(cssRuleBody(utilitiesCss, '#utility-modal :is(.utility-detail-header, .utility-loop-detail-header)'),
+    /grid-template-columns\s*:\s*var\(--utility-detail-cover-size\)\s+minmax\(0,\s*1fr\)/);
+  const coverRule = cssRuleBody(utilitiesCss, '#utility-modal .utility-detail-cover');
+  assert.match(coverRule, /width\s*:\s*var\(--utility-detail-cover-size\)/);
+  assert.match(coverRule, /height\s*:\s*var\(--utility-detail-cover-size\)/);
 });
 
 test('utility render exposes the active tab for scoped responsive layout', () => {

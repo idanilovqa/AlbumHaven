@@ -831,8 +831,10 @@ def _ready_problematic_index(database_url):
     # Duplicate sources resolve before the backfill evaluates them (the warm-up is off in tests).
     with repository._search_connection_context() as connection:
         browse._load_duplicate_candidate_album_ids(connection, [], repository=repository)
-    if not problematic_index.refresh(repository):
-        problematic_index.wait_for_background_work()
+    problematic_index.refresh(repository)
+    # Readable is not up to date: while the pass a save queued evaluates the marks, a refresh answers at once and
+    # the list still shows the state before the save.
+    problematic_index.wait_for_background_work()
     assert problematic_index.refresh(repository), "The backfill makes the index readable."
 
 
@@ -1472,7 +1474,7 @@ def test_live_problematic_index_follows_watcher_additions_removals_and_fixes(wat
     assert "Removed Album" in _indexed_by_name(database_url)
     _watcher_pass(fixture, deleted=[removed["path"]])
     after_removal = _indexed_by_name(database_url).get("Removed Album")
-    assert after_removal is None or after_removal["problem_reasons"] == ["Album not found"]
+    assert after_removal is None or after_removal["problem_reasons"] == ["Files missing"]
     assert _as_served(_indexed_problematic_items(database_url)) == _as_served(
         _evaluated_problematic_items(fixture.config))
 

@@ -18,7 +18,7 @@ const CHOICES = ['Playback Statistics XML', 'Text Tools — standard', 'Text Too
 // are measured rather than assumed.
 function openDropdown(pageRows) {
   const counter = createInteractionCounter();
-  const windowListeners = {};
+  let place;
   const node = (extra = {}) => ({
     style: {}, listeners: {}, attributes: {}, isConnected: true, hidden: false,
     setAttribute(key, value) { this.attributes[key] = value; },
@@ -54,10 +54,10 @@ function openDropdown(pageRows) {
   };
   const context = vm.createContext({
     console, document, state: { utility: {} }, innerWidth: 1280, innerHeight: 800,
-    addEventListener: (type, callback) => { windowListeners[type] = callback; },
+    addEventListener() {},
     removeEventListener() {},
     getComputedStyle: () => ({ paddingLeft: '8px', paddingRight: '8px', borderLeftWidth: '1px', borderRightWidth: '1px' }),
-    syncTriggerAnchor() {}, clearTriggerAnchor() {},
+    syncTriggerAnchor(_menu, _trigger, options) { place = options.place; place(); }, clearTriggerAnchor() {},
   });
   context.window = context;
   vm.runInContext(fs.readFileSync(path.join(root, 'button-component.js'), 'utf8'), context);
@@ -66,7 +66,7 @@ function openDropdown(pageRows) {
   context.openUtilityChoiceDropdown(trigger, {
     formats: CHOICES, selected: CHOICES[0], label: 'Foobar export format', onSelect: () => true, matchTriggerWidth: true,
   });
-  return { counter, menu, windowListeners, menuRows: () => menuRows };
+  return { counter, menu, place, menuRows: () => menuRows };
 }
 
 test('BI choice dropdown resize and arrow keys read only the open menu rows at any page size', async () => {
@@ -75,9 +75,9 @@ test('BI choice dropdown resize and arrow keys read only the open menu rows at a
     small: 20,
     large: 5000,
     run: async (pageRows) => {
-      const { counter, menu, windowListeners } = openDropdown(pageRows);
+      const { counter, menu, place } = openDropdown(pageRows);
       return counter.measure(() => {
-        windowListeners.resize();
+        place();
         menu.listeners.keydown({ key: 'ArrowDown', preventDefault() {} });
       });
     },

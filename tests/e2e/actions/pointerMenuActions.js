@@ -1,4 +1,4 @@
-import { expect } from '@playwright/test';
+import { expect } from '../helpers/clockExpect.js';
 import { PointerMenus } from '../poms/pointerMenus.js';
 
 export class PointerMenuActions {

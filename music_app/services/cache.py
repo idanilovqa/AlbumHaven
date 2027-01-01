@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 import threading
 
-from music_app.services.metadata import FIELDS_FILLED_ON_READ, normalize_exception_value
+from music_app.services.metadata import CD_IMAGE_FIELDS, FIELDS_FILLED_ON_READ, normalize_exception_value
 from music_app.services.runtime_shutdown import create_daemon_executor
 
 _CACHE_WRITE_EXECUTOR = create_daemon_executor(max_workers=1, thread_name_prefix="albumhaven-cache")
@@ -79,11 +79,21 @@ def serialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
             serialized[key] = entry[key]
     if "local_album_membership_problem" in entry:
         serialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
+    if entry.get("kept_loose_album"):
+        serialized["kept_loose_album"] = entry["kept_loose_album"]
+    for key in ("album_from_names", "album_from_folder"):
+        if entry.get(key):
+            serialized[key] = entry[key]
+    for key in CD_IMAGE_FIELDS:
+        if key in entry:
+            serialized[key] = entry[key]
     if "total_tracks" in entry:
         serialized["total_tracks"] = entry.get("total_tracks")
     if "text_corrections" in entry:
         # Kept even when null, so a merge into the stored entry clears it.
         serialized["text_corrections"] = entry.get("text_corrections") or None
+    if "audio_read_problem" in entry:
+        serialized["audio_read_problem"] = entry.get("audio_read_problem") or None
     return serialized
 
 def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
@@ -125,10 +135,20 @@ def deserialize_file_entry(entry: dict[str, object]) -> dict[str, object]:
             deserialized[key] = entry[key]
     if "local_album_membership_problem" in entry:
         deserialized["local_album_membership_problem"] = entry.get("local_album_membership_problem")
+    if entry.get("kept_loose_album"):
+        deserialized["kept_loose_album"] = entry["kept_loose_album"]
+    for key in ("album_from_names", "album_from_folder"):
+        if entry.get(key):
+            deserialized[key] = entry[key]
+    for key in CD_IMAGE_FIELDS:
+        if key in entry:
+            deserialized[key] = entry[key]
     if "total_tracks" in entry:
         deserialized["total_tracks"] = entry.get("total_tracks")
     if entry.get("text_corrections"):
         deserialized["text_corrections"] = entry["text_corrections"]
+    if entry.get("audio_read_problem"):
+        deserialized["audio_read_problem"] = entry["audio_read_problem"]
     return deserialized
 
 
@@ -155,36 +175,9 @@ def serialize_relation_views(relation_views: dict[str, object] | None) -> dict[s
             "count": int(entry.get("count") or 0),
         })
 
-    sidebar_families: list[dict[str, object]] = []
-    for entry in relation_views.get("sidebar_families") or []:
-        if not isinstance(entry, dict):
-            continue
-        family = str(entry.get("family") or "").strip()
-        label = str(entry.get("label") or family).strip()
-        artists = _sorted_text_values(entry.get("artists") or [])
-        if not family:
-            continue
-        sidebar_families.append({
-            "family": family,
-            "label": label,
-            "artists": artists,
-            "count": int(entry.get("count") or len(artists)),
-        })
-
     return {
         "artists": _sorted_text_values(relation_views.get("artists") or []),
         "artists_sidebar": artists_sidebar,
-        "family_to_artists": {
-            str(family): _sorted_text_values(members)
-            for family, members in (relation_views.get("family_to_artists") or {}).items()
-            if str(family or "").strip()
-        },
-        "folder_related": {
-            str(artist): _sorted_text_values(related)
-            for artist, related in (relation_views.get("folder_related") or {}).items()
-            if str(artist or "").strip()
-        },
-        "sidebar_families": sidebar_families,
         "alias_to_canonical": {
             str(alias): str(canonical)
             for alias, canonical in (relation_views.get("alias_to_canonical") or {}).items()
@@ -214,36 +207,9 @@ def deserialize_relation_views(payload: object) -> dict[str, object]:
             "count": int(entry.get("count") or 0),
         })
 
-    sidebar_families: list[dict[str, object]] = []
-    for entry in payload.get("sidebar_families") or []:
-        if not isinstance(entry, dict):
-            continue
-        family = str(entry.get("family") or "").strip()
-        label = str(entry.get("label") or family).strip()
-        artists = _sorted_text_values(entry.get("artists") or [])
-        if not family:
-            continue
-        sidebar_families.append({
-            "family": family,
-            "label": label,
-            "artists": artists,
-            "count": int(entry.get("count") or len(artists)),
-        })
-
     return {
         "artists": _sorted_text_values(payload.get("artists") or []),
         "artists_sidebar": artists_sidebar,
-        "family_to_artists": {
-            str(family): set(_sorted_text_values(members))
-            for family, members in (payload.get("family_to_artists") or {}).items()
-            if str(family or "").strip()
-        },
-        "folder_related": {
-            str(artist): set(_sorted_text_values(related))
-            for artist, related in (payload.get("folder_related") or {}).items()
-            if str(artist or "").strip()
-        },
-        "sidebar_families": sidebar_families,
         "alias_to_canonical": {
             str(alias): str(canonical)
             for alias, canonical in (payload.get("alias_to_canonical") or {}).items()
@@ -428,6 +394,7 @@ def _persist_cache_updates(
         active_file_entries=prepared_file_cache,
         before_commit=complete_in_transaction if hooks else None,
         rebase_under_lock=rebased,
+        caller="entry_update",
     )
     from music_app.services.gallery_projection_postgres import queue_journaled_relation_drain
 
@@ -549,17 +516,22 @@ def load_cover_selections_for_config(
 def persist_ordered_cover_selection_for_config(
     config: dict[str, object], *, track_paths: set[str], album_root: Path,
     expected_album_id: int, expected_revision: int, mutation_id: str,
-    references: list[dict[str, object]], commit_guard=None, downloads=None,
+    references: list[dict[str, object]], commit_guard=None, downloads=None, settle_written=None,
+    automatic_over: str | None = None, automatic_behind: bool = False, automatic_anyones: bool = False, automatic_noted=None,
+    automatic_instead: tuple[str | None, str | None] | None = None,
 ) -> dict[str, object]:
     """Persist source references through the existing runtime database owner.
 
-    `downloads` maps (candidate_id, generation) to the album file an online choice was saved as.
+    `downloads` maps (candidate_id, generation) to the album file an online choice was saved as;
+    `settle_written` keeps such a file the user's (see `run_cover_mutation`).
     """
     return _select_runtime_scan_cache_adapter(config).persist_ordered_cover_selection(
         track_paths=track_paths, album_root=album_root,
         expected_album_id=expected_album_id, expected_revision=expected_revision,
         mutation_id=mutation_id, references=references, commit_guard=commit_guard,
-        downloads=downloads,
+        downloads=downloads, settle_written=settle_written, automatic_over=automatic_over,
+        automatic_behind=automatic_behind, automatic_anyones=automatic_anyones, automatic_noted=automatic_noted,
+        automatic_instead=automatic_instead,
     )
 
 
@@ -795,8 +767,8 @@ def validate_structural_tag_edit_for_config(
     updated_file_entries: dict[str, dict[str, object]],
     changed_field_names: set[str],
     allow_targeted_identity: bool = True,
-) -> None:
-    _select_runtime_scan_cache_adapter(config).validate_structural_tag_edit(
+) -> list[tuple[str, str]] | None:
+    return _select_runtime_scan_cache_adapter(config).validate_structural_tag_edit(
         changed_paths=set(changed_paths),
         previous_file_entries=previous_file_entries,
         updated_file_entries=updated_file_entries,

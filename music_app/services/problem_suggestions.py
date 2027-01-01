@@ -14,7 +14,7 @@ from music_app.services.metadata import (
 )
 from music_app.services.utils import (
     _repair_text_candidates, _text_readability_score,
-    _is_plausible_utf16_swap_repair, looks_like_mojibake,
+    _is_plausible_utf16_swap_repair, looks_like_mojibake, misread_text_reading,
 )
 
 _FIELDS = (
@@ -39,6 +39,8 @@ def _text(value):
 
 
 def _encoding_correction(original):
+    if certain := misread_text_reading(original):
+        return certain
     if "�" in original or "?" in original or not looks_like_mojibake(original, require_repair_improvement=False):
         return None
     candidates = set()

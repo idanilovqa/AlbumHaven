@@ -18,7 +18,7 @@ const PRESS_MAX_LIMIT_MS = 250;
 const SCAN_JOB_KIND = 'library.scan';
 // The searches carry the during-scan budgets of the in-process target (search-during-scan).
 const BUDGETS = Object.freeze(Object.fromEntries(
-  ['scanSearchMs', 'scanArtistSearchMs', 'pressP95Ms', 'pressMaxMs'].map(
+  ['scanSearchMs', 'scanArtistSearchMs', 'pressP50Ms', 'pressP95Ms', 'pressMaxMs'].map(
     (key) => [key, performanceTimingBudget(`presses-during-scan-worker.${key}`)],
   ),
 ));
@@ -60,9 +60,10 @@ test.describe('FTC-SCAN-PRESSES-001P synthetic-large presses during a full resca
       expect(background.readyWorkers, 'the worker process is still up').toBe(1);
     });
 
-    const presses = await steps.samplePressesDuringScan();
+    const sampled = await steps.samplePressesDuringScan();
+    const presses = sampled.press;
 
-    await steps.recordMeasurements(pressesDuringScanWorkerLocalReport, presses);
+    await steps.recordMeasurements(pressesDuringScanWorkerLocalReport, sampled);
     pressesDuringScanWorkerLocalReport.setMetricsPayload({
       query: QUERY,
       scanSearchMs: measurements.scanSearchMs.submittedMs,
@@ -71,6 +72,7 @@ test.describe('FTC-SCAN-PRESSES-001P synthetic-large presses during a full resca
       pressP50Ms: presses.p50Ms,
       pressP95Ms: presses.p95Ms,
       pressMaxMs: presses.maxMs,
+      pressTimeline: presses.timeline,
       pressP95LimitMs: PRESS_P95_LIMIT_MS,
       pressMaxLimitMs: PRESS_MAX_LIMIT_MS,
     });
@@ -79,6 +81,7 @@ test.describe('FTC-SCAN-PRESSES-001P synthetic-large presses during a full resca
     const timings = {
       scanSearchMs: measurements.scanSearchMs.submittedMs,
       scanArtistSearchMs: measurements.scanArtistSearchMs.submittedMs,
+      pressP50Ms: presses.p50Ms,
       pressP95Ms: presses.p95Ms,
       pressMaxMs: presses.maxMs,
     };

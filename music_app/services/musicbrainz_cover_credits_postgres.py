@@ -1,0 +1,147 @@
+"""Cover credits in Postgres (0762): the work each read recording covers, each covered work's original band, and
+each certainly matched album's track recordings. Every read and write is keyed: by recording, by work, or by a
+batch of decisions in index order."""
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+from datetime import datetime
+
+# The decisions a batch fills and the covered works a batch looks up.
+TRACK_RECORDINGS_BATCH = 25
+WORK_ORIGINALS_BATCH = 10
+
+# Each covered work new to the store waits for its original band as a row with no state (0762's partial index).
+_UPSERT_RECORDING_COVERS = """
+    with rows as (
+      select * from jsonb_to_recordset(%(rows)s::jsonb) as rows(recording_mbid uuid, cover_of_work_mbid uuid)
+    ), works as (
+      insert into integration.musicbrainz_recording_covers (recording_mbid, cover_of_work_mbid, refreshed_at)
+      select recording_mbid, cover_of_work_mbid, %(observed_at)s from rows
+      on conflict (recording_mbid) do update
+      set cover_of_work_mbid = excluded.cover_of_work_mbid, refreshed_at = excluded.refreshed_at
+    )
+    insert into integration.musicbrainz_work_originals (work_mbid, created_at, updated_at)
+    select distinct cover_of_work_mbid, %(observed_at)s, %(observed_at)s from rows where cover_of_work_mbid is not null
+    on conflict (work_mbid) do nothing
+"""
+
+
+def recording_work_rows(releases: Iterable[dict[str, object]]) -> list[dict[str, object]]:
+    """Each recording a release names with the work it covers (None for none), as
+    lookup_release_recording_works reads them."""
+    rows: dict[str, object] = {}
+    for release in releases:
+        for medium in release.get("media") or []:
+            for track in medium.get("tracks") or []:
+                if isinstance(track, dict) and track.get("recording_id") and "cover_of_work" in track:
+                    rows[str(track["recording_id"])] = track.get("cover_of_work")
+    return [{"recording_mbid": mbid, "cover_of_work_mbid": work} for mbid, work in sorted(rows.items())]
+
+
+def store_recording_works(connection, releases: Iterable[dict[str, object]], observed: datetime) -> None:
+    rows = recording_work_rows(releases)
+    if rows:
+        connection.execute(_UPSERT_RECORDING_COVERS, {"rows": json.dumps(rows), "observed_at": observed})
+
+
+# The next decisions of the active library waiting for their track recordings (0762's partial index), each with
+# its release, pairing and local tracks as the matcher pairs them.
+TRACK_RECORDINGS_DUE = """
+    select decision.library_id, decision.album_key, decision.release_mbid::text, decision.track_pairing,
+           album_tracks.tracks
+    from active_library
+    join library.local_album_musicbrainz_releases decision
+      on decision.library_id = active_library.library_id
+     and decision.state = 'release' and decision.track_recordings is null
+    join library.local_albums albums
+      on albums.library_id = decision.library_id and albums.album_key = decision.album_key
+    cross join lateral (
+      select coalesce(json_agg(json_build_object(
+               'title', tracks.title, 'disc_number', nullif(tracks.disc_number, 0),
+               'track_number', tracks.track_number)
+               order by nullif(tracks.disc_number, 0) nulls last, tracks.track_number, tracks.title), '[]'::json) as tracks
+      from library.local_tracks tracks
+      where tracks.library_id = albums.library_id and tracks.album_id = albums.id
+    ) album_tracks
+    order by decision.library_id, decision.album_key
+    limit %(limit)s
+"""
+
+# The first pass over the albums already decided (0762): counted once, when its row does not exist yet; each batch
+# moves the row in its own commit, and the first batch that finds no album ends it. One keyed row.
+START_BACKFILL = """
+    insert into library.musicbrainz_cover_credit_backfills (library_id, total, updated_at)
+    select active_library.library_id,
+           (select count(*) from library.local_album_musicbrainz_releases decision
+            where decision.library_id = active_library.library_id
+              and decision.state = 'release' and decision.track_recordings is null), now()
+    from active_library
+    where not exists (select 1 from library.musicbrainz_cover_credit_backfills backfills
+                      where backfills.library_id = active_library.library_id)
+    on conflict (library_id) do nothing
+"""
+READ_BACKFILL = """
+    select backfills.done, backfills.total, backfills.completed_at is not null as completed
+    from active_library
+    join library.musicbrainz_cover_credit_backfills backfills on backfills.library_id = active_library.library_id
+"""
+ADVANCE_BACKFILL = """
+    update library.musicbrainz_cover_credit_backfills backfills
+    set done = backfills.done + moved.albums, total = greatest(backfills.total, backfills.done + moved.albums),
+        updated_at = %(observed_at)s
+    from (select rows.library_id, count(*)::integer as albums
+          from jsonb_to_recordset(%(rows)s::jsonb) as rows(library_id bigint) group by rows.library_id) moved
+    where backfills.library_id = moved.library_id and backfills.completed_at is null
+"""
+END_BACKFILL = """
+    update library.musicbrainz_cover_credit_backfills backfills
+    set completed_at = now(), updated_at = now()
+    from active_library
+    where backfills.library_id = active_library.library_id and backfills.completed_at is null
+"""
+
+STORE_TRACK_RECORDINGS = """
+    update library.local_album_musicbrainz_releases decision
+    set track_recordings = rows.track_recordings
+    from jsonb_to_recordset(%(rows)s::jsonb) as rows(library_id bigint, album_key text, release_mbid uuid,
+                                                     track_recordings jsonb)
+    where decision.library_id = rows.library_id and decision.album_key = rows.album_key
+      and decision.release_mbid = rows.release_mbid and decision.state = 'release'
+"""
+
+# The covered works waiting for their original band (0762's partial index holds only them), never tried or
+# failed more than a day ago; the claim stamps failed_at, so another lane skips them and a failure rests them a day.
+CLAIM_WORK_ORIGINALS = """
+    update integration.musicbrainz_work_originals originals
+    set failed_at = %(now)s, updated_at = %(now)s
+    where originals.work_mbid in (
+      select work_mbid from integration.musicbrainz_work_originals
+      where state is null and (failed_at is null or failed_at < %(now)s - interval '1 day')
+      order by work_mbid
+      limit %(limit)s
+      for update skip locked)
+    returning originals.work_mbid::text
+"""
+
+STORE_WORK_ORIGINALS = """
+    update integration.musicbrainz_work_originals originals
+    set state = rows.state, original_recording_mbid = rows.original_recording_mbid,
+        original_artist_credit = rows.original_artist_credit, checked_at = %(observed_at)s, failed_at = null,
+        updated_at = %(observed_at)s
+    from jsonb_to_recordset(%(rows)s::jsonb) as rows(work_mbid uuid, state text, original_recording_mbid uuid,
+                                                     original_artist_credit text)
+    where originals.work_mbid = rows.work_mbid
+"""
+
+# One album's cover credits for Album Details: its track recordings joined by key to the works they cover and
+# those works' original bands. Read inside the album's release column (library_browse_postgres).
+TRACK_COVERS_SQL = """(
+      select coalesce(jsonb_agg(jsonb_build_object(
+               'disc_number', item ->> 'disc_number', 'track_number', item ->> 'track_number',
+               'original_artist', originals.original_artist_credit)), '[]'::jsonb)
+      from jsonb_array_elements(coalesce(decision.track_recordings, '[]'::jsonb)) item
+      join integration.musicbrainz_recording_covers works
+        on works.recording_mbid = (item ->> 'recording_mbid')::uuid
+      join integration.musicbrainz_work_originals originals
+        on originals.work_mbid = works.cover_of_work_mbid and originals.state = 'found')"""

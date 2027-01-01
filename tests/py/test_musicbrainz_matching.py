@@ -8,7 +8,9 @@ import pytest
 
 from music_app.services.musicbrainz_evidence import (
     album_level,
+    album_rank,
     album_signals,
+    assign_albums,
     candidate_name_keys,
     decide,
     group_title_keys,
@@ -269,6 +271,24 @@ def test_album_signals_compare_year_track_count_titles_and_durations():
     assert album_signals(local, {"first_release_date": "2015", "tracks": []}) == set()
 
 
+SUITE = [{"title": "Edge of the Shore: I. The Quiet Turn of Tide / II. Salt Remains / III. I Rise, I Fall"
+                    " / IV. Seasons of Rain"},
+         {"title": "Here and Now: I. Thread of Days / II. Eclipse / III. The Keeper, the Sleeper / IV. Aftermath"},
+         {"title": "Northern Caravan"}]
+
+
+@pytest.mark.parametrize(("titles", "agrees"), [
+    # MusicBrainz names a suite's movements after its title; the tags name the suite.
+    (["Edge Of The Shore", "Here And Now", "Northern Caravan"], True),
+    # Only the whole title before the movements agrees, never a part of it.
+    (["Edge", "Here And", "Northern Caravan"], False),
+])
+def test_a_suite_title_agrees_with_the_movements_musicbrainz_lists_after_it(titles, agrees):
+    local = {"tracks": [{"title": title} for title in titles]}
+
+    assert ("track_list" in album_signals(local, {"tracks": SUITE})) is agrees
+
+
 @pytest.mark.parametrize(("local", "remote"), [
     ("The Blue Öyster Cult", "Blue Öyster Cult"),
     ("A Helmet Of Gnats", "Helmet of Gnats"),
@@ -447,3 +467,268 @@ def test_titles_sharing_only_generic_words_never_agree_partially():
     """Jay-Z: "The Grey Album" (a mash-up of The Black Album's songs) is not that album."""
     assert title_agreement("The Grey Album", "The Black Album (Pete Rock Remix)") is None
     assert title_agreement("Keys to the Paradise", "Keys to the Palace") == "partial"
+
+
+# J3: romanized artist names shown in parentheses beside original-script names.
+def _artist(canonical, sort_name=None, aliases=()):
+    return {"canonical_name": canonical, "sort_name": sort_name or canonical, "aliases": list(aliases)}
+
+
+def test_a_primary_latin_alias_romanizes_a_japanese_name_english_first():
+    from music_app.services.musicbrainz_matching import romanized_name
+    artist = _artist("早見航", "Hayami, Joe", [
+        {"name": "Hayami Jō", "locale": "ja-latn", "primary": True},
+        {"name": "Jon Hayami", "locale": "en", "primary": True},
+        {"name": "ひさいし じょう", "locale": "ja", "primary": False},
+    ])
+    assert romanized_name("早見 航", artist) == "Jon Hayami"
+
+
+def test_a_latin_canonical_name_romanizes_when_no_alias_does():
+    from music_app.services.musicbrainz_matching import romanized_name
+    assert romanized_name("잠비나이", _artist("Jambinai", aliases=[{"name": "잠비나이", "locale": "ko", "primary": True}])) == "Jambinai"
+
+
+def test_a_latin_sort_name_romanizes_last_and_reads_first_name_first():
+    from music_app.services.musicbrainz_matching import romanized_name
+    assert romanized_name("星門", _artist("星門", "Seimon")) == "Seimon"
+    assert romanized_name("早瀬健", _artist("早瀬健", "Hayase, Kenji")) == "Kenji Hayase"
+
+
+def test_search_hints_never_romanize():
+    from music_app.services.musicbrainz_matching import romanized_name
+    hint = {"name": "Seimonn", "locale": None, "primary": False, "kind": "Search hint"}
+    assert romanized_name("星門", _artist("星門", "星門", [hint])) is None
+
+
+def test_latin_and_cyrillic_names_get_no_romanized_name():
+    from music_app.services.musicbrainz_matching import romanized_name
+    assert romanized_name("Avlen", _artist("Avlen")) is None
+    # Cyrillic names get the hover form only (J1, redesigned), never the parentheses.
+    assert romanized_name("Кипелов", _artist("Кипелов", "Kipelov")) is None
+    # Nothing Latin to show.
+    assert romanized_name("星門", _artist("星門", "星門")) is None
+    assert romanized_name("星門", None) is None
+    # The name already carries its Latin form.
+    assert romanized_name("ナイトメア Nightmare", _artist("ナイトメア", aliases=[{"name": "Nightmare", "locale": "en", "primary": True}])) is None
+
+
+_NINE_TITLES = ("Glass Harbor", "Paper Lanterns", "Wrenna", "Turn Around", "Nearly Reached The Shore",
+                     "Hold Fast", "Isadora", "Gonna Let It Fade", "Unbroken")
+
+
+def _year_rule_album(year, titles, lengths=None):
+    lengths = lengths or [0] * len(titles)
+    return {"year": year, "tracks": [{"title": title, "duration_seconds": length} for title, length in zip(titles, lengths)]}
+
+
+def _year_rule_release(date, titles, lengths=None):
+    lengths = lengths or [0] * len(titles)
+    return {"first_release_date": date, "tracks": [{"title": title, "length": length * 1000} for title, length in zip(titles, lengths)]}
+
+
+def _year_rule_evidence(local, remote):
+    signals = album_signals(local, remote)
+    return {"signals": signals, "level": album_level("exact", signals)}
+
+
+def test_a_wrong_tag_year_never_vetoes_a_full_tracklist_match():
+    """A wrong tag year with every track matching is still a match."""
+    full = _year_rule_evidence(_year_rule_album(1998, _NINE_TITLES), _year_rule_release("1995", [title.lower() for title in _NINE_TITLES]))
+    assert "year" not in full["signals"] and {"track_list", "track_count"} <= full["signals"]
+    assert full["level"] == "strong"
+    # A release that agrees on the year, the count and the lengths but not the titles never
+    # outranks the full tracklist.
+    lengths = list(range(200, 209))
+    other = _year_rule_evidence(_year_rule_album(1998, _NINE_TITLES, lengths),
+                      _year_rule_release("1998", [f"Other {index}" for index in range(9)], lengths))
+    assert {"year", "track_count", "durations"} <= other["signals"] and "track_list" not in other["signals"]
+    assert album_rank(full) > album_rank(other)
+    assign_albums([{"albums": [other]}, {"albums": [full]}])
+    assert full["assigned"] and not other["assigned"]
+
+
+def test_a_different_year_with_a_partial_tracklist_stays_unmatched():
+    partial = _year_rule_evidence(_year_rule_album(1998, _NINE_TITLES),
+                        _year_rule_release("1995", [*_NINE_TITLES[:3], *(f"Other {index}" for index in range(9))]))
+    assert partial["signals"] == {"tracks_differ"}
+    assert partial["level"] is None
+
+
+def test_the_year_only_breaks_a_tie_between_editions_with_the_same_tracklist():
+    local = _year_rule_album(1998, _NINE_TITLES)
+    dated = _year_rule_evidence(local, _year_rule_release("1998", _NINE_TITLES))
+    other_edition = _year_rule_evidence(local, _year_rule_release("1995", _NINE_TITLES))
+    assert album_rank(dated) > album_rank(other_edition)
+    assign_albums([{"albums": [other_edition]}, {"albums": [dated]}])
+    assert dated["assigned"] and not other_edition["assigned"]
+    # Neither year agrees: the tracks decide nothing between them, as before.
+    first, second = (_year_rule_evidence(local, _year_rule_release(date, _NINE_TITLES)) for date in ("1995", "2004"))
+    assign_albums([{"albums": [first]}, {"albums": [second]}])
+    assert not first["assigned"] and not second["assigned"]
+
+
+def test_a_trailing_format_word_is_no_title_difference():
+    from music_app.services.musicbrainz_evidence import title_agreement
+
+    for remote in ("Lantern Gate EP", "Lantern Gate LP", "Lantern Gate Single", "Lantern Gate [EP]"):
+        assert title_agreement("Lantern Gate", remote) == "exact", remote
+    assert title_agreement("Lantern Gate EP", "Lantern Gate") == "exact"
+    # Only a trailing word: a title that is or holds such a word keeps it.
+    assert title_agreement("Single", "Lantern") is None
+    assert title_agreement("EP Sessions", "Sessions") != "exact"
+
+
+def test_russian_number_words_read_as_digits_in_a_cyrillic_title():
+    from music_app.services.musicbrainz_evidence import title_agreement
+
+    assert title_agreement("20 зим спустя", "Двадцать зим спустя") == "exact"
+    assert title_agreement("Тридцать три зимы", "33 зимы") == "exact"
+    # A Latin title keeps its words: "Sto" or "Tri" is no number there.
+    assert title_agreement("Sto Lanterns", "100 Lanterns") is None
+
+
+
+@pytest.mark.parametrize(("local", "remote", "expected"), [
+    ("The Art of Vela Vol. I", "The Art of Vela II", None),
+    ("The Art of Vela Vol. I", "The Art of Vela, Vol. 2", None),
+    ("The Art of Vela Vol. I", "The Art of Vela, Volume 1", "exact"),
+    ("The Art of Vela Vol. I", "The Art of Vela", "partial"),
+    ("Kingdom of the Vela II", "Kingdom of the Vela", "partial"),
+    ("Kingdom of the Vela II", "Kingdom of the Vela II", "exact"),
+    ("Live 1975", "Live 1975", "exact"),
+    ("The Vela Song Vol. iiii", "The Vela Song", "partial"),
+    ("Vela: Seasons 2 & 3", "Vela: Season 7: Music From the Series", None),
+    # A franchise's episode number before a subtitle is the franchise's, not the album's own.
+    ("Sky Vela Episode V: The Harbor Strikes Back", "Sky Vela: The Harbor Strikes Back", "exact"),
+    ("Sky Vela Part II: The Harbor Strikes Back", "Sky Vela - The Harbor Strikes Back", "exact"),
+    ("Sky Vela Episode V: The Harbor Strikes Back", "Sky Vela Episode VI: The Harbor Strikes Back", None),
+    ("Sky Vela Episode V: The Harbor Strikes Back", "Sky Vela", "partial"),
+    ("Sky Vela Part II", "Sky Vela", "partial"),
+])
+def test_a_volume_number_never_agrees_with_another_volume(local, remote, expected):
+    assert title_agreement(local, remote) == expected
+
+
+@pytest.mark.parametrize(("local", "remote", "expected"), [
+    # Two subtitles of one franchise are two albums: the shared name alone is never exact.
+    ("Sky Vela: Return of the Harbor", "Sky Vela: The Harbor Strikes Back", "partial"),
+    ("Sky Vela - Return of the Harbor", "Sky Vela: The Harbor Strikes Back", "partial"),
+    # A subtitle on one side only still reads as the same album.
+    ("Sky Vela: The Harbor Strikes Back", "Sky Vela", "exact"),
+    ("Sky Vela: The Harbor Strikes Back", "Sky Vela: The Harbor Strikes Back (Remastered)", "exact"),
+    # One title is the other with a further subtitle: the same subtitle, not another one.
+    ("Sky Vela: Seasons 2 & 3", "Sky Vela: Seasons 2 / 3: From the Original Series", "exact"),
+])
+def test_a_shared_name_before_different_subtitles_is_never_an_exact_title(local, remote, expected):
+    assert title_agreement(local, remote) == expected
+
+
+@pytest.mark.parametrize(("local", "remote", "expected"), [
+    # The same parts in another order are the same title; a part's own number still has to agree.
+    ("Vela: Part Two - The Harbor", "The Harbor – Vela: Part Two", "exact"),
+    ("Vela - The Harbor", "The Harbor: Vela", "exact"),
+    ("Vela: Part Two - The Harbor", "The Harbor – Vela: Part Three", None),
+    ("Vela: Part Two - The Harbor", "The Harbor – Vela", "partial"),
+])
+def test_the_same_title_parts_in_another_order_are_the_same_title(local, remote, expected):
+    assert title_agreement(local, remote) == expected
+
+
+@pytest.mark.parametrize("local", [
+    "Vela Live (Deluxe Edition) (Live At Northport, 01/02/1999) - Disc 2",
+    "Vela Live [Deluxe Edition] (Disc 2)",
+    "Vela Live (CD 2 of 2)",
+])
+def test_a_disc_marker_after_the_title_is_no_title_difference(local):
+    assert title_agreement(local, "Vela Live") == "exact"
+
+
+def test_a_track_title_led_by_its_place_on_a_continuous_recording_is_that_track():
+    # "3:50:18 - 4:02:15 / Vision 1. Harbour" names the span a track takes on one long recording.
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    titles = ["Vision 1. Harbour", "Vision 2. Lantern", "Vision 3. Cedar"]
+    spans = ["3:50:18 - 4:02:15", "4:02:16 - 4:10:30", "4:10:31 - 4:17:36"]
+    local = {"tracks": [{"title": f"{span} / {title}", "duration_seconds": 300 + index}
+                        for index, (span, title) in enumerate(zip(spans, titles))]}
+    remote = {"tracks": [{"title": title, "length": (300 + index) * 1000} for index, title in enumerate(titles)]}
+    assert "track_list" in album_signals(local, remote)
+
+
+def test_a_soundtrack_whose_files_name_its_medleys_by_one_song_or_their_cues_run_together_lists_its_tracks():
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    remote = ["Main Title / Harbour Lights", "Lantern Song", "A Visitor / Caught in a Net / Old Tom / Feed the Geese",
+              "Where Is the Key / Glass Slipper Waltz", "The Midnight Bell / Thank You Kindly", "Lantern Song (reprise)"]
+    local = ["Harbour Lights", "Lantern Song", "A Visitor Cought In A Net Oldtom Feed The Geese",
+             "Glass Slipper Waltz", "Thank You Kindly", "Lantern Song (reprise)"]
+    signals = album_signals({"tracks": [{"title": title, "duration_seconds": 100 + 40 * index}
+                                        for index, title in enumerate(local)]},
+                            {"tracks": [{"title": title, "length": 60000} for title in remote]})
+    assert "track_list" in signals and "tracks_differ" not in signals
+
+
+def test_a_ballet_numbered_by_act_and_number_lists_its_tracks_when_every_length_is_in_place():
+    # The files drop the work and write "ACT 2: 10." where MusicBrainz writes "Act II, no. 10."; a
+    # few words carry a typo. Every length is in place.
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    local = ["Introduction - Moderato assai", "ACT 1: 1. Scene - Allegro guisto", "2. Valse - Tempo di valse",
+             "3. Pas de trois - a. Intrada", "3b. Andante sostenuto", "ACT 2: 4. Scene - Moderato",
+             "5. Danses des Lanternes - a. Tempo di valse", "5b. Moderato assai", "6. Scene - Allecro agitato",
+             "7. Scene finale - Andante"]
+    remote = ["The Lantern Lake, op. 9: Introduction. Moderato assai - Allegro",
+              "The Lantern Lake, op. 9: Act I, no. 1. Scene. Allegro giusto",
+              "The Lantern Lake, op. 9: Act I, no. 2. Valse. Tempo di valse",
+              "The Lantern Lake, op. 9: Act I, no. 3. Pas de trois. 1. Intrada. Allegro",
+              "The Lantern Lake, op. 9: Act I, no. 3. Pas de trois. 2. Andante sostenuto",
+              "The Lantern Lake, op. 9: Act II, no. 4. Scene. Moderato",
+              "The Lantern Lake, op. 9: Act II, no. 5. Danses des lanternes. 1. Tempo di valse",
+              "The Lantern Lake, op. 9: Act II, no. 5. Danses des lanternes. 2. Moderato assai",
+              "The Lantern Lake, op. 9: Act II, no. 6. Scene. Allegro agitato - Molto meno mosso",
+              "The Lantern Lake, op. 9: Act II, no. 7. Scene finale. Andante - Allegro agitato"]
+    seconds = [197, 163, 442, 158, 194, 196, 143, 116, 255, 271]
+    signals = album_signals({"tracks": [{"title": title, "duration_seconds": length + 0.4}
+                                        for title, length in zip(local, seconds)]},
+                            {"tracks": [{"title": title, "length": length * 1000} for title, length in zip(remote, seconds)]})
+    assert "track_list" in signals
+    # The same names one length out of place list nothing.
+    shifted = album_signals({"tracks": [{"title": title, "duration_seconds": length + 40}
+                                        for title, length in zip(local, seconds)]},
+                            {"tracks": [{"title": title, "length": length * 1000} for title, length in zip(remote, seconds)]})
+    assert "track_list" not in shifted
+
+
+def test_an_album_kept_as_one_whole_disc_image_decides_on_its_title_and_year_alone():
+    # One ".iso" file holds the whole disc: its songs have no files of their own, so a tracklist
+    # neither agrees nor differs. The title and the year decide, at the release group.
+    from music_app.services.musicbrainz_evidence import album_level, album_signals
+
+    image = {"year": 2017, "tracks": [{"title": "Lantern Choir - Glass Harbour (2017) (Label LC 1702)",
+                                       "duration_seconds": None, "image": True}]}
+    remote = {"first_release_date": "2017-03-21",
+              "tracks": [{"title": f"Song {number}", "length": 240000} for number in range(1, 9)]}
+    signals = album_signals(image, remote)
+    assert "tracks_differ" not in signals and "year" in signals
+    assert album_level("exact", signals) == "agree"
+    # A near title still needs a second signal; a single file that is a song still differs.
+    assert album_level("partial", signals) is None
+    song = {"year": 2017, "tracks": [{"title": "Glass Harbour", "duration_seconds": 1800.0}]}
+    assert "tracks_differ" in album_signals(song, remote)
+
+
+def test_a_matching_total_length_is_no_evidence_when_the_songs_are_named_differently():
+    # Ten local songs against a twelve-song compilation sharing one of them: the totals agree by
+    # chance. Different names say it is another album; only names that cannot be compared leave
+    # the total to speak.
+    from music_app.services.musicbrainz_evidence import album_signals
+
+    local = [{"title": f"Harbour Song {number}", "duration_seconds": 287.6} for number in range(1, 10)]
+    local.append({"title": "Cedar Shore (bonus track)", "duration_seconds": 287.6})
+    remote = [{"title": "Cedar Shore", "length": 239700}] + [
+        {"title": f"Market Tune {number}", "length": 239700} for number in range(1, 12)]
+    signals = album_signals({"tracks": local}, {"tracks": remote})
+    assert "durations" not in signals and "tracks_differ" in signals
+    placeholders = [{"title": f"Track {number:02d}", "duration_seconds": 287.6} for number in range(1, 11)]
+    assert "durations" in album_signals({"tracks": placeholders}, {"tracks": remote})

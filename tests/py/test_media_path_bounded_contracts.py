@@ -382,6 +382,44 @@ def test_claimed_tag_edit_recovery_contract_resolves_only_the_journal_paths_at_p
     )
 
 
+def test_stopped_tag_write_recovery_contract_looks_once_at_each_journal_file_at_production_track_count(
+    recovery_runtime, monkeypatch,
+):
+    """A save stopped after it wrote its files: each file's size and time is compared once with the recorded one, and
+    the library folder is looked at once for the whole record."""
+    from music_app.services import metadata
+    from music_app.services.tag_edit_recovery import _reconcile_claimed_tag_edit_intent
+
+    from music_app.services.edited_songs import file_number
+    from music_app.services.storage_devices import file_identity
+
+    intent = {**recovery_runtime.intent, "changes": [
+        {"path": str(track), "old_values": {"genre": "Old"}, "requested_values": {"genre": "New"}, "file_before": [1, 1.0],
+         "file_number": file_number(file_identity(track, track.stat()))}
+        for track in recovery_runtime.tracks
+    ]}
+    monkeypatch.setattr(metadata, "read_editable_tag_values", lambda _path, fields: dict.fromkeys(fields, "New"))
+    monkeypatch.setattr(metadata, "read_metadata_for_file", lambda path: {"path": str(path), "genre": "New"})
+
+    def run(track_count: int) -> OperationCounts:
+        return _measure_recovery(monkeypatch, recovery_runtime, track_count, lambda: _reconcile_claimed_tag_edit_intent(
+            recovery_runtime.runtime, recovery_runtime.repository(None), deepcopy(intent),
+        ))
+
+    measure_scale_pair(
+        interaction_id="py:services/tag_edit_recovery.py#reconcile_tag_edit_intents",
+        small=20,
+        large=160_000,
+        run=run,
+        # Four looks resolve a journal path and one compares its file; the folder is looked at once.
+        budgets={
+            "filesystem_enumerations": 0, "stat_calls": 5 * _ALBUM_TRACKS + 1, "open_calls": 0, "media_parses": 0,
+            "sql_statements": 1,
+        },
+        growth=("stat_calls", 0),
+    )
+
+
 def test_startup_tag_edit_recovery_contract_resolves_only_the_journal_paths_at_production_track_count(
     recovery_runtime, monkeypatch,
 ):

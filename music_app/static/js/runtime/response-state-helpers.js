@@ -704,17 +704,35 @@ function getRelatedFilterCacheState() {
   return state.gallery;
 }
 
+// Every album object the page holds: the releases of Album Details, the view, its unfiltered family, the views kept
+// for going back and, last, what the grid draws from. A change made to an album in place is made to all of them.
+function listHeldAlbums() {
+  const kept = getRelatedFilterCacheState() || {};
+  const views = [state.view, kept.reusableRootBrowseView, ...Object.values(kept.reusableSelectedArtistBrowseViews || {})];
+  const groups = [
+    ...views.flatMap((view) => [
+      view?.artist_groups, view?.primary_artist_groups, view?.family_artist_groups,
+      view?.related_filter_base_primary_groups, view?.related_filter_base_family_groups,
+    ]),
+    kept.relatedFilterBasePrimaryGroups, kept.relatedFilterBaseFamilyGroups,
+    kept.relatedFilterDefaultPrimaryGroups, kept.relatedFilterDefaultFamilyGroups,
+    typeof virtualGrid === 'undefined' ? [] : virtualGrid.sections.map((section) => section.group),
+  ].flatMap((list) => list || []);
+  return new Set([...(state.modalReleases || []), ...groups.flatMap((group) => group?.albums || [])].filter(Boolean));
+}
+
 const MAX_REUSABLE_SELECTED_ARTIST_BROWSE_VIEWS = 8;
 
 function isReusableRootBrowseViewCandidate(view) {
   const resolvedSurface = typeof resolveViewSurface === 'function'
     ? resolveViewSurface(view)
     : String(view?.surface?.active ?? view?.surface_request ?? '').trim().toLowerCase();
-  // An Album Top's gallery is its own view: it is never remembered or reused as the All artists gallery.
+  // A series gallery or an Album Top's gallery is its own view: it is never remembered or reused as the All artists gallery.
   return resolvedSurface === 'albums'
     && !String(view?.query || '').trim()
     && !String(view?.selected_artist || '').trim()
-    && !String(view?.selected_album_top || '').trim();
+    && !String(view?.selected_album_top || '').trim()
+    && !String(view?.selected_series || '').trim();
 }
 
 function hasReusableRootBrowseAlbums(view) {
@@ -848,6 +866,16 @@ function rememberReusableSelectedArtistBrowseView(view) {
   cacheState.reusableSelectedArtistBrowseViewOrder = nextOrder;
 }
 
+// The kept views predate a change saved to their albums or sections: the next visit asks the server.
+function forgetReusableBrowseViews() {
+  const cacheState = getRelatedFilterCacheState();
+  if (!cacheState) return;
+  cacheState.reusableRootBrowseView = null;
+  cacheState.reusableRootBrowseViewSignature = '';
+  cacheState.reusableSelectedArtistBrowseViews = {};
+  cacheState.reusableSelectedArtistBrowseViewOrder = [];
+}
+
 function getReusableSelectedArtistBrowseView(view) {
   const cacheState = getRelatedFilterCacheState();
   if (!cacheState) return null;
@@ -897,6 +925,18 @@ function resolveRuntimeAlbumTopFields(source, base) {
   const from = owns('selected_album_top') ? source : ['artist_groups', 'selected_artist', 'query'].some(owns) ? {} : base;
   const selected = normalizeRuntimeString(from.selected_album_top, '');
   return selected ? { selected_album_top: selected, album_top: isRuntimePlainObject(from.album_top) ? { ...from.album_top } : null } : {};
+}
+
+// The Series view (MusicBrainz Delivery 2, S6) comes only with a series payload: any other
+// view the server sends clears it, while local patches of the current view keep it.
+function resolveRuntimeSeriesFields(source, base) {
+  const owns = (key) => Object.prototype.hasOwnProperty.call(source, key);
+  const replacesView = ['artist_groups', 'selected_artist', 'query'].some(owns);
+  const from = owns('selected_series') ? source : (replacesView ? {} : base);
+  return {
+    selected_series: normalizeRuntimeString(from.selected_series, ''),
+    series: isRuntimePlainObject(from.series) ? { ...from.series } : null,
+  };
 }
 
 function normalizeViewPayload(payload, fallbackView = null) {
@@ -1040,6 +1080,7 @@ function normalizeViewPayload(payload, fallbackView = null) {
     ),
     gallery_page: isRuntimePlainObject(source.gallery_page) ? { ...source.gallery_page } : null,
     ...resolveRuntimeAlbumTopFields(source, base),
+    ...resolveRuntimeSeriesFields(source, base),
     ...(selectedArtistFamilyDisplayMode ? { selected_artist_family_display_mode: selectedArtistFamilyDisplayMode } : {}),
     ...(playbackContext ? { playback_context: playbackContext } : {}),
   };

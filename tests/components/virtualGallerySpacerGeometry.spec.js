@@ -6,6 +6,7 @@ const root = path.resolve(__dirname, '../..');
 const source = fs.readFileSync(path.join(root, 'music_app/static/js/runtime/virtual-artist-grid.js'), 'utf8');
 const gridClass = source.slice(source.indexOf('class VirtualArtistGrid'), source.indexOf('const virtualGrid ='));
 // The grid groups an artist's releases by the gallery's own release types.
+const galleryAlbumTypes = path.join(root, 'music_app/static/js/runtime/gallery-album-types.js');
 const galleryMainState = path.join(root, 'music_app/static/js/runtime/gallery-main-state.js');
 
 for (const width of [390, 1280]) {
@@ -13,6 +14,7 @@ for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 844 });
     await page.setContent('<div id="albums-scroll" style="height:300px;width:320px;overflow:auto;overflow-anchor:none"><div id="albums-spacer-top"></div><div id="artist-groups"></div><div id="albums-spacer-bottom"></div></div>');
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css/runtime/non-album-and-player.css') });
+    await page.addScriptTag({ path: galleryAlbumTypes });
     await page.addScriptTag({ path: galleryMainState });
     await page.addScriptTag({ content: `${source.slice(0, source.indexOf('const virtualGrid ='))}; window.Grid = VirtualArtistGrid;` });
     const result = await page.evaluate(async () => {
@@ -72,6 +74,7 @@ test(`deep presentation changes retain the visible release through every layout 
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js/button-component.js') });
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js/runtime/gallery-main-components.js') });
   }
+  await page.addScriptTag({ path: galleryAlbumTypes });
   await page.addScriptTag({ path: galleryMainState });
   await page.addScriptTag({ content: `${source.slice(0, source.indexOf('const virtualGrid ='))}; window.Grid = VirtualArtistGrid;` });
   const result = await page.evaluate(async (showArtistSectionHeaders) => {
@@ -147,6 +150,7 @@ test(`deep presentation changes retain the visible release through every layout 
 test('virtual row spacers retain row positions and section extent in browser layout', async ({ page }) => {
   await page.setContent('<main id="fixture"></main>');
   await page.addStyleTag({ path: path.join(root, 'music_app/static/css/runtime/non-album-and-player.css') });
+  await page.addScriptTag({ path: galleryAlbumTypes });
   await page.addScriptTag({ path: galleryMainState });
   await page.addScriptTag({ content: `${gridClass}; window.Grid = VirtualArtistGrid;` });
   const measurements = await page.evaluate(() => {
@@ -185,6 +189,7 @@ test('virtual row spacers retain row positions and section extent in browser lay
 test('virtualizing a Featured On divider retains the following album position', async ({ page }) => {
   await page.setContent('<main id="fixture"></main>');
   await page.addStyleTag({ path: path.join(root, 'music_app/static/css/runtime/non-album-and-player.css') });
+  await page.addScriptTag({ path: galleryAlbumTypes });
   await page.addScriptTag({ path: galleryMainState });
   await page.addScriptTag({ content: `${gridClass}; window.Grid = VirtualArtistGrid;` });
   const measurements = await page.evaluate(() => {
@@ -227,6 +232,7 @@ for (const bufferSections of [0, 1]) {
  test(`prepending unmeasured groups preserves the visible album before every paint with ${bufferSections} buffered sections`, async ({ page }) => {
   await page.setContent('<div id="albums-scroll" style="height:300px;width:320px;overflow:auto;overflow-anchor:none"><div id="albums-spacer-top"></div><div id="artist-groups"></div><div id="albums-spacer-bottom"></div></div>');
   await page.addStyleTag({ path: path.join(root, 'music_app/static/css/runtime/non-album-and-player.css') });
+  await page.addScriptTag({ path: galleryAlbumTypes });
   await page.addScriptTag({ path: galleryMainState });
   await page.addScriptTag({ content: `${source.slice(0, source.indexOf('const virtualGrid ='))}; window.Grid = VirtualArtistGrid;` });
   const result = await page.evaluate(async bufferSections => {

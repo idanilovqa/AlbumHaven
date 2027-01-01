@@ -359,9 +359,11 @@ class BridgeControllerTest {
         assertTrue(ok(send(sandbox, command("playback.stop"))))
         assertTrue(ok(send(sandbox, load(revision = 4))))
         assertTrue(ok(send(sandbox, load(revision = 5, items = """[{"playbackRef":"opaque-ref","title":"T","artist":"A","album":"B","artworkUrl":null,"durationMs":1000,"trackNumber":"1","listenKey":"lk1-0123abcd","queueGroup":0,"year":"1999"}]"""))))
+        // The card's artist name rides beside the tag (playback.display_artist.v1).
+        assertTrue(ok(send(sandbox, load(revision = 6, items = """[{"playbackRef":"opaque-ref","title":"T","artist":"A","album":"B","artworkUrl":null,"durationMs":1000,"trackNumber":"1","listenKey":"lk1-0123abcd","queueGroup":0,"displayArtist":"Shown A"}]"""))))
         assertEquals("stale_revision", errorCode(send(sandbox, command("playback.play", """{"queueRevision":2}"""))))
         // Play while another device plays (playback.claim.takeover).
-        assertTrue(ok(send(sandbox, load(revision = 6, takeover = "true", keepCurrent = "false"))))
+        assertTrue(ok(send(sandbox, load(revision = 7, takeover = "true", keepCurrent = "false"))))
     }
 
     @Test
@@ -403,6 +405,8 @@ class BridgeControllerTest {
             load(items = "[" + item.replace("\"queueGroup\":0", "\"queueGroup\":0,\"resumeToken\":null") + "]"),
             load(items = "[" + item.replace("\"queueGroup\":0", "\"queueGroup\":0,\"resumeToken\":\"\"") + "]"),
             load(items = "[" + item.replace("\"queueGroup\":0", "\"queueGroup\":0,\"year\":1999") + "]"),
+            load(items = "[" + item.replace("\"queueGroup\":0", "\"queueGroup\":0,\"displayArtist\":5") + "]"),
+            load(items = "[" + item.replace("\"queueGroup\":0", "\"queueGroup\":0,\"displayArtist\":null") + "]"),
             load(items = "[" + item.replace("\"queueGroup\":0", "\"queueGroup\":0,\"rating\":5") + "]"),
             load(keepCurrent = "1"),
             load(takeover = "\"yes\""),
@@ -469,6 +473,31 @@ class BridgeControllerTest {
         ).forEach { assertEquals("unsupported_command", errorCode(send(sandbox, it))) }
     }
 
+    // Owner report, 2026-12-23 (stable 31): songs played with the app away; the returned page worked
+    // through every position sent meanwhile, froze, and was loaded again. A page that is not shown
+    // is sent no positions; song and state changes still reach it, and positions again once shown.
+    @Test
+    fun aPageThatIsNotShownIsSentNoPositions() {
+        val sent = mutableListOf<String>()
+        val snapshot = NativePlaybackSnapshot(playback.controller.clientId, NativePlaybackState.PLAYING, 4, 1, 250, 180_000)
+        sandbox.handle(handshake(), ORIGIN, true) { sent += it }
+        sent.clear()
+        fun names() = sent.map { BridgeCodec.parse(it).name }.also { sent.clear() }
+
+        sandbox.emit(NativePlaybackEvent.Position(snapshot))
+        assertEquals(listOf("playback.position"), names())
+
+        sandbox.pageShown = false
+        repeat(1_000) { sandbox.emit(NativePlaybackEvent.Position(snapshot)) }
+        sandbox.emit(NativePlaybackEvent.CurrentItem(snapshot, CurrentItemReason.ADVANCE))
+        sandbox.emit(NativePlaybackEvent.State(snapshot))
+        assertEquals(listOf("playback.currentItem", "playback.state"), names())
+
+        sandbox.pageShown = true
+        sandbox.emit(NativePlaybackEvent.Position(snapshot))
+        assertEquals(listOf("playback.position"), names())
+    }
+
     @Test
     fun stateEventMatchesTheSharedFixture() {
         val expected = fixture.getJSONObject("stateEvent")
@@ -482,6 +511,18 @@ class BridgeControllerTest {
         )
         assertEquals(expected.getString("name"), name)
         assertSameJson(payload, encoded)
+    }
+
+    @Test
+    fun aPositionNamesWhenItWasReadInTheAnswerAndInEveryEvent() {
+        val snapshot = NativePlaybackSnapshot(
+            playback.controller.clientId, NativePlaybackState.PLAYING, 1, 0, 1_250, 180_000, positionAtMs = 1_793_613_600_000L,
+        )
+        listOf(
+            PlaybackBridge.snapshotJson(snapshot),
+            PlaybackBridge.encode(NativePlaybackEvent.Position(snapshot)).second,
+            PlaybackBridge.encode(NativePlaybackEvent.State(snapshot)).second,
+        ).forEach { assertEquals(1_793_613_600_000L, it.getLong("positionAtMs")) }
     }
 
     @Test

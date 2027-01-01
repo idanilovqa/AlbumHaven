@@ -19,6 +19,7 @@ from music_app.services.library_watch import (
 )
 from music_app.services.library_watch_supervisor import LibraryWatchSupervisor
 from music_app.services.targeted_reconciliation_scheduler import (
+    LibraryCatchUpRootsFailedError,
     LibraryRootUnavailableError,
     TargetedReconciliationScheduler,
 )
@@ -141,6 +142,76 @@ def test_a_dead_watcher_is_restarted_before_any_root_is_probed():
     supervisor.tick()
 
     assert watcher.probes == 0 and recoveries == [] and retries == []
+
+
+def test_a_root_catch_up_that_failed_outside_the_lane_is_retried_in_it():
+    """One that failed at the app's start was recorded as a problem, and nothing repeated it until the next start."""
+    calls: list[frozenset[str]] = []
+    scheduler = TargetedReconciliationScheduler(
+        reconcile=lambda _request: None, catch_up=calls.append,
+        record_problem=lambda _problem: None, clear_recovered=lambda _roots: None,
+    )
+    try:
+        scheduler.remember_failed_catch_ups(frozenset({"main"}))
+        assert calls == [], "the retry decides when, and whether the root can be read"
+        assert scheduler.retry_failed_catch_ups(exclude=frozenset()) == frozenset({"main"})
+        assert scheduler.wait_for_idle(timeout=2)
+        assert calls == [frozenset({"main"})]
+        assert scheduler.retry_failed_catch_ups(exclude=frozenset()) == frozenset()
+    finally:
+        scheduler.shutdown(wait=True, timeout=2)
+
+
+def test_a_root_that_keeps_failing_is_retried_less_often_and_logs_its_stack_once(caplog):
+    """One file that can never be read fails its root for good, and each retry lists the whole root."""
+    calls: list[int] = []
+    state = {"fails": True, "away": False}
+
+    def catch_up(root_ids):
+        calls.append(ticks)
+        if state["fails"]:
+            raise LibraryCatchUpRootsFailedError(failed=root_ids, unavailable=frozenset())
+
+    scheduler = TargetedReconciliationScheduler(
+        reconcile=lambda _request: None, catch_up=catch_up,
+        record_problem=lambda _problem: None, clear_recovered=lambda _roots: None,
+    )
+
+    def tick(count):
+        nonlocal ticks
+        for _ in range(count):
+            ticks += 1
+            scheduler.retry_failed_catch_ups(exclude=frozenset(), readable=lambda _root: not state["away"])
+            assert scheduler.wait_for_idle(timeout=2)
+
+    ticks = 0
+    try:
+        with caplog.at_level(logging.INFO, logger="music_app"):
+            scheduler.request_catch_up(frozenset({"main"}))
+            assert scheduler.wait_for_idle(timeout=2)
+            tick(15)
+        assert calls == [0, 1, 3, 7, 11, 15], "15 minutes, 30 minutes, then every hour"
+        failures = [record for record in caplog.records if "catch-up failed" in record.getMessage()]
+        assert [bool(record.exc_info) for record in failures] == [True, False, False, False, False, False]
+
+        state["away"] = True
+        tick(1)
+        state["away"] = False
+        tick(1)
+        assert calls[-1] == 17, "a drive that was away is tried as soon as it can be read"
+
+        state["fails"] = False
+        tick(1)
+        assert calls[-1] == 18
+        tick(1)
+        assert calls[-1] == 18, "it succeeded"
+        state["fails"] = True
+        scheduler.request_catch_up(frozenset({"main"}))
+        assert scheduler.wait_for_idle(timeout=2)
+        tick(1)
+        assert calls[-2:] == [19, 20], "after a success the short wait is back"
+    finally:
+        scheduler.shutdown(wait=True, timeout=2)
 
 
 def test_failed_root_catch_ups_are_retried_without_waiting_for_an_event():

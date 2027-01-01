@@ -374,6 +374,7 @@ def test_asgi_integrations_and_foobar_asset_routes_preserve_payload_and_file_hea
         asgi_app,
         "GET",
         "/utilities/integrations/foobar/assets/how-to-modal-copy",
+        stays_connected=True,
     )
     download_status, download_headers, _download_body = _run_asgi_request(
         asgi_app,

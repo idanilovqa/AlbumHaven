@@ -65,7 +65,9 @@ function page({
     getAlbumRequestKey: value => value.key || '',
     getIndexedAlbum: key => grid.flatMap(group => group.albums).find(value => value.key === key) || null,
     isPagedRootGallery: () => paged,
-    buildApiUrl: (_view, options = {}) => `/view-data?anchor=${options.galleryAnchorArtist || ''}`,
+    resolveViewSeries: view => view.selected_series || '',
+    buildApiUrl: (_view, options = {}) => (options.seriesThroughAlbum
+      ? `/view-data?through=${options.seriesThroughAlbum}` : `/view-data?anchor=${options.galleryAnchorArtist || ''}`),
     async fetchAndRender(url, push, options) {
       calls.fetch.push({ url, push, options: { ...options } });
       grid = fetched;
@@ -356,4 +358,145 @@ test('IAR-W27: without the page script of a copy kept by an earlier build, nothi
   await context.initReturnPlace();
 
   assert.deepEqual(calls.fetch, []);
+});
+
+test('deep in a series, the way back reads the series once more through the album it was left at', async () => {
+  const place = { top: 48000, offset: -82, artist: 'Long Meadow', album: { id: 1500 } };
+  const start = [{ artist: 'Long Meadow', albums: [album(1000, 'Long Meadow')] }];
+  const whole = [{ artist: 'Long Meadow', albums: [album(1000, 'Long Meadow'), album(1500, 'Long Meadow')] }];
+  const { context, calls } = page({ groups: start, place, fetched: whole });
+  context.state.view.selected_series = 'series-1';
+
+  await context.initReturnPlace();
+
+  assert.deepEqual(calls.fetch, [{ url: '/view-data?through=1500', push: false, options: { preserveScroll: false } }]);
+  assert.equal(calls.anchors.at(-1).albumKey, 'long meadow::album 1500');
+  assert.equal(calls.anchors.at(-1).offsetTop, -82);
+  assert.equal(calls.done, 1);
+});
+
+// A series read through the album it was left at ends at that album: the rows that stood below it on screen come with
+// the next page. Until then the loaded rows end `short` px before the place, and an anchor past the end stops there.
+function seriesEndingAtItsAlbum({ short = 300, nextPages, loading = null } = {}) {
+  const place = { top: 48000, offset: -160, artist: 'Long Meadow', album: { id: 1500 } };
+  const start = [{ artist: 'Long Meadow', albums: [album(1000, 'Long Meadow')] }];
+  const through = [{ artist: 'Long Meadow', albums: [album(1000, 'Long Meadow'), album(1500, 'Long Meadow')] }];
+  const made = page({ groups: start, place, fetched: through, nextPages });
+  const { context, calls, scroll } = made;
+  context.state.view.selected_series = 'series-1';
+  scroll.clientHeight = 600;
+  const pagesIn = () => calls.next + (loading?.arrived ? 1 : 0);
+  Object.defineProperty(scroll, 'scrollHeight', { get: () => place.top + 600 - short + 436 * pagesIn() });
+  context.virtualGrid.restoreOwnedScrollAnchor = (anchor) => {
+    calls.anchors.push({ ...anchor });
+    scroll.scrollTop = Math.min(anchor.scrollTop, scroll.scrollHeight - scroll.clientHeight);
+  };
+  return { ...made, place };
+}
+
+test('a series read through its album stands at its place once the rows below that album are in, however late they come', async () => {
+  const rest = [{ artist: 'Long Meadow', albums: [album(1501, 'Long Meadow')] }];
+  const { context, calls, scroll, place } = seriesEndingAtItsAlbum({ nextPages: [rest] });
+
+  await context.initReturnPlace();
+
+  assert.equal(calls.next, 1, 'the page holding the rows below the album was awaited');
+  assert.equal(scroll.scrollTop, place.top, 'not the end of what the first read held');
+  assert.equal(calls.anchors.at(-1).albumKey, 'long meadow::album 1500');
+  assert.equal(calls.done, 1);
+});
+
+test('a page already on its way when the series is aligned is waited for, not asked for again, and the album aligned after it', async () => {
+  const loading = { arrived: false, asked: 0 };
+  const { context, calls, scroll, place } = seriesEndingAtItsAlbum({ nextPages: [], loading });
+  let frames = 0;
+  context.isRootGalleryPageRequestLoading = () => {
+    // The page asked for by the gallery's own scroll arrives some frames after the alignment has settled.
+    if (!loading.arrived && (frames += 1) > 12) loading.arrived = true;
+    return !loading.arrived;
+  };
+  context.loadNextRootGalleryPage = async () => { loading.asked += loading.arrived ? 0 : 1; return false; };
+
+  await context.initReturnPlace();
+
+  assert.equal(scroll.scrollTop, place.top);
+  assert.equal(calls.done, 1);
+});
+
+test('the last page may arrive in any frame of the alignment, the one after its last step too: the album stands at its place', async () => {
+  for (let arrival = 1; arrival <= 14; arrival += 1) {
+    const loading = { arrived: false };
+    const { context, calls, scroll, place } = seriesEndingAtItsAlbum({ nextPages: [], loading });
+    let frames = 0;
+    context.scheduleBrowserAnimationFrame = callback => setImmediate(() => {
+      frames += 1;
+      if (frames === arrival) {
+        loading.arrived = true;
+        context.state.view.gallery_page.has_more = false;
+      }
+      callback();
+    });
+    context.isRootGalleryPageRequestLoading = () => !loading.arrived;
+    context.loadNextRootGalleryPage = async () => false;
+
+    await context.initReturnPlace();
+
+    assert.equal(scroll.scrollTop, place.top, `the page arrived in frame ${arrival}`);
+    assert.equal(calls.done, 1);
+  }
+});
+
+test('a scroll or press while the rows below the album are awaited takes over: the page comes, the gallery is not moved again', async () => {
+  for (const input of ['wheel', 'touchstart', 'keydown', 'pointerdown']) {
+    const loading = { arrived: false };
+    const { context, calls, scroll, listeners } = seriesEndingAtItsAlbum({ nextPages: [], loading });
+    let frames = 0;
+    let anchorsAtInput = null;
+    context.isRootGalleryPageRequestLoading = () => {
+      frames += 1;
+      // The user acts while the page is on its way; it arrives some frames later.
+      if (frames === 4) {
+        anchorsAtInput = calls.anchors.length;
+        listeners.get(`window:${input}`)({});
+        scroll.scrollTop = 41000;
+      }
+      if (frames > 12) loading.arrived = true;
+      return !loading.arrived;
+    };
+    context.loadNextRootGalleryPage = async () => false;
+
+    await context.initReturnPlace();
+    for (let frame = 0; frame < 20; frame += 1) await new Promise(setImmediate);
+
+    assert.ok(anchorsAtInput > 0, `${input}: the first alignment had run`);
+    assert.equal(calls.anchors.length, anchorsAtInput, `${input}: no alignment after it`);
+    assert.equal(scroll.scrollTop, 41000, `${input}: the gallery stays where the user put it`);
+    assert.ok(calls.done >= 1, `${input}: shown at once`);
+  }
+});
+
+test('a place the next pages never reach asks for a bounded number of them, and a place inside what is loaded for none', async () => {
+  const filler = index => [{ artist: 'Long Meadow', albums: [album(3000 + index, 'Long Meadow')] }];
+  const never = seriesEndingAtItsAlbum({ short: 436 * 2000, nextPages: Array.from({ length: 1000 }, (_, index) => filler(index)) });
+  await never.context.initReturnPlace();
+  assert.ok(never.calls.next <= 8, `${never.calls.next} pages`);
+  assert.equal(never.calls.done, 1, 'shown, wherever it got to');
+
+  const inside = seriesEndingAtItsAlbum({ short: -900, nextPages: [filler(0)] });
+  await inside.context.initReturnPlace();
+  assert.equal(inside.scroll.scrollTop, inside.place.top);
+  // Only the ask every return ends with, for the screens kept loaded ahead.
+  assert.equal(inside.calls.next, 1);
+});
+
+test('an album no longer in its series is asked for once, never by an artist window', async () => {
+  const place = { top: 48000, offset: -82, artist: 'Long Meadow', album: { id: 1500 } };
+  const start = [{ artist: 'Long Meadow', albums: [album(1000, 'Long Meadow')] }];
+  const { context, calls } = page({ groups: start, place, fetched: start, nextPages: [start, start] });
+  context.state.view.selected_series = 'series-1';
+
+  await context.initReturnPlace();
+
+  assert.deepEqual(calls.fetch.map(({ url }) => url), ['/view-data?through=1500']);
+  assert.equal(calls.done, 1);
 });

@@ -88814,6 +88814,27 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+    "case": "FTC-MBID-086 the next album opens at the top after one was scrolled down, on desktop and on a phone",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:shown-lone-editions"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-next-album-opens-at-the-top"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-next-album-at-top"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
     "case": "FTC-MBID-002 a split name lists each MusicBrainz artist; a person and their band are separate artists",
     "profile": "functional-core",

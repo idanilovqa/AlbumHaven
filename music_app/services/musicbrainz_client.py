@@ -1121,7 +1121,8 @@ class MusicBrainzClient:
     def work_original_artist(self, work_mbid: object) -> JsonDict:
         """The band of a work's original recording: the earliest released recording of it that is no cover.
         Undetermined when none is dated, when another artist's recording may be as early (the same date at
-        the precision given), or when the work has more recordings than WORK_RECORDING_PAGES pages."""
+        the precision given), or when the work has more recordings than WORK_RECORDING_PAGES pages. A credit
+        led by the same artist ("Ironvale feat. Ada North" beside "Ironvale") is the same band, not another."""
         normalized = _valid_mbid(work_mbid)
         if not normalized:
             return {"classification": "invalid_request"}
@@ -1153,7 +1154,8 @@ class MusicBrainzClient:
         for _date, item in dated[1:]:
             other = _text(item.get("first-release-date"))
             # The same date at the precision either gives ("1983" and "1983-10") may be the earlier one.
-            if (other.startswith(raw) or raw.startswith(other)) and [part["artist_mbid"] for part in _artist_credit(item.get("artist-credit"))] != artists:
+            if (other.startswith(raw) or raw.startswith(other)) \
+                    and [part["artist_mbid"] for part in _artist_credit(item.get("artist-credit"))][:1] != artists[:1]:
                 return undetermined
         if not credit:
             return undetermined

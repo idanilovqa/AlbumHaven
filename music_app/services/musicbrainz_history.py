@@ -116,20 +116,23 @@ def entry(event_type: str, *, album: Mapping[str, object], files: Iterable[objec
     return item
 
 
-def decided_entries(event_type: str, changes: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
-    """An entry an album for the ``changes`` a queue Undo or Redo decided (each with its album's ``album_key``,
-    ``album_title`` and ``artist_name``): a tag's change with its old and new value, any other change by its name
-    alone, as its values may name folders."""
-    albums: dict[str, list[Mapping[str, object]]] = {}
+def decided_entries(event_type: str, changes: Iterable[Mapping[str, object]],
+                    albums: Mapping[str, Mapping[str, object]]) -> list[dict[str, object]]:
+    """An entry an album for the ``changes`` a queue Undo or Redo decided (each with its ``album_key``; ``albums``:
+    by that key the album's ``title`` and ``artist_name``): a tag's change with its old and new value, any other
+    change by its name alone, as its values may name folders."""
+    of_albums: dict[str, list[Mapping[str, object]]] = {}
     for change in changes:
-        albums.setdefault(str(change["album_key"]), []).append(change)
+        of_albums.setdefault(str(change["album_key"]), []).append(change)
     entries = []
-    for rows in albums.values():
+    for album_key, rows in of_albums.items():
         others = sorted({str(row["field"]).replace("_", " ").capitalize() for row in rows
                          if row["field"] not in _FIELD_LABELS})
         message = "; ".join(part for part in (
             change_text(row for row in rows if row["field"] in _FIELD_LABELS), *others) if part)
-        entries.append(entry(event_type, album=rows[0], message=message, count=len(rows)))
+        album = albums.get(album_key) or {}
+        entries.append(entry(event_type, album={"album_title": album.get("title"), "artist_name": album.get("artist_name")},
+                             message=message, count=len(rows)))
     return entries
 
 

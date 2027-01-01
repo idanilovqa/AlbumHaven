@@ -161,7 +161,7 @@ class _Library:
             return _Result([])  # no finished save waits with an answer about its songs' artists, by their own index
         if "%(artist)s, %(title)s, %(key)s" in sql:
             return _Result([])  # whether an album stands after the page, by the groups' key
-        if sql.startswith("with") and "select picked_key, album_key from held" in sql:
+        if sql.startswith("with") and "picked_key" in sql and "from held" in sql:
             return _Result([])  # no album was renamed while its decision waited for it
         if "musicbrainz_correction_refresh_marks" in sql:
             if sql.startswith("select"):

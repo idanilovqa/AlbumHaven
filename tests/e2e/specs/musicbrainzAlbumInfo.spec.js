@@ -73,7 +73,10 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
     const shown = await musicBrainzInfoActions.read();
     expect(shown).toEqual(expect.objectContaining({ headings: ['Add MusicBrainz release'], alerts: [NO_RELEASE],
       reference: '', saveEnabled: false }));
-    expect(shown.candidates).toEqual(suggestions.map((item) => expect.stringMatching(new RegExp(
+    // A release with fewer than six in ten of the album's songs is not listed: the stored one with half of them.
+    const supported = suggestions.filter((item) => item.tracksAgree * 100 >= item.trackCount * 60);
+    expect(supported, 'one stored suggestion falls short').toHaveLength(suggestions.length - 1);
+    expect(shown.candidates).toEqual(supported.map((item) => expect.stringMatching(new RegExp(
       `${item.title.replace(/[()]/g, '\\$&')}.*${item.year}.*${item.mbid}.*${item.titleAgrees
         ? `Title and ${item.trackCount} tracks agree` : `${item.tracksAgree} of ${item.trackCount} tracks agree`}`))));
     await musicBrainzInfoActions.closeDialog();

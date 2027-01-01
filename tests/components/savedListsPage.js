@@ -24,8 +24,8 @@ const viewCluster = read('templates/index.html').match(/<div class="gallery-view
     .map(([value, label]) => button.replace(/{%[^]*?%}/g, '').replaceAll('{{ value }}', value).replaceAll('{{ label }}', label)).join(''));
 // The player's text and its button back to the playing list; only its buttons take a click here, where nothing makes
 // room for it.
-const player = `<style>.global-player { pointer-events: none; } .global-player button { pointer-events: auto; }</style><div class="global-player" data-player-seekbar-presentation="regular"><div class="player-shell"><div class="player-main">
-  <button type="button" class="ui-button ui-button--icon action-button player-saved-list" id="player-saved-list" hidden><span class="ui-button__content"></span></button>
+const player = `<style>.global-player { pointer-events: none; } .global-player button { pointer-events: auto; }</style><div class="global-player" data-player-seekbar-presentation="regular"><div class="player-shell"><div class="player-controls">
+  <button type="button" class="ui-button ui-button--icon action-button action-button--bare player-saved-list" id="player-saved-list" hidden><span class="ui-button__content"></span></button></div><div class="player-main">
   ${read('templates/index.html').match(/<div class="player-meta">[^]*?<\/button>\s*<\/div>\s*<\/div>/)[0]}</div></div></div>`;
 const treeItem = read('templates/components/navigation-tree-item.html');
 const mode = (label, key) => `<button data-library-navigation-mode="${key}" aria-pressed="false">${label}<svg data-icon="${key}" width="24" height="24"></svg></button>`;

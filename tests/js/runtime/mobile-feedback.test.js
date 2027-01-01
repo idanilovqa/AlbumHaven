@@ -1728,6 +1728,14 @@ test('tree navigation retires the current mobile page without rewriting its hist
   assert.equal(context.prepareMobileGalleryNavigation(), true);
   assert.deepEqual(calls, [['cleanup', 'non-album'], ['sync']]);
   assert.equal(vm.runInContext('mobilePageState.pages.length', context), 0);
+
+  // Only what lies over a kept page closes, and the history entry then names the kept page.
+  calls.length = 0;
+  vm.runInContext("mobilePageState.pages.push({ kind: 'non-album' }, { kind: 'utilities' });", context);
+  assert.equal(context.prepareMobileGalleryNavigation('non-album'), true);
+  assert.deepEqual(calls, [['cleanup', 'utilities'], ['history'], ['sync']]);
+  assert.equal(context.prepareMobileGalleryNavigation('non-album'), false);
+  assert.equal(vm.runInContext('mobilePageState.pages.length', context), 1);
 });
 
 // Owner 2026-11-21: search, clear it, Back: the URL came back but the field kept the cleared text.

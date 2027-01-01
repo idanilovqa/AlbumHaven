@@ -691,9 +691,12 @@ function syncMobileGalleryControls() {
   document.documentElement.style.setProperty('--mobile-gallery-columns', String(columns));
 
 }
-function prepareMobileGalleryNavigation() {
-  if (!mobilePageState.pages.length) return false;
-  while (mobilePageState.pages.length) cleanupMobilePage(mobilePageState.pages.pop());
+// `keep`: the kind of page to stop at; the pages over it close.
+function prepareMobileGalleryNavigation(keep = '') {
+  const closes = () => mobilePageState.pages.length && mobilePageState.pages.at(-1).kind !== keep;
+  if (!closes()) return false;
+  while (closes()) cleanupMobilePage(mobilePageState.pages.pop());
+  if (mobilePageState.pages.length) writeMobilePageHistory('replace');
   syncMobilePageShell();
   return true;
 }

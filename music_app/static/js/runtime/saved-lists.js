@@ -170,9 +170,21 @@ function openSavedList(mode, ref, { foundPath = '' } = {}) {
     openLooseTracksPage({ collectionName: `${PLAYLIST_PAGE_PREFIX}${ref}`, foundPath });
     return null;
   }
+  // Asked for first: the side bar stays as it is until the top is there, instead of going by the gallery under the page.
+  const opening = showAlbumTopGallery({ selected_album_top: ref });
+  closeWhatLiesOverLists();
+  return opening;
+}
+
+// Closed in place, never by a Back step: that one lands after the list's request has started, and brings the screen
+// before it back over the list (owner 12-31: an import ended at the artists). `keep`: the playlist page stays.
+function closeWhatLiesOverLists({ keep = '' } = {}) {
+  const left = prepareMobileGalleryNavigation(keep);
   const page = getNonAlbumModalElements().overlay;
-  if (page && !page.hidden) closeNonAlbumModal();
-  return showAlbumTopGallery({ selected_album_top: ref });
+  if (!keep && page && !page.hidden) closeNonAlbumModal();
+  if (document.getElementById('utility-modal')?.hidden === false) closeUtilityModal();
+  if (document.getElementById('track-modal')?.hidden === false) closeTrackModal();
+  return left;
 }
 
 // The gallery of one Album Top, or All artists.
@@ -231,6 +243,12 @@ function playingSavedList() {
   return lists && !lists.some((list) => list.ref === ref) ? null : { mode, ref };
 }
 
+// The list's songs, or its covers, and the way back to them.
+const BACK_TO_LIST_ARROW = '<path d="M20.5 11v2.2a3.8 3.8 0 0 1-3.8 3.8H8"/><path d="m11.5 13-4 4 4 4"/>';
+const BACK_TO_LIST_SHAPES = {
+  playlists: `<path d="M3.5 4h17M3.5 8.5h11"/>${BACK_TO_LIST_ARROW}`,
+  'album-tops': `<rect x="3.5" y="2.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="2.5" width="7" height="7" rx="1.6"/>${BACK_TO_LIST_ARROW.replace('11v2.2', '12.5v.7')}`,
+};
 let shownPlayingSavedList = '';
 // Every player update asks; the page is touched only when the playing list or its name changed.
 function syncPlayingSavedList() {
@@ -251,7 +269,7 @@ function syncPlayingSavedList() {
     if (playing) {
       back.title = `Back to ${title}`;
       back.setAttribute('aria-label', back.title);
-      back.firstElementChild.innerHTML = document.querySelector(`#shell-navigation-rail [data-library-navigation-mode="${playing.mode}"] svg`)?.outerHTML || '';
+      back.firstElementChild.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true" data-icon="${playing.mode}">${BACK_TO_LIST_SHAPES[playing.mode]}</svg>`;
     }
   }
   const { libraryNavigationMode: shown } = state.ui;
@@ -266,27 +284,44 @@ async function showPlayingInSavedList() {
   const isOpen = () => openSavedListRef(mode) === ref;
   const { path } = state.player.current;
   const album = { key: String(state.player.playbackQueue?.albumRef || '') };
-  // What lies over the list closes. On a phone those are pages, and the list opens as a new one.
-  const leftPages = usesMobilePageLayout() && prepareMobileGalleryNavigation();
-  if (document.getElementById('utility-modal')?.hidden === false) closeUtilityModal();
-  if (document.getElementById('track-modal')?.hidden === false) closeTrackModal();
   if (mode === 'playlists') {
-    if (isOpen() && looseTracksRowFor(path)) {
-      startLooseTracksFoundFlash(path);
+    closeWhatLiesOverLists({ keep: 'non-album' });
+    const row = isOpen() && looseTracksRowFor(path);
+    if (row) {
+      startLooseTracksFoundFlash(path, { inView: standsInView(row, findAlbumTrackTableScroller(row)) });
       flashLooseTracksFoundRow();
     } else openSavedList(mode, ref, { foundPath: path });
     return;
   }
-  if (leftPages || !isOpen() || !findReturnAlbum(album)) await openSavedList(mode, ref);
-  // An album further down than what is read: the gallery's own next pages, as if it were scrolled to its end.
   const scroll = document.getElementById('albums-scroll');
-  while (album.key && isOpen() && !findReturnAlbum(album)) {
-    scroll.scrollTop = scroll.scrollHeight;
-    // The scroll itself may have asked for that page already.
-    if (!await loadNextRootGalleryPage() && !isRootGalleryPageRequestLoading()) return;
-    await waitForReturnFrame();
-  }
-  if (isOpen()) await returnToPlace({ top: 1, offset: PLAYING_ALBUM_OFFSET_PX, album });
+  // The top's gallery can still be there under what was opened over it.
+  if (resolveViewAlbumTop(state.view) === ref && findReturnAlbum(album)) {
+    if (closeWhatLiesOverLists()) pushBrowserViewState(state.view);
+  } else await openSavedList(mode, ref);
+  if (!isOpen() || !album.key) return;
+  const key = findReturnAlbum(album)?.album.key;
+  const card = key && [...scroll.querySelectorAll('.album-card [data-album-key]')].find((item) => item.dataset.albumKey === key)?.closest('.album-card');
+  if (standsInView(card, scroll)) return;
+  // Neither the top's first albums nor the way down to the playing one is painted.
+  getReturnPlaceOwner()?.hide();
+  try {
+    // An album further down than what is read: the gallery's own next pages, as if it were scrolled to its end.
+    while (isOpen() && !findReturnAlbum(album)) {
+      scroll.scrollTop = scroll.scrollHeight;
+      // The scroll itself may have asked for that page already.
+      if (!await loadNextRootGalleryPage() && !isRootGalleryPageRequestLoading()) return;
+      await waitForReturnFrame();
+    }
+    if (isOpen()) await returnToPlace({ top: 1, offset: PLAYING_ALBUM_OFFSET_PX, album });
+  } finally { getReturnPlaceOwner()?.done(); }
+}
+
+// Whole and uncovered: a list's own sticky head can lie over its first rows.
+function standsInView(element, scroller) {
+  if (!element || !scroller) return false;
+  const [box, view] = [element, scroller].map((part) => part.getBoundingClientRect());
+  const top = document.elementFromPoint(box.left + box.width / 2, box.top + 2);
+  return box.height > 0 && box.top >= view.top && box.bottom <= view.bottom && element.contains(top);
 }
 
 // ---- The playlist page (openNonAlbumModal asks these for a page key that names a playlist)
@@ -1174,7 +1209,8 @@ async function openPlaylistImport(files) {
     return null;
   }
   Object.keys(SAVED_LIST_KINDS).forEach((mode) => { void loadSavedLists(mode, { fresh: true }); });
-  if (typeof closeUtilityModal === 'function' && document.getElementById('utility-modal')?.hidden === false) closeUtilityModal();
-  openSavedList(imported.kind === 'album_top' ? 'album-tops' : 'playlists', imported.list.ref);
+  const mode = imported.kind === 'album_top' ? 'album-tops' : 'playlists';
+  if (mode === 'playlists') closeWhatLiesOverLists({ keep: 'non-album' });
+  void openSavedList(mode, imported.list.ref);
   return imported;
 }

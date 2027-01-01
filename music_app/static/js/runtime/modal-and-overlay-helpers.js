@@ -1981,8 +1981,9 @@ const LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS = 250;
 
 const looseTracksRowFor = path => nonAlbumTrackSelectionController?.rowByPath?.get(path) || null;
 
-function startLooseTracksFoundFlash(path) {
-  state.ui.looseTracksFoundRow = { path, until: Date.now() + LOOSE_TRACKS_FOUND_FLASH_MS };
+// `inView`: the row is on screen already, so the list stays where it is.
+function startLooseTracksFoundFlash(path, { inView = false } = {}) {
+  state.ui.looseTracksFoundRow = { path, inView, until: Date.now() + LOOSE_TRACKS_FOUND_FLASH_MS };
 }
 
 // A found track on a page of the list not read yet (LOOSE-SEARCH-CLEAR-01) flashes once its row arrives; when the
@@ -2027,9 +2028,9 @@ function flashLooseTracksFoundRow() {
   const row = looseTracksRowFor(found.path);
   if (left <= 0) state.ui.looseTracksFoundRow = null;
   if (left <= 0 || !row) return;
-  if (typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
+  if (!found.inView && typeof revealAlbumTrackTableRow === 'function') revealAlbumTrackTableRow(row);
   // Rows above it drawn after this reveal change the list's height: it stays in view while it flashes.
-  if (typeof keepAlbumTrackTableRowRevealed === 'function') {
+  if (!found.inView && typeof keepAlbumTrackTableRowRevealed === 'function') {
     keepAlbumTrackTableRowRevealed(row, left + LOOSE_TRACKS_FOUND_FLASH_SETTLE_MS);
   }
   // A redrawn row continues the blinks already shown, so the track blinks exactly twice in all; a row kept through

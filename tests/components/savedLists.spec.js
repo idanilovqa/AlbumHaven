@@ -258,6 +258,45 @@ test('playlist files show what was found, take the chosen kind and open once imp
   await expect(tree(page)).toContainText('road');
 });
 
+test('a list that was imported or chosen stays open, whatever page was open before it', async ({ page }) => {
+  await openLibrary(page);
+  await page.evaluate(() => window.addEventListener('popstate', () => { window.backSteps = (window.backSteps || 0) + 1; handleMobilePagePopState(); }));
+  // The Back step that once closed the page before landed a moment after the new list had been asked for.
+  const staysOpen = async (heading, title) => {
+    const name = page.locator(heading === 'Playlists' ? '#non-album-modal-title' : '[data-gallery-context-name]');
+    await expect(name).toHaveText(title);
+    await page.waitForTimeout(400);
+    await expect(name).toHaveText(title);
+    await expect(page.locator('#non-album-modal')).toBeVisible({ visible: heading === 'Playlists' });
+    await expect(page.locator('#library-navigation-heading')).toHaveText(heading);
+    expect(await page.evaluate(() => window.backSteps || 0)).toBe(0);
+  };
+  const importFile = async (name) => {
+    await page.locator('[data-new-saved-list]').click();
+    await page.locator('[data-saved-list-files]').setInputFiles([playlistFile(name)]);
+    await dialog(page).getByRole('button', { name: 'Import' }).click();
+  };
+  await page.getByRole('button', { name: 'Playlists', exact: true }).click();
+  await tree(page).getByText('Late night').click();
+  await staysOpen('Playlists', 'Late night');
+  // Looked at on the way from a playlist to an Album Top, the side bar never turns to the artists.
+  await page.evaluate(() => {
+    window.headings = [];
+    const heading = document.getElementById('library-navigation-heading');
+    new MutationObserver(() => window.headings.push(heading.textContent)).observe(heading, { childList: true, characterData: true, subtree: true });
+  });
+  await importFile('top.fpl');
+  await staysOpen('Album Tops', 'top');
+  expect(await page.evaluate(() => window.headings)).not.toContain('Artists');
+  await page.getByRole('button', { name: 'Playlists', exact: true }).click();
+  await tree(page).getByText('Late night').click();
+  await importFile('road.m3u');
+  await staysOpen('Playlists', 'road');
+  await page.getByRole('button', { name: 'Album Tops', exact: true }).click();
+  await tree(page).getByText('Best of 2024').click();
+  await staysOpen('Album Tops', 'Best of 2024');
+});
+
 test('a playlist song names its artist under the title and its cover opens full size', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await openLibrary(page);
@@ -783,7 +822,7 @@ test('a playing playlist is marked in the side bar, and the player goes back to 
 
 test('a playing Album Top is marked, and the player and the marked list go to the playing album', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  await openLibrary(page, { albumsOfTop: manyAlbums });
+  const writes = await openLibrary(page, { albumsOfTop: manyAlbums });
   await letGalleryScroll(page);
   await playSilently(page);
   await page.getByRole('button', { name: 'Album Tops', exact: true }).click();
@@ -801,6 +840,10 @@ test('a playing Album Top is marked, and the player and the marked list go to th
     activateSharedTrackButton(modal.querySelectorAll('.play-track-button')[0]);
   });
   await expect(tree(page).locator('.playing-mark')).toHaveCount(1);
+  // Owner, 12-31: the mark and the row's count stand on one line, beside the covers.
+  const middles = await tree(page).locator('.playing-mark').evaluate(mark => [mark, mark.nextElementSibling, mark.parentElement]
+    .map(part => { const box = part.getBoundingClientRect(); return box.top + box.height / 2; }));
+  expect(Math.max(...middles) - Math.min(...middles)).toBeLessThanOrEqual(1);
   await expect(back(page)).toHaveAttribute('title', 'Back to Best of 2024');
   // The album's next song still comes from the top.
   await page.evaluate(() => setCurrentPlayerTrack(getNextQueuedTrack()));
@@ -812,6 +855,13 @@ test('a playing Album Top is marked, and the player and the marked list go to th
   await back(page).click();
   await expect(page.locator('#track-modal')).toBeHidden();
   await expect.poll(atAlbum).toBe(true);
+  // Owner, 12-31: with the album on screen nothing is read again and nothing moves.
+  await expect(page.locator('html')).not.toHaveAttribute('data-returning-to-place');
+  const standing = () => page.evaluate(() => document.getElementById('albums-scroll').scrollTop);
+  const [stood, read] = [await standing(), writes.reads.length];
+  await back(page).click();
+  await page.waitForTimeout(300);
+  expect([await standing(), writes.reads.length]).toEqual([stood, read]);
   await page.getByRole('button', { name: 'Playlists', exact: true }).click();
   await tree(page).getByText('Late night').click();
   await expect(page.locator('#non-album-modal')).toBeVisible();

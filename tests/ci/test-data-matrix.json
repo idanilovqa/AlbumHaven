@@ -120311,6 +120311,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/savedLists.spec.js",
+    "case": "a list that was imported or chosen stays open, whatever page was open before it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-list-that-was-imported-or-chosen-stays-open-whatever-page-was-open-before-it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/savedLists.spec.js",
     "case": "a playlist song names its artist under the title and its cover opens full size",
     "profile": null,
     "setupScope": "suite",

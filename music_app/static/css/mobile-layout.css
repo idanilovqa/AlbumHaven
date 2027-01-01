@@ -647,6 +647,9 @@
      offset of its own, or the text jumps from screen to screen (phoneHeaderTitlePosition.spec.js reads them all). */
   [data-gallery-bar-layout="mobile-primary"] {
     --gallery-bar-title-line: 22px;
+    /* How far the second line starts below the title line's row, for every header: at 0 a label on the title line
+       (a country) and one on the second line (a genre) have room between them. No page sets its own. */
+    --gallery-bar-second-line-offset: 0px;
     display: grid;
     grid-template-rows: minmax(var(--gallery-bar-title-line), auto) minmax(16px, auto);
     grid-template-columns: [menu] auto [back] auto [art] auto [text] minmax(0, 1fr) [actions] auto [end];
@@ -677,7 +680,7 @@
   .family-artist-header > .gallery-info-button { margin-inline-start: -8px; }
   /* Owner (MOBILE-SETTINGS-HEADER 2): the subtext sits right under the title, as on the Gallery header. */
   [data-gallery-bar-layout="mobile-primary"] .gallery-bar__summary {
-    grid-column: text; grid-row: 2; align-self: start; min-width: 0; margin: -4px 0 0; line-height: 14px;
+    grid-column: text; grid-row: 2; align-self: start; min-width: 0; margin: var(--gallery-bar-second-line-offset) 0 0; line-height: 14px;
   }
   [data-gallery-bar-layout="mobile-primary"] .gallery-bar__context > .album-details-cover-source-markers {
     grid-column: text / end; grid-row: 3;
@@ -705,7 +708,7 @@
     display: flex; grid-column: text / actions; grid-row: 2; align-items: center; flex-wrap: nowrap; gap: 6px; min-width: 0;
     margin-inline-end: 8px;
     min-height: 20px; align-self: start;
-    margin-top: -4px; color: var(--muted); font-size: 12px; line-height: 14px; white-space: nowrap; overflow: hidden;
+    margin-top: var(--gallery-bar-second-line-offset); color: var(--muted); font-size: 12px; line-height: 14px; white-space: nowrap; overflow: hidden;
   }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary .gallery-bar__artist-genres { display: contents; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__summary { display: none; }

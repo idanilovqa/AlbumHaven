@@ -252,8 +252,6 @@ function handleLibrarySettingsClick(event) {
   if (browse) { event.preventDefault(); browseLibraryRootDraft(browse.getAttribute('data-browse-library-root'), Number(browse.getAttribute('data-library-root-index'))); return true; }
   const foobarHelp = event.target.closest('[data-foobar-help]');
   if (foobarHelp) { event.preventDefault(); openUtilityFoobarGuide(); return true; }
-  const foobarFormat = event.target.closest('[data-foobar-format-trigger]');
-  if (foobarFormat) { event.preventDefault(); openUtilityFoobarFormats(foobarFormat); return true; }
   const addLibraryRootButton = event.target.closest('[data-add-library-root]');
   if (addLibraryRootButton) {
     event.preventDefault();
@@ -420,7 +418,7 @@ function buildLibrarySettingsPolicyButton(field, roots, selectedId, label) {
   if (choices.length <= 1) return `<span data-library-policy-value="${field}">${escapeHtml(choices[0]?.label || 'No library path configured')}</span>`;
   const selectedLabel = choices.find(choice => choice.value === selectedId)?.label || choices[0]?.label;
   return window.ButtonComponent.renderButton({
-    label: selectedLabel,
+    label: selectedLabel, truncate: true,
     ariaLabel: label, disabled: librarySettingsReadOnlyClient() || ensureLibrarySettingsState().allowedActions?.['library.settings.manage'] !== true,
     attributes: { 'data-library-policy-trigger': field, 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
   });
@@ -575,30 +573,8 @@ async function browseLibraryRootDraft(category, index) {
 }
 
 
-async function openUtilityFoobarGuide() {
-  const utility = state.utility, activeTab = state.utility.activeTab, selectedKey = state.utility.selectedIntegrationKey;
-  try {
-    const response = await fetch('/utilities/integrations/foobar/help', {headers: {Accept: 'application/json'}});
-    const data = await response.json();
-    if (!response.ok || !data.ok) throw new Error(data.error || 'Unable to load setup instructions.');
-    if (state.utility !== utility || utility.activeTab !== activeTab || utility.selectedIntegrationKey !== selectedKey || (typeof document !== 'undefined' && document.getElementById?.('utility-modal')?.hidden)) return false;
-    const sections = (data.sections || []).map(section => `<section><h4>${escapeHtml(section.title)}</h4><div class="settings-guide-copy">${formatUtilityGuideMarkdown(section.body_markdown)}</div></section>`).join('');
-    const references = (data.reference_assets || []).filter(asset => String(asset.view_url || '').startsWith('/utilities/integrations/foobar/assets/'))
-      .map(asset => `<li><a href="${escapeHtml(asset.view_url)}" target="_blank" rel="noreferrer">${escapeHtml(asset.title)}</a></li>`).join('');
-    return await showAppFormDialog({title: 'Foobar2000 setup instructions', mode: 'reading',
-      contentHtml: `<article class="settings-reading-guide" tabindex="0" aria-label="Foobar2000 setup instructions">${sections}${references ? `<h4>Reference files</h4><ul>${references}</ul>` : ''}</article>`});
-  } catch (error) { if (state.utility === utility) showToast(error.message || 'Unable to load setup instructions.', 'error'); return false; }
-}
-
 let utilityFoobarFormatCleanup = null;
 let utilityChoiceTrigger = null;
-function openUtilityFoobarFormats(trigger) {
-  return openUtilityChoiceDropdown(trigger, {
-    formats: ['Playback Statistics XML', 'Text Tools — standard', 'Text Tools — enhanced'],
-    selected: state.utility.foobarFormat || 'Playback Statistics XML', label: 'Foobar export format',
-    onSelect: value => { state.utility.foobarFormat = value; },
-  });
-}
 function resolveUtilityChoiceDropdownVerticalPlacement(triggerRect, menuHeight, viewportBottom) {
   const gap = 4;
   const height = Math.max(80, Number(menuHeight) || 0);
@@ -683,7 +659,7 @@ function openUtilityChoiceDropdown(trigger, { formats, selected, label, onSelect
 
 
 function formatUtilityGuideMarkdown(value) {
-  const inline = text => escapeHtml(text).replace(/`([^`]+)`/g, '<code>$1</code>')
+  const inline = text => escapeHtml(text).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, label, url) =>
       /^(?:https:\/\/|\/utilities\/integrations\/foobar\/assets\/)/.test(url)
         ? `<a href="${url}" target="_blank" rel="noreferrer">${label}</a>` : label);

@@ -26,7 +26,7 @@ def _with_play_numbers(
     config: dict[str, object] | None,
     sources: list[object],
 ):
-    """A resolver of the sources' plays here, and the sources carrying their Last.fm numbers (one read)."""
+    """A resolver of the sources' plays here, and the sources carrying their Last.fm and foobar2000 numbers (one read)."""
     if config is None:
         return None, sources
     track_refs = [_track_ref(source) for source in sources if _track_ref(source)]
@@ -34,7 +34,7 @@ def _with_play_numbers(
         return None, sources
     scrobble_count_lookup, lastfm_lookup = build_track_play_numbers(config, track_refs)
     return (lambda track: scrobble_count_lookup.get(_track_ref(track), 0)), [
-        {**source, "track_lastfm": lastfm_lookup[_track_ref(source)]}
+        {**source, **lastfm_lookup[_track_ref(source)]}
         if isinstance(source, dict) and _track_ref(source) in lastfm_lookup else source
         for source in sources
     ]

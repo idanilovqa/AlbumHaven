@@ -1,7 +1,8 @@
 /* Shared current-web Button primitive for dynamic surfaces. */
 (function (scope) {
   'use strict';
-  const variants = new Set(['primary', 'secondary', 'icon']);
+  // destructive: filled red, for an action that removes something (its look is .ui-button--destructive).
+  const variants = new Set(['primary', 'secondary', 'destructive', 'icon']);
   const sizes = new Set(['medium', 'small']);
   const types = new Set(['button', 'submit', 'reset']);
   const actionButtonShapes = new Set(['default', 'round']);
@@ -14,6 +15,7 @@
     copy: 'M8 8h12v12H8V8ZM4 16H3V3h13v1M8 4H4v4',
     cover: 'M5 5h14v14H5V5Zm0 10 4-4 4 4 2-2 4 4M14.5 8.5h.01',
     search: 'M16 16l4 4M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z',
+    import: 'M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14',
     external: 'M14 5h5v5M11 13l8-8M19 13v5a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5',
     play: 'M9 6.4v11.2l9-5.6-9-5.6Z',
     pause: 'M7.5 6.5h3.25v11H7.5v-11Zm5.75 0h3.25v11h-3.25v-11Z',
@@ -50,6 +52,7 @@
     if (!types.has(type)) throw new TypeError('Unknown Button type.');
     const classes = ['button', 'ui-button', `ui-button--${variant}`, `ui-button--${size}`];
     if (options.quiet === true) classes.push('ui-button--quiet');
+    if (options.truncate === true) classes.push('ui-button--truncate');
     if (options.className) classes.push(...String(options.className).trim().split(/\s+/).filter(Boolean));
     const attributes = { ...(options.attributes || {}) };
     if (options.action) attributes['data-ui-button-action'] = options.action;
@@ -71,7 +74,7 @@
   function renderButton(options = {}) {
     return renderButtonMarkup(
       options,
-      `<span class="ui-button__content">${escape(options.label || '')}</span>`,
+      `${options.icon ? renderIconSvg(options.icon, { className: 'action-button__icon ui-button__icon' }) : ''}<span class="ui-button__content">${escape(options.label || '')}</span>`,
     );
   }
 
@@ -112,6 +115,18 @@
       actionOptions,
       `<span class="ui-button__content action-button__content">${iconMarkup}${badgeMarkup}</span>`,
     );
+  }
+
+  // Checkbox: one yes/no choice in the words beside it. The whole line is its target.
+  function renderCheckbox(options = {}) {
+    const label = String(options.label || '').trim();
+    if (!label) throw new TypeError('A checkbox needs a label.');
+    if (!validClassList(options.className)) throw new TypeError('Invalid checkbox class.');
+    const attributes = Object.entries(options.attributes || {}).map(([name, value]) => {
+      if (!/^data-[a-z0-9-]+$/.test(name)) throw new TypeError('Invalid checkbox attribute.');
+      return value === true ? ` ${name}` : ` ${name}="${escape(value)}"`;
+    }).join('');
+    return `<label class="${escape(['ui-checkbox', options.className || ''].filter(Boolean).join(' '))}"><input type="checkbox"${options.checked ? ' checked' : ''}${options.disabled ? ' disabled' : ''}${attributes}><span class="ui-checkbox__box" aria-hidden="true"></span><span>${escape(label)}</span></label>`;
   }
 
   // External services shown as an icon and plain text, like MusicBrainz's own links list.
@@ -201,7 +216,7 @@
     event.stopImmediatePropagation();
   }, true);
 
-  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, setDisabled, setBusy };
+  const api = { renderButton, renderActionButton, renderCheckbox, renderIconSvg, renderExternalServiceLink, renderTextSwitch, syncTextSwitch, setDisabled, setBusy };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (scope) scope.ButtonComponent = api;
 })(typeof window !== 'undefined' ? window : null);

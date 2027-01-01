@@ -1439,6 +1439,7 @@ function buildNonAlbumTrackRowsMarkup(items, startingIndex, problematicIndex = b
           : { scrobble_count: item.track_scrobble_count }
       ),
       trackPopularity: item.track_popularity || {},
+      foobarTaste: item.foobar_taste || null,
       displayPath: displayPath || filename,
       isCurrent: isCurrentTrack,
       isPlaying: isActivelyPlaying,

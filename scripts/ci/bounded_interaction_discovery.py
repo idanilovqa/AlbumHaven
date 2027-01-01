@@ -2647,6 +2647,10 @@ STRUCTURED_FILE_CODECS = frozenset({
 })
 # Stores that are files by nature: every use is rejected.
 STRUCTURED_STORE_MODULES = frozenset({"pickle", "shelve", "dbm", "marshal", "sqlite3"})
+# foobar2000's own databases: files another program owns, which an account names in its settings. The app reads
+# them and, with backward sync on, adds the account's plays to them; nothing of the app's own is kept there.
+# sqlite3 is allowed in these two modules only.
+FOREIGN_SQLITE_MODULES = frozenset({"music_app.services.foobar_database", "music_app.services.foobar_write_back"})
 CSV_WRITERS = frozenset({"csv.writer", "csv.DictWriter"})
 STRUCTURED_MODULE_NAMES = re.compile(r"\b(json|yaml|toml|tomllib|tomli_w|csv|pickle|shelve|dbm|marshal|sqlite3)\b")
 FILE_TEXT_IO_METHODS = {"read_text": "read", "read_bytes": "read", "write_text": "write", "write_bytes": "write"}
@@ -2851,7 +2855,8 @@ def _structured_file_store_findings(
         name = scope.name(call)
         root = name.split(".")[0]
         if root in STRUCTURED_STORE_MODULES:
-            findings.append((root, call.lineno, name))
+            if root != "sqlite3" or scope.module.name not in FOREIGN_SQLITE_MODULES:
+                findings.append((root, call.lineno, name))
         elif name in STRUCTURED_FILE_CODECS:
             stream = call.args[0] if name.endswith("load") else (call.args[1] if len(call.args) > 1 else None)
             stream = next((keyword.value for keyword in call.keywords if keyword.arg in {"fp", "stream"}), stream)

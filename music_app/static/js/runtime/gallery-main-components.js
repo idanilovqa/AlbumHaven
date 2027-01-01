@@ -421,7 +421,8 @@ function buildGalleryRatingHtml(config = {}) {
   const className = ['rating-row', config.interactive ? 'is-interactive' : '', config.className].filter(Boolean).join(' ');
   const label = escapeHtml(config.label || `Rated ${value} out of ${maximum}`);
   const text = value || config.interactive ? `<div class="rating-text">${value ? `${value}/${maximum}` : ''}</div>` : '';
-  const opening = `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"${dataAttributes}>`;
+  const note = config.note ? ` title="${escapeHtml(config.note)}"` : '';
+  const opening = `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"${dataAttributes}${note}>`;
   if (!config.interactive) return `${opening}<div class="stars" role="img" aria-label="${label}">${points}</div>${text}</div>`;
   // One keyboard stop for the whole rating. The button takes the stars' place where they are too small to hit.
   const valueText = value ? `${value} out of ${maximum}` : 'Not rated';

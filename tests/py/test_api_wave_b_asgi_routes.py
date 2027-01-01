@@ -317,6 +317,9 @@ def test_asgi_wave_b_routes_register_natively(asgi_app):
         "/utilities/integrations",
         "/utilities/integrations/foobar/help",
         "/utilities/integrations/foobar/assets/{asset_key}",
+        "/utilities/integrations/foobar/source/locate",
+        "/utilities/integrations/foobar/source/missing",
+        "/utilities/integrations/foobar/source/upload",
         "/utilities/imports/local-playlists/analyze",
         "/utilities/imports/local-playlists/import",
         "/utilities/integrations/lastfm",
@@ -526,6 +529,108 @@ def test_lastfm_history_import_starts_for_the_signed_in_account_and_reports_its_
 
     assert (status, _decode_json(body)["phase"]) == (200, "reading")
     assert started == [(1, 1, "listener", True)]
+
+
+def test_foobar_source_routes_act_for_the_signed_in_account_and_report_its_state(app, monkeypatch):
+    from music_app.services import foobar_import
+
+    calls = []
+    monkeypatch.setattr(foobar_import, "source_status", lambda _config, account_id: {"phase": "preview"})
+    monkeypatch.setattr(foobar_import, "choose_source", lambda _config, *chosen, **files: calls.append(("choose", *chosen, files)))
+    monkeypatch.setattr(foobar_import, "change_source",
+                        lambda _config, account_id, **fields: calls.append(("change", account_id, fields)) or True)
+    monkeypatch.setattr(foobar_import, "remove_source", lambda _config, account_id: calls.append(("remove", account_id)))
+    monkeypatch.setattr(foobar_import, "disconnect_source",
+                        lambda _config, account_id: calls.append(("disconnect", account_id)))
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config = app.config
+    asgi_app.state.logger = app.logger
+    asgi_app.state.library_state = app.library_state
+    source = "/utilities/integrations/foobar/source"
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", source)
+    assert (status, _decode_json(body)) == (
+        200, {"ok": True, "phase": "preview", "can_manage": True})
+
+    for path, payload in (
+        (source, {"database": "D:/foobar/metadb.sqlite", "zone": "Europe/Riga", "uploads": ["stats.xml"]}),
+        (f"{source}/import", {}),
+        (f"{source}/sync", {"sync_enabled": True, "write_back_enabled": True}),
+        (f"{source}/sync", {"sync_enabled": False, "write_back_enabled": True}),
+        (f"{source}/remove", {}),
+        (f"{source}/remove", {"connection_only": True}),
+    ):
+        status, _headers, body = _run_asgi_request(asgi_app, "POST", path, json_body=payload)
+        assert (status, _decode_json(body)["phase"]) == (200, "preview")
+
+    choose, accept, sync_on, sync_off, remove, disconnect = calls
+    # Removing the connection alone never removes the imported history.
+    assert disconnect == ("disconnect", 1)
+    assert choose == ("choose", 1, 1, "Europe/Riga", {
+        "database": "D:/foobar/metadb.sqlite", "statistics": "", "uploads": ["stats.xml"]})
+    assert accept[:2] == ("change", 1) and list(accept[2]) == ["imported_at"]
+    # Backward sync starts from the moment it is switched on, and goes off with sync.
+    assert sync_on[2]["sync_enabled"] is True and sync_on[2]["write_back_enabled"] is True
+    assert sync_on[2]["write_back_since"].tzinfo is not None
+    assert sync_off[2] == {"sync_enabled": False, "write_back_enabled": False}
+    assert remove == ("remove", 1)
+
+
+def test_foobar_source_routes_say_why_a_source_or_a_switch_is_refused(app, monkeypatch):
+    from music_app.services import foobar_import
+
+    def refuse(*_arguments, **_files):
+        raise foobar_import.FoobarSourceError("This folder has no foobar2000 database.")
+
+    monkeypatch.setattr(foobar_import, "choose_source", refuse)
+    monkeypatch.setattr(foobar_import, "change_source", lambda _config, account_id, **fields: False)
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config = app.config
+    asgi_app.state.logger = app.logger
+    asgi_app.state.library_state = app.library_state
+    source = "/utilities/integrations/foobar/source"
+
+    status, _headers, body = _run_asgi_request(asgi_app, "POST", source, json_body={"location": "x", "zone": "UTC"})
+    assert (status, _decode_json(body)) == (400, {"ok": False, "error": "This folder has no foobar2000 database."})
+    for path, payload in ((f"{source}/import", {}), (f"{source}/sync", {"sync_enabled": True}), (f"{source}/sync", {})):
+        status, _headers, body = _run_asgi_request(asgi_app, "POST", path, json_body=payload)
+        assert (status, _decode_json(body)["ok"]) == (409, False)
+
+
+def test_foobar_files_are_located_sent_in_parts_and_missing_songs_are_listed(app, monkeypatch):
+    from music_app.routes import api_wave_b_asgi_routes as routes
+    from music_app.services import foobar_files, foobar_import
+
+    parts, may_browse = [], [True]
+    songs = [{"title": "Harbour", "detail": "Northern Lights", "plays": 3, "rating": None}]
+    monkeypatch.setattr(routes, "can_browse_server_folders", lambda _request: may_browse[0])
+    monkeypatch.setattr(foobar_import, "locate_file", lambda _config, *file: f"D:/foobar/{file[1]}")
+    monkeypatch.setattr(foobar_import, "save_upload", lambda _config, *part: parts.append(part))
+    monkeypatch.setattr(foobar_import, "missing_songs", lambda _config, account_id: songs)
+    asgi_app = _make_asgi_app()
+    asgi_app.state.config = app.config
+    asgi_app.state.logger = app.logger
+    asgi_app.state.library_state = app.library_state
+    source = "/utilities/integrations/foobar/source"
+    chosen = {"name": "metadb.sqlite", "size": 9, "samples": ["AA=="]}
+
+    _status, _headers, body = _run_asgi_request(asgi_app, "POST", f"{source}/locate", json_body=chosen)
+    assert _decode_json(body) == {"ok": True, "location": "D:/foobar/metadb.sqlite"}
+    # Someone who may not see the server's folders is not told where a file is.
+    may_browse[0] = False
+    _status, _headers, body = _run_asgi_request(asgi_app, "POST", f"{source}/locate", json_body=chosen)
+    assert _decode_json(body) == {"ok": True, "location": ""}
+
+    status, _headers, _body = _run_asgi_request(
+        asgi_app, "PUT", f"{source}/upload", query={"name": "a.xml", "offset": 8}, body=b"part")
+    assert status == 200 and parts == [(1, "a.xml", 8, b"part")]
+    monkeypatch.setattr(foobar_files, "UPLOAD_PART_BYTES", 3)
+    status, _headers, _body = _run_asgi_request(
+        asgi_app, "PUT", f"{source}/upload", query={"name": "a.xml", "offset": 8}, body=b"part")
+    assert status == 413 and len(parts) == 1
+
+    status, _headers, body = _run_asgi_request(asgi_app, "GET", f"{source}/missing")
+    assert (status, _decode_json(body)) == (200, {"ok": True, "songs": songs})
 
 
 def test_lastfm_history_import_needs_a_connected_account(app, monkeypatch):

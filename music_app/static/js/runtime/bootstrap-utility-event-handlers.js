@@ -387,6 +387,7 @@ async function handleUtilityBootstrapClick(event) {
         if (handled) return;
         state.utility.selectedIntegrationKey = integrationKey;
         renderUtilityModalContent();
+        void loadFoobarSource();
       });
       return;
     }
@@ -395,6 +396,7 @@ async function handleUtilityBootstrapClick(event) {
     }
     state.utility.selectedIntegrationKey = integrationKey;
     renderUtilityModalContent();
+    void loadFoobarSource();
     return;
   }
 
@@ -433,6 +435,13 @@ async function handleUtilityBootstrapClick(event) {
   const unloveRemoved = event.target.closest('input[data-lastfm-unlove-removed="1"]');
   if (unloveRemoved) {
     await loadLastfmHistoryImport({ unloveRemoved: unloveRemoved.checked });
+    return;
+  }
+
+  if (event.target.closest('[data-foobar-source]')) {
+    // The hidden file field's own click opens the computer's file window: it goes through.
+    if (event.target.closest('button')) event.preventDefault();
+    await handleFoobarSourceClick(event);
     return;
   }
 
@@ -1189,6 +1198,9 @@ function handleUtilityBootstrapInput(event) {
     syncCoverLookupManualControlsUi();
     return;
   }
+  if (handleFoobarSourceInput(event)) {
+    return;
+  }
   if (handleLibrarySettingsInput(event)) {
     return;
   }
@@ -1380,6 +1392,9 @@ function handleUtilityBootstrapChange(event) {
   const coverLookupFiles = event.target.closest('[data-cover-lookup-file-input]');
   if (coverLookupFiles) {
     void stageCoverLookupFiles(coverLookupFiles);
+    return;
+  }
+  if (handleFoobarSourceChange(event)) {
     return;
   }
   if (handleLibrarySettingsChange(event)) {

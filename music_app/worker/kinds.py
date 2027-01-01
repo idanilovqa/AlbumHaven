@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from music_app.services.folder_file_counts import BACKFILL_JOB_KIND as FOLDER_COUNT_JOB_KIND
 from music_app.services.folder_file_counts import run_backfill_job as run_folder_count_backfill_job
+from music_app.services.foobar_import import SYNC_JOB_KIND as FOOBAR_SYNC_JOB_KIND
+from music_app.services.foobar_import import run_sync_job as run_foobar_sync_job
 from music_app.services.gallery_membership_catch_up import CATCH_UP_JOB_KIND, run_catch_up_job
 from music_app.services.lastfm_history_import import IMPORT_JOB_KIND as LASTFM_IMPORT_JOB_KIND
 from music_app.services.lastfm_history_import import run_import_job as run_lastfm_import_job
@@ -90,6 +92,9 @@ def register(registry: Registry) -> None:
     registry.add_kind(JobKind(LASTFM_IMPORT_JOB_KIND, "integrations", run_lastfm_import_job))
     # Love turned on or off for a song, sent to Last.fm: the waiting rows of one account, the last state of each.
     registry.add_kind(JobKind(LASTFM_LOVE_SEND_JOB_KIND, "integrations", run_lastfm_love_send_job))
+    # The read of an account's foobar2000 folder or export: only what changed is stored and compared again. With
+    # sync on, each run queues the next look a minute later.
+    registry.add_kind(JobKind(FOOBAR_SYNC_JOB_KIND, "integrations", run_foobar_sync_job))
     # The gallery membership catch-up after a restore (0344), batch by batch from its cursor row.
     registry.add_kind(JobKind(CATCH_UP_JOB_KIND, "projections", run_catch_up_job))
     # The Problematic Files pass: the backfill when no ready index exists, then every marked album.

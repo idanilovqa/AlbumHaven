@@ -625,7 +625,8 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
   }
   // MusicBrainz artist rows load their own detail from the MusicBrainz API; a CUE sheet without album is its own.
   if ((typeof isMusicBrainzArtistProblem === 'function' && isMusicBrainzArtistProblem(currentAlbum))
-    || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))) {
+    || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))
+    || (typeof isFoobarMissingProblem === 'function' && isFoobarMissingProblem(currentAlbum))) {
     return currentAlbum;
   }
   if (currentAlbum?.detail_load_failed === true && !force) {
@@ -1696,7 +1697,7 @@ function showListenStatistics(utility, owner, data) {
   const detail = getUtilityModalElements().detail;
   const numbers = describeLastfmNumbers(lastfm);
   const show = (node, text) => { if (node && node.textContent !== text) node.textContent = text; };
-  const [fullPlays, partialPlays, listeningTime] = detail?.querySelectorAll('.settings-playback-statistics dd') || [];
+  const [fullPlays, partialPlays, listeningTime] = detail?.querySelectorAll('[data-lastfm-playback] dd') || [];
   show(fullPlays, numbers.fullPlays);
   show(partialPlays, numbers.partialPlays);
   show(listeningTime, numbers.listeningTime);
@@ -1749,6 +1750,7 @@ async function loadUtilityIntegrations(force = false) {
     const lastfm = state.utility.integrations.find((item) => String(item?.key || '') === 'lastfm');
     void loadLastfmScrobbleSummary(lastfm, { replace: true, preserveOnError: true });
     if (lastfm?.connected) void loadLastfmHistoryImport();
+    void loadFoobarSource();
     return;
   }
   state.utility.integrationsLoading = true;
@@ -1768,6 +1770,7 @@ async function loadUtilityIntegrations(force = false) {
       renderUtilityModalContent();
       void loadLastfmScrobbleSummary(lastfm);
       if (lastfm?.connected) void loadLastfmHistoryImport();
+      void loadFoobarSource();
     } catch (error) {
       console.error('[AlbumHaven][Integrations] Failed to load integrations.', error);
       state.utility.integrations = [];
@@ -2303,6 +2306,8 @@ async function disconnectLastfmIntegration() {
     markLastfmTimeZoneDraftSaved(state.utility.integrationDrafts.lastfm.timezone);
     clearTimeout(state.utility.lastfmHistory?.timer);
     state.utility.lastfmHistory = {};
+    clearTimeout(state.utility.foobarSource?.timer);
+    state.utility.foobarSource = {};
     invalidateLastfmScrobbleSummary();
     renderUtilityModalContent();
     showToast('Last.fm disconnected.', 'success', 2600);

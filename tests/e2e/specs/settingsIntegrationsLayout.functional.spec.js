@@ -20,7 +20,7 @@ const TABS = [
   ['Library', ['Library', 'Move policy', 'Library data corrections'], ['Main Library', 'Hoard', 'New Arrivals']],
   // Owner (2026-12-01): the Integrations menu entry is Scrobbling; its page shows the Last.FM status line.
   ['Scrobbling', ['Scrobbling', 'Playback statistics'], []],
-  ['Foobar2000', ['Foobar2000', 'Import playback history'], []],
+  ['Foobar2000', ['Foobar2000', 'Sync', 'Setup'], []],
   ['Import Local Playlist', ['Import Local Playlist'], []],
 ];
 const LIGHT_PALETTES = ['paper', 'powderblue', 'silver', 'coollight', 'parchment-pine'];
@@ -52,7 +52,8 @@ test('FTC-SETTINGS-I04 Integrations tabs use PF section headings and golden Libr
   for (const [name, ...expected] of TABS) {
     await stepLogger.step(`${name} tab`, async () => {
       await integrations.navigation(name).click();
-      await expect(layout.firstHeading).toHaveText(expected[0][0]);
+      // All of them: Foobar2000 shows its Sync section once its status is read.
+      await expect(layout.headings).toHaveText(expected[0]);
       const result = await layout.readDetailLayout();
       expectIntegrationsLayout(name, result, expected, reference);
       if (name === 'Library') expectLibraryRows(result);
@@ -83,7 +84,8 @@ test.describe('phone Integrations', () => {
     for (const [name, ...expected] of TABS) {
       await stepLogger.step(`${name} section`, async () => {
         await integrations.openNavigationSection(name);
-        await expect(layout.firstHeading).toHaveText(expected[0][0]);
+        // All of them: Foobar2000 shows its Sync section once its status is read.
+        await expect(layout.headings).toHaveText(expected[0]);
         const result = await layout.readDetailLayout();
         expectIntegrationsLayout(name, result, expected, reference);
         if (name === 'Library') expectLibraryRows(result);

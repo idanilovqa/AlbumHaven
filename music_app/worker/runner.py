@@ -95,7 +95,8 @@ class Registry:
 class JobContext:
     """What a handler sees: its job, progress reporting and the cooperative stop."""
 
-    def __init__(self, job: Job, *, config: Mapping[str, object], logger: logging.Logger, stop: threading.Event):
+    def __init__(self, job: Job, *, config: Mapping[str, object], logger: logging.Logger, stop: threading.Event,
+                 send: Callable[[], None] | None = None):
         self.job = job
         self.payload = job.payload
         self.config = config
@@ -104,11 +105,20 @@ class JobContext:
         self._progress: dict[str, object] | None = None
         self._lock = threading.Lock()
         self.lease_lost = False
+        self._send = send
+        self._shown_at = 0.0
 
     def progress(self, **fields: object) -> None:
         """Records a small summary (processed, total, phase); the next heartbeat writes it."""
         with self._lock:
             self._progress = dict(fields)
+
+    def show(self, **fields: object) -> None:
+        """Records a summary for a page that follows the job: written at once, but at most every second."""
+        self.progress(**fields)
+        if self._send and time.monotonic() - self._shown_at >= 1:
+            self._shown_at = time.monotonic()
+            self._send()
 
     def take_progress(self) -> dict[str, object] | None:
         with self._lock:
@@ -172,7 +182,8 @@ class Lane:
     def _run_job(self, job: Job) -> None:
         runner = self.runner
         kind = self.kinds[job.kind]
-        context = JobContext(job, config=runner.config, logger=runner.logger, stop=runner.stopping)
+        context = JobContext(job, config=runner.config, logger=runner.logger, stop=runner.stopping,
+                             send=lambda: self._beat(job, context))
         self.state, self.current_job = "running", job
         finished = threading.Event()
         beat = threading.Thread(
@@ -207,15 +218,17 @@ class Lane:
             self.state, self.current_job = "idle", None
 
     def _heartbeat(self, job: Job, context: JobContext, finished: threading.Event) -> None:
-        while not finished.wait(self.runner.heartbeat_seconds):
-            try:
-                self.runner.store.heartbeat(job, progress=context.take_progress(), lease_seconds=LEASE_SECONDS)
-            except LeaseLost:
-                context.lease_lost = True
-                self.runner.logger.warning("Background job lease lost kind=%s id=%s", job.kind, job.id)
-                return
-            except Exception:
-                self.runner.logger.warning("Background job heartbeat failed kind=%s id=%s", job.kind, job.id, exc_info=True)
+        while not finished.wait(self.runner.heartbeat_seconds) and not context.lease_lost:
+            self._beat(job, context)
+
+    def _beat(self, job: Job, context: JobContext) -> None:
+        try:
+            self.runner.store.heartbeat(job, progress=context.take_progress(), lease_seconds=LEASE_SECONDS)
+        except LeaseLost:
+            context.lease_lost = True
+            self.runner.logger.warning("Background job lease lost kind=%s id=%s", job.kind, job.id)
+        except Exception:
+            self.runner.logger.warning("Background job heartbeat failed kind=%s id=%s", job.kind, job.id, exc_info=True)
 
 
 def code_version(config: Mapping[str, object]) -> str:

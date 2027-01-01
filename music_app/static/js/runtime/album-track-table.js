@@ -165,9 +165,9 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
     { content: String(column.cell(track, index) || '') },
   ]));
   const preferenceCells = config.preferences ? {
-    rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title }) },
+    rating: { content: buildTrackRatingHtml({ identity: trackIdentity, value: trackRatingValue(track.trackPreference), title: track.title, foobarTaste: track.foobarTaste }) },
     plays: { content: buildTrackPlaysHtml(track.trackStats) },
-    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference) }) },
+    love: { content: buildLoveButtonHtml({ identity: trackIdentity, tier: trackLoveTier(track.trackPreference), differs: trackLoveDiffers(track.trackPreference), foobarTaste: track.foobarTaste }) },
   } : {};
   return {
     key: trackIdentity || `${index + 1}`,
@@ -189,14 +189,69 @@ function buildAlbumTrackTableRow(track = {}, index = 0, config = {}) {
   };
 }
 
-// A song's plays. Plays of a title the artist used on several albums are divided between them, and say so.
+// A song's plays, with a hover that says what each source counted. Plays of a title the artist used on several
+// albums are divided between them, and say so.
 function buildTrackPlaysHtml(stats) {
   const plays = Number(stats?.scrobble_count) || 0;
   if (!plays) return '';
-  const estimate = stats.estimated
-    ? ' title="Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with."'
-    : '';
-  return `<span class="album-track-table__plays"${estimate}>${estimate ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
+  const count = (value, noun = 'play') => `${Number(value).toLocaleString('en-US')} ${noun}${Number(value) === 1 ? '' : 's'}`;
+  const sources = stats.play_sources;
+  const lines = [];
+  if (sources) {
+    if (sources.lastfm != null) lines.push(`Last.fm: ${count(sources.lastfm)}`);
+    const undated = Number(sources.undated) ? ` (${Number(sources.undated).toLocaleString('en-US')} without an exact time)` : '';
+    lines.push(`foobar2000: ${count(sources.foobar)}${undated}`);
+    if (sources.album_haven) lines.push(`Album Haven: ${count(sources.album_haven)}`);
+    const seenTwice = (Number(sources.lastfm) || 0) + Number(sources.foobar) + Number(sources.album_haven) - plays;
+    if (seenTwice > 0) lines.push(`${count(seenTwice)} seen by more than one of them, counted once.`);
+    if (Number(sources.uncertain)) lines.push(`${count(sources.uncertain)} matched by a looser time, counted once.`);
+  }
+  if (stats.estimated) lines.push('Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with.');
+  const note = lines.length ? ` data-hover-note="${escapeHtml(lines.join('\n'))}"` : '';
+  return `<span class="album-track-table__plays"${note}>${stats.estimated ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
+}
+
+// HoverNote: the app's own note for a hovered value, in place of the browser's title tooltip. An element names its
+// lines in data-hover-note, one per line; the page's one bubble shows each on a line of its own beside the element.
+// The bubble belongs to the page, not to the element, so a row that clips its content cannot cut it.
+let hoverNoteAnchor = null;
+
+function showHoverNote(event) {
+  const anchor = event.target?.closest?.('[data-hover-note]') || null;
+  if (anchor === hoverNoteAnchor) return;
+  hoverNoteAnchor = anchor;
+  let note = document.getElementById('hover-note');
+  if (!anchor) {
+    if (note) note.hidden = true;
+    return;
+  }
+  if (!note) {
+    note = document.createElement('div');
+    note.id = 'hover-note';
+    note.className = 'hover-note';
+    note.setAttribute('role', 'tooltip');
+    document.body.appendChild(note);
+  }
+  note.textContent = anchor.getAttribute('data-hover-note');
+  note.hidden = false;
+  const at = anchor.getBoundingClientRect();
+  const size = note.getBoundingClientRect();
+  const above = at.top - size.height - 8;
+  note.style.left = `${Math.max(8, Math.min(at.right - size.width, window.innerWidth - size.width - 8))}px`;
+  note.style.top = `${above >= 8 ? above : at.bottom + 8}px`;
+}
+
+// The pointer left the window: nothing is hovered any more.
+function hideHoverNote(event) {
+  if (event.relatedTarget || !hoverNoteAnchor) return;
+  hoverNoteAnchor = null;
+  const note = document.getElementById('hover-note');
+  if (note) note.hidden = true;
+}
+
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('pointerover', showHoverNote);
+  document.addEventListener('pointerout', hideHoverNote);
 }
 
 function matchesAlbumTrackSearch(query, ...values) {

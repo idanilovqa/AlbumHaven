@@ -7,6 +7,9 @@ flag (modal-and-overlay-helpers.readMissingLooseTrackProblemFlags); this proves 
 """
 from __future__ import annotations
 
+import time
+
+import psycopg
 import pytest
 
 from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
@@ -15,6 +18,19 @@ from tests.py.test_problematic_albums import _ready_problematic_index
 ARTIST = "E2E Rarity Artist"
 ALBUM = "Queued Album Rename Fixture"
 BLANK = "02 - Rename Track 2.flac"
+
+
+def _every_change_evaluated(database_url):
+    """The index answers while another pass still evaluates a save's change, with the reasons from before it."""
+    deadline = time.monotonic() + 30
+    with psycopg.connect(database_url, autocommit=True) as connection:
+        while True:
+            _ready_problematic_index(database_url)
+            if not connection.execute(
+                    "select exists(select 1 from library.problematic_index_dirty_albums)").fetchone()[0]:
+                return
+            assert time.monotonic() < deadline, "The change was never evaluated."
+            time.sleep(0.05)
 
 
 @pytest.fixture
@@ -34,7 +50,7 @@ def album(watcher_repair_inventory):
     fixture.repository = browse.PostgresLibraryBrowseRepository(
         {**fixture.config, "ALBUM_HAVEN_PROBLEMATIC_INDEX_ENABLED": "1"})
     loose_track_store.prepare(fixture.repository._inventory_repository, fixture.repository._owned_connection_context)
-    fixture.index_ready = lambda: _ready_problematic_index(fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"])
+    fixture.index_ready = lambda: _every_change_evaluated(fixture.config["ALBUM_HAVEN_APP_DATABASE_URL"])
     fixture.index_ready()
     return fixture
 

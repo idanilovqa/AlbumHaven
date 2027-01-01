@@ -240,6 +240,8 @@ function createContext(stateOverrides = {}) {
     handleLibrarySettingsClick() {
       return false;
     },
+    handleFoobarSourceInput: () => false,
+    handleFoobarSourceChange: () => false,
     handleLibrarySettingsInput() {
       return false;
     },
@@ -279,6 +281,7 @@ function createContext(stateOverrides = {}) {
     persistPlayerAppearance() {},
     renderCoverLookupDrawer() {},
     renderTagEditor() {},
+    loadFoobarSource() {},
     renderUtilityModalContent() {
       calls.renders += 1;
     },

@@ -361,6 +361,7 @@ def build_track_row_payload(
             "scrobble_count": scrobble_count,
         },
         **lastfm_track_stats(track),
+        **({"track_foobar": _field(track, "track_foobar", None)} if _field(track, "track_foobar", None) else {}),
         "track_popularity": build_track_popularity_payload(
             track,
             viewer_opinion_preferences=resolved_viewer_opinion_preferences,

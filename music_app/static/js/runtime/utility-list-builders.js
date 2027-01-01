@@ -225,7 +225,7 @@ function buildLastfmHistoryImportSection() {
       label,
       disabled: !status || Boolean(owner.starting) || (running && !status.error) || status.can_import !== true,
       attributes: { 'data-lastfm-history-import': '1' },
-    })}</div>${status && status.phase !== 'not_started' ? `<label class="lastfm-history-choice"><input type="checkbox" data-lastfm-unlove-removed="1"${status.unlove_removed ? ' checked' : ''}${status.can_import === true ? '' : ' disabled'}> <span>Unlove tracks unloved on Last.fm</span></label>` : ''}</section>`;
+    })}</div>${status && status.phase !== 'not_started' ? ButtonComponent.renderCheckbox({ label: 'Unlove tracks unloved on Last.fm', className: 'lastfm-history-choice', checked: status.unlove_removed, disabled: status.can_import !== true, attributes: { 'data-lastfm-unlove-removed': '1' } }) : ''}</section>`;
 }
 
 function buildUtilityIntegrationDetail(item) {
@@ -235,15 +235,7 @@ function buildUtilityIntegrationDetail(item) {
     return `<div class="utility-rule-detail">${buildUtilitySectionHeading('Import Local Playlist')}<div class="settings-integration-actions">${button({ label: 'Import', disabled: true, attributes: { 'data-local-playlist-import': '1' } })}</div></div>`;
   }
   if (item?.key === 'foobar') {
-    const format = state.utility.foobarFormat || 'Playback Statistics XML';
-    return `<div class="utility-rule-detail">
-      <section class="library-settings-section">${buildUtilitySectionHeading('Foobar2000')}<label class="lastfm-inline-field"><span>SQLite database</span><input class="utility-search-input" type="text" placeholder="SQLite database path" disabled aria-describedby="foobar-unavailable"></label>
-      <div class="settings-integration-actions">${button({ label: 'Save', variant: 'primary', disabled: true })}</div></section>
-      <section class="library-settings-section">${buildUtilitySectionHeading('Import playback history')}<div class="settings-integration-actions">
-      ${button({ label: format, attributes: { 'data-foobar-format-trigger': '1', 'aria-haspopup': 'menu', 'aria-expanded': 'false' } })}
-      ${button({ label: 'Import', disabled: true, attributes: { 'data-foobar-import': '1' } })}</div>
-      <p id="foobar-unavailable">Import is unavailable in this build. Setup instructions and export references are available.</p>
-      <div class="settings-integration-actions">${button({ label: 'Read setup instructions', attributes: { 'data-foobar-help': '1' } })}</div></section></div>`;
+    return `<div class="utility-rule-detail foobar-page">${buildFoobarSourceSection()}${buildFoobarSetupSection()}</div>`;
   }
   if (!item || item.key !== 'lastfm') return '<div class="utility-empty-state">Select an integration.</div>';
   const draft = state.utility.integrationDrafts?.lastfm || {};
@@ -275,7 +267,7 @@ function buildUtilityIntegrationDetail(item) {
       <div class="settings-integration-actions">${button({ label: 'Connect Last.FM', type: 'submit', disabled: !enabled, attributes: { 'data-save-lastfm-integration': '1' } })}
       ${button({ label: 'Disconnect', disabled: !item.connected, attributes: { 'data-disconnect-lastfm-integration': '1' } })}</div></form>
       ${!item.api_configured ? '<p class="utility-rule-album-meta">Last.FM connection is unavailable on this server.</p>' : ''}</section>
-      <section class="library-settings-section settings-playback-statistics">${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div></dl></section>
+      <section class="library-settings-section settings-playback-statistics" data-lastfm-playback>${buildUtilitySectionHeading('Playback statistics')}<dl><div><dt>Full plays</dt><dd>${escapeHtml(numbers.fullPlays)}</dd></div><div><dt>Partial plays</dt><dd>${escapeHtml(numbers.partialPlays)}</dd></div><div><dt>Total listening time</dt><dd>${escapeHtml(numbers.listeningTime)}</dd></div></dl></section>
       ${submitScrobbles}${item.connected ? buildLastfmHistoryImportSection() : ''}</div>`;
 }
 
@@ -4191,6 +4183,11 @@ const MUSICBRAINZ_RETRY_POLL_LIMIT = 90;
 
 function isMusicBrainzArtistProblem(item) {
   return item?.entity_kind === 'artist';
+}
+
+// The foobar2000 songs the library does not have are one entry, with a list of its own.
+function isFoobarMissingProblem(item) {
+  return item?.entity_kind === 'foobar_missing';
 }
 
 // A CUE sheet whose audio file has no album is listed on its own (owner, 2026-12-11): its entry names the sheet

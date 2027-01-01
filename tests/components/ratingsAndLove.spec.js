@@ -97,9 +97,11 @@ for (const { width, first } of [{ width: 1280, first: 'Rating' }, { width: 390, 
     }
     // Divided plays carry a tilde and say why; counted ones carry neither; a song never played shows nothing.
     await expect(plays(0)).toHaveText('~1,234');
-    await expect(plays(0)).toHaveAttribute('title', /^Estimated\. Last\.fm counts every song with this title as one/);
+    await expect(plays(0)).toHaveAttribute('data-hover-note', /^Estimated\. Last\.fm counts every song with this title as one/);
+    // The app's own note says it, not the browser's tooltip.
+    await expect(plays(0)).not.toHaveAttribute('title');
     await expect(plays(1)).toHaveText('12');
-    await expect(plays(1)).not.toHaveAttribute('title');
+    await expect(plays(1)).not.toHaveAttribute('data-hover-note');
     await expect(plays(2)).toHaveCount(0);
     await show.click();
     await expect(sheet.locator('[aria-pressed="true"]')).toHaveText('\u2713 My plays');

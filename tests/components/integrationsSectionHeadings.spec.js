@@ -1,16 +1,17 @@
+const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const { applyFixtureAppearance } = require('./appearanceFixture');
 
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 const STYLES = ['runtime/base-layout.css', 'button-component.css', 'runtime/utilities.css', 'runtime/non-album-and-player.css', 'gallery-main.css', 'appearance-backgrounds.css', 'mobile-layout.css'];
-const SCRIPTS = ['runtime/markup-format-helpers.js', 'runtime/response-state-helpers.js', 'runtime/gallery-main-components.js', 'button-component.js', 'path-input.js', 'runtime/utility-list-builders.js', 'runtime/library-settings.js'];
+const SCRIPTS = ['runtime/markup-format-helpers.js', 'runtime/response-state-helpers.js', 'runtime/gallery-main-components.js', 'button-component.js', 'path-input.js', 'runtime/utility-list-builders.js', 'runtime/library-settings.js', 'runtime/foobar-source.js'];
 // Each tab opens with its first section heading; the tab name is never a separate title line.
 const TABS = {
   // Owner (11-29): Move policy and Library data corrections are regular sections (Album ratings removed 2026-12-04).
   library: { headings: ['Library', 'Move policy', 'Library data corrections'], labels: ['Main Library', 'Hoard', 'New Arrivals'] },
   lastfm: { headings: ['Scrobbling', 'Playback statistics', 'Listening history and loved songs'], labels: [] },
-  foobar: { headings: ['Foobar2000', 'Import playback history'], labels: [] },
+  foobar: { headings: ['Foobar2000', 'Setup'], labels: [] },
   local_playlist_import: { headings: ['Import Local Playlist'], labels: [] },
 };
 const LIBRARY_COPY = ['Folders for the music you will never listen to. Probably.', 'New Releases folders.'];
@@ -27,7 +28,7 @@ async function mountIntegrations(page, width, palette) {
   for (const name of STYLES) await page.addStyleTag({ path: path.join(staticRoot, 'css', name) });
   await page.evaluate(() => {
     window.state = { utility: {
-      foobarFormat: 'Playback Statistics XML', integrationDrafts: {}, lastfmScrobbles: { summary: { scrobbled: 12, pending: 3, lastfm_total: 40, can_submit: true } },
+      integrationDrafts: {}, lastfmScrobbles: { summary: { scrobbled: 12, pending: 3, lastfm_total: 40, can_submit: true } },
       librarySettings: { loaded: true, settings: { main_library_roots: [{ id: 'm1', path: 'Music' }] }, draft: null, error: '', allowedActions: { 'library.settings.manage': true } },
     } };
     window.getDetectedBrowserTimeZone = () => 'UTC';
@@ -205,3 +206,77 @@ test('subsection label gold keeps 4.5:1 on light Settings and gallery surfaces a
     }
   }
 });
+
+for (const width of [1100, 390]) {
+  test(`a long library path stays inside its closed destination dropdown at ${width}px`, async ({ page }) => {
+    await mountIntegrations(page, width, 'midnight');
+    const longPath = `D:/${'a-long-library-folder-name/'.repeat(8)}media`;
+    await page.evaluate((path) => {
+      const owner = window.state.utility.librarySettings;
+      owner.settings.main_library_roots = [{ id: 'm1', path }, { id: 'm2', path: 'Music' }];
+      owner.moveAutomationDraft = { preferred_main_write_root: true };
+    }, longPath);
+    await renderTab(page, 'library');
+    const trigger = page.getByRole('button', { name: 'Library destination', exact: true });
+    await expect(trigger).toHaveText(longPath);
+    const seen = await trigger.evaluate((button) => {
+      const label = button.querySelector('.ui-button__content');
+      const style = getComputedStyle(label);
+      return { button: button.getBoundingClientRect().right, label: label.getBoundingClientRect().right,
+        longer: label.scrollWidth > label.clientWidth, x: style.overflowX, y: style.overflowY, end: style.textOverflow };
+    });
+    expect(seen.label, 'the path ends before the button does').toBeLessThan(seen.button);
+    expect(seen).toMatchObject({ longer: true, x: 'clip', y: 'visible', end: 'ellipsis' });
+  });
+}
+
+for (const width of [1100, 390]) {
+  test(`A foobar2000 file is chosen in the computer's file window and read at once at ${width}px`, async ({ page }) => {
+    await mountIntegrations(page, width, 'midnight');
+    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/bootstrap-utility-event-handlers.js') });
+    await page.evaluate(() => {
+      window.state.coverLookup = {};
+      for (const name of ['closeTagEditorExceptionMenu', 'closeUtilityLoopSettingMenu']) window[name] = () => {};
+      window.requests = [];
+      const chosen = { phase: 'reading', can_manage: true, reading: true, zone: 'UTC',
+        database: { name: 'metadb.sqlite', location: 'C:\\foobar\\metadb.sqlite', uploaded: false },
+        progress: { step: 'database', processed: 1500, total: 3000 } };
+      window.state.utility.foobarSource = { status: { phase: 'not_chosen', can_manage: true } };
+      window.fetch = async (url, options = {}) => {
+        window.requests.push([options.method || 'GET', url]);
+        return Response.json(url.endsWith('/locate') ? { ok: true, location: 'C:\\foobar\\metadb.sqlite' } : { ok: true, ...chosen });
+      };
+      document.addEventListener('click', event => window.handleUtilityBootstrapClick(event));
+    });
+    await renderTab(page, 'foobar');
+    const [window_] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('button', { name: 'Choose the database file' }).click(),
+    ]);
+    expect(window_.isMultiple()).toBe(true);
+    await window_.setFiles({ name: 'metadb.sqlite', mimeType: 'application/octet-stream', buffer: Buffer.from('songs') });
+    await expect(page.getByRole('textbox', { name: 'Database' })).toHaveValue('C:\\foobar\\metadb.sqlite');
+    await expect(page.getByRole('textbox', { name: 'Playback statistics' })).toBeVisible();
+    const step = page.locator('.foobar-step[aria-current="step"]');
+    await expect(step).toContainText('Reading the database');
+    await expect(step).toContainText('1,500 of 3,000 records');
+    expect(await page.evaluate(() => window.requests.slice(0, 2))).toEqual([
+      ['POST', '/utilities/integrations/foobar/source/locate'], ['POST', '/utilities/integrations/foobar/source']]);
+    // Progress is below the files and above the setup instructions.
+    const top = async locator => (await locator.boundingBox()).y;
+    const [files, progress, setup] = [await top(page.locator('[data-foobar-file="statistics"]')), await top(step), await top(page.getByRole('button', { name: /Setup instructions/ }))];
+    expect(files < progress && progress < setup).toBe(true);
+    // The instructions are opened by the shared text link: hovering it fills nothing, on the link or on its line.
+    const instructions = page.getByRole('button', { name: /Setup instructions/ });
+    await expect(instructions).toHaveClass(/ui-text-link/);
+    await instructions.hover();
+    expect(await instructions.evaluate(link => [link, link.closest('.foobar-guide-row')].map(node => getComputedStyle(node).backgroundColor)))
+      .toEqual(['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)']);
+    // The path fields stay open while the source is managed: a path or a network share can be typed at any time.
+    await expect(page.getByRole('textbox', { name: 'Database' })).toBeEnabled();
+    await expect(page.getByRole('textbox', { name: 'Playback statistics' })).toBeEnabled();
+    const box = page.locator('.ui-checkbox');
+    expect(await box.evaluate(item => getComputedStyle(item).cursor)).toBe('default');
+    expect(await page.locator('#detail').evaluate(detail => detail.scrollWidth - detail.clientWidth)).toBeLessThanOrEqual(1);
+  });
+}

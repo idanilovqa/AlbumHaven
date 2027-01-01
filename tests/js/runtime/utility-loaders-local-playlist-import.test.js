@@ -25,10 +25,10 @@ function createContext(overrides = {}) {
   const context = {
     Date, Intl, URLSearchParams,
     ButtonComponent: require(path.join(__dirname, '..', '..', '..', 'music_app', 'static', 'js', 'button-component.js')),
-    document: { getElementById: () => null },
+    document: { getElementById: () => null, querySelector: () => null },
     getUtilityModalElements: () => ({ overlay: { hidden: true } }),
     buildMissingAlbumMarkHtml: () => '',
-    renderUtilityLogHistory() {},
+    renderUtilityLogHistory() {}, loadFoobarSource() {},
     FormData: class FormData {
       constructor() {
         this.fields = [];
@@ -72,6 +72,8 @@ function createContext(overrides = {}) {
     renderUtilityModalContent() {
       calls.renders += 1;
     },
+    clearTimeout,
+    setTimeout,
     showToast() {},
     console,
     ...overrides,

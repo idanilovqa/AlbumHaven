@@ -262,7 +262,7 @@ test('choice dropdown opens above the persistent player when the lower space is 
   assert.equal(below.maxHeight, 508);
 });
 
-test('shared choice dropdown toggles, switches triggers, preserves IDs and Foobar strings', () => {
+test('shared choice dropdown toggles, switches triggers and preserves IDs', () => {
   const { context } = loadHelpers();
   const menus = [], selected = [];
   const makeNode = () => ({
@@ -294,12 +294,9 @@ test('shared choice dropdown toggles, switches triggers, preserves IDs and Fooba
   context.openUtilityChoiceDropdown(first, options);
   menus[2].listeners.click({ target: { closest: () => ({ getAttribute: () => '' }) } });
   assert.equal(selected.at(-1), ''); assert.equal(firstLabel.textContent, 'Default');
-  context.openUtilityFoobarFormats(first);
-  menus[3].listeners.click({ target: { closest: () => ({ getAttribute: () => 'Text Tools — standard' }) } });
-  assert.equal(context.state.utility.foobarFormat, 'Text Tools — standard'); assert.equal(firstLabel.textContent, 'Text Tools — standard');
   context.openUtilityChoiceDropdown(first, options);
   context.openUtilityChoiceDropdown(first, options);
-  assert.equal(menus.length, 5); assert.equal(menus[4].removed, true); assert.equal(first.attributes['aria-expanded'], 'false');
+  assert.equal(menus.length, 4); assert.equal(menus[3].removed, true); assert.equal(first.attributes['aria-expanded'], 'false');
 });
 
 test('a trigger-width choice list grows to its longest choice within the viewport', () => {

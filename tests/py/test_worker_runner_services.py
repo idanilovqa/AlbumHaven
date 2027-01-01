@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import threading
+from unittest.mock import Mock
 
 import pytest
 
 from music_app.worker import kinds
-from music_app.worker.runner import BackgroundRunner, HostedService, Registry
+from music_app.worker.runner import BackgroundRunner, HostedService, JobContext, Registry
 
 
 class _Instances:
@@ -234,3 +235,17 @@ def test_the_cover_identity_pass_shows_in_webs_library_status_when_the_worker_ru
         handlers[kind]({**fields, "fields": {**fields["fields"], "file_cache": {"x": 1}}})
     assert web_state == {"unrelated": 1, "cover_identity_in_progress": True, "cover_identity_checked": 3,
                          "cover_identity_total": 10}, "only the status fields are copied"
+
+
+def test_progress_for_a_page_is_sent_at_once_but_at_most_every_second(monkeypatch):
+    now, sent = [100.0], []
+    monkeypatch.setattr("music_app.worker.runner.time.monotonic", lambda: now[0])
+    context = JobContext(Mock(payload={}), config={}, logger=Mock(), stop=threading.Event(),
+                         send=lambda: sent.append(context.take_progress()))
+    context.show(step="database", processed=1)
+    context.show(step="database", processed=2)
+    assert sent == [{"step": "database", "processed": 1}]
+    assert context.take_progress() == {"step": "database", "processed": 2}, "the next heartbeat writes it"
+    now[0] += 1
+    context.show(step="database", processed=3)
+    assert sent[1:] == [{"step": "database", "processed": 3}]

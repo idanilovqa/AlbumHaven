@@ -46,3 +46,7 @@
 #app-form-modal .app-form-header { display: flex; align-items: flex-start; gap: 10px; flex: 0 0 auto; }
 #app-form-modal .app-form-header > .confirm-modal-title { flex: 1 1 auto; min-width: 0; }
 #app-form-modal .app-form-close { flex: 0 0 auto; margin: -6px -6px 0 0; }
+/* A view shown in place puts its actions in this same row (setHeader): one before the title, others before the X. */
+#app-form-modal .app-form-header > [data-app-form-header-slot] { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; margin-top: -6px; }
+#app-form-modal .app-form-header > [data-app-form-header-slot='leading'] { margin-left: -6px; }
+#app-form-modal .app-form-header:has(> [data-app-form-header-slot]) > .confirm-modal-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -25,8 +25,8 @@ export class AnchoredDropdowns extends BasePage {
     this.periodCancel = page.locator('#app-form-cancel');
     this.calendarTrigger = field => page.locator(`#app-form-modal [data-calendar-trigger="${field}Date"]`);
     this.calendar = page.locator('#app-form-modal .calendar-picker');
-    this.foobarFormatTrigger = page.locator('#utility-problematic-detail [data-foobar-format-trigger]');
-    this.foobarFormatMenu = page.locator('.settings-foobar-format-menu');
+    this.settingsChoiceTrigger = page.locator('#utility-problematic-detail [data-library-policy-trigger="preferred_main_write_root"]');
+    this.settingsChoiceMenu = page.locator('.settings-foobar-format-menu');
     this.sectionPicker = page.locator('.mobile-settings-section-control');
     this.sectionPickerInput = page.locator('#mobile-settings-section-button');
     this.sectionPickerMenu = page.locator('#mobile-settings-subsection-menu');

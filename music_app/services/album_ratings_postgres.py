@@ -418,7 +418,11 @@ def _seed_missing_album_disc_ratings_sql() -> str:
             %s::text,
             jsonb_build_object('source', %s::text)
           from eligible
-          on conflict (account_id, library_id, album_key, disc_key) do nothing
+          on conflict (account_id, library_id, album_key, disc_key) do update
+            set rating = excluded.rating, updated_at = now()
+            -- A rating that came from the file tag follows the tag; one set or cleared in the app never does.
+            where app.album_disc_ratings.provenance = 'file_tag_scan' and excluded.provenance = 'file_tag_scan'
+              and app.album_disc_ratings.rating is distinct from excluded.rating
           returning 1
         )
         select
@@ -472,7 +476,11 @@ def _seed_missing_album_ratings_sql() -> str:
             %s::text,
             jsonb_build_object('source', %s::text)
           from eligible
-          on conflict (account_id, library_id, album_key) do nothing
+          on conflict (account_id, library_id, album_key) do update
+            set rating = excluded.rating, updated_at = now()
+            -- A rating that came from the file tag follows the tag; one set or cleared in the app never does.
+            where app.album_ratings.provenance = 'file_tag_scan' and excluded.provenance = 'file_tag_scan'
+              and app.album_ratings.rating is distinct from excluded.rating
           returning 1
         )
         select

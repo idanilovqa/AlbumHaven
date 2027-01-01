@@ -2053,6 +2053,87 @@
 .settings-playback-statistics dl { display: grid; gap: 12px; }
 .settings-playback-statistics dl > div { display: flex; gap: 24px; justify-content: space-between; }
 .settings-playback-statistics dd { margin: 0; }
+/* The foobar2000 page: quiet labels and notes, bright values. */
+.foobar-page { --foobar-quiet: color-mix(in srgb, currentColor 66%, transparent); --foobar-rule: color-mix(in srgb, currentColor 16%, transparent); --foobar-accent: var(--appearance-play, #4bc173); }
+[data-foobar-part] + [data-foobar-part]:not(:empty), [data-foobar-source] + .library-settings-section { margin-top: 22px; }
+.foobar-note { margin: 0; color: var(--foobar-quiet); font-size: .8rem; line-height: 1.5; max-width: 68ch; }
+.foobar-error { margin: 0; color: var(--error-text, #ff8f8f); font-size: .88rem; line-height: 1.5; max-width: 68ch; }
+.foobar-file { display: grid; grid-template-columns: 150px minmax(0, 520px); gap: 6px 18px; align-items: center; }
+.foobar-file + .foobar-file { margin-top: 8px; }
+.foobar-file__title { font-size: .92rem; font-weight: 650; }
+.foobar-file .foobar-note { grid-column: 2; }
+/* The history's removal sits under the statistics file's field, as wide as its words. */
+.foobar-file__actions { grid-column: 2; margin-top: 4px; }
+.foobar-zone { max-width: 220px; }
+.foobar-steps { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-width: 688px; }
+.foobar-step { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 0 12px; align-items: center; padding: 8px 0; font-size: .9rem; }
+.foobar-step[data-step-state="now"] { font-weight: 650; }
+.foobar-step:not([data-step-state="now"]) { color: var(--foobar-quiet); }
+.foobar-step[data-step-state="next"] { opacity: .75; }
+.foobar-step__mark { justify-self: center; box-sizing: border-box; width: 8px; height: 8px; border-radius: 50%; background: currentColor; opacity: .45; }
+.foobar-step[data-step-state="done"] .foobar-step__mark { width: 6px; height: 11px; margin-top: -4px; border: solid var(--foobar-accent); border-width: 0 2px 2px 0; border-radius: 0; background: none; opacity: 1; transform: rotate(45deg); }
+.foobar-step[data-step-state="now"] .foobar-step__mark { width: 14px; height: 14px; border: 2px solid color-mix(in srgb, var(--foobar-accent) 28%, transparent); border-top-color: var(--foobar-accent); background: none; opacity: 1; animation: foobar-turn 900ms linear infinite; }
+.foobar-step__amount { color: var(--foobar-quiet); font-size: .82rem; font-weight: 500; font-variant-numeric: tabular-nums; }
+.foobar-bar { grid-column: 2 / -1; height: 3px; margin-top: 8px; overflow: hidden; border-radius: 2px; background: var(--foobar-rule); }
+.foobar-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--foobar-accent); transition: width 600ms ease-out; }
+.foobar-bar > [data-unknown] { width: 30%; animation: foobar-pass 1.6s ease-in-out infinite; }
+@keyframes foobar-turn { to { transform: rotate(1turn); } }
+@keyframes foobar-pass { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+@media (prefers-reduced-motion: reduce) { .foobar-step__mark, .foobar-bar > [data-unknown] { animation: none !important; } }
+.foobar-numbers { max-width: 688px; }
+.foobar-numbers h5 { margin: 22px 0 4px; color: var(--foobar-quiet); font-size: .8rem; font-weight: 600; letter-spacing: 0; text-transform: none; }
+.foobar-numbers h5:first-child { margin-top: 4px; }
+.foobar-numbers dl { margin: 0; }
+.foobar-number { display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 9px 0; }
+.foobar-number + .foobar-number { border-top: 1px solid var(--foobar-rule); }
+.foobar-number dt { color: var(--foobar-quiet); font-size: .9rem; }
+.foobar-number dt small { display: block; margin-top: 2px; font-size: .77rem; opacity: .8; line-height: 1.4; }
+.foobar-number dd { display: flex; align-items: center; gap: 12px; margin: 0; font-size: 1.02rem; font-weight: 650; font-variant-numeric: tabular-nums; }
+/* The words beside a number that lead to its list; the link itself is the shared text link. */
+.foobar-number__more { color: var(--foobar-quiet); font-size: .84rem; font-weight: 500; }
+.foobar-number.is-total { border-top-color: color-mix(in srgb, currentColor 26%, transparent); }
+.foobar-number.is-total dt { color: inherit; font-weight: 600; }
+.foobar-number.is-total dd { font-size: 1.3rem; font-weight: 700; }
+.foobar-numbers > .foobar-note { margin-top: 18px; }
+.foobar-setting { display: grid; gap: 4px; max-width: 688px; }
+.foobar-setting + .foobar-setting { margin-top: 18px; }
+.foobar-setting .gallery-switch { width: fit-content; gap: 14px; padding-inline: 0; font: inherit; font-weight: 650; }
+.foobar-setting .gallery-switch:disabled { opacity: .45; cursor: default; background: transparent; }
+.foobar-setting .ui-checkbox { font-weight: 650; }
+/* The guide's line: a drawing, then the shared text link over its note. The line itself is no control. */
+.foobar-guide-row { display: flex; align-items: center; gap: 16px; font-size: .92rem; font-weight: 650; }
+.foobar-guide-row .foobar-note { margin-top: 3px; font-weight: 400; }
+/* Two open pages with lines of text. */
+.foobar-guide-row__pages { flex: none; position: relative; width: 44px; height: 32px; border-radius: 3px; background: linear-gradient(90deg, transparent 49%, var(--bg, #111) 49% 51%, transparent 51%), repeating-linear-gradient(transparent 0 6px, color-mix(in srgb, var(--bg, #111) 38%, transparent) 6px 7px), color-mix(in srgb, currentColor 80%, var(--foobar-accent)); transform: perspective(90px) rotateX(16deg); }
+.foobar-missing-song { display: grid; gap: 2px; min-width: 0; }
+.foobar-missing-song small { color: var(--foobar-quiet); }
+.foobar-missing-song > * { overflow-wrap: anywhere; }
+.foobar-guide { --foobar-quiet: color-mix(in srgb, currentColor 68%, transparent); --foobar-rule: color-mix(in srgb, currentColor 16%, transparent); max-width: 760px; margin-inline: auto; padding-bottom: 12px; font-size: .95rem; }
+.foobar-guide__chapter + .foobar-guide__chapter { margin-top: 30px; padding-top: 26px; border-top: 1px solid var(--foobar-rule); }
+.foobar-guide__chapter > h4 { margin: 0 0 12px; font-size: 1.16rem; font-weight: 700; }
+.foobar-guide .settings-guide-copy p { margin: 12px 0; color: var(--foobar-quiet); }
+.foobar-guide .settings-guide-copy strong { color: inherit; font-weight: 650; }
+.foobar-guide .settings-guide-copy :is(ol, ul) { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; counter-reset: guide-step; }
+.foobar-guide .settings-guide-copy li { position: relative; padding-left: 38px; }
+.foobar-guide .settings-guide-copy ol > li::before { counter-increment: guide-step; content: counter(guide-step); position: absolute; left: 0; top: -.12em; width: 24px; color: var(--appearance-play, #4bc173); font-size: 1.2em; font-weight: 300; text-align: center; }
+.foobar-guide .settings-guide-copy ul > li::before { content: ""; position: absolute; left: 9px; top: .72em; width: 7px; height: 1.5px; background: var(--foobar-quiet); }
+.foobar-guide code { padding: .12em .42em; border-radius: 4px; background: var(--foobar-rule); font-size: .88em; overflow-wrap: anywhere; }
+.foobar-guide__files { margin: 0; padding: 0; list-style: none; }
+.foobar-guide__files > li + li { border-top: 1px solid var(--foobar-rule); }
+/* A reference file's row: its title is the shared text link; the row itself is no control. */
+.foobar-guide-file { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 12px 0; font-weight: 650; }
+.foobar-guide-file small { display: block; margin-top: 2px; color: var(--foobar-quiet); font-size: .82rem; font-weight: 400; }
+.foobar-guide-file > code { font-weight: 400; }
+.foobar-guide-file__icon { width: 18px; height: 18px; color: var(--foobar-quiet); }
+.foobar-guide-reader pre { margin: 0; padding: 16px 18px; border-left: 2px solid var(--foobar-rule); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .84rem; line-height: 1.6; }
+.foobar-guide-reader pre code { padding: 0; background: none; font-size: inherit; }
+@media (max-width: 700px) {
+  .foobar-file { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .foobar-file :is(.foobar-note, .foobar-file__actions) { grid-column: 1; }
+  .foobar-file + .foobar-file { margin-top: 14px; }
+  .foobar-guide-file { grid-template-columns: 20px minmax(0, 1fr); }
+  .foobar-guide-file > code { grid-column: 2; justify-self: start; }
+}
 .settings-foobar-format-menu { box-sizing: border-box; width: min(280px, calc(100vw - 16px)); display: flex; flex-direction: column; }
 /* The placed menu's max-height bounds the list; the list scrolls, not the anchored menu. */
 .settings-foobar-format-menu > .trigger-anchor-scroll { min-height: 0; max-height: none; }

@@ -107,19 +107,28 @@ function canChangeTrackPreference(identity) {
   return canManagePreferences('track') && Boolean(identity && trackPreferenceTarget(identity));
 }
 
-function buildLoveButtonHtml({ identity, tier = 'off', differs = '', className = '' }) {
+// `foobarTaste`: a love foobar2000 no longer has is said on hover; the song stays loved here.
+function buildLoveButtonHtml({ identity, tier = 'off', differs = '', className = '', foobarTaste = null }) {
   const classes = ['love-button', className].filter(Boolean).join(' ');
   if (!canChangeTrackPreference(identity)) {
     const label = { loved: 'Loved', obsessed: 'Obsessed' }[tier];
     return label ? `<span class="${classes}" role="img" aria-label="${label}" data-love-tier="${tier}">${LOVE_ICON_SVG}</span>` : '';
   }
-  const label = differs ? `${loveDifferenceNote(tier, differs)} ${LOVE_LABELS[tier]}` : LOVE_LABELS[tier];
+  const note = [differs ? loveDifferenceNote(tier, differs) : '', foobarTaste?.love_removed
+    ? 'foobar2000 no longer has this song as loved. Album Haven keeps your love.' : ''].filter(Boolean).join(' ');
+  const label = [note, LOVE_LABELS[tier]].filter(Boolean).join(' ');
   const mark = differs ? ` data-love-differs="${escapeHtml(differs)}"` : ` title="${label}"`;
   return `<button class="${classes}" type="button" data-love-track="${escapeHtml(identity)}" data-love-tier="${tier}"${mark} aria-label="${label}">${LOVE_ICON_SVG}</button>`;
 }
 
-function buildTrackRatingHtml({ identity, value = 0, title = '' }) {
+// `foobarTaste`: what foobar2000 holds where it differs from the song's own rating or love, said on hover.
+function buildTrackRatingHtml({ identity, value = 0, title = '', foobarTaste = null }) {
+  const differs = [
+    foobarTaste?.rating ? `rates this song ${foobarTaste.rating} out of 5` : '',
+    foobarTaste?.loved ? 'has it as loved' : '',
+  ].filter(Boolean).join(' and ');
   return buildGalleryRatingHtml({
+    note: differs ? `foobar2000 ${differs}. Album Haven keeps what you set here.` : '',
     value,
     maximum: 5,
     label: 'Song rating',
@@ -309,7 +318,12 @@ function buildAlbumRatingHtml(album, { className = '' } = {}) {
   const value = getAlbumCardRating(album) || 0;
   const albumKey = albumRatingKey(album);
   const interactive = Boolean(albumKey) && canManagePreferences('album');
+  // A rating set or cleared here stays; a different rating in the files' tags is only said on hover.
+  const tagRating = Number(album?.tag_album_rating);
+  const tagDiffers = album?.album_preference && 'rating' in album.album_preference
+    && Number.isInteger(tagRating) && tagRating >= 1 && tagRating <= 10 && tagRating !== value;
   return buildGalleryRatingHtml({
+    note: tagDiffers ? `The files' tags rate this album ${tagRating} out of 10. Album Haven keeps what you set here.` : '',
     value,
     maximum: 10,
     label: interactive ? 'Album rating' : value ? `Album rating ${value}/10` : 'Album unrated',

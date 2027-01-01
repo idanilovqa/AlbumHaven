@@ -5636,7 +5636,8 @@ test('row measurement waits to restore its anchor until the pointer-deferred ren
       tracks: [],
     });
 
-    assert.match(markup, new RegExp(`<div class="rating-row" data-rating-value="${rating}" data-rating-maximum="10">`));
+    // The app's rating shows; the different rating in the files' tags is only said on hover.
+    assert.match(markup, new RegExp(`<div class="rating-row" data-rating-value="${rating}" data-rating-maximum="10" title="The files' tags rate this album 9 out of 10\\. Album Haven keeps what you set here\\.">`));
     assert.match(
       markup,
       new RegExp(`<div class="stars" role="img" aria-label="Album rating ${rating}/10">`),

@@ -98,6 +98,16 @@ def test_server_folder_picker_is_offered_only_with_configured_browse_bases(monke
     assert policy_asgi.can_browse_server_folders(request) is False
 
 
+@pytest.mark.parametrize('manage',[True,False])
+def test_foobar_source_says_whether_the_account_may_change_it(monkeypatch,tmp_path,manage):
+    from music_app.routes import api_wave_b_asgi_routes as foobar
+    request,_effects,actor=context(monkeypatch,tmp_path,grants=['integration.foobar.manage'] if manage else [])
+    monkeypatch.setattr(foobar,'allowed_actions_for_request',policy_asgi.allowed_actions_for_request)
+    monkeypatch.setattr(foobar.foobar_import,'source_status',lambda _config,_account:{'phase':'not_chosen'})
+    code,body=invoke(foobar._foobar_source_response,request,scope=actor)
+    assert code==200 and body['can_manage'] is manage
+
+
 @pytest.mark.parametrize('grants',[[],['library.filesystem.browse'],['library.paths.read']])
 def test_picker_requires_both_browse_and_path_disclosure_grants(monkeypatch,tmp_path,grants):
     request,_effects,_actor=context(monkeypatch,tmp_path,grants=grants)

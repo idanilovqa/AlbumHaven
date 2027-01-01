@@ -1,12 +1,10 @@
 'use strict';
-// What the app's log and its database connections say of the time a slow measure took: read after the case only.
+// What the app's log and its database connections say of the time a slow measure took: read after the
+// case, the log once its start has ended.
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
 const test = require('node:test');
 
-const helper = import('../e2e/helpers/slowMeasureServer.js');
+const { slowMeasuresInAppLog } = require('../../scripts/ci/slow-measure-app-log.cjs');
 // The app stamps its log in the machine's own time zone.
 const began = new Date(2027, 0, 1, 1, 36, 54, 500).getTime();
 const stamp = (afterMs) => {
@@ -24,60 +22,58 @@ const LOG = [
   '',
 ].join('\r\n');
 
-test('a stretch gets its slowest request, its slow leases, and each connection placed against that request\'s start', async () => {
-  const { serverDuring } = await helper;
-  const stretch = { fromMs: began, toMs: began + 911 };
-  assert.deepEqual(serverDuring({ log: LOG, connections: [began - 9000, began + 180, began + 400] }, stretch), {
+const measured = (entry) => `[slow-measure] ${JSON.stringify({ metricId: 'a.b', startedAt: began, lookedOverMs: 911, ...entry })}\n`;
+
+test('a stretch gets its slowest request, its slow leases, and each connection placed against that request\'s start', () => {
+  const found = {
+    metricId: 'a.b',
     slowestRequest: { what: 'View data request completed', serverMs: 129.5, beganAfterStartMs: 122.5 },
     slowLeases: [{ workload: 'browse', waitMs: 612, endedAfterStartMs: 300 }],
-    connectionsOpened: [
-      { afterStartMs: 180, afterSlowestRequestBeganMs: 57.5 }, { afterStartMs: 400, afterSlowestRequestBeganMs: 277.5 },
-    ],
-  });
-  // One opened shortly before the stretch is named too, and stands before the request.
-  assert.deepEqual(serverDuring({ log: LOG, connections: [began - 300] }, stretch).connectionsOpened, [
-    { afterStartMs: -300, afterSlowestRequestBeganMs: -422.5 },
+  };
+  assert.deepEqual(slowMeasuresInAppLog(measured({ connectionsOpened: [-300, 180] }) + LOG), [
+    { ...found, connectionsAfterSlowestRequestBeganMs: [-422.5, 57.5] },
   ]);
-  // A stretch in which the app finished nothing says so, and no searched name is ever in the record.
-  assert.deepEqual(serverDuring({ log: LOG, connections: [] }, { fromMs: began + 1000, toMs: began + 1100 }), {
-    slowestRequest: null, slowLeases: [], connectionsOpened: [],
-  });
-  assert.doesNotMatch(JSON.stringify(serverDuring({ log: LOG, connections: [] }, stretch)), /searched/u);
+  // Where Playwright starts the app, its lines carry a name first; the two streams come one after the other.
+  assert.deepEqual(slowMeasuresInAppLog(LOG.replace(/^(?=\d)/gmu, '[WebServer] ') + measured({})), [found]);
+  // A stretch in which the app finished nothing says so, and no searched name is ever in an entry.
+  assert.deepEqual(slowMeasuresInAppLog(measured({ startedAt: began + 1000, lookedOverMs: 100, connectionsOpened: [5] }) + LOG), [
+    { metricId: 'a.b', slowestRequest: null, slowLeases: [] },
+  ]);
+  assert.doesNotMatch(JSON.stringify(slowMeasuresInAppLog(measured({}) + LOG)), /searched|borrower|view-data/u);
 });
 
-test('without the runner\'s copy of the log nothing is asked, and a failed read names no address', async (t) => {
-  const { readServerRecord, serverDuring } = await helper;
-  assert.equal(await readServerRecord({ logPath: '', readConnections: () => assert.fail('asked') }), null);
-  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'slow-measure-'));
-  t.after(() => fs.rmSync(folder, { recursive: true }));
-  const logPath = path.join(folder, 'app.log');
-  const refused = async () => { throw Object.assign(new Error('Command failed: postgresql://someone:secret@127.0.0.1/db'), { code: 1 }); };
-  assert.deepEqual(await readServerRecord({ logPath, readConnections: refused }), {
-    log: null, logUnavailable: 'ENOENT', connections: null, connectionsUnavailable: 1,
-  });
-  fs.writeFileSync(logPath, LOG);
-  const record = await readServerRecord({ logPath, readConnections: async () => [began + 180] });
-  assert.equal(record.log, LOG);
-  assert.equal(serverDuring(record, { fromMs: began, toMs: began + 911 }).connectionsOpened.length, 1);
-  assert.deepEqual(serverDuring({ log: null, logUnavailable: 'ENOENT', connections: null, connectionsUnavailable: 1 }, { fromMs: 0, toMs: 1 }), {
-    logUnavailable: 'ENOENT', connectionsUnavailable: 1,
-  });
+test('output without a slow measure, with one whose stretch is unknown, or with a cut line gives no entry', () => {
+  assert.deepEqual(slowMeasuresInAppLog(LOG), []);
+  assert.deepEqual(slowMeasuresInAppLog(`[slow-measure] {"metricId":"a.b","placedBy":null}\n[slow-measure] {"metricId":}\n${LOG}`), []);
 });
 
-test('the line carries the server\'s part, read after the case and only when a measure was slow', async () => {
+test('without an isolated database nothing is asked, and a failed read names no address', async () => {
+  const { connectionsAround, readConnectionStarts } = await import('../e2e/helpers/slowMeasureServer.js');
+  const stretch = { startedAt: began, lastedMs: 911 };
+  const none = await readConnectionStarts({ databaseUrl: '', ask: () => assert.fail('asked') });
+  assert.deepEqual(connectionsAround(none, stretch), {});
+  const refused = async () => { throw Object.assign(new Error('Command failed: postgresql://someone@127.0.0.1/db'), { code: 1 }); };
+  assert.deepEqual(connectionsAround(await readConnectionStarts({ databaseUrl: 'x', ask: refused }), stretch), { connectionsUnavailable: 1 });
+  const read = await readConnectionStarts({ databaseUrl: 'x', ask: async () => [began - 9000, began - 300, began + 180, began + 912] });
+  assert.deepEqual(connectionsAround(read, stretch), { connectionsOpened: [-300, 180] });
+});
+
+test('the line carries when its stretch began and the connections around it, asked only when a measure was slow', async () => {
   const { noteTimingCheckpoint, resetClockDisturbances, writeSlowMeasures } = await import('../e2e/helpers/interactionDisturbance.js');
   resetClockDisturbances();
   let reads = 0;
-  const readServer = async () => { reads += 1; return { log: '', connections: [Date.now() - 100] }; };
+  const readConnections = async () => { reads += 1; return { starts: [Date.now() - 100] }; };
   const page = { evaluate: async () => ({ now: 1e6, longTasks: [] }) };
   noteTimingCheckpoint('open', 200);
   const row = { metricId: 'a.b', key: 'open', actual: 200, hardCeiling: 900, units: 'ms' };
-  assert.deepEqual(await writeSlowMeasures(page, [{ ...row, targetMaximum: 300 }], () => {}, readServer), []);
+  assert.deepEqual(await writeSlowMeasures(page, [{ ...row, targetMaximum: 300 }], () => {}, readConnections), []);
   assert.equal(reads, 0);
-  const [entry] = await writeSlowMeasures(page, [{ ...row, targetMaximum: 100 }], () => {}, readServer);
+  const written = [];
+  const [entry] = await writeSlowMeasures(page, [{ ...row, targetMaximum: 100 }], (line) => written.push(line), readConnections);
   assert.equal(reads, 1);
-  assert.equal(entry.slowestRequest, null);
-  assert.equal(entry.connectionsOpened.length, 1);
-  assert.ok(Math.abs(entry.connectionsOpened[0].afterStartMs - 100) < 60, JSON.stringify(entry));
+  assert.ok(Math.abs(Date.now() - 200 - entry.startedAt) < 60, JSON.stringify(entry));
+  assert.ok(Math.abs(entry.connectionsOpened[0] - 100) < 60, JSON.stringify(entry));
+  // The runner's reader takes the line as it is written.
+  assert.equal(slowMeasuresInAppLog(written.join('\n')).length, 1);
   resetClockDisturbances();
 });

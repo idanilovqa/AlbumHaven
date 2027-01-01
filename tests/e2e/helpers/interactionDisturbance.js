@@ -6,7 +6,7 @@ import { performance } from 'node:perf_hooks';
 
 import { endedClocksSoFar } from './clockScope.js';
 import { PAGE_LONG_TASK_RECORD_SIZE, readPageTimings } from './pageTimings.js';
-import { readServerRecord, serverDuring } from './slowMeasureServer.js';
+import { connectionsAround, readConnectionStarts } from './slowMeasureServer.js';
 
 // Listens for the page's long main-thread tasks (50 ms and longer). Call it before the interaction's own start.
 export async function startMainThreadTaskWatch(page) {
@@ -264,11 +264,11 @@ function pageDuring(seen, { startedAtMs, endedAtMs }) {
 
 // One line, in the log and in the report, for each judged time of a case that is over its target, whether or not it is
 // within its limit. `rows` are the report's own. It judges nothing, and within the targets it does not touch the page.
-export async function writeSlowMeasures(page, rows, log = console.log, readServer = readServerRecord) {
+export async function writeSlowMeasures(page, rows, log = console.log, readConnections = readConnectionStarts) {
   const slow = rows.filter((row) => row.units === 'ms' && row.actual > row.targetMaximum);
   if (!slow.length) return [];
   const seen = await readKeptLongTasks(page);
-  const server = await readServer();
+  const connections = await readConnections();
   const sinceEpochMs = Date.now() - performance.now();
   disturbances.slowMeasures = slow.map((row) => {
     const { startedAtMs, endedAtMs, placedBy } = placeOfRow(row);
@@ -280,7 +280,9 @@ export async function writeSlowMeasures(page, rows, log = console.log, readServe
         ...pageDuring(seen, { startedAtMs, endedAtMs }),
         ...currentWatch?.during({ startedAtMs, endedAtMs }),
         ...(currentWatch ? { busyPercentOfCase: currentWatch.busyPercentOfCase() } : {}),
-        ...(server ? serverDuring(server, { fromMs: startedAtMs + sinceEpochMs, toMs: endedAtMs + sinceEpochMs }) : {}),
+        // The runner looks up the app's log for this stretch once the start has ended (slow-measure-app-log.cjs).
+        startedAt: round(startedAtMs + sinceEpochMs),
+        ...connectionsAround(connections, { startedAt: startedAtMs + sinceEpochMs, lastedMs: endedAtMs - startedAtMs }),
       } : {}),
     };
   });

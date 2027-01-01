@@ -22,6 +22,7 @@ const {
 const { resolveTimingBudget } = require('./performance-times-contract.cjs');
 const { describeQuarantine, listRegisteredCases } = require('./ci/performance-quarantine.cjs');
 const { appStartWitness } = require('./ci/app-start-witness.cjs');
+const { slowMeasuresInAppLog } = require('./ci/slow-measure-app-log.cjs');
 const sharedAppBatch = require('./performance-shared-app-batch.cjs');
 const { UNTRUSTED_CI_RUN, isTrustedCiRun } = require('./ci/performance-ci-trust.cjs');
 const { hardCeilingFailures } = require('./ci/flake-report.cjs');
@@ -2526,6 +2527,7 @@ function runPerformanceAttempt(
     fs.mkdirSync(artifactDir, { recursive: true });
     fs.writeFileSync(path.join(artifactDir, 'app-start-witness.json'), `${JSON.stringify({ starts: appStartWitness(combinedOutput) }, null, 1)}\n`);
   }
+  for (const entry of slowMeasuresInAppLog(combinedOutput)) console.log(`[slow-measure-app] ${JSON.stringify(entry)}`);
   assertNoLiveCoverProviderDomains(combinedOutput, verificationGroup?.label);
   const structuredLastRun = readPlaywrightLastRun(lastRunPath);
   const structuredJsonReport = jsonReport && artifactDir
@@ -2712,10 +2714,11 @@ function buildSyntheticFixtureIsolationEnv(target) {
   };
 }
 
-// The search target during a scan takes the ends of the scan's steps from the copy of the app's log.
+// The search target during a scan takes the ends of the scan's steps from the same copy of the app's log.
 const readsScanLog = (target) => target.kind === 'scan' || target.aliasNames?.[0] === 'search-during-scan';
 
 function buildScanStatusSamplesEnv(target, scanAppPort, attemptNumber) {
+  if (!readsScanLog(target)) return {};
   const targetLabel = String(target.aliasNames?.[0] || 'scan')
     .replace(/[^a-z0-9-]+/gi, '-')
     .replace(/^-+|-+$/g, '')
@@ -2726,25 +2729,23 @@ function buildScanStatusSamplesEnv(target, scanAppPort, attemptNumber) {
     `${targetLabel}-port-${scanAppPort}-attempt-${attemptNumber}-${crypto.randomUUID()}.jsonl`,
   );
   fs.rmSync(samplesPath, { force: true });
-  // The managed app's own log, copied as it runs (read-only): a case can read what a scan logged, and a measure over
-  // its target what the app did meanwhile.
+  // The managed scan app's own log, copied as it runs, so a case can read what the scan logged (read-only).
   const appLogPath = samplesPath.replace(/\.jsonl$/u, '.app.log');
   fs.rmSync(appLogPath, { force: true });
-  return {
-    ...(readsScanLog(target) ? { ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH: samplesPath } : {}),
-    ALBUM_HAVEN_SCAN_APP_LOG_PATH: appLogPath,
-  };
+  return { ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH: samplesPath, ALBUM_HAVEN_SCAN_APP_LOG_PATH: appLogPath };
 }
 
 function cleanupManagedScanStatusSamples(samplesEnv) {
+  const samplesPath = samplesEnv?.ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH;
+  if (!samplesPath) return;
   const managedRoot = path.resolve(SCAN_STATUS_SAMPLES_ROOT);
-  for (const file of [samplesEnv?.ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH, samplesEnv?.ALBUM_HAVEN_SCAN_APP_LOG_PATH]) {
-    if (!file) continue;
-    const resolved = path.resolve(file);
-    const relativePath = path.relative(managedRoot, resolved);
-    if (!relativePath || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) continue;
-    fs.rmSync(resolved, { force: true });
+  const resolvedSamplesPath = path.resolve(samplesPath);
+  const relativePath = path.relative(managedRoot, resolvedSamplesPath);
+  if (!relativePath || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) {
+    return;
   }
+  fs.rmSync(resolvedSamplesPath, { force: true });
+  if (samplesEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH) fs.rmSync(path.resolve(samplesEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH), { force: true });
 }
 
 function runSinglePerformanceAttempt(target, options, verificationGroup, attemptNumber, targetPorts) {

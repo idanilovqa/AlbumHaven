@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime, timezone
@@ -36,6 +37,10 @@ SYNC_SECONDS = 60
 # foobar2000 saves in bursts: a source is read once it has been quiet this long.
 QUIET_SECONDS = 20
 BUSY_RETRY_SECONDS = 30
+# A run that reads looks this often whether the account cancelled it or chose something else meanwhile.
+CHOICE_CHECK_SECONDS = 1.0
+# A removal takes the records away this many at a time, and says how far it is after each part.
+REMOVE_BATCH = 5000
 # The list of songs not found shows this many, the most played first.
 MISSING_LIMIT = 2000
 # Last.fm accepts a scrobble up to two weeks after the play.
@@ -65,6 +70,27 @@ class _AddedFileUnreadable(FoobarFormatError):
     def __init__(self, role: str, error: Exception) -> None:
         super().__init__(str(error) if isinstance(error, FoobarFormatError) else "")
         self.role = role
+
+
+class _ChoiceChanged(Exception):
+    """The account cancelled the read or chose something else while a run worked on it: the run ends there and
+    what it read is dropped, so what was asked for next does not wait for a read nobody wants."""
+
+
+def _watch_choice(connection: Any, source: dict[str, Any]) -> Callable[[], None]:
+    """A check a run calls between the parts of its work: it ends the run once the source's row is no longer what
+    the run began with. The row is read by its key, at most every CHOICE_CHECK_SECONDS."""
+    looked = [time.monotonic()]
+
+    def check() -> None:
+        if time.monotonic() - looked[0] < CHOICE_CHECK_SECONDS:
+            return
+        looked[0] = time.monotonic()
+        current = store.load_source(connection, source["account_id"])
+        if current is None or any(current[name] != source[name] for name in _CHOICE):
+            raise _ChoiceChanged
+
+    return check
 
 
 def choose_source(config: Any, account_id: int, library_id: int, zone: str, *, database: str = "", statistics: str = "",
@@ -105,13 +131,15 @@ def choose_source(config: Any, account_id: int, library_id: int, zone: str, *, d
     with leased_connection(database_url(config), workload=DATABASE_WORKLOAD) as connection:
         source = store.load_source(connection, account_id)
         if source and source["phase"] == REMOVING:
-            raise FoobarSourceError("The earlier import is still being removed.")
+            raise FoobarSourceError("The foobar2000 history is still being removed.")
         if source and source["imported_at"]:
-            if any(kind in fields and source[kind] for _role, kind, *_ in _INPUTS):
-                # Removing takes back what the import wrote; replacing it here would leave that behind unowned.
-                for role in sent:
-                    clear_uploads(folder, role)
-                raise FoobarSourceError("Remove the current import before choosing another file in its place.")
+            # A file chosen in place of one the import read is read in its turn. What was imported stays: a read
+            # only ever adds to it.
+            for _role, kind, _location, _uploaded, stamp in _INPUTS:
+                if kind in fields and source[kind]:
+                    fields[stamp] = ""
+            if source["phase"] == "failed":
+                fields |= {"phase": "reading", "last_error": None}
             store.save_source(connection, account_id, **fields)
         else:
             store.replace_source(connection, account_id, library_id, zone, **fields)
@@ -175,9 +203,34 @@ def _writable(source: dict[str, Any]) -> bool:
 
 
 def remove_source(config: Any, account_id: int) -> None:
-    """Has the worker undo the import: what it wrote on songs that nobody changed since is taken back, and its
-    rows go."""
+    """Has the worker remove the foobar2000 history from the library: its plays leave the counts, what it wrote on
+    songs that nobody changed since is removed, and its rows go, the chosen files with them."""
     change_source(config, account_id, phase=REMOVING, sync_enabled=False, write_back_enabled=False)
+
+
+def disconnect_source(config: Any, account_id: int) -> None:
+    """Forgets where foobar2000's files are and stops following them. Everything imported from them stays: plays,
+    ratings and loved songs. A source that was never imported holds nothing of the account's, so it goes whole."""
+    from music_app.services.postgres_connections import leased_connection
+    from music_app.worker import DATABASE_WORKLOAD, database_url, enqueue
+
+    with leased_connection(database_url(config), workload=DATABASE_WORKLOAD) as connection:
+        source = store.load_source(connection, account_id)
+        if source is None or source["phase"] == REMOVING:
+            return
+        if source["imported_at"] is None:
+            store.save_source(connection, account_id, phase=REMOVING, sync_enabled=False, write_back_enabled=False)
+        else:
+            store.save_source(
+                connection, account_id, sync_enabled=False, write_back_enabled=False, last_error=None,
+                # A run settles what a failed read left undone, and says so on the page meanwhile.
+                phase="reading" if source["phase"] == "failed" else source["phase"],
+                **{name: value for _role, kind, location, uploaded, stamp in _INPUTS
+                   for name, value in ((kind, None), (location, None), (uploaded, False), (stamp, ""))})
+        connection.commit()
+    if source["imported_at"] is not None:
+        clear_uploads(upload_folder(database_url(config), account_id))
+    enqueue(config, SYNC_JOB_KIND, dedupe_key=str(account_id), payload={"account_id": account_id})
 
 
 def compare_with_lastfm(connection: Any, account_id: int) -> None:
@@ -204,6 +257,9 @@ def run_sync_job(context) -> None:
             delay = _run(context, connection, source) or delay
         except JobStopped:
             raise
+        except _ChoiceChanged:
+            connection.rollback()
+            delay = 1
         except FoobarBusyError:
             connection.rollback()
             delay = BUSY_RETRY_SECONDS
@@ -249,8 +305,17 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
 
     account_id, library_id = source["account_id"], source["library_id"]
     if source["phase"] == REMOVING:
+        # The page follows these steps as it follows a read's.
+        context.show(step="removing_taste")
         foobar_taste.undo(connection, account_id)
+        context.show(step="removing_lastfm")
         _rematch_lastfm(connection, account_id, library_id, store.unsettle_lastfm_plays(connection, account_id))
+        total, done = store.count_records(connection, account_id), 0
+        context.show(step="removing_plays", processed=done, total=total)
+        while removed := store.delete_records(connection, account_id, REMOVE_BATCH):
+            done += removed
+            context.show(step="removing_plays", processed=done, total=total)
+            context.checkpoint()
         store.delete_source(connection, account_id)
         connection.commit()
         clear_uploads(upload_folder(database_url(context.config), account_id))
@@ -277,6 +342,12 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
     # Saved at the end, so the account's own choice never waits for the run and is never written over by it.
     changes: dict[str, object] = {}
     new_file = False
+    still_chosen = _watch_choice(connection, source)
+
+    def show(step: str, done: int, total: int) -> None:
+        context.show(step=step, processed=done, total=total)
+        still_chosen()
+
     for role, kind, file, seen, stamp in files:
         context.show(step=role)
         try:
@@ -285,7 +356,7 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
             changes[stamp] = f"{seen}#{content}"
             if content and content == source[stamp].rpartition("#")[2]:
                 continue
-            read = _read(source, kind, file, lambda done, total: context.show(step=role, processed=done, total=total))
+            read = _read(source, kind, file, lambda done, total: show(role, done, total))
         except (FoobarFormatError, OSError) as error:
             if _reads_on_without(source, role, stamp):
                 continue
@@ -293,6 +364,7 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
                 raise _AddedFileUnreadable(role, error) from error
             raise
         new_file = new_file or not source[stamp]
+        still_chosen()
         correction = find_hour_correction(read.songs, ZoneInfo(source["zone"]))
         context.show(step=role, saving=len(read.songs))
         ids, before = _store_records(connection, source, role, read, correction, changed_records)
@@ -306,14 +378,15 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
     if read_now:
         changes["read_at"] = datetime.now(timezone.utc)
         stored_records = changed_records = list(dict.fromkeys(changed_records))
+        still_chosen()
         context.show(step="matching", total=len(stored_records))
-        _match_records(connection, source, new_file,
-                       lambda done, total: context.show(step="matching", processed=done, total=total))
+        _match_records(connection, source, new_file, lambda done, total: show("matching", done, total))
         if first:
             changed_records = None
     changed_tracks = None if changed_records is None else store.matched_track_ids(
         connection, account_id, changed_records) if changed_records else []
     if read_now:
+        still_chosen()
         context.show(step="comparing")
         if first:
             counted_at, matched_at = store.lastfm_counted(connection, account_id)

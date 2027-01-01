@@ -1,7 +1,8 @@
 /* Shared current-web Button primitive for dynamic surfaces. */
 (function (scope) {
   'use strict';
-  const variants = new Set(['primary', 'secondary', 'icon']);
+  // destructive: filled red, for an action that removes something (its look is .ui-button--destructive).
+  const variants = new Set(['primary', 'secondary', 'destructive', 'icon']);
   const sizes = new Set(['medium', 'small']);
   const types = new Set(['button', 'submit', 'reset']);
   const actionButtonShapes = new Set(['default', 'round']);

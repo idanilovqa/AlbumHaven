@@ -774,9 +774,12 @@ async def utilities_foobar_source_sync(request: Request) -> JSONResponse:
 
 @router.post("/utilities/integrations/foobar/source/remove")
 async def utilities_foobar_source_remove(request: Request) -> JSONResponse:
-    """Undoes the import as a whole: its plays, and the ratings and loves it wrote that nobody changed since."""
+    """Removes the foobar2000 history from the library: its plays, and the ratings and loves it wrote that nobody
+    changed since. With `connection_only`, forgets the chosen files instead and keeps everything imported."""
     scope = await history_scope_for_request(request)
-    await run_in_threadpool(foobar_import.remove_source, _app_config(request), scope.account_id)
+    payload = await _json_payload(request) or {}
+    remove = foobar_import.disconnect_source if payload.get("connection_only") is True else foobar_import.remove_source
+    await run_in_threadpool(remove, _app_config(request), scope.account_id)
     return await _foobar_source_response(request, scope)
 
 

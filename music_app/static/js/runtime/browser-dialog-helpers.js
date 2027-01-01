@@ -25,15 +25,27 @@ function showAppFormDialog(options = {}) {
   const owner = { promise, anchor }; activeAppFormDialog = owner;
   let submitEnabled = options.submitEnabled !== false, submitting = false;
   const syncSubmit = () => { if (activeAppFormDialog === owner) submit.disabled = submitting || !submitEnabled; };
+  const headerSlots = () => title.parentElement?.querySelectorAll?.('[data-app-form-header-slot]') || [];
   const controls = { setSubmitEnabled(value) {
     if (activeAppFormDialog !== owner) return;
     submitEnabled = Boolean(value); syncSubmit();
+  },
+  // A dialog that shows another view in place (a guide opening one of its files) names that view in its own title
+  // row and puts the view's actions there: `leadingHtml` before the title, `trailingHtml` between it and the X.
+  // The dialog never grows a second header. Without arguments the title row is as the dialog opened.
+  setHeader(header = {}) {
+    if (activeAppFormDialog !== owner) return;
+    headerSlots().forEach(node => node.remove());
+    title.textContent = header.title || options.title || 'Settings';
+    if (header.leadingHtml) title.insertAdjacentHTML('beforebegin', `<span data-app-form-header-slot="leading">${header.leadingHtml}</span>`);
+    if (header.trailingHtml) title.insertAdjacentHTML('afterend', `<span data-app-form-header-slot="trailing">${header.trailingHtml}</span>`);
   } };
   const finish = value => {
     if (activeAppFormDialog !== owner) return;
     listeners.forEach(([node, name, handler]) => node.removeEventListener(name, handler));
     positionObserver?.disconnect();
     options.onClose?.(content);
+    headerSlots().forEach(node => node.remove());
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
     modal.classList?.remove('app-form-reading'); submit.hidden = false;
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
@@ -105,7 +117,9 @@ function showAppFormDialog(options = {}) {
   listen(modal, 'keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(null); return; }
     if (event.key !== 'Tab') return;
-    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
+    const headerButtons = [...headerSlots()].flatMap(slot => [...slot.querySelectorAll('button')]);
+    const leading = headerButtons.filter(button => button.closest('[data-app-form-header-slot="leading"]'));
+    const controls = [...leading, ...headerButtons.filter(button => !leading.includes(button)), get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }

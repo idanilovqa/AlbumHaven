@@ -1498,6 +1498,23 @@
       "rollback": "Revert the track-table pinch module, its bundle line, its CSS zoom rule and the trackTableScalePercent preference; track tables return to one fixed size. The saved preference stays in the account row and is ignored."
     },
     {
+      "id": "js:runtime/album-track-table.js#<top-level>",
+      "action": "HoverNote: a pointer entering an element with data-hover-note reads that element's box once and places the page's one note beside it; entering anything else, or leaving the window, hides it",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/album-track-table.js#<top-level>:event:pointerout",
+        "js:music_app/static/js/runtime/album-track-table.js#<top-level>:event:pointerover"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/album-track-table.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:runtime/album-track-table.js#TrackSelectionController.constructor",
       "action": "click/dblclick/keydown/pointercancel/pointerdown/pointermove/pointerup/scroll listeners installed by TrackSelectionController.constructor",
       "entrypoints": [

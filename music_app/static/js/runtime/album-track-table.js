@@ -207,8 +207,51 @@ function buildTrackPlaysHtml(stats) {
     if (Number(sources.uncertain)) lines.push(`${count(sources.uncertain)} matched by a looser time, counted once.`);
   }
   if (stats.estimated) lines.push('Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with.');
-  const title = lines.length ? ` title="${escapeHtml(lines.join('\n'))}"` : '';
-  return `<span class="album-track-table__plays"${title}>${stats.estimated ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
+  const note = lines.length ? ` data-hover-note="${escapeHtml(lines.join('\n'))}"` : '';
+  return `<span class="album-track-table__plays"${note}>${stats.estimated ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
+}
+
+// HoverNote: the app's own note for a hovered value, in place of the browser's title tooltip. An element names its
+// lines in data-hover-note, one per line; the page's one bubble shows each on a line of its own beside the element.
+// The bubble belongs to the page, not to the element, so a row that clips its content cannot cut it.
+let hoverNoteAnchor = null;
+
+function showHoverNote(event) {
+  const anchor = event.target?.closest?.('[data-hover-note]') || null;
+  if (anchor === hoverNoteAnchor) return;
+  hoverNoteAnchor = anchor;
+  let note = document.getElementById('hover-note');
+  if (!anchor) {
+    if (note) note.hidden = true;
+    return;
+  }
+  if (!note) {
+    note = document.createElement('div');
+    note.id = 'hover-note';
+    note.className = 'hover-note';
+    note.setAttribute('role', 'tooltip');
+    document.body.appendChild(note);
+  }
+  note.textContent = anchor.getAttribute('data-hover-note');
+  note.hidden = false;
+  const at = anchor.getBoundingClientRect();
+  const size = note.getBoundingClientRect();
+  const above = at.top - size.height - 8;
+  note.style.left = `${Math.max(8, Math.min(at.right - size.width, window.innerWidth - size.width - 8))}px`;
+  note.style.top = `${above >= 8 ? above : at.bottom + 8}px`;
+}
+
+// The pointer left the window: nothing is hovered any more.
+function hideHoverNote(event) {
+  if (event.relatedTarget || !hoverNoteAnchor) return;
+  hoverNoteAnchor = null;
+  const note = document.getElementById('hover-note');
+  if (note) note.hidden = true;
+}
+
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('pointerover', showHoverNote);
+  document.addEventListener('pointerout', hideHoverNote);
 }
 
 function matchesAlbumTrackSearch(query, ...values) {

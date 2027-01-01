@@ -3345,15 +3345,27 @@ function showAppFormDialog(options = {}) {
   const owner = { promise, anchor }; activeAppFormDialog = owner;
   let submitEnabled = options.submitEnabled !== false, submitting = false;
   const syncSubmit = () => { if (activeAppFormDialog === owner) submit.disabled = submitting || !submitEnabled; };
+  const headerSlots = () => title.parentElement?.querySelectorAll?.('[data-app-form-header-slot]') || [];
   const controls = { setSubmitEnabled(value) {
     if (activeAppFormDialog !== owner) return;
     submitEnabled = Boolean(value); syncSubmit();
+  },
+  // A dialog that shows another view in place (a guide opening one of its files) names that view in its own title
+  // row and puts the view's actions there: `leadingHtml` before the title, `trailingHtml` between it and the X.
+  // The dialog never grows a second header. Without arguments the title row is as the dialog opened.
+  setHeader(header = {}) {
+    if (activeAppFormDialog !== owner) return;
+    headerSlots().forEach(node => node.remove());
+    title.textContent = header.title || options.title || 'Settings';
+    if (header.leadingHtml) title.insertAdjacentHTML('beforebegin', `<span data-app-form-header-slot="leading">${header.leadingHtml}</span>`);
+    if (header.trailingHtml) title.insertAdjacentHTML('afterend', `<span data-app-form-header-slot="trailing">${header.trailingHtml}</span>`);
   } };
   const finish = value => {
     if (activeAppFormDialog !== owner) return;
     listeners.forEach(([node, name, handler]) => node.removeEventListener(name, handler));
     positionObserver?.disconnect();
     options.onClose?.(content);
+    headerSlots().forEach(node => node.remove());
     if (anchoredPanel) { clearTriggerAnchor(anchoredPanel); anchoredPanel.removeAttribute('style'); anchoredPanel.setAttribute('aria-modal', 'true'); modal.classList.remove('app-form-anchored'); }
     modal.classList?.remove('app-form-reading'); submit.hidden = false;
     modal.hidden = true; content.innerHTML = ''; activeAppFormDialog = null;
@@ -3425,7 +3437,9 @@ function showAppFormDialog(options = {}) {
   listen(modal, 'keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(null); return; }
     if (event.key !== 'Tab') return;
-    const controls = [get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
+    const headerButtons = [...headerSlots()].flatMap(slot => [...slot.querySelectorAll('button')]);
+    const leading = headerButtons.filter(button => button.closest('[data-app-form-header-slot="leading"]'));
+    const controls = [...leading, ...headerButtons.filter(button => !leading.includes(button)), get('close'), ...content.querySelectorAll('input, button, textarea, [tabindex="0"]'), cancel, submit].filter(node => node && !node.disabled && !node.hidden);
     const first = controls[0], last = controls[controls.length - 1];
     if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
     else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
@@ -34348,8 +34362,51 @@ function buildTrackPlaysHtml(stats) {
     if (Number(sources.uncertain)) lines.push(`${count(sources.uncertain)} matched by a looser time, counted once.`);
   }
   if (stats.estimated) lines.push('Estimated. Last.fm counts every song with this title as one, so its plays are divided by the albums you played them with.');
-  const title = lines.length ? ` title="${escapeHtml(lines.join('\n'))}"` : '';
-  return `<span class="album-track-table__plays"${title}>${stats.estimated ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
+  const note = lines.length ? ` data-hover-note="${escapeHtml(lines.join('\n'))}"` : '';
+  return `<span class="album-track-table__plays"${note}>${stats.estimated ? '~' : ''}${plays.toLocaleString('en-US')}</span>`;
+}
+
+// HoverNote: the app's own note for a hovered value, in place of the browser's title tooltip. An element names its
+// lines in data-hover-note, one per line; the page's one bubble shows each on a line of its own beside the element.
+// The bubble belongs to the page, not to the element, so a row that clips its content cannot cut it.
+let hoverNoteAnchor = null;
+
+function showHoverNote(event) {
+  const anchor = event.target?.closest?.('[data-hover-note]') || null;
+  if (anchor === hoverNoteAnchor) return;
+  hoverNoteAnchor = anchor;
+  let note = document.getElementById('hover-note');
+  if (!anchor) {
+    if (note) note.hidden = true;
+    return;
+  }
+  if (!note) {
+    note = document.createElement('div');
+    note.id = 'hover-note';
+    note.className = 'hover-note';
+    note.setAttribute('role', 'tooltip');
+    document.body.appendChild(note);
+  }
+  note.textContent = anchor.getAttribute('data-hover-note');
+  note.hidden = false;
+  const at = anchor.getBoundingClientRect();
+  const size = note.getBoundingClientRect();
+  const above = at.top - size.height - 8;
+  note.style.left = `${Math.max(8, Math.min(at.right - size.width, window.innerWidth - size.width - 8))}px`;
+  note.style.top = `${above >= 8 ? above : at.bottom + 8}px`;
+}
+
+// The pointer left the window: nothing is hovered any more.
+function hideHoverNote(event) {
+  if (event.relatedTarget || !hoverNoteAnchor) return;
+  hoverNoteAnchor = null;
+  const note = document.getElementById('hover-note');
+  if (note) note.hidden = true;
+}
+
+if (typeof document !== 'undefined' && document.addEventListener) {
+  document.addEventListener('pointerover', showHoverNote);
+  document.addEventListener('pointerout', hideHoverNote);
 }
 
 function matchesAlbumTrackSearch(query, ...values) {
@@ -41263,6 +41320,15 @@ const FOOBAR_STEPS = {
   database: 'Reading the database', statistics: 'Reading playback statistics', matching: 'Finding the songs in your library',
   comparing: 'Comparing plays with Last.fm and Album Haven', applying: 'Applying ratings and loved songs',
 };
+// A removal is followed step by step like a read.
+const FOOBAR_REMOVAL_STEPS = {
+  removing_taste: 'Removing ratings and loved songs foobar2000 set', removing_lastfm: 'Counting Last.fm plays again',
+  removing_plays: 'Removing foobar2000 plays',
+};
+const FOOBAR_REMOVE_HISTORY_MESSAGE = 'This removes every play imported from foobar2000 from your library: your play counts go down by them. '
+  + 'Ratings and loved songs the import set are removed too, except where you changed them since. The connection to the foobar2000 files is removed with them. '
+  + 'Your Last.fm and Album Haven plays stay, and foobar2000 itself and its files are not touched.';
+const FOOBAR_PATH_PLACEHOLDER ='Choose the file, or type its path or network share (\\\\server\\share\\…)';
 const FOOBAR_UPLOAD_PART_BYTES = 8 * 1024 * 1024;
 const FOOBAR_SAMPLE_BYTES = 1024;
 
@@ -41278,11 +41344,23 @@ function isFoobarReading(owner) {
     || (status.phase === 'preview' && status.imported);
 }
 
-// The files stay on the page from the choice to the import; one already imported can no longer be replaced.
+// The files stay on the page from the choice on. A path can be typed or pasted whenever the source may be managed,
+// from any computer: it is a path as the computer Album Haven runs on sees it, a network share included. A file
+// chosen in place of an imported one is read too; what was imported stays.
 function buildFoobarFilesPart(owner) {
   const status = owner.status;
   const draft = owner.draft || {};
-  const locked = owner.busy || status.can_manage !== true || status.phase === 'removing' || isFoobarReading(owner);
+  const acting = Boolean(owner.busy) || status.phase === 'removing';
+  const locked = status.can_manage !== true || status.phase === 'removing' || Boolean(owner.sending);
+  const connected = Boolean(status.database || status.statistics);
+  // Cancel and Discard end a source that is not imported; once it is, this only forgets where its files are.
+  const disconnect = status.imported && connected ? window.ButtonComponent.renderActionButton({
+    icon: 'delete', semantic: 'destructive', ariaLabel: 'Remove foobar connection', title: 'Removes foobar connection',
+    disabled: acting || status.can_manage !== true, attributes: { 'data-foobar-source-disconnect': '1' } }) : '';
+  // Shown with the history it removes, under the statistics file.
+  const removeHistory = status.imported ? `<div class="settings-integration-actions foobar-file__actions">${window.ButtonComponent.renderButton({
+    label: 'Remove foobar2000 history', icon: 'delete', variant: 'destructive', disabled: acting || status.can_manage !== true,
+    attributes: { 'data-foobar-source-remove': '1' } })}</div>` : '';
   const rows = Object.entries(FOOBAR_FILES).map(([role, file]) => {
     const held = status[role];
     const chosen = draft[role];
@@ -41291,15 +41369,15 @@ function buildFoobarFilesPart(owner) {
     const note = uploaded
       ? 'This file is not on the computer Album Haven runs on, so it is sent there and read once. To keep following it, type its full path on that computer.'
       : file.hint;
-    const disabled = locked || Boolean(status.imported && held);
     return `<div class="foobar-file" data-foobar-file="${role}">
       <label class="foobar-file__title" for="foobar-file-${role}">${file.title}</label>
       ${window.AlbumHavenPathInput.render({
-        value, ariaLabel: file.title, placeholder: 'Choose the file or type its path', disabled, canBrowse: true, browseLabel: file.browse,
+        value, ariaLabel: file.title, placeholder: FOOBAR_PATH_PLACEHOLDER, disabled: locked, canBrowse: true, browseLabel: file.browse,
         inputAttributes: { id: `foobar-file-${role}`, 'data-foobar-source-field': role }, browseAttributes: { 'data-foobar-source-browse': role },
+        trailingHtml: role === 'database' ? disconnect : '',
       })}
       <input type="file" hidden data-foobar-source-file="${role}"${file.accept ? ` accept="${file.accept}"` : ''}${file.multiple ? ' multiple' : ''}>
-      <p class="foobar-note">${escapeHtml(note)}</p></div>`;
+      <p class="foobar-note">${escapeHtml(note)}</p>${role === 'statistics' ? removeHistory : ''}</div>`;
   }).join('');
   const zone = draft.zone ?? status.zone ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || '');
   return `<section class="library-settings-section">${buildUtilitySectionHeading('Foobar2000')}
@@ -41315,12 +41393,14 @@ function buildFoobarProgress(owner) {
   const progress = status.progress || {};
   const roles = ['statistics', 'database'].filter(role => status[role]);
   const steps = owner.sending ? [['sending', `Sending ${owner.sending.name}`]]
-    : [...roles, 'matching', 'comparing', ...(status.imported ? ['applying'] : [])].map(key => [key, FOOBAR_STEPS[key]]);
+    : status.phase === 'removing' ? Object.entries(FOOBAR_REMOVAL_STEPS)
+      : [...roles, 'matching', 'comparing', ...(status.imported ? ['applying'] : [])].map(key => [key, FOOBAR_STEPS[key]]);
   const now = owner.sending ? 0 : steps.findIndex(([key]) => key === progress.step);
   const done = Number(owner.sending ? owner.sending.done : progress.processed) || 0;
   const total = Number(owner.sending ? owner.sending.total : progress.total) || 0;
   const megabytes = bytes => `${foobarCount(Math.round(bytes / 1048576))} MB`;
   const amount = owner.sending ? `${megabytes(done)} of ${megabytes(total)}`
+    : status.phase === 'removing' ? (total ? `${foobarCount(done)} of ${foobarCount(total)} records` : '')
     : progress.saving ? `Saving ${foobarCount(progress.saving)} songs`
       : done ? `${foobarCount(done)} of ${foobarCount(total)} records` : total ? `${foobarCount(total)} songs` : '';
   const share = done && total ? Math.min(100, Math.round(done / total * 100)) : null;
@@ -41329,7 +41409,7 @@ function buildFoobarProgress(owner) {
     return `<li class="foobar-step" data-step-state="${at}"${at === 'now' ? ' aria-current="step"' : ''}><span class="foobar-step__mark" aria-hidden="true"></span>
       <span>${escapeHtml(label)}</span>${at === 'now' && amount ? `<span class="foobar-step__amount">${escapeHtml(amount)}</span>` : ''}
       ${at === 'now' ? `<span class="foobar-bar" role="progressbar" aria-label="${escapeHtml(label)}"${share === null ? '' : ` aria-valuemin="0" aria-valuemax="100" aria-valuenow="${share}"`}><span${share === null ? ' data-unknown' : ` style="width:${share}%"`}></span></span>` : ''}</li>`;
-  }).join('')}</ol>${now < 0 ? '<p class="foobar-note">Waiting for its turn…</p>' : ''}`;
+  }).join('')}</ol>${now < 0 ? `<p class="foobar-note">${status.phase === 'removing' && progress.step ? 'Stopping the read that was running…' : 'Waiting for its turn…'}</p>` : ''}`;
 }
 
 // Each group adds up: the plays below their total, and the songs found and not found.
@@ -41337,7 +41417,7 @@ function buildFoobarNumbers(status) {
   const preview = status.preview || {};
   const row = (label, value, options = {}) => `<div class="foobar-number${options.total ? ' is-total' : ''}"><dt>${label}${options.note ? `<small>${options.note}</small>` : ''}</dt><dd>${options.action || ''}<span>${foobarCount(value)}</span></dd></div>`;
   const missing = Number(preview.songs) - Number(preview.matched);
-  const show = missing > 0 ? `<button type="button" class="foobar-show-missing" data-foobar-missing="1">See which${window.ButtonComponent.renderIconSvg('next', { className: 'action-button__icon' })}</button>` : '';
+  const show = missing > 0 ? `<span class="foobar-number__more">${window.ButtonComponent.renderButton({ label: 'See which', className: 'ui-text-link', attributes: { 'data-foobar-missing': '1' } })}</span>` : '';
   const shared = Number(preview.shared) || 0;
   const other = status.has_lastfm ? 'Last.fm or Album Haven has them too, so they are not added again'
     : 'Album Haven has them too. Your Last.fm history is not imported yet; when it is, plays both have are counted once';
@@ -41360,16 +41440,19 @@ function buildFoobarStatePart(owner) {
   const status = owner.status;
   const locked = Boolean(owner.busy) || status.can_manage !== true;
   const button = options => window.ButtonComponent.renderButton(options);
+  // Ends a source that is not imported yet. An imported one has its own two controls beside its files.
   const remove = (label, icon = 'close') => button({ label, icon, disabled: locked, attributes: { 'data-foobar-source-remove': '1' } });
   const wrap = (title, body) => `<section class="library-settings-section" data-foobar-source-state>${buildUtilitySectionHeading(title)}${body}</section>`;
   const actions = html => `<div class="settings-integration-actions">${html}</div>`;
-  if (status.phase === 'removing') return wrap('Removing', '<p data-foobar-source-status>Taking the import back…</p>');
+  if (status.phase === 'removing') {
+    return wrap('Removing', `<p data-foobar-source-status>Removing foobar history from the library…</p>${buildFoobarProgress(owner)}`);
+  }
   if (status.phase === 'failed' || status.error) {
-    return wrap('Not read', `<p class="foobar-error" role="alert" data-foobar-source-failure>${escapeHtml(status.error || 'foobar2000 could not be read.')}</p>${actions(status.imported ? remove('Remove import', 'delete') : remove('Start over', 'refresh'))}`);
+    return wrap('Not read', `<p class="foobar-error" role="alert" data-foobar-source-failure>${escapeHtml(status.error || 'foobar2000 could not be read.')}</p>${status.imported ? '' : actions(remove('Start over', 'refresh'))}`);
   }
   if (isFoobarReading(owner)) return wrap('Reading', `${buildFoobarProgress(owner)}${status.imported || owner.sending ? '' : actions(remove('Cancel'))}`);
   if (status.preview?.songs == null) return '';
-  if (status.imported) return wrap('Imported', `${buildFoobarNumbers(status)}${actions(remove('Remove import', 'delete'))}`);
+  if (status.imported) return wrap('Imported', buildFoobarNumbers(status));
   return wrap('Ready to import', `<p data-foobar-source-status>Nothing has changed in Album Haven yet. Importing adds the new plays, and applies stars and loved songs where you have not set your own.</p>
     ${buildFoobarNumbers(status)}${actions(`${button({ label: owner.busy ? 'Importing…' : 'Import', icon: 'import', variant: 'primary', disabled: locked, attributes: { 'data-foobar-source-import': '1' } })}${remove('Discard')}`)}`);
 }
@@ -41401,9 +41484,9 @@ function buildFoobarSourceSection() {
 
 function buildFoobarSetupSection() {
   return `<section class="library-settings-section">${buildUtilitySectionHeading('Setup')}
-    <button type="button" class="foobar-guide-link" data-foobar-help="1"><span class="foobar-guide-link__pages" aria-hidden="true"></span>
-      <span><strong>Setup instructions</strong><small>Which file to choose, how to make an export, how to back up foobar2000</small></span>
-      ${window.ButtonComponent.renderIconSvg('next', { className: 'action-button__icon foobar-guide-link__arrow' })}</button></section>`;
+    <div class="foobar-guide-row"><span class="foobar-guide-row__pages" aria-hidden="true"></span>
+      <div>${window.ButtonComponent.renderButton({ label: 'Setup instructions', className: 'ui-text-link', attributes: { 'data-foobar-help': '1' } })}
+        <p class="foobar-note">Which file to choose, how to make an export, how to back up foobar2000</p></div></div></section>`;
 }
 
 const foobarShownParts = new WeakMap();
@@ -41558,13 +41641,15 @@ async function handleFoobarSourceClick(event) {
     input.click();
   } else if (target.closest('[data-foobar-source-import]')) await loadFoobarSource({ action: 'import' });
   else if (target.closest('[data-foobar-missing]')) openFoobarMissingSongs();
+  // Only the chosen files are forgotten: everything imported stays, so nothing is asked.
+  else if (target.closest('[data-foobar-source-disconnect]')) await loadFoobarSource({ action: 'remove', body: { connection_only: true } });
   else if (target.closest('[data-foobar-source-remove]')) {
     // A preview holds nothing of the account's yet; an import does.
     if (!owner.status?.imported || await showAppConfirmDialog({
-      title: 'Remove the foobar2000 import?',
-      message: 'Its plays leave your counts, and ratings and loved songs it set are taken back where you have not changed them since. foobar2000 itself is not touched.',
+      title: 'Remove foobar2000 history?',
+      message: FOOBAR_REMOVE_HISTORY_MESSAGE,
       cancelLabel: 'Cancel',
-      acceptLabel: 'Remove import',
+      acceptLabel: 'Remove history',
       danger: true,
     })) await loadFoobarSource({ action: 'remove' });
   } else if (sync) await loadFoobarSource({ action: 'sync', body: { sync_enabled: sync.getAttribute('aria-checked') !== 'true' } });
@@ -41625,9 +41710,11 @@ async function openUtilityFoobarGuide() {
     if (state.utility !== utility || utility.activeTab !== activeTab || utility.selectedIntegrationKey !== selectedIntegrationKey || modal?.hidden) return false;
     const assets = (data.reference_assets || []).filter(asset => String(asset.view_url || '').startsWith(FOOBAR_ASSET_PATH));
     const guide = buildFoobarGuideHtml(data.sections || [], assets);
+    let unmount = () => {};
     return await showAppFormDialog({
       title: 'Foobar2000 setup instructions', mode: 'reading', contentHtml: guide,
-      onMount: content => mountFoobarGuide(content, guide, assets),
+      onMount: (content, dialog) => { unmount = mountFoobarGuide(content, dialog, guide, assets); },
+      onClose: () => unmount(),
     });
   } catch (error) {
     if (state.utility === utility) showToast(error.message || 'Unable to load setup instructions.', 'error');
@@ -41637,18 +41724,25 @@ async function openUtilityFoobarGuide() {
 
 function buildFoobarGuideHtml(sections, assets) {
   const chapters = sections.map(section => `<section class="foobar-guide__chapter"><h4>${escapeHtml(section.title)}</h4><div class="settings-guide-copy">${formatUtilityGuideMarkdown(section.body_markdown)}</div></section>`).join('');
-  const files = assets.map(asset => `<li><button type="button" class="foobar-guide-file" data-foobar-asset="${escapeHtml(asset.view_url)}">
-      ${window.ButtonComponent.renderIconSvg('copy', { className: 'action-button__icon foobar-guide-file__icon' })}<span><strong>${escapeHtml(asset.title)}</strong><small>${escapeHtml(asset.description)}</small></span><code>${escapeHtml(asset.filename)}</code></button></li>`).join('');
+  // A row is not a control: its title is the link that opens the file.
+  const files = assets.map(asset => `<li class="foobar-guide-file">
+      ${window.ButtonComponent.renderIconSvg('copy', { className: 'action-button__icon foobar-guide-file__icon' })}<span>${window.ButtonComponent.renderButton({ label: asset.title, className: 'ui-text-link', attributes: { 'data-foobar-asset': asset.view_url } })}<small>${escapeHtml(asset.description)}</small></span><code>${escapeHtml(asset.filename)}</code></li>`).join('');
   return `<article class="settings-reading-guide foobar-guide" tabindex="0" aria-label="Foobar2000 setup instructions">${chapters}${files ? `<section class="foobar-guide__chapter"><h4>Reference files</h4><ul class="foobar-guide__files">${files}</ul></section>` : ''}</article>`;
 }
 
-function mountFoobarGuide(content, guide, assets) {
+// A file's view has no header of its own: the window's title row turns into Back, the file's name and Copy.
+// Returns what to call when the window closes.
+function mountFoobarGuide(content, dialog, guide, assets) {
   let place = 0;
   let shown = 0;
   let text = '';
+  const buttons = window.ButtonComponent;
+  // The title row is outside the content, so the window itself hears the clicks.
+  const panel = content.closest?.('.confirm-modal-dialog') || content;
   const scroller = () => content.querySelector('.foobar-guide')?.closest('.confirm-modal-dialog');
   const back = () => {
     shown += 1;
+    dialog?.setHeader();
     content.innerHTML = guide;
     if (scroller()) scroller().scrollTop = place;
   };
@@ -41657,10 +41751,12 @@ function mountFoobarGuide(content, guide, assets) {
     if (!asset) return;
     const request = shown += 1;
     place = scroller()?.scrollTop || 0;
-    const frame = body => `<article class="foobar-guide foobar-guide-reader" aria-label="${escapeHtml(asset.title)}"><header>
-        ${window.ButtonComponent.renderActionButton({ icon: 'back', ariaLabel: 'Back to the instructions', title: 'Back to the instructions', presentation: 'bare', attributes: { 'data-foobar-asset-back': '1' } })}
-        <span><strong>${escapeHtml(asset.title)}</strong><small>${escapeHtml(asset.filename)}</small></span>
-        <button type="button" class="foobar-copy" data-foobar-asset-copy disabled>${window.ButtonComponent.renderIconSvg('copy', { className: 'action-button__icon' })}<span aria-live="polite">Copy</span></button></header>${body}</article>`;
+    const frame = body => `<article class="foobar-guide foobar-guide-reader" aria-label="${escapeHtml(asset.title)}">${body}</article>`;
+    dialog?.setHeader({
+      title: asset.filename,
+      leadingHtml: buttons.renderActionButton({ icon: 'back', ariaLabel: 'Back to the instructions', title: 'Back to the instructions', presentation: 'bare', attributes: { 'data-foobar-asset-back': '1' } }),
+      trailingHtml: buttons.renderButton({ label: 'Copy', icon: 'copy', quiet: true, disabled: true, attributes: { 'data-foobar-asset-copy': '1' } }),
+    });
     content.innerHTML = frame('<p class="foobar-note">Loading…</p>');
     if (scroller()) scroller().scrollTop = 0;
     try {
@@ -41670,12 +41766,15 @@ function mountFoobarGuide(content, guide, assets) {
       if (request !== shown) return;
       text = loaded;
       content.innerHTML = frame(`<pre tabindex="0"><code>${escapeHtml(text)}</code></pre>`);
-      content.querySelector('[data-foobar-asset-copy]').disabled = false;
+      buttons.setDisabled(panel.querySelector('[data-foobar-asset-copy]'), false);
     } catch {
       if (request === shown) content.innerHTML = frame('<p class="foobar-error" role="alert">This file could not be loaded.</p>');
     }
   };
-  content.onclick = async (event) => {
+  // The window is shared with every other form: once this one closes, its click owner does nothing.
+  let open = true;
+  panel.onclick = async (event) => {
+    if (!open) return;
     const link = event.target.closest(`a[href^="${FOOBAR_ASSET_PATH}"]`);
     const url = link?.getAttribute('href') || event.target.closest('[data-foobar-asset]')?.dataset.foobarAsset;
     if (url) {
@@ -41685,10 +41784,10 @@ function mountFoobarGuide(content, guide, assets) {
     else if (event.target.closest('[data-foobar-asset-copy]')) {
       const button = event.target.closest('[data-foobar-asset-copy]');
       const copied = await copyFoobarText(text, content.querySelector('pre'));
-      button.classList.toggle('is-copied', copied);
-      button.querySelector('span').textContent = copied ? 'Copied' : 'Press Ctrl+C';
+      button.querySelector('.ui-button__content').textContent = copied ? 'Copied' : 'Press Ctrl+C';
     }
   };
+  return () => { open = false; };
 }
 
 // Without a secure address the browser has no clipboard for pages: the text is selected, for its own copy command.

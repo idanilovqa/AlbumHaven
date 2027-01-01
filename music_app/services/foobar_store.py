@@ -40,6 +40,21 @@ def delete_source(connection: Any, account_id: int) -> None:
     connection.execute("delete from integration.foobar_sources where account_id = %s", (account_id,))
 
 
+def count_records(connection: Any, account_id: int) -> int:
+    return connection.execute(
+        "select count(*) as records from integration.foobar_records where account_id = %s",
+        (account_id,)).fetchone()["records"]
+
+
+def delete_records(connection: Any, account_id: int, limit: int) -> int:
+    """Removes up to `limit` of the account's records with their play times, and says how many: a removal that
+    works through them in parts can say how far it is."""
+    return connection.execute(
+        """delete from integration.foobar_records
+           where id in (select id from integration.foobar_records where account_id = %s limit %s)""",
+        (account_id, limit)).rowcount
+
+
 def record_fingerprints(connection: Any, account_id: int) -> dict[str, tuple[int, str]]:
     """Every record's id and fingerprint, so a run that read the whole source saves only what changed in it
     (one account's rows, read by its key)."""

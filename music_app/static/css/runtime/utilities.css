@@ -2062,6 +2062,8 @@
 .foobar-file + .foobar-file { margin-top: 8px; }
 .foobar-file__title { font-size: .92rem; font-weight: 650; }
 .foobar-file .foobar-note { grid-column: 2; }
+/* The history's removal sits under the statistics file's field, as wide as its words. */
+.foobar-file__actions { grid-column: 2; margin-top: 4px; }
 .foobar-zone { max-width: 220px; }
 .foobar-steps { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-width: 688px; }
 .foobar-step { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 0 12px; align-items: center; padding: 8px 0; font-size: .9rem; }
@@ -2087,9 +2089,8 @@
 .foobar-number dt { color: var(--foobar-quiet); font-size: .9rem; }
 .foobar-number dt small { display: block; margin-top: 2px; font-size: .77rem; opacity: .8; line-height: 1.4; }
 .foobar-number dd { display: flex; align-items: center; gap: 12px; margin: 0; font-size: 1.02rem; font-weight: 650; font-variant-numeric: tabular-nums; }
-.foobar-show-missing { display: inline-flex; align-items: center; gap: 2px; padding: 4px 0; border: 0; background: none; color: var(--foobar-quiet); font: inherit; font-size: .84rem; font-weight: 500; cursor: pointer; }
-.foobar-show-missing > svg { width: 14px; height: 14px; transition: transform 160ms ease; }
-.foobar-show-missing:is(:hover, :focus-visible) > svg { transform: translateX(3px); }
+/* The words beside a number that lead to its list; the link itself is the shared text link. */
+.foobar-number__more { color: var(--foobar-quiet); font-size: .84rem; font-weight: 500; }
 .foobar-number.is-total { border-top-color: color-mix(in srgb, currentColor 26%, transparent); }
 .foobar-number.is-total dt { color: inherit; font-weight: 600; }
 .foobar-number.is-total dd { font-size: 1.3rem; font-weight: 700; }
@@ -2099,12 +2100,11 @@
 .foobar-setting .gallery-switch { width: fit-content; gap: 14px; padding-inline: 0; font: inherit; font-weight: 650; }
 .foobar-setting .gallery-switch:disabled { opacity: .45; cursor: default; background: transparent; }
 .foobar-setting .ui-checkbox { font-weight: 650; }
-.foobar-guide-link { display: grid; grid-template-columns: auto minmax(0, 1fr) 18px; gap: 16px; align-items: center; width: min(100%, 520px); padding: 6px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.foobar-guide-link small { display: block; margin-top: 3px; color: var(--foobar-quiet); font-size: .8rem; line-height: 1.4; }
-.foobar-guide-link__arrow { width: 18px; height: 18px; color: var(--foobar-quiet); transition: transform 160ms ease; }
-.foobar-guide-link:is(:hover, :focus-visible) .foobar-guide-link__arrow { transform: translateX(4px); color: inherit; }
+/* The guide's line: a drawing, then the shared text link over its note. The line itself is no control. */
+.foobar-guide-row { display: flex; align-items: center; gap: 16px; font-size: .92rem; font-weight: 650; }
+.foobar-guide-row .foobar-note { margin-top: 3px; font-weight: 400; }
 /* Two open pages with lines of text. */
-.foobar-guide-link__pages { position: relative; width: 44px; height: 32px; border-radius: 3px; background: linear-gradient(90deg, transparent 49%, var(--bg, #111) 49% 51%, transparent 51%), repeating-linear-gradient(transparent 0 6px, color-mix(in srgb, var(--bg, #111) 38%, transparent) 6px 7px), color-mix(in srgb, currentColor 80%, var(--foobar-accent)); transform: perspective(90px) rotateX(16deg); }
+.foobar-guide-row__pages { flex: none; position: relative; width: 44px; height: 32px; border-radius: 3px; background: linear-gradient(90deg, transparent 49%, var(--bg, #111) 49% 51%, transparent 51%), repeating-linear-gradient(transparent 0 6px, color-mix(in srgb, var(--bg, #111) 38%, transparent) 6px 7px), color-mix(in srgb, currentColor 80%, var(--foobar-accent)); transform: perspective(90px) rotateX(16deg); }
 .foobar-missing-song { display: grid; gap: 2px; min-width: 0; }
 .foobar-missing-song small { color: var(--foobar-quiet); }
 .foobar-missing-song > * { overflow-wrap: anywhere; }
@@ -2120,21 +2120,16 @@
 .foobar-guide code { padding: .12em .42em; border-radius: 4px; background: var(--foobar-rule); font-size: .88em; overflow-wrap: anywhere; }
 .foobar-guide__files { margin: 0; padding: 0; list-style: none; }
 .foobar-guide__files > li + li { border-top: 1px solid var(--foobar-rule); }
-.foobar-guide-file { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 14px; align-items: center; width: 100%; padding: 12px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.foobar-guide-file small, .foobar-guide-reader header small { display: block; margin-top: 2px; color: var(--foobar-quiet); font-size: .82rem; }
+/* A reference file's row: its title is the shared text link; the row itself is no control. */
+.foobar-guide-file { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 12px 0; font-weight: 650; }
+.foobar-guide-file small { display: block; margin-top: 2px; color: var(--foobar-quiet); font-size: .82rem; font-weight: 400; }
+.foobar-guide-file > code { font-weight: 400; }
 .foobar-guide-file__icon { width: 18px; height: 18px; color: var(--foobar-quiet); }
-.foobar-guide-file:is(:hover, :focus-visible) strong { text-decoration: underline; text-underline-offset: 3px; }
-.foobar-guide-reader header { position: sticky; top: 0; z-index: 1; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 4px 0 12px; background: inherit; }
 .foobar-guide-reader pre { margin: 0; padding: 16px 18px; border-left: 2px solid var(--foobar-rule); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .84rem; line-height: 1.6; }
 .foobar-guide-reader pre code { padding: 0; background: none; font-size: inherit; }
-.foobar-copy { display: inline-flex; align-items: center; gap: 8px; padding: 8px 4px; border: 0; background: none; color: inherit; font: inherit; font-weight: 650; cursor: pointer; }
-.foobar-copy .ui-icon { width: 18px; height: 18px; }
-.foobar-copy:hover:not(:disabled) span { text-decoration: underline; text-underline-offset: 4px; }
-.foobar-copy.is-copied { color: var(--appearance-play, #4bc173); }
-.foobar-copy:disabled { opacity: .45; cursor: default; }
 @media (max-width: 700px) {
   .foobar-file { grid-template-columns: minmax(0, 1fr); gap: 6px; }
-  .foobar-file .foobar-note { grid-column: 1; }
+  .foobar-file :is(.foobar-note, .foobar-file__actions) { grid-column: 1; }
   .foobar-file + .foobar-file { margin-top: 14px; }
   .foobar-guide-file { grid-template-columns: 20px minmax(0, 1fr); }
   .foobar-guide-file > code { grid-column: 2; justify-self: start; }

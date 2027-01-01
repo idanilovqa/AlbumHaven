@@ -140,9 +140,10 @@ function handleTagEditorMusicBrainzHintClick(event) {
 // Rows 7-8 (approved E5): Apply on an edit that moves the album away from its match asks first: the album and
 // album artist edited on every track or on a one-track album, and a song's artist on any track, only for a difference
 // that asks (never a near spelling or an artist one letter away). True when the confirm is in MusicBrainz mode.
-const TAG_EDIT_CONFIRM_PLAIN = { title: 'Apply tag edits', text: 'Are you sure?', cancel: 'Cancel' };
+// The two answers say what happens to the album's match: saved and still linked, or saved and unlinked.
+const TAG_EDIT_CONFIRM_PLAIN = { title: 'Apply tag edits', text: 'Are you sure?' };
 const TAG_EDIT_CONFIRM_MUSICBRAINZ = { title: 'This edit no longer matches MusicBrainz',
-  text: 'Are you sure to apply these tag edits?', cancel: 'No' };
+  text: 'Are you sure to apply these tag edits?', continue: 'Save, keep match', unlink: 'Save & unlink' };
 
 function tagEditMusicBrainzDifferences(updates) {
   const release = tagEditorMusicBrainzValues();
@@ -185,20 +186,23 @@ function syncTagEditConfirmMusicBrainz(updates) {
   const copy = asking ? TAG_EDIT_CONFIRM_MUSICBRAINZ : TAG_EDIT_CONFIRM_PLAIN;
   modal.querySelector('#tag-edit-confirm-title').textContent = copy.title;
   modal.querySelector('#tag-edit-confirm-text').textContent = copy.text;
-  modal.querySelector('[data-close-tag-edit-confirm]').textContent = copy.cancel;
   const body = modal.querySelector('#tag-edit-musicbrainz-differs');
   body.hidden = !asking;
   body.innerHTML = asking ? tagEditMusicBrainzDifferencesHtml(differences) : '';
   modal.querySelector('[data-confirm-tag-edit]:not([data-musicbrainz-choice])').hidden = asking;
-  modal.querySelector('[data-musicbrainz-choice="continue"]').hidden = !asking;
-  modal.querySelector('[data-musicbrainz-choice="unlink"]').hidden = !asking || !tagEditMayUnlink();
+  for (const choice of ['continue', 'unlink']) {
+    const button = modal.querySelector(`[data-musicbrainz-choice="${choice}"]`);
+    button.querySelector('.ui-button__content').textContent = TAG_EDIT_CONFIRM_MUSICBRAINZ[choice];
+    button.hidden = !asking || (choice === 'unlink' && !tagEditMayUnlink());
+  }
   return asking;
 }
 
-// The matched release and each field the edit takes away from it.
+// The matched release and each field the edit takes away from it: the matched value, an arrow, the typed value
+// (the Edits Queue's change line).
 function tagEditMusicBrainzDifferencesHtml(differences) {
   return `<p class="tag-editor-musicbrainz-hint"><span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <span class="tag-editor-musicbrainz-hint__value">${escapeHtml(tagEditorMusicBrainzValues().release)}</span></span></p>
-    <ul class="musicbrainz-differs-list">${differences.map((line) => `<li>${escapeHtml(line.label)}: <span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span><span>MusicBrainz: <strong>${escapeHtml(line.musicbrainz)}</strong> → <strong>${escapeHtml(line.value)}</strong></span></li>`).join('')}</ul>`;
+    <ul class="musicbrainz-differs-list">${differences.map((line) => `<li>${escapeHtml(line.label)}: <span class="ui-external-link__icon ui-external-link__icon--small ui-external-link--musicbrainz" aria-hidden="true"></span>${window.AlertComponent.buildAlertLabelChangeHtml({ from: line.musicbrainz, to: line.value, severity: 'warning' })}</li>`).join('')}</ul>`;
 }
 
 // Unlinking also needs match review (row 10).

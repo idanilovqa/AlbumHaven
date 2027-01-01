@@ -186,7 +186,6 @@ test('FTC-MBTW-002 an album artist change that no longer matches MusicBrainz ask
 test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album\'s match and starts its MusicBrainz look up', { tag: '@area:tag-edit' }, async ({
   coverLookupActions,
   galleryActions,
-  page,
   settingsModalAppBarActions,
   stepLogger,
   tagEditorActions,
@@ -227,10 +226,9 @@ test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes thi
     const detail = utilityProblematicFilesActions.utilityProblematicFilesTab.mainBody.detail;
     await expect(detail).toContainText(
       'You unlinked this album from MusicBrainz, so no match is picked for it automatically. No match is suggested yet.');
-    await detail.getByRole('button', { name: 'Pick a match in MusicBrainz Info', exact: true }).click();
-    const info = page.getByRole('dialog', { name: 'MusicBrainz Info' });
-    await expect(info).toBeVisible();
-    await expect(info).toContainText('No release group matched this album');
+    // Nothing is suggested yet, so there is nothing to pick here: another ID is pasted from the album's menu.
+    await expect(detail.getByRole('radio')).toHaveCount(0);
+    await expect(detail.getByRole('button', { name: 'Save', exact: true })).toHaveCount(0);
   });
 });
 

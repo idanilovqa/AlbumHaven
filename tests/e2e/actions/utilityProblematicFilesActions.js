@@ -839,6 +839,38 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     return read;
   }
 
+  // Picks the suggested release [name] in the album's details and waits until its Save can be pressed.
+  async pickSuggestedRelease(name) {
+    const tab = this.utilityProblematicFilesTab;
+    await tab.musicBrainzIdentityChoice(`Select ${name}`).check();
+    await expect(tab.saveReleaseButton).toBeEnabled({ timeout: 30000 });
+  }
+
+  // No suggested release is picked yet: every row's choice is open and Save is off.
+  async expectNoReleasePicked() {
+    const tab = this.utilityProblematicFilesTab;
+    await expect(tab.releaseCandidateRows.getByRole('radio', { checked: true })).toHaveCount(0);
+    await expect(tab.releasePickLines).toHaveCount(0);
+    await expect(tab.saveReleaseButton).toBeDisabled();
+  }
+
+  // What saving the picked release would do: each line's words and links, one space apart.
+  async readReleasePickLines() {
+    const tab = this.utilityProblematicFilesTab;
+    const lines = [];
+    for (const line of await tab.releasePickLines.all()) {
+      lines.push(String((await tab.releasePickLineParts(line).allInnerTexts()).join(' ')).replace(/\s+/g, ' ').trim());
+    }
+    return lines;
+  }
+
+  // Saves the picked release with the details' own Save and waits until the app says it is saved.
+  async saveSuggestedRelease() {
+    const tab = this.utilityProblematicFilesTab;
+    await tab.saveReleaseButton.click();
+    await expect(tab.releaseSavedToast).toBeVisible({ timeout: 30000 });
+  }
+
   // All [count] suggested releases and their links stand inside the window, none cut off at a side.
   async expectReleaseCandidatesWhole(count) {
     const tab = this.utilityProblematicFilesTab;

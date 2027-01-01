@@ -11387,6 +11387,28 @@
       }
     },
     {
+      "id": "js:runtime/utility-list-builders.js#musicBrainzReleasePickRevision",
+      "action": "Problematic Files: read what a save compares the album with, once, when a release is first picked for an album whose details did not read it",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/utility-list-builders.js#musicBrainzReleasePickRevision:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/utility-list-builders.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/musicbrainz/albums/identity"
+        ],
+        "forbidden": []
+      }
+    },
+    {
       "id": "js:runtime/utility-list-builders.js#openPlayerTrackAlbum",
       "action": "fetch requests installed by openPlayerTrackAlbum",
       "entrypoints": [

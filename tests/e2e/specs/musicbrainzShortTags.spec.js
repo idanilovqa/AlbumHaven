@@ -76,27 +76,10 @@ test('FTC-MBID-066 an album MusicBrainz lacks has one short tag with one line un
   });
 });
 
-// FTC-MBID-079: the releases a look-up compared for an album it could not decide, read when the album opens.
-test('FTC-MBID-079 an album without a certain match lists its suggested releases with both services\' pages, picking one makes it the album\'s release, and Undo brings the list back', { tag: '@area:problematic-files' }, async ({
-  galleryActions,
-  musicBrainzInfoActions,
-  page,
-  searchToolbarActions,
-  settingsModalAppBarActions,
-  stepLogger,
-  utilityAppearanceActions,
-  utilityLogHistoryActions,
-  utilityProblematicFilesActions,
-  utilityTabBarActions,
+// How both release-list cases move about: Problematic Files found by an album's name, and an artist's albums.
+const releaseListMoves = ({
+  galleryActions, searchToolbarActions, settingsModalAppBarActions, utilityProblematicFilesActions, utilityTabBarActions,
 }) => {
-  test.setTimeout(300000);
-  const tab = utilityProblematicFilesActions.utilityProblematicFilesTab;
-  const { album, band, unlabelled, titledAlike, candidates: [first], other } = RELEASE_CANDIDATES;
-  const group = (candidate) => `https://musicbrainz.org/release-group/${candidate.mbid}`;
-  const listed = [
-    { text: `${first.title} ${first.artist} · ${first.year} · 18 tracks 17 of 18 tracks agree`,
-      pages: [group(first), `https://www.discogs.com/release/${first.discogs}`] },
-  ];
   const openProblems = async () => {
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('problematic-files');
@@ -118,6 +101,33 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await searchToolbarActions.waitForQuery(name);
     await galleryActions.waitForContextName(name);
   };
+  return { openProblems, findAlbum, selectAlbum, openArtist };
+};
+
+const releaseGroupPage = (candidate) => `https://musicbrainz.org/release-group/${candidate.mbid}`;
+// A suggested release as its row reads: its title, whose it is, its ID, and how far the album's songs agree.
+const releaseRow = (candidate, agreeing) => ({
+  text: `${candidate.title} ${candidate.artist} · ${candidate.year} · ${candidate.releaseTracks} tracks ${candidate.mbid} ${agreeing}`,
+  pages: [releaseGroupPage(candidate), ...(candidate.discogs ? [`https://www.discogs.com/release/${candidate.discogs}`] : [])],
+});
+
+// FTC-MBID-079: the releases a look-up compared for an album it could not decide, read when the album opens.
+test('FTC-MBID-079 an album without a certain match lists its suggested releases with both services\' pages, whole at PC and phone width, and one with only a release titled like it lists none', { tag: '@area:problematic-files' }, async ({
+  galleryActions,
+  page,
+  searchToolbarActions,
+  settingsModalAppBarActions,
+  stepLogger,
+  utilityAppearanceActions,
+  utilityProblematicFilesActions,
+  utilityTabBarActions,
+}) => {
+  test.setTimeout(300000);
+  const tab = utilityProblematicFilesActions.utilityProblematicFilesTab;
+  const { album, unlabelled, titledAlike, candidates: [first], other } = RELEASE_CANDIDATES;
+  const listed = [releaseRow(first, '17 of 18 tracks agree')];
+  const { findAlbum, selectAlbum } = releaseListMoves({
+    galleryActions, searchToolbarActions, settingsModalAppBarActions, utilityProblematicFilesActions, utilityTabBarActions });
 
   await stepLogger.step('The album lists the release its songs support, with its pages, not the one only titled alike, and does not say MusicBrainz lacks it', async () => {
     await galleryActions.goto('/?surface=albums');
@@ -139,32 +149,8 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await utilityProblematicFilesActions.expectReleaseCandidatesWhole(listed.length);
     await utilityProblematicFilesActions.savePicture(test.info().outputPath(`release-candidates-${name}.png`));
   };
-  await stepLogger.step('The list reads whole at PC width, the pages\' badges included', () => readsWhole('pc'));
-
-  await stepLogger.step('Picked in MusicBrainz Info, the release is the album\'s, and the album leaves that list', async () => {
-    await tab.pickMatchButton.click();
-    await musicBrainzInfoActions.chooseCandidate(first.title, `${first.title} (${first.year})`);
-    await musicBrainzInfoActions.saveAndWait();
-    await expect(tab.listItemByTitle(album)).toBeHidden({ timeout: 60000 });
-    await openArtist(first.artist);
-    await musicBrainzInfoActions.open(album, 'Edit MusicBrainz ID');
-    expect((await musicBrainzInfoActions.read()).lines)
-      .toEqual([`Release: ${first.title} (${first.year})`, `This album belongs to ${first.artist}`]);
-    await musicBrainzInfoActions.closeDialog();
-  });
-
-  await stepLogger.step('Undo of the choice in Log History brings the album and its suggested releases back', async () => {
-    await settingsModalAppBarActions.openSettings();
-    await utilityTabBarActions.openTab('log-history');
-    await utilityLogHistoryActions.waitForReady();
-    await utilityLogHistoryActions.selectEntryByAction('MusicBrainz release chosen', { timeout: 60000 });
-    await utilityLogHistoryActions.undoSelectedWrite();
-    await openArtist(band.name);
-    await openProblems();
-    await utilityProblematicFilesActions.applySingleProblemFilter(NOT_FOUND);
-    await selectAlbum(album);
-    await expect(tab.detailTitle).toHaveText(album, { timeout: 60000 });
-    expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual(listed);
+  await stepLogger.step('The list reads whole at PC width, the pages\' badges included', async () => {
+    await readsWhole('pc');
     await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
   });
 
@@ -174,7 +160,7 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await expect(tab.detailTitle).toHaveText(titledAlike.album, { timeout: 60000 });
     await expect(tab.detailMetaLines.filter({ hasText: 'MusicBrainz' })).toHaveText(['Not on MusicBrainz.']);
     await expect(tab.releaseCandidateRows).toHaveCount(0);
-    await expect(tab.pickMatchButton).toBeHidden();
+    await expect(tab.saveReleaseButton).toHaveCount(0);
     await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
   });
 
@@ -182,8 +168,7 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await utilityProblematicFilesActions.applySingleProblemFilter('Data Correction Needed');
     await selectAlbum(unlabelled);
     await expect(tab.detailTitle).toHaveText(unlabelled, { timeout: 60000 });
-    expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual([
-      { text: `${other.title} ${other.artist} · ${other.year} · 12 tracks 11 of 18 tracks agree`, pages: [group(other)] }]);
+    expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual([releaseRow(other, '11 of 18 tracks agree')]);
   });
 
   await stepLogger.step('On a phone the album\'s page lists them whole too, and Back returns to the albums', async () => {
@@ -193,5 +178,94 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await utilityProblematicFilesActions.openAlbumOnPhone(album);
     await readsWhole('phone-390');
     await utilityProblematicFilesActions.returnToListOnPhone();
+  });
+});
+
+// FTC-MBID-083: a suggested release is picked in the album's own details in Problematic Files and saved as MusicBrainz
+// Info saves it; and that window at its widths. Seeded as FTC-MBID-079 is.
+const ADD = 'Add MusicBrainz Release Group ID';
+const EDIT = 'Edit MusicBrainz ID';
+test('FTC-MBID-083 a suggested release is picked and saved in the album\'s details in Problematic Files, the album shows it, Undo in Log History brings the album and its list back, and MusicBrainz Info is only as wide as it needs', { tag: '@area:problematic-files' }, async ({
+  galleryActions,
+  musicBrainzInfoActions,
+  page,
+  searchToolbarActions,
+  settingsModalAppBarActions,
+  stepLogger,
+  utilityLogHistoryActions,
+  utilityProblematicFilesActions,
+  utilityTabBarActions,
+}) => {
+  test.setTimeout(300000);
+  const tab = utilityProblematicFilesActions.utilityProblematicFilesTab;
+  const { album, band, titledAlike, candidates: [first] } = RELEASE_CANDIDATES;
+  const listed = [releaseRow(first, '17 of 18 tracks agree')];
+  const chosen = `Release: ${first.title} (${first.year})`;
+  const { openProblems, selectAlbum, openArtist } = releaseListMoves({
+    galleryActions, searchToolbarActions, settingsModalAppBarActions, utilityProblematicFilesActions, utilityTabBarActions });
+  // The window of an album, checked to fit at ``width`` and kept as a picture.
+  const windowFits = async (name, label, width, picture) => {
+    await musicBrainzInfoActions.open(name, label);
+    await musicBrainzInfoActions.expectFits(width);
+    await musicBrainzInfoActions.savePicture(test.info().outputPath(`musicbrainz-info-${picture}.png`));
+  };
+  const openListed = async () => {
+    await openProblems();
+    await utilityProblematicFilesActions.applySingleProblemFilter(NOT_FOUND);
+    await selectAlbum(album);
+    await expect(tab.detailTitle).toHaveText(album, { timeout: 60000 });
+    expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual(listed);
+  };
+
+  await stepLogger.step('MusicBrainz Info is the dialog\'s regular width with nothing stored, and its wide one only to list candidates', async () => {
+    await openArtist(band.name);
+    await windowFits(titledAlike.album, ADD, 440, 'pc-nothing-stored');
+    await musicBrainzInfoActions.closeDialog();
+    await windowFits(album, ADD, 'wide', 'pc-candidates');
+    await musicBrainzInfoActions.closeDialog();
+  });
+
+  await stepLogger.step('The album\'s details list its suggested release to pick from, with nothing picked, Save off and no button to MusicBrainz Info', async () => {
+    await openListed();
+    await utilityProblematicFilesActions.expectNoReleasePicked();
+    await expect(tab.musicBrainzInfoButtons).toHaveCount(0);
+  });
+
+  await stepLogger.step('A picked release says what saving it would do, and Save saves it: the album leaves the list', async () => {
+    await utilityProblematicFilesActions.pickSuggestedRelease(first.title);
+    expect(await utilityProblematicFilesActions.readReleasePickLines())
+      .toEqual([chosen, `This album will change ownership from ${band.name} to ${first.artist}`]);
+    await utilityProblematicFilesActions.saveSuggestedRelease();
+    await expect(tab.listItemByTitle(album)).toBeHidden({ timeout: 60000 });
+  });
+
+  await stepLogger.step('The album shows the release, in a window of the regular width that holds its ID uncut', async () => {
+    await openArtist(first.artist);
+    await windowFits(album, EDIT, 440, 'pc-release-stored');
+    const shown = await musicBrainzInfoActions.read();
+    expect(shown.lines).toEqual([chosen, `This album belongs to ${first.artist}`]);
+    expect(shown.reference).toHaveLength(36);
+    await musicBrainzInfoActions.closeDialog();
+  });
+
+  await stepLogger.step('Log History has the choice, and its Undo brings the album and its suggested release back with nothing picked', async () => {
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('log-history');
+    await utilityLogHistoryActions.waitForReady();
+    await utilityLogHistoryActions.selectEntryByAction('MusicBrainz release chosen', { timeout: 60000 });
+    await utilityLogHistoryActions.undoSelectedWrite();
+    await openArtist(band.name);
+    await openListed();
+    await utilityProblematicFilesActions.expectNoReleasePicked();
+    await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
+  });
+
+  await stepLogger.step('On a phone the window is a sheet as wide as the screen, with and without candidates, nothing cut', async () => {
+    await openArtist(band.name);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await windowFits(album, ADD, 390, 'phone-390-candidates');
+    await musicBrainzInfoActions.closeDialog();
+    await windowFits(titledAlike.album, ADD, 390, 'phone-390-nothing-stored');
+    await musicBrainzInfoActions.closeDialog();
   });
 });

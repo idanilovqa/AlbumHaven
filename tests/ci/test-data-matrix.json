@@ -79376,6 +79376,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a press draws the list of its own kind and of no other kind, on a phone (390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "new counts are written once every kind's list is drawn, in the same words and order, on a phone (390 px)",
     "profile": null,
     "setupScope": "suite",
@@ -79437,6 +79452,21 @@
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "a Redo whose counts bring another kind draws the queue again with that kind, and the pressed row stays listed, on desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a press draws the list of its own kind and of no other kind, on desktop",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

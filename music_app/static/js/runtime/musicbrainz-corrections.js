@@ -1343,7 +1343,7 @@ function updateEditsQueueKinds(tables) {
     const open = editsQueueKindOpen(kind);
     if (section.open !== open) section.open = open;
     if (open && editsQueueKindPages(group).length) {
-      renderEditsQueueKind(kind);
+      if (!editsQueueKindDrawnAsIs(kind, group)) renderEditsQueueKind(kind);
       return;
     }
     // Closed, or with no page here now: its rows are read when they are wanted.
@@ -1354,6 +1354,18 @@ function updateEditsQueueKinds(tables) {
     if (!slot.isEqualNode(next)) slot.replaceWith(next);
   });
   counts.forEach(([count, text]) => { count.textContent = text; });
+}
+
+// The loaded rows each kind's list was last given, by the list. A row that did not change is the same row (see
+// changeEditsQueueRows), so a change to one kind draws the other kinds' lists no more.
+const editsQueueKindGiven = new WeakMap();
+function editsQueueKindDrawnAsIs(kind, group) {
+  // Of the selected changes alone a list shows a part of its rows, by a selection that changes in place.
+  if (editsQueue.onlySelected) return false;
+  const list = editsQueue.lists.get(kind);
+  const given = list && editsQueueKindGiven.get(list);
+  const rows = editsQueueKindRows(group);
+  return Boolean(given) && given.length === rows.length && given.every((row, at) => row === rows[at]);
 }
 
 // Which kinds and rows are listed: while this stays the same, new counts change no list.
@@ -1712,6 +1724,7 @@ function renderEditsQueueKind(kind, { ahead = false, reached = false } = {}) {
     // Rows read ahead at the end of the page's last list have nothing below to push.
     const last = key === 'flat' || editsQueue.kinds?.at(-1)?.kind === kind;
     const rows = editsQueueListRows(key);
+    if (key !== 'flat') editsQueueKindGiven.set(list, editsQueueKindRows(editsQueueGroup(kind) || {}));
     // While the scroll bar is held every change of the list waits, not only rows read ahead.
     const held = editsQueueVirtualList()?.barHeld?.(editsQueue.drawn?.tables) === true;
     list.render(rows, '', { ahead: ahead || held, pushes: ahead && !last });

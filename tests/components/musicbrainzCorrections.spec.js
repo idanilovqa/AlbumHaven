@@ -3172,6 +3172,27 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     expect(await page.evaluate(() => window.draws), 'drawn for the press and again for the counts').toBeGreaterThan(1);
   });
 
+  test(`a press draws the list of its own kind and of no other kind, on ${name}`, async ({ page }) => {
+    const accents = [{ ...change(3, 'applied', 'cafe', 'Café'), kind: 'accents' }];
+    const kinds = [{ kind: 'case', albums: 1, rows: 2 }, { kind: 'accents', albums: 1, rows: 1 }];
+    await queueWith(page, kinds, { case: album(rows), accents: album(accents) });
+    await expect(page.locator('[data-edits-queue-row]')).toHaveCount(3);
+    const row = page.locator('[data-edits-queue-row]', { hasText: 'Lantern Song' });
+    await page.evaluate(() => {
+      window.drawn = [];
+      editsQueue.lists.forEach((list, kind) => {
+        const render = list.render;
+        list.render = (...args) => { window.drawn.push(kind); return render(...args); };
+      });
+    });
+
+    await row.getByRole('button', { name: 'Redo', exact: true }).click();
+
+    await expect(row.getByRole('button'), 'the pressed row shows its new button').toHaveText(['Undo']);
+    expect([...new Set(await page.evaluate(() => window.drawn))], 'only the pressed kind\'s list was drawn').toEqual(['case']);
+    await expect(page.locator('[data-edits-queue-kind-group="accents"] [data-edits-queue-row]'), 'the other kind stands as it was').toHaveCount(1);
+  });
+
   test(`new counts are written once every kind's list is drawn, in the same words and order, on ${name}`, async ({ page }) => {
     const accents = [{ ...change(3, 'applied', 'cafe', 'Café'), kind: 'accents' }];
     await queueWith(page, [{ kind: 'case', albums: 1, rows: 2 }, { kind: 'accents', albums: 1, rows: 1 }], { case: album(rows), accents: album(accents) });
@@ -3184,6 +3205,8 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
         list.render = (...args) => { during.push([kind, texts()]); return render(...args); };
       });
       const before = texts();
+      // Rows read anew: a list whose rows are the same rows is not drawn again.
+      Object.values(editsQueue.pages).forEach((page) => { page.rows = page.rows.map((row) => ({ ...row })); });
       editsQueue.sections.applied = editsQueue.sections.applied.map((group) => ({ ...group, rows: group.rows + 5 }));
       mergeEditsQueueKinds();
       renderUtilityEditsQueue();

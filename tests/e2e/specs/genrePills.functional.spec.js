@@ -13,6 +13,7 @@
 //   below it, at one level: never cut, and 6 px below the lines above. The Album Details header has no genre pill: the genres show only under the cover.
 import { expect, test } from '../support/baseFixtures.js';
 import { GenrePills } from '../poms/genrePills.js';
+import { picture, solidBlack } from '../helpers/solidBlackPictures.js';
 import {
   GENRE_PILLS_ARTIST, GENRE_TAG, MANY_GENRES, MOOD_TAG, ONE_GENRE, SIX_SHORT_GENRES, STORED_SIX_SHORT_GENRES, UNCLASSIFIED_TAG,
   removeGenrePillsFixture, seedGenrePillsFixture,
@@ -68,13 +69,14 @@ async function expectRestInPopover(pills, scope, genres) {
 
 test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
   test('FTC-GENRE-PILLS-001 on a desktop a card shows its first genre and the number of the others, and Album Details shows every one its line holds, then "…" opening the rest over the page', tag,
-    async ({ galleryActions, page, stepLogger, trackModalActions }) => {
-      test.setTimeout(300000);
+    async ({ galleryActions, page, stepLogger, trackModalActions, settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }) => {
+      test.setTimeout(600000);
       const pills = new GenrePills(page);
       try {
         const { many, one } = await seedGenrePillsFixture();
         const manyCard = pills.card(many);
         const oneCard = pills.card(one);
+        await solidBlack({ page, settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'genre-list');
 
         await stepLogger.step('Open the artist whose albums carry the seeded genres', async () => {
           await galleryActions.goto(ARTIST_URL);
@@ -121,8 +123,10 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
           await pills.counted(manyCard).scrollIntoViewIfNeeded();
           await pills.trackCount(manyCard).hover();
           const before = { layout: await pills.readCardLayout(manyCard) };
+          await picture(page, 'genre-list-closed');
           await pills.counted(manyCard).hover();
           await expect(pills.popover(manyCard)).toBeVisible();
+          await picture(page, 'genre-list-open-under-the-pointer');
           before.scroll = (await pills.readOpenCardList(manyCard)).scroll;
           await expectListUnderItsLabel(before);
           await pills.trackCount(manyCard).hover();
@@ -133,6 +137,7 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
           await page.keyboard.press('Tab');
           await expect(pills.counted(manyCard)).toBeFocused();
           await expectListUnderItsLabel(before);
+          await picture(page, 'genre-list-open-with-keyboard-focus');
           await page.keyboard.press('Escape');
           await expect(pills.popover(manyCard)).toHaveCount(0);
           await expect(pills.counted(manyCard)).toBeFocused();

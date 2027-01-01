@@ -491,8 +491,7 @@ test('a render that only changes listed rows lets no waiting row in, and one tha
   const list = createList();
   Object.assign(list, { clientLeft: 0, clientTop: 0, clientWidth: 285, scrollHeight: 5000,
     getBoundingClientRect: () => ({ left: 0, right: 300, top: 0, bottom: 600 }) });
-  const virtualList = api.create({ list, rowVersion: (item) => item.state || '',
-    renderRow: (item) => `<button data-problematic-album-key="${item.key}">${item.state || ''}</button>` });
+  const virtualList = api.create({ list, renderRow: (item) => `<button data-problematic-album-key="${item.key}"></button>` });
   const spacerAfter = () => list.children.at(-1).style.cssText;
   virtualList.render(makeItems(100), '');
   const before = spacerAfter();

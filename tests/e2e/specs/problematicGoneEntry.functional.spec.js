@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 
 import { expect, test } from '../support/baseFixtures.js';
+import { chooseSolidBlack, pictureBothSizes } from '../helpers/runOnlyPictures.js';
 import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 
@@ -19,6 +20,8 @@ test('FTC-MBID-081 a Loose Tracks entry whose file was deleted opens its details
   page,
   settingsModalAppBarActions,
   stepLogger,
+  testArtifacts,
+  utilityAppearanceActions,
   utilityProblematicFilesActions,
   utilityTabBarActions,
 }) => {
@@ -41,6 +44,7 @@ test('FTC-MBID-081 a Loose Tracks entry whose file was deleted opens its details
       await galleryActions.goto('/?surface=albums');
       await galleryActions.waitForGalleryReady();
       await settingsModalAppBarActions.openSettings();
+      await chooseSolidBlack({ page, testArtifacts, utilityTabBarActions, utilityAppearanceActions });
       await utilityTabBarActions.openTab('problematic-files');
       await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });
       await utilityProblematicFilesActions.search(TITLE);
@@ -94,6 +98,7 @@ test('FTC-MBID-081 a Loose Tracks entry whose file was deleted opens its details
       const labels = await detail.locator('.utility-album-problem-labels').boundingBox();
       const box = await alert.boundingBox();
       expect(box.y - (labels.y + labels.height), 'the alert does not touch the labels').toBeGreaterThanOrEqual(8);
+      await pictureBothSizes(page, testArtifacts, 'gone-entry');
     });
 
     await stepLogger.step('No error toast appeared, and selecting it again asks the server nothing more', async () => {

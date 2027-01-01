@@ -9,8 +9,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPONENT = ("musicbrainzCorrections.spec.js", "selectableText.spec.js", "customCollections.spec.js",
-             "scrollBarHeld.spec.js")
-NODE = ("runtime/problematic-files-virtual-list.test.js", "runtime/musicbrainz-corrections.test.js", "runtime/edits-queue-filter.test.js", "runtime/button-component.test.js",
+             "scrollBarHeld.spec.js", "logHistoryUndo.spec.js")
+NODE = ("runtime/log-history-undo.test.js", "runtime/problematic-files-virtual-list.test.js", "runtime/musicbrainz-corrections.test.js", "runtime/edits-queue-filter.test.js", "runtime/button-component.test.js",
         "runtime/utility-problematic-focused-track-render.test.js", "validate-functional-shards.test.js",
         "ci-plan-functional.test.js", "ci-fixture-data-contracts.test.js")
 

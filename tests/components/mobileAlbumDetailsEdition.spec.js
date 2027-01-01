@@ -4,7 +4,7 @@ const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 const staticRoot = path.resolve(__dirname, '../../music_app/static');
 const origin = 'http://mobile-album-edition.test';
 const styles = ['button-component.css', 'gallery-main.css', 'runtime/alert-components.css', 'runtime/album-details-components.css',
-  'runtime/track-modal-and-lightbox.css', 'mobile-layout.css'];
+  'runtime/track-modal-and-lightbox.css', 'runtime/hover-label.css', 'mobile-layout.css'];
 
 // The real runtime bundle on a page of its own: its start-up needs the gallery scroller, its later requests get 404s.
 async function openPage(page, body) {
@@ -55,9 +55,10 @@ for (const width of [320, 390]) for (const layout of ['classic_bar', 'stacked_ba
     await expect(tabs).toHaveText(['Deluxe Edition - 1994']);
     await expect(tabs).toBeVisible();
     await expect(tabs).toHaveAttribute('aria-selected', 'true');
-    // A name shown whole needs no tooltip that repeats it.
+    // A name shown whole needs no label that repeats it, and no tab has the browser's own tooltip.
     await tabs.hover();
     await expect(tabs).not.toHaveAttribute('title');
+    await expect(page.locator('.hover-label')).toBeHidden();
     const box = await tabs.evaluate((tab) => {
       const own = tab.getBoundingClientRect(); const list = tab.parentElement;
       return { left: own.left, right: own.right, sideways: list.scrollWidth - list.clientWidth, pageCut: document.documentElement.scrollWidth > innerWidth };
@@ -69,20 +70,31 @@ for (const width of [320, 390]) for (const layout of ['classic_bar', 'stacked_ba
   });
 }
 
+// The label's box inside the screen, and none of its words cut.
+const wholeInScreen = (label) => label.evaluate((node) => {
+  const box = node.getBoundingClientRect();
+  return { inside: box.left >= 0 && box.top >= 0 && box.right <= innerWidth && box.bottom <= innerHeight,
+    cut: node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight };
+});
+
 // 60 characters: too long for a phone's width.
 const LONG_EDITION = 'Thirtieth Anniversary Super Deluxe Collector Edition Remixed';
 
 for (const width of [320, 390]) {
-  test(`a long edition's one tab ends in an ellipsis on one line inside the screen, and its title holds the name, at ${width}px`, async ({ page }) => {
+  test(`a long edition's one tab ends in an ellipsis on one line inside the screen, and the app's label holds the name, at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 720 });
     expect(LONG_EDITION).toHaveLength(60);
     await openAlbum(page, 'classic_bar', LONG_EDITION);
     const tab = page.locator('#track-modal-tabs [role="tab"]');
     await expect(tab).toHaveText(`${LONG_EDITION} - 1994`);
     await expect(tab).toBeVisible();
-    await expect(tab).not.toHaveAttribute('title');
+    await expect(page.locator('.hover-label')).toBeHidden();
     await tab.hover();
-    await expect(tab).toHaveAttribute('title', `${LONG_EDITION} - 1994`);
+    const label = page.locator('.hover-label');
+    await expect(label).toBeVisible();
+    await expect(label).toHaveText(`${LONG_EDITION} - 1994`);
+    await expect(tab, "the browser's own tooltip is never used").not.toHaveAttribute('title');
+    expect(await wholeInScreen(label), 'the whole name is inside the screen').toEqual({ inside: true, cut: false });
     const box = await tab.evaluate((node) => {
       const own = node.getBoundingClientRect(); const style = getComputedStyle(node); const list = node.parentElement;
       const range = document.createRange(); range.selectNodeContents(node);
@@ -95,6 +107,86 @@ for (const width of [320, 390]) {
     expect(box.sideways, 'the row does not scroll sideways').toBeLessThanOrEqual(0);
   });
 }
+
+// A finger's events as the browser sends them: down, and for a lift the pointer leaving to nowhere, then the click.
+const finger = (locator, type, init = {}) => locator.evaluate((node, { type, init }) => {
+  const Kind = type.startsWith('pointer') ? PointerEvent : MouseEvent;
+  return node.dispatchEvent(new Kind(type, { bubbles: true, cancelable: true, pointerType: 'touch', ...init }));
+}, { type, init });
+
+test('a long hold on a cut edition tab shows its whole name; a short tap and a tab that fits show nothing', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  await openAlbum(page, 'classic_bar', LONG_EDITION);
+  const [tab, label] = [page.locator('#track-modal-tabs [role="tab"]'), page.locator('.hover-label')];
+  // parity-check: allow-read-only-measurement-evaluate -- counts the clicks that reach the row of tabs
+  await page.evaluate(() => { window.tabClicks = 0; document.getElementById('track-modal-tabs').addEventListener('click', () => { window.tabClicks += 1; }); });
+  const clicks = () => page.evaluate(() => window.tabClicks);
+
+  // A short tap: nothing shows, then or later, and the tap reaches the tab.
+  await finger(tab, 'pointerdown');
+  await finger(tab, 'pointerout');
+  expect(await finger(tab, 'click'), 'the tap is not taken away').toBe(true);
+  await page.waitForTimeout(700);
+  await expect(label).toBeHidden();
+  expect(await clicks()).toBe(1);
+
+  // A hold: nothing before its time, then the whole name, inside the screen.
+  await finger(tab, 'pointerdown');
+  await page.waitForTimeout(250);
+  await expect(label).toBeHidden();
+  await expect(label).toBeVisible();
+  await expect(label).toHaveText(`${LONG_EDITION} - 1994`);
+  expect(await wholeInScreen(label)).toEqual({ inside: true, cut: false });
+  await expect(tab).not.toHaveAttribute('title');
+  expect(await tab.evaluate((node) => getComputedStyle(node).userSelect), 'the hold selects no text').toBe('none');
+  // Lifting the finger keeps the label, and the release switches no tab.
+  await finger(tab, 'pointerout');
+  expect(await finger(tab, 'click'), "the release's click is taken away").toBe(false);
+  await expect(label).toBeVisible();
+  expect(await clicks()).toBe(1);
+  // The next press anywhere takes it away.
+  await finger(page.locator('#track-modal-cover'), 'pointerdown');
+  await expect(label).toBeHidden();
+
+  // Where the browser calls the hold first, its own menu stays closed and the label shows at once.
+  await finger(tab, 'pointerdown');
+  expect(await finger(tab, 'contextmenu'), "the browser's menu is stopped").toBe(false);
+  await expect(label).toBeVisible();
+  // A scroll takes it away.
+  await page.evaluate(() => document.dispatchEvent(new Event('scroll')));
+  await expect(label).toBeHidden();
+
+  // A finger that leaves before the time shows nothing.
+  await finger(tab, 'pointerdown');
+  await page.waitForTimeout(200);
+  await finger(tab, 'pointerout');
+  await page.waitForTimeout(600);
+  await expect(label).toBeHidden();
+
+  // A name that fits shows nothing, however long the hold.
+  await openAlbum(page, 'classic_bar', 'Deluxe Edition');
+  await finger(tab, 'pointerdown');
+  await page.waitForTimeout(800);
+  await expect(label).toBeHidden();
+});
+
+test('a tab that carries the version menu answers no hold, and every edition tab uses the app\'s label', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  await openAlbum(page, 'classic_bar', 'Deluxe Edition');
+  const marks = await page.evaluate((long) => {
+    const release = (key, edition) => ({ key, name: 'Quiet Harbour', edition, album_artist: 'Example Band', year: '1994', tracks: [] });
+    state.modalReleases = [{ ...release('first', ''), tabLabel: 'Original - 1994' }, release('second', long)];
+    state.modalReleaseIndex = 0;
+    renderTrackModalTabs({ tabs: document.getElementById('track-modal-tabs') });
+    return [...document.querySelectorAll('#track-modal-tabs [role="tab"]')].map((tab) => ({ label: tab.hasAttribute('data-hover-label'),
+      hold: tab.hasAttribute('data-hover-label-hold'), menu: Boolean(tab.dataset.versionContextKey), title: tab.getAttribute('title') }));
+  }, LONG_EDITION);
+  expect(marks).toEqual([{ label: true, hold: true, menu: false, title: null }, { label: true, hold: false, menu: true, title: null }]);
+  const second = page.locator('#track-modal-tabs [role="tab"]').nth(1);
+  await finger(second, 'pointerdown');
+  await page.waitForTimeout(700);
+  await expect(page.locator('.hover-label')).toBeHidden();
+});
 
 test('with several editions the row scrolls sideways and shows the selected tab when the album opens', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 720 });

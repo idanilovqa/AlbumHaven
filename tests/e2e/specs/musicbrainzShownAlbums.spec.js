@@ -6,8 +6,9 @@
 import { expect, test } from '../support/baseFixtures.js';
 import { SHOWN_ALBUMS } from '../helpers/musicbrainzIdentityFixture.js';
 import { ShownAlbums } from '../poms/shownAlbums.js';
+import { holdFinger, tapFinger } from '../helpers/fingerHold.js';
 
-const { band, songs, discs, placeholder, guests, titles, editions } = SHOWN_ALBUMS;
+const { band, songs, discs, placeholder, guests, titles, editions, loneEditions } = SHOWN_ALBUMS;
 // The band is reached by searching its name: the seeds rename an artist in its rows, which a search finds, while
 // the artist's own address answers with no albums for a name the seeds gave.
 const BAND_URL = `/?surface=albums&q=${encodeURIComponent(band.name)}`;
@@ -277,4 +278,85 @@ test('FTC-MBID-025 cards name the edition where the library holds two editions o
       expect(placed.third, 'a card whose edition stands on a third line under a two-line title was checked').not.toHaveLength(0);
     }
   });
+});
+
+test('FTC-MBID-085 a long hold on a cut edition tab shows its whole name on a phone, and a tap still switches tabs', { tag: '@area:album-details' }, async ({
+  galleryActions, page, stepLogger, trackModalActions,
+}) => {
+  test.setTimeout(480000);
+  const shown = new ShownAlbums(page);
+  const [short, long] = loneEditions;
+  const named = new RegExp(`^\\s*${long.edition} - \\d{4}\\s*$`, 'i');
+  // An album with one edition is carded by its title alone and has that edition's one tab.
+  const openLone = (album) => openAlbumShowing({ galleryActions, trackModalActions }, album.title, async () => {
+    await expect(shown.editionTabs).toHaveCount(1, { timeout: 5000 });
+  });
+  const desktop = page.viewportSize();
+
+  await stepLogger.step('On desktop the long name fits its row: no label, and never the browser\'s tooltip', async () => {
+    await openLone(long);
+    await expect(shown.editionTabs).toHaveText(named);
+    expect(await shown.cutsItsText(shown.editionTabs), 'the name is shown whole').toBe(false);
+    await shown.editionTabs.hover();
+    await expect(shown.nameLabel).toBeHidden();
+    await expect(shown.editionTabs).not.toHaveAttribute('title');
+  });
+
+  await page.setViewportSize(PHONE);
+  try {
+    await stepLogger.step('On a phone a short tap on the cut tab shows nothing', async () => {
+      await openLone(long);
+      await expect(shown.editionTabs).toHaveText(named);
+      expect(await shown.cutsItsText(shown.editionTabs), 'the name is cut at 390 px').toBe(true);
+      await tapFinger(page, shown.editionTabs);
+      await page.waitForTimeout(900);
+      await expect(shown.nameLabel).toBeHidden();
+      await expect(shown.editionTabs).toHaveAttribute('aria-selected', 'true');
+    });
+
+    await stepLogger.step('A long hold on the cut tab shows its whole name inside the screen', async () => {
+      const name = (await shown.editionTabs.textContent()).trim();
+      await holdFinger(page, shown.editionTabs, 900, async () => {
+        await expect(shown.nameLabel, 'the name shows while the finger is still down').toBeVisible();
+      });
+      // It stays after the finger lifts, whole and unclipped, and the hold changed no tab.
+      await expect(shown.nameLabel).toBeVisible();
+      await expect(shown.nameLabel).toHaveText(name);
+      const box = await shown.nameLabel.boundingBox();
+      expect(box.x, 'the label starts inside the screen').toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, 'the label ends inside the screen').toBeLessThanOrEqual(PHONE.width);
+      expect(box.y + box.height, 'the label is not under the screen\'s end').toBeLessThanOrEqual(PHONE.height);
+      expect(await shown.cutsItsText(shown.nameLabel), 'none of the name is cut in the label').toBe(false);
+      await expect(shown.editionTabs).not.toHaveAttribute('title');
+      await expect(shown.editionTabs).toHaveCount(1);
+      await expect(shown.editionTabs).toHaveAttribute('aria-selected', 'true');
+      // The next touch takes the label away.
+      await tapFinger(page, shown.pageTitle);
+      await expect(shown.nameLabel).toBeHidden();
+    });
+
+    await stepLogger.step('A long hold on a tab whose name fits shows nothing', async () => {
+      await openLone(short);
+      await expect(shown.editionTabs).toHaveText(new RegExp(`^\\s*${short.edition} - \\d{4}\\s*$`));
+      expect(await shown.cutsItsText(shown.editionTabs)).toBe(false);
+      await holdFinger(page, shown.editionTabs, 900, async () => {
+        await expect(shown.nameLabel).toBeHidden();
+      });
+      await expect(shown.nameLabel).toBeHidden();
+    });
+
+    await stepLogger.step('A tap still switches between two editions', async () => {
+      const [first] = editions;
+      await openAlbumShowing({ galleryActions, trackModalActions }, `${first.title} (${first.edition})`, async () => {
+        await expect(shown.editionTabs).toHaveCount(2, { timeout: 5000 });
+      });
+      await expect(shown.otherEditionTab).toHaveCount(1);
+      const name = (await shown.otherEditionTab.textContent()).trim();
+      await tapFinger(page, shown.otherEditionTab);
+      await expect(shown.selectedEditionTab).toHaveText(name);
+      await expect(shown.nameLabel).toBeHidden();
+    });
+  } finally {
+    await page.setViewportSize(desktop);
+  }
 });

@@ -77569,7 +77569,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "a long edition's one tab ends in an ellipsis on one line inside the screen, and its title holds the name, at 320px",
+    "case": "a long edition's one tab ends in an ellipsis on one line inside the screen, and the app's label holds the name, at 320px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -77584,7 +77584,37 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "a long edition's one tab ends in an ellipsis on one line inside the screen, and its title holds the name, at 390px",
+    "case": "a long edition's one tab ends in an ellipsis on one line inside the screen, and the app's label holds the name, at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-named-by-its-tab"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "a long hold on a cut edition tab shows its whole name; a short tap and a tab that fits show nothing",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mobile-album-edition-named-by-its-tab"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
+    "case": "a tab that carries the version menu answers no hold, and every edition tab uses the app's label",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -88622,6 +88652,27 @@
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:musicbrainz-shown-card-editions"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+    "case": "FTC-MBID-085 a long hold on a cut edition tab shows its whole name on a phone, and a tap still switches tabs",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:shown-lone-editions"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "mbid-edition-tab-hold-shows-cut-name"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:musicbrainz-edition-tab-hold"
     },
     "ownerApproval": "approved"
   },

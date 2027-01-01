@@ -16,3 +16,5 @@
   pointer-events: none;
 }
 .hover-label[hidden] { display: none; }
+/* An element whose label answers a long hold: the hold selects no text and opens nothing of the browser's own. */
+[data-hover-label-hold] { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }

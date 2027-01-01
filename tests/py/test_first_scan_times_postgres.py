@@ -1,7 +1,8 @@
 """Trial only, never merged: a first scan of 15,000 made-up albums with 40,000 songs, with the end it had (the whole
 library published once more) and the one it has now. Measured are the scan, the longest wait of a tag save and of a cover
-from the end's lock on, the first searches and opened albums of a new process, and the planner's refresh with a save
-beside it. The user's saves and reads run in processes of their own. No media is read."""
+while its last batches are stored and from its end on, the first searches and opened albums of a new process with the
+rows they read and the computer's own speed beside them, and the planner's refresh with a save beside it. The user's
+saves and reads run in processes of their own. No media is read."""
 from __future__ import annotations
 
 import logging
@@ -41,15 +42,15 @@ def _saves(config, root, turns, took, failed):
     adapter = persistence.PostgresScanCacheAdapter(config)
 
     def timed(name, action):
-        begun = perf_counter()
+        started, begun = time.time(), perf_counter()
         try:
             action()
         except Exception as error:  # the class only: a message may name the connection
             failed.append(f"{name}: {type(error).__name__}")
-        took[name].append(round((perf_counter() - begun) * 1000))
+        took[name].append((started, round((perf_counter() - begun) * 1000)))
 
-    for turn in turns:
-        song, covered = _album(root, ALBUMS - 1 - turn, turn + 1), set(_album(root, ALBUMS - 1000 - turn))
+    for turn in turns:  # albums whose batch is stored already
+        song, covered = _album(root, 9000 - turn, turn + 1), set(_album(root, 8000 - turn))
         threads = [threading.Thread(target=timed, args=arguments) for arguments in (
             ("tag save", lambda song=song: adapter.persist_targeted_inventory_mutation(
                 root_id="repair-main", active_file_entries=song, caller="tag_edit")),
@@ -84,6 +85,9 @@ def _reader(config, answers):
 
     browse, took = PostgresLibraryBrowseRepository(config), defaultdict(list)
     for number in range(20):
+        begun = perf_counter()
+        sum(range(1_000_000))
+        took["this computer, no database"].append(round((perf_counter() - begun) * 1000))
         album = (number * 997 + 13) % ALBUMS
         for name, action in (
             ("album search", lambda: browse.build_search_payload(
@@ -97,6 +101,28 @@ def _reader(config, answers):
             action()
             took[name].append(round((perf_counter() - begun) * 1000))
     answers.put(dict(took))
+
+
+def _touched(fixture):
+    """How often tables and indexes were read so far, and the rows they gave: the same work gives the same counts."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        row = connection.execute(
+            "select sum(seq_scan)::bigint as seq_scans, sum(seq_tup_read)::bigint as seq_rows,"
+            " sum(idx_scan)::bigint as index_scans, sum(idx_tup_fetch)::bigint as index_rows,"
+            " (select count(*) from pg_stat_activity where backend_type = 'autovacuum worker') as server_cleaners"
+            " from pg_stat_user_tables").fetchone()
+    return {name: int(value or 0) for name, value in dict(row).items()}
+
+
+def _first_reads(fixture, spawn):
+    answers, before = spawn.Queue(), _touched(fixture)
+    reader = spawn.Process(target=_reader, args=(fixture.config, answers), daemon=True)
+    reader.start()
+    read = answers.get(timeout=600)
+    reader.join(60)  # its connections hand in their counts as they close
+    after = _touched(fixture)
+    cleaners = (before.pop("server_cleaners"), after.pop("server_cleaners"))
+    return f"{read}; read {({name: after[name] - before[name] for name in before})}; server cleaners {cleaners}"
 
 
 def _analyzed(fixture):
@@ -136,10 +162,9 @@ def test_a_first_scan_with_either_end(watcher_repair_inventory, capsys, monkeypa
         saver.start()
         marks, refreshed = {}, []
 
-        def locking(*args, marks=marks, begin=begin, **kwargs):
+        def locking(*args, marks=marks, **kwargs):
             if kwargs.get("caller") in ("snapshot_save", "quick_scan") and "lock" not in marks:
                 marks["lock"] = perf_counter()
-                threading.Timer(0.2, begin.set).start()
             return lock_sql(*args, **kwargs)
 
         def refreshing(self, refreshed=refreshed):
@@ -156,9 +181,11 @@ def test_a_first_scan_with_either_end(watcher_repair_inventory, capsys, monkeypa
             "relation_projection_rebuild_reason": "healthy"}
         ends = []
 
-        def walk(*, publication_state, on_entries_ready, **_options):
+        def walk(*, publication_state, on_entries_ready, begin=begin, **_options):
             publication_state["observed_library_root_ids"] = {item["id"] for item in fixture.roots}
-            for album in albums:
+            for number, album in enumerate(albums):
+                if number == 10_000:
+                    begin.set()  # the user saves from here on, through the last batches and the scan's end
                 on_entries_ready("repair-main", {str(Path(next(iter(album))).parent): album}, False, frozenset(album))
             return dict(entries), 3.0
 
@@ -166,6 +193,7 @@ def test_a_first_scan_with_either_end(watcher_repair_inventory, capsys, monkeypa
             def finish(**options):
                 ends.append(name)
                 marks.setdefault("end", perf_counter())
+                marks.setdefault("end at", time.time())
                 return run(library_state, config, **options)
             return finish
 
@@ -178,20 +206,23 @@ def test_a_first_scan_with_either_end(watcher_repair_inventory, capsys, monkeypa
             start_manual_cover_refresh=lambda **_options: {}, start_background_cover_refresh=lambda **_options: None,
             request_relation_catch_up=lambda: None)
         done = perf_counter()
-        reader_answers = spawn.Queue()
         analyzed = _analyzed(fixture)
-        reader = spawn.Process(target=_reader, args=(fixture.config, reader_answers), daemon=True)
         ended.set()
         saved, failed = answers.get(timeout=600)
-        reader.start()
-        read = reader_answers.get(timeout=600)
+        saver.join(60)
+        read = [_first_reads(fixture, spawn) for _ in range(2)]
         failures.extend(failed)
         say(f"{end} end, ran {ends}, {library_state['scan_outcome']}: scan {done - begun:.1f} s, of it from the end's start"
             f" {done - marks['end']:.1f} s, from its lock {done - marks['lock']:.1f} s;"
             f" batches {library_state.get('scan_progressive_publication')}")
-        say(f"{end} end, saves from its lock on, ms: " + "; ".join(
-            f"{name} longest {max(times)}, all {times[:40]}" for name, times in saved.items()) + f"; failed {failed}")
-        say(f"{end} end, first reads, ms: {read}")
+        for name, times in saved.items():
+            beside = sorted(ms for started, ms in times if started + ms / 1000 < marks["end at"])
+            at_end = [ms for started, ms in times if started + ms / 1000 >= marks["end at"]]
+            say(f"{end} end, {name}, ms: beside the batches {len(beside)}, longest {beside[-5:]}, half of them under"
+                f" {beside[len(beside) // 2] if beside else None}; answered after the end began {at_end}")
+        say(f"{end} end, saves failed {failed}")
+        say(f"{end} end, first reads, ms: {read[0]}")
+        say(f"{end} end, the same by another new process, ms: {read[1]}")
         say(f"{end} end, planner refreshes ms {refreshed}; analyzed by hand, by the server, rows known: {analyzed}")
         assert set(ends) == {end} and library_state["scan_outcome"] == "completed"
 
@@ -202,7 +233,7 @@ def test_a_first_scan_with_either_end(watcher_repair_inventory, capsys, monkeypa
             connection.execute("select library.analyze_bulk_scan_save_tables()")
             refresh_ms = round((perf_counter() - begun) * 1000)
             _saves(fixture.config, root, [951], took, failures)  # beside the refresh's open transaction
-        say(f"{end} end, a refresh {refresh_ms} ms; saves before and beside it: {dict(took)}")
-        saver.join(30)
-        reader.join(30)
+        say(f"{end} end, a refresh {refresh_ms} ms; saves before and beside it: "
+            f"{({name: [ms for _started, ms in times] for name, times in took.items()})}")
+        say(f"{end} end, the same reads after the refresh, ms: {_first_reads(fixture, spawn)}")
     assert failures == []

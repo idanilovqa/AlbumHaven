@@ -198,7 +198,9 @@
         "search-field",
         "search-field-control",
         "search-field-button",
-        "search-field-action"
+        "search-field-action",
+        "search-field-list",
+        "search-field-choice"
       ],
       "hostClasses": [
         "musicbrainz-manual-field",

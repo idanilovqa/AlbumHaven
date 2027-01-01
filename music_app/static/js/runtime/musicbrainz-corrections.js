@@ -644,7 +644,7 @@ const editsQueueCurrentText = (row) => (((['loose_track', EDITS_QUEUE_IDENTITY_K
 // An album's proposed order: how many tracks move, opening to each move from old to new (collapsed at first).
 function buildEditsQueueOrderHtml(row) {
   const moved = editsQueueTrackPlaces(row.members);
-  return buildEditsQueueMembersHtml(row, `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`, row.album_key);
+  return buildEditsQueueMembersHtml(row, `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`);
 }
 
 // The recording, work and credit tags of an album: which of them change, and on how many tracks where not on all of the
@@ -655,17 +655,37 @@ function buildEditsQueueIdentityHtml(row) {
   row.members.forEach(({ field }) => fields.set(field, (fields.get(field) || 0) + 1));
   const named = Object.keys(EDITS_QUEUE_FIELDS).filter((field) => fields.has(field)).map((field) => (
     `${EDITS_QUEUE_FIELDS[field]}${fields.get(field) < tracks ? ` (${fields.get(field)} track${fields.get(field) === 1 ? '' : 's'})` : ''}`));
-  return buildEditsQueueMembersHtml(row, escapeHtml(named.join(', ')), row.id);
+  return buildEditsQueueMembersHtml(row, escapeHtml(named.join(', ')));
 }
 
-// A row of several changes: its summary, opening to each change from old to new. `key` keeps it open over redraws.
-function buildEditsQueueMembersHtml(row, summaryHtml, key) {
+// What keeps a row of several changes open over redraws.
+const editsQueueOrderKey = (row) => (row.kind === 'track_order' ? row.album_key : row.id);
+
+// Each change of a row of several, from old to new.
+function buildEditsQueueChangesHtml(row) {
   const moves = row.members.map((member) => `<li>${escapeHtml([member.track_number, member.track_title].filter(Boolean).join(' · '))} `
     + `${escapeHtml(editsQueueFieldLabel(member))} `
     + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: editsQueueCurrentText(member), to: member.proposed_value })}</li>`).join('');
-  return buildCompactDataTableDisclosure({ className: 'edits-queue-order', open: editsQueue.openOrders.has(key),
+  return `<ul class="edits-queue-order__moves">${moves}</ul>`;
+}
+
+// A row of several changes: its summary, opening to each. An album has dozens, twice in its row (the computer's cell and
+// the phone's): while it is closed they are not drawn, so the rows a scroll brings stay small.
+function buildEditsQueueMembersHtml(row, summaryHtml) {
+  const key = editsQueueOrderKey(row);
+  const open = editsQueue.openOrders.has(key);
+  return buildCompactDataTableDisclosure({ className: 'edits-queue-order', open,
     attributes: { 'data-edits-queue-order': key }, summaryHtml,
-    contentHtml: `<ul class="edits-queue-order__moves">${moves}</ul>` });
+    contentHtml: open ? buildEditsQueueChangesHtml(row) : '' });
+}
+
+// A row of several changes is being opened: they are drawn with the click.
+function fillEditsQueueOrder(order) {
+  const content = order.lastElementChild;
+  if (content.childElementCount) return;
+  const key = order.getAttribute('data-edits-queue-order');
+  const row = editsQueueShownListedRows().find((entry) => editsQueueOrderKey(entry) === key);
+  if (row) content.innerHTML = buildEditsQueueChangesHtml(row);
 }
 
 // Phones (Problematic Files' grouped tables): one cell holds the row's two lines, the actions beside it, and the
@@ -1490,6 +1510,7 @@ function renderUtilityEditsQueue() {
     // A track order's moves are kept open or closed from the click on: a list drawn before the toggle event shows it.
     const order = event.target.closest?.('[data-edits-queue-order] > summary')?.parentElement;
     if (order && !event.defaultPrevented) {
+      if (!order.open) fillEditsQueueOrder(order);
       editsQueue.openOrders[order.open ? 'delete' : 'add'](order.getAttribute('data-edits-queue-order'));
     }
   });

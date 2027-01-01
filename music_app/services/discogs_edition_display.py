@@ -3,11 +3,13 @@ keys; every fact here is Discogs-derived and stands beside the MusicBrainz match
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 
 from music_app.services.discogs_album_editions_postgres import JOB_KIND
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_suggestions import edition_songs, supported
+from music_app.services.musicbrainz_evidence import fold
 
 # A release credits hundreds of people at most; the dialog names this many roles, and says how many it left out.
 _ROLES_SHOWN = 20
@@ -153,15 +155,35 @@ def names_no_label(name: object) -> bool:
     return str(name or "").strip().casefold().startswith("not on label")
 
 
+# The number Discogs tells labels of one name apart by: "Pier Records (5)".
+_LABEL_NUMBER = re.compile(r"\s*\(\d{1,4}\)$")
+# What a company adds to the name of its label, at the end: "Pier", "Pier Records" and "Pier Records Ltd." are one label.
+_COMPANY_WORDS = frozenset("""record records recording recordings rec recs ltd limited inc incorporated llc corp corporation
+                              co company gmbh ag kg ab as oy bv nv sa srl spa plc""".split())
+
+
+def label_key(name: object) -> str:
+    """What the names one label is written under share: no case, accents, punctuation, Discogs's number or company words.
+    A name made of nothing else keeps its words."""
+    words = fold(_LABEL_NUMBER.sub("", str(name or "").strip())).split()
+    kept = words[words[:1] == ["the"] and len(words) > 1:]
+    while len(kept) > 1 and kept[-1] in _COMPANY_WORDS:
+        kept.pop()
+    return " ".join(kept)
+
+
 def edition_labels(edition: Mapping[str, object]) -> list[dict[str, object]]:
-    """[{"id", "name", "catno"}], each label once with its first catalogue number."""
+    """[{"id", "name", "catno"}]: each label once (``label_key``), under its first name without Discogs's number, and with
+    the first catalogue number one of its names has."""
     labels: dict[str, dict[str, object]] = {}
     for item in edition.get("labels") or []:
-        name = str(item.get("name") or "").strip()
+        name = _LABEL_NUMBER.sub("", str(item.get("name") or "").strip())
         catno = str(item.get("catno") or "").strip()
-        if name and name not in labels and not names_no_label(name):
-            labels[name] = {"id": item.get("id"), "name": name,
-                            "catno": catno if catno.casefold() not in {"", "none"} else None}
+        if not name or names_no_label(name):
+            continue
+        label = labels.setdefault(label_key(name) or name, {"id": item.get("id"), "name": name, "catno": None})
+        if label["catno"] is None and catno.casefold() not in {"", "none"}:
+            label["catno"] = catno
     return list(labels.values())
 
 

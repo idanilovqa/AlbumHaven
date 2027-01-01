@@ -41,6 +41,7 @@ function loadContext({ responses = {} } = {}) {
     'music_app/static/js/runtime/alert-components.js',
     'music_app/static/js/runtime/compact-data-table.js',
     'music_app/static/js/runtime/utility-list-builders.js',
+    'music_app/static/js/runtime/problematic-detail-builders.js',
     'music_app/static/js/runtime/musicbrainz-lookups.js',
     'music_app/static/js/runtime/album-research.js',
     'music_app/static/js/runtime/discogs-information.js',
@@ -57,9 +58,15 @@ const RELEASE_ROW = { state: 'release', release_group_mbid: GROUP, release_mbid:
   year: 1998, decision_source: 'automatic' };
 const info = (extra = {}) => ({ album: { album_key: 'k1', title: 'Harbour Lights', artist: 'Harbourline' },
   identity: null, release: null, unlinked: false, discogs_release: null, suggestions: [], revision: 'r1', ...extra });
-// What the form's "Remote resources" is wired to.
-const pageNodes = (node) => ({ '[data-album-page-url]': { value: '' }, '[data-album-page-connect]': { setAttribute() {}, removeAttribute() {} },
-  '[data-album-page-helper]': node(), '[data-album-remote-resources]': node() });
+// The form's own nodes; ``parts``: those of each of its three link fields. ``reference``: the MusicBrainz field's input.
+const LINK_KINDS = ['musicbrainz-album', 'discogs-release', 'web-page'];
+const formNodes = (node, reference) => {
+  const parts = Object.fromEntries(LINK_KINDS.map((kind) => [kind, { input: kind === 'musicbrainz-album' ? reference : { value: '' },
+    '[data-detail-link-connect]': { setAttribute() {}, removeAttribute() {} }, '[data-detail-link-open]': node(), '[data-detail-link-helper]': node() }]));
+  return { parts, '[data-musicbrainz-info-reference]': reference, '[data-musicbrainz-info-result]': node(), '[data-musicbrainz-info-discogs]': node(),
+    '[data-album-remote-resources]': node(), ...Object.fromEntries(LINK_KINDS.map((kind) => [`[data-detail-link-field="${kind}"]`,
+      { querySelector: (selector) => parts[kind][selector] }])) };
+};
 const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/&#39;/g, "'").replace(/\s+/g, ' ').trim();
 
 // MusicBrainz Info verifies with its own client, so it is offered while no lookup can run (enrichment off)
@@ -114,7 +121,7 @@ test('MusicBrainz Info says where the look-up by sound found nothing or several,
 
 test('S1: a matched album shows its release and the band it belongs to, each a MusicBrainz link', () => {
   const html = loadContext().context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY, release: RELEASE_ROW }));
-  assert.match(text(html), /^MusicBrainz Release group or release /);
+  assert.match(text(html), /^MusicBrainz MusicBrainz release group or release /);
   assert.match(html, new RegExp(`value="${RELEASE}"`));
   assert.match(text(html), /Release Harbour Lights 1998 Artist Harbourline Swedish trio/);
   assert.match(html, new RegExp(`href="https://musicbrainz.org/release/${RELEASE}"`));
@@ -161,7 +168,8 @@ test('S2b: stored candidates are a stacked identity table under a sub-heading, a
   assert.match(html, new RegExp(`ui-external-link--icon-only" href="https://musicbrainz.org/release-group/${GROUP}"`));
 });
 
-const openedPage = (html) => html.match(/data-musicbrainz-info-action>.*?data-open-musicbrainz-url="([^"]*)"/s)[1];
+// The page the MusicBrainz field's badge opens; '' while it shows none.
+const openedPage = (html) => html.match(/data-musicbrainz-info-reference="1">\s*<span class="search-field-action" data-detail-link-open>(?:<a [^>]*href="([^"]*)")?/)[1] || '';
 
 test('the field\'s link opens the page of what its ID is, and a bare ID of unknown kind opens none', () => {
   const { context } = loadContext();
@@ -169,10 +177,8 @@ test('the field\'s link opens the page of what its ID is, and a bare ID of unkno
   assert.equal(openedPage(shown(RELEASE_ROW)), `https://musicbrainz.org/release/${RELEASE}`);
   assert.equal(openedPage(shown({ ...RELEASE_ROW, state: 'release_group', release_mbid: null })),
     `https://musicbrainz.org/release-group/${GROUP}`);
-  // A typed ID the app has not verified: no page is guessed, the action is disabled.
-  const typed = shown(RELEASE_ROW, PREVIOUS);
-  assert.equal(openedPage(typed), '');
-  assert.match(typed.match(/data-musicbrainz-info-action>.*?<\/span>/s)[0], /disabled/);
+  // A typed ID the app has not verified: no page is guessed, and nothing stands there to press.
+  assert.equal(openedPage(shown(RELEASE_ROW, PREVIOUS)), '');
   assert.equal(openedPage(shown(null, PREVIOUS)), '');
   // A pasted page address names its own kind.
   assert.equal(openedPage(shown(null, `https://musicbrainz.org/release/${RELEASE}?x=1`)), `https://musicbrainz.org/release/${RELEASE}`);
@@ -186,15 +192,14 @@ test('typing keeps the link honest: the stored ID keeps its kind, another bare I
   const handlers = {};
   const node = () => ({ textContent: '', innerHTML: '', classList: { toggle: () => {} } });
   const input = { value: RELEASE };
-  const nodes = { '[data-musicbrainz-info-reference]': input, '[data-musicbrainz-info-helper]': node(),
-    '[data-musicbrainz-info-result]': node(), '[data-musicbrainz-info-action]': node(), ...pageNodes(node) };
+  const nodes = formNodes(node, input);
   const timers = [];
   context.setTimeout = (run) => timers.push(run);
   context.clearTimeout = () => {};
   context.wireMusicBrainzAlbumInfo({ querySelector: (selector) => nodes[selector],
     addEventListener: (name, handler) => { (handlers[name] ||= []).push(handler); } },
   { setSubmitEnabled: () => {} }, info({ identity: IDENTITY, release: RELEASE_ROW }), 'k1');
-  const link = () => nodes['[data-musicbrainz-info-action]'].innerHTML.match(/data-open-musicbrainz-url="([^"]*)"/)[1];
+  const link = () => /href="([^"]*)"/.exec(nodes.parts['musicbrainz-album']['[data-detail-link-open]'].innerHTML)?.[1] || '';
   const type = (value) => { input.value = value; handlers.input.forEach((handler) => handler({ target: input })); };
   type(PREVIOUS);
   assert.equal(link(), '', 'not verified yet: no page');
@@ -210,11 +215,11 @@ test('S7: a stored Discogs release has its own sheet, and "Matches on" names onl
   const shown = (extra) => context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY, discogs_release: { id: 4242, title: 'Harbour Lights', year: '1998', ...extra } }));
   const html = shown({ labels: [{ name: 'Pier Records', catno: 'PR 7' }, { name: 'Lantern', catno: null }], formats: ['2 × CD'], country: 'Sweden',
     matches_on: ['Track titles', 'Track lengths'] });
-  assert.match(text(html), /Discogs Release Harbour Lights 1998 Label Pier Records PR 7 Lantern Format 2 × CD Country Sweden Matches on Track titles Track lengths Remote resources/);
+  assert.match(text(html), /Discogs Discogs release Connect Release Harbour Lights 1998 Label Pier Records PR 7 Lantern Format 2 × CD Country Sweden Matches on Track titles Track lengths Remote resources/);
   assert.match(html, /href="https:\/\/www.discogs.com\/release\/4242"/);
   // A fact nobody knows has no row.
-  assert.match(text(shown({ labels: [], formats: [], country: null, matches_on: [] })), /Discogs Release Harbour Lights 1998 Remote resources/);
-  assert.doesNotMatch(text(context.buildMusicBrainzAlbumInfoHtml(info())), /Discogs Release/);
+  assert.match(text(shown({ labels: [], formats: [], country: null, matches_on: [] })), /Discogs release Connect Release Harbour Lights 1998 Remote resources/);
+  assert.match(text(context.buildMusicBrainzAlbumInfoHtml(info())), /Discogs Discogs release Connect Remote resources/, 'nothing known: the field alone');
 });
 
 test('the MusicBrainz and Discogs sections fold by their headings, the chevron first, and the sheets are the shared table', () => {
@@ -321,8 +326,10 @@ test('bounded: a keystroke in MusicBrainz Info costs the same for one credited a
       set innerHTML(html) { counter.count('domMutations'); counter.count('markupBytes', html.length); },
     });
     const input = { value: '' };
-    const nodes = { '[data-musicbrainz-info-reference]': input, '[data-musicbrainz-info-helper]': node(),
-      '[data-musicbrainz-info-result]': node(), '[data-musicbrainz-info-action]': node(), ...pageNodes(node) };
+    const nodes = formNodes(node, input);
+    // A query in the field is counted as one in the form is.
+    const fieldQuery = nodes['[data-detail-link-field="musicbrainz-album"]'].querySelector;
+    nodes['[data-detail-link-field="musicbrainz-album"]'].querySelector = (selector) => { counter.count('domQueries'); return fieldQuery(selector); };
     const content = {
       querySelector: (selector) => { counter.count('domQueries'); return nodes[selector]; },
       addEventListener: (name, handler) => { counter.count('listeners'); (handlers[name] ||= []).push(handler); },
@@ -383,9 +390,8 @@ async function openForm(extra = {}, { after = extra, saved = [{ status: 'saved' 
   await context.openMusicBrainzAlbumInfo('k1');
   const handlers = { input: [], click: [], change: [] };
   const node = () => { const made = { innerHTML: '', textContent: '', error: false, classList: { toggle: (_name, on) => { made.error = on; } } }; return made; };
-  const release = { value: '', section: { open: false }, closest: () => release.section };
-  const nodes = { '[data-musicbrainz-info-reference]': release, '[data-musicbrainz-info-helper]': node(),
-    '[data-musicbrainz-info-result]': node(), '[data-musicbrainz-info-action]': node(), ...pageNodes(node) };
+  const release = { value: '' };
+  const nodes = formNodes(node, release);
   const form = { closed: false, enabled: false };
   const content = { querySelector: (selector) => nodes[selector], contains: () => !form.closed,
     addEventListener: (name, handler) => { handlers[name].push(handler); } };
@@ -393,36 +399,39 @@ async function openForm(extra = {}, { after = extra, saved = [{ status: 'saved' 
   dialogs[0].onMount(content, { setSubmitEnabled: (value) => { form.enabled = value; } });
   const settled = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
   const fire = async (name, event) => { handlers[name].forEach((handler) => handler({ preventDefault() {}, ...event })); await settled(); };
-  const [field, connect, pageHelper, list] = ['url', 'connect', 'helper'].map((name) => nodes[`[data-album-page-${name}]`]).concat(nodes['[data-album-remote-resources]']);
-  return Object.assign(form, { ...loaded, release, field, connect, list,
+  const list = nodes['[data-album-remote-resources]'];
+  const { input: field, '[data-detail-link-connect]': connect, '[data-detail-link-helper]': pageHelper } = nodes.parts['web-page'];
+  return Object.assign(form, { ...loaded, release, field, connect, list, parts: nodes.parts, discogs: nodes['[data-musicbrainz-info-discogs]'],
     html: dialogs[0].contentHtml, submit: () => dialogs[0].onSubmit(content),
-    helper: () => nodes['[data-musicbrainz-info-helper]'], pageHelper: () => pageHelper,
+    helper: () => nodes.parts['musicbrainz-album']['[data-detail-link-helper]'], pageHelper: () => pageHelper,
     typeRelease: (value) => { release.value = value; return fire('input', { target: release }); },
-    typePage: (value) => { field.value = value; return fire('input', { target: field }); },
+    typePage: (value, kind = 'web-page') => { nodes.parts[kind].input.value = value; return fire('input', { target: nodes.parts[kind].input }); },
+    connectPage: (kind = 'web-page') => fire('click', { target: { closest: (selector) => (selector === '[data-detail-link-connect]' ? nodes.parts[kind][selector] : null) } }),
     press: (name, index) => fire('click', { target: { closest: (selector) => (selector === `[data-${name}]`
       ? { dataset: { [name.replace(/-(\w)/g, (_match, letter) => letter.toUpperCase())]: String(index) } } : null) } }) });
 }
 
 test('the MusicBrainz field takes MusicBrainz alone: another site is refused at once and nobody is asked', async () => {
   const form = await openForm();
-  for (const url of ['https://www.discogs.com/release/4411', SHOP]) {
+  for (const [url, said] of [['https://www.discogs.com/release/4411', 'This is a Discogs link. Paste it in the Discogs field.'],
+    [SHOP, 'This is not a MusicBrainz link. Paste it in the web page field.']]) {
     await form.typeRelease(url);
-    assert.equal(form.helper().textContent, 'Only a MusicBrainz release group or release goes here. Connect any other page under Remote resources.');
+    assert.equal(form.helper().textContent, said);
     assert.deepEqual([form.helper().error, form.enabled], [true, false]);
   }
   assert.equal(form.requests.length, 1, 'only what the form opened with');
-  assert.match(form.html, /for="musicbrainz-info-reference">Release group or release</);
+  assert.match(form.html, /for="musicbrainz-info-reference">MusicBrainz release group or release</);
 });
 
 test('a pasted page is connected by its own button, and the list shows it without the form being saved', async () => {
   const form = await openForm({}, { after: { resources: [shopPage()] } });
-  assert.match(text(form.html), /Remote resources No connected resources yet\. Connect another page Connect/);
-  assert.match(form.html, /<button[^>]*(disabled[^>]*data-album-page-connect|data-album-page-connect[^>]*disabled)/);
+  assert.match(text(form.html), /Remote resources No connected resources yet\. Another web page Connect/);
+  assert.equal(form.html.match(/<button[^>]*(disabled[^>]*data-detail-link-connect|data-detail-link-connect[^>]*disabled)/g).length, 2, 'Discogs and the web page');
   for (const [value, off] of [['lights', true], [SHOP, false], ['', true], [SHOP, false]]) {
     await form.typePage(value);
     assert.equal(form.connect.disabled, off, value);
   }
-  await form.press('album-page-connect');
+  await form.connectPage();
   assert.deepEqual(form.requests.slice(1), [['PUT', PAGE_PATH, { album_key: 'k1', url: SHOP }], ['GET', `${INFO_PATH}?album_key=k1`, undefined]]);
   assert.match(text(form.list.innerHTML), /Remote resources .*Harbour Lights at the shop shop\.example Added by you/);
   assert.deepEqual([form.field.value, form.field.disabled, form.connect.disabled, form.enabled], ['', false, true, false]);
@@ -430,14 +439,45 @@ test('a pasted page is connected by its own button, and the list shows it withou
   assert.equal(form.connect.disabled, true, 'a page that is connected already');
 });
 
-test('a MusicBrainz address given as a page goes into the MusicBrainz field, whose section opens', async () => {
+test('a link of another service is refused in the field it was pasted in, which names the right one', async () => {
   const form = await openForm();
-  const url = `https://musicbrainz.org/release/${RELEASE}`;
-  await form.typePage(url);
-  await form.press('album-page-connect');
-  assert.deepEqual([form.release.value, form.release.section.open, form.field.value], [url, true, '']);
-  assert.equal(form.pageHelper().textContent, 'A MusicBrainz release goes into the field above. Save connects it.');
-  assert.deepEqual(form.requests.slice(1).map(([method, address]) => `${method} ${address}`), [`POST ${INFO_PATH}/verify`]);
+  for (const [kind, url, said] of [
+    ['web-page', `https://musicbrainz.org/release/${RELEASE}`, 'This is a MusicBrainz link. Paste it in the MusicBrainz field.'],
+    ['web-page', 'https://www.discogs.com/release/4411', 'This is a Discogs link. Paste it in the Discogs field.'],
+    ['discogs-release', SHOP, 'This is not a Discogs link. Paste it in the web page field.'],
+    ['discogs-release', 'https://www.discogs.com/master/5-Lights', 'Paste the address of one release on Discogs.']]) {
+    await form.typePage(url, kind);
+    const { '[data-detail-link-helper]': helper, '[data-detail-link-connect]': connect } = form.parts[kind];
+    assert.deepEqual([helper.textContent, helper.error, connect.disabled], [said, true, true], url);
+    await form.connectPage(kind);
+  }
+  assert.equal(form.requests.length, 1, 'only what the form opened with');
+});
+
+const GIVEN = { id: 4411, title: 'Harbour Lights (Reissue)', year: '2004', labels: [{ name: 'Pier Records', catno: 'PR 9' }], formats: ['CD'], country: 'Sweden', matches_on: [] };
+const DISCOGS_URL = 'https://www.discogs.com/release/4411';
+
+test('a connected Discogs release is shown in the Discogs section at once, and the typed MusicBrainz release stays', async () => {
+  const form = await openForm({ discogs_release: { id: 9, title: 'Found by a job' } }, { after: { discogs_release: { id: 9, title: 'Found by a job' }, discogs_given: GIVEN,
+    resources: [shopPage({ url: DISCOGS_URL, reference: DISCOGS_URL, site: 'Discogs', title: GIVEN.title })] } });
+  assert.match(text(form.html), /Found by a job/);
+  form.release.value = RELEASE;
+  await form.typePage('https://www.discogs.com/release/4411-Harbour-Lights?x=1', 'discogs-release');
+  assert.match(form.parts['discogs-release']['[data-detail-link-open]'].innerHTML, new RegExp(`href="${DISCOGS_URL}"`));
+  await form.connectPage('discogs-release');
+  assert.deepEqual(form.requests.slice(1), [['PUT', PAGE_PATH, { album_key: 'k1', url: DISCOGS_URL }], ['GET', `${INFO_PATH}?album_key=k1`, undefined]]);
+  assert.match(text(form.discogs.innerHTML), /^Release Harbour Lights \(Reissue\) 2004 Label Pier Records PR 9 Format CD Country Sweden$/);
+  assert.match(text(form.list.innerHTML), /Harbour Lights \(Reissue\) Discogs Added by you/);
+  assert.deepEqual([form.parts['discogs-release'].input.value, form.parts['discogs-release']['[data-detail-link-open]'].innerHTML, form.release.value], ['', '', RELEASE]);
+});
+
+test('a Discogs release that does not exist is refused with its reason, and nothing asks to keep it', async () => {
+  const form = await openForm();
+  form.context.fetch = async () => ({ ok: false, status: 422, json: async () => ({ detail: 'Discogs has no such release.' }) });
+  await form.typePage(DISCOGS_URL, 'discogs-release');
+  await form.connectPage('discogs-release');
+  const { input, '[data-detail-link-helper]': helper } = form.parts['discogs-release'];
+  assert.deepEqual([helper.textContent, helper.error, input.value, form.context.confirms.length], ['Discogs has no such release.', true, DISCOGS_URL, 0]);
 });
 
 test('a connected resource is one line: its page has one button, and taking it off is asked first', async () => {
@@ -468,7 +508,7 @@ const FIT = { title: 'Lights', artist: 'Harbourline', files: 4, listed: 4, same:
 test('a page the app finds no list on is read by Claude while the form stays open', async () => {
   const form = await openForm({}, { after: { resources: [shopPage()] }, saved: [{ status: 'asking' }], link: { state: null, connected: { url: SHOP } } });
   await form.typePage(SHOP);
-  await form.press('album-page-connect');
+  await form.connectPage();
   assert.deepEqual(form.requests.slice(1).map(([method, url]) => `${method} ${url}`),
     [`PUT ${PAGE_PATH}`, `GET ${PAGE_PATH}?album_key=k1`, `GET ${INFO_PATH}?album_key=k1`]);
   assert.match(text(form.list.innerHTML), /Harbour Lights at the shop/);
@@ -476,14 +516,14 @@ test('a page the app finds no list on is read by Claude while the form stays ope
   const closed = await openForm({}, { saved: [{ status: 'asking' }] });
   await closed.typePage(SHOP);
   closed.closed = true;
-  await closed.press('album-page-connect');
+  await closed.connectPage();
   assert.equal(closed.requests.length, 2, 'nobody asks on for a closed form');
 });
 
 test('a page that does not fit, or cannot be read, is connected only once that is confirmed', async () => {
   const few = await openForm({}, { saved: [{ status: 'few_fit', fit: FIT }, { status: 'saved' }] });
   await few.typePage(SHOP);
-  await few.press('album-page-connect');
+  await few.connectPage();
   assert.equal(few.context.confirms[0].title, 'Connect anyway?');
   assert.match(few.context.confirms[0].message, /^Fewer than half of this album's songs are on this page: 1 of 4 songs with your length\./);
   assert.deepEqual(few.requests.filter(([method]) => method === 'PUT').map((request) => request[2]),
@@ -492,7 +532,7 @@ test('a page that does not fit, or cannot be read, is connected only once that i
   const failed = await openForm({}, { saved: [{ status: 'failed', message: 'AI is off.' }] });
   failed.context.confirmAnswer = false;
   await failed.typePage(SHOP);
-  await failed.press('album-page-connect');
+  await failed.connectPage();
   assert.deepEqual([failed.context.confirms[0].title, failed.context.confirms[0].message], ['Keep it as a link?', 'AI is off.']);
   assert.equal(failed.requests.length, 2);
   assert.equal(failed.field.value, SHOP, 'the address stays to be corrected');
@@ -503,12 +543,12 @@ test('a refused page says why, and the typed release is kept while the list is r
   const answer = form.context.fetch;
   form.context.fetch = async () => ({ ok: false, status: 422, json: async () => ({ detail: 'That is not the address of a web page.' }) });
   await form.typePage(SHOP);
-  await form.press('album-page-connect');
+  await form.connectPage();
   assert.deepEqual([form.pageHelper().textContent, form.pageHelper().error, form.connect.disabled], ['That is not the address of a web page.', true, false]);
 
   form.context.fetch = answer;
   form.release.value = RELEASE;
-  await form.press('album-page-connect');
+  await form.connectPage();
   assert.equal(form.release.value, RELEASE);
   await form.submit();
   assert.deepEqual(form.requests.at(-1), ['PUT', INFO_PATH, { album_key: 'k1', revision: 'r2', reference: RELEASE }], 'saved with the album as it is now');
@@ -541,18 +581,12 @@ test('genres found on the web are shown with their page and how the page tells t
   assert.match(shown, /Artist's genre: art rock \( ?reviews\.example ?, read 2026-12-20, concluded from the page\)/);
 });
 
-test('the field\'s open action shows the MusicBrainz badge, dimmed in place while the field names no page', () => {
+test('each field stands under its service\'s badge, and the badge at its end opens the page it names', () => {
   const { context } = loadContext();
-  const action = (html) => html.match(/data-musicbrainz-info-action>(.*?<\/button>)/s)[1];
-  const open = action(context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY, release: RELEASE_ROW })));
-  const off = action(context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY, release: RELEASE_ROW }), PREVIOUS));
-
-  for (const html of [open, off]) {
-    assert.match(html, /class="[^"]*search-field-button ui-external-link--musicbrainz[^"]*"/);
-    assert.match(html, /<span class="action-button__icon ui-external-link__icon" aria-hidden="true"><\/span>/);
-    assert.doesNotMatch(html, /ui-icon--external|<svg/);
-  }
-  assert.match(open, /title="Open release page"/);
-  assert.doesNotMatch(open, / disabled/);
-  assert.match(off, / disabled/);
+  const html = context.buildMusicBrainzAlbumInfoHtml(info({ identity: IDENTITY, release: RELEASE_ROW }));
+  const names = [...html.matchAll(/utility-detail-link-field__name"><span class="ui-external-link--(\w+)" aria-hidden="true">.*?<label[^>]*>(.*?)<\/label>/g)];
+  assert.deepEqual(names.map(([, service, name]) => [service, name]),
+    [['musicbrainz', 'MusicBrainz release group or release'], ['discogs', 'Discogs release'], ['website', 'Another web page']]);
+  assert.match(html, /data-detail-link-open><a class="ui-external-link ui-external-link--musicbrainz ui-external-link--icon-only"/);
+  assert.match(context.detailLinkFieldOpenHtml('web-page', SHOP), /^<a class="ui-external-link ui-external-link--website[^>]*href="https:\/\/shop\.example\/lights".*<svg/);
 });

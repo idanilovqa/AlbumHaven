@@ -1,10 +1,10 @@
-"""Whether MusicBrainz's source still has every name Album Haven fills in its series page with.
+"""Whether MusicBrainz's source still has every name Album Haven fills in its undocumented pages with.
 
-    python scripts/check_musicbrainz_series_form.py
+    python scripts/check_musicbrainz_forms.py
 
-Reads the public source files named in ``musicbrainz_seeding.SERIES_SOURCE`` from GitHub, at the branch musicbrainz.org
+Reads the public source files named in ``musicbrainz_seeding.FORM_SOURCE`` from GitHub, at the branch musicbrainz.org
 runs, and compares them with the names the app uses. It opens no page of musicbrainz.org and sends nothing there.
-Exit code 0: every name is still there. 1: something is gone, and the page needs repair in ``musicbrainz_seeding``.
+Exit code 0: every name is still there. 1: something is gone, and its page needs repair in ``musicbrainz_seeding``.
 2: GitHub did not answer, so nothing is known. A file that changed and still has every name is only mentioned.
 """
 from __future__ import annotations
@@ -18,12 +18,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from music_app.services.musicbrainz_seeding import SERIES_SOURCE  # noqa: E402
+from music_app.services.musicbrainz_seeding import FORM_SOURCE  # noqa: E402
 
 
 def read_source(path: str) -> bytes | None:
     """The file as it is now; None when it is no longer there."""
-    url = f"https://raw.githubusercontent.com/{SERIES_SOURCE['repository']}/{SERIES_SOURCE['branch']}/{path}"
+    url = f"https://raw.githubusercontent.com/{FORM_SOURCE['repository']}/{FORM_SOURCE['branch']}/{path}"
     try:
         with urllib.request.urlopen(url, timeout=30) as answer:
             return answer.read()
@@ -36,7 +36,7 @@ def read_source(path: str) -> bytes | None:
 def check(read: Callable[[str], bytes | None] = read_source) -> tuple[list[str], list[str]]:
     """``(broken, changed)``: what the app relies on that is gone, and the files that only changed since they were read."""
     broken, changed = [], []
-    for path, file in SERIES_SOURCE["files"].items():
+    for path, file in FORM_SOURCE["files"].items():
         source = read(path)
         if source is None:
             broken.append(f"{path} is gone.")
@@ -56,10 +56,10 @@ def main() -> int:
         print(f"GitHub did not answer ({type(error).__name__}). Nothing was checked.")
         return 2
     for path in changed:
-        print(f"Changed since {SERIES_SOURCE['read_on']}, every name still there: {path}")
+        print(f"Changed since {FORM_SOURCE['read_on']}, every name still there: {path}")
     for line in broken:
         print(f"BROKEN: {line}")
-    print("The series page needs repair: see musicbrainz_seeding.SERIES_SOURCE." if broken
+    print("A prepared page needs repair: see musicbrainz_seeding.FORM_SOURCE." if broken
           else "Every name the app uses is still in MusicBrainz's source.")
     return 1 if broken else 0
 

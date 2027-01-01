@@ -28,6 +28,7 @@ def test_nothing_is_read_or_listed_while_the_label_is_held_back():
     assert missing_relationships.LISTED is False
     assert missing_relationships.relationship_items(connection, 1) == []
     assert missing_relationships.relationship_items(connection, 1, ["90:82"]) == []
+    assert missing_relationships.relationship(connection, 90, 82) is None, "nor is its edit prepared"
     assert connection.asked == []
 
 
@@ -39,6 +40,15 @@ def test_the_marked_pairs_are_read_in_one_statement_and_orchestras_are_left_out(
     assert item["key"] == "missing-relationship::90:82" and item["relationship"]["former"] is False
     assert item["problem_reasons"] == [labels.MISSING_RELATIONSHIP_LABEL]
     assert missing_relationships.relationship_items(connection, 1, []) == [] and len(connection.asked) == 1
+
+
+def test_an_edit_is_prepared_from_its_one_pair_and_never_for_an_orchestra(monkeypatch):
+    monkeypatch.setattr(missing_relationships, "LISTED", True)
+    connection = Connection(_row())
+    assert missing_relationships.relationship(connection, 90, 82) == _row()
+    assert connection.asked == [{"bands": [90], "members": [82]}]
+    assert missing_relationships.relationship(Connection(_row(band_kind="Orchestra")), 90, 82) is None
+    assert missing_relationships.relationship(Connection(), 90, 82) is None
 
 
 def test_an_entry_is_found_by_either_name_and_belongs_to_the_library_owner(monkeypatch):

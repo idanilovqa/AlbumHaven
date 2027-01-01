@@ -9,10 +9,11 @@ from collections.abc import Iterable, Mapping
 
 from music_app.services.artist_family_discogs import is_ensemble
 from music_app.services.musicbrainz_client import artist_url
-from music_app.services.musicbrainz_enrichment_postgres import _row_mapping
+from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte, _row_mapping
 from music_app.services.musicbrainz_problem_labels import MISSING_RELATIONSHIP_LABEL, RELATIONSHIP_ENTITY_KIND
 
-# Held back until 30 of the pairs have been checked by hand. Turning it on also needs a new
+# Holds back the entries and the edits prepared from them until 30 of the pairs have been checked by hand. Turning it
+# on also needs a new
 # ``problematic_index.BUILDER_VERSION``: its backfill lists the pairs there are by then.
 LISTED = False
 ITEM_KEY_PREFIX = "missing-relationship::"
@@ -22,6 +23,11 @@ SOURCE_KIND = "artist_relationship"
 _MARKED_SQL = """
     select missing.* from library.missing_artist_relationships(%(bands)s::bigint[], %(members)s::bigint[]) missing
     where missing.library_id = %(library_id)s
+"""
+_ONE_SQL = _active_library_cte() + """
+    select missing.* from active_library
+    join library.missing_artist_relationships(%(bands)s::bigint[], %(members)s::bigint[]) missing
+      on missing.library_id = active_library.library_id
 """
 # The backfill's: every membership Discogs' stored pages state, read once.
 _ALL_SQL = """
@@ -53,8 +59,21 @@ def relationship_items(connection, library_id: int, identities: Iterable[str] | 
         bands, members = map(list, zip(*pairs))
         rows = connection.execute(
             _MARKED_SQL, {"library_id": library_id, "bands": bands, "members": members}).fetchall()
-    # Playing in an orchestra or a choir is no membership here, as in Artist Family.
-    return [_item(row) for row in map(_row_mapping, rows) if not is_ensemble(row["band_name"], [row["band_kind"]])]
+    return [_item(row) for row in _memberships(rows)]
+
+
+def relationship(connection, band_discogs_id: int, member_discogs_id: int) -> dict[str, object] | None:
+    """The one pair of the current library its edit is prepared from, read by key; None when it is missing no more,
+    and while the label is held back."""
+    if not LISTED:
+        return None
+    rows = connection.execute(_ONE_SQL, {"bands": [band_discogs_id], "members": [member_discogs_id]}).fetchall()
+    return next(iter(_memberships(rows)), None)
+
+
+def _memberships(rows: Iterable[object]) -> list[dict[str, object]]:
+    """Playing in an orchestra or a choir is no membership here, as in Artist Family."""
+    return [row for row in map(_row_mapping, rows) if not is_ensemble(row["band_name"], [row["band_kind"]])]
 
 
 def _item(row: Mapping[str, object]) -> dict[str, object]:

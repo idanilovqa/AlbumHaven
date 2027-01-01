@@ -22,10 +22,10 @@ function entry(relationship = {}) {
   };
 }
 
-function loadContext(items) {
+function loadContext(items, { allowed = true } = {}) {
   const requests = [];
   const context = {
-    console, document: { querySelector: () => null }, window: {},
+    console, document: { querySelector: () => null }, window: { AlbumHavenCapabilities: { allows: () => allowed } },
     ButtonComponent: require(path.join(repoRoot, 'music_app/static/js/button-component.js')),
     state: { utility: { problematicFiles: items, problematicArtistItems: [], problematicServerSearchItems: [],
       selectedProblemFilters: [], problematicFilesComplete: true, detailLoadPromises: {} } },
@@ -35,6 +35,7 @@ function loadContext(items) {
   };
   vm.createContext(context);
   for (const file of ['markup-format-helpers', 'alert-components', 'compact-data-table', 'utility-list-builders',
+    'problematic-detail-builders', 'musicbrainz-contributions',
     'player-and-waveform', 'utility-loaders-and-cover-lookup']) {
     const relative = `music_app/static/js/runtime/${file}.js`;
     vm.runInContext(fs.readFileSync(path.join(repoRoot, relative), 'utf8'), context, { filename: relative });
@@ -51,7 +52,7 @@ test('its row names the band, with the member and the label under it', () => {
   assert.deepEqual([...context.getProblemReasonTypes()], [LABEL]);
 });
 
-test('its detail says what is missing, with both artists on both sites and where to add it', () => {
+test('its detail says what is missing, with both artists on both sites and one solid button that prepares the edit', () => {
   const { context } = loadContext([entry()]);
   const html = context.buildMissingRelationshipProblemDetail(entry());
   assert.match(html, new RegExp(`data-alert-label="warning">${LABEL}<`));
@@ -59,7 +60,9 @@ test('its detail says what is missing, with both artists on both sites and where
   for (const href of [page('1'), page('2'), 'https://www.discogs.com/artist/90', 'https://www.discogs.com/artist/82']) {
     assert.ok(html.includes(`href="${href}"`), href);
   }
-  assert.ok(html.includes(`href="${page('1')}/edit"`));
+  assert.equal(html.match(/<button/g).length, 1);
+  assert.match(html, /<div class="utility-detected-actions"><button[^>]*utility-detail-apply[^>]*data-contribute="relationship" data-contribute-value="90:82"[^]*Add to MusicBrainz/);
+  assert.doesNotMatch(loadContext([entry()], { allowed: false }).context.buildMissingRelationshipProblemDetail(entry()), /<button/);
   assert.doesNotMatch(html, /Tide & Water|data-open-tag-editor|data-fetch-problematic-cover/);
   assert.match(context.buildMissingRelationshipProblemDetail(entry({ former: true })), /as a former member of/);
 });

@@ -37,6 +37,18 @@ def test_an_edition_shows_its_formats_labels_and_credits_once_each():
     assert info["credits"] == [{"role": "Written-By", "names": ["Ada North", "Bo Lind"], "more": 0}]
 
 
+@pytest.mark.parametrize("names,shown", [
+    # Discogs's number, the company word, case, accents, punctuation and a leading "The" make no second label.
+    ([("Pier Records (5)", "none"), ("PIER", "PR 7"), ("The Piér Recordings Ltd.", "PR 8")], [("Pier Records", "PR 7")]),
+    ([("Pier Music", "A 1"), ("Pier", "A 2")], [("Pier Music", "A 1"), ("Pier", "A 2")]),
+    # A name of company words alone is still a name.
+    ([("Records", "R 1"), ("Recordings", "R 2")], [("Records", "R 1"), ("Recordings", "R 2")]),
+])
+def test_a_label_under_slightly_different_names_is_shown_once_under_its_first(names, shown):
+    labels = edition_labels({"labels": [{"id": at, "name": name, "catno": catno} for at, (name, catno) in enumerate(names, 1)]})
+    assert [(label["name"], label["catno"]) for label in labels] == shown
+
+
 @pytest.mark.parametrize("decision,fit,note", [
     ({"state": None}, "strong", "discogs_only"), ({"state": "unresolved"}, "exact", "discogs_only"),
     ({"state": "release_group"}, "exact", "names_edition"), ({"state": "release_group"}, "strong", None),

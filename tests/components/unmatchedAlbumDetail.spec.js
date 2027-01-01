@@ -23,6 +23,11 @@ const MATCHES = [
   suggestion(RELEASE, 'Harbour Lights', 'rename', { 1: { field: 'title', old: 'Harbour Bell', new: 'Bell of the Harbour' } }),
   suggestion(OTHER, 'Harbour Lights (Tour Edition)', 'reorder', { 1: { field: 'position', old: '2', new: '3' }, 2: { field: 'position', old: '3', new: '2' } }),
 ];
+const ICON = '/static/images/icons/bandcamp-button-circle-aqua-64.png';
+const RESEARCH = { verdict: 'not_sure', provider: 'claude', searches: 4, reason: 'A review names the demo.', check_note: null, replacements: [],
+  pages: [{ url: 'https://harbourline.bandcamp.com/album/lights', site: 'Bandcamp', icon: ICON, fit: { title: 'Harbour Lights Rehearsals and Other Early Recordings', artist: 'Harbourline',
+    files: 3, listed: 4, same: 2, by_title: 0, apart: [{ title: 'Winter Mile', seconds: 73 }], apart_count: 1, has_lengths: true, from_search: false } }],
+  related: [{ url: 'https://a-site-with-a-rather-long-name.example/harbourline', site: 'a-site-with-a-rather-long-name.example' }, { url: 'https://harbourline.bandcamp.com/music', site: 'Bandcamp', icon: ICON }] };
 
 async function mount(page, { width, modalAttributes }) {
   await page.setViewportSize({ width, height: 1000 });
@@ -30,9 +35,9 @@ async function mount(page, { width, modalAttributes }) {
     <script id="navigation-tree-item-template" type="text/plain">${read('music_app/templates/components/navigation-tree-item.html')}</script>
     <div id="utility-modal" ${modalAttributes}><div id="utility-problematic-detail" style="padding: 16px;"></div></div></body></html>`);
   for (const file of stylesheets) await page.addStyleTag({ path: file });
-  await page.evaluate((matches) => {
+  await page.evaluate(([matches, research]) => {
     const album = { key: 'musicbrainz-album:lights', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'lights', name: 'Harbour Lights',
-      album_artist: 'Harbourline', year: 1998, problem_reasons: ['MBID: Album not found'], detail_loaded: true, musicbrainz_resources: [], musicbrainz_matches: matches };
+      album_artist: 'Harbourline', year: 1998, problem_reasons: ['MBID: Album not found'], detail_loaded: true, musicbrainz_resources: [], musicbrainz_matches: matches, musicbrainz_research: research };
     window.state = { status: { allowed_actions: {} }, coverLookup: { optimisticAlbumCovers: {} }, utility: { problematicFiles: [album], selectedProblematicKey: album.key } };
     window.AlbumHavenCapabilities = { allows: () => true };
     window.showToast = () => {};
@@ -41,9 +46,9 @@ async function mount(page, { width, modalAttributes }) {
     window.musicBrainzCorrectionListItems = () => [];
     window.getUtilityModalElements = () => ({ overlay: { hidden: false }, detail: document.getElementById('utility-problematic-detail') });
     window.renderProblematicFiles = () => { window.getUtilityModalElements().detail.innerHTML = buildMusicBrainzAlbumProblemDetail(album); };
-  }, MATCHES);
+  }, [MATCHES, RESEARCH]);
   for (const file of ['button-component', 'navigation-tree', 'runtime/markup-format-helpers', 'runtime/alert-components', 'runtime/album-artbox', 'runtime/compact-data-table',
-    'runtime/problematic-detail-builders', 'runtime/album-research', 'runtime/utility-list-builders', 'runtime/album-page-link', 'runtime/unmatched-album-detail',
+    'runtime/album-details-components', 'runtime/problematic-detail-builders', 'runtime/album-research', 'runtime/utility-list-builders', 'runtime/album-page-link', 'runtime/unmatched-album-detail',
     'runtime/musicbrainz-album-info', 'runtime/musicbrainz-contributions']) {
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js', `${file}.js`) });
   }
@@ -84,5 +89,31 @@ for (const host of [
     expect(apply.fill).not.toBe(add.fill);
     expect(add.fill).toBe(fix.fill);
     await expect(page.locator('#utility-problematic-detail').getByRole('link', { name: /^Search (MusicBrainz|Discogs|Google|Yandex) for Harbourline Harbour Lights$/ })).toHaveCount(4);
+  });
+}
+
+for (const width of [1440, 375]) {
+  test(`suggested web pages and every page looked at are opened by their site's badge at ${width} px`, async ({ page }) => {
+    await mount(page, { width, modalAttributes: `${width < 720 ? 'class="is-mobile-page" ' : ''}data-active-tab="problematic-files"` });
+    const detail = page.locator('#utility-problematic-detail');
+    await expect(detail.getByRole('status').filter({ hasText: 'No certain match' })).toContainText('A review names the demo.');
+    const pages = detail.getByRole('table', { name: 'Suggested web pages' });
+    await expect(pages).toContainText('\u201cWinter Mile\u201d differs by 1:13');
+    await expect(pages).toContainText('2 of 3 lengths');
+    await expect(pages.locator('input')).toHaveCount(0);
+    const badges = [pages.getByRole('link', { name: /^Open Harbour Lights Rehearsals .* on Bandcamp$/ }),
+      detail.locator('.utility-detail-looked-at').getByRole('link', { name: 'a-site-with-a-rather-long-name.example' }),
+      detail.locator('.utility-detail-looked-at').getByRole('link', { name: 'Bandcamp' })];
+    for (const badge of badges) {
+      await expect(badge).toBeVisible();
+      await expect(badge).toHaveAttribute('href', /^https:/);
+      await badge.scrollIntoViewIfNeeded();
+      const box = await badge.boundingBox();
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      await badge.hover();
+      expect(await badge.evaluate((node) => getComputedStyle(node).backgroundColor)).toBe('rgba(0, 0, 0, 0)');
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   });
 }

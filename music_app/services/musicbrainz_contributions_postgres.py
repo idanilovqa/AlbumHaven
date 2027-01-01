@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
 from typing import Any
 
+from music_app.services import missing_relationships
 from music_app.services.album_research_postgres import release_pages, web_facts
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.discogs_artist_relationships import load_discogs_artist_relationships
@@ -403,6 +404,11 @@ class MusicBrainzContributionsPostgresRepository:
         with self._connect(self._database_url) as connection:
             item = next(iter(_rows(connection, _ONE_SQL, {"account_id": account_id, "id": item_id})), None)
             return (item, load_context(connection, item, account_id)) if item else None
+
+    def relationship(self, band_discogs_id: int, member_discogs_id: int) -> dict[str, object] | None:
+        """One membership MusicBrainz lacks. It is no stored row, so nothing is kept of what a user did with it."""
+        with self._connect(self._database_url) as connection:
+            return missing_relationships.relationship(connection, band_discogs_id, member_discogs_id)
 
     def save_state(self, *, item_id: int, state: str, fields: list[str] | None, account_id: int, may_look_up: bool,
                    observed_at: datetime, return_key: str | None = None) -> dict[str, object] | None:

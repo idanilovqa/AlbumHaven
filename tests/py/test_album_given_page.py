@@ -95,6 +95,7 @@ def test_a_discogs_release_is_read_through_its_own_client_and_a_master_is_not_gu
     page = check_web_page("https://www.discogs.com/release/77-Amber", ALBUM, read_page=never,
                           read_discogs=lambda number: ({**release, "release_id": number}, None))
     assert (page["outcome"], page["url"], len(page["file_pairs"])) == (FITS, "https://www.discogs.com/release/77", 5)
+    assert page["discogs_release"] == {**release, "release_id": 77}  # Whole, to be stored with the page.
 
     master = check_web_page("https://www.discogs.com/master/5-Amber", ALBUM, read_page=never, read_discogs=never)
     assert master["outcome"] == GONE and "one release" in master["problem"]

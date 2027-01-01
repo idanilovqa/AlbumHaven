@@ -127,7 +127,20 @@
     musicbrainz: { label: 'MusicBrainz', href: /^https:\/\/musicbrainz\.org\/(?:artist|release-group|release|series|recording|work)\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/ },
     discogs: { label: 'Discogs', href: /^https:\/\/www\.discogs\.com\/(?:artist|release|label)\/[1-9][0-9]{0,11}$/ },
     wikipedia: { label: 'Wikipedia', href: /^https:\/\/[a-z0-9-]+\.wikipedia\.org\/wiki\/[^\s"<>]+$/ },
+    // Any other site: no service's favicon stands for it, so it shows the app's own globe.
+    website: { label: 'the web', href: /^https?:\/\/[^\s"'<>]+$/, icon: 'website' },
   });
+
+  // The service's badge alone, for what names the service beside it: it opens nothing and is read out by nobody.
+  function renderServiceBadge(name) {
+    const service = externalServices[name];
+    if (!service) throw new TypeError('Unknown external service.');
+    return `<span class="ui-external-link--${escape(name)}" aria-hidden="true">${serviceIcon(service)}</span>`;
+  }
+
+  function serviceIcon(service) {
+    return service.icon ? renderIconSvg(service.icon, { className: 'ui-external-link__icon' }) : '<span class="ui-external-link__icon" aria-hidden="true"></span>';
+  }
 
   // variant 'icon': the service's icon alone, its name kept as the aria-label and tooltip (`title` names the page instead).
   function renderExternalServiceLink(options = {}) {
@@ -143,7 +156,7 @@
     // text: the linked thing's own name in place of the service's (a band or release inside a sentence).
     const text = String(options.text || '').trim();
     return `<a class="ui-external-link ui-external-link--${escape(options.service)}${iconOnly ? ' ui-external-link--icon-only' : ''}" href="${escape(href)}" target="_blank" rel="noopener noreferrer" aria-label="${escape(ariaLabel)}"${iconOnly ? ` title="${escape(String(options.title || '').trim() || service.label)}"` : ''}>`
-      + (textOnly ? '' : '<span class="ui-external-link__icon" aria-hidden="true"></span>')
+      + (textOnly ? '' : serviceIcon(service))
       + (iconOnly ? '' : `<span class="ui-external-link__text">${escape(text || service.label)}</span>`) + '</a>';
   }
 
@@ -272,7 +285,7 @@
     event.stopImmediatePropagation();
   }, true);
 
-  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderExternalSearchLink, renderTextLink, renderTextSwitch, syncTextSwitch, renderSwitch, renderRemovablePill, setDisabled, setBusy };
+  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderServiceBadge, renderExternalSearchLink, renderTextLink, renderTextSwitch, syncTextSwitch, renderSwitch, renderRemovablePill, setDisabled, setBusy };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (scope) scope.ButtonComponent = api;
 })(typeof window !== 'undefined' ? window : null);

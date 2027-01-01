@@ -65,10 +65,9 @@ export class MusicBrainzInfoActions {
     await expect(this.dialog.save).toBeDisabled();
   }
 
-  // The page the field's open action leads to; '' while the action is disabled.
+  // The page the badge in the MusicBrainz field leads to; '' while the field names none and shows no badge.
   async openedPage() {
-    const action = this.dialog.openPage;
-    return (await action.isDisabled()) ? '' : action.getAttribute('data-open-musicbrainz-url');
+    return (await this.dialog.openPage.count()) ? this.dialog.openPage.getAttribute('href') : '';
   }
 
   // Opens the field's page as a click does, and gives the address its new tab asks for; whether that site answers is

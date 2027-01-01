@@ -10,7 +10,7 @@ from music_app.services.capabilities import CAPABILITY_KEYS, ROLE_PRESETS, capab
 from music_app.services.capability_ui import ACTION_SELECTORS, UTILITY_TAB_ACTIONS, build_capability_ui
 from music_app.services.musicbrainz_contributions_postgres import KINDS
 from music_app.services.private_route_boundary import private_action_for_route
-from tests.py.test_musicbrainz_contributions import _album
+from tests.py.test_musicbrainz_contributions import BAND, PAIR, _album
 from tests.py.test_musicbrainz_enrichment_asgi import actor_with, app_for
 from tests.py.test_musicbrainz_info_policy import REVIEW, _allowed, _grant
 from tests.py.test_musicbrainz_lookup_asgi import request, run_asgi_request
@@ -45,6 +45,9 @@ class Repository:
     def load(self, **values):
         return self._answer("load", values, (self.item, _album()) if self.item else None)
 
+    def relationship(self, *pair):
+        return self._answer("relationship", pair, self.item and PAIR)
+
     def save_state(self, **values):
         return self._answer("save_state", values, self.item)
 
@@ -64,7 +67,7 @@ def _ask(repository, method, path, *, actor=None, **more):
 
 def test_everyone_who_sees_the_library_contributes_and_no_stranger_or_device_app_does():
     routes = [("GET", ROOT), ("GET", f"{ROOT}/about"), ("GET", ROOT + "/{item_id}"), ("PUT", ROOT + "/{item_id}/state"),
-              ("GET", ROOT + "/{item_id}/returned/{return_key}")]
+              ("GET", ROOT + "/{item_id}/returned/{return_key}"), ("GET", ROOT + "/relationships/{pair}")]
     assert {private_action_for_route(*route) for route in routes} == {MANAGE}
     assert _allowed(bootstrap=True, primary=True, action=MANAGE)
     for role in ROLE_PRESETS:
@@ -135,6 +138,21 @@ def test_a_draft_comes_with_its_item_and_its_form_goes_only_to_musicbrainz():
     assert "year" in body
     assert _ask(Repository(item=None), "GET", f"{ROOT}/9")[0] == 404
     assert _ask(Repository(), "GET", f"{ROOT}/0")[0] == 404
+
+
+def test_a_missing_relationship_comes_with_its_draft_to_the_library_owner_alone():
+    repository, owner = Repository(), actor_with("capability.view")
+    status, body = _ask(repository, "GET", f"{ROOT}/relationships/90:82", actor=owner)
+    assert status == 200 and repository.calls == [("relationship", (90, 82))]
+    assert (body["id"], body["kind"], body["title"]) == ("90:82", "artist_relationship", "Tidewater")
+    assert body["draft"]["form"]["url"] == f"https://musicbrainz.org/artist/{BAND}/edit"
+    # Held back, or on MusicBrainz by now.
+    assert _ask(Repository(item=None), "GET", f"{ROOT}/relationships/90:82", actor=owner)[0] == 404
+    untouched = Repository()
+    assert _ask(untouched, "GET", f"{ROOT}/relationships/90:82")[0] == 404, "not the library's owner"
+    for pair in ("90", "0:82", "90:x", "90:82:1", f"{'9' * 19}:82"):
+        assert _ask(untouched, "GET", f"{ROOT}/relationships/{pair}", actor=owner)[0] == 404, pair
+    assert untouched.calls == []
 
 
 def test_what_the_user_did_is_kept_for_their_account():

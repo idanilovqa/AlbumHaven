@@ -674,6 +674,45 @@ test('track modal hands each track row provider sub-section to the track table, 
   assert.ok([...tableConfig.groups[0].tracks].every((track) => !('sectionTitle' in track)));
 });
 
+test('another copy of an album shows what the album shows for the same song: a cover, guests and a corrected title', () => {
+  let tableConfig = null;
+  const context = loadHelper([], {
+    state: { player: { current: null } },
+    escapeHtml: (value) => String(value ?? ''),
+    formatAlbumDuration: () => '',
+    formatTrackDuration: () => '3:00',
+    getPlayerPlaybackSnapshot: () => ({ paused: true, ended: false }),
+    buildAlbumTrackTableHtml: (config) => { tableConfig = config; return ''; },
+    document: { documentElement: null },
+  });
+  const song = (folder, title, number, disc = 1) => ({ path: `C:/Music/${folder}/${number}.flac`, title, track_number: number,
+    disc_number: disc, duration_seconds: 180 });
+  const own = [song('One', 'Steel Gate', 1), song('One', 'Own Song', 2), song('One', 'Untitled', 3)];
+  const album = { tracks: own, track_rows: [
+    { path: own[0].path, title: 'Steel Gate', cover_of_artist: 'Ironvale' },
+    { path: own[1].path, title: 'Own Song', secondary_artist: 'feat. Solo Voice', secondary_credit: [{ name: 'Solo Voice' }] },
+    { path: own[2].path, title: 'Lantern Quay' },
+  ] };
+  // The copy's files: the same three songs (one with no disc tag, one typed in capitals), a song of another title
+  // at a place the album has, and a song the album lacks.
+  const copy = [song('Two', 'Steel Gate', 1, 0), song('Two', 'OWN SONG', 2), song('Two', 'Untitled', 3),
+    song('Two', 'Other Song', 1, 2), song('Two', 'Hidden Song', 4)];
+  const shown = (tracks) => {
+    context.buildTrackListHtml(tracks, album);
+    return tableConfig.groups.flatMap((group) => [...group.tracks])
+      .map((item) => [item.title, item.coverOfArtist, item.secondaryArtist, item.secondaryCredit?.[0]?.name || ''].join('|')).sort();
+  };
+
+  // Sorted: where a song stands is not this test's subject.
+  const ownShown = ['Lantern Quay|||', 'Own Song||feat. Solo Voice|Solo Voice', 'Steel Gate|Ironvale||'];
+  assert.deepEqual(shown(own), ownShown);
+  assert.deepEqual(shown(copy), ['Hidden Song|||', ...ownShown.slice(0, 1), 'Other Song|||', ...ownShown.slice(1)]);
+  // A song of another title at the same place takes no row.
+  assert.deepEqual(shown([song('Two', 'Another Gate', 1)]), ['Another Gate|||']);
+  // The album's own rows are not changed by drawing a copy.
+  assert.equal(album.track_rows.length, 3);
+});
+
 test('Album Details lists tracks at the place the matched edition gives them, before their tags are written', () => {
   let tableConfig = null;
   const context = loadHelper([], {

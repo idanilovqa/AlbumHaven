@@ -24,7 +24,10 @@ class BulkSaveStatistics:
 
     Each refresh holds SHARE UPDATE EXCLUSIVE on those tables until the save commits. Readers and row writers do not
     wait for it. Two saves never meet there, because each first takes the inventory publication lock; the server's
-    own vacuum skips a locked table; and a concurrent index build waits for a save that wrote its table anyway."""
+    own vacuum skips a locked table; and a concurrent index build waits for a save that wrote its table anyway.
+
+    A new library's first scan refreshes once after its own commit, in a transaction that does nothing else and
+    without that lock: no save waits for it, and it can at most wait for another refresh."""
 
     def __init__(self, connection: Any, track_count: int, *, whole_snapshot: bool) -> None:
         self._connection = connection

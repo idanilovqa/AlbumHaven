@@ -694,6 +694,8 @@ color: var(--appearance-primary-button-ink, #fff);
 }
 /* Underlined (Delivery 2 tag warnings): a link inside running text, such as "Use this". */
 .ui-text-link--underlined { text-decoration-line: underline; text-underline-offset: .18em; }
+/* Focus-underlined (a track's featured artists): the keyboard's focus shows the hover's underline inside the ring. */
+.ui-text-link--focus-underlined:focus-visible:not(:disabled) { text-decoration-line: underline; }
 .ui-text-link:focus-visible:not(:disabled) {
   outline: 2px solid var(--appearance-interaction-outline, var(--appearance-accent, #72baff));
   outline-offset: 2px;

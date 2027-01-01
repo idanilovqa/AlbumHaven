@@ -391,7 +391,7 @@ const FUNCTIONAL_SUITES = Object.freeze({
   'gallery-search-visual': { cases: 176, maximumWave: 4 },
   'cover-providers': { cases: 76, maximumWave: 4 },
   'metadata-mutations': { cases: 119, maximumWave: 3 },
-  'playback-utilities': { cases: 141, maximumWave: 6 },
+  'playback-utilities': { cases: 142, maximumWave: 6 },
 });
 // Application environment a case's invocation runs with; a key here must be harmless to every
 // other case, because cases with different environments never share an invocation.

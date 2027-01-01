@@ -8242,7 +8242,8 @@ def _attach_supposed_artists(connection: Any, rows: list[dict[str, object]]) -> 
     from music_app.services.loose_entry_artist import load_supposed_artists
 
     unnamed = [row for row in rows if not row.get("loose_track_artist")]
-    supposed = load_supposed_artists(connection, (str(row.get("file_private_path") or "") for row in unnamed))
+    supposed = load_supposed_artists(connection, (
+        (str(row.get("file_private_path") or ""), row.get("root_id"), str(row.get("root_path") or "")) for row in unnamed))
     for row in unnamed:
         if artist := supposed.get(str(row.get("file_private_path") or "")):
             row["loose_track_supposed_artist"] = artist

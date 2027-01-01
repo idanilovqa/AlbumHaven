@@ -232,7 +232,11 @@ def test_live_problematic_detail_reads_its_album_and_loose_group_by_key(indexed_
         assert problematic_index.indexed_loose_group_detail(repository, loose_key) == _detail_by_every_loose_header(
             repository, loose_key)
         # scanned_rows alone: the in-process contract owns the other budgets.
-        return OperationCounts(scanned_rows=counts.scanned_rows, unmeasured_reads=counts.unmeasured_reads)
+        kept = OperationCounts(scanned_rows=counts.scanned_rows, unmeasured_reads=counts.unmeasured_reads)
+        # Each statement's share and plan go along, so a failed budget names the statements that read the rows.
+        for record in ("scanned_by_statement", "scanned_by_table", "plan_by_statement"):
+            setattr(kept, record, getattr(counts, record, type(counts.__dict__.get(record, ()))()))
+        return kept
 
     results = {}
     for tracks in DETAIL_SIZES:
@@ -244,6 +248,8 @@ def test_live_problematic_detail_reads_its_album_and_loose_group_by_key(indexed_
             results[interaction_id, tracks] = measured(app_for(tracks), route, album_key, loose_key)
             _forget_detail_reads(setup_url, started)
             print(f"{interaction_id} at {tracks} tracks: scanned_rows={results[interaction_id, tracks].scanned_rows}")
+            for rows, label in getattr(results[interaction_id, tracks], "scanned_by_statement", ()):
+                print(f"  {rows} rows: {label}")
 
     failures = []
     for interaction_id in sorted(DETAIL_ROUTES):

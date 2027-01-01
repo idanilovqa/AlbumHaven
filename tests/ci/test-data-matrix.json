@@ -78629,6 +78629,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/musicbrainzLookups.spec.js",
+    "case": "MusicBrainz Info at 375 px: each service has its own field, and its button goes under it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-info-one-field-per-service"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/enhancementTab.spec.js",
     "case": "a section folds by its heading, with the chevron left of its name",
     "profile": null,
@@ -131112,6 +131127,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "unmatched-album-buttons-end-with-apply"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/wrappedCompactAlert.spec.js",
+    "case": "wrapped compact alerts on a phone show every word, and their action stands beside the text at the right edge",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "wrapped-compact-alerts-on-a-phone-show-every-word-and-their-action-stands-beside-the-text-at-the-right-edge"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/wrappedCompactAlert.spec.js",
+    "case": "wrapped compact alerts on a PC show every word, and their action stands beside the text at the right edge",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "wrapped-compact-alerts-on-a-pc-show-every-word-and-their-action-stands-beside-the-text-at-the-right-edge"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/unmatchedAlbumDetail.spec.js",
+    "case": "suggested web pages and every page looked at are opened by their site's badge at 1440 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "web-pages-of-a-research-note-are-linked-by-badge"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/unmatchedAlbumDetail.spec.js",
+    "case": "suggested web pages and every page looked at are opened by their site's badge at 375 px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "web-pages-of-a-research-note-are-linked-by-badge"
     ],
     "ownerApproval": "approved"
   }

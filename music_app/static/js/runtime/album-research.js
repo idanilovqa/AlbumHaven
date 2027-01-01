@@ -55,15 +55,10 @@ function buildAlbumResearchHtml(answer) {
 // that have part of the album (services/album_research_note.py). It informs only: nothing here changes the album.
 const ALBUM_RESEARCH_SEARCHES_KEPT = 40;
 
-function albumResearchNoteIntro(note, count) {
+function albumResearchDecision(note) {
   const matched = note.asked_state === 'release' || note.asked_state === 'release_group';
-  const found = { not_found: 'Not found on the web', not_same: 'The match is probably wrong' }[note.verdict]
+  return { not_found: 'Not found on the web', not_same: 'The match is probably wrong' }[note.verdict]
     || (matched ? 'It is not certain that the match is right' : 'No certain match');
-  const searches = Number(note.searches) || 0;
-  const after = searches ? ` after ${searches >= ALBUM_RESEARCH_SEARCHES_KEPT ? 'at least ' : ''}${searches} web search${searches === 1 ? '' : 'es'}` : '';
-  const pages = count ? ` The ${count === 1 ? 'page below has' : 'pages below have'} part of the album.`
-    : matched ? '' : ' No page with its songs was found.';
-  return `${found}${after}.${pages}`;
 }
 
 const albumResearchSongs = (count) => `${count} song${count === 1 ? '' : 's'}`;
@@ -76,6 +71,16 @@ function albumResearchFits(fit) {
     fit.same ? `${fit.same} of ${albumResearchSongs(fit.files)} with your length${fit.same === 1 ? '' : 's'}` : '',
     fit.same && fit.by_title ? `${fit.by_title} more by title` : '',
     !fit.same ? `${titled} of ${albumResearchSongs(fit.files)} by title` : '',
+  ].filter(Boolean);
+}
+
+// What speaks for a page, as the chips of every suggestion say it.
+function albumResearchEvidence(fit) {
+  const titled = fit.by_title + fit.apart_count;
+  const of = (count, noun) => (count === fit.files && count > 1 ? `All ${count} ${noun}s` : `${count} of ${fit.files} ${noun}${fit.files === 1 ? '' : 's'}`);
+  return [
+    of(fit.same || titled, fit.same ? 'length' : 'title'),
+    fit.same && fit.by_title ? `${fit.by_title} more by title` : '',
   ].filter(Boolean);
 }
 
@@ -94,45 +99,47 @@ function albumResearchMisfits(fit) {
   ].filter(Boolean);
 }
 
-// The page by its own name, or by what it has, with its site's badge.
-function albumResearchPageHtml({ url, site, icon, fit }) {
-  const name = [fit.artist, fit.title].filter(Boolean).join(' - ') || (fit.listed === null ? 'Single songs' : 'Track list');
-  const badge = buildAlbumServiceLinkHtml({ provider: 'web', url, name: site, icon });
-  return `<span class="musicbrainz-identity-line"><strong>${albumResearchLinkHtml(url, name)}</strong>${badge || `<small>${escapeHtml(site)}</small>`}</span>`;
+function albumResearchTableHtml(config) {
+  const table = buildDetailSuggestedLinksHtml(config);
+  return table && `<div class="utility-detected-table">${table}</div>`;
 }
 
-// Pages against the album: what each has of it and what differs.
-function albumResearchPagesTableHtml(pages, { id, label }) {
-  if (!pages.length) return '';
-  const lines = (texts) => `<span class="musicbrainz-identity-line">${texts.map((text) =>
-    `<span class="musicbrainz-identity-evidence">${escapeHtml(text)}</span>`).join('')}</span>`;
-  const table = buildUtilityCompactTable({
-    id, ariaLabel: 'Pages with part of the album',
-    columns: 'minmax(0,1.2fr) minmax(0,1fr) minmax(0,1.2fr)',
-    columnsConfig: [{ key: 'page', label }, { key: 'fits', label: 'What fits' }, { key: 'misfits', label: 'What does not fit' }],
-    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
-    rows: pages.map((page, index) => ({ key: `page-${index}`, cells: {
-      page: albumResearchPageHtml(page),
-      fits: lines(albumResearchFits(page.fit)), misfits: lines(albumResearchMisfits(page.fit)),
-    } })),
-  });
-  return `<div class="utility-detected-table">${table}</div>`;
+// Pages with part of the album, as every detail lists what it suggests: the page's name, its site and what differs on
+// it, what fits, and its site's badge. They are shown to look at, not to pick from.
+function albumResearchPagesTableHtml(pages, { id = 'problematic-album-research-pages', heading = 'Suggested web pages' } = {}) {
+  return albumResearchTableHtml({ id, ariaLabel: heading, heading,
+    rows: pages.map(({ url, site, icon, fit }, index) => ({ value: `page-${index}`, service: 'web', url, site, icon, evidence: albumResearchEvidence(fit),
+      name: fit.title || (fit.listed === null ? 'Single songs' : 'Track list'), facts: [fit.artist, site, ...albumResearchMisfits(fit)].filter(Boolean).join(' \u00b7 ') })) });
 }
 
-// ``pagesOnly``: without what was done, why, and the related sites, which an unmatched album's detail lists itself.
-function buildAlbumResearchNoteHtml(note, { pagesOnly = false } = {}) {
-  if (!note) return '';
-  const pages = note.pages || [];
-  const small = 'utility-detail-meta musicbrainz-identity-evidence';
-  const related = (pagesOnly ? [] : note.related || []).map((page) => `<span class="utility-detail-meta-value">${albumResearchLinkHtml(page.url, page.site)}</span>`);
-  const replacements = albumResearchReplacements(note);
+// Releases that could stand in for the album, in the same table.
+function albumResearchReplacementsTableHtml(replacements) {
+  return albumResearchTableHtml({ id: 'problematic-album-research-replacements', ariaLabel: 'Releases that could replace it', heading: 'Could replace it',
+    rows: replacements.map(({ url, site, icon, title, artist, year }, index) => ({ value: `release-${index}`, service: 'web', url, site, icon, name: title,
+      facts: [artist, year, site].filter(Boolean).join(' \u00b7 ') })) });
+}
+
+// What research did, for "What was looked at": its searches, then every other page it read. The reason stands in the
+// decision; here only what the app's own check adds to it. Of a site with several pages each says which one it is.
+function albumResearchLookedAt(note) {
+  if (!note) return [];
+  const searches = Number(note.searches) || 0;
   const provider = ALBUM_RESEARCH_PROVIDERS[note.provider];
-  return (pagesOnly ? [] : [
-    albumResearchNoteIntro(note, pages.length), note.reason && `${provider ? `${provider}: ` : ''}${note.reason}`, note.check_note,
-  ]).filter(Boolean).map((text) => `<p class="${small}">${escapeHtml(text)}</p>`).join('')
-    + albumResearchPagesTableHtml(pages, { id: 'problematic-album-research-pages', label: 'Suggested page, not certain' })
-    + (related.length ? `<p class="${small}"><span class="utility-detail-meta-label">Related pages:</span>${related.join('')}</p>` : '')
-    + (replacements.length ? `<p class="${small}">Could replace it: ${replacements.join(', ')}</p>` : '');
+  const related = note.related || [];
+  const which = (page) => (related.filter((other) => other.site === page.site).length > 1 ? `${page.url.replace(/^https?:\/\/[^/]*/i, '')} \u00b7 ` : '');
+  return [
+    { label: `${searches ? `${searches >= ALBUM_RESEARCH_SEARCHES_KEPT ? 'At least ' : ''}${searches} web search${searches === 1 ? '' : 'es'}` : 'The web'}${provider ? ` by ${provider}` : ''}`,
+      detail: note.reason && note.check_note },
+    ...related.map((page) => ({ label: page.site, url: page.url, icon: page.icon, detail: `${which(page)}Looked at, not proven to be this album` })),
+  ];
+}
+
+// An unmatched album's detail lists what was looked at itself, with the other sources (`lookedAt` false).
+function buildAlbumResearchNoteHtml(note, { lookedAt = true } = {}) {
+  if (!note) return '';
+  return buildDetailDecisionHtml({ title: albumResearchDecision(note), reason: note.reason || note.check_note || '' })
+    + albumResearchPagesTableHtml(note.pages || []) + albumResearchReplacementsTableHtml(note.replacements || [])
+    + (lookedAt ? buildDetailLookedAtHtml(albumResearchLookedAt(note)) : '');
 }
 
 // Facts web pages give that MusicBrainz lacks: one line for each value, with every page it was read on, when and how

@@ -9,8 +9,8 @@ export class MusicBrainzInfoDialog extends BasePage {
     this.save = this.dialog.locator('#app-form-submit');
     this.close = this.dialog.locator('#app-form-close');
     this.reference = this.dialog.locator('[data-musicbrainz-info-reference]');
-    this.openPage = this.dialog.locator('[data-musicbrainz-info-action] [data-open-musicbrainz-url]');
-    this.helper = this.dialog.locator('[data-musicbrainz-info-helper]');
+    this.openPage = this.dialog.locator('[data-detail-link-field="musicbrainz-album"] [data-detail-link-open] a');
+    this.helper = this.dialog.locator('[data-detail-link-field="musicbrainz-album"] [data-detail-link-helper]');
     this.result = this.dialog.locator('[data-musicbrainz-info-result]');
     this.headings = this.dialog.locator('.utility-section-heading');
     this.lines = this.dialog.locator('.musicbrainz-info__line');

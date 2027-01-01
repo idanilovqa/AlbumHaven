@@ -145,15 +145,16 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     expect(outsideGap.equals(await shown.drawnWordGap(row, linked)), 'the underline is drawn under the name that can be pressed').toBe(false);
     await picture(`guest-at-rest-${size}.png`);
     // Run only: the same link with a made-up name that has descenders, then the fixture's name again.
-    const label = linked.locator('.ui-button__content');
-    const own = await label.textContent();
-    await label.evaluate((node) => { node.textContent = 'Foggy Jumping Quay'; });
+    // The link is found by its name, so it is held as an element while its letters are swapped.
+    const held = await linked.elementHandle();
+    const own = await held.evaluate((node) => node.querySelector('.ui-button__content').textContent);
+    await held.evaluate((node) => { node.querySelector('.ui-button__content').textContent = 'Foggy Jumping Quay'; });
     await picture(`guest-descenders-at-rest-${size}.png`);
-    await linked.focus();
+    await held.focus();
     await page.keyboard.press('Shift+Tab');
     await page.keyboard.press('Tab');
     await picture(`guest-descenders-with-keyboard-focus-${size}.png`);
-    await label.evaluate((node, text) => { node.textContent = text; }, own);
+    await held.evaluate((node, text) => { node.querySelector('.ui-button__content').textContent = text; }, own);
     await page.evaluate(() => document.activeElement?.blur());
     await page.mouse.move(0, 0);
     const atRest = { top: await shown.drawnEdge(linked, 'top'), bottom: await shown.drawnEdge(linked, 'bottom') };

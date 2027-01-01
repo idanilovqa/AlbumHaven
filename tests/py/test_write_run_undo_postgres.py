@@ -126,8 +126,7 @@ def test_the_undo_of_a_whole_write_puts_every_file_and_title_back_and_tells_it(r
     assert tuple(_shown_titles(run)) == TITLES
     [ended] = run.entries("musicbrainz_write_run_undo")
     assert (ended["action"], ended["message"]) == (
-        "MusicBrainz changes undone", "3 changes put back. The Edits Queue lists them under the state Undone, where Redo "
-                                      "brings them back.")
+        "MusicBrainz changes undone", "3 changes undone. Redo them in the Edits Queue.")
     assert run.runs.shown(number) == {"state": "undone", "note": ended["message"]}
 
     # A second press, here or on another device, changes nothing.
@@ -154,7 +153,7 @@ def test_what_was_changed_since_stays_and_is_told_and_a_write_undone_alone_is_pa
     assert run.titles() == ["A Name Of My Own", TITLES[1], TITLES[2]], "no value is put back over a later one"
     [ended] = run.entries("musicbrainz_write_run_undo")
     assert ended["message"] == (
-        "1 change put back. The Edits Queue lists it under the state Undone, where Redo brings it back. Not put back: "
+        "1 change undone. Redo it in the Edits Queue. Not undone: "
         f"{ALBUM}, {Path(run.songs[0]).name}: the title was changed to 'A Name Of My Own' afterwards.")
     assert ended["count"] == 1
     # What stayed keeps its own Undo, which asks about the later change.
@@ -172,7 +171,7 @@ def test_an_album_whose_every_file_changed_since_stays_written_as_a_whole(run):
     assert run.titles() == [TITLES[0], TITLES[1], "Another Name"]
     [ended] = run.entries("musicbrainz_write_run_undo")
     assert ended["count"] == 2 and ended["message"].endswith(
-        f"Not put back: {SECOND_ALBUM}, {Path(run.songs[2]).name}: the title was changed to 'Another Name' afterwards.")
+        f"Not undone: {SECOND_ALBUM}, {Path(run.songs[2]).name}: the title was changed to 'Another Name' afterwards.")
 
 
 def test_a_run_the_app_was_stopped_in_ends_at_the_next_start_and_its_undo_goes_on_after_one(run, monkeypatch):

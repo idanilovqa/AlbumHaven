@@ -8,10 +8,12 @@ from pathlib import Path
 import pytest
 
 from music_app.services import musicbrainz_release_identity as identity
-from music_app.services.library_browse_postgres import _album_musicbrainz_detail
+from music_app.services.library_browse_postgres import _album_musicbrainz_detail, _album_release_pages, _apply_disc_names
+from music_app.services.musicbrainz_album_info import verify_reference
 from music_app.services.musicbrainz_corrections_postgres import MusicBrainzCorrectionsPostgresRepository
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_musicbrainz_album_info import GROUP as INFO_GROUP, RELEASE as INFO_RELEASE
+from tests.py.test_musicbrainz_album_info import (
+    GROUP as INFO_GROUP, LOCAL, RELEASE as INFO_RELEASE, TITLES, Client, _group as _info_group, _release as _info_release)
 from tests.py.test_musicbrainz_album_info_postgres import _verified, album  # noqa: F401 (fixture)
 from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
 from tests.py.test_musicbrainz_release_identity_postgres import (
@@ -236,6 +238,53 @@ def test_a_release_chosen_by_hand_is_placed_from_the_stored_releases(album):  # 
     assert album["save"](_verified(), at=NOW) == "saved"
     assert [tuple(row.values()) for row in album["rows"](placed.replace("edition_own_tracks", "edition_read_due"))] == [
         (None, True)], "lost, so read again"
+
+
+def test_an_edition_chosen_by_hand_places_its_bonus_song_apart_on_the_album_page(album):  # noqa: F811
+    bonus = {"disc_number": 1, "track_number": 4, "title": "Low Water", "duration_seconds": 204}
+    album["rows"]("insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number,"
+                  " track_number, duration_seconds, metadata)"
+                  f" values ({album['library_id']}, {album['album_id']}, {album['artist_id']}, 'info-4', 'Low Water', 1, 4,"
+                  " 204, '{}'::jsonb) returning id")
+    deluxe = {"release_mbid": INFO_RELEASE, "title": "Harbour Lights (Deluxe Edition)", "artist_credit": [],
+              "tracks": {f"1:{number}": [None, song] for number, song in enumerate([*TITLES, "Low Water"], 1)}}
+    listed = json.dumps([deluxe, _listed(SECOND, *TITLES)]).replace("'", "''")
+    album["rows"]("insert into integration.musicbrainz_release_group_editions (release_group_mbid, releases, refreshed_at)"
+                  f" values ('{INFO_GROUP}', '{listed}'::jsonb, now()) returning release_group_mbid")
+    client = Client(groups={INFO_GROUP: _info_group()},
+                    releases={INFO_RELEASE: _info_release(titles=[*TITLES, "Low Water"])})
+    verified = verify_reference(INFO_RELEASE, client=client,
+                                album={"title": "Harbour Lights", "year": None, "tracks": [*LOCAL, bonus]})
+
+    assert album["save"](verified) == "saved"
+
+    assert _stored(album["setup_url"]) == {"info-album": ("after", [[1, 4]])}
+    with isolatedPostgres._connect(album["setup_url"]) as connection:
+        pages = _album_musicbrainz_detail(connection, album["album_id"])["pages"]
+    assert (pages["edition_own_tracks"], pages["release_mbid"]) == ([[1, 4]], INFO_RELEASE)
+
+
+def test_a_release_confirmed_by_hand_names_the_cd_of_each_song_by_its_stored_pairing(album):  # noqa: F811
+    """The album holds the first of the release's two CDs. Its rows are named by the pairing the save stores: with none
+    stored, three songs on one disc fall on no CD of a release of five."""
+    second = {"position": 2, "track_count": 2, "tracks": [
+        {"position": index, "title": title, "length": 250000} for index, title in enumerate(["Low Water", "Slack Tide"], 1)]}
+    both = {**_info_release(), "media": [*_info_release()["media"], second]}
+    client = Client(groups={INFO_GROUP: _info_group()}, releases={INFO_RELEASE: both})
+    assert album["save"](_verified(client)) == "saved"
+    # The matcher's own choice with the release's CD names, then confirmed by hand: the names stay with the release.
+    album["rows"]("update library.local_album_musicbrainz_releases set decision_source = 'automatic',"
+                  " decided_by_account_id = null, decided_at = null, track_pairing = '[]'::jsonb,"
+                  " disc_names = '[{\"position\": 1, \"name\": \"Verse\"}, {\"position\": 2, \"name\": \"Chorus\"}]'::jsonb"
+                  " returning album_key")
+    assert album["save"](_verified(client), at=NOW) == "saved"
+
+    with isolatedPostgres._connect(album["setup_url"]) as connection:
+        _sections, _links, discs = _album_release_pages(connection, album["album_id"])
+    assert [(item["position"], item["name"]) for item in discs["disc_names"]] == [(1, "Verse"), (2, "Chorus")]
+    page = {"track_rows": [{"disc_number": track["disc_number"], "track_number": track["track_number"]} for track in LOCAL]}
+    _apply_disc_names(page, discs["disc_names"], discs["pairing"], discs["media_counts"])
+    assert [(row.get("release_disc"), row.get("disc_name")) for row in page["track_rows"]] == [(1, "Verse")] * 3
 
 
 def test_waiting_editions_are_read_by_key(waiting):

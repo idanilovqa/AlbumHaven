@@ -55,6 +55,9 @@ for (const width of [320, 390]) for (const layout of ['classic_bar', 'stacked_ba
     await expect(tabs).toHaveText(['Deluxe Edition - 1994']);
     await expect(tabs).toBeVisible();
     await expect(tabs).toHaveAttribute('aria-selected', 'true');
+    // A name shown whole needs no tooltip that repeats it.
+    await tabs.hover();
+    await expect(tabs).not.toHaveAttribute('title');
     const box = await tabs.evaluate((tab) => {
       const own = tab.getBoundingClientRect(); const list = tab.parentElement;
       return { left: own.left, right: own.right, sideways: list.scrollWidth - list.clientWidth, pageCut: document.documentElement.scrollWidth > innerWidth };
@@ -76,8 +79,10 @@ for (const width of [320, 390]) {
     await openAlbum(page, 'classic_bar', LONG_EDITION);
     const tab = page.locator('#track-modal-tabs [role="tab"]');
     await expect(tab).toHaveText(`${LONG_EDITION} - 1994`);
-    await expect(tab).toHaveAttribute('title', `${LONG_EDITION} - 1994`);
     await expect(tab).toBeVisible();
+    await expect(tab).not.toHaveAttribute('title');
+    await tab.hover();
+    await expect(tab).toHaveAttribute('title', `${LONG_EDITION} - 1994`);
     const box = await tab.evaluate((node) => {
       const own = node.getBoundingClientRect(); const style = getComputedStyle(node); const list = node.parentElement;
       const range = document.createRange(); range.selectNodeContents(node);

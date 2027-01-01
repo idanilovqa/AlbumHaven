@@ -2248,8 +2248,12 @@ function renderTrackModalTabs(els) {
   mountInPageTabs(tablist);
   const selected = tablist?.querySelector('[aria-selected="true"]');
   if (releases.length === 1) {
-    // The one tab may be shortened (its row never scrolls): hovering it shows its whole name.
-    if (selected) selected.title = selected.textContent;
+    // The one tab may be shortened (its row never scrolls): hovering it then shows its whole name. Asked when the
+    // pointer comes, since only a drawn tab knows whether it is cut, and a window can change its width.
+    selected?.addEventListener?.('pointerenter', () => {
+      if (selected.scrollWidth > selected.clientWidth) selected.title = selected.textContent;
+      else selected.removeAttribute('title');
+    });
   } else if (selected && tablist.scrollWidth > tablist.clientWidth) {
     // A row too long for its width scrolls sideways; the selected tab is brought into it.
     const [tab, row] = [selected.getBoundingClientRect(), tablist.getBoundingClientRect()];

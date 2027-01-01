@@ -350,12 +350,20 @@ _CONTEXT_WITH_BAND_SQL = _context_sql(
     " remote.canonical_name as artist_name,", """
     left join library.local_album_artist_identities identities
       on identities.library_id = albums.library_id and identities.album_key = albums.album_key
-    left join library.local_artist_musicbrainz_matches matched
-      on matched.library_id = albums.library_id and matched.local_artist_id = albums.artist_id
-     and matched.state = 'matched'
-    left join library.local_album_musicbrainz_releases releases
-      on releases.library_id = albums.library_id and releases.album_key = albums.album_key
-     and not """ + out_of_scope_decision_sql("releases", "albums") + """
+    -- Each later place is read only while none before it names the artist ("offset 0" keeps the condition in front
+    -- of the read).
+    left join lateral (
+      select matches.artist_mbid from library.local_artist_musicbrainz_matches matches
+      where identities.artist_mbid is null
+        and matches.library_id = albums.library_id and matches.local_artist_id = albums.artist_id
+        and matches.state = 'matched'
+      offset 0) matched on true
+    left join lateral (
+      select decided.artist_mbid from library.local_album_musicbrainz_releases decided
+      where coalesce(identities.artist_mbid, matched.artist_mbid) is null
+        and decided.library_id = albums.library_id and decided.album_key = albums.album_key
+        and not """ + out_of_scope_decision_sql("decided", "albums") + """
+      offset 0) releases on true
     left join integration.musicbrainz_artists remote
       on remote.mbid = coalesce(identities.artist_mbid, matched.artist_mbid, releases.artist_mbid)""")
 

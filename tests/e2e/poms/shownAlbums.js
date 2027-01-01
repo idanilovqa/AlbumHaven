@@ -17,6 +17,8 @@ export class ShownAlbums {
     // The app's own small label for a name its box cuts.
     this.nameLabel = page.locator('.hover-label');
     this.pageTitle = page.locator('#mobile-page-title');
+    this.headerCover = page.locator('#mobile-page-cover');
+    this.headerLine = page.locator('#mobile-page-summary');
   }
 
   /** The parts of the open album that are scrolled away from their start; none when it stands at its top. */
@@ -24,6 +26,12 @@ export class ShownAlbums {
     // parity-check: allow-read-only-measurement-evaluate -- which scrollers of the open album are away from their start
     return this.page.evaluate(() => [...document.querySelectorAll('#mobile-page-outlet, #track-modal, #track-modal *')]
       .filter((node) => node.scrollTop > 0).map((node) => `${node.localName}#${node.id}.${node.className}: ${Math.round(node.scrollTop)}`));
+  }
+
+  /** Where a phone page's header has its small cover and the line under its title end, in whole pixels. */
+  async headerCoverAndLine() {
+    const [cover, line] = await Promise.all([this.headerCover.boundingBox(), this.headerLine.boundingBox()]);
+    return { coverEnd: Math.round(cover.y + cover.height), lineEnd: Math.round(line.y + line.height) };
   }
 
   /** Whether the element's box cuts its own text. */

@@ -323,6 +323,12 @@ test('FTC-MBID-086 the next album opens at the top after one was scrolled down, 
         });
         await atTop(`${first}, ${size}`);
         await scrollDown(`${first}, ${size}`);
+        if (viewport === PHONE) {
+          // Scrolled, the phone's header holds the album's small cover: the line under the title ends level with it.
+          await expect(shown.headerCover).toBeVisible();
+          const { coverEnd, lineEnd } = await shown.headerCoverAndLine();
+          expect(lineEnd, 'the line under the title ends level with the small cover').toBe(coverEnd);
+        }
         await close();
         await openNext(second);
         await atTop(`${second} after ${first}, ${size}`);

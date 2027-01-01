@@ -41,12 +41,12 @@ async function changeInAnotherTab(page, album, reference, releaseTitle, saved) {
     const gallery = new GalleryActions(new GalleryPage(tab, test.info()));
     const search = new SearchToolbarActions(new SearchToolbar(tab, test.info()));
     const info = new MusicBrainzInfoActions(gallery, new MusicBrainzInfoDialog(tab, test.info()));
-    // Found by its own title: a saved release may file the album under another artist.
+    // Found by its own title: a saved release may file the album under another artist. The search is settled by
+    // the album standing there: the settled-query watch belongs to the test's own page.
     const find = async () => {
       await gallery.goto('/?surface=albums');
       await gallery.waitForGalleryReady();
       await search.search(album, { submitWithEnter: true });
-      await search.waitForQuery(album);
       await gallery.waitForAlbumVisible(album);
     };
     await find();

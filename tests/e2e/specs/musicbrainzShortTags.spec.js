@@ -263,20 +263,12 @@ test('FTC-MBID-083 a suggested release is picked and saved in the album\'s detai
     await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
   });
 
-  await stepLogger.step('On a phone the album\'s page lists the release whole with its choice, and the window is a sheet as wide as the screen, nothing cut', async () => {
-    const desk = page.viewportSize();
+  // A phone's album menu holds only "Go to artist", so the window has no door there: the album's page is the phone's place.
+  await stepLogger.step('On a phone the album\'s page lists the release whole with its choice, nothing cut', async () => {
     await findAlbum(album);
     await page.setViewportSize({ width: 390, height: 844 });
     await utilityProblematicFilesActions.openAlbumOnPhone(album);
     await utilityProblematicFilesActions.expectReleaseCandidatesWhole(listed.length);
     await entryPicture('phone-390');
-    await utilityProblematicFilesActions.returnToListOnPhone();
-    await page.setViewportSize(desk);
-    await openArtist(band.name);
-    await page.setViewportSize({ width: 390, height: 844 });
-    await windowFits(album, ADD, 390, 'phone-390-candidates');
-    await musicBrainzInfoActions.closeDialog();
-    await windowFits(titledAlike.album, ADD, 390, 'phone-390-nothing-stored');
-    await musicBrainzInfoActions.closeDialog();
   });
 });

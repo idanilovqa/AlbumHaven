@@ -27,7 +27,7 @@ def asked_by() -> str:
     frame = sys._getframe(2)
     while frame is not None:
         name, file = frame.f_code.co_name, frame.f_code.co_filename.replace("\\", "/")
-        if "/music_app/" in file and not name.startswith(("_execute_", "<")):
+        if "/music_app/" in file and "/postgres_connections.py" not in file and not name.startswith(("_execute_", "<")):
             return f"{file.rsplit('/', 1)[1][:-3]}.{name}:{frame.f_lineno}"
         frame = frame.f_back
     return "test"

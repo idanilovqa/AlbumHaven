@@ -29,9 +29,18 @@ ROWS_THAT_DIFFER = Path(__file__).with_name("batch_steps_rows_that_differ.sql")
 SPENT: dict[str, list[float]] = defaultdict(lambda: [0, 0.0])
 
 
+LAST: list[float] = []  # when the latest statement ended
+
+
 def _note(name: str, begun: float) -> None:
+    """The statement's own time, and apart from it the app's work since the one before it."""
+    ended = perf_counter()
     SPENT[name][0] += 1
-    SPENT[name][1] += (perf_counter() - begun) * 1000
+    SPENT[name][1] += (ended - begun) * 1000
+    if LAST:
+        SPENT[f"APP before {name}"][0] += 1
+        SPENT[f"APP before {name}"][1] += (begun - LAST[0]) * 1000
+    LAST[:] = [ended]
 
 
 class TimedCursor(psycopg.Cursor):
@@ -106,15 +115,12 @@ def _library(root: str) -> dict[int, dict[str, dict]]:
 
 
 def _counters(connection) -> dict[str, tuple]:
-    """What the server counted so far: each function's calls and ms, each table's written rows."""
+    """Each library table's rows inserted, updated and deleted so far."""
     connection.execute("select pg_stat_force_next_flush()")
     connection.commit()
-    found = {f"function {row['name']}": (row["calls"], row["total_time"], row["self_time"]) for row in connection.execute(
-        "select schemaname || '.' || funcname as name, sum(calls) as calls, sum(total_time) as total_time,"
-        " sum(self_time) as self_time from pg_stat_user_functions group by 1").fetchall()}
-    found.update({f"table {row['name']}": (row["i"], row["u"], row["d"]) for row in connection.execute(
+    found = {f"table {row['name']}": (row["i"], row["u"], row["d"]) for row in connection.execute(
         "select schemaname || '.' || relname as name, n_tup_ins as i, n_tup_upd as u, n_tup_del as d"
-        " from pg_stat_user_tables").fetchall()})
+        " from pg_stat_user_tables").fetchall()}
     connection.commit()
     return {name: tuple(float(value or 0) for value in values) for name, values in found.items()}
 
@@ -167,8 +173,6 @@ def test_batch_steps(watcher_repair_inventory, capsys):  # noqa: F811
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         connection.autocommit = True
         connection.execute("analyze")
-        name = connection.execute("select quote_ident(current_database()) as name").fetchone()["name"]
-        connection.execute(f"alter database {name} set track_functions = 'all'")
         own = connection.execute(
             "select pg_get_functiondef(oid) as text from pg_proc where oid = to_regproc(%s)", (PATCH,)).fetchone()["text"]
         headers = connection.execute("select count(*) as n from library.gallery_membership_headers").fetchone()["n"]
@@ -201,6 +205,7 @@ def test_batch_steps(watcher_repair_inventory, capsys):  # noqa: F811
         SPENT.clear()
         with collect_persistence_stages() as stages:
             started = perf_counter()
+            LAST[:] = [started]
             publish()
             seconds = perf_counter() - started
         statements = {key: list(value) for key, value in SPENT.items()}
@@ -251,17 +256,14 @@ def test_batch_steps(watcher_repair_inventory, capsys):  # noqa: F811
             names = {item for one in mine for item in one[key]}
             rows = sorted(((middle(lambda one: value(one[key][item]) if item in one[key] else 0), item) for item in names), reverse=True)
             if key == "statements":
-                say(f"  in statements {middle(lambda one: sum(entry[1] for entry in one[key].values())):.0f} ms")
-            for ms, item in rows[:26]:
+                say(f"  in statements {middle(lambda one: sum(entry[1] for item, entry in one[key].items() if not item.startswith('APP '))):.0f} ms")
+            for ms, item in rows[:34]:
                 if ms >= least:
                     calls = f" {middle(lambda one: one[key].get(item, [0])[0]):.0f}x" if key == "statements" else ""
                     say(f"  {title} {ms:8.1f} ms {ms / albums:6.2f} an album{calls} {item}")
         names = {item for one in mine for item in one["counted"]}
         at = lambda item, place: middle(lambda one: one["counted"].get(item, (0, 0, 0))[place])  # noqa: E731
-        for item in sorted((item for item in names if item.startswith("function ")), key=lambda item: -at(item, 2))[:22]:
-            if at(item, 1) >= 5:
-                say(f"  {item}: {at(item, 0):.0f} calls, {at(item, 1):.1f} ms, its own {at(item, 2):.1f} ms")
-        for item in sorted(item for item in names if item.startswith("table ")):
+        for item in sorted(names):
             rows = [at(item, place) for place in range(3)]
             if sum(rows) >= 1:
                 say(f"  {item}: rows inserted {rows[0]:.0f}, updated {rows[1]:.0f}, deleted {rows[2]:.0f}, "

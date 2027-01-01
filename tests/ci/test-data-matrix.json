@@ -90698,6 +90698,51 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the small cover of a scrolled page is as tall as the two lines, and the second line ends level with it at 360px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-small-cover-level-with-second-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the small cover of a scrolled page is as tall as the two lines, and the second line ends level with it at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-small-cover-level-with-second-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
+    "case": "the small cover of a scrolled page is as tall as the two lines, and the second line ends level with it at 412px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone-header-small-cover-level-with-second-line"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/phoneHeaderTitlePosition.spec.js",
     "case": "the text never moves in any frame while the screens change, forth and back",
     "profile": null,
     "setupScope": "suite",

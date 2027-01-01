@@ -170,7 +170,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     });
     page.on('console', (message) => { if (message.text().startsWith('[page-ask]')) console.log(message.text()); });
     // parity-check: allow-read-only-measurement-evaluate -- trace who asks for a page of the queue
-    await page.evaluate(() => {
+    const traceAsks = () => {
       const send = window.fetch;
       window.fetch = function traced(input, ...rest) {
         const url = String(input?.url || input);
@@ -179,7 +179,10 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         }
         return send.call(this, input, ...rest);
       };
-    });
+    };
+    await page.evaluate(traceAsks);
+    // Also in a page loaded anew (the openings load it again).
+    await page.addInitScript(traceAsks);
     const decide = async (id, name, kind) => {
       await tab.rowById(id).scrollIntoViewIfNeeded();
       const tops = async () => [(await tab.rowById(id).boundingBox())?.y, (await tab.kindSummary(kind).boundingBox())?.y];

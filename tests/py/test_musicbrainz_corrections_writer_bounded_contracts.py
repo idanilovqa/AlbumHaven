@@ -147,10 +147,13 @@ def _approved_albums(database) -> dict[str, dict[str, object]]:
 
 def _measure_writer(library_app, tmp_path, monkeypatch, track_count: int, albums_to_write: int) -> OperationCounts:
     from music_app.routes import api_wave_a_asgi_routes
-    from music_app.services import edit_state, ignored_repairs, library_browse_postgres
+    from music_app.services import edit_state, ignored_repairs, library_browse_postgres, storage_devices
     from music_app.services.metadata import read_editable_tag_values
 
     monkeypatch.setattr(ignored_repairs, "load_ignored_repair_keys", lambda _config: set())
+    # Whose clock a volume's files follow is looked up once a volume and kept for the process (one path resolve on
+    # Windows): each size looks it up itself, or only the first size measured would count it.
+    monkeypatch.setattr(storage_devices, "_OWN_CLOCK_VOLUMES", {})
     monkeypatch.setattr(api_wave_a_asgi_routes, "library_root_cache_identity", lambda _config: "contract-root")
     database, counts = _correction_library(
         library_app, tmp_path / f"musicbrainz-{track_count}-{albums_to_write}", track_count, albums_to_write)

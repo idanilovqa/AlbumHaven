@@ -1,49 +1,39 @@
-"""The supposed artist of a Loose Tracks entry whose files name none (loose_entry_artist)."""
-from music_app.services.loose_entry_artist import load_supposed_artists
+"""The supposed artist of a Loose Tracks entry whose files name none (loose_entry_artist): folder names only."""
+import pytest
+
+from music_app.services.loose_entry_artist import supposed_artist
 
 ROOT = "/fixture-music"
-FOLDER = f"{ROOT}/Rock/Harbor Lanterns/1976 - Low Tide"
-FIRST, SECOND = f"{FOLDER}/05. Broken.mp3", f"{FOLDER}/06. Broken Too.mp3"
-ROOT_ID = 7
 
 
-def _files(*paths):
-    return [(path, ROOT_ID, ROOT) for path in paths]
+@pytest.mark.parametrize(("folder", "artist"), [
+    # The three shapes read.
+    ("Harbor Lanterns/Low Tide", "Harbor Lanterns"),
+    ("Harbor Lanterns - Low Tide", "Harbor Lanterns"),
+    ("Harbor Lanterns/1976 - Low Tide/CD1", "Harbor Lanterns"),
+    # A genre folder around the artist's is stepped over; the album folder's own name comes first.
+    ("Rock/Harbor Lanterns/1976 - Low Tide", "Harbor Lanterns"),
+    ("Rock/Harbor Lanterns - Low Tide", "Harbor Lanterns"),
+    ("Harbor Lanterns/1976 - Low Tide/Disc 2", "Harbor Lanterns"),
+])
+def test_the_folders_name_the_artist(folder, artist):
+    assert supposed_artist(f"{ROOT}/{folder}/05. Broken.mp3", ROOT) == artist
+    assert supposed_artist(f"{ROOT}\\{folder}\\05. Broken.mp3".replace("/", "\\"), ROOT.replace("/", "\\")) == artist
 
 
-class _Connection:
-    def __init__(self, artists):
-        self.artists, self.statements = artists, []
-
-    def execute(self, sql, params):
-        self.statements.append(params)
-        return self
-
-    def fetchall(self):
-        return [{"paths": self.statements[-1]["paths"], "artists": self.artists}]
-
-
-def test_the_folder_s_other_files_name_the_artist_where_they_agree():
-    connection = _Connection(["Harbour Lanterns"])
-
-    assert load_supposed_artists(connection, _files(FIRST, SECOND, FIRST, "")) == {
-        FIRST: "Harbour Lanterns", SECOND: "Harbour Lanterns"}
-    assert connection.statements == [{"paths": [FIRST, SECOND], "roots": [ROOT_ID, ROOT_ID]}], (
-        "one statement, each file asked once, with the root the detail's row already names")
+@pytest.mark.parametrize("folder", [
+    # A disc or a year alone is no artist, and neither is the album's own plain name.
+    "CD1", "1976", "1976/CD1", "Low Tide", "1976 - Low Tide", "1976 - Low Tide/CD2",
+    # Folders that sort or gather music name none.
+    "Rock/Low Tide", "Music/Low Tide", "Downloads/1976 - Low Tide",
+    # An album filed under no artist.
+    "Various Artists/Low Tide", "Unknown Artist/Low Tide",
+])
+def test_a_folder_whose_names_give_no_artist_supposes_none(folder):
+    assert supposed_artist(f"{ROOT}/{folder}/05. Broken.mp3", ROOT) == ""
 
 
-def test_files_of_two_artists_name_none_and_the_folder_name_is_not_asked():
-    assert load_supposed_artists(_Connection(["Harbour Lanterns", "Other Band"]), _files(FIRST)) == {}
-
-
-def test_without_other_files_the_folders_around_the_album_s_name_the_artist():
-    assert load_supposed_artists(_Connection(None), _files(FIRST, SECOND)) == {
-        FIRST: "Harbor Lanterns", SECOND: "Harbor Lanterns"}
-    # An album filed under no artist says nothing of its folder: the names are asked.
-    assert load_supposed_artists(_Connection(["Various Artists", "Unknown Artist"]), _files(FIRST))[FIRST] == "Harbor Lanterns"
-
-
-def test_no_file_asked_reads_nothing():
-    connection = _Connection(["Harbour Lanterns"])
-
-    assert load_supposed_artists(connection, []) == {} and connection.statements == []
+def test_a_file_right_in_the_root_or_outside_it_supposes_none():
+    assert supposed_artist(f"{ROOT}/05. Broken.mp3", ROOT) == ""
+    assert supposed_artist("/elsewhere/Harbor Lanterns/Low Tide/05. Broken.mp3", ROOT) == ""
+    assert supposed_artist(f"{ROOT}/Harbor Lanterns/Low Tide/05. Broken.mp3", "") == ""

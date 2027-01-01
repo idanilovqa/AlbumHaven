@@ -4351,7 +4351,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/looseEntrySupposedArtist.functional.spec.js",
-      "case": "FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its folder's other files agree on, marked as supposed, and Unknown Artist where they name two",
+      "case": "FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its folders name, marked as supposed, and Unknown Artist where they name none",
       "area": "problematic-files",
       "suite": "playback-utilities"
     }

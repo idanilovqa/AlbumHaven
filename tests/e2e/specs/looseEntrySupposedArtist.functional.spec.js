@@ -2,11 +2,16 @@ import { expect, test } from '../support/baseFixtures.js';
 import { createDamagedFilesFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 
 // FTC-MBID-082: a file without an artist tag is a Loose Tracks entry under "Unknown Artist" even in a folder that is
-// plainly one artist's. Its details name a supposed artist where the folder's other files agree on one, and none where
-// they name two. The files are made up: tagged songs of a third of a second, and a file of 0 bytes beside them.
-const AGREE = 'Supposed Artist Agree';
-const DIFFER = 'Supposed Artist Differ';
-const BAND = 'Supposed Fixture Band';
+// plainly one artist's. Its details name a supposed artist, read from the names of its folders alone: the folder
+// around the album's, the album folder's own "Artist - Album", and past a disc and a year folder. An album filed
+// under "Various Artists" names none. The files are made up: tagged songs of a third of a second, and a file of
+// 0 bytes beside them.
+const SHAPES = [
+  { folder: 'Shape One Band/Shape One Album', band: 'Shape One Band', album: 'Shape One Album', artist: 'Shape One Band (supposed)' },
+  { folder: 'Shape Two Band - Shape Two Album', band: 'Shape Two Band', album: 'Shape Two Album', artist: 'Shape Two Band (supposed)' },
+  { folder: 'Shape Three Band/2004 - Shape Three Album/CD1', band: 'Shape Three Band', album: 'Shape Three Album', artist: 'Shape Three Band (supposed)' },
+];
+const NO_ARTIST = 'Various Artists/Shape Four Album';
 // Twelve silent frames of MPEG-1 Layer III behind an ID3v2.3 tag.
 const song = (tags) => {
   const frames = Buffer.concat(Object.entries(tags).map(([id, value]) => {
@@ -24,7 +29,7 @@ const tagged = (artist, album, number) => song({
   TIT2: `Song ${number}`, TPE1: artist, TPE2: artist, TALB: album, TYER: '2004', TRCK: String(number) });
 const slashPath = (value) => String(value || '').replaceAll('\\', '/');
 
-test('FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its folder\'s other files agree on, marked as supposed, and Unknown Artist where they name two', {
+test('FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its folders name, marked as supposed, and Unknown Artist where they name none', {
   tag: '@area:problematic-files',
 }, async ({
   appBarActions,
@@ -55,17 +60,19 @@ test('FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its f
     return utilityProblematicFilesActions.readSelectedDetailSummary();
   };
   try {
-    await stepLogger.step('Scan two folders, each with tagged songs and one empty file', async () => {
+    await stepLogger.step('Scan four folders, each with tagged songs and one empty file', async () => {
       await managedAppLifecycle.stop();
       fixture = await createDamagedFilesFixture({
-        folder: 'Supposed Artist Fixture',
+        folder: 'Supposed Shapes',
         files: {
-          [`${AGREE}/01 - Song 1.mp3`]: tagged(BAND, 'Supposed Fixture Album', 1),
-          [`${AGREE}/02 - Song 2.mp3`]: tagged(BAND, 'Supposed Fixture Album', 2),
-          [`${AGREE}/05 - Broken.mp3`]: Buffer.alloc(0),
-          [`${DIFFER}/01 - Song 1.mp3`]: tagged('Supposed First Band', 'Supposed First Album', 1),
-          [`${DIFFER}/02 - Song 2.mp3`]: tagged('Supposed Second Band', 'Supposed Second Album', 2),
-          [`${DIFFER}/05 - Broken.mp3`]: Buffer.alloc(0),
+          ...Object.fromEntries(SHAPES.flatMap(({ folder, band, album }) => [
+            [`${folder}/01 - Song 1.mp3`, tagged(band, album, 1)],
+            [`${folder}/02 - Song 2.mp3`, tagged(band, album, 2)],
+            [`${folder}/05 - Broken.mp3`, Buffer.alloc(0)],
+          ])),
+          [`${NO_ARTIST}/01 - Song 1.mp3`]: tagged('Shape Four First Band', 'Shape Four Album', 1),
+          [`${NO_ARTIST}/02 - Song 2.mp3`]: tagged('Shape Four Second Band', 'Shape Four Album', 2),
+          [`${NO_ARTIST}/05 - Broken.mp3`]: Buffer.alloc(0),
         },
         ownedDirectoryName: 'loose-entry-supposed-artist', context, managedAppLifecycle,
       });
@@ -76,15 +83,17 @@ test('FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its f
       await appBarActions.waitForScanAndCoverRefreshIdle();
     });
 
-    await stepLogger.step('Where the other files are one artist\'s, the entry names that artist as supposed', async () => {
-      const shown = await openLooseEntryOf(AGREE);
-      expect(shown.title).toBe('Loose Tracks');
-      expect(shown.artist).toBe(`${BAND} (supposed)`);
-    });
+    for (const { folder, artist } of SHAPES) {
+      await stepLogger.step(`In "${folder}" the entry names ${artist}`, async () => {
+        const shown = await openLooseEntryOf(folder);
+        expect(shown.title).toBe('Loose Tracks');
+        expect(shown.artist).toBe(artist);
+        await settingsModalAppBarActions.closeSettings();
+      });
+    }
 
-    await stepLogger.step('Where they name two artists, it stays Unknown Artist', async () => {
-      await settingsModalAppBarActions.closeSettings();
-      const shown = await openLooseEntryOf(DIFFER);
+    await stepLogger.step('An album filed under "Various Artists" stays Unknown Artist, with nothing supposed', async () => {
+      const shown = await openLooseEntryOf(NO_ARTIST);
       expect(shown.title).toBe('Loose Tracks');
       expect(shown.artist).toBe('Unknown Artist');
     });

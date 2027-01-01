@@ -2117,7 +2117,7 @@
     "functional:playwright.config.js|functional|tests/e2e/specs/problematicGoneEntry.functional.spec.js|FTC-MBID-081 a Loose Tracks entry whose file was deleted opens its details: name, old folder, labels and that it is gone": [
       36.9
     ],
-    "functional:playwright.config.js|functional|tests/e2e/specs/looseEntrySupposedArtist.functional.spec.js|FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its folder's other files agree on, marked as supposed, and Unknown Artist where they name two": [
+    "functional:playwright.config.js|functional|tests/e2e/specs/looseEntrySupposedArtist.functional.spec.js|FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its folders name, marked as supposed, and Unknown Artist where they name none": [
       36.9
     ],
     "functional:playwright.config.js|functional|tests/e2e/specs/musicbrainzArtistIdentity.spec.js|FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it": [

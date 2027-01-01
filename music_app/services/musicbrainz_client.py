@@ -1138,15 +1138,18 @@ class MusicBrainzClient:
             total = _integer(payload.get("recording-count"), len(recordings))
             if not found or len(recordings) >= total:
                 break
-        undetermined = {"classification": "complete", "state": "undetermined",
-                        "original_recording_mbid": None, "original_artist_credit": None}
+        # ``way``: why no band is named (stored with the work, 0996).
+        def undetermined(way: str) -> JsonDict:
+            return {"classification": "complete", "state": "undetermined", "way": way,
+                    "original_recording_mbid": None, "original_artist_credit": None}
         if total is not None and len(recordings) < total:
-            return undetermined
+            return undetermined("too_many_recordings")
         dated = sorted(((_padded_date(_text(item.get("first-release-date"))), item) for item in recordings
                         if _text(item.get("first-release-date")) and not _performs_as_cover(item, normalized)),
                        key=lambda pair: pair[0])
         if not dated:
-            return undetermined
+            covers = recordings and all(_performs_as_cover(item, normalized) for item in recordings)
+            return undetermined("all_covers" if covers else "none_dated")
         original = dated[0][1]
         credit = _artist_credit(original.get("artist-credit"))
         artists = [part["artist_mbid"] for part in credit]
@@ -1156,9 +1159,9 @@ class MusicBrainzClient:
             # The same date at the precision either gives ("1983" and "1983-10") may be the earlier one.
             if (other.startswith(raw) or raw.startswith(other)) \
                     and [part["artist_mbid"] for part in _artist_credit(item.get("artist-credit"))][:1] != artists[:1]:
-                return undetermined
+                return undetermined("tie")
         if not credit:
-            return undetermined
+            return undetermined("no_credit")
         return {"classification": "complete", "state": "found", "original_recording_mbid": _valid_mbid(original.get("id")),
                 "original_artist_credit": credit}
 

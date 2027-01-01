@@ -157,6 +157,49 @@ def test_recordings_stored_for_a_release_the_album_no_longer_names_are_dropped(m
     assert _decision(setup_url) is None
 
 
+def _works(setup_url):
+    with isolatedPostgres._connect(setup_url) as connection:
+        return [tuple(row.values()) for row in connection.execute(
+            "select work_mbid::text, state, undetermined_way from integration.musicbrainz_work_originals"
+            " order by work_mbid").fetchall()]
+
+
+def test_the_way_a_work_ended_undetermined_is_stored_and_a_running_pass_makes_such_works_wait_again(monkeypatch):
+    setup_url, repository, _library, _ids = _seed(monkeypatch)
+    tied, many, found = (f"00000000-0000-4000-8000-00000000045{digit}" for digit in "123")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_work_originals (work_mbid) values (%s), (%s), (%s)",
+                           (tied, many, found))
+    repository.store_work_originals(observed_at=NOW, works=[
+        {"work_mbid": tied, "state": "undetermined", "original_recording_mbid": None,
+         "original_artist_credit": None, "undetermined_way": "tie"},
+        {"work_mbid": many, "state": "undetermined", "original_recording_mbid": None,
+         "original_artist_credit": None, "undetermined_way": "too_many_recordings"},
+        {"work_mbid": found, "state": "found", "original_recording_mbid": ORIGINAL,
+         "original_artist_credit": "Ironvale", "undetermined_way": None}])
+    stored = [(tied, "undetermined", "tie"), (many, "undetermined", "too_many_recordings"), (found, "found", None)]
+    assert _works(setup_url) == stored
+
+    # No marker row: no pass, and nothing is touched.
+    assert repository.reread_undetermined_works(now=NOW) is None
+    assert _works(setup_url) == stored
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into integration.musicbrainz_work_original_rereads (total) values (2)")
+    # A batch of one at a time: each undetermined work waits again once, in key order; the found one stays.
+    assert repository.reread_undetermined_works(now=NOW, limit=1) == {"done": 1, "total": 2, "completed": False}
+    assert _works(setup_url) == [(tied, None, None), stored[1], stored[2]]
+    # Read again and undetermined again, it lies before the pass and is not taken a second time.
+    repository.store_work_originals(observed_at=NOW, works=[
+        {"work_mbid": tied, "state": "undetermined", "original_recording_mbid": None,
+         "original_artist_credit": None, "undetermined_way": "tie"}])
+    assert repository.reread_undetermined_works(now=NOW, limit=1) == {"done": 2, "total": 2, "completed": False}
+    assert _works(setup_url) == [stored[0], (many, None, None), stored[2]]
+    assert repository.reread_undetermined_works(now=NOW, limit=1) == {"done": 2, "total": 2, "completed": True}
+    assert repository.reread_undetermined_works(now=NOW) is None, "a completed pass runs no more"
+    assert _works(setup_url) == [stored[0], (many, None, None), stored[2]]
+
+
 def test_a_covered_work_is_claimed_once_rests_a_day_after_a_failure_and_its_band_shows_on_the_track(monkeypatch):
     setup_url, repository, _library, ids = _seed(monkeypatch)
     store_cover_credits(repository, Mirror(), observed_at=NOW)

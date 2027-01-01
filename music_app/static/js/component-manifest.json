@@ -1386,6 +1386,8 @@
     "js/runtime/problematic-detail-builders.js": {
       "requires": [
         "js/button-component.js",
+        "js/runtime/album-details-components.js",
+        "js/runtime/album-research.js",
         "js/runtime/alert-components.js",
         "js/runtime/compact-data-table.js",
         "js/runtime/markup-format-helpers.js",
@@ -1670,8 +1672,8 @@
     },
     "js/runtime/album-research.js": {
       "requires": [
-        "js/runtime/album-details-components.js",
         "js/runtime/markup-format-helpers.js",
+        "js/runtime/problematic-detail-builders.js",
         "js/runtime/utility-list-builders.js"
       ],
       "hostReads": []

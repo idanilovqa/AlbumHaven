@@ -92,6 +92,9 @@ test('"Fix titles on MusicBrainz" is offered only where another source lists the
   const proven = { titles_proven_by: { site: 'Discogs', url: 'https://www.discogs.com/release/77' } };
   const panel = open([fitting(proven)]);
   assert.match(panel.shown(), /Discogs It lists this album with your titles/);
+  assert.match(panel.page.html, /<a class="ui-external-link ui-external-link--discogs" href="https:\/\/www\.discogs\.com\/release\/77"/);
+  const shop = open([fitting({ titles_proven_by: { site: 'shop.example', url: 'https://shop.example/a' } })]);
+  assert.match(shop.page.html, /<li><a class="album-details-service-link [^>]*href="https:\/\/shop\.example\/a"[^>]*>[\s\S]*?shop\.example<\/span><\/a>/);
   assert.match(panel.shown(), /Fix titles on MusicBrainz Apply$/);
   assert.match(panel.page.html, new RegExp(`data-open-musicbrainz-url="${url('release', RELEASE)}/edit"`));
   await panel.press('click', '[data-open-musicbrainz-url]', `${url('release', RELEASE)}/edit`);
@@ -137,10 +140,19 @@ test('a refusal says which of the two steps failed, and the button works again',
   assert.doesNotMatch(uncorrected.page.html, /<button[^>]*(disabled[^>]*data-album-match-apply|data-album-match-apply[^>]*disabled)/);
 });
 
-test('what was looked at names the searches and the sites near the album, once each', () => {
-  const { shown } = open([], { item: { musicbrainz_edition_missing: { source: 'discogs_edition', discogs_url: 'https://www.discogs.com/release/77' },
-    musicbrainz_research: { provider: 'claude', searches: 3, reason: 'Only a shop lists it.', related: [{ url: 'https://shop.example/a', site: 'shop.example' }] } } });
-  assert.match(shown(), /What was looked at \(4\) MusicBrainz No release fits this album Discogs It has this album 3 web searches by Claude Only a shop lists it\. shop\.example Looked at, not proven to be this album/);
+test('what was looked at names the searches and links every other page with its site\'s badge', () => {
+  const { page, shown } = open([], { item: { musicbrainz_edition_missing: { source: 'discogs_edition', discogs_url: 'https://www.discogs.com/release/77' },
+    musicbrainz_research: { provider: 'claude', searches: 3, verdict: 'not_found', reason: 'Only a shop lists it.', check_note: 'Its lengths differ.', related: [
+      { url: 'https://shop.example/a', site: 'shop.example' }, { url: 'http://shop.example/b', site: 'shop.example' },
+      { url: 'https://harbourline.bandcamp.com/album/lights', site: 'Bandcamp', icon: '/static/images/icons/bandcamp-button-circle-aqua-64.png' },
+      { url: 'https://www.discogs.com/release/78', site: 'Discogs', icon: '/static/images/icons/service-discogs.png' }] } } });
+  assert.match(shown(), /Not found on the web Only a shop lists it\. Connect it yourself/, 'the decision says why, once');
+  assert.match(shown(), /What was looked at \(7\) MusicBrainz No release fits this album Discogs It has this album 3 web searches by Claude Its lengths differ\. shop\.example \/a · Looked at, not proven to be this album shop\.example \/b · Looked at, not proven to be this album Bandcamp Looked at, not proven to be this album Discogs Looked at/);
+  for (const address of ['https://shop.example/a', 'http://shop.example/b', 'https://harbourline.bandcamp.com/album/lights', 'https://www.discogs.com/release/78']) {
+    assert.ok(page.html.includes(` href="${address}" target="_blank" rel="noopener noreferrer"`), address);
+  }
+  assert.match(page.html, /<img class="album-details-service-link__icon" src="\/static\/images\/icons\/bandcamp-button/);
+  assert.match(page.html, /<a class="ui-external-link ui-external-link--discogs" href="https:\/\/www\.discogs\.com\/release\/78"/);
   assert.doesNotMatch(shown(), /Related pages|Not on MusicBrainz|Suggested|Apply/);
   assert.match(shown(), /Search MusicBrainz for the album$/);
   assert.match(open([], { item: { problem_reasons: ['MBID: Match not confirmed'] } }).shown(), /MusicBrainz No release is certain$/);

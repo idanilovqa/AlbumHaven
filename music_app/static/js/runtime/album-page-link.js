@@ -287,7 +287,7 @@ function buildAlbumLinkHtml(album, { unmatched = false } = {}) {
       ButtonComponent.renderButton({ label: 'Paste raw info', disabled: sending, attributes: { 'data-album-link-paste': '1' } })}` })}
     <div class="musicbrainz-manual-helper${told.status === 'failed' ? ' is-error' : ''}" role="status" aria-live="polite" data-album-link-helper>${escapeHtml(helper || '')}</div>
     ${warning ? buildOnPageAlertHtml({ severity: 'warning', role: 'status', message: warning }) : ''}
-    ${few ? albumResearchPagesTableHtml([{ ...link, fit: told.fit }], { id: 'problematic-album-link-page', label: 'Your page' }) : ''}
+    ${few ? albumResearchPagesTableHtml([{ ...link, fit: told.fit }], { id: 'problematic-album-link-page', heading: 'Your page' }) : ''}
     ${warning ? confirm('Connect anyway') : told.status === 'failed' && isPage && albumLinkCanConnect(album) ? confirm('Keep as a link') : ''}
   </div>`;
 }

@@ -170,16 +170,25 @@ def test_the_note_lists_the_pages_that_fit_in_part_best_first_and_names_the_othe
 
     assert [(page["site"], page.get("icon"), page["fit"]["same"]) for page in note["pages"]] == [
         ("Bandcamp", "/static/images/icons/bandcamp-button-circle-aqua-64.png", 3), ("uploads.example", None, 1)]
-    # A site once, by a page that opened where one did.
+    # A page that did not open is not listed where its site has one that did.
     assert note["related"] == [{"url": "https://pages.example/2", "site": "pages.example"}, {"url": "https://site.example/a", "site": "site.example"}]
     assert note["searches"] == 12
+
+
+def test_every_page_that_was_read_is_listed_once_with_its_sites_badge():
+    shown, second, other = (f"https://amberline.bandcamp.com/album/{name}" for name in "abc")
+    note = research_note(_row(sources=[{"url": f"{second}/", "site": "amberline.bandcamp.com"}, {"url": PAGE, "site": "pages.example"}], tried=[
+        _page_tried(shown, "amberline.bandcamp.com", "x", fit={**FIT, "same": 3}), _page_tried(second, "amberline.bandcamp.com", "It lists no tracks."),
+        _page_tried(other, "amberline.bandcamp.com", PAGE_UNREAD), _page_tried(PAGE, "pages.example", "It lists no tracks.")]))
+
+    assert [(page["url"], page["site"], bool(page.get("icon"))) for page in note["related"]] == [(second, "Bandcamp", True), (PAGE, "pages.example", False)]
 
 
 def test_a_replacement_is_named_only_with_the_songs_on_its_page():
     named = [{"url": PAGE, "title": "Box"}, {"url": OTHER, "title": "Amber Cedar"}]
     tried = [_page_tried(PAGE, "pages.example", "x", fit={**FIT, "same": 3}), _page_tried(OTHER, "uploads.example", "It lists no tracks.")]
 
-    assert research_note(_row(replacements=named, tried=tried))["replacements"] == named[:1]
+    assert research_note(_row(replacements=named, tried=tried))["replacements"] == [{**named[0], "site": "pages.example"}]
 
 
 def test_a_page_with_nothing_of_the_album_is_no_candidate():

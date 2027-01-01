@@ -5,12 +5,12 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 
-from music_app.services.album_page_fit import supported_replacements
+from music_app.services.album_page_fit import page_address, supported_replacements
 from music_app.services.album_research_links import site_of
 from music_app.services.album_research_questions import PAGE_CLOSED, PAGE_GONE, PAGE_NOT_OPEN, PAGE_REFUSED, PAGE_UNREAD
 from music_app.services.music_sites import page_badge, site_badge
 
-_PAGES_LIMIT, _RELATED_LIMIT = 6, 10
+_PAGES_LIMIT, _RELATED_LIMIT = 6, 20
 _SENTENCES, _REASON_LENGTH = 2, 300
 _NOT_OPENED = {PAGE_CLOSED, PAGE_NOT_OPEN, PAGE_UNREAD}
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[^a-zа-я])")
@@ -22,9 +22,10 @@ _NOT_OPEN = re.compile(r"\b(?:not|n't|cannot|never)\s+(?:be\s+|\w+\s+)?(?:open|r
 
 
 def research_note(answer: Mapping[str, object]) -> dict[str, object]:
-    """``{asked_state, verdict, provider, searches, reason, check_note, pages: [{url, site, icon, fit}], related: [{url, site}],
-    replacements}``: ``pages`` have part of the album, the likeliest first; another site is named once, those the reason
-    names first, and a page that is gone never; ``replacements`` are those whose page has the songs (``supported_replacements``).
+    """``{asked_state, verdict, provider, searches, reason, check_note, pages: [{url, site, icon, fit}], related: [{url, site, icon}],
+    replacements}``: ``pages`` have part of the album, the likeliest first; ``related`` is every other page that was read, those
+    of the sites the reason names first, one that did not open only where nothing else stands for its site, and one that is gone
+    never; ``replacements`` are those whose page has the songs (``supported_replacements``), each with its site's badge.
     ``answer`` also has ``visited``, every page the provider tried ({url, opened}), and ``song_titles``, by a file's id the
     title it is shown with now."""
     left_out = {page["url"] for page in answer.get("tried") or [] if page.get("problem") in (PAGE_REFUSED, PAGE_GONE)}
@@ -32,23 +33,29 @@ def research_note(answer: Mapping[str, object]) -> dict[str, object]:
     pages = [{"url": page["url"], **page_badge(page["site"]), "fit": _named_now(page["fit"], answer.get("song_titles") or {})} for page in tried if page.get("fit")]
     pages.sort(key=lambda page: (-page["fit"]["same"], -page["fit"]["by_title"] - page["fit"]["apart_count"], page["fit"]["from_search"]))
     pages = pages[:_PAGES_LIMIT]
-    shown = {page["site"] for page in pages}
+    shown, sites = {page_address(page["url"]) for page in pages}, {page["site"] for page in pages}
+    unread = {page_address(page["url"]) for page in tried if page.get("problem") in _NOT_OPENED}
     told = f"{answer.get('reason') or ''} {answer.get('check_note') or ''}"
     # A page of an earlier round is no source of this answer, which may still speak of it.
     visited = [{"url": page["url"], "site": site, "problem": None if page["opened"] else PAGE_NOT_OPEN} for page in answer.get("visited") or []
                if (site := site_of(page["url"])) and _is_named(site, told)]
-    related: dict[str, dict[str, object]] = {}
-    # Of a site's pages one that opened.
-    for page in sorted([*tried, *(answer.get("sources") or []), *visited],
-                       key=lambda page: (not _is_named(page["site"], told), page.get("problem") in _NOT_OPENED)):
-        site = page_badge(page["site"])["site"]
-        if site not in shown and page["url"] not in left_out:
-            related.setdefault(site, {"url": page["url"], "site": site})
+
+    def is_unread(page: Mapping[str, object]) -> bool:
+        return page.get("problem") in _NOT_OPENED or page_address(page["url"]) in unread
+
+    related: list[dict[str, object]] = []
+    for page in sorted([*tried, *(answer.get("sources") or []), *visited], key=lambda page: (not _is_named(page["site"], told), is_unread(page))):
+        address, badge = page_address(page["url"]), page_badge(page["site"])
+        if address in shown or page["url"] in left_out or is_unread(page) and badge["site"] in sites:
+            continue
+        shown.add(address)
+        sites.add(badge["site"])
+        related.append({"url": page["url"], **badge})
     return {**{name: answer.get(name) for name in ("asked_state", "verdict", "provider")},
-            "searches": answer.get("searches") or 0, "replacements": supported_replacements(answer.get("replacements") or [], pages),
+            "searches": answer.get("searches") or 0, "replacements": [{**item, **page_badge(site_of(item["url"]))} for item in supported_replacements(answer.get("replacements") or [], pages)],
             "reason": _short(_plain(answer.get("reason"), without_lengths=bool(pages))),
             "check_note": " ".join(_plain(answer.get("check_note"), without_lengths=bool(pages))) or None,
-            "pages": pages, "related": list(related.values())[:_RELATED_LIMIT]}
+            "pages": pages, "related": related[:_RELATED_LIMIT]}
 
 
 def _named_now(fit: Mapping[str, object], titles: Mapping[str, str]) -> dict[str, object]:

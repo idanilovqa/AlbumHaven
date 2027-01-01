@@ -62,7 +62,7 @@ function open(link, { answers = {}, item = {}, allows = () => true } = {}) {
   context.window = context;
   vm.createContext(context);
   for (const file of ['markup-format-helpers', 'alert-components', 'compact-data-table', 'album-details-components', 'album-research',
-    'utility-list-builders', 'album-page-link', 'musicbrainz-album-info']) {
+    'utility-list-builders', 'problematic-detail-builders', 'album-page-link', 'musicbrainz-album-info']) {
     vm.runInContext(fs.readFileSync(path.join(repoRoot, `music_app/static/js/runtime/${file}.js`), 'utf8'), context, { filename: file });
   }
   context.renderProblematicFiles = () => {
@@ -166,7 +166,7 @@ test('fewer than half of the songs are shown with what fits, and connect only on
   panel.type(URL_GIVEN);
   await panel.press('album-link-connect');
   assert.match(panel.shown(), /Fewer than half of this album's songs are on this page\./);
-  assert.match(panel.shown(), /Your page What fits What does not fit The Lantern Choir - Amber Cedar .*1 of 4 songs with your length .*3 titles not on it .*Connect anyway/);
+  assert.match(panel.shown(), /Your page Evidence Actions Amber Cedar The Lantern Choir · lanterns\.example · .*3 titles not on it .*Evidence 1 of 4 lengths .*Connect anyway/);
   await panel.press('album-link-confirm');
   assert.deepEqual(panel.requests[2], [`PUT ${PAGE}`, { album_key: 'k1', url: URL_GIVEN, confirmed: true }]);
   assert.match(panel.shown(), /Added by you/);

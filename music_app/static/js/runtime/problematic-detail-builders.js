@@ -38,26 +38,39 @@ function buildDetailEvidenceHtml(chips) {
     shown.map((label) => buildStatusBadgeHtml({ label, size: 'compact' })).join('')}</span>`;
 }
 
+// The badge that opens a web page: the service's own for a MusicBrainz or Discogs page, else its site's icon and name
+// (services/music_sites.py). The badge takes https pages alone; an http one is a text link.
+const DETAIL_PAGE_SERVICES = { MusicBrainz: 'musicbrainz', Discogs: 'discogs' };
+function buildDetailPageLinkHtml({ url, site, icon, variant, subject = '' }) {
+  const service = DETAIL_PAGE_SERVICES[site];
+  const badge = (service && ButtonComponent.renderExternalServiceLink({ service, href: url, variant, subject }))
+    || buildAlbumServiceLinkHtml({ provider: 'web', url, name: site, icon, variant, subject });
+  if (badge || variant !== 'icon') return badge || albumResearchLinkHtml(url, site);
+  return /^http:/i.test(url) ? albumResearchLinkHtml(url, 'Open') : '';
+}
+
 // The suggested links of a detail, to pick one from: the app's selectable table. A row: value (what picking it
-// names), name, facts (a muted line), evidence (chips), service and url (its page, opened by the service's badge).
-// A row is the table's own choice (a radio drawn as the app's selection check) carrying `data-detail-suggestion`;
-// the detail's own action (its solid button) applies the picked one.
+// names), name, facts (a muted line), evidence (chips), service and url (its page, opened by the service's badge; service
+// 'web' with site and icon for any other site's). A row is the table's own choice (a radio drawn as the app's selection
+// check) carrying `data-detail-suggestion`; the detail's own action (its solid button) applies the picked one. Without an
+// `inputName` the rows only show what is suggested.
 function buildDetailSuggestedLinksHtml({ id, ariaLabel, inputName, heading = 'Suggested', rows = [], selected = '' }) {
   if (!rows.length) return '';
   return buildCompactDataTable({
-    id, ariaLabel, headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline', selection: 'single',
+    id, ariaLabel, headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline', selection: inputName ? 'single' : 'none',
     columns: 'minmax(0,1.4fr) minmax(0,1fr) 44px', actionTrackWidth: '44px',
     columnsConfig: [{ key: 'target', label: heading }, { key: 'evidence', label: 'Evidence', header: 'screen-reader' },
       { key: 'action', label: 'Actions', action: true, header: 'screen-reader' }],
     rows: rows.map((row) => {
-      const picked = String(selected) === String(row.value);
+      const picked = Boolean(inputName) && String(selected) === String(row.value);
+      const labelHtml = `<span class="musicbrainz-identity-line"><strong>${escapeHtml(row.name || 'Untitled')}</strong>${
+        row.facts ? `<span class="musicbrainz-identity-evidence">${escapeHtml(row.facts)}</span>` : ''}</span>`;
       return { key: String(row.value), ariaSelected: picked, className: picked ? 'is-selected' : '', cells: {
-        target: buildCompactDataTableChoice({ name: inputName, value: row.value, checked: picked, attributes: { 'data-detail-suggestion': row.value },
-          labelHtml: `<span class="musicbrainz-identity-line"><strong>${escapeHtml(row.name || 'Untitled')}</strong>${
-            row.facts ? `<span class="musicbrainz-identity-evidence">${escapeHtml(row.facts)}</span>` : ''}</span>` }),
+        target: inputName ? buildCompactDataTableChoice({ name: inputName, value: row.value, checked: picked,
+          attributes: { 'data-detail-suggestion': row.value }, labelHtml }) : labelHtml,
         evidence: buildDetailEvidenceHtml(row.evidence),
-        action: row.url ? ButtonComponent.renderExternalServiceLink({ service: row.service || 'musicbrainz', variant: 'icon', href: row.url,
-          subject: row.name || '' }) : '',
+        action: row.service === 'web' ? buildDetailPageLinkHtml({ ...row, variant: 'icon', subject: row.name })
+          : row.url ? ButtonComponent.renderExternalServiceLink({ service: row.service || 'musicbrainz', variant: 'icon', href: row.url, subject: row.name || '' }) : '',
       } };
     }),
   });
@@ -108,15 +121,20 @@ function buildDetailSearchLinksHtml({ artist = '', title = '', type = 'album', s
 }
 
 // "What was looked at": the sources a finding was checked against, in the app's folding section, folded until asked
-// for (`open` draws it expanded). An item: label, and optionally detail (a muted line), service and url (its page).
+// for (`open` draws it expanded). An item: label, and optionally detail (a muted line), and url (its page): a service's
+// page is opened by its badge before the label; with any other site's the label is that site's name, drawn as its badge
+// (`icon`: the site's own, where it has one).
 function buildDetailLookedAtHtml(items, { open = false } = {}) {
   const shown = (Array.isArray(items) ? items : []).filter((item) => String(item?.label || '').trim());
   if (!shown.length) return '';
   // Drawn as the app's other folded lists are ("Other editions that fit (3)").
   return buildCompactDataTableDisclosure({ className: 'musicbrainz-info__more utility-detail-looked-at', open,
     summaryHtml: `What was looked at (${shown.length})`,
-    contentHtml: `<ul>${shown.map((item) => `<li>${item.url ? ButtonComponent.renderExternalServiceLink({ service: item.service || 'musicbrainz', variant: 'icon', href: item.url, subject: item.label }) : ''}<span>${
-      escapeHtml(item.label)}</span>${item.detail ? `<span class="utility-detail-looked-at__detail">${escapeHtml(item.detail)}</span>` : ''}</li>`).join('')}</ul>` });
+    contentHtml: `<ul>${shown.map((item) => {
+      const badge = item.url ? ButtonComponent.renderExternalServiceLink({ service: item.service || 'musicbrainz', variant: 'icon', href: item.url, subject: item.label }) : '';
+      const page = item.url && !badge ? buildDetailPageLinkHtml({ url: item.url, site: item.label, icon: item.icon }) : '';
+      return `<li>${badge}${page || `<span>${escapeHtml(item.label)}</span>`}${item.detail ? `<span class="utility-detail-looked-at__detail">${escapeHtml(item.detail)}</span>` : ''}</li>`;
+    }).join('')}</ul>` });
 }
 
 // What a comparison of tracks with a release found. The two are never mixed: each allows one kind of change alone.
@@ -186,8 +204,35 @@ function buildDetailFooterHtml({ apply = null, quiet = null, others = [] } = {})
   return buttons.length ? `<div class="utility-detected-actions">${buttons.join('')}</div>` : '';
 }
 
+// A text's sentences. A full stop inside a web address or a number, or after an abbreviation or an initial, ends none.
+function detailSentences(text) {
+  const pieces = String(text ?? '').replace(/\s+/g, ' ').trim().match(/[^.!?\u2026]+(?:[.!?\u2026]+["\u201d\u2019')\]]*|$)|[.!?\u2026]+/g) || [];
+  const sentences = [];
+  for (const piece of pieces) {
+    const last = sentences.length - 1;
+    const begins = last < 0 || (/^\s+["\u201c\u2018'(\[]?[^\p{Ll}\s]/u.test(piece)
+      && !/(?:^|[\s(])(?:\p{L}|vol|no|nos|feat|ft|st|mr|mrs|ms|dr|vs|pt|op|e\.g|i\.e)\.$/iu.test(sentences[last]));
+    if (begins) sentences.push(piece.trim());
+    else sentences[last] += piece;
+  }
+  return sentences;
+}
+
+// A stored reason as a detail shows it: its first two whole sentences. A sentence that only repeats the verdict the
+// block's title gives ("The verdict is wrong.", "This cover looks wrong.") is left out, unless nothing else is said.
+function conciseDetailReason(reason) {
+  const sentences = detailSentences(reason);
+  const said = sentences.filter((sentence) => !/^(?:(?:so )?the (?:verdict|answer|result) (?:is|stays|remains)\b|this cover looks wrong\.$)/i.test(sentence));
+  return (said.length ? said : sentences).slice(0, 2).join(' ');
+}
+
+// What a check decided about the album, and why: a compact block in the detail's body, never a sentence in a label.
+function buildDetailDecisionHtml({ title, reason = '' }) {
+  return buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true, compact: 'wrapped', title, message: conciseDetailReason(reason) });
+}
+
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { detailLinkUrl, detailSearchQuery, buildDetailEvidenceHtml, buildDetailSuggestedLinksHtml, buildDetailLinkFieldHtml,
+  module.exports = { detailLinkUrl, detailSearchQuery, buildDetailEvidenceHtml, buildDetailPageLinkHtml, buildDetailSuggestedLinksHtml, buildDetailLinkFieldHtml,
     syncDetailLinkField, buildDetailSearchLinksHtml, buildDetailLookedAtHtml, detailChangeText, buildDetailCompareTableHtml,
-    buildDetailFooterHtml };
+    buildDetailFooterHtml, conciseDetailReason, buildDetailDecisionHtml };
 }

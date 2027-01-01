@@ -129,6 +129,8 @@ function buildOnPageAlertHtml(config = {}) {
     config.flat === true ? 'on-page-alert--flat' : '',
     // dialog: among a dialog's fields, at their text size (alert-components.css).
     config.dialog === true ? 'on-page-alert--dialog' : '',
+    // wrapped: the compact alert for a message of any length, shown whole.
+    config.compact === 'wrapped' ? 'on-page-alert--compact on-page-alert--wrapped' : '',
     String(config.className || '').trim(),
   ]
     .filter(Boolean).join(' ');

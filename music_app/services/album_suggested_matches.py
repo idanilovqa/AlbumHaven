@@ -138,7 +138,7 @@ def _edition_facts(release: Mapping[str, object]) -> list[str]:
 
 def titles_proven_by(files: Sequence[Track], comparison: Mapping[str, object], sources: Mapping[str, object]) -> dict[str, object] | None:
     """The other source (``_OTHER_SOURCES_SQL``'s row) that lists these songs in this order under the files' own titles where
-    MusicBrainz has others, ``{site, url}``. None where no source does: then MusicBrainz is not known to be wrong."""
+    MusicBrainz has others, ``{site, icon, url}``. None where no source does: then MusicBrainz is not known to be wrong."""
     lists = [(f"https://www.discogs.com/release/{sources['discogs_release_id']}", "discogs.com", sources.get("discogs_tracks"))] \
         if sources.get("discogs_release_id") else []
     lists += [(page["url"], page["site"], page["tracks"]) for page in sources.get("pages") or []]
@@ -151,7 +151,7 @@ def titles_proven_by(files: Sequence[Track], comparison: Mapping[str, object], s
             continue
         if any(track["length"] for track in tracks) and not lengths_agree_in_place(list(files), tracks):
             continue
-        return {"site": page_badge(str(site))["site"], "url": url}
+        return {**page_badge(str(site)), "url": url}
     return None
 
 

@@ -696,20 +696,11 @@ color: var(--appearance-primary-button-ink, #fff);
 .ui-text-link--underlined { text-decoration-line: underline; text-underline-offset: .18em; }
 /* Focus-underlined (a track's featured artists): a link on a line one line high that clips. Nothing of it is drawn
    outside its own box: the underline sits one pixel under the text (the line ends two pixels under it, so the
-   underlined variant's .18em is already cut off there), and the keyboard's focus shows that underline inside a
-   thin ring on the box's own edge. The box is two pixels wider on each side than the
-   name, taken back by its margins, so the name stays where it was and the ring clears its letters. */
+   underlined variant's .18em is already cut off there), and the keyboard's focus shows that underline inside the
+   focus ring, drawn on the box's own edge. The app-wide ring (appearance-backgrounds.css) stands a pixel outside a
+   control and outranks every rule here, so only its distance is set, and as important. */
 .ui-text-link--focus-underlined { text-underline-offset: 1px; }
-.ui-button.ui-text-link.ui-text-link--focus-underlined,
-.ui-button.ui-text-link.ui-text-link--focus-underlined:is(:hover, :active, :focus-visible):not(:disabled) {
-  padding-inline: 2px;
-  margin-inline: -2px;
-}
-.ui-text-link.ui-text-link--focus-underlined:focus-visible:not(:disabled) {
-  text-decoration-line: underline;
-  outline-width: 1px;
-  outline-offset: -1px;
-}
+.ui-text-link--focus-underlined:focus-visible:not(:disabled) { text-decoration-line: underline; outline-offset: -1px !important; }
 .ui-text-link:focus-visible:not(:disabled) {
   outline: 2px solid var(--appearance-interaction-outline, var(--appearance-accent, #72baff));
   outline-offset: 2px;

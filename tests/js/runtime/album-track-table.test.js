@@ -1550,7 +1550,9 @@ test('a credit line is dimmed, its artist names and "feat." alike, and no name i
   const buttons = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
   assert.match(buttons, /\.ui-text-link:hover:not\(:disabled\) \{\s*text-decoration-line: underline;/);
   // With the keyboard's focus the underline shows inside a ring drawn on the link's own box, which the line never clips.
-  assert.match(buttons, /\.ui-text-link\.ui-text-link--focus-underlined:focus-visible:not\(:disabled\) \{\s*text-decoration-line: underline;\s*outline-width: 1px;\s*outline-offset: -1px;\s*\}/);
+  assert.match(buttons, /\.ui-text-link--focus-underlined:focus-visible:not\(:disabled\) \{ text-decoration-line: underline; outline-offset: -1px !important; \}/);
+  // The link's box is the name's own: nothing widens it, so the underline ends with the name's last letter.
+  assert.doesNotMatch(buttons, /focus-underlined[^{]*\{[^}]*(padding|margin)/);
   // One pixel under the text: the credit line clips an underline that stands further off.
   assert.match(buttons, /\.ui-text-link--focus-underlined \{ text-underline-offset: 1px; \}/);
 });

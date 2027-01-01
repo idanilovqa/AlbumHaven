@@ -73,7 +73,7 @@ export class UtilityEditsQueueActions {
   }
 
   // The one row of `kind` naming `album` shows its own state: an applied change says Applied and offers only Undo;
-  // a change waiting for approval offers Approve, not yet pressed, beside Undo, and says nothing is applied.
+  // a change waiting for approval offers Approve, not yet pressed, beside Undo.
   async expectRowState(kind, album, state) {
     const tab = this.utilityEditsQueueTab;
     const row = tab.kindRows(kind).filter({ hasText: album });
@@ -83,7 +83,7 @@ export class UtilityEditsQueueActions {
       await expect(row.getByRole('button'), 'its one decision is Undo').toHaveText(['Undo']);
       return;
     }
-    await expect(tab.rowStateBadge(row), 'nothing applied yet').toHaveCount(0);
+    await expect(tab.rowStateBadge(row), 'nothing decided yet').toHaveCount(0);
     await expect(row.getByRole('button'), 'waits for approval').toHaveText(['Approve', 'Undo']);
     await expect(row.getByRole('button', { name: 'Approve' })).toHaveAttribute('aria-pressed', 'false');
   }
@@ -106,11 +106,28 @@ export class UtilityEditsQueueActions {
     await expect(this.utilityEditsQueueTab.viewButton(name)).toHaveAttribute('aria-pressed', 'true');
   }
 
-  // That row shows `label` (Applied, Undone) beside its buttons.
+  // The buttons that tell a state without a badge.
+  static STATE_BUTTONS = { Waiting: ['Approve', 'Undo'], Approved: ['Approve', 'Undo'], Written: ['Undo write', 'Undo'] };
+
+  // That row is in the state `label`: Applied and Undone stand beside its buttons, its buttons alone tell the others.
   async expectChangeState(kind, album, value, label, { timeout = 30000 } = {}) {
     const row = this.changeRow(kind, album, value);
     await expect(row).toHaveCount(1, { timeout });
-    await expect(this.utilityEditsQueueTab.rowStateBadge(row)).toHaveText(label);
+    await this.expectStateOf(row, label);
+  }
+
+  async expectStateOf(row, label, options) {
+    const badge = this.utilityEditsQueueTab.rowStateBadge(row);
+    const buttons = UtilityEditsQueueActions.STATE_BUTTONS[label];
+    if (!buttons) {
+      await expect(badge).toHaveText(label, options);
+      return;
+    }
+    await expect(row.getByRole('button')).toHaveText(buttons, options);
+    await expect(badge).toHaveCount(0);
+    if (label !== 'Written') {
+      await expect(row.getByRole('button', { name: 'Approve' })).toHaveAttribute('aria-pressed', String(label === 'Approved'));
+    }
   }
 
   // Approve on a waiting row.
@@ -124,7 +141,7 @@ export class UtilityEditsQueueActions {
   async openTrackOrder(album, changes) {
     const row = this.changeRow('track_order', album, '');
     await expect(row).toHaveCount(1);
-    await expect(row.locator('.edits-queue-order summary')).toHaveCount(0);
+    await expect(this.utilityEditsQueueTab.trackOrderSummary(row)).toHaveCount(0);
     const moves = this.utilityEditsQueueTab.trackOrderMoves(row);
     await expect(moves).toHaveCount(changes.length);
     for (const [index, [from, to]] of changes.entries()) {
@@ -150,6 +167,15 @@ export class UtilityEditsQueueActions {
     await expect(row).toHaveCount(1);
     await row.getByRole('button', { name: 'Undo', exact: true }).click();
     await expect(this.utilityEditsQueueTab.rowStateBadge(row)).toHaveText('Undone');
+  }
+
+  // `button` (Undo write, Undo) on a written row: its files are written back, and the row then shows `label`.
+  async undoWrittenChange(kind, album, value, button, label) {
+    const row = this.changeRow(kind, album, value);
+    await expect(row).toHaveCount(1);
+    // "Undo write" also names its state to a screen reader.
+    await row.getByRole('button', { name: button === 'Undo' ? /^Undo$/u : new RegExp(`^${button}:`, 'u') }).click();
+    await this.expectStateOf(row, label, { timeout: 60000 });
   }
 
   // Redo on an undone row: its change is applied again, with its Undo.

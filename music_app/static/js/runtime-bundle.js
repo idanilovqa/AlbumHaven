@@ -3560,6 +3560,15 @@ function giveBackWindowFocus(overlay) {
   if (isBackgroundOverlayOpen()) focusWindow(getTopmostOpenModal());
 }
 
+
+
+function keepFocusInWindow() {
+  const active = document.activeElement;
+  if ((active && active !== document.body) || typeof isBackgroundOverlayOpen !== 'function' || !isBackgroundOverlayOpen()) return;
+  if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) return;
+  focusWindow(getTopmostOpenModal());
+}
+
 function edgeTabStop(area, last) {
   const nodes = [...area.querySelectorAll('button, [href], input, select, textarea, summary, audio[controls], [contenteditable], [tabindex]')];
   const isStop = (node) => node.tabIndex >= 0 && !node.disabled && !node.closest('[hidden], [inert]')
@@ -19348,6 +19357,7 @@ function holdGalleryBehindOverlays() {
 }
 
 
+
 function moveFocusWithOverlays() {
   const overlays = BACKGROUND_OVERLAY_IDS.map(id => document.getElementById(id)).filter(Boolean);
   const closed = overlays.filter(overlay => overlay.hidden && openBackgroundOverlays.delete(overlay));
@@ -19355,7 +19365,7 @@ function moveFocusWithOverlays() {
   opened.forEach(overlay => openBackgroundOverlays.add(overlay));
   if (typeof takeWindowFocus !== 'function' || (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())) return;
   closed.forEach(overlay => giveBackWindowFocus(overlay));
-  opened.forEach(overlay => takeWindowFocus(overlay));
+  opened.filter(overlay => opened.length === 1 || overlay === getTopmostOpenModal()).forEach(overlay => takeWindowFocus(overlay));
 }
 
 function installBackgroundOverlayWatch() {
@@ -29704,6 +29714,7 @@ function attachModalEvents() {
       if (typeof keepTabInWindow === 'function') keepTabInWindow(event);
       return;
     }
+    if (typeof keepFocusInWindow === 'function') keepFocusInWindow();
     const lightboxEls = getLightboxElements();
     if (!lightboxEls.overlay || lightboxEls.overlay.hidden) return;
     if (event.key === 'ArrowLeft') {
@@ -35410,6 +35421,15 @@ function normalizeUtilityLogHistoryQuery(draft, { now = new Date(), timeZone = I
   return { from_utc: dayBoundaryUtc(start), to_utc: dayBoundaryUtc(end), sources: list(draft.sources), event_types: list(draft.event_types), text: String(draft.text || '').trim(), event_ids: [] };
 }
 
+
+
+function utilityLogHistoryRevisionIsHeld(revision, held) {
+  const [library, position, retention] = String(revision || '').split(':');
+  const [heldLibrary, heldPosition, heldRetention] = String(held || '').split(':');
+  return String(revision || '') === String(held || '')
+    || (retention !== undefined && library === heldLibrary && retention === heldRetention && Number(position) <= Number(heldPosition));
+}
+
 function createUtilityLogHistoryQueryController({ fetchPage, exportQuery, contextKey, now = () => new Date(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, onChange = () => {}, onAccepted = () => {} }) {
   let epoch = 0, navigationEpoch = 0, context = contextKey, previousSelection = '', temporarySerial = 0, periodCapture = null;
   let state = { query: null, snapshot: null, items: [], selectedEventId: '', temporaryRowId: null, draft: null, stale: false, refreshRequired: false, error: '', loading: false, nextCursor: null, revision: '' };
@@ -35446,10 +35466,13 @@ function createUtilityLogHistoryQueryController({ fetchPage, exportQuery, contex
     selectEvent(id) { return capture({ event_ids: [String(id)] }, String(id), state.temporaryRowId); },
     selectPeriod() { if (!periodCapture) return; ++epoch; state = { ...periodCapture, draft: null, loading: false }; emit(); },
     refresh() { if (!state.query) return capture({}, '', null); return capture(state.query, state.selectedEventId, state.temporaryRowId); },
-    async refreshNavigation() {
+
+
+    async refreshNavigation({ holdsNew = false } = {}) {
       const token = ++navigationEpoch, capturedContext = context;
       const page = await fetchPage({ query: {}, cursor: null, snapshot: null, page_size: 500 });
       if (token !== navigationEpoch || capturedContext !== context) return;
+      if (holdsNew && state.selectedEventId && !state.loading) state = { ...state, revision: page.revision || state.revision, stale: false };
       onAccepted({ query: {}, items: page.items || [], page, navigationOnly: true, publishNavigation: true });
       emit();
     },
@@ -35470,7 +35493,7 @@ function createUtilityLogHistoryQueryController({ fetchPage, exportQuery, contex
       } catch (error) { if (token !== epoch) return; state.error = error.message || String(error); if (error.status === 410) state.refreshRequired = true; throw error; }
       finally { if (token === epoch) { state.loading = false; emit(); } }
     },
-    markStale(revision) { if (periodCapture && String(revision || '') !== String(periodCapture.revision || '')) periodCapture.stale = true; if (state.snapshot && String(revision || '') !== String(state.revision || '')) { state.stale = true; emit(); } },
+    markStale(revision) { if (periodCapture && !utilityLogHistoryRevisionIsHeld(revision, periodCapture.revision)) periodCapture.stale = true; if (state.snapshot && !utilityLogHistoryRevisionIsHeld(revision, state.revision)) { state.stale = true; emit(); } },
     setContext(next) { if (next === context) return; context = next; ++epoch; ++navigationEpoch; previousSelection = ''; periodCapture = null; state = { query: null, snapshot: null, items: [], selectedEventId: '', temporaryRowId: null, draft: null, stale: false, refreshRequired: false, error: '', loading: false, nextCursor: null, revision: '' }; emit(); },
     async exportCurrent() {
       if (!state.query || !state.snapshot || (state.selectedEventId && !state.items.some(item => String(item.id) === state.selectedEventId))) throw new Error('Select an available log query before exporting.');
@@ -35718,17 +35741,81 @@ async function assessHistoryUndo(item) {
   else if (known) delete known.checking;
   else delete historyUndoStates(owner)[ref];
   renderUtilityLogHistory();
+  if (shown?.state === 'undoing') followHistoryUndo(ref);
+}
+
+
+
+const HISTORY_UNDO_POLL_MS = 2000;
+
+function selectedHistoryUndoRef() {
+  const value = getUtilityLogHistoryController().getState();
+  return value.items.find(item => String(item.id) === value.selectedEventId)?.undo_ref;
+}
+
+function followHistoryUndo(ref) {
+  const owner = state.utility;
+  clearTimeout(owner.historyUndoTimer);
+  owner.historyUndoTimer = setTimeout(() => pollHistoryUndo(owner, ref), HISTORY_UNDO_POLL_MS);
+}
+
+async function pollHistoryUndo(owner, ref) {
+  const undo = historyUndoStates(owner);
+  if (state.utility !== owner || undo[ref]?.state !== 'undoing') return;
+  if (owner.activeTab !== 'log-history' || getUtilityModalElements().overlay?.hidden || selectedHistoryUndoRef() !== ref) {
+    delete undo[ref];
+    return;
+  }
+  let shown = null;
+  try {
+    const response = await fetch(`/api/musicbrainz/corrections/history/undo?undo_ref=${encodeURIComponent(ref)}`, { headers: { Accept: 'application/json' } });
+    if (response.ok) shown = await response.json();
+  } catch {   }
+  if (state.utility !== owner) return;
+  if (shown) undo[ref] = shown;
+  if (undo[ref]?.state === 'undoing') {
+
+    const slot = getUtilityModalElements().detail?.querySelector?.('[data-log-history-undo]');
+    if (slot) slot.innerHTML = buildHistoryUndo({ undo_ref: ref });
+    followHistoryUndo(ref);
+    return;
+  }
+
+  refreshEditsQueueAfterChange();
+  await listHistoryUndoEntries(ref);
+}
+
+
+async function listHistoryUndoEntries(ref) {
+  const owner = state.utility, controller = getUtilityLogHistoryController();
+  owner.historyUndoListing = ref;
+  renderUtilityLogHistory();
+  try { await controller.refreshNavigation({ holdsNew: true }); } catch {   }
+  owner.historyUndoListing = null;
+  if (state.utility === owner && controller.getState().stale) renderUtilityLogHistory();
+}
+
+function historyUndoIsRecording(item) {
+  const ref = item?.undo_ref;
+  return Boolean(ref) && (state.utility.historyUndoListing === ref || state.utility.historyUndo?.[ref]?.state === 'undoing');
 }
 
 function buildHistoryUndo(item) {
   const shown = item?.undo_ref ? state.utility.historyUndo?.[item.undo_ref] : null;
 
   if (!shown || shown.state === 'none' || shown.state === 'assessing') return '';
-  if (shown.state === 'undone') return `<div class="utility-log-toolbar">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}</div>`;
-  const refused = shown.state === 'refused';
-  return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({ label: 'Undo', ariaLabel: 'Undo this write',
-    quiet: true, size: 'small', disabled: shown.state !== 'ready', attributes: { 'data-log-history-action': 'undo-write' } })}</div>${refused
-    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: shown.reason })}</div>` : ''}`;
+  if (shown.state === 'undone') return `<div class="utility-log-toolbar">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}</div>${shown.note
+    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: shown.note })}</div>` : ''}`;
+
+  const told = shown.state === 'refused' ? shown.reason : shown.waits;
+
+  const going = shown.state === 'undoing', counted = going && shown.total > 0;
+  const label = counted ? `Undoing… ${shown.done} of ${shown.total}` : 'Undo';
+  return `<div class="utility-log-toolbar">${window.ButtonComponent.renderButton({ label, ariaLabel: label === 'Undo' ? 'Undo this write' : label,
+    quiet: true, size: 'small', disabled: shown.state !== 'ready', icon: going && !counted ? null : 'undo-write',
+    progress: going ? (counted ? (shown.done / shown.total) * 100 : 0) : null,
+    attributes: { 'data-log-history-action': 'undo-write', 'aria-busy': going && !counted ? 'true' : null } })}</div>${told
+    ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: told })}</div>` : ''}`;
 }
 
 
@@ -35759,12 +35846,16 @@ async function undoHistoryWrite() {
     } catch { response = null; }
     if (state.utility !== owner) return;
     if (response?.ok && payload.ask) { shown = { state: 'ready', ...payload.ask }; undo[ref] = shown; continue; }
-    if (response?.ok && payload.undone) {
-      undo[ref] = { state: 'undone' };
+    if (response?.ok && payload.state === 'undoing') {
+      undo[ref] = payload;
       renderUtilityLogHistory();
+      return followHistoryUndo(ref);
+    }
+    if (response?.ok && (payload.undone || payload.state === 'undone')) {
+      undo[ref] = { state: 'undone', ...(payload.note ? { note: payload.note } : {}) };
 
       refreshEditsQueueAfterChange();
-      return getUtilityLogHistoryController().refreshNavigation();
+      return listHistoryUndoEntries(ref);
     }
     if (response?.status === 409) undo[ref] = { state: 'refused', reason: payload.detail || 'This write cannot be undone.' };
     else { undo[ref] = shown; showToast(payload.detail || 'The write could not be undone.', 'error', 3200); }
@@ -35781,9 +35872,9 @@ function buildUtilityLogHistoryConsole(value) {
   return `<div class="utility-log-console-detail" aria-busy="${value.loading ? 'true' : 'false'}"><div class="utility-log-toolbar"><h3>${title}</h3>${canExportUtilityLogHistory() ? utilityLogButton('Export all logs', 'export-draft') : ''}</div>
     ${selected ? `<p>${escapeHtml([formatLogHistoryTimestamp(selected.timestamp), selected.source, selected.artist, selected.album, selected.title].filter(Boolean).join(' · '))}</p>` : value.temporaryRowId ? `<p>${escapeHtml(value.periodLabel || '')}</p>` : ''}
     ${canRetryRelationCatchUp(selected) ? buildRelationCatchUpRetry() : ''}
-    ${buildHistoryUndo(selected)}
-    ${value.stale ? buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' }) : ''}
-    ${value.error ? buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error }) : ''}
+    <div data-log-history-undo>${buildHistoryUndo(selected)}</div>
+    ${value.stale && !historyUndoIsRecording(selected) ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'info', role: 'status', message: 'New activity is available. Refresh to capture it.' })}</div>` : ''}
+    ${value.error ? `<div class="utility-log-toolbar">${buildOnPageAlertHtml({ severity: 'error', title: 'Log history unavailable', message: value.error })}</div>` : ''}
     ${buildConsoleLog(value.items)}</div>`;
 }
 
@@ -45147,7 +45238,8 @@ function mountAlertsAppearanceEditor(detail) {
 
     const schedule = (event) => {
       if (event?.type === 'scroll') scrolledSincePass = true;
-      if (disposed || frame) return;
+
+      if (disposed || frame || list.isConnected === false) return;
       frame = global.requestAnimationFrame(() => renderNow());
     };
 
@@ -46763,7 +46855,8 @@ function renderUtilityModalShell(options) {
         els.list.innerHTML = '<div class="utility-empty-state compact">Loading...</div>';
         els.list.scrollTop = 0;
       }
-      if (els.detail) {
+
+      if (els.detail && !(activeTab === 'edits-queue' && typeof putEditsQueueBack === 'function' && putEditsQueueBack(els.detail))) {
 
         els.detail.innerHTML = `<div class="utility-empty-state">${activeTab === 'edits-queue'
           && typeof EDITS_QUEUE_LOADING_TEXT === 'string' ? EDITS_QUEUE_LOADING_TEXT : 'Loading...'}</div>`;
@@ -46973,6 +47066,7 @@ function setUtilityActiveTab(nextTab, skipAppearanceGuard = false) {
     if (typeof disposeMountedLoopActions === 'function') disposeMountedLoopActions(getUtilityModalElements()?.detail);
     clearUtilityLoopSpaceOwner();
   }
+  if (state.utility.activeTab === 'edits-queue' && normalizedTab !== 'edits-queue' && typeof leaveEditsQueueTab === 'function') leaveEditsQueueTab();
   if (state.utility.activeTab !== 'loops' && normalizedTab === 'loops') {
     collapseAllUtilityLoopGroups();
   }
@@ -56520,6 +56614,7 @@ function replaceCoverLookupModalMarkup(body, markup) {
 
   if (body.__coverLookupMarkup === markup && body.firstElementChild
     && body.__coverLookupFirstElement === body.firstElementChild) return;
+  const heldFocus = Boolean(body.contains?.(document.activeElement));
   if (body.firstChild) {
 
 
@@ -56541,6 +56636,8 @@ function replaceCoverLookupModalMarkup(body, markup) {
   });
   body.__coverLookupMarkup = markup;
   body.__coverLookupFirstElement = body.firstElementChild;
+
+  if (heldFocus && (!document.activeElement || document.activeElement === document.body)) body.focus?.({ preventScroll: true });
 }
 
 function formatCoverLookupImageCount(count) {
@@ -62002,7 +62099,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   other_tags: 'Other tags',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
-  applied: 'Applied', written: 'Applied', finished: 'Applied', undone: 'Undone', approved: 'Approved',
+  applied: 'Applied', written: 'Written', finished: 'Applied', undone: 'Undone', approved: 'Approved',
   pending: 'Waiting for approval' });
 
 
@@ -62128,7 +62225,8 @@ function formatEditsQueueTime(value) {
 
 const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number', 'current_value', 'proposed_value'];
 
-const editsQueueRowId = (row) => `${row.state === 'finished' ? 'finished:' : ''}${
+
+const editsQueueRowId = (row) => `${row.state === 'finished' ? 'finished:' : row.undo_ref ? 'written:' : ''}${
   JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]))}`;
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
@@ -62323,6 +62421,7 @@ function buildEditsQueueTopActionsHtml() {
   const scope = (rows) => (picked.length ? `selected (${rows.reduce((sum, row) => sum + (row.changes ?? 1), 0)})` : editsQueueFilterOn() ? 'all shown' : 'all');
 
   const waiting = picked.length ? picked.filter(editsQueueApprovable) : null;
+  const written = picked.filter((row) => row.undo_ref);
   const approvable = waiting ? waiting.length > 0 : editsQueueHasApprovable();
   const approved = waiting ? waiting.every((row) => row.state === 'approved') : editsQueueAllApproved();
 
@@ -62331,6 +62430,9 @@ function buildEditsQueueTopActionsHtml() {
     approvable ? buildEditsQueueApproveHtml(`Approve ${scope(waiting)}`, approved, { 'data-edits-queue-top-action': 'approve' }, { disabled: off }) : ''}${
     ButtonComponent.renderButton({ label: `Undo ${scope(picked)}`, size: 'small', disabled: off,
       attributes: { 'data-edits-queue-top-action': 'undo' } })}${
+    written.length ? ButtonComponent.renderButton({ label: `Undo write (${written.length})`, size: 'small',
+      disabled: off || written.some((row) => editsQueueRowActionOff(row, 'undo-write')),
+      attributes: { 'data-edits-queue-top-action': 'undo-write' } }) : ''}${
 
     ButtonComponent.renderButton({ label: 'Clear applied', size: 'small',
       disabled: editsQueueNarrowed() || editsQueueBusy() || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
@@ -62347,12 +62449,66 @@ function editsQueueRowSaving(row) {
 }
 
 function editsQueueRowActionOff(row, action) {
-  const writesFile = action === 'redo' ? row.kind === 'one_file_cue' : action === 'undo' && row.state === 'written';
+  const writesFile = action === 'redo' ? row.kind === 'one_file_cue' : action !== 'approve' && row.state === 'written';
   return editsQueue.busy === 'queue' || Boolean(editsQueue.deciding) || (row.members || [row]).some((member) => editsQueue.waiting.has(member.id))
     || editsQueueRowSaving(row)
     || !canReviewMusicBrainzCorrections() || (action === 'approve' && editsQueueLacksFolder(row))
     || (writesFile && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true);
 }
+
+
+const EDITS_QUEUE_TAGS = new Set(['album', 'edition', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total',
+  'track_number', 'year', 'disc_subtitle']);
+function editsQueueWhereText(row) {
+  if (!EDITS_QUEUE_TAGS.has(row.field) || row.save_id || ['track_order', 'broken_file', 'loose_track'].includes(row.kind)) return '';
+  const file = row.state === 'written' ? 'new' : row.to_write ? 'at the next write' : 'old';
+  return `App: ${editsQueueAppShows(row) ? 'new' : 'old'} · File: ${file}`;
+}
+
+
+
+const editsQueueAppShows = (row) => row.state !== 'undone' && (row.state !== 'pending' || Boolean(row.shown || row.held));
+
+
+
+
+
+function editsQueueDecidedRow(row, action) {
+  const state = action === 'redo' ? editsQueueRedoneState(row)
+    : action === 'approve' ? (row.mode === 'auto' ? 'applied' : 'approved')
+      : action === 'undo' ? 'undone' : 'pending';
+  const stands = state === 'approved' || (state === 'applied' && (action === 'approve' || editsQueueWritesAutomatic()));
+  return { ...row, state, section: state === 'applied' ? 'applied' : action === 'redo' ? 'review' : row.section,
+    held: action === 'undo-write', to_write: stands && !row.shown_only,
+    shown_unknown: action === 'redo' || Boolean(row.held) };
+}
+
+
+const EDITS_QUEUE_NAMED_BY = { title: 'track_title', album: 'album_title', album_artist: 'artist_name' };
+const editsQueueNameKey = (row, field) => JSON.stringify([field, row.album_key,
+  ...(field === 'title' ? [Number(row.disc_number || 0), Number(row.track_number || 0)] : [])]);
+
+
+
+
+function renameEditsQueueRows(decided) {
+  const albums = new Set(decided.map((row) => row.album_key));
+  const names = new Map(decided.filter((row) => EDITS_QUEUE_NAMED_BY[row.field] && row.kind !== 'loose_track' && !row.save_id
+    && (row.field !== 'title' || row.track_number))
+    .map((row) => [editsQueueNameKey(row, row.field), editsQueueAppShows(row) ? row.proposed_value : row.current_value]));
+  if (!names.size) return;
+  Object.values(editsQueue.pages).forEach((page) => {
+    page.rows = page.rows.map((row) => {
+      if (!albums.has(row.album_key)) return row;
+      const changed = Object.entries(EDITS_QUEUE_NAMED_BY).map(([field, name]) => [name, names.get(editsQueueNameKey(row, field))])
+        .filter(([name, now]) => now !== undefined && now !== row[name] && (name !== 'track_title' || row.track_number));
+      return changed.length ? { ...row, placed_by: row.placed_by || [row.artist_name || '', row.album_title || ''],
+        ...Object.fromEntries(changed) } : row;
+    });
+  });
+}
+
+
 
 
 
@@ -62376,8 +62532,12 @@ function buildEditsQueueRowActionsHtml(row) {
   const decide = (oneFile || converts) && window.AlbumHavenCapabilities?.allows?.(needed) !== true ? ''
     : buildEditsQueueApproveHtml(converts ? 'Convert' : oneFile ? 'Split' : 'Approve', row.state === 'approved',
       { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }, { disabled: editsQueueRowActionOff(row, 'approve') });
-  const state = row.section === 'review' ? decide : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
-  return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
+  const done = row.undo_ref ? ButtonComponent.renderButton({ label: 'Undo write', size: 'small',
+    ariaLabel: 'Undo write: this change is written to its file',
+    disabled: editsQueueRowActionOff(row, 'undo-write'),
+    attributes: { 'data-edits-queue-row-action': 'undo-write', 'data-edits-queue-row-id': row.id } })
+    : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
+  return `<span class="edits-queue-row-actions">${row.section === 'review' ? decide : done}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
     disabled: editsQueueRowActionOff(row, 'undo'),
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
 }
@@ -62426,7 +62586,7 @@ function buildEditsQueueOrderHtml(row) {
 
 
 const EDITS_QUEUE_TABLE = {
-  columns: 'minmax(96px,.65fr) minmax(120px,.95fr) minmax(104px,.7fr) minmax(84px,.45fr) minmax(200px,2.1fr) 64px 150px',
+  columns: 'minmax(96px,13fr) minmax(120px,19fr) minmax(104px,14fr) minmax(84px,9fr) minmax(200px,42fr) 64px 150px',
   columnsConfig: [{ key: 'artist', label: 'Artist', visibility: 'desktop' }, { key: 'album', label: 'Album', visibility: 'desktop' },
     { key: 'track', label: 'Track', visibility: 'desktop' }, { key: 'field', label: 'Field', visibility: 'desktop' },
     { key: 'change', label: 'Change', visibility: 'desktop' }, { key: 'source', label: 'Source', visibility: 'desktop' },
@@ -62620,6 +62780,9 @@ function editsQueueTableRow(row, { moves = false } = {}) {
     : row.found_by === 'sound' ? soundLookupText('loose_track') : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
     : edit;
+
+  const where = escapeHtml(editsQueueWhereText(row));
+  const changeCell = where ? `${change}<span class="edits-queue-where">${where}</span>` : change;
   const selected = editsQueue.selected.has(row.id);
 
   const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ')
@@ -62627,22 +62790,23 @@ function editsQueueTableRow(row, { moves = false } = {}) {
 
   const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
     : row.fieldLabel || editsQueueFieldLabel(row.field);
+  const phoneField = [escapeHtml(field), where].filter(Boolean).join(' · ');
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     busyLabel: editsQueueRowSaving(row) ? 'Saving' : '',
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
     cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
-      field: escapeHtml(field), change, source,
+      field: escapeHtml(field), change: changeCell, source,
 
 
 
       summary: moves
         ? `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}`
-          + `${field ? `<span class="edits-queue-row-field"> · ${escapeHtml(field)}</span>` : ''}</div>`
+          + `${phoneField ? `<span class="edits-queue-row-field"> · ${phoneField}</span>` : ''}</div>`
           + `<div class="edits-queue-row-line edits-queue-row-change">${source}<span class="edits-queue-row-change__text">${change}</span></div>`
         : `<div class="edits-queue-row-line edits-queue-row-title"><span class="edits-queue-row-title__text">`
           + `${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</span>${source}</div>`
-          + `<div class="edits-queue-row-line edits-queue-row-change edits-queue-row-change--field">${field ? `<span class="edits-queue-row-field">${escapeHtml(field)}</span>` : ''}`
+          + `<div class="edits-queue-row-line edits-queue-row-change--field">${phoneField ? `<span class="edits-queue-row-field">${phoneField}</span>` : ''}`
           + `<span class="edits-queue-row-change__text">${change}</span></div>`,
       actions: buildEditsQueueRowActionsHtml(row) } };
 }
@@ -62768,7 +62932,7 @@ function readEditsQueueUnreadable(kind) {
 
 
 
-const editsQueueFlatOrder = (row) => [row.artist_name || '', row.album_title || '', row.album_key,
+const editsQueueFlatOrder = (row) => [...(row.placed_by || [row.artist_name || '', row.album_title || '']), row.album_key,
   Number(row.disc_number || 0), Number(row.members?.[0]?.track_number || row.track_number || 0), row.field];
 
 function compareEditsQueueFlat(left, right) {
@@ -63247,10 +63411,33 @@ function updateEditsQueueInPlace() {
   return true;
 }
 
+
+function leaveEditsQueueTab() {
+  const { drawn } = editsQueue;
+  if (!drawn?.tables.isConnected) return;
+  drawn.host = drawn.tables.closest?.('[data-problematic-virtual-host]') || null;
+  drawn.top = drawn.host?.scrollTop || 0;
+}
+
+
+
+function putEditsQueueBack(detail) {
+  const { drawn } = editsQueue;
+  if (!detail || !drawn?.root || drawn.tables.isConnected || !drawn.root.contains(drawn.tables) || editsQueue.failed
+    || !(editsQueue.kinds || []).length || drawn.key !== editsQueueDrawnFor()) return false;
+  const els = getUtilityModalElements();
+  if (els.sidebarLabel) els.sidebarLabel.textContent = 'Edits Queue';
+  if (els.list) els.list.innerHTML = '';
+  detail.replaceChildren(drawn.root);
+  if (drawn.host?.isConnected) drawn.host.scrollTop = drawn.top || 0;
+  return true;
+}
+
 function renderUtilityEditsQueue() {
   const els = getUtilityModalElements();
   if (!els.overlay || !els.detail) return;
   settleEditsQueueOnlySelected();
+  putEditsQueueBack(els.detail);
   if (updateEditsQueueInPlace()) return;
   editsQueue.drawn = null;
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Edits Queue';
@@ -63267,7 +63454,7 @@ function renderUtilityEditsQueue() {
   showFilter();
   const tables = els.detail.querySelector?.('.edits-queue-tables');
   if (!tables) return;
-  if (tables.isConnected) editsQueue.drawn = { tables, key: editsQueueDrawnFor() };
+  if (tables.isConnected) editsQueue.drawn = { tables, root: els.detail.firstElementChild, key: editsQueueDrawnFor() };
   installEditsQueueSelection(tables);
   if (typeof syncAlbumTrackTableSections === 'function') syncAlbumTrackTableSections(tables);
 
@@ -63834,6 +64021,7 @@ function applyEditsQueueCounts(payload) {
 }
 
 
+
 function applyEditsQueueSections(payload) {
   EDITS_QUEUE_SECTIONS.forEach((section) => {
     editsQueue.sections[section] = Array.isArray(payload.sections?.[section]?.kinds) ? payload.sections[section].kinds : [];
@@ -63853,7 +64041,7 @@ function mergeEditsQueueKinds() {
   const kinds = new Map();
   [...EDITS_QUEUE_SECTIONS, EDITS_QUEUE_DEVICE].forEach((section) => (editsQueue.sections[section] || []).forEach((group) => {
     const merged = kinds.get(group.kind) || { kind: group.kind, albums: 0, rows: 0, sections: [] };
-    merged.albums = merged.albums === null || group.albums === null ? null : merged.albums + Number(group.albums || 0);
+    merged.albums = merged.albums === null || group.albums === null ? null : merged.albums + Number(group.albums || 0) - Number(group.in_both || 0);
     merged.rows += Number(group.rows || 0);
     merged.sections.push(section);
     kinds.set(group.kind, merged);
@@ -64508,7 +64696,8 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
 
   const chosen = editsQueueSelectedRows().some((row) => ids.has(row.id)) ? [...editsQueue.selected] : [];
 
-  const placed = action === 'redo' ? readEditsQueueRedonePlace(rows).catch(() => null) : false;
+  const placed = ['redo', 'approve'].includes(action) && !rests.length
+    ? readEditsQueueDecidedPlace(rows.map((row) => editsQueueDecidedRow(row, action)), rows).catch(() => null) : false;
   let sent = 0;
   let decided = 0;
   for (const body of bodies) {
@@ -64537,20 +64726,19 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
     return;
   }
   chosen.forEach((id) => editsQueue.selected.delete(id));
-  if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
+  if (!decided) showToast(action === 'redo' ? EDITS_QUEUE_NOT_SUGGESTED : 'The change could not be saved.', action === 'redo' ? 'info' : 'error', 3200);
   const place = await placed;
 
 
-  const moved = (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
-    || (action === 'redo' && (decided < rows.length || place === null));
+
+
+  const moved = !decided || (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
+    || place === null || (action === 'redo' && decided < rows.length)
+    || (action === 'unapprove' && rows.some((row) => row.shown_unknown));
 
 
 
-  const decidedRow = (row) => {
-    const next = action === 'redo' ? editsQueueRedoneState(row)
-      : { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
-    return { ...row, state: next, ...(action === 'redo' && next !== 'applied' ? { section: 'review' } : {}) };
-  };
+  const decidedRow = (row) => editsQueueDecidedRow(row, action);
   const regroups = !moved && editsQueueRegroups(rows, ids);
   if (moved || regroups) {
 
@@ -64560,7 +64748,7 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
     putEditsQueueRowsBack(places);
     return;
   }
-  await changeEditsQueueRows((row) => (ids.has(row.id) ? [decidedRow(row)] : [row]), release, place);
+  await changeEditsQueueRows((row) => (ids.has(row.id) ? [decidedRow(row)] : [row]), release, place, rows.map(decidedRow));
 }
 
 
@@ -64596,18 +64784,20 @@ const editsQueueRedoneState = (row) => (row.mode === 'auto' ? 'applied' : ['spli
 
 
 
-async function readEditsQueueRedonePlace(rows) {
-  const moving = rows.filter((row) => editsQueueRedoneState(row) !== 'applied' && row.section !== 'review');
+
+async function readEditsQueueDecidedPlace(decided, rows) {
+  const moving = decided.filter((row, index) => row.section !== rows[index].section);
   if (!moving.length) return false;
-  if (moving.some((row) => row.album_key !== moving[0].album_key)) return null;
+  const [{ section }] = moving;
+  if (moving.some((row) => row.album_key !== moving[0].album_key || row.section !== section)) return null;
   const [kind, ...others] = [...new Set(moving.map((row) => row.kind))].filter((name) => {
-    const listed = editsQueue.pages[`review:${name}`]?.rows || [];
+    const listed = editsQueue.pages[`${section}:${name}`]?.rows || [];
     return listed.length && !listed.some((row) => row.album_key === moving[0].album_key);
   });
   if (!kind) return false;
   if (others.length) return null;
   const after = encodeURIComponent(JSON.stringify([moving[0].sort_title, moving[0].album_key]));
-  const next = await readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=review&after=${after}&limit=1${
+  const next = await readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}&after=${after}&limit=1${
     editsQueueFilterParam()}`);
   return { kind, before: next.albums?.[0]?.album_key ?? null };
 }
@@ -64652,8 +64842,9 @@ function moveEditsQueueRowsBetweenSections(place) {
 }
 
 
-async function changeEditsQueueRows(change, release = () => {}, place = null) {
+async function changeEditsQueueRows(change, release = () => {}, place = null, decided = []) {
   Object.values(editsQueue.pages).forEach((page) => { page.rows = page.rows.flatMap(change); });
+  renameEditsQueueRows(decided);
   moveEditsQueueRowsBetweenSections(place);
 
   if (editsQueue.loading) editsQueue.outdated = true;
@@ -64837,10 +65028,84 @@ async function undoEditsQueueWrittenCue(row) {
 }
 
 
-function decideEditsQueueTop(action) {
+
+const EDITS_QUEUE_PLACED_TAGS = new Set(['title', 'artist', 'disc_subtitle', 'disc_total']);
+
+
+
+function showEditsQueueWritesUndone(rows, held, release, place) {
+  const ids = new Set(rows.map((row) => row.id));
+  const undone = (row) => editsQueueUndoneWrite(row, held);
+  return changeEditsQueueRows((row) => {
+    if (!ids.has(row.id)) return [row];
+    const back = undone(row);
+    return [{ ...back, id: editsQueueRowId(back) }];
+  }, release, place, rows.map(undone));
+}
+
+
+function editsQueueUndoneWrite(row, held) {
+  const { undo_ref: _write, ...change } = editsQueueDecidedRow(row, held ? 'undo-write' : 'undo');
+  return { ...change, ...(held ? { section: 'review' } : {}) };
+}
+
+
+
+async function undoEditsQueueWrites(written, held) {
+  const rows = written.flatMap((row) => row.members || [row]);
+  const writes = new Map();
+  rows.forEach((row) => writes.set(row.undo_ref, [...(writes.get(row.undo_ref) || []), row]));
+  const release = holdEditsQueueRows(rows);
+
+  const placed = held ? readEditsQueueDecidedPlace(rows.map((row) => editsQueueUndoneWrite(row, held)), rows).catch(() => null) : false;
+  const undone = [];
+  for (const [ref, own] of writes) {
+    for (let start = 0; start < own.length; start += EDITS_QUEUE_PICK_LIMIT) {
+      const page = own.slice(start, start + EDITS_QUEUE_PICK_LIMIT);
+      const picked = page.map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]])));
+      let confirm = {};
+
+      for (let asked = 0; asked < 3; asked += 1) {
+        const answer = await sendEditsQueueChange('/api/musicbrainz/corrections/history/undo', { method: 'POST',
+          body: JSON.stringify({ undo_ref: ref, rows: picked, ...(held ? { held } : {}), ...confirm }) },
+          'The tags could not be put back.', '');
+        if (!answer?.ask) {
+          if (answer?.undone === true) undone.push(...page);
+          break;
+        }
+        if (!(await askHistoryUndo(ref, answer.ask.questions))) break;
+        confirm = { confirm: answer.ask.token };
+      }
+    }
+
+    delete historyUndoStates()[ref];
+  }
+  const place = await placed;
+  if (undone.length) {
+    const ids = new Set(undone.map((row) => row.id));
+    ids.forEach((id) => editsQueue.selected.delete(id));
+    const listed = new Set(editsQueueListedRows().map((row) => row.id));
+    const stands = (row) => EDITS_QUEUE_PLACED_TAGS.has(row.field) && !row.artists_joined
+
+      && !listed.has(editsQueueRowId({ ...row, undo_ref: undefined }));
+    if (place !== null && undone.every(stands) && !editsQueueRegroups(undone, ids)) {
+      await showEditsQueueWritesUndone(undone, held, release, place);
+    } else {
+      await readEditsQueueAgain();
+    }
+  }
+  release();
+  refreshEditsQueueButtons();
+}
+
+
+async function decideEditsQueueTop(action) {
 
   const selected = editsQueueSelectedRows();
-  const chosen = selected.filter((row) => row.state !== 'finished');
+  const written = action === 'approve' ? [] : selected.filter((row) => row.undo_ref);
+  if (written.length) await undoEditsQueueWrites(written, action === 'undo-write');
+  if (action === 'undo-write') return undefined;
+  const chosen = selected.filter((row) => row.state !== 'finished' && !row.undo_ref);
   const unread = editsQueueSelectedRests().filter((rest) => rest.changes);
   if (selected.length && !chosen.length && !unread.length) return Promise.resolve();
 
@@ -64974,7 +65239,8 @@ function handleMusicBrainzCorrectionEvent(event) {
       const row = editsQueueShownListedRows().find((entry) => entry.id === node.getAttribute('data-edits-queue-row-id'));
       const action = node.getAttribute('data-edits-queue-row-action');
       if (!row || node.disabled) return;
-      if (action === 'undo' && row.state === 'written') void undoEditsQueueWrittenCue(row);
+      if (row.undo_ref) void undoEditsQueueWrites([row], action === 'undo-write');
+      else if (action === 'undo' && row.state === 'written') void undoEditsQueueWrittenCue(row);
       else if (action === 'approve' && isOneFileRow(row)) void confirmEditsQueueSplit(row);
       else if (action === 'approve' && row.kind === EDITS_QUEUE_CONVERT_KIND) void confirmEditsQueueConversion(row);
       else void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, row.members);
@@ -65025,11 +65291,14 @@ const editsQueueFilterParam = () => Object.entries(editsQueueFilterBody() || {})
   .filter(([, names]) => names.length).map(([name, names]) => `&${name}=${encodeURIComponent(names.join(','))}`).join('');
 
 
-function editsQueueFilterKeeps(state) {
+const editsQueueWritesAutomatic = () => (editsQueue.choices || [])
+  .some(({ key, states: held }) => key === 'to_write' && held.includes('state_applied'));
+
+
+function editsQueueFilterKeeps(state, toWrite = false) {
   const { states } = editsQueue.filter;
-  const automatic = (editsQueue.choices || []).some(({ key, states: held }) => key === 'to_write' && held.includes('state_applied'));
   const found = { pending: ['pending'], approved: ['to_write'], undone: ['undone'],
-    applied: ['applied', ...(automatic ? ['to_write'] : [])] }[state] || [];
+    applied: ['applied', ...(editsQueueWritesAutomatic() || toWrite === true ? ['to_write'] : [])] }[state] || [];
   return !states.length || found.some((key) => states.includes(key));
 }
 
@@ -67891,8 +68160,8 @@ function renderTrackModalTabs(els) {
     if (index > 0 && releases[index]?.key) button.dataset.versionContextKey = releases[index].key;
 
 
-    button.setAttribute('data-hover-label', '');
-    if (!button.dataset.versionContextKey) button.setAttribute('data-hover-label-hold', '');
+    button.dataset.hoverLabel = '';
+    if (!button.dataset.versionContextKey) button.dataset.hoverLabelHold = '';
   });
   mountInPageTabs(tablist);
   const selected = tablist?.querySelector('[aria-selected="true"]');
@@ -69195,6 +69464,27 @@ function shownAlbumTrackPlace(track) {
   return { ...track, ...(number === null ? {} : { track_number: number }), ...(disc === null ? {} : { disc_number: disc }) };
 }
 
+
+
+
+
+function addCopyTrackRows(trackRowByPath, tracks, album) {
+  const pathOf = (track) => String(track?.path || track?.cue_segment_ref || track?.cueSegmentRef || '');
+  if (!trackRowByPath.size || tracks.every((track) => trackRowByPath.has(pathOf(track)))) return;
+  const songOf = (track) => [getPositiveAlbumTrackSortNumber(track?.disc_number) || 1,
+    getPositiveAlbumTrackSortNumber(track?.track_number) || 0, String(track?.title || '').trim().toLocaleLowerCase()].join('\u0000');
+  const rowBySong = new Map();
+  for (const own of Array.isArray(album?.tracks) ? album.tracks : []) {
+    const row = trackRowByPath.get(pathOf(own));
+    if (row && !rowBySong.has(songOf(own))) rowBySong.set(songOf(own), row);
+  }
+  for (const track of tracks) {
+    const path = pathOf(track);
+    const row = path && !trackRowByPath.has(path) ? rowBySong.get(songOf(track)) : null;
+    if (row) trackRowByPath.set(path, row);
+  }
+}
+
 function buildTrackListHtml(tracks, album = null, totalLength = null) {
   const grouped = groupAlbumTracks((Array.isArray(tracks) ? tracks : []).map(shownAlbumTrackPlace), album);
   const playback = getPlayerPlaybackSnapshot();
@@ -69208,6 +69498,7 @@ function buildTrackListHtml(tracks, album = null, totalLength = null) {
       })
       .filter(Boolean)
   );
+  addCopyTrackRows(trackRowByPath, Array.isArray(tracks) ? tracks : [], album);
 
   const query = String(state.view?.query || '').trim().toLocaleLowerCase();
   const albumPreference = album?.album_preference || {};

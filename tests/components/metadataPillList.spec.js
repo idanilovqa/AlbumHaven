@@ -400,9 +400,9 @@ test('a card\'s counted genre lists every genre under its label, over the next r
   await page.mouse.move(900, 800);
   await expect(popover).toHaveCount(0);
   await expect(label).toHaveAttribute('aria-expanded', 'false');
-  // The artwork is the card's first stop, its genre label the next.
-  await page.keyboard.press('Tab');
-  await expect(card.locator('.album-card__artbox-trigger')).toBeFocused();
+  // From the card's artwork the keyboard's next stop is its genre label. (Tab alone would start from the press
+  // above, which was on the list.)
+  await card.locator('.album-card__artbox-trigger').focus();
   await page.keyboard.press('Tab');
   await expect(label).toBeFocused();
   await expectOpen();
@@ -419,6 +419,8 @@ test('a card\'s counted genre lists every genre under its label, over the next r
 test('a card\'s genre list follows its label when the page scrolls, and opens above it only where there is no room below', async ({ page }) => {
   const cards = await mountCountedCards(page);
   const { label, popover } = cards;
+  // The app's owner of panels that follow their trigger: it places an open list again when the page scrolls.
+  await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/trigger-anchor.js') });
   await page.evaluate(() => { document.body.style.paddingBottom = '900px'; });
   await label.click();
   const open = await placeOf(page, cards);

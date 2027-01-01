@@ -20,6 +20,8 @@ const SCRIPTS = [
   slice(read('markup-format-helpers.js'), 'escapeHtml'),
   fs.readFileSync(path.join(__dirname, '../../music_app/static/js/button-component.js'), 'utf8'),
   read('gallery-main-components.js'),
+  // The header asks it for the name the artist's cards show; with no grid on the page it answers none.
+  slice(interactions, 'galleryBarCardArtistName'),
   slice(interactions, 'renderGalleryMainContext'),
   slice(interactions, 'syncGalleryBarNameFit'),
   'function positionGalleryFamilyPanel() {}',

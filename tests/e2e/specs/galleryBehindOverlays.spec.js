@@ -242,12 +242,15 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
     const visited = {};
     const outside = [];
     let furthest = 0;
+    let held = (await focus()).element;
     for (const key of ['Tab', 'Shift+Tab']) {
       for (let press = 0; press < 24; press += 1) {
         await page.keyboard.press(key);
         const { area, element } = await focus();
         visited[area] = (visited[area] || 0) + 1;
-        if (area !== id && !(playerToo && area === 'player')) outside.push(`${key} ${press + 1}: ${area}, ${element}`);
+        // What held the focus before the press names the control a stray press left.
+        if (area !== id && !(playerToo && area === 'player')) outside.push(`${key} ${press + 1}: ${area}, ${element}, after ${held}`);
+        held = element;
         furthest = Math.max(furthest, Math.abs(await galleryTop() - top));
       }
     }
@@ -396,13 +399,18 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
     await expectFocus('area', 'track-modal', 'Edit Tags closed: Album Details has the focus');
   });
 
-  await stepLogger.step('Space on a focused button presses that button and leaves the song playing', async () => {
+  await stepLogger.step('Space on a focused button pauses and plays, and does not press that button', async () => {
+    // The action keeps the focus on Close and the window loaded after each press: a pressed Close would have shut it.
+    await trackModalActions.pressSpaceOnFocusedCloseControl({
+      afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: true }),
+    });
+    await expect(albumDetails).toBeVisible();
     const mark = await playbackEvidence.playbackMark();
     await trackModalActions.pressSpaceOnFocusedCloseControl({
       afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: false }),
     });
-    await expect(albumDetails).toBeHidden();
-    await expectHeardSince(mark, 'after Space pressed Close');
+    await expect(albumDetails).toBeVisible();
+    await expectHeardSince(mark, 'after Space on Close played again');
   });
   expect(errors).toEqual([]);
 });

@@ -61,7 +61,7 @@ const ANCHORED_PANELS = [
     owner: 'runtime/utility-loaders-and-cover-lookup.js#openTagEditorExceptionMenu', places: 'runtime/utility-loaders-and-cover-lookup.js#positionTagEditorExceptionMenu' },
   { name: 'hover label', trigger: '#cut', panel: '.hover-label', side: 'left',
     open: () => document.getElementById('cut').focus(),
-    owner: 'runtime/hover-label.js#showHoverLabel', places: 'runtime/hover-label.js#placeHoverLabel' },
+    owner: 'runtime/hover-label.js#revealHoverLabel', places: 'runtime/hover-label.js#placeHoverLabel' },
 ];
 
 // What sets a position by script and is no panel at a trigger.

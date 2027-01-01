@@ -217,7 +217,7 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   other_tags: 'Other tags',
 });
 const MUSICBRAINZ_ROW_STATES = Object.freeze({
-  applied: 'Applied', written: 'Applied', finished: 'Applied', undone: 'Undone', approved: 'Approved',
+  applied: 'Applied', written: 'Written', finished: 'Applied', undone: 'Undone', approved: 'Approved',
   pending: 'Waiting for approval' });
 
 // Where an album's proposals came from: MusicBrainz, or Discogs where MusicBrainz has no release.
@@ -342,8 +342,9 @@ function formatEditsQueueTime(value) {
 // row, then click others, as in the track tables), or all at once. An approved row waits, its Approve solid, until
 // Write to files writes it.
 const EDITS_QUEUE_ROW_KEYS = ['album_key', 'field', 'disc_number', 'track_number', 'current_value', 'proposed_value'];
-// A finished split or conversion may stand beside the same change suggested again (its old file was restored).
-const editsQueueRowId = (row) => `${row.state === 'finished' ? 'finished:' : ''}${
+// A finished split or conversion, or a written tag, may stand beside the same change suggested again (its old file or
+// its old tag came back).
+const editsQueueRowId = (row) => `${row.state === 'finished' ? 'finished:' : row.undo_ref ? 'written:' : ''}${
   JSON.stringify(EDITS_QUEUE_ROW_KEYS.map((key) => row[key]))}`;
 const EDITS_QUEUE_FIELDS = { album: 'Album title', album_artist: 'Album artist', title: 'Title', artist: 'Artist',
   disc_number: 'Disc number', disc_total: 'Disc total', track_number: 'Track number', year: 'Year', disc_subtitle: 'Disc name',
@@ -538,6 +539,7 @@ function buildEditsQueueTopActionsHtml() {
   const scope = (rows) => (picked.length ? `selected (${rows.reduce((sum, row) => sum + (row.changes ?? 1), 0)})` : editsQueueFilterOn() ? 'all shown' : 'all');
   // Each button names the changes it decides: Approve those waiting for approval.
   const waiting = picked.length ? picked.filter(editsQueueApprovable) : null;
+  const written = picked.filter((row) => row.undo_ref);
   const approvable = waiting ? waiting.length > 0 : editsQueueHasApprovable();
   const approved = waiting ? waiting.every((row) => row.state === 'approved') : editsQueueAllApproved();
   // A selection whose decision is on its way is not decided again.
@@ -546,6 +548,9 @@ function buildEditsQueueTopActionsHtml() {
     approvable ? buildEditsQueueApproveHtml(`Approve ${scope(waiting)}`, approved, { 'data-edits-queue-top-action': 'approve' }, { disabled: off }) : ''}${
     ButtonComponent.renderButton({ label: `Undo ${scope(picked)}`, size: 'small', disabled: off,
       attributes: { 'data-edits-queue-top-action': 'undo' } })}${
+    written.length ? ButtonComponent.renderButton({ label: `Undo write (${written.length})`, size: 'small',
+      disabled: off || written.some((row) => editsQueueRowActionOff(row, 'undo-write')),
+      attributes: { 'data-edits-queue-top-action': 'undo-write' } }) : ''}${
     // Applied, written and undone changes leave the queue; Undo and Log History keep them.
     ButtonComponent.renderButton({ label: 'Clear applied', size: 'small',
       disabled: editsQueueNarrowed() || editsQueueBusy() || !canReviewMusicBrainzCorrections() || !(editsQueue.sections.applied || []).length,
@@ -562,15 +567,69 @@ function editsQueueRowSaving(row) {
 }
 
 function editsQueueRowActionOff(row, action) {
-  const writesFile = action === 'redo' ? row.kind === 'one_file_cue' : action === 'undo' && row.state === 'written';
+  const writesFile = action === 'redo' ? row.kind === 'one_file_cue' : action !== 'approve' && row.state === 'written';
   return editsQueue.busy === 'queue' || Boolean(editsQueue.deciding) || (row.members || [row]).some((member) => editsQueue.waiting.has(member.id))
     || editsQueueRowSaving(row)
     || !canReviewMusicBrainzCorrections() || (action === 'approve' && editsQueueLacksFolder(row))
     || (writesFile && window.AlbumHavenCapabilities?.allows?.('library.files.edit_tags') !== true);
 }
 
-// A row's own state: a change waiting for approval shows its Approve (solid once approved), one applied
-// automatically says so; both can be undone, and an undone one redone.
+// The tags whose two values a row tells apart: what the app shows, and what the file holds.
+const EDITS_QUEUE_TAGS = new Set(['album', 'edition', 'album_artist', 'title', 'artist', 'disc_number', 'disc_total',
+  'track_number', 'year', 'disc_subtitle']);
+function editsQueueWhereText(row) {
+  if (!EDITS_QUEUE_TAGS.has(row.field) || row.save_id || ['track_order', 'broken_file', 'loose_track'].includes(row.kind)) return '';
+  const file = row.state === 'written' ? 'new' : row.to_write ? 'at the next write' : 'old';
+  return `App: ${editsQueueAppShows(row) ? 'new' : 'old'} · File: ${file}`;
+}
+
+// Whether the app shows a row's new value: not of an undone change, and of a waiting one where the server says so, or
+// where only its write was taken back (`held`).
+const editsQueueAppShows = (row) => row.state !== 'undone' && (row.state !== 'pending' || Boolean(row.shown || row.held));
+
+// A row's change once decided, as a fresh read of the queue gives it. An approved change of the automatic ones is applied
+// again. Write to files writes what was approved, but for a change it never writes; one that a Redo made automatic
+// again only where it writes those. After a Redo, or an approval that ends a taken back write's wait, the page does not
+// know whether the app would show the change if it waited again (`shown_unknown`).
+function editsQueueDecidedRow(row, action) {
+  const state = action === 'redo' ? editsQueueRedoneState(row)
+    : action === 'approve' ? (row.mode === 'auto' ? 'applied' : 'approved')
+      : action === 'undo' ? 'undone' : 'pending';
+  const stands = state === 'approved' || (state === 'applied' && (action === 'approve' || editsQueueWritesAutomatic()));
+  return { ...row, state, section: state === 'applied' ? 'applied' : action === 'redo' ? 'review' : row.section,
+    held: action === 'undo-write', to_write: stands && !row.shown_only,
+    shown_unknown: action === 'redo' || Boolean(row.held) };
+}
+
+// The names a row shows its album and song by, by the field that changes them.
+const EDITS_QUEUE_NAMED_BY = { title: 'track_title', album: 'album_title', album_artist: 'artist_name' };
+const editsQueueNameKey = (row, field) => JSON.stringify([field, row.album_key,
+  ...(field === 'title' ? [Number(row.disc_number || 0), Number(row.track_number || 0)] : [])]);
+
+// Every loaded row names its album and song as the app shows them once the `decided` rows stand as they are now: the
+// other changes of the same album or song too. The Flat view keeps an album where it stood (`placed_by`). A loose track
+// goes by its tags until they are written.
+function renameEditsQueueRows(decided) {
+  const albums = new Set(decided.map((row) => row.album_key));
+  const names = new Map(decided.filter((row) => EDITS_QUEUE_NAMED_BY[row.field] && row.kind !== 'loose_track' && !row.save_id
+    && (row.field !== 'title' || row.track_number))
+    .map((row) => [editsQueueNameKey(row, row.field), editsQueueAppShows(row) ? row.proposed_value : row.current_value]));
+  if (!names.size) return;
+  Object.values(editsQueue.pages).forEach((page) => {
+    page.rows = page.rows.map((row) => {
+      if (!albums.has(row.album_key)) return row;
+      const changed = Object.entries(EDITS_QUEUE_NAMED_BY).map(([field, name]) => [name, names.get(editsQueueNameKey(row, field))])
+        .filter(([name, now]) => now !== undefined && now !== row[name] && (name !== 'track_title' || row.track_number));
+      return changed.length ? { ...row, placed_by: row.placed_by || [row.artist_name || '', row.album_title || ''],
+        ...Object.fromEntries(changed) } : row;
+    });
+  });
+}
+
+// A row's buttons tell its state: a change waiting for approval shows its Approve (solid once approved), one applied
+// automatically says so; both can be undone, and an undone one redone. A written tag has both ways back: Undo (the
+// file and the app show the old value) and Undo write (the file alone; the change waits again). No word stands beside
+// a button that tells the state.
 function buildEditsQueueRowActionsHtml(row) {
   if (row.state === 'undone') {
     return `<span class="edits-queue-row-actions">${buildStatusBadgeHtml({ label: 'Undone', size: 'small' })}${
@@ -591,8 +650,12 @@ function buildEditsQueueRowActionsHtml(row) {
   const decide = (oneFile || converts) && window.AlbumHavenCapabilities?.allows?.(needed) !== true ? ''
     : buildEditsQueueApproveHtml(converts ? 'Convert' : oneFile ? 'Split' : 'Approve', row.state === 'approved',
       { 'data-edits-queue-row-action': 'approve', 'data-edits-queue-row-id': row.id }, { disabled: editsQueueRowActionOff(row, 'approve') });
-  const state = row.section === 'review' ? decide : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
-  return `<span class="edits-queue-row-actions">${state}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
+  const done = row.undo_ref ? ButtonComponent.renderButton({ label: 'Undo write', size: 'small',
+    ariaLabel: 'Undo write: this change is written to its file',
+    disabled: editsQueueRowActionOff(row, 'undo-write'),
+    attributes: { 'data-edits-queue-row-action': 'undo-write', 'data-edits-queue-row-id': row.id } })
+    : buildStatusBadgeHtml({ label: 'Applied', size: 'small' });
+  return `<span class="edits-queue-row-actions">${row.section === 'review' ? decide : done}${ButtonComponent.renderButton({ label: 'Undo', size: 'small',
     disabled: editsQueueRowActionOff(row, 'undo'),
     attributes: { 'data-edits-queue-row-action': 'undo', 'data-edits-queue-row-id': row.id } })}</span>`;
 }
@@ -641,7 +704,7 @@ function buildEditsQueueOrderHtml(row) {
 // column headers are for screen readers only.
 // The change column is the one that gives way: its labels wrap, so the table fits a 1024 px window without scrolling.
 const EDITS_QUEUE_TABLE = {
-  columns: 'minmax(96px,.65fr) minmax(120px,.95fr) minmax(104px,.7fr) minmax(84px,.45fr) minmax(200px,2.1fr) 64px 150px',
+  columns: 'minmax(96px,13fr) minmax(120px,19fr) minmax(104px,14fr) minmax(84px,9fr) minmax(200px,42fr) 64px 150px',
   columnsConfig: [{ key: 'artist', label: 'Artist', visibility: 'desktop' }, { key: 'album', label: 'Album', visibility: 'desktop' },
     { key: 'track', label: 'Track', visibility: 'desktop' }, { key: 'field', label: 'Field', visibility: 'desktop' },
     { key: 'change', label: 'Change', visibility: 'desktop' }, { key: 'source', label: 'Source', visibility: 'desktop' },
@@ -835,6 +898,9 @@ function editsQueueTableRow(row, { moves = false } = {}) {
     : row.found_by === 'sound' ? soundLookupText('loose_track') : '';
   const change = mark ? `<span class="edits-queue-change">${edit}${buildStatusBadgeHtml({ label: mark, size: 'small' })}</span>`
     : edit;
+  // Under the change; a phone has it after the field, or the state's word where the two do not apply.
+  const where = escapeHtml(editsQueueWhereText(row));
+  const changeCell = where ? `${change}<span class="edits-queue-where">${where}</span>` : change;
   const selected = editsQueue.selected.has(row.id);
   // A loose track has no number in an album: its title alone names it.
   const track = row.tracksLabel || (row.track_number ? [row.track_number, row.track_title].filter(Boolean).join(' · ')
@@ -842,22 +908,23 @@ function editsQueueTableRow(row, { moves = false } = {}) {
   // A broken file's row names its track; its change says the rest.
   const field = row.kind === 'track_order' ? 'Track order' : row.kind === 'broken_file' ? ''
     : row.fieldLabel || editsQueueFieldLabel(row.field);
+  const phoneField = [escapeHtml(field), where].filter(Boolean).join(' · ');
   const source = buildEditsQueueSourceHtml(row);
   return { key: row.id, dataAttributes: { 'edits-queue-row': row.id }, ariaSelected: selected,
     busyLabel: editsQueueRowSaving(row) ? 'Saving' : '',
     className: [selected ? 'album-track-table__row--selected' : '', row.state === 'undone' ? 'edits-queue-row--undone' : ''].join(' '),
     cells: { artist: escapeHtml(row.artist_name || ''), album: escapeHtml(row.album_title || ''), track: escapeHtml(track),
-      field: escapeHtml(field), change, source,
+      field: escapeHtml(field), change: changeCell, source,
       // A phone's one cell, two lines clear of the buttons beside it: what the row changes with its source at the
       // end, then its field and change. A row with a Move to line has its field after its album and its source
       // beside its change, so the Move to line hangs from the change.
       summary: moves
         ? `<div class="edits-queue-row-line">${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}`
-          + `${field ? `<span class="edits-queue-row-field"> · ${escapeHtml(field)}</span>` : ''}</div>`
+          + `${phoneField ? `<span class="edits-queue-row-field"> · ${phoneField}</span>` : ''}</div>`
           + `<div class="edits-queue-row-line edits-queue-row-change">${source}<span class="edits-queue-row-change__text">${change}</span></div>`
         : `<div class="edits-queue-row-line edits-queue-row-title"><span class="edits-queue-row-title__text">`
           + `${escapeHtml([row.artist_name, row.album_title, track].filter(Boolean).join(' · '))}</span>${source}</div>`
-          + `<div class="edits-queue-row-line edits-queue-row-change edits-queue-row-change--field">${field ? `<span class="edits-queue-row-field">${escapeHtml(field)}</span>` : ''}`
+          + `<div class="edits-queue-row-line edits-queue-row-change--field">${phoneField ? `<span class="edits-queue-row-field">${phoneField}</span>` : ''}`
           + `<span class="edits-queue-row-change__text">${change}</span></div>`,
       actions: buildEditsQueueRowActionsHtml(row) } };
 }
@@ -983,7 +1050,7 @@ function readEditsQueueUnreadable(kind) {
 
 // Flat lists every change by album, then track, so a track's changes sit together (a title losing its
 // "feat. …" beside the credit naming them), each still its own row.
-const editsQueueFlatOrder = (row) => [row.artist_name || '', row.album_title || '', row.album_key,
+const editsQueueFlatOrder = (row) => [...(row.placed_by || [row.artist_name || '', row.album_title || '']), row.album_key,
   Number(row.disc_number || 0), Number(row.members?.[0]?.track_number || row.track_number || 0), row.field];
 
 function compareEditsQueueFlat(left, right) {
@@ -1462,10 +1529,33 @@ function updateEditsQueueInPlace() {
   return true;
 }
 
+// Another Settings tab takes the page: the drawn queue is kept as it stands, with the place it was read at.
+function leaveEditsQueueTab() {
+  const { drawn } = editsQueue;
+  if (!drawn?.tables.isConnected) return;
+  drawn.host = drawn.tables.closest?.('[data-problematic-virtual-host]') || null;
+  drawn.top = drawn.host?.scrollTop || 0;
+}
+
+// Back from another Settings tab: the queue drawn before goes back on the page, so no row is built again. False when
+// there is none to put back, or when it was drawn for another view, search or right.
+function putEditsQueueBack(detail) {
+  const { drawn } = editsQueue;
+  if (!detail || !drawn?.root || drawn.tables.isConnected || !drawn.root.contains(drawn.tables) || editsQueue.failed
+    || !(editsQueue.kinds || []).length || drawn.key !== editsQueueDrawnFor()) return false;
+  const els = getUtilityModalElements();
+  if (els.sidebarLabel) els.sidebarLabel.textContent = 'Edits Queue';
+  if (els.list) els.list.innerHTML = '';
+  detail.replaceChildren(drawn.root);
+  if (drawn.host?.isConnected) drawn.host.scrollTop = drawn.top || 0;
+  return true;
+}
+
 function renderUtilityEditsQueue() {
   const els = getUtilityModalElements();
   if (!els.overlay || !els.detail) return;
   settleEditsQueueOnlySelected();
+  putEditsQueueBack(els.detail);
   if (updateEditsQueueInPlace()) return;
   editsQueue.drawn = null;
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Edits Queue';
@@ -1482,7 +1572,7 @@ function renderUtilityEditsQueue() {
   showFilter();
   const tables = els.detail.querySelector?.('.edits-queue-tables');
   if (!tables) return;
-  if (tables.isConnected) editsQueue.drawn = { tables, key: editsQueueDrawnFor() };
+  if (tables.isConnected) editsQueue.drawn = { tables, root: els.detail.firstElementChild, key: editsQueueDrawnFor() };
   installEditsQueueSelection(tables);
   if (typeof syncAlbumTrackTableSections === 'function') syncAlbumTrackTableSections(tables);
   // Caught on its way down, as a toggle does not bubble: also of a kind that joins the drawn queue later.
@@ -2048,7 +2138,8 @@ function applyEditsQueueCounts(payload) {
   applyEditsQueueWriteState(payload);
 }
 
-// Each kind once, waiting for approval first, its counts summed over the sections holding it.
+// Each kind once, waiting for approval first, its counts summed over the sections holding it; an album standing in both
+// (in_both) is counted once.
 function applyEditsQueueSections(payload) {
   EDITS_QUEUE_SECTIONS.forEach((section) => {
     editsQueue.sections[section] = Array.isArray(payload.sections?.[section]?.kinds) ? payload.sections[section].kinds : [];
@@ -2068,7 +2159,7 @@ function mergeEditsQueueKinds() {
   const kinds = new Map();
   [...EDITS_QUEUE_SECTIONS, EDITS_QUEUE_DEVICE].forEach((section) => (editsQueue.sections[section] || []).forEach((group) => {
     const merged = kinds.get(group.kind) || { kind: group.kind, albums: 0, rows: 0, sections: [] };
-    merged.albums = merged.albums === null || group.albums === null ? null : merged.albums + Number(group.albums || 0);
+    merged.albums = merged.albums === null || group.albums === null ? null : merged.albums + Number(group.albums || 0) - Number(group.in_both || 0);
     merged.rows += Number(group.rows || 0);
     merged.sections.push(section);
     kinds.set(group.kind, merged);
@@ -2723,7 +2814,8 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   // The selection these rows were decided from is done with; one made elsewhere stays.
   const chosen = editsQueueSelectedRows().some((row) => ids.has(row.id)) ? [...editsQueue.selected] : [];
   // Read beside the decision, so the row waits for no second answer. One that fails: the queue is read again.
-  const placed = action === 'redo' ? readEditsQueueRedonePlace(rows).catch(() => null) : false;
+  const placed = ['redo', 'approve'].includes(action) && !rests.length
+    ? readEditsQueueDecidedPlace(rows.map((row) => editsQueueDecidedRow(row, action)), rows).catch(() => null) : false;
   let sent = 0;
   let decided = 0;
   for (const body of bodies) {
@@ -2752,20 +2844,19 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
     return;
   }
   chosen.forEach((id) => editsQueue.selected.delete(id));
-  if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
+  if (!decided) showToast(action === 'redo' ? EDITS_QUEUE_NOT_SUGGESTED : 'The change could not be saved.', action === 'redo' ? 'info' : 'error', 3200);
   const place = await placed;
-  // Read again: a change that is no longer suggested, a redone one whose place is not known, and an untagged folder's
-  // album or artist: decided for one song, it is decided for all of them.
-  const moved = (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
-    || (action === 'redo' && (decided < rows.length || place === null));
+  // Read again: a change that is no longer suggested, one whose place is not known, an untagged folder's album or
+  // artist: decided for one song, it is decided for all of them, and one waiting again of which only the server knows
+  // whether the app shows it.
+  // Nothing decided: the rows show what is stored, never a state the server did not take.
+  const moved = !decided || (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
+    || place === null || (action === 'redo' && decided < rows.length)
+    || (action === 'unapprove' && rows.some((row) => row.shown_unknown));
   // A decided row keeps its place with its new state and button, also where the filter no longer lists that state:
-  // the filter takes it with the next read of the queue. A redone change that needed approval waits again; one
-  // undone before it stood under the waiting ones moves there.
-  const decidedRow = (row) => {
-    const next = action === 'redo' ? editsQueueRedoneState(row)
-      : { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
-    return { ...row, state: next, ...(action === 'redo' && next !== 'applied' ? { section: 'review' } : {}) };
-  };
+  // the filter takes it with the next read of the queue. Only one that a decision moves to the other section goes
+  // there; a change undone while it waited stays under the waiting ones.
+  const decidedRow = (row) => editsQueueDecidedRow(row, action);
   const regroups = !moved && editsQueueRegroups(rows, ids);
   if (moved || regroups) {
     // Its album's changes join or part, so the queue is read again. Under a filter that read lists the decided rows
@@ -2775,7 +2866,7 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
     putEditsQueueRowsBack(places);
     return;
   }
-  await changeEditsQueueRows((row) => (ids.has(row.id) ? [decidedRow(row)] : [row]), release, place);
+  await changeEditsQueueRows((row) => (ids.has(row.id) ? [decidedRow(row)] : [row]), release, place, rows.map(decidedRow));
 }
 
 // Where each decided row stands, as it is once decided: its page, and the row listed before it there.
@@ -2808,21 +2899,23 @@ function putEditsQueueRowsBack(places) {
 // a split or a conversion waits for its own dialog.
 const editsQueueRedoneState = (row) => (row.mode === 'auto' ? 'applied' : ['split', 'convert'].includes(row.field) ? 'pending' : 'approved');
 
-// Where a redone change goes in its kind's page of the waiting section, in the server's own order: the album listed
-// after its own one (`before`), read by the place of its album. False: the change moves nowhere, or stands beside
-// others of its album. Null: rows of several albums or kinds to place; the queue is read again for those.
-async function readEditsQueueRedonePlace(rows) {
-  const moving = rows.filter((row) => editsQueueRedoneState(row) !== 'applied' && row.section !== 'review');
+// Where changes go that a decision moves to the other section (`decided`: the `rows` as they are then): in their kind's
+// page of it, in the server's own order, before the album listed after their own one (`before`), read by the place of
+// their album. False: they move nowhere, or stand beside others of their album. Null: rows of several albums or kinds to
+// place; the queue is read again for those.
+async function readEditsQueueDecidedPlace(decided, rows) {
+  const moving = decided.filter((row, index) => row.section !== rows[index].section);
   if (!moving.length) return false;
-  if (moving.some((row) => row.album_key !== moving[0].album_key)) return null;
+  const [{ section }] = moving;
+  if (moving.some((row) => row.album_key !== moving[0].album_key || row.section !== section)) return null;
   const [kind, ...others] = [...new Set(moving.map((row) => row.kind))].filter((name) => {
-    const listed = editsQueue.pages[`review:${name}`]?.rows || [];
+    const listed = editsQueue.pages[`${section}:${name}`]?.rows || [];
     return listed.length && !listed.some((row) => row.album_key === moving[0].album_key);
   });
   if (!kind) return false;
   if (others.length) return null;
   const after = encodeURIComponent(JSON.stringify([moving[0].sort_title, moving[0].album_key]));
-  const next = await readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=review&after=${after}&limit=1${
+  const next = await readEditsQueueJson(`/api/musicbrainz/corrections/edits/${encodeURIComponent(kind)}?section=${section}&after=${after}&limit=1${
     editsQueueFilterParam()}`);
   return { kind, before: next.albums?.[0]?.album_key ?? null };
 }
@@ -2867,8 +2960,9 @@ function moveEditsQueueRowsBetweenSections(place) {
 }
 
 // The loaded rows as `change` returns each (none: it left the queue), every page and the selection of the others kept.
-async function changeEditsQueueRows(change, release = () => {}, place = null) {
+async function changeEditsQueueRows(change, release = () => {}, place = null, decided = []) {
   Object.values(editsQueue.pages).forEach((page) => { page.rows = page.rows.flatMap(change); });
+  renameEditsQueueRows(decided);
   moveEditsQueueRowsBetweenSections(place);
   // A read of the queue on its way may have started before this change.
   if (editsQueue.loading) editsQueue.outdated = true;
@@ -3051,11 +3145,85 @@ async function undoEditsQueueWrittenCue(row) {
   refreshEditsQueueButtons();
 }
 
+// Tags that leave their album and their song's number as they are: such a row stands where it stood once its write is
+// undone. Any other gives its album another key, or its songs other places.
+const EDITS_QUEUE_PLACED_TAGS = new Set(['title', 'artist', 'disc_subtitle', 'disc_total']);
+
+// The written `rows` once their write is undone: the change itself again, waiting (`held`: the app still shows
+// it) or undone. Each keeps its place, also where the filter no longer lists its state, until the queue is read again.
+function showEditsQueueWritesUndone(rows, held, release, place) {
+  const ids = new Set(rows.map((row) => row.id));
+  const undone = (row) => editsQueueUndoneWrite(row, held);
+  return changeEditsQueueRows((row) => {
+    if (!ids.has(row.id)) return [row];
+    const back = undone(row);
+    return [{ ...back, id: editsQueueRowId(back) }];
+  }, release, place, rows.map(undone));
+}
+
+// A written row once its write is undone: waiting again (`held`: the file alone has its old value back) or undone.
+function editsQueueUndoneWrite(row, held) {
+  const { undo_ref: _write, ...change } = editsQueueDecidedRow(row, held ? 'undo-write' : 'undo');
+  return { ...change, ...(held ? { section: 'review' } : {}) };
+}
+
+// Undo, or Undo write (`held`), of written tags: each album's write puts back the picked changes' old values in the
+// files, asking first where one was changed again since, as Log History's Undo of the whole write does.
+async function undoEditsQueueWrites(written, held) {
+  const rows = written.flatMap((row) => row.members || [row]);
+  const writes = new Map();
+  rows.forEach((row) => writes.set(row.undo_ref, [...(writes.get(row.undo_ref) || []), row]));
+  const release = holdEditsQueueRows(rows);
+  // Read beside the undo, so the row waits for no second answer. One that fails: the queue is read again.
+  const placed = held ? readEditsQueueDecidedPlace(rows.map((row) => editsQueueUndoneWrite(row, held)), rows).catch(() => null) : false;
+  const undone = [];
+  for (const [ref, own] of writes) {
+    for (let start = 0; start < own.length; start += EDITS_QUEUE_PICK_LIMIT) {
+      const page = own.slice(start, start + EDITS_QUEUE_PICK_LIMIT);
+      const picked = page.map((row) => Object.fromEntries(EDITS_QUEUE_ROW_KEYS.map((key) => [key, row[key]])));
+      let confirm = {};
+      // An answer given to values that changed since is asked again, with what they are now.
+      for (let asked = 0; asked < 3; asked += 1) {
+        const answer = await sendEditsQueueChange('/api/musicbrainz/corrections/history/undo', { method: 'POST',
+          body: JSON.stringify({ undo_ref: ref, rows: picked, ...(held ? { held } : {}), ...confirm }) },
+          'The tags could not be put back.', '');
+        if (!answer?.ask) {
+          if (answer?.undone === true) undone.push(...page);
+          break;
+        }
+        if (!(await askHistoryUndo(ref, answer.ask.questions))) break;
+        confirm = { confirm: answer.ask.token };
+      }
+    }
+    // Its Log History entry is assessed again: it may be undone now.
+    delete historyUndoStates()[ref];
+  }
+  const place = await placed;
+  if (undone.length) {
+    const ids = new Set(undone.map((row) => row.id));
+    ids.forEach((id) => editsQueue.selected.delete(id));
+    const listed = new Set(editsQueueListedRows().map((row) => row.id));
+    const stands = (row) => EDITS_QUEUE_PLACED_TAGS.has(row.field) && !row.artists_joined
+      // The same change suggested again beside it: both are one row now.
+      && !listed.has(editsQueueRowId({ ...row, undo_ref: undefined }));
+    if (place !== null && undone.every(stands) && !editsQueueRegroups(undone, ids)) {
+      await showEditsQueueWritesUndone(undone, held, release, place);
+    } else {
+      await readEditsQueueAgain();
+    }
+  }
+  release();
+  refreshEditsQueueButtons();
+}
+
 // The top pair: the selection, or all of the page. Approve on a fully approved scope clears the approvals.
-function decideEditsQueueTop(action) {
+async function decideEditsQueueTop(action) {
   // A finished split or conversion can be selected with other rows, but nothing decides it again.
   const selected = editsQueueSelectedRows();
-  const chosen = selected.filter((row) => row.state !== 'finished');
+  const written = action === 'approve' ? [] : selected.filter((row) => row.undo_ref);
+  if (written.length) await undoEditsQueueWrites(written, action === 'undo-write');
+  if (action === 'undo-write') return undefined;
+  const chosen = selected.filter((row) => row.state !== 'finished' && !row.undo_ref);
   const unread = editsQueueSelectedRests().filter((rest) => rest.changes);
   if (selected.length && !chosen.length && !unread.length) return Promise.resolve();
   // Only changes waiting for approval are approved: a selection of none never stands for all of the page.
@@ -3189,7 +3357,8 @@ function handleMusicBrainzCorrectionEvent(event) {
       const row = editsQueueShownListedRows().find((entry) => entry.id === node.getAttribute('data-edits-queue-row-id'));
       const action = node.getAttribute('data-edits-queue-row-action');
       if (!row || node.disabled) return;
-      if (action === 'undo' && row.state === 'written') void undoEditsQueueWrittenCue(row);
+      if (row.undo_ref) void undoEditsQueueWrites([row], action === 'undo-write');
+      else if (action === 'undo' && row.state === 'written') void undoEditsQueueWrittenCue(row);
       else if (action === 'approve' && isOneFileRow(row)) void confirmEditsQueueSplit(row);
       else if (action === 'approve' && row.kind === EDITS_QUEUE_CONVERT_KIND) void confirmEditsQueueConversion(row);
       else void decideEditsQueueRows(action === 'approve' && row.state === 'approved' ? 'unapprove' : action, row.members);

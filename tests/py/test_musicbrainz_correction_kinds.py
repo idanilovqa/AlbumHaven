@@ -1636,11 +1636,38 @@ def test_a_promo_split_between_two_artists_takes_each_tracks_artist_and_the_rele
     # One song's title given to two: that rename waits, and nothing else changes its place.
     (["Night Tide", "Night Tide", "Last Light"], ["Copper Bay", "Night Tide", "Last Light"],
      [(1, "Copper Bay", "track_title", "review")]),
+    # The song's own file, its title in other capitals, stands on no other song: it applies.
+    (["Night Tide", "night tide", "Last Light"], ["Copper Bay", "Night Tide", "Last Light"],
+     [(1, "Copper Bay", "track_title", "review"), (2, "Night Tide", "case", "auto")]),
 ])
 def test_titles_on_each_others_songs_are_one_waiting_track_order_change(tagged, released, expected):
     album = _perfect(_album(tagged, released, pairing=ORDER_EXACT))
     assert [(row["track_number"], row["proposed_value"], row["kind"], row["mode"])
             for row in compare_album(album)["rows"] if row["field"] == "title"] == expected
+
+
+@pytest.mark.parametrize("kind", [None, "sequence_title"])
+@pytest.mark.parametrize("match", [
+    {"pairing": {"match_quality": "ambiguous", "pairing": {}}},
+    {"pairing": ORDER_EXACT, "certain_match": False},
+    {"pairing": ORDER_EXACT, "certain_match": True},
+])
+def test_a_change_of_capitals_alone_is_never_asked_about(match, kind):
+    # Beside titles that send the album to review whole, whatever the match and whatever the change is listed as.
+    album = _album(["night tide", "Older Song", "Another One"], ["Night Tide", "Copper Bay", "Low Water"],
+                   title="the harbour field", release_title="The Harbour Field", artist_name="copper tide",
+                   release_credit="Copper Tide", proposals=[
+                       _proposal("title", "night tide", "Night Tide", kind, disc=1, track=1),
+                       _proposal("artist", "band", "Band", None, disc=1, track=1)], **match)
+    modes = {(row["field"], row["track_number"]): row["mode"] for row in compare_album(album)["rows"]}
+    asked = {("album", 0), ("album_artist", 0), ("title", 1), ("artist", 1)}
+    assert {place: modes[place] for place in asked} == dict.fromkeys(asked, "auto")
+
+
+def test_a_change_of_capitals_the_user_took_back_is_not_applied_again():
+    change = ("title", 1, 1, "night tide", "Night Tide")
+    album = _album(["night tide"], ["Night Tide"], pairing=ORDER_EXACT, exceptions={change: "removed_correction"})
+    assert [row["mode"] for row in compare_album(album)["rows"]] == ["review"]
 
 
 def test_an_album_whose_titles_are_swapped_is_listed_by_its_track_order_unless_another_title_is_new_too():

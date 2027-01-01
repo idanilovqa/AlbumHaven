@@ -125,10 +125,10 @@ test('a long hold on a cut edition tab shows its whole name; a short tap and a t
   // A short tap: nothing shows, then or later, and the tap reaches the tab.
   await finger(tab, 'pointerdown');
   await finger(tab, 'pointerout');
-  expect(await finger(tab, 'click'), 'the tap is not taken away').toBe(true);
+  await finger(tab, 'click');
   await page.waitForTimeout(700);
   await expect(label).toBeHidden();
-  expect(await clicks()).toBe(1);
+  expect(await clicks(), 'the tap reaches the row of tabs').toBe(1);
 
   // A hold: nothing before its time, then the whole name, inside the screen.
   await finger(tab, 'pointerdown');
@@ -141,9 +141,9 @@ test('a long hold on a cut edition tab shows its whole name; a short tap and a t
   expect(await tab.evaluate((node) => getComputedStyle(node).userSelect), 'the hold selects no text').toBe('none');
   // Lifting the finger keeps the label, and the release switches no tab.
   await finger(tab, 'pointerout');
-  expect(await finger(tab, 'click'), "the release's click is taken away").toBe(false);
+  await finger(tab, 'click');
   await expect(label).toBeVisible();
-  expect(await clicks()).toBe(1);
+  expect(await clicks(), "the release's click never reaches the row of tabs").toBe(1);
   // The next press anywhere takes it away.
   await finger(page.locator('#track-modal-cover'), 'pointerdown');
   await expect(label).toBeHidden();

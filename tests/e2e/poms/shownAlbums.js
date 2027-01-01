@@ -3,6 +3,8 @@ export class ShownAlbums {
   constructor(page) {
     this.page = page;
     this.cards = page.locator('#artist-groups .album-card');
+    // The start-up screen, which fades out over the loaded page.
+    this.startUp = page.locator('[data-startup-progress]');
     // Album Details names its album in the dialog's header on desktop, in the page's header or beside the cover on a phone.
     this.detailsTitle = page.locator(':is(#track-modal-title, #mobile-page-title, #mobile-album-identity-title):visible').first();
     this.table = page.locator('#track-modal .album-track-table');

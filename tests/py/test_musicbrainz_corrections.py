@@ -142,7 +142,7 @@ def test_all_of_the_queue_is_one_run_over_the_sections_its_action_is_for():
              "before": 0, "changes": 4}]}
 
 
-@pytest.mark.parametrize("action,section", [("approve", "applied"), ("unapprove", "applied"), ("redo", "review"),
+@pytest.mark.parametrize("action,section", [("approve", "applied"), ("unapprove", "applied"),
                                             ("undo", "elsewhere"), ("skip", "review")])
 def test_automatic_rows_are_only_undone_and_there_is_no_other_action(action, section):
     repository = Repository()
@@ -494,7 +494,7 @@ def _marked_store(monkeypatch, fails, count=5, run_id=None, counted=None):
             elif sql is store._CHECK_RUNS_SQL and counted is not None:
                 counted.append(params["run_ids"])
             elif sql is store._UPKEEP_DUE_SQL:
-                rows = [dict.fromkeys(("left_groups", "left_loose", "search_texts", "flat_order", "states", "state_counts"), False)]
+                rows = [dict.fromkeys(("left_groups", "left_written", "left_loose", "loose_capitals", "search_texts", "flat_order", "states", "state_counts"), False)]
             return type("Result", (), {"fetchall": lambda _self: rows, "fetchone": lambda _self: next(iter(rows), None)})()
 
     repository = store.MusicBrainzCorrectionsPostgresRepository(

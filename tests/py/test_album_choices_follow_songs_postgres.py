@@ -735,7 +735,8 @@ def test_live_a_release_picked_by_hand_can_still_be_undone_after_the_album_is_re
 def test_live_a_release_no_longer_picked_by_hand_takes_no_undo_record_to_the_renamed_album(
         watcher_repair_inventory, by):  # noqa: F811
     """The record of an earlier pick stays behind when the album's release is an automatic one again: the album
-    the songs go to is matched on its own and has nothing of a person's to undo."""
+    the songs go to is matched on its own and has nothing of a person's to undo. Edit Tags renames the album's own
+    row, so there the record is still that album's, under its new key; no other album gets it."""
     fixture = watcher_repair_inventory
     songs = _songs(fixture)
     fixture.seed(*songs)
@@ -758,9 +759,12 @@ def test_live_a_release_no_longer_picked_by_hand_takes_no_undo_record_to_the_ren
 
     renamed = _album_of(fixture, songs[0]["path"])
     assert renamed["album_key"] != album["album_key"], "the songs are on another album"
+    in_place = renamed["album_id"] == album["album_id"]
+    assert in_place == (by == "Edit Tags"), "another program's change moves the songs to another album row"
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        assert connection.execute(
-            "select album_key from library.musicbrainz_release_choices where id = %s", (choice_id,)).fetchall() == []
+        assert [row["album_key"] for row in connection.execute(
+            "select album_key from library.musicbrainz_release_choices where id = %s", (choice_id,)).fetchall()] == (
+                [renamed["album_key"]] if in_place else [])
         assert connection.execute(
             f"select decision_source from library.local_album_musicbrainz_releases where {_BY_KEY}"
             " and decision_source = 'manual'", renamed).fetchall() == [], "no pick of a person's came along"

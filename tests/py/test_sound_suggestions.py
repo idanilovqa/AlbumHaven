@@ -23,7 +23,9 @@ def _track(**tags):
 
 def _changes(track, *recordings):
     result, changes = suggest_tags(track, recordings)
-    assert all(change["state"] == "review" for change in changes)  # Never certain, whatever the score.
+    # Never certain, whatever the score: only a change of capitals alone asks nobody.
+    assert all(change["state"] == ("certain" if str(change["current_value"]).casefold()
+                                   == str(change["proposed_value"]).casefold() else "review") for change in changes)
     return result, {change["field"]: change["proposed_value"] for change in changes}
 
 
@@ -35,6 +37,12 @@ def test_a_song_without_tags_takes_the_one_song_named():
 def test_tags_that_agree_need_nothing():
     track = _track(title="Lantern Tide", artist="Mirefold", album="My own mix")
     assert _changes(track, _recording("Lantern Tide", 241_000, "Mirefold", _group(ALBUM))) == ("nothing_new", {})
+
+
+def test_a_title_in_other_capitals_applies_while_what_else_the_sound_found_waits():
+    result, changes = suggest_tags(_track(title="lantern tide"), [_recording()])
+    assert result == "suggested" and {change["field"]: (change["proposed_value"], change["state"]) for change in changes} \
+        == {"title": ("Lantern Tide", "certain"), "artist": ("Mirefold", "review")}
 
 
 def test_an_artist_named_among_others_stays():

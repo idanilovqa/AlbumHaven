@@ -14,6 +14,7 @@ const { band, songs, discs, placeholder, guests, titles, editions, loneEditions 
 const BAND_URL = `/?surface=albums&q=${encodeURIComponent(band.name)}`;
 const PHONE = { width: 390, height: 844 };
 const SHOWN_WITHIN = { timeout: 180000, intervals: [2000, 5000] };
+const NO_COLOUR = 'rgba(0, 0, 0, 0)';
 const numbers = (count) => Array.from({ length: count }, (_, index) => String(index + 1));
 // A song's title cell starts with its title; a credit line may follow, further title words in parentheses may not.
 const titled = (title) => new RegExp(`^\\s*${title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\s*[(\\[])`);
@@ -111,6 +112,8 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     await expect(linked).toBeVisible();
     await expect(shown.creditOutside(row, guests.outside)).toBeVisible();
     await expect(shown.credit(row).getByRole('button', { name: guests.outside })).toHaveCount(0);
+    // What is drawn is compared below: the start-up screen, which fades out over the page, is gone first.
+    await expect(shown.startUp).toBeHidden({ timeout: 20000 });
     // At rest the guest who can be pressed is underlined and the guest who cannot is not, so the underline says
     // which name opens a gallery.
     await page.mouse.move(0, 0);
@@ -138,15 +141,18 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     // A press draws no ring and no other outline on the name: with the mouse button held down on it, and after
     // the button is let go beside it, which presses nothing, so Album Details stays and the name keeps the focus
     // the press gave it.
-    const noRing = async (when) => {
-      await expect(linked, `no outline ${when}`).toHaveCSS('outline-style', 'none');
+    const noRing = async (when, before = atRest) => {
+      // A button's outline is there at rest too, in no colour: a ring is that outline taking a colour.
+      await expect(linked, `no outline ${when}`).toHaveCSS('outline-color', NO_COLOUR);
       await expect(linked, `no shadow ring ${when}`).toHaveCSS('box-shadow', 'none');
-      expect(atRest.top.equals(await shown.drawnEdge(linked, 'top')), `nothing is drawn on the name's top edge ${when}`).toBe(true);
-      expect(atRest.bottom.equals(await shown.drawnEdge(linked, 'bottom')), `nothing is drawn on the name's bottom edge ${when}`).toBe(true);
+      expect(before.top.equals(await shown.drawnEdge(linked, 'top')), `nothing is drawn on the name's top edge ${when}`).toBe(true);
+      expect(before.bottom.equals(await shown.drawnEdge(linked, 'bottom')), `nothing is drawn on the name's bottom edge ${when}`).toBe(true);
     };
+    // The pointer lights its row, so the held press is compared with the name under the pointer, not at rest.
     await linked.hover();
+    const underThePointer = { top: await shown.drawnEdge(linked, 'top'), bottom: await shown.drawnEdge(linked, 'bottom') };
     await page.mouse.down();
-    await noRing('while the mouse button is down');
+    await noRing('while the mouse button is down', underThePointer);
     await page.mouse.move(0, 0);
     await page.mouse.up();
     await expect(linked).toBeFocused();
@@ -156,7 +162,7 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     // Nor does a finger on it. While it is there only the styles are read, so it lies too short for a long press.
     const liftFinger = await shown.touchHold(linked);
     try {
-      await expect(linked, 'no outline while a finger is on it').toHaveCSS('outline-style', 'none');
+      await expect(linked, 'no outline while a finger is on it').toHaveCSS('outline-color', NO_COLOUR);
       await expect(linked, 'no shadow ring while a finger is on it').toHaveCSS('box-shadow', 'none');
     } finally {
       await liftFinger();

@@ -15,9 +15,12 @@ const reason = 'Another file is already named 01 - Glass Stairwell.flac, so noth
 const questions = [{ label: '01 - Lantern Song.flac',
   message: "01 - Lantern Song.flac: Title was changed to 'Lantern Song (Live)' after this. Put back 'Lantern Sng'?" }];
 
-async function mountEntry(page, { assess, undo = { status: 200, body: { undone: true } } }) {
+const wholeWrite = { id: 'e50', action: 'MusicBrainz changes written', source: 'musicbrainz', undo_ref: 'run:77',
+  message: '345 changes written to 40 albums and 12 loose tracks.', timestamp: '2026-12-21T10:22:00Z' };
+
+async function mountEntry(page, { shown = tagWrite, assess, undo = { status: 200, body: { undone: true } } }) {
   await page.setContent(`<!doctype html><html><body><section class="utility-detail" id="detail"></section>${dialogMarkup}</body></html>`);
-  for (const file of ['button-component.css', 'runtime/alert-components.css', 'dialog-component.css']) {
+  for (const file of ['runtime/non-album-and-player.css', 'button-component.css', 'runtime/alert-components.css', 'dialog-component.css']) {
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css', file) });
   }
   await page.addScriptTag({ path: path.join(root, 'music_app/static/js/button-component.js') });
@@ -26,7 +29,7 @@ async function mountEntry(page, { assess, undo = { status: 200, body: { undone: 
       .replaceAll('>', '&gt;').replaceAll('"', '&quot;');
     window.formatLogHistoryTimestamp = value => String(value || '');
     window.state = { utility: { activeTab: 'log-history', logHistory: [], allowedActions: { 'library.logs.read': true } } };
-    window.getUtilityModalElements = () => ({ overlay: { hidden: false } });
+    window.getUtilityModalElements = () => ({ overlay: { hidden: false }, detail: document.getElementById('detail') });
     window.showToast = () => {};
     window.queueRefreshes = 0;
     window.refreshEditsQueueAfterChange = () => { window.queueRefreshes += 1; };
@@ -37,9 +40,9 @@ async function mountEntry(page, { assess, undo = { status: 200, body: { undone: 
         return reply({ status: 200, body: { ok: true, items: [entry], snapshot: 's', revision: '1', allowed_actions: { 'library.logs.read': true } } });
       }
       if (options.method === 'POST') { window.undoPosts.push(JSON.parse(options.body)); return reply(undo); }
-      return reply(assess);
+      return reply(undo.body.state === 'undoing' && window.undoPosts.length ? undo : assess);
     };
-  }, { entry: tagWrite, assess, undo });
+  }, { entry: shown, assess, undo });
   for (const file of ['alert-components.js', 'browser-dialog-helpers.js', 'utility-log-history-query.js', 'utility-log-history-ui.js']) {
     await page.addScriptTag({ path: runtime(file) });
   }
@@ -52,7 +55,7 @@ async function mountEntry(page, { assess, undo = { status: 200, body: { undone: 
       if (action === 'undo-write') handleUtilityLogHistoryAction(action);
     });
     await selectUtilityLogHistoryEvent(id);
-  }, tagWrite.id);
+  }, shown.id);
 }
 
 const box = locator => locator.evaluate(node => {
@@ -77,6 +80,10 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
       const shown = await box(undo);
       expect(shown.height, 'the small size, as the Undone badge').toBe(26);
       expect(shown.background, 'hollow, like Cancel').toBe('rgba(0, 0, 0, 0)');
+      const middle = locator => locator.evaluate(node => { const { top, height, width } = node.getBoundingClientRect(); return { at: top + height / 2, width }; });
+      const [button, icon] = [await middle(undo), await middle(undo.locator('svg.ui-button__icon'))];
+      expect(icon.width).toBe(16);
+      expect(Math.abs(icon.at - button.at), 'its pictogram sits in the middle').toBeLessThanOrEqual(0.75);
       expect(shown.left).toBeGreaterThanOrEqual(0);
       expect(shown.right).toBeLessThanOrEqual(shown.width);
 
@@ -89,6 +96,47 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
       expect(await page.evaluate(() => window.undoPosts)).toEqual([{ undo_ref: 'tags:41' }]);
       expect(await page.evaluate(() => window.queueRefreshes)).toBe(1);
       expect(errors).toEqual([]);
+    });
+
+    test('a whole write counts what it puts back in its Undo, and says at the end what stayed', async ({ page }) => {
+      const note = "340 changes undone. Redo them in the Edits Queue."
+        + " Not undone: Harbor Lights, 01 - Lantern Song.flac: the title was changed to 'Lantern Song (Live)' afterwards.";
+      const waits = 'Writing to files is turned off on this server. The Undo goes on by itself once it is on again.';
+      await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'ready', questions: [] } },
+        undo: { status: 200, body: { state: 'undoing', done: 120, total: 345, waits } } });
+      const undo = page.getByRole('button', { name: 'Undo this write', exact: true });
+      const height = (await box(undo)).height;
+      await undo.click();
+      const going = page.getByRole('button', { name: 'Undoing… 120 of 345', exact: true });
+      await expect(going).toBeDisabled();
+      const shown = await box(going);
+      expect(shown.height, 'one line, as before').toBe(height);
+      const look = await going.evaluate(node => { const style = getComputedStyle(node);
+        return { opacity: style.opacity, fills: style.backgroundSize }; });
+      expect(look.opacity, 'it works, so it does not look switched off').toBe('1');
+      expect(look.fills, '120 of 345').toBe('34.8% 2px, 34.8% 100%');
+      expect(shown.right).toBeLessThanOrEqual(shown.width);
+      const waiting = await box(page.locator('#detail .on-page-alert', { hasText: waits }));
+      expect(waiting.right, 'why it stands still, inside the page').toBeLessThanOrEqual(waiting.width);
+      await expect(page.locator('#app-form-modal')).toBeHidden();
+      expect(await page.evaluate(() => window.undoPosts)).toEqual([{ undo_ref: 'run:77' }]);
+
+      await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'undone', note } } });
+      await expect(page.locator('#detail .ui-status-badge', { hasText: 'Undone' })).toBeVisible();
+      const told = page.locator('#detail .on-page-alert', { hasText: '340 changes undone.' });
+      await expect(told).toContainText('01 - Lantern Song.flac');
+      expect((await box(told)).right).toBeLessThanOrEqual(shown.width);
+
+      // Activity from elsewhere: its alert keeps the same gap to the log under it as to the alert over it.
+      await page.evaluate(() => getUtilityLogHistoryController().markStale('2'));
+      const news = page.locator('#detail .on-page-alert', { hasText: 'New activity is available.' });
+      await expect(news).toBeVisible();
+      const edges = locator => locator.evaluate(node => { const { top, bottom } = node.getBoundingClientRect(); return { top, bottom }; });
+      const [first, second, log] = [await edges(told), await edges(news), await edges(page.locator('#detail .console-log'))];
+      expect(second.top - first.bottom).toBe(12);
+      expect(log.top - second.bottom).toBe(12);
+      const lines = await page.locator('#detail .console-log__lines').evaluate(node => [node.scrollWidth, node.clientWidth]);
+      expect(lines[0], 'a long line wraps inside its box').toBeLessThanOrEqual(lines[1]);
     });
 
     test('changed since: the question lists the change, its buttons are small, and Undo goes ahead on its answer', async ({ page }) => {

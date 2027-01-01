@@ -94,6 +94,11 @@ export class UtilityEditsQueueTab extends BasePage {
     return this.rowStateBadge(this.kindGroup(kind));
   }
 
+  // The heading a track order row once opened its moves with: none, as they show at once.
+  trackOrderSummary(row) {
+    return row.locator('.edits-queue-order summary');
+  }
+
   // The moves a track order row lists: those of the layout on screen. Nothing opens them.
   trackOrderMoves(row) {
     return row.locator('.edits-queue-order__moves > li').filter({ visible: true });

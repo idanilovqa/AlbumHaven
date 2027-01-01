@@ -87,7 +87,8 @@ function holdGalleryBehindOverlays() {
   gallery.classList.toggle('is-behind-overlay', held);
 }
 
-// A phone's pages keep their own focus. What closed gives the focus back before what opened takes it.
+// A phone's pages keep their own focus. What closed gives the focus back before what opened takes it. Of windows found
+// open together only the topmost takes it, and it leaves the focus in a control of its own that already holds it.
 function moveFocusWithOverlays() {
   const overlays = BACKGROUND_OVERLAY_IDS.map(id => document.getElementById(id)).filter(Boolean);
   const closed = overlays.filter(overlay => overlay.hidden && openBackgroundOverlays.delete(overlay));
@@ -95,7 +96,7 @@ function moveFocusWithOverlays() {
   opened.forEach(overlay => openBackgroundOverlays.add(overlay));
   if (typeof takeWindowFocus !== 'function' || (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())) return;
   closed.forEach(overlay => giveBackWindowFocus(overlay));
-  opened.forEach(overlay => takeWindowFocus(overlay));
+  opened.filter(overlay => opened.length === 1 || overlay === getTopmostOpenModal()).forEach(overlay => takeWindowFocus(overlay));
 }
 
 function installBackgroundOverlayWatch() {

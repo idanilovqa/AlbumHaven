@@ -708,6 +708,13 @@ class PostgresScanCacheAdapter:
             if payload.get("root_id")
         }
 
+    def stores_any_file(self) -> bool:
+        """Whether the library has a file row at all, one marked missing included."""
+        with self._connect_to_database() as connection:
+            row = _first_row(connection.execute(
+                "select exists (select 1 from library.local_track_files) as stored"))
+        return bool(_row_mapping(row)["stored"])
+
     def load_snapshot(self, root_identity: object) -> ScanCacheSnapshot:
         try:
             return self.load_snapshot_strict(root_identity)
@@ -4375,6 +4382,7 @@ class PostgresScanCacheAdapter:
         cover_inventory_checked_at: dict[str, float] | None = None,
         progress: Callable[[dict[str, object]], None] | None = None,
         after_missing_marks: Callable[[int, deferred_missing_marks.MissingMarks], object] | None = None,
+        new_library_files: int = 0,
     ) -> dict[str, int]:
         """A quick scan's end (owner, 2026-12-01): its batches already published each album whose files changed.
 
@@ -4383,6 +4391,10 @@ class PostgresScanCacheAdapter:
         refreshed: the batches and the marks journal their albums, and the keyed drain publishes them before the
         scan reports its end, so the gallery it then refreshes shows them. More than a batch of marks runs after
         the scan, as a Full Rescan's do. Files already missing keep their reason until a Full Rescan.
+
+        ``new_library_files``: how many files a new library's first scan published. Its batches leave the planner
+        without statistics, which a whole save refreshes as it writes: they are refreshed here once, after the
+        scan's own commit, so no save waits for them.
         """
         unreachable_root_ids = sorted(str(value) for value in unreachable_scope.get("root_ids") or ())
         unreachable_paths = sorted(str(value) for value in unreachable_scope.get("paths") or ())
@@ -4424,6 +4436,9 @@ class PostgresScanCacheAdapter:
             # As every publication: a whole-library save prepared before this one rebases instead of overwriting it.
             connection.execute(_increment_inventory_mutation_revision_sql())
             publication_commit_guard(connection.commit)
+        if new_library_files:
+            with self._connect_to_database() as connection:
+                BulkSaveStatistics(connection, new_library_files, whole_snapshot=True).refresh()
         from music_app.services.gallery_projection_postgres import drain_journaled_relations
 
         # The scan's albums and these marks, by key, on the scan's thread.

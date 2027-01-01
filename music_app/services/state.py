@@ -1697,6 +1697,7 @@ def finish_quick_scan_for_state(
     expected_scan_generation: int,
     publication_state: dict[str, object],
     previous_file_cache: Mapping[str, object],
+    first_scan: bool = False,
 ) -> None:
     """A quick scan's end: the published files it no longer found, and its scan time (owner, 2026-12-01). Its
     albums' relations are published first, with the relations step's progress, and the gallery scopes are made
@@ -1704,7 +1705,10 @@ def finish_quick_scan_for_state(
 
     While another owner holds the relations step (start-up readiness, its retry, reconciliation: relations not
     ready), the scan leaves that step to it. Reporting it finished here ended the step before that owner
-    published, and the page refreshed before the relations existed (FTC-RELATIONS-RETRY-001)."""
+    published, and the page refreshed before the relations existed (FTC-RELATIONS-RETRY-001).
+
+    ``first_scan``: a new library's first scan. This process has no relations of it yet, so it reads the stored ones
+    once they are published, as a whole publication would hand them back."""
     from music_app.services.gallery_projection_postgres import refresh_gallery_after_quick_scan
     from music_app.services.relation_reconciliation import relations_status_fields
 
@@ -1727,6 +1731,7 @@ def finish_quick_scan_for_state(
             lambda update: library_state.update({**relations_status_fields(update), "relations_source": "local"})
         ),
         after_missing_marks=_announce_missing_marks(library_state, config),
+        new_library_files=len(publication_state.get("file_cache") or {}) if first_scan else 0,
     )
     # Its walk found every root's CUE sheets, a sheet beside an unchanged file included: they publish as at a full
     # scan's end, or a sheet added beside a stored file never becomes an album.
@@ -1741,6 +1746,10 @@ def finish_quick_scan_for_state(
     # Read again: an owner may have taken the step (parked the index) while the scan ran.
     if library_state.get("relation_projection_ready") is not False:
         publication_state.update(_relations_ready_fields(finished["artist_count"]))
+        if first_scan:
+            from music_app.services.scoped_relation_projection import load_current_relation_state
+
+            publication_state.update(load_current_relation_state(config))
 
 
 def _relations_ready_fields(canonical_artist_total: int) -> dict[str, object]:

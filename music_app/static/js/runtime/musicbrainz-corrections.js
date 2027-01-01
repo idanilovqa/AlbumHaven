@@ -2038,7 +2038,8 @@ function editsQueueUnsavedRows(saves) {
       const track = tracks.find((item) => item?.path === path) || {};
       // The values the tag editor started from (utility-loaders-and-cover-lookup.js).
       const before = typeof getTrackTagInitialValues === 'function' ? getTrackTagInitialValues(track, album) : track;
-      return Object.entries(fields || {}).map(([field, value]) => {
+      // A tag the save leaves as it was (changed and changed back) is no change: it is not listed.
+      return Object.entries(fields || {}).filter(([field, value]) => String(before[field] ?? '') !== String(value ?? '')).map(([field, value]) => {
         const row = { kind: EDITS_QUEUE_UNSAVED_KINDS[field] || 'other_tags', section: EDITS_QUEUE_DEVICE, save_id: save.id,
           state: 'applied', album_key: String(album.key || ''),
           album_title: String(album.name || ''), artist_name: String(album.album_artist || ''), track_count: tracks.length,

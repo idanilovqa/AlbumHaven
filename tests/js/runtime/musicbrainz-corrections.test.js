@@ -708,6 +708,17 @@ test('an artist rename is one Artist renamed section: each album\'s album artist
   assert.doesNotMatch(html, /ui-status-badge--small">Artist rename</, 'no badge: its section says it');
 });
 
+test('an Edit Tags save lists no change for a tag it leaves as it was', async () => {
+  const { context, detail } = queueContext();
+  withUnsavedSaves(context, [{ ...UNSAVED, updates: { 'C:/Fixture/Lumor/01.flac': { title: 'sail out', year: '1975' },
+    'C:/Fixture/Lumor/02.flac': { title: 'Harbour' } } }]);
+  await context.loadUtilityEditsQueue(true);
+  const rows = Array.from(vm.runInContext('editsQueueUnsavedRows(editsQueueUnsavedSaves())', context));
+  assert.deepEqual(rows.map((row) => [row.field, row.current_value, row.proposed_value]), [['year', '1974', '1975']]);
+  assert.equal((detail.innerHTML.match(/>Manual edit</g) || []).length, 2, 'one row, in the desktop Change cell and the phone cell');
+  assert.doesNotMatch(text(detail.innerHTML), /sail out → sail out|Harbour → Harbour/);
+});
+
 test('an Edit Tags save with no answer is listed in its fields\' kinds like any applied change, Applied with Undo, never with its file paths', async () => {
   const { context, detail } = queueContext();
   withUnsavedSaves(context, [{ ...UNSAVED, updates: { ...UNSAVED.updates,

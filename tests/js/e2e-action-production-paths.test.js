@@ -6015,7 +6015,8 @@ test('loop functional coverage proves progress, repeat, and both live control or
   assert.match(actions, /readRepeatPressedByName\(name\)/);
   assert.match(actions, /readLoopContinuity\(previousHandle, loopId\)/);
   const loopsTab = read('tests/e2e/poms/utilityLoopsTab.js');
-  assert.match(loopsTab, /this\.neutralKeyboardTarget = page\.locator\('body'\)/);
+  // The window's own part: with a window open the focus is never left on the page behind it.
+  assert.match(loopsTab, /this\.neutralKeyboardTarget = page\.locator\('#utility-modal \[data-window-focus\]'\)/);
   assert.match(actions, /detailTitle\.click\(\)[\s\S]*neutralControl = this\.utilityLoopsTab\.neutralKeyboardTarget/);
   assert.match(actions, /pressSpaceBeforeLoopOwnership\(groupTitle[\s\S]*neutralControl\.focus\(\)[\s\S]*neutralControl\.press\('Space'\)/);
   assert.match(actions, /pressSpaceForOwnedLoopByName\(name, expected[\s\S]*playButton\.focus\(\)[\s\S]*playButton\.press\('Space'\)[\s\S]*waitForLoopPlaybackState/);

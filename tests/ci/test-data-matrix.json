@@ -88157,6 +88157,33 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/looseEntrySupposedArtist.functional.spec.js",
+    "case": "FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its folder's other files agree on, marked as supposed, and Unknown Artist where they name two",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "executionWave": 3,
+    "databaseScenarios": [
+      "scan:empty-file-beside-tagged-songs"
+    ],
+    "filesystemScenarios": [
+      "media-copy:loose-entry-supposed-artist"
+    ],
+    "expectedContracts": [
+      "loose-entry-names-the-artist-its-folder-agrees-on-as-supposed",
+      "loose-entry-stays-unknown-where-the-folder-names-two"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:loose-entry-supposed-artist",
+      "filesystemCopy": "media/cases/loose-entry-supposed-artist"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/musicbrainzArtistIdentity.spec.js",
     "case": "FTC-MBID-004 artist undecided suggests a third same-named band, and Assign artist files the album under it",
     "profile": "functional-core",

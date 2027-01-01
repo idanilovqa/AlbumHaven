@@ -827,8 +827,12 @@ export class SearchToolbar extends BasePage {
         this.page.evaluate(() => {
           if (typeof state === 'undefined' || !state.gallery?.mainState
             || typeof getFilteredGalleryMainModel !== 'function') return null;
+          // A group is headed by its artist, or by the one name its cards show where the page's own rule reads one
+          // (an artist whose albums are all credited to another name).
           const artists = [...new Set(getFilteredGalleryMainModel().groups
-            .map(group => String(group?.artist_display || group?.artist || '').trim())
+            .flatMap(group => [group?.artist_display || group?.artist,
+              typeof galleryGroupCardArtistNames === 'function' ? galleryGroupCardArtistNames(group) : ''])
+            .map(name => String(name || '').trim())
             .filter(Boolean))];
           return {
             query: String(state?.view?.query || '').trim(),

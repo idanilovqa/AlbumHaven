@@ -1288,3 +1288,27 @@ the rule of 0661, that "Track titles differ" is listed only with a title to prop
 Once, it removes the open rows of that kind with nothing to propose; a row any user has done something with stays.
 Rollback: create the two functions again as 0659 and 0661 have them.
 
+
+## 0989: an album read once for all who ask
+
+Migration `0989_read_a_matched_album_once_for_all_who_ask.sql` changes how often rows are read when a release and an
+artist are saved for an album, never what is stored or marked. A new release decision reads its album's family and its
+release group once, in `library.capture_album_releases_added` (0947), for the cover, the type, the Contribute items,
+the separation, the corrections, series and Problematic Files marks, the songs' identities and the missing genre. A new
+artist identity does the same in `library.capture_album_identities_added`. The triggers that asked for each of these on
+an insert are dropped; those on an update or a delete stay. Album research and the check of web facts read an album only
+where they have something to store for it, and a gallery change reads the library's row only where it has no generation
+yet. One partial index holds the decisions that lie on a disc of their own or share a release with another album.
+Rollback: create the functions and triggers again as the migrations the file names have them, then drop the index and
+the functions it adds.
+
+## 0549: a closest Discogs edition counts only by its songs
+
+Migration `0549_show_a_closest_discogs_edition_only_by_its_songs.sql` (depends on 0294, 0537 and 0545) adds
+`library.discogs_edition_songs_support(jsonb)`, the application's rule for showing an album's closest Discogs edition,
+over the reasons stored with it. The view `library.local_album_discogs_genres` keeps its columns and gives no row any
+more for an album whose only Discogs release is a closest edition that rule refuses. No album gains a row, and no row
+of a certain release changes. It marks, once, the albums whose stored Problematic Files item has a closest edition
+without its counts although the rule accepts it; the application refreshes them like any changed album. No stored
+answer changes and Discogs is not asked. Running it again marks only what is still stored that way. Rollback: run
+0545's view definition again, then drop the function; the marks need none.

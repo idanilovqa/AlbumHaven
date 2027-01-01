@@ -63951,7 +63951,7 @@ function buildAlbumMatchesHtml(matches, picked) {
   const table = buildDetailSuggestedLinksHtml({ id: 'problematic-album-matches', ariaLabel: 'Suggested MusicBrainz releases',
     inputName: 'problematic-album-match', selected: picked?.reference,
     rows: matches.map((match) => ({ value: match.reference, name: match.title, url: match.url, evidence: match.evidence,
-      facts: [match.artist, match.year, match.track_count && `${match.track_count} track${match.track_count === 1 ? '' : 's'}`].filter(Boolean).join(' · ') })) });
+      facts: [match.artist, match.year, ...(match.edition || []), match.track_count && `${match.track_count} track${match.track_count === 1 ? '' : 's'}`].filter(Boolean).join(' · ') })) });
   return table && `<div class="utility-detected-table">${table}</div>`;
 }
 
@@ -63972,7 +63972,7 @@ function unmatchedAlbumLookedAt(album, matches) {
       ...(/^https:\/\/www\.discogs\.com\//.test(proof.url) ? { service: 'discogs', url: proof.url } : {}) },
     note && { label: `${searches ? `${searches} web search${searches === 1 ? '' : 'es'}` : 'The web'}${provider ? ` by ${provider}` : ''}`,
       detail: [note.reason, note.check_note].filter(Boolean).join(' ') || 'No certain match' },
-    ...(note?.related || []).map((page) => ({ label: page.site, detail: 'A page near this album, not proven' })),
+    ...(note?.related || []).map((page) => ({ label: page.site, detail: 'Looked at, not proven to be this album' })),
   ].filter(Boolean);
 }
 
@@ -63996,6 +63996,7 @@ function buildUnmatchedAlbumHtml(album) {
     ${album.musicbrainz_unlinked ? '<p class="utility-detail-meta">You unlinked this album from MusicBrainz.</p>' : ''}
     ${picked?.comparison ? buildAlbumMatchComparisonHtml(picked) : ''}
     ${buildAlbumMatchesHtml(matches, picked)}
+    ${album.musicbrainz_matches && !matches.length ? '<p class="utility-detail-meta">No matching album or edition was found on MusicBrainz.</p>' : ''}
     ${buildAlbumResearchNoteHtml(album.musicbrainz_research, { pagesOnly: true })}
     ${buildAlbumLinkHtml(album, { unmatched: true })}
     ${buildDetailSearchLinksHtml({ artist: album.album_artist, title: album.name })}

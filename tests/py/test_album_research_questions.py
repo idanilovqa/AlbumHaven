@@ -39,6 +39,16 @@ def test_an_album_question_holds_the_tags_the_candidates_and_the_places_to_look(
     assert "Music\\" not in request.question
 
 
+def test_an_album_whose_candidates_do_not_have_its_songs_is_asked_about_all_the_same():
+    none = "No MusicBrainz release our program found fits this album by its songs."
+    album = {"artist": "Amberline", "title": "Amber Cedar", "tracks": [{"title": "Dawn", "duration_seconds": 200}]}
+    listed = {**album, "candidates": [{"title": "Amber Cedar", "year": 1993, "url": "https://musicbrainz.org/release-group/x"}]}
+
+    assert none in album_request({**album, "candidates": []}, links=[], sites=()).question
+    assert none not in album_request(listed, links=[], sites=()).question
+    assert none not in album_request({**album, "candidates": []}, links=[], sites=(), matched={"title": "Amber Cedar", "url": "https://x.example/"}).question
+
+
 def test_a_title_in_another_language_is_asked_with_its_english_and_its_latin_form():
     asked = album_request({"artist": "Мара Восс", "title": "Песни тихой гавани", "english_title": "Songs of the Quiet Harbour", "year": 2023,
                            "tracks": [{"title": "Маяк", "length_seconds": 201}]}, links=[], sites=()).question

@@ -175,6 +175,13 @@ def test_the_note_lists_the_pages_that_fit_in_part_best_first_and_names_the_othe
     assert note["searches"] == 12
 
 
+def test_a_replacement_is_named_only_with_the_songs_on_its_page():
+    named = [{"url": PAGE, "title": "Box"}, {"url": OTHER, "title": "Amber Cedar"}]
+    tried = [_page_tried(PAGE, "pages.example", "x", fit={**FIT, "same": 3}), _page_tried(OTHER, "uploads.example", "It lists no tracks.")]
+
+    assert research_note(_row(replacements=named, tried=tried))["replacements"] == named[:1]
+
+
 def test_a_page_with_nothing_of_the_album_is_no_candidate():
     note = research_note(_row(tried=[_page_tried(PAGE, "pages.example", PAGE_UNREAD)]))
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
+from music_app.services.discogs_suggestions import edition_songs, supported
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.postgres_connections import pooled_connection
 
@@ -24,7 +25,8 @@ MISSING = ("album", "edition")
 # lacks the edition keeps both labels away: without the album Discogs has no edition of it either. Their word on the
 # album says nothing of an edition a later check finds missing.
 DISCOGS_LACKS_SQL = f"""
-      select editions.discogs_lacks as missing, editions.searched, editions.state = 'partial' as proposed
+      select editions.discogs_lacks as missing, editions.state = 'partial' as proposed,
+             editions.searched || jsonb_build_object('reasons', editions.reasons) as searched
       from library.local_album_discogs_editions editions
       where editions.library_id = albums.library_id and editions.album_key = albums.album_key
         and editions.discogs_lacks is not null and not editions.search_outdated
@@ -51,14 +53,25 @@ _KEEP_OFF_SQL = _active_library_cte() + """
 def lacks_detail(album_key: str, missing: str, searched: Mapping[str, object], *,
                  proposed: bool = False) -> dict[str, object]:
     """``missing``: "album" or "edition"; what Discogs was asked, how many editions were compared, the closest one with
-    what differs (``tracks``: track by track), and for an album the releases seen that something speaks for (``fits``;
-    one stored without is not a suggestion). Each release has its page. ``proposed``: the closest edition holds part of
-    the files, so it is proposed; nothing is matched to it."""
+    what differs (``tracks``: track by track), and for an album the releases seen. Each release has its page, and is
+    there only when its songs support it (``shown_lacks``). ``proposed``: the closest edition holds part of the files, so
+    it is proposed; nothing is matched to it."""
     closest = searched.get("closest")
-    return {"album_key": album_key, "missing": missing, "asked": list(searched.get("asked") or []),
-            "compared": int(searched.get("compared") or 0), "closest": _with_page(closest) if closest else None,
-            "proposed": bool(proposed and closest),
-            "seen": [_with_page(seen) for seen in searched.get("seen") or [] if seen.get("fits")]}
+    if closest and proposed and not closest.get("songs"):
+        closest = {**closest, "songs": edition_songs(searched.get("reasons") or [])}
+    return shown_lacks({
+        "album_key": album_key, "missing": missing, "asked": list(searched.get("asked") or []),
+        "compared": int(searched.get("compared") or 0), "closest": _with_page(closest) if closest else None,
+        "proposed": proposed, "seen": [_with_page(seen) for seen in searched.get("seen") or []]})
+
+
+def shown_lacks(detail: Mapping[str, object]) -> dict[str, object]:
+    """``detail`` with the releases that may be suggested alone. A Problematic Files item stored before its songs had to
+    support a release passes here whenever it is read, so nothing stored is computed again."""
+    closest = detail.get("closest")
+    shown = closest if closest and supported(closest.get("songs")) else None
+    return {**detail, "closest": shown, "proposed": bool(detail.get("proposed") and shown),
+            "seen": [seen for seen in detail.get("seen") or [] if supported(seen.get("songs"))]}
 
 
 def _with_page(release: Mapping[str, object]) -> dict[str, object]:

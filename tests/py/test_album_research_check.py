@@ -547,11 +547,13 @@ def test_a_doubtful_match_is_confirmed_by_lengths_and_says_which_titles_differ()
     assert (checked.verdict, checked.note) == ("same", "3 track titles differ; every length agrees.")
 
 
-def test_nothing_found_suggests_only_replacements_it_came_across():
-    listed = "https://pages.example/best-of"
+def test_nothing_found_suggests_only_replacements_whose_page_has_the_songs():
+    listed, review = "https://pages.example/best-of", "https://pages.example/review"
     replacements = [{"title": "Best Of", "artist": "Amberline", "year": 1999, "reason": "Same recordings.", "url": listed},
+                    {"title": "Amber Cedar", "artist": "Amberline", "year": 1993, "reason": "The same title.", "url": review},
                     {"title": "Invented", "artist": "Amberline", "year": 1, "reason": "", "url": "https://invented.example/"}]
-    checked = _check(_answer("not_found", pages=[], replacements=replacements), text=None, seen=[listed])
+    songs = [{"title": title, "length": _clock(length), "url": listed} for title, length in zip(TITLES[:3], SECONDS)]
+    checked = _check(_answer("not_found", pages=[], replacements=replacements, song_lengths=songs), text=None, seen=[listed, review])
 
     assert checked.verdict == "not_found"
     assert [item["title"] for item in checked.replacements] == ["Best Of"]

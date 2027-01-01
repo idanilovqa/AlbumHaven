@@ -19,7 +19,7 @@ function utilityModalMarkup() {
   const filterButton = markup.slice(markup.indexOf('<button class="{{ action_class }}'), markup.indexOf('{% endcall %}'));
   const search = searchMacro.slice(searchMacro.indexOf('<div class="search-input-wrap'))
     .replace(/{% if caller is defined %}[^]*?{% endif %}/, filterButton.replace('{{ action_class }}', 'search-field-button'))
-    .replace(/{% if suggestions_id %}[^]*?{% endif %}/g, '')
+    .replace(/{% if (?:suggestions_id|choices_id|disabled)[^%]*%}[^]*?{% endif %}/g, '')
     .replace('{{ name }}', 'q').replace('{{ input_id }}', 'utility-problematic-search').replace('{{ value }}', '')
     .replace('{{ placeholder }}', 'Filter artist, album, or track').replace('{{ label }}', 'Search settings items')
     .replace(/{{ button_type }}/g, 'button').replace(/{{ button_label }}/g, 'Search');

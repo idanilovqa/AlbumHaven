@@ -696,10 +696,6 @@ function animateAlbumDetailsCoverShuffle(previous, stack, direction) {
   return true;
 }
 
-// The phone's album title and its edition: apart, so each layout can shorten or wrap one before the other.
-function albumTitleWithEditionHtml(title, edition) {
-  return `<span class="album-details-header__name">${escapeHtml(title)}</span> <span class="album-details-header__edition">(${escapeHtml(edition)})</span>`;
-}
 
 // A header title too long for its lines ends after a whole word, with "…" a space apart. The words left out stay in
 // the title's text (for the HoverLabel, a copy and a screen reader), drawn without size. Every word's box is read
@@ -769,7 +765,7 @@ function buildAlbumDetailsHeaderHtml(config = {}) {
   const actionHtml = String(config.actionsHtml || '');
   const leadingHtml = String(config.leadingHtml || '');
   if (variant === 'copy') {
-    const title = config.titleEdition ? albumTitleWithEditionHtml(config.title, config.titleEdition) : escapeHtml(config.title || '');
+    const title = escapeHtml(config.title || '');
     const subtitle = escapeHtml(config.subtitle || '');
     const eyebrowText = String(config.eyebrow || '');
     // The phone identity's artist is its credit, each credited artist a link.
@@ -1152,7 +1148,6 @@ function syncMobileAlbumComposition(album) {
         variant: 'copy', titleId: 'mobile-album-identity-title', subtitleId: 'mobile-album-identity-summary',
         artist, artistCredit: albumDetailsArtistCredit(album),
         title: album.display_title || album.display_name || album.name || 'Album',
-        titleEdition: albumTitleEdition(album),
         eyebrow: centered ? [artist, albumShownYear(album)].filter(Boolean).join(' • ') : artist,
         eyebrowRomanized: albumDetailsRomanizedArtist(album),
         subtitle: centered ? '' : albumShownYear(album),

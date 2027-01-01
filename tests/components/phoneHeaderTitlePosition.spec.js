@@ -66,7 +66,6 @@ const SCREENS = {
   'album, scrolled past its cover': { lead: 1, art: true, html: mobilePage('album', { ...ALBUM, cover: true }) },
   'album, Compact and Centered pinned bar': { lead: 1, art: true, html: mobilePage('album', { ...ALBUM, cover: true, attributes: 'data-inline-album-layout="true" data-album-identity-in-body="false"' }) },
   'album, long title': { lead: 1, html: mobilePage('album', { ...ALBUM, title: LONG, summary: `${LONG} · 2004` }) },
-  'album with an edition': { lead: 1, html: mobilePage('album', { ...ALBUM, title: '<span class="album-details-header__name">Gypsum Evenings</span><span class="album-details-header__edition">(Tour Edition)</span>' }).replace('class="gallery-bar__title" id="mobile-page-title"', 'class="gallery-bar__title has-edition" id="mobile-page-title"') },
   'album of an artist with a romanized name': { lead: 1, html: mobilePage('album', { ...ALBUM, summary: `${ALBUM.summary}<span class="mobile-page-romanized">(Gipsovyy Prichal)</span>` }) },
   'artist with a romanized name': { lead: 1, html: gallery(galleryBar({ kind: 'artist', title: 'Gypsum Quay', info: true, summary: '10 albums', mobileSummary: LABELS }).replace('</span><button class="gallery-info-button"', '</span><span class="gallery-artist-romanized" data-gallery-context-romanized>Gipsovyy Prichal</span><button class="gallery-info-button"')) },
   series: { lead: 1, series: true, html: gallery(galleryBar({ kind: 'series', title: 'Gypsum Tales', info: true, summary: 'Series · 5 albums' })) },

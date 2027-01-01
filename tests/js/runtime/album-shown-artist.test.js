@@ -137,15 +137,14 @@ test('the player names a track and its album by their corrections, as Album Deta
   assert.deepEqual(read({ path: 'elsewhere', title: 'Other', artist: 'Someone', album: 'Other Album' }), ['Someone - Other /', 'Other Album']);
 });
 
-test('the phone page header shows the corrected title with its edition beside it', () => {
+test('the phone page header shows the corrected title and leaves the edition to its tab', () => {
   const context = load('mobile-navigation.js', ['mobilePageDescriptor', 'mobileHistoryAlbumKey'], {
     getAlbumRequestKey: (album) => album.key, state: { utility: {} }, albumTitleEdition: (album) => album.display_edition || '',
   });
   const album = { ...plain(), name: 'Winter Embers (Deluxe Edition)', display_title: 'Winter Embers', display_edition: 'Deluxe Edition' };
-  const { title, titleEdition } = context.mobilePageDescriptor('album', album);
-  assert.deepEqual([title, titleEdition], ['Winter Embers', 'Deluxe Edition']);
-  assert.equal(context.mobilePageDescriptor('album', plain()).titleEdition, '');
-  assert.equal(context.mobilePageDescriptor('cover-lookup', album).titleEdition, '');
+  const page = context.mobilePageDescriptor('album', album);
+  assert.equal(page.title, 'Winter Embers');
+  assert.doesNotMatch(JSON.stringify(page), /Deluxe/);
 });
 
 test('the phone page header shows the year the card shows: the original year, else the tag year', () => {

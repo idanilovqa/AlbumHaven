@@ -3,6 +3,7 @@
 // album titles spelled out with their second part kept, and the edition on the cards of two editions.
 // The seeds (musicbrainzIdentityFixture.js, FTC-MBID-021 to 025) run before the app starts; the application compares
 // the seeded releases by itself afterwards, so each case waits for the result to be shown.
+import { solidBlack } from '../helpers/solidBlackPictures.js';
 import { expect, test } from '../support/baseFixtures.js';
 import { SHOWN_ALBUMS } from '../helpers/musicbrainzIdentityFixture.js';
 import { ShownAlbums } from '../poms/shownAlbums.js';
@@ -88,13 +89,18 @@ test('FTC-MBID-022 a song tagged with a placeholder shows its release\'s title',
 });
 
 test('FTC-MBID-023 guests stand under their song as "feat." names of their own, and a guest in the library opens its gallery', { tag: '@area:album-details' }, async ({
-  galleryActions, page, stepLogger, trackModalActions,
+  galleryActions, page, stepLogger, trackModalActions, settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions,
 }, testInfo) => {
-  test.setTimeout(480000);
+  test.setTimeout(900000);
+  await solidBlack({ page, settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'guest');
   const shown = new ShownAlbums(page);
   const row = shown.rows.nth(guests.number - 1);
   const linked = shown.creditLink(row, guests.linked);
-  const picture = async (name) => testInfo.attach(name, { body: await page.screenshot(), contentType: 'image/png' });
+  // Run-only: the pictures are also written where every run's results are uploaded from, once the start-up screen is hidden.
+  const picture = async (name) => {
+    await expect(page.locator('[data-startup-progress]')).toBeHidden({ timeout: 20000 });
+    await testInfo.attach(name, { body: await page.screenshot({ path: `test-results/playwright-artifacts/guest-pictures/${name}` }), contentType: 'image/png' });
+  };
   await atBothSizes({ page, stepLogger }, async (size) => {
     await openAlbumShowing({ galleryActions, trackModalActions }, guests.album, async () => {
       await expect(shown.credit(row)).toHaveText(`feat. ${guests.linked}, ${guests.outside}`, { timeout: 5000 });
@@ -146,6 +152,7 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     await linked.hover();
     await page.mouse.down();
     await noRing('while the mouse button is down');
+    await picture(`guest-while-the-mouse-button-is-down-${size}.png`);
     await page.mouse.move(0, 0);
     await page.mouse.up();
     await expect(linked).toBeFocused();
@@ -161,6 +168,7 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
       await liftFinger();
     }
     await noRing('after the finger is taken away');
+    await picture(`guest-after-a-finger-${size}.png`);
     await expect(shown.table).toBeVisible();
     // The keyboard's ring is still drawn when Tab reaches the name: away with Shift+Tab and back with Tab.
     await page.mouse.move(0, 0);

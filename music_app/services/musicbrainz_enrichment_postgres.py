@@ -29,6 +29,8 @@ _OWNER_SYNC_REASON = "library_menu_sync"
 # album's credit names it, and a match under another spelling is settled when all its albums are certain.
 MATCHER_VERSION = 6
 # Local "artists" that name no artist: never matched, never a problem.
+# Background Discogs reading (Delivery 4): it waits for a long first pass and is no lookup of the artist's match.
+_NOT_BACKGROUND_DISCOGS_SQL = "jobs.job_kind not in ('discogs_album_editions', 'discogs_artist_identity')"
 PLACEHOLDER_ARTIST_NAMES = ("various artists", "various artist", "various", "va", "v.a.", "v/a",
                              "unknown", "[unknown]", "artist unknown", *UNKNOWN_ARTISTS)
 _NOT_PLACEHOLDER_ARTIST_SQL = "lower(btrim(artists.name)) <> all(%(placeholder_names)s::text[])"
@@ -1716,6 +1718,7 @@ def _artist_review_sql(*, single_artist: bool) -> str:
           from ops.metadata_enrichment_jobs jobs
           where jobs.library_id = attention.library_id
             and jobs.local_artist_id = attention.local_artist_id
+            and {_NOT_BACKGROUND_DISCOGS_SQL}
           order by jobs.updated_at desc, jobs.id desc
           limit 1
         ) job on true

@@ -136,3 +136,12 @@ def test_an_unfound_artists_album_never_takes_a_release_by_lengths_or_titles_alo
     for tracks in (REMOTE, shifted):
         discogs = _discogs({713: ("Hedgehog", tracks)}, credit="Anders Wale")
         assert lookup_album(_album(**UNFOUND), discogs=discogs)["classification"] == "not_found"
+
+
+def test_an_instrumental_release_is_not_found_for_the_songs_nor_the_songs_for_it():
+    instrumental = [(f"{title} (Instrumental)", seconds) for title, seconds in LOCAL]
+    for local, remote in ((LOCAL, instrumental), (instrumental, LOCAL)):
+        found = lookup_album(_album(tracks=local), discogs=_discogs({711: ("Hedgehog", remote)}))
+        assert found["classification"] == "not_found", (local, remote)
+    found = lookup_album(_album(tracks=instrumental), discogs=_discogs({711: ("Hedgehog", instrumental)}))
+    assert found["classification"] == "found"

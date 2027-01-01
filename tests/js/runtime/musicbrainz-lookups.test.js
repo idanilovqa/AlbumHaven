@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const albumProblemDetailModules = require('../helpers/album-problem-detail-modules.js');
 
 const repoRoot = path.join(__dirname, '..', '..', '..');
 const read = (relative) => fs.readFileSync(path.join(repoRoot, relative), 'utf8');
@@ -44,20 +45,8 @@ function loadContext({ allowed = true, responses = {}, lookupsAvailable = true }
   vm.createContext(context);
   vm.runInContext(read('music_app/static/js/navigation-tree.js'), context);
   context.NavigationTree = context.window.NavigationTree;
-  for (const file of [
-    'music_app/static/js/runtime/markup-format-helpers.js',
-    'music_app/static/js/runtime/alert-components.js',
-    'music_app/static/js/runtime/cover-lookup-notification-helpers.js',
-    'music_app/static/js/runtime/compact-data-table.js',
-    'music_app/static/js/runtime/album-details-components.js',
-    'music_app/static/js/runtime/album-research.js',
-    'music_app/static/js/runtime/album-page-link.js',
-    'music_app/static/js/runtime/musicbrainz-album-info.js',
-    'music_app/static/js/runtime/utility-list-builders.js',
-    'music_app/static/js/runtime/problematic-detail-builders.js',
-    'music_app/static/js/runtime/unmatched-album-detail.js',
-    'music_app/static/js/runtime/musicbrainz-lookups.js',
-  ]) {
+  for (const name of [...albumProblemDetailModules, 'cover-lookup-notification-helpers', 'musicbrainz-lookups']) {
+    const file = `music_app/static/js/runtime/${name}.js`;
     vm.runInContext(read(file), context, { filename: file });
   }
   // The shared card lives with the cover-lookup drawer; load only its card builder.

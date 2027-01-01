@@ -61,6 +61,20 @@ def test_the_release_keeps_its_credits_labels_formats_country_and_date():
                                  {"id": None, "name": "no id", "catno": None}]
     assert release["formats"] == [{"name": "Vinyl", "qty": 1, "descriptions": ["LP", "Album"], "text": "Gatefold"}]
     assert release["released"] == "2010-03"
+    assert release["images"] == []
+
+
+def test_the_release_keeps_where_its_images_are_and_their_sizes_the_primary_first():
+    images = [{"type": "secondary", "uri": "https://img.example/back.jpg", "uri150": "https://img.example/back-150.jpg",
+               "width": 600, "height": 590},
+              {"type": "primary", "uri": "https://img.example/front.jpg", "uri150": "", "width": "1200", "height": None},
+              {"type": "secondary", "uri": ""}, "noise"]
+    assert _client({**_payload(), "images": images}).release(600)["release"]["images"] == [
+        {"type": "primary", "url": "https://img.example/front.jpg", "thumb_url": None, "width": 1200, "height": None},
+        {"type": "secondary", "url": "https://img.example/back.jpg", "thumb_url": "https://img.example/back-150.jpg",
+         "width": 600, "height": 590}]
+    many = _client({**_payload(), "images": images[:1] * 200}).release(600)["release"]["images"]
+    assert len(many) == 60, "bounded"
 
 
 def test_discogs_various_is_stored_as_various_artists():

@@ -280,7 +280,9 @@ def classify(field: str, current: object, proposed: object) -> str:
     if field == "year":
         return "original_year"
     a, b = comparable(current), comparable(proposed)
-    if _placeholder(field, a) and not _placeholder(field, b):
+    # MusicBrainz's own "[untitled]" names nothing either; an approved one still replaces a ripper's word.
+    if _placeholder(field, a) and (not _placeholder(field, b)
+                                   or _SPECIAL_PURPOSE.match(b) and not _SPECIAL_PURPOSE.match(a)):
         return "placeholder"
     if a.casefold() == b.casefold():
         return "case"
@@ -599,10 +601,29 @@ def _richer_discogs_title(album: Mapping[str, object], local: Mapping[str, objec
     title, whichever source holds it (G8). None otherwise."""
     titles = album.get("discogs_titles") or {}
     found = titles.get((int(local.get("disc_number") or 1), int(local.get("track_number") or 0)))
+    # A version word is no richer title: the source that knows more has the say on it (``_discogs_version``).
     if not found or richer_title(found, remote.get("title")) is None \
+            or with_version_words(found, str(remote.get("title") or "")) != str(remote.get("title") or "") \
             or richer_title(local.get("title"), remote.get("title")) is not None:
         return None
     return str(found)
+
+
+def _discogs_version(album: Mapping[str, object], local: Mapping[str, object],
+                     remote: Mapping[str, object]) -> tuple[str, Mapping[str, object] | None] | None:
+    """The release track's title as the album's Discogs release has its version, where that release knows more
+    (``richer_discogs``: its tracks by local place) and only one of the two names a version: with Discogs' marker and
+    the Discogs track that is that version, or without MusicBrainz' and None. None where MusicBrainz' title stands."""
+    found = (album.get("richer_discogs") or {}).get(
+        (int(local.get("disc_number") or 1), int(local.get("track_number") or 0)))
+    if not found:
+        return None
+    ours, theirs = (str(track.get("title") or "").strip() for track in (remote, found))
+    rest = without_added_marker(ours, theirs)
+    if rest and plain_letters(rest) == plain_letters(ours):
+        return ours + theirs[len(rest):], found
+    rest = without_added_marker(theirs, ours)
+    return (rest, None) if rest and plain_letters(rest) == plain_letters(theirs) else None
 
 
 def _credit_artists(credit: object) -> frozenset[str]:
@@ -725,7 +746,9 @@ def _settled_text(field: str, current: object, proposed: str, language: str | No
                   suite: bool) -> str | None:
     """A proposed title keeps the tag's version words ("(live)") and part number, and takes only the capitals its
     language writes (``language``: its album's); a name takes the capitals of a ``trusted`` source alone. No tag loses
-    an accent the source left out. None for no change."""
+    an accent the source left out. None for no change. A text any other source sets in capitals alone is printed so,
+    not spelt so: nothing where the tag has its letters, else shown as printed (it then waits, see compare_album)."""
+    printed = not trusted and proposed.isupper()
     titled = field in ("album", "title")
     if titled and not _placeholder(field, str(current or "")):
         kept = with_version_words(current, proposed)
@@ -737,7 +760,9 @@ def _settled_text(field: str, current: object, proposed: str, language: str | No
         # A plain title tagged without one capital, in no language known: any capitals are better than none.
         if language is None and str(current or "").islower() and proposed.isascii():
             language = "en"
-    return settled_capitals(current, with_accents(current, proposed), language if titled else None, trusted=trusted)
+    proposed = with_accents(current, proposed)
+    settled = settled_capitals(current, proposed, language if titled else None, trusted=trusted)
+    return proposed if printed and settled.casefold() != str(current or "").strip().casefold() else settled
 
 
 def _bracket_depths(title: object) -> list[int]:
@@ -1286,10 +1311,14 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     group_keys = {id(track): f"{int(medium.get('position') or 1)}:{int(track.get('position') or 0)}"
                   for medium in album.get("media") or [] for track in medium.get("tracks") or []}
 
-    listed: dict[str, list[Mapping[str, object]]] = {}
-    for medium in album.get("media") or []:
-        for track in medium.get("tracks") or []:
-            listed.setdefault(plain_letters(str(track.get("title") or "")), []).append(track)
+    def by_letters(tracks):
+        found: dict[str, list[Mapping[str, object]]] = {}
+        for track in tracks:
+            found.setdefault(plain_letters(str(track.get("title") or "")), []).append(track)
+        return found
+
+    listed = by_letters(track for medium in album.get("media") or [] for track in medium.get("tracks") or [])
+    discogs_listed = by_letters(album.get("richer_discogs_tracks") or [])
 
     shared = shared_places(album)
     untagged = untagged_disc([local.get("disc_number") for local in album.get("tracks") or ()])
@@ -1322,7 +1351,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     rewritten = set()
 
     def add(field, disc, track, current, proposed, kind=None, remote=None, local=None, extra=False, track_id=None, suite=False,
-            trusted=source == "musicbrainz", read=None, shown_only=False):
+            trusted=source == "musicbrainz", read=None, listed=listed, shown_only=False):
         # ``read``: the tag as it is compared, where that is not the whole of it (an album title without its edition).
         # ``shown_only``: never written to the file.
         if (field, disc, track, track_id) in unnamed:
@@ -1333,6 +1362,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         if field in _SONG_FIELDS and (int(track_id) in several if track_id else (disc, track) in several_places):
             return
         change = (field, disc, track, str(current or ""), str(proposed or "").strip())
+        printed = False
         if change not in approved and change not in exceptions:
             if _withheld(field, read, proposed, album, group_tracks.get(group_keys.get(id(remote)))):
                 if read == current:
@@ -1344,6 +1374,7 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                         and exceptions.get((field, disc, track, str(current or ""), proposed)) != "confirmed_edit":
                     rewritten.add((disc, track, str(current or "")))
                 if proposed is not None and field in _TAG_FIELDS:
+                    printed = not trusted and proposed.isupper() and not str(read or "").isupper()
                     proposed = _settled_text(field, read, proposed, language, trusted=trusted, suite=suite)
                 if field == "title" and names_album(current) and proposed is not None \
                         and classify(field, current, proposed) == "small_edit":
@@ -1361,11 +1392,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                 and (shown_only or is_proposable(field, current, proposed) or change in exceptions or change in approved)
                 and change not in seen_changes):
             seen_changes.add(change)
-            rows.append({"field": field, "disc_number": disc, "track_number": track,
+            rows.append({"field": field, "disc_number": disc, "track_number": track, "printed": printed,
                          "current_value": str(current or ""), "proposed_value": str(proposed).strip(),
                          "kind": kind or classify(field, current, proposed), "kept": change in exceptions,
                          "source": source, "extra": extra,
-                         "marker": field == "title" and kind is None and source != "discogs"
+                         "marker": field == "title" and kind is None and source in ("musicbrainz", "discogs", "web")
                          and _only_adds_marker(
                              current, str(proposed).strip(), local, remote, listed),
                          # Two tracks at one place: the row names its own.
@@ -1390,6 +1421,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         disc_title or album.get("release_title"), album.get("title"), album.get("release_group_title"))
     release_title = split_edition(named_title, known=group_title)[0]
     title = split_edition(album.get("title"), known=release_title)[0]
+    # Whether the title's edition words leave it for the edition tag (the title's row and the edition's are one change).
+    edition_moved = False
     if release_title:
         if own_title:
             target = title
@@ -1405,6 +1438,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                             released_edition=added_edition, source=source, known=group_title, exceptions=exceptions,
                             # A CUE sheet has no field for an edition and is not rewritten for one.
                             shown_only=any(track.get("cue") for track in album.get("tracks") or ()))
+        edition_moved = bool(split_edition(album.get("title"), known=release_title)[1]) \
+            and any(row["field"] == "album" for row in rows)
     # "Various Artists" is proposed like any album artist; tracks keep their own.
     if ("album_artist", 0, 0, None) in unnamed or not (
             _credited_form_of(album.get("artist_name"), album.get("release_credit_parts") or [])
@@ -1466,6 +1501,11 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         elif headed is not None or local_part is not None or remote_part is not None:
             add("title", disc, number, local.get("title"), proposed, remote=remote, local=local, track_id=own(local),
                 suite=True)
+        elif (version := _discogs_version(album, local, remote)) is not None:
+            title, theirs = version
+            add("title", disc, number, local.get("title"), title, local=local, track_id=own(local),
+                remote={**remote, "length": theirs.get("length")} if theirs else remote,
+                listed=discogs_listed if theirs else listed)
         else:
             richer = _richer_discogs_title(album, local, remote)
             add("title", disc, number, local.get("title"), richer or proposed,
@@ -1586,7 +1626,9 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     review_whole = quality == "ambiguous" or (compared_titles > 0 and len(rewritten) / compared_titles > GUARD_SHARE)
     perfect = perfect_match(album, quality, pairs)
     # The album's own fields follow the match's stored certainty (``certain_match``); a source that stores none
-    # (a Discogs release) is certain when every track agrees.
+    # (a Discogs release) is certain when every track agrees. Its title needs no more than the release itself: the
+    # comparison reads only the release a lookup or the artist fallback found certain (``discogs_release_id_sql``), so
+    # that title applies however different, with Undo.
     certain = bool(album["certain_match"]) if "certain_match" in album else perfect
     # Together they wait too where the title or the artist would be replaced by a name with nothing of it, unless the
     # songs prove the release whole or a person chose it.
@@ -1618,30 +1660,42 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
     if "album" in styled:
         styled.add("edition")
     for row in rows:
+        # Another spelling in capitals alone always waits; a name for a song without one is better than none.
+        row["kept"] = row.pop("printed", False) and row["kind"] != "placeholder" or row["kept"]
+    title_kept = any(row["kept"] for row in rows if row["field"] == "album")
+    for row in rows:
         kept, marker = row.pop("kept"), row.pop("marker")
+        # The edition waits with the title its words leave.
+        kept = kept or row["field"] == "edition" and edition_moved and title_kept
         symbols = row["field"] in styled or row["field"] in ("title", "artist") and row["kind"] != "placeholder" \
             and puts_symbols(row["current_value"], row["proposed_value"])
         if row["field"] in ALBUM_OWN_FIELDS:
             # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier. A small
             # fix is the same name on any of them.
-            # The original year is the release group's: known, it needs no certain release.
+            # The original year is the release group's, or the Discogs master's: known, it needs no certain release.
             # A person who saved the release already chose its artist (``artist_chosen``): that never waits again.
             chosen = row["field"] == "album_artist" and album.get("artist_chosen")
             # Another artist's name is never written without approval, however certain the match; it is shown meanwhile.
             replaced = row["kind"] == "album_artist_renamed" and not _credits_own_artist(album) \
                 and names_another_artist(row["current_value"], row["proposed_value"])
-            row["mode"] = "auto" if not kept and (chosen or not review_whole and not replaced and not symbols and (
-                certain_names or row["field"] == "year" and album.get("group_known")) or _is_small_fix(row)) else "review"
+            # A Discogs release's title needs no more, unless its certainty is stored (one disc of a larger release).
+            # With a symbol for a plain word it waits all the same.
+            applies = certain_names or source == "discogs" and "certain_match" not in album and (
+                row["field"] == "album" or row["field"] == "edition" and edition_moved) \
+                or row["field"] == "year" and album.get("group_known")
+            row["mode"] = "auto" if not kept and (chosen or not review_whole and not replaced and not symbols
+                                                  and applies or _is_small_fix(row)) else "review"
             if replaced and not chosen and not kept:
                 replaced_by = (row["current_value"], row["proposed_value"])
-        elif marker and certain and not review_whole and not kept and not symbols:
-            row.update(kind="edition_suffix", mode="auto")
         else:
+            applies = row["kind"] in automatic or marker and certain
             # An ambiguous pairing does not tell which song a song's change is for.
             # A song's shown-only title changes no file, so nothing about it is to be approved.
             row["mode"] = "auto" if not kept and not symbols and (
-                row["kind"] in automatic and not review_whole or row.get("shown_only") and quality != "ambiguous"
+                applies and not review_whole or row.get("shown_only") and quality != "ambiguous"
                 or _is_small_fix(row) and quality != "ambiguous") else "review"
+            if marker and applies and not review_whole and not kept and not symbols:
+                row["kind"] = "edition_suffix"
     if replaced_by:
         # The songs' same change is one with it, and waits with it; a song by a third artist keeps its own rule.
         for row in rows:

@@ -42,6 +42,8 @@ from music_app.services.musicbrainz_correction_kinds import (
     ("title", "Track 01", "Sail Out", "placeholder"),
     ("title", "track 4", "Sail Out", "placeholder"),
     ("title", "Untitled", "Sail Out", "placeholder"),
+    ("title", "Untitled", "[untitled]", "placeholder"),
+    ("title", "[Untitled]", "[untitled]", "case"),
     # The matcher's own placeholders (filename_evidence.is_placeholder): one definition for both.
     ("album_artist", "[unknown]", "Fixture Band", "placeholder"),
     ("artist", "[Unknown Artist]", "Fixture Band", "placeholder"),
@@ -1037,10 +1039,9 @@ def test_a_marker_applies_with_a_change_that_applies_by_itself_and_waits_with_an
 
 @pytest.mark.parametrize(("listed", "options"), [
     ("Sail Out (live)", {"certain_match": False}),
-    ("Sail Out (live)", {"source": "discogs"}),
     ("Sail Out (radio edit)", {}), ("Sail Out (2011 remaster)", {}),
     ("Sail Out (live)", {"exceptions": {("title", 1, 1, "Sail Out", "Sail Out (live)"): "removed_correction"}})])
-def test_an_added_marker_waits_on_an_uncertain_match_from_discogs_after_undo_and_for_any_other_word(listed, options):
+def test_an_added_marker_waits_on_an_uncertain_match_after_undo_and_for_any_other_word(listed, options):
     assert [row[2] for row in _marked("Sail Out", listed, **options)] == ["review"]
 
 

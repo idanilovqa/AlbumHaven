@@ -1117,6 +1117,19 @@
 details:not([open]) > .utility-section-toggle > .utility-section-chevron {
   transform: rotate(0deg);
 }
+/* The disclosure's inline variant (buildCompactDataTableDisclosure): a fold inside running content, closed until
+   asked for, the chevron before the name. */
+details > .utility-section-toggle--inline {
+  justify-content: flex-start;
+  gap: 6px;
+  margin: 0;
+}
+details:not([open]) > .utility-section-toggle--inline .utility-section-chevron {
+  transform: none;
+}
+details[open] > .utility-section-toggle--inline {
+  margin-bottom: 6px;
+}
 .utility-problem-list {
   display: flex;
   flex-direction: column;
@@ -2265,6 +2278,11 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 .utility-detail-evidence__label, .utility-detail-search__label, .utility-detail-looked-at__detail { color: var(--appearance-muted, var(--muted)); }
 .utility-detail-evidence__label { font-size: .72rem; }
 .utility-detail-link-field { display: grid; gap: 6px; min-width: 0; }
+.utility-detail-link-field__name { display: inline-flex; align-items: center; gap: 6px; }
+.utility-detail-link-field__name > [aria-hidden] { display: inline-flex; }
+/* On a phone what stands beside the field goes under it, and the field keeps the room to read a link in. */
+.utility-detail-link-field .musicbrainz-manual-field-row { flex-wrap: wrap; }
+.utility-detail-link-field .musicbrainz-manual-field { flex-basis: 200px; }
 .utility-detail-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0; }
 .utility-detail-looked-at ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
 .utility-detail-looked-at li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; overflow-wrap: anywhere; }

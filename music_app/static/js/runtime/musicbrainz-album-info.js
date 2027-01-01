@@ -5,8 +5,7 @@ const MUSICBRAINZ_INFO_VERIFY_DELAY_MS = 350;
 const MUSICBRAINZ_INFO_HINT = 'Paste a MusicBrainz release group or release page URL or MBID.';
 
 function musicBrainzInfoLinkHtml(service, page, id, name) {
-  const href = service === 'discogs' ? `https://www.discogs.com/${page}/${id}` : `https://musicbrainz.org/${page}/${id}`;
-  return ButtonComponent.renderExternalServiceLink({ service, href, subject: name, text: name });
+  return ButtonComponent.renderExternalServiceLink({ service, href: `https://musicbrainz.org/${page}/${id}`, subject: name, text: name });
 }
 
 // A sentence with links in it: strings are text, arrays are [service, page, id, name].
@@ -15,26 +14,16 @@ function musicBrainzInfoLineHtml(parts) {
     ? musicBrainzInfoLinkHtml(...part) : `<span>${escapeHtml(part)}</span>`)).join('')}</p>`;
 }
 
-// A pasted page address says which page it is. A bare MBID does not: it has no page until the app knows its kind.
-function musicBrainzInfoReferenceUrl(value) {
-  const link = String(value || '').trim()
-    .match(/^(?:https?:\/\/)?(?:[a-z0-9-]+\.)?musicbrainz\.org\/(release-group|release)\/([0-9a-f-]{36})(?:[/?#].*)?$/i);
-  return link ? `https://musicbrainz.org/${link[1].toLowerCase()}/${link[2].toLowerCase()}` : '';
-}
-
-// Any other web page: never a value of the MusicBrainz field.
+// Any page but one of MusicBrainz': what pasted text may come from.
 function musicBrainzInfoWebUrl(value) {
   const text = String(value || '').trim();
   return /^https?:\/\/[^\s"'<>]+$/i.test(text) && !/^https?:\/\/([a-z0-9-]+\.)*musicbrainz\.org(\/|$)/i.test(text) ? text : '';
 }
 
-// ``known`` is what the app knows the field's ID to be: the album's stored release, or a verified answer.
-function musicBrainzInfoFieldActionHtml(value, known = null) {
-  const url = known ? `https://musicbrainz.org/${known.release_mbid ? 'release' : 'release-group'}/${
-    known.release_mbid || known.release_group_mbid}` : musicBrainzInfoReferenceUrl(value);
-  return buildMusicBrainzExternalLinkHtml(url, 'Open entered release on MusicBrainz', {
-    disabled: !url, className: 'search-field-button', title: 'Open release page',
-    disabledTitle: 'Enter a valid release group or release URL or MBID first' });
+// The page of an ID the app knows the kind of: the album's stored release, or a verified answer. A bare MBID it does not
+// know has none.
+function musicBrainzInfoKnownUrl(known) {
+  return known ? `https://musicbrainz.org/${known.release_mbid ? 'release' : 'release-group'}/${known.release_mbid || known.release_group_mbid}` : '';
 }
 
 // A credit's artists as links, with the credit's own joining words between them.
@@ -108,18 +97,12 @@ function musicBrainzInfoStoredValue({ release }) {
   return release ? release.release_mbid || release.release_group_mbid : '';
 }
 
-// The album's Discogs release. "Matches on" names only what was compared and agreed.
-function buildMusicBrainzInfoDiscogsHtml(release) {
-  if (!release) return '';
-  return buildUtilitySectionFold('Discogs', buildFactSheetHtml({ id: 'musicbrainz-info-discogs', label: 'Discogs release', facts: [
-    ['Release', `${musicBrainzInfoLinkHtml('discogs', 'release', release.id, release.title)}${release.year ? `<small>${escapeHtml(release.year)}</small>` : ''}`],
-    ['Label', (release.labels || []).map(({ name, catno }) => `<span>${escapeHtml(name)}${catno ? ` <small>${escapeHtml(catno)}</small>` : ''}</span>`).join('')],
-    ['Format', (release.formats || []).map((format) => `<span>${escapeHtml(format)}</span>`).join('')],
-    ['Country', release.country ? escapeHtml(release.country) : ''],
-    ['Matches on', (release.matches_on || []).map((label) => buildStatusBadgeHtml({ label, size: 'compact' })).join('')],
-  ] }));
+function musicBrainzInfoDiscogsHtml(info) {
+  return buildDiscogsInfoHtml(info.discogs_edition, info.discogs_release, info.discogs_given);
 }
 
+// The album's one Connect dialog: a field for each service and one for any other page. Save is for the MusicBrainz release;
+// the other two connect at once and the window then shows what came of it.
 function buildMusicBrainzAlbumInfoHtml(info, value = null) {
   const release = info.release;
   const stored = musicBrainzInfoStoredValue(info);
@@ -128,14 +111,13 @@ function buildMusicBrainzAlbumInfoHtml(info, value = null) {
     ${buildUtilitySectionFold(release ? 'MusicBrainz' : 'Add MusicBrainz release', `<div class="musicbrainz-info__part">
     ${release || info.web_page ? '' : buildOnPageAlertHtml({ severity: 'info', role: 'status', className: 'on-page-alert--compact',
     message: 'No release group matched this album' })}
-    ${buildAlbumLinkFieldHtml({ id: 'musicbrainz-info-reference', value: shown, attributes: { 'data-musicbrainz-info-reference': '1' },
-    label: 'Release group or release', placeholder: 'Paste a MusicBrainz link or MBID',
-    actionHtml: musicBrainzInfoFieldActionHtml(shown, shown === stored ? release : null) })}
-    <div class="musicbrainz-manual-helper" role="status" aria-live="polite" data-musicbrainz-info-helper></div>
+    ${buildAlbumConnectFieldHtml('musicbrainz-album', { id: 'musicbrainz-info-reference', value: shown, attribute: 'data-musicbrainz-info-reference',
+    known: musicBrainzInfoKnownUrl(shown === stored ? release : null) })}
     <div class="musicbrainz-info__result" data-musicbrainz-info-result>${musicBrainzInfoStoredHtml(info)}</div>
     ${['not_found', 'several_releases'].includes(info.sound) ? musicBrainzInfoLineHtml([soundLookupText(info.sound)]) : ''}
     ${release ? '' : musicBrainzInfoSuggestionsHtml(info.suggestions || [])}</div>`)}
-    ${buildMusicBrainzInfoDiscogsHtml(info.discogs_release)}
+    ${buildUtilitySectionFold('Discogs', `<div class="musicbrainz-info__part">${buildAlbumPageFieldHtml('discogs-release')}
+    <div class="musicbrainz-info__result" data-musicbrainz-info-discogs>${musicBrainzInfoDiscogsHtml(info)}</div></div>`)}
     ${buildAlbumRemoteResourcesHtml(info)}
     ${info.research ? `${buildUtilitySectionHeading('Album research')}${buildAlbumResearchHtml(info.research)}` : ''}
     ${info.artist_research ? `${buildUtilitySectionHeading('Artist research')}${buildAlbumResearchHtml(info.artist_research)}` : ''}
@@ -180,27 +162,29 @@ async function saveMusicBrainzAlbumInfo(albumKey, revision, change) {
 const MUSICBRAINZ_INFO_REFUSALS = {
   invalid: 'Enter a MusicBrainz release group or release URL or MBID.',
   wrong_entity: 'That is not a release group or release. Paste a release group or release page.',
-  other_site: 'Only a MusicBrainz release group or release goes here. Connect any other page under Remote resources.',
   not_found: 'MusicBrainz has no release group or release with that ID.',
   unavailable: 'MusicBrainz did not answer. Try again shortly.',
 };
 
 function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
   const input = content.querySelector('[data-musicbrainz-info-reference]');
-  const helper = content.querySelector('[data-musicbrainz-info-helper]');
+  const field = content.querySelector('[data-detail-link-field="musicbrainz-album"]');
+  const helper = field.querySelector('[data-detail-link-helper]');
+  const open = field.querySelector('[data-detail-link-open]');
+  const showOpen = (known) => { open.innerHTML = detailLinkFieldOpenHtml('musicbrainz-album', input.value, musicBrainzInfoKnownUrl(known)); };
   const result = content.querySelector('[data-musicbrainz-info-result]');
-  const action = content.querySelector('[data-musicbrainz-info-action]');
+  const discogs = content.querySelector('[data-musicbrainz-info-discogs]');
   const view = { timer: null, verified: null };
   const settle = () => {
     const value = input.value.trim();
     const stored = musicBrainzInfoStoredValue(info);
     const verified = view.verified?.status === 'ok' ? view.verified : null;
     result.innerHTML = verified ? buildMusicBrainzInfoVerifiedHtml(verified) : musicBrainzInfoStoredHtml(info);
-    if (verified) action.innerHTML = musicBrainzInfoFieldActionHtml(value, verified);
-    helper.textContent = !value ? (stored ? 'Saving with an empty field unlinks this album from MusicBrainz.' : MUSICBRAINZ_INFO_HINT)
+    if (verified) showOpen(verified);
+    setDetailLinkHelper(helper, !value ? (stored ? 'Saving with an empty field unlinks this album from MusicBrainz.' : MUSICBRAINZ_INFO_HINT)
       : view.verifying ? 'Verifying with MusicBrainz…'
-        : view.verified && !verified ? MUSICBRAINZ_INFO_REFUSALS[view.verified.status] || MUSICBRAINZ_INFO_REFUSALS.invalid : '';
-    helper.classList.toggle('is-error', Boolean(view.verified && !verified && value));
+        : view.verified && !verified ? view.verified.message || MUSICBRAINZ_INFO_REFUSALS[view.verified.status] || MUSICBRAINZ_INFO_REFUSALS.invalid : '',
+    Boolean(view.verified && !verified && value));
     // A release that credits no artist cannot decide the album's band, so it is never saved.
     const changed = verified ? (verified.release_mbid || verified.release_group_mbid) !== stored
       && verified.artist_line?.case !== 'no_artist' : Boolean(stored) && !value;
@@ -219,9 +203,10 @@ function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
     const trimmed = value.trim();
     const stored = musicBrainzInfoStoredValue(info);
     // Another site's page is refused here at once: nobody is asked about it.
-    view.verified = musicBrainzInfoWebUrl(trimmed) ? { status: 'other_site' } : null;
+    const refusal = detailLinkRefusal('musicbrainz-album', trimmed, ALBUM_CONNECT_KINDS);
+    view.verified = refusal ? { status: 'refused', message: refusal } : null;
     view.verifying = false;
-    action.innerHTML = musicBrainzInfoFieldActionHtml(trimmed, trimmed === stored ? info.release : null);
+    showOpen(trimmed === stored ? info.release : null);
     if (trimmed && trimmed !== stored && !view.verified) view.timer = setTimeout(() => void verify(trimmed), MUSICBRAINZ_INFO_VERIFY_DELAY_MS);
     settle();
   };
@@ -233,17 +218,9 @@ function wireMusicBrainzAlbumInfo(content, dialog, info, albumKey) {
     input.value = event.target.value;
     changeValue(input.value);
   });
-  content.addEventListener('click', (event) => {
-    const link = event.target.closest?.('[data-open-musicbrainz-url]');
-    if (!link) return;
-    event.preventDefault();
-    const url = link.dataset.openMusicbrainzUrl;
-    if (url && /^https:\/\/musicbrainz\.org\//.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
-  });
-  wireAlbumRemoteResources(content, info, albumKey, { onChanged: settle, takeRelease: (value) => {
-    input.value = value;
-    input.closest('details').open = true;
-    changeValue(value);
+  wireAlbumRemoteResources(content, info, albumKey, { onChanged: () => {
+    discogs.innerHTML = musicBrainzInfoDiscogsHtml(info);
+    settle();
   } });
   settle();
   return () => {

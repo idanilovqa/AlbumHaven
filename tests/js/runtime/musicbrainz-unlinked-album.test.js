@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const albumProblemDetailModules = require('../helpers/album-problem-detail-modules.js');
 
 const repoRoot = path.join(__dirname, '..', '..', '..');
 const read = (relative) => fs.readFileSync(path.join(repoRoot, relative), 'utf8');
@@ -38,8 +39,7 @@ function loadContext(item, { allowed = true } = {}) {
     fetch: async () => { throw new Error('no request expected'); },
   };
   vm.createContext(context);
-  for (const name of ['markup-format-helpers', 'alert-components', 'compact-data-table', 'album-details-components',
-    'album-research', 'album-page-link', 'problematic-detail-builders', 'unmatched-album-detail', 'utility-list-builders', 'musicbrainz-corrections', 'musicbrainz-album-info']) {
+  for (const name of [...albumProblemDetailModules, 'musicbrainz-corrections']) {
     vm.runInContext(read(`music_app/static/js/runtime/${name}.js`), context);
   }
   // The loaded modules declare these; the fakes stay the ones under test.

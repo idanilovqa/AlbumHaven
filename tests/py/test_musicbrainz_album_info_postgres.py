@@ -6,6 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from music_app.services.album_given_page import check_web_page
+from music_app.services.album_web_page import AlbumWebPageRepository
 from music_app.services.musicbrainz_album_info import verify_reference
 from music_app.services.musicbrainz_album_info_postgres import MusicBrainzAlbumInfoPostgresRepository, discogs_facts
 from tests.e2e.support import isolatedPostgres
@@ -152,7 +154,7 @@ def test_the_discogs_release_a_per_album_lookup_found_is_shown_and_the_artist_fa
     album["rows"]("""update integration.discogs_releases set country = 'Sweden', labels = '[{"name": "Pier Records", "catno": "PR 7"}]',
                      formats = '[{"name": "CD", "descriptions": ["Album"]}]' where id = 7301 returning id""")
     album["rows"]("update library.local_album_discogs_lookups set signals = '{track_count,durations}' where album_key = 'info-album' returning album_key")
-    assert read()["discogs_release"] == {"id": 7301, "title": "Harbour Lights", "year": "2004", "country": "Sweden", "formats": ["CD, Album"],
+    assert read()["discogs_release"] == {"id": 7301, "title": "Harbour Lights", "year": "2004", "country": "Sweden", "formats": ["CD"],
                                          "labels": [{"name": "Pier Records", "catno": "PR 7"}], "matches_on": ["Number of tracks", "Track lengths"]}
     assert looked_up["revision"] != before["revision"]
 
@@ -162,10 +164,33 @@ def test_the_discogs_release_a_per_album_lookup_found_is_shown_and_the_artist_fa
     assert read()["discogs_release"]["id"] == 7302
 
 
+def test_the_discogs_release_the_owner_connected_is_stored_whole_and_the_last_one_given_is_told(album):
+    given = lambda: album["repository"].given_discogs_release(library_id=album["library_id"], album_key="info-album")
+    assert given() is None
+    pages = AlbumWebPageRepository({"ALBUM_HAVEN_APP_DATABASE_URL": album["setup_url"]}, connect=isolatedPostgres._connect)
+    files = {"tracks": [dict(track, id=at) for at, track in enumerate(LOCAL, 1)], "copies": [], "file_count": len(LOCAL), "artist": "Harbourline"}
+
+    def connect(number, at, **change):
+        release = {"release_id": number, "title": f"Harbour Lights {number}", "artists": [{"name": "Harbourline"}], "released": "2004", "year": "2004",
+                   "labels": [{"name": "Pier Records (2)", "catno": "PR 9"}], "formats": [{"name": "CD", "qty": 1}], "country": "Sweden",
+                   "tracks": [{"disc": 1, "title": track["title"], "length": track["duration_seconds"] * 1000} for track in LOCAL]}
+        page = check_web_page(f"https://www.discogs.com/release/{number}", files, read_page=None, read_discogs=lambda _number: (release, None))
+        pages.choose(library_id=album["library_id"], album_key="info-album", page=page, discogs_release=page.pop("discogs_release"),
+                     account_id=album["account"], now=at, request_ref="test", **change)
+
+    connect(7401, NOW)
+    assert given() == {"id": 7401, "title": "Harbour Lights 7401", "year": "2004", "country": "Sweden", "formats": ["CD"],
+                       "labels": [{"name": "Pier Records", "catno": "PR 9"}], "matches_on": []}
+    connect(7402, NOW + timedelta(minutes=1))
+    assert given()["id"] == 7402
+    connect(7402, NOW + timedelta(minutes=2), refused=True)
+    assert given()["id"] == 7401, "one taken off is no longer the owner's choice"
+
+
 def test_what_a_discogs_release_matches_on_is_only_what_was_compared():
     release = {"labels": [{"name": "Pier Records"}, {"name": None}], "formats": [{"name": "Vinyl", "qty": 2, "descriptions": ["LP", "Album"]}], "country": "Sweden"}
     facts = discogs_facts(release, ["durations", "track_count", "track_list", "year"])
-    assert facts == {"labels": [{"name": "Pier Records", "catno": None}], "formats": ["Vinyl, LP, Album"], "country": "Sweden",
+    assert facts == {"labels": [{"name": "Pier Records", "catno": None}], "formats": ["2 × Vinyl"], "country": "Sweden",
                      "matches_on": ["Track titles", "Number of tracks", "Track lengths", "Year"]}
     # The lengths proved the tracks, or one has another title: the titles are not said to agree.
     for apart in ("lengths_only", "renamed_track", "translated_titles"):

@@ -314,8 +314,9 @@ function albumTrackSectionKey(track) {
   return section && edition ? `${section}\u0000${edition}` : section;
 }
 
-// A sub-section's heading. Bonus tracks from another edition: the heading links that edition on MusicBrainz, as the
-// service's icon after it. A set on the album's Discogs release ("EXTRA - Discogs (<release title>)"): the Discogs
+// A sub-section's heading. Bonus tracks from another edition: the heading links that edition on MusicBrainz, or on
+// Discogs where only Discogs names it, as the service's icon after it. A set on the album's Discogs release
+// ("EXTRA - Discogs (<release title>)"): the Discogs
 // badge the album art shows, linking that release, stands in the heading for the word "Discogs".
 const ALBUM_TRACK_DISCOGS_SECTION = /^(EXTRA - )Discogs(.*)$/;
 function albumTrackSectionHeadingHtml(section, track) {
@@ -325,6 +326,10 @@ function albumTrackSectionHeadingHtml(section, track) {
     const badge = buildAlbumServiceLinkHtml({ provider: 'discogs',
       url: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` });
     return `${title(discogs[1])}${badge}${discogs[2].trim() ? title(discogs[2]) : ''}`;
+  }
+  if (track?.editionDiscogsReleaseId && !track.editionReleaseMbid && typeof ButtonComponent !== 'undefined') {
+    return title(section) + ButtonComponent.renderExternalServiceLink({ service: 'discogs', variant: 'icon',
+      subject: 'this edition', href: `https://www.discogs.com/release/${track.editionDiscogsReleaseId}` });
   }
   const edition = track?.editionReleaseMbid && typeof ButtonComponent !== 'undefined'
     ? ButtonComponent.renderExternalServiceLink({ service: 'musicbrainz', variant: 'icon', subject: 'this edition',
@@ -441,6 +446,19 @@ function buildAlbumTrackSectionsHtml(sections = []) {
       bodyHtml: section.bodyHtml, attributes: attributes(section.attributes), open: section.open !== false }))).join('')}</div></div>`;
 }
 
+// The table's own header: on its right, the Problematic Files "!" of the album itself (`albumProblem`: the labels the
+// list shows the album under, and one of its track paths, by which the list finds its entry). No header without one.
+function buildAlbumTrackTableHeaderHtml(config = {}) {
+  const reasons = (Array.isArray(config.albumProblem?.reasons) ? config.albumProblem.reasons : [])
+    .map((reason) => String(reason || '').trim()).filter(Boolean);
+  const trackPath = String(config.albumProblem?.trackPath || '').trim();
+  if (!reasons.length || !trackPath) return '';
+  return `<div class="album-track-table__header"><span class="album-track-table__header-actions">${buildTrackProblemLinkHtml({
+    trackPath, title: `${reasons.join(', ')}. Open this album in Problematic Files`,
+    ariaLabel: `Open this album in Problematic Files: ${reasons.join(', ')}`,
+  })}</span></div>`;
+}
+
 function buildAlbumTrackTableHtml(config = {}) {
   const groups = Array.isArray(config.groups) ? config.groups : [];
   const forceGroupLabels = Boolean(config.forceGroupLabels);
@@ -516,7 +534,7 @@ function buildAlbumTrackTableHtml(config = {}) {
     return `<section class="album-track-table__disc"${searchMatchAttribute}>${heading}${table}${summaryHtml}</section>${mainSummarySectionHtml}`;
   }).join('');
   const loading = groups.some((group) => group?.loadingRows);
-  return `<div class="album-track-table"${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}"><div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
+  return `<div class="album-track-table"${showPath ? ' data-track-path-column' : ''}${hasProblemColumn ? ' data-track-problem-column' : ''}${loading ? ' aria-busy="true"' : ''} data-playing-animation="${config.playingAnimation === false ? 'disabled' : 'enabled'}" data-density="${density}">${buildAlbumTrackTableHeaderHtml(config)}<div class="album-track-table__frame">${tableSections}${finalSummaryHtml}</div></div>`;
 }
 
 // Renders a track table into container without one long task: the first screen of rows paints at

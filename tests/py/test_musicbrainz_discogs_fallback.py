@@ -175,6 +175,20 @@ def test_a_release_only_discogs_has_keeps_its_discogs_ids_and_is_flagged_for_con
     assert outcome["remote_info_needed"] is True
 
 
+def test_an_artist_not_found_says_whether_discogs_has_the_name():
+    def answer(artists):
+        def discogs_get(path, _params):
+            return {"results": artists} if path == "/database/search" else {"releases": [], "pagination": {"pages": 1}}
+
+        outcome = resolve_with_discogs(_local(), discogs=DiscogsMetadataClient(discogs_get), musicbrainz=_MusicBrainz())
+        assert outcome["classification"] == "not_found"
+        return outcome["name_on_discogs"]
+
+    assert answer([]) is False
+    assert answer([{"id": 5, "title": "Somebody Else"}]) is False
+    assert answer([{"id": 5, "title": _local()["local_name"]}]) is True, "another artist of that name, perhaps"
+
+
 def test_a_local_album_can_be_one_disc_of_a_two_disc_discogs_release():
     # Keep Rockin' "Screaming Out Your Name": two CDs of 11 tracks, the local album is CD 1.
     [album] = _replayed("Keep Rockin'")["albums"]
@@ -233,6 +247,8 @@ def test_the_discogs_request_keeps_a_404_apart_from_an_outage(monkeypatch):
         DISCOGS_CONSUMER_KEY = "k"
         DISCOGS_CONSUMER_SECRET = "s"
 
-    for status, expected in ((200, {"name": "Sonda"}), (404, {module.NOT_FOUND: True}), (429, None), (503, None)):
+    for status, expected in ((200, {"name": "Sonda"}), (404, {module.NOT_FOUND: True}),
+                             (429, {module.RATE_LIMITED: True}), (503, None)):
+        monkeypatch.setattr(module, "_RESTS_UNTIL", [0.0])
         monkeypatch.setattr("urllib.request.urlopen", answer(status))
         assert module.discogs_get_json("/releases/1", {}, user_agent="Test", config=Config) == expected

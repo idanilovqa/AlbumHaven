@@ -27,7 +27,8 @@ from music_app.services import edits_queue_flat_order, edits_queue_states, foreg
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql
 from music_app.services.discogs_album_search import TRANSLATED_TITLES
-from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote, is_certain as discogs_is_certain
+from music_app.services.discogs_correction_source import (
+    SOURCE as DISCOGS, discogs_pairing, discogs_remote, discogs_year_proposals, is_certain as discogs_is_certain, known_facts)
 from music_app.services.album_bonus_joins import joined_disc_titles_sql
 from music_app.services.edits_queue_flat_order import FLAT_NAMES_SQL, FLAT_READY_SQL
 from music_app.services.edits_queue_states import QueueFilter
@@ -58,10 +59,10 @@ from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.loose_track_states import CHANGES as LOOSE_CHANGES, many_changes_sql, write_many
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, parse_track_pairing
 from music_app.services.musicbrainz_tag_exceptions import KEPT_SQL, excepted_fields
-from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
 from music_app.services.postgres_connections import pooled_connection
 from music_app.services.sound_lookups_postgres import SOUND_RELEASE_JOIN_SQL
 from music_app.services.runtime_shutdown import DaemonThreadPoolExecutor
+from music_app.services.one_file_levels_jobs import PROGRESS_LATERAL_SQL as MEASURING_PROGRESS_SQL
 from music_app.services.web_correction_source import SOURCE as WEB, WEB_RULES_VERSION, beside_a_page_in_order, held_back, lists_more, web_pairing, web_remote
 from music_app.services.web_page_claims import gives_order
 
@@ -125,11 +126,14 @@ _DECIDED_AS = DECISIONS | {"redo"}
 # 21: a small fix (SMALL_FIX_KINDS) applies on every match, and a mark of another script that only looks like the tag's
 # is no change; a match that is not certain shows its waiting values too, but for a name of something else and a moved
 # song (musicbrainz_waiting_values); musicbrainz_rules_refresh marks the albums with a waiting name, once per library.
+# A Discogs release follows the same rules, and its master's original year applies (Delivery 4; 0542 marks every
+# album compared with one).
 # 22: an album artist another artist's name replaces waits for approval, and its songs' same change with it (0967 marks
 # the albums where such a change applied by itself).
 # 23: letters of another script in a Latin word are the ones they look like, and a symbol for a plain word waits
 # (musicbrainz_rules_refresh marks the albums with such a change, once per library).
-COMPARE_RULES_VERSION = 23
+# 24: all of them together, for albums compared by only some.
+COMPARE_RULES_VERSION = 24
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
 # from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a
@@ -262,7 +266,14 @@ _MUSICBRAINZ_DECISION = f"""left join library.album_tag_sources tag_source
 # match found the release under titles of another language, so it proposes no title (``_under_own_titles``); read with
 # the id, in the order of ``discogs_release_id_sql``.
 _DISCOGS_RELEASE = f"""left join lateral (
-      select stored_release.id, stored_release.title, stored_release.tracks, stored_release.artists, matched_id.translated
+      select stored_release.id, stored_release.title, stored_release.tracks, stored_release.artists, stored_release.formats,
+             matched_id.translated,
+             -- The master's year only where MusicBrainz has neither release nor group for the album: the decision
+             -- joined above is none for a group without a year proposal, and for a malformed release.
+             case when not exists (select 1 from library.local_album_musicbrainz_releases known
+                                   where known.library_id = albums.library_id and known.album_key = albums.album_key
+                                     and known.state in ('release', 'release_group'))
+                  then masters.original_year end as original_year
       from (select matched.id, '{TRANSLATED_TITLES}' = any(matched.signals) as translated
             from (select 1 as rank, fallback.discogs_release_id as id, fallback.signals
                   from library.local_album_discogs_releases fallback
@@ -273,9 +284,11 @@ _DISCOGS_RELEASE = f"""left join lateral (
                   where lookup.library_id = albums.library_id and lookup.album_key = albums.album_key
                     and lookup.state = 'found') matched
             order by matched.rank limit 1) matched_id
-      cross join lateral (select release.id, release.title, release.tracks, release.artists
+      cross join lateral (select release.id, release.title, release.tracks, release.artists,
+                                 release.formats, release.master_id
                           from integration.discogs_releases release
                           where release.id = matched_id.id offset 0) stored_release
+      left join integration.discogs_master_years masters on masters.id = stored_release.master_id
       -- The album's one decision by its key, as a value: as an EXISTS test the planner may instead read every
       -- decision of the table once and look the album up in that.
       where (tag_source.source = 'discogs' and tag_source.reference = stored_release.id::text
@@ -367,10 +380,12 @@ _COMPARED = ("(decision.album_key is not null or discogs.id is not null or web.u
              " and exists (select 1 from library.local_tracks held where held.album_id = albums.id)")
 # Where an album is compared against its MusicBrainz release and a Discogs release also matched it (the artist
 # fallback's, else a per-album lookup's, as ``discogs_release_id_sql`` orders them): that release's tracks and how
-# the files pair with them, for a title it holds richer than MusicBrainz (G8); never one under titles of another
-# language. Two primary-key reads; 0404's triggers, 0455's on the pairing and 0548's on the titles mark these inputs.
+# the files pair with them, for a title it holds richer than MusicBrainz (G8), and what says which of the two knows
+# more, for a version word only one names; never one under titles of another language. Two primary-key reads; 0404's
+# triggers, 0455's on the pairing, 0543's on those facts and 0548's on the titles mark these inputs.
 _RICHER_DISCOGS = f"""left join lateral (
-      select matched.discogs_release_id, matched_release.tracks, matched.track_pairing
+      select matched.discogs_release_id, matched_release.tracks, matched.track_pairing, matched_release.released,
+             matched_release.country, matched_release.formats
       from (select 1 as rank, fallback.discogs_release_id, fallback.track_pairing, fallback.signals
             from library.local_album_discogs_releases fallback
             where fallback.library_id = albums.library_id and fallback.album_key = albums.album_key
@@ -710,7 +725,7 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              -- Null without a Discogs match paired to the files, so the signatures stored before it hold.
              case when jsonb_typeof(richer.track_pairing) = 'array' and jsonb_array_length(richer.track_pairing) > 0
                   then concat_ws(E'\\x1e', 'discogs-titles:' || richer.discogs_release_id, richer.tracks::text,
-                                 richer.track_pairing::text) end,
+                                 richer.track_pairing::text, richer.released, richer.country, richer.formats::text) end,
              -- Null when empty, so the signatures stored before them hold.
              'artist:' || {_ARTIST_MBID_SQL}, 'artist-names:' || {_ARTIST_NAMES_SQL}::text,
              case when decision.disc_position is not null and {_OTHER_DISCS_LOCAL_SQL} then 'other-discs' end,
@@ -770,6 +785,10 @@ _SIGNATURES_SQL = _active_library_cte() + f"""
              'pages-beside-order:' || beside_order.pages::text,
              -- Null unless the library owner chose the source, so other signatures hold.
              'tag-source:' || tag_source.source || ':' || tag_source.reference,
+             -- Null unless an album compared with Discogs or a web page has an edition, so other signatures hold.
+             case when discogs.id is not null or web.url is not null then 'edition:' || nullif(btrim(albums.metadata ->> 'edition'), '') end,
+             -- Null unless the album's Discogs master names a year, so other signatures hold.
+             'master-year:' || discogs.original_year || ':' || coalesce(albums.release_year::text, ''),
              -- Null unless a file holds several songs of the release, so other signatures hold. The words are part of
              -- the rules: such a file's rows for one song (its title, artist or number) go at its next comparison.
              'several-songs:' || {_SEVERAL_FILES_INPUT_SQL}::text,
@@ -844,16 +863,20 @@ _COMPARE_SQL = f"""
            albums.metadata ->> 'edition' as edition,
            {_ARTIST_MBID_SQL} as artist_mbid, {_ARTIST_NAMES_SQL} as artist_names,
            releases.title as release_title, {_RELEASE_GROUP_TITLE_SQL} as release_group_title,
-           releases.artist_credit, releases.media, decision.disc_position,
+           releases.artist_credit, releases.media, releases.release_date, releases.country as release_country,
+           albums.metadata ->> 'edition' as edition, decision.disc_position,
            decision.release_mbid::text, decision.match_quality, decision.track_pairing, decision.track_order_differs,
            decision.certainty_tier, 'closest_edition' = any(decision.uncertain_evidence) as closest_edition,
            discogs.id as discogs_release_id, discogs.title as discogs_title, discogs.tracks as discogs_tracks,
-           discogs.artists as discogs_artists, discogs.translated as discogs_translated,
+           discogs.artists as discogs_artists, discogs.formats as discogs_formats,
+           discogs.translated as discogs_translated, discogs.original_year as discogs_original_year, albums.release_year as tag_year,
            web.url as web_page_url, web.title as web_title, web.artist as web_artist, web.tracks as web_tracks,
            web.file_pairs, web.pairs_wait, web.decided_by, web.longer_pairs, web.beside_release as web_beside_release,
            web.artists_own as web_artists_own, web.chosen as web_chosen, web.other_artists as web_other_artists,
            beside_order.pages as pages_beside_order,
            richer.tracks as richer_discogs_tracks, richer.track_pairing as richer_discogs_pairing,
+           richer.released as richer_discogs_released, richer.country as richer_discogs_country,
+           richer.formats as richer_discogs_formats,
            {_OTHER_DISCS_LOCAL_SQL} as other_discs_local,
            discogs.id is not null and {_OTHER_DISCOGS_DISCS_LOCAL_SQL} as other_discogs_discs_local,
            case when discogs.id is not null then {_DISCOGS_DISC_SQL} end as discogs_disc_position,
@@ -963,7 +986,14 @@ _ALBUM_KEYS_SQL = _active_library_cte() + """
 # The "Remote info update needed" reasons the comparison finds in a release, each its own
 # flag row (0415); other owners' reasons are rows of their own, never touched here.
 _COMPARED_FLAG_REASONS = "('credit_repeats_artist', 'part_number_style')"
-# Stored results whose album is no longer compared (within the refreshed albums), and its flag.
+# Tells open pages (0189) the albums whose release found by sound left the Edits Queue: of the rows ``gone``, those
+# ``left``. It names no album, and costs no event, where none did.
+_TELL_SOUND_RELEASES_SQL = f"""
+    select library.note_change(gone.library_id, null, 'sound_releases', 'sound_release_album_keys', array_agg(gone.album_key))
+    from {{gone}} gone where gone.kind = '{SOUND_KIND}' {{left}} group by gone.library_id;
+"""
+# Stored results whose album is no longer compared (within the refreshed albums), its flag, and the rows without stored
+# results: those of an album ``pruned`` here, whose results this statement still sees, too.
 _PRUNE_SQL = _active_library_cte() + f"""
     , pruned as (
       delete from library.local_album_musicbrainz_corrections stored
@@ -979,28 +1009,22 @@ _PRUNE_SQL = _active_library_cte() + f"""
                         where albums.library_id = stored.library_id and albums.album_key = stored.album_key
                           and {_COMPARED})
       returning stored.library_id, stored.album_key
-    )
-    delete from library.musicbrainz_contribution_flags flags
-    using pruned
-    where flags.library_id = pruned.library_id and flags.album_key = pruned.album_key
-      and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason in {_COMPARED_FLAG_REASONS};
-"""
-# Tells open pages (0189) the albums whose release found by sound left the Edits Queue: of the rows ``gone``, those
-# ``left``. It names no album, and costs no event, where none did.
-_TELL_SOUND_RELEASES_SQL = f"""
-    select library.note_change(gone.library_id, null, 'sound_releases', 'sound_release_album_keys', array_agg(gone.album_key))
-    from {{gone}} gone where gone.kind = '{SOUND_KIND}' {{left}} group by gone.library_id;
-"""
-_PRUNE_ROWS_SQL = _active_library_cte() + """
-    , pruned as (
+    ), unflagged as (
+      delete from library.musicbrainz_contribution_flags flags
+      using pruned
+      where flags.library_id = pruned.library_id and flags.album_key = pruned.album_key
+        and flags.target_kind = 'album' and flags.source = 'automatic' and flags.reason in {_COMPARED_FLAG_REASONS}
+    ), rows_gone as (
       delete from library.local_album_musicbrainz_correction_rows correction
       using active_library
       where correction.library_id = active_library.library_id
         and correction.album_key = any(%(album_keys)s::text[])
-        and not exists (select 1 from library.local_album_musicbrainz_corrections stored
-                        where stored.library_id = correction.library_id and stored.album_key = correction.album_key)
+        and (not exists (select 1 from library.local_album_musicbrainz_corrections stored
+                         where stored.library_id = correction.library_id and stored.album_key = correction.album_key)
+             or exists (select 1 from pruned
+                        where pruned.library_id = correction.library_id and pruned.album_key = correction.album_key))
       returning correction.library_id, correction.album_key, correction.kind
-    )""" + _TELL_SOUND_RELEASES_SQL.format(gone="pruned", left="")
+    )""" + _TELL_SOUND_RELEASES_SQL.format(gone="rows_gone", left="")
 
 _STORE_SQL = f"""
     with incoming as (
@@ -2697,27 +2721,39 @@ _SYNC_SQL = _active_library_cte() + f"""
 """
 
 # Whether the library holds another edition of the given albums and of those they may be an edition of (0766), found
-# by key through the database's own rule. Returns the albums whose flag changed.
+# by key through the database's own rule. An album with none it may be an edition of has no other edition, and only an
+# album whose flag changes is met again. Returns those albums.
 _OTHER_EDITIONS_SQL = """
-    with scope as (
-      select unnest(%(album_ids)s::bigint[]) as id
-      union
-      select partner.id
+    with given as materialized (
+      select albums.id, albums.other_local_edition, partners.ids as partner_ids
       from library.local_albums albums
       left join library.local_album_musicbrainz_releases decision
         on decision.library_id = albums.library_id and decision.album_key = albums.album_key
        and decision.state = 'release'
-      cross join lateral library.local_album_edition_partners(
-        albums.library_id, albums.id, albums.artist_id, albums.title, decision.release_group_mbid) partner(id)
+      cross join lateral (
+        select array_agg(partner.id) as ids
+        from library.local_album_edition_partners(
+          albums.library_id, albums.id, albums.artist_id, albums.title, decision.release_group_mbid) partner(id)
+      ) partners
       where albums.id = any(%(album_ids)s::bigint[])
     ), judged as materialized (
-      select id, library.local_album_has_other_edition(id) as held from scope
+      select id, other_local_edition,
+             case when partner_ids is null then false else library.local_album_has_other_edition(id) end as held
+      from given
+      union all
+      select partner.id, partner.other_local_edition, library.local_album_has_other_edition(partner.id)
+      from (select distinct unnest(partner_ids) as id from given) found
+      cross join lateral (
+        select id, other_local_edition from library.local_albums where id = found.id offset 0
+      ) partner
+      where not exists (select 1 from given where given.id = found.id)
+    ), changing as materialized (
+      select id, held from judged where held is distinct from other_local_edition
     )
     update library.local_albums albums
-    set other_local_edition = judged.held
-    from judged
-    where albums.id = any(array(select id from scope)) and albums.id = judged.id
-      and albums.other_local_edition is distinct from judged.held
+    set other_local_edition = changing.held
+    from changing
+    where albums.id = any(array(select id from changing)) and albums.id = changing.id
     returning albums.album_key;
 """
 
@@ -2800,18 +2836,35 @@ def _json(value: object) -> object:
     return json.loads(value) if isinstance(value, str) else value
 
 
-def discogs_titles(tracks: list[Mapping[str, object]], pairing: list[Mapping[str, object]]) -> dict[tuple, str]:
-    """An album's Discogs titles by local place, for an album compared against MusicBrainz that a Discogs release
+def discogs_tracks(tracks: list[Mapping[str, object]],
+                   pairing: list[Mapping[str, object]]) -> dict[tuple, Mapping[str, object]]:
+    """An album's Discogs tracks by local place, for an album compared against MusicBrainz that a Discogs release
     also matched (G8): each paired local track's Discogs track, by its disc and place on that disc."""
-    placed: dict[tuple[int, int], str] = {}
+    placed: dict[tuple[int, int], Mapping[str, object]] = {}
     places: dict[int, int] = {}
     for track in tracks:
         disc = int(track.get("disc") or 1)
         places[disc] = places.get(disc, 0) + 1
-        placed[(disc, places[disc])] = str(track.get("title") or "")
-    return {(int(entry.get("disc_number") or 1), int(entry["track_number"])): title
+        placed[(disc, places[disc])] = track
+    return {(int(entry.get("disc_number") or 1), int(entry["track_number"])): track
             for entry in pairing if entry.get("track_number") is not None and entry.get("release_position") is not None
-            and (title := placed.get((int(entry.get("release_disc") or 1), int(entry["release_position"]))))}
+            and (track := placed.get((int(entry.get("release_disc") or 1), int(entry["release_position"]))))
+            and track.get("title")}
+
+
+def _discogs_beside(row: Mapping[str, object]) -> dict[str, object]:
+    """What an album's Discogs release adds to its MusicBrainz one: its titles by local place and, where it knows more
+    of the release (``known_facts``), its tracks, whose version words then decide."""
+    tracks = _json(row.get("richer_discogs_tracks")) or []
+    placed = discogs_tracks(tracks, _json(row.get("richer_discogs_pairing")) or [])
+    media = _json(row.get("media")) or []
+    more = placed and known_facts(
+        tracks, released=row.get("richer_discogs_released"), country=row.get("richer_discogs_country"),
+        formats=_json(row.get("richer_discogs_formats")) or []) > known_facts(
+        [track for medium in media for track in medium.get("tracks") or []], released=row.get("release_date"),
+        country=row.get("release_country"), formats=[medium.get("format") for medium in media])
+    return {"discogs_titles": {place: str(track["title"]) for place, track in placed.items()},
+            **({"richer_discogs": placed, "richer_discogs_tracks": tracks} if more else {})}
 
 
 def _under_own_titles(remote: Mapping[str, object], tracks: list[Mapping[str, object]],
@@ -2878,12 +2931,13 @@ def _compare_tags(row: Mapping[str, object], exceptions: Mapping[tuple, str] | N
         disc, paired = row.get("discogs_disc_position"), _json(row.get("discogs_track_pairing")) or []
         if row.get("discogs_translated"):
             remote = _under_own_titles(remote, _json(row.get("tracks")) or [], paired)
-        # A release group's original year still holds (the matcher's own year proposal).
+        # A release group's original year still holds (the matcher's own year proposal); without one, the master's.
+        years = [proposal for proposal in _json(row.get("proposals")) or [] if proposal.get("field") == "year"]
+        masters = discogs_year_proposals({**row, "discogs_formats": _json(row.get("discogs_formats"))})
         local = {"pairing": discogs_pairing(_json(row.get("tracks")) or [], remote["media"]),
-                 "group_known": row.get("state") == "release_group",
-                 "other_discs_local": bool(row.get("other_discogs_discs_local")),
-                 "proposals": [proposal for proposal in _json(row.get("proposals")) or []
-                               if proposal.get("field") == "year"]}
+                 "proposals": years or masters,
+                 "group_known": row.get("state") == "release_group" or bool(masters),
+                 "other_discs_local": bool(row.get("other_discogs_discs_local"))}
         if disc and paired:
             # One disc of a larger release, a box set say: compared with that disc by the pairing its lookup stored. The
             # box set's title and artist are not certainly the disc's, so the album's own fields wait for approval.
@@ -2917,8 +2971,7 @@ def _compare_tags(row: Mapping[str, object], exceptions: Mapping[tuple, str] | N
                  if row.get("state") == "release" and row.get("certainty_tier") == "cautious" else None,
                  "pairing_entries": [*(_json(row.get("track_pairing")) or []),
                                      *(entry for disc in discs for entry in disc.get("pairing") or [])],
-                 "discogs_titles": discogs_titles(_json(row.get("richer_discogs_tracks")) or [],
-                                                  _json(row.get("richer_discogs_pairing")) or []),
+                 **_discogs_beside(row),
                  "proposals": _json(row.get("proposals")) or [], "bonus_discs": _json(row.get("bonus_discs")) or [],
                  "bonus_disc_waiting": bool(row.get("bonus_disc_waiting")),
                  "beside_main_album": bool(row.get("beside_main_album"))}
@@ -2947,7 +3000,7 @@ def _compare_tags(row: Mapping[str, object], exceptions: Mapping[tuple, str] | N
         # Nor a title of the files' own words, tidied or read from a file's name: the source knows none of them. Titles
         # that agree by ``_under_own_titles`` alone prove no perfect match: another artist waits for approval.
         compared["rows"] = [{**change, "mode": "review"} if change["kind"] in PERFECT_MATCH_AUTO_KINDS else change
-                            for change in compared["rows"] if change["field"] not in ("album", "title")]
+                            for change in compared["rows"] if change["field"] not in ("album", "edition", "title")]
     reasons = ["credit_repeats_artist"] if release["credit_repeats_artist"] else []
     if row.get("discogs_release_id") is None and numbers_parts_bare(remote["media"]):
         reasons.append("part_number_style")
@@ -3070,9 +3123,13 @@ class MusicBrainzCorrectionsPostgresRepository:
 
     def _store_derived(self, connection: Any, album_keys: list[str]) -> tuple[str, ...]:
         """Store the given albums' groups, totals and corrected values. Returns the albums whose
-        corrected values changed."""
+        corrected values changed; their Discogs comparison follows them."""
+        from music_app.services.discogs_album_editions_postgres import follow_corrected_values
+
         recount_albums(connection, album_keys)
-        return self._store_shown(connection, album_keys)
+        changed = self._store_shown(connection, album_keys)
+        follow_corrected_values(connection, changed)
+        return changed
 
     @staticmethod
     def _store_shown(connection: Any, album_keys: list[str]) -> tuple[str, ...]:
@@ -3755,7 +3812,6 @@ class MusicBrainzCorrectionsPostgresRepository:
             # connection keeps the plan it makes of each. A batch's are planned for its own albums.
             connection.execute("set local plan_cache_mode = force_generic_plan")
         connection.execute(_PRUNE_SQL, {"album_keys": keys})
-        connection.execute(_PRUNE_ROWS_SQL, {"album_keys": keys})
         changed = {row["album_id"]: row for row in map(_row_mapping, connection.execute(
             _SIGNATURES_SQL, scope).fetchall()) if row["signature"] != row.get("stored_signature")}
         compared_albums = connection.execute(

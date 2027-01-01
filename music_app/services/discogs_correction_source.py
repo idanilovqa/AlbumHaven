@@ -77,3 +77,22 @@ def is_certain(tracks: list[Mapping[str, object]], release_tracks: object) -> bo
         return False
     album = {"tracks": tracks, "media": media, "pairing": pairing}
     return perfect_match(album, pairing["match_quality"], paired_tracks(album))
+
+
+def known_facts(tracks: list[Mapping[str, object]], *, released: object, country: object, formats: list[object]) -> int:
+    """How much a source knows of a release, of the four facts the app keeps from both MusicBrainz and Discogs: every
+    track's length, a release date, a country and a format. Labels, catalogue numbers and credits do not count: they
+    are kept from Discogs alone, which would then always know more."""
+    return sum(map(bool, (tracks and all(track.get("length") for track in tracks), released, country, any(formats))))
+
+
+def discogs_year_proposals(row: Mapping[str, object]) -> list[dict[str, object]]:
+    """The original year of an album MusicBrainz knows nothing of: its Discogs master's, never the release's own, which
+    can be a reissue's. A compilation came out later than its songs, so its year is none, as in MusicBrainz."""
+    year, tagged = str(row.get("discogs_original_year") or ""), str(row.get("tag_year") or "")
+    collects = any("Compilation" in (item.get("descriptions") or []) for item in row.get("discogs_formats") or []
+                   if isinstance(item, Mapping))
+    if not year or year == tagged or collects or row.get("state") in ("release", "release_group"):
+        return []
+    return [{"field": "year", "disc_number": 0, "track_number": 0, "current_value": tagged, "proposed_value": year,
+             "kind": "original_year", "extra": False}]

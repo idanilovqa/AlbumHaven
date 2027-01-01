@@ -2187,6 +2187,30 @@ def test_0286_marks_and_the_refresh_withdraw_what_rules_4_no_longer_propose_and_
 
 
 
+def test_an_album_that_lost_its_match_loses_its_stored_results_rows_and_flag_in_one_refresh(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    held = ("select (select count(*) from library.local_album_musicbrainz_corrections where album_key = %(key)s) as results,"
+            " (select count(*) from library.local_album_musicbrainz_correction_rows where album_key = %(key)s) as rows,"
+            " (select count(*) from library.musicbrainz_contribution_flags where album_key = %(key)s) as flags")
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source,"
+                           " reason, created_at, updated_at) select library_id, 'album', album_key, 'automatic',"
+                           " 'part_number_style', now(), now() from library.local_albums where album_key = 'rel-cedar'")
+        before = connection.execute(held, {"key": "rel-cedar"}).fetchone()
+        other = connection.execute(held, {"key": "rel-harbor"}).fetchone()
+        assert before["results"] == 1 and before["rows"] and before["flags"] == 1 and other["rows"]
+        connection.execute("delete from library.local_album_musicbrainz_releases where album_key = 'rel-cedar'")
+        ids = [row["id"] for row in connection.execute(
+            "select id from library.local_albums where album_key in ('rel-cedar', 'rel-harbor')").fetchall()]
+
+    repository.refresh(album_ids=ids, observed_at=NOW)
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        assert connection.execute(held, {"key": "rel-cedar"}).fetchone() == {"results": 0, "rows": 0, "flags": 0}
+        assert connection.execute(held, {"key": "rel-harbor"}).fetchone() == other, "a matched album keeps its own"
+
+
 def test_a_credit_repeating_its_artist_is_read_once_flagged_for_a_remote_update_and_unflagged_once_fixed(monkeypatch):
     # The release and its tracks credit one artist twice, joined by " > ": MusicBrainz's data error.
     # Nothing is proposed from it, and 0413 marks the album to be compared again.

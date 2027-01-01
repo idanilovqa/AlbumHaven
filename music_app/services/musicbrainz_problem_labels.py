@@ -6,7 +6,8 @@ CD"), "Data Correction Needed" (an album in the stored "needed" correction group
 unlinked from MusicBrainz, with its suggested releases, until a match is picked) and "MBID:
 Artist undecided" (a split name's album with suggested artists, with its candidates) are read here for the albums
 one index batch evaluates, and written into their items: a page reads them with its items and adds no statement. A
-flagged album with no other problem is listed by its labels alone. 0393's, 0424's, 0425's, 0430's and 0434's
+flagged album with no other problem is listed by its labels alone. "Discogs: Missing the album" and "Discogs: Missing
+the edition" (discogs_lacks) are read and marked the same way (0537). 0393's, 0424's, 0425's, 0430's and 0434's
 triggers mark an album whenever one of these inputs changes. Only the library owner sees them: ``owner_view`` takes them out of
 an item for anyone else, and ``PAGE_OWNER_FILTER`` keeps the label-only items off their pages.
 """
@@ -15,6 +16,13 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
+from music_app.services.discogs_lacks import (
+    DISCOGS_LACKS_SQL,
+    LACKS_ALBUM_LABEL,
+    LACKS_EDITION_LABEL,
+    lacks_detail,
+    shown_lacks,
+)
 from music_app.services.album_page_requests_postgres import LINK_SQL, album_link
 from music_app.services.album_research_note import research_note
 from music_app.services.album_research_postgres import SHOWN_PAGE_SQL
@@ -77,14 +85,15 @@ LABELS = frozenset({MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, EXTRA_LOCAL_TRACKS_LABEL,
                     MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
                     ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
-                    BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL, MATCH_NOT_CONFIRMED_LABEL})
+                    BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL, LACKS_ALBUM_LABEL, LACKS_EDITION_LABEL,
+                    MATCH_NOT_CONFIRMED_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
                  "musicbrainz_artist_undecided", "musicbrainz_unlinked", "musicbrainz_edition_gaps",
                  "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
                  "musicbrainz_one_file", "musicbrainz_edition_missing", "musicbrainz_edition_parts",
-                 "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions", "musicbrainz_research",
+                 "musicbrainz_bonus_disc_of", "musicbrainz_rare_suggestions", "discogs_lacks", "musicbrainz_research",
                  "musicbrainz_web_facts", "musicbrainz_web_match", "musicbrainz_link")
 # Whether a persisted index item (``item``) carries a label or a label's field, as ``label_item`` wrote them.
 ITEM_LABELLED_SQL = """(item ?| %(musicbrainz_label_fields)s::text[]
@@ -568,6 +577,9 @@ _ALBUM_LABELS_ROW_SQL = f"""
                where flags.library_id = albums.library_id and flags.album_key = albums.album_key
                  and flags.target_kind = 'album' and flags.source = 'automatic'
                  and flags.reason in ({_LABEL_REASONS})
+                 -- What Discogs lacks is one label: a flag about its information never stands beside it.
+                 and not (discogs_lacks.missing is not null
+                          and flags.reason in ('missing_from_discogs', 'discogs_lacks_web_facts'))
                union
                select %(extra)s::text, 1
                from library.local_album_musicbrainz_leftovers leftovers
@@ -599,6 +611,10 @@ _ALBUM_LABELS_ROW_SQL = f"""
                select %(not_found)s::text, 0 where edition_missing.album_known is false
                  and undecided.evidence is null and unlinked.suggestions is null
                union
+               select case discogs_lacks.missing when 'album' then %(lacks_album)s::text
+                                                 else %(lacks_edition)s::text end, 2
+               where discogs_lacks.missing is not null
+               union
                select %(edition_part)s::text, 1 where edition_parts.others is not null
                union
                select %(not_found)s::text, 1 where research.verdict = 'not_found'
@@ -622,6 +638,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
            one_file.total_seconds as one_file_total_seconds,
            edition_missing.source as edition_missing_source,
            edition_missing.discogs_release_id as edition_missing_discogs_release_id,
+           discogs_lacks.missing as discogs_missing, discogs_lacks.searched as discogs_searched,
+           discogs_lacks.proposed as discogs_proposed,
            edition_parts.disc_number as edition_part_disc, edition_parts.total_discs as edition_part_total_discs,
            edition_parts.others as edition_part_others, rare.suggestions as rare_suggestions,
            research.answer as research_answer, web_facts.facts as web_facts,
@@ -662,6 +680,7 @@ _ALBUM_LABELS_ROW_SQL = f"""
     left join lateral ({_ONE_FILE_SQL}) one_file on true
     left join lateral ({_EDITION_MISSING_SQL}) edition_missing on true
     left join lateral ({_EDITION_PARTS_SQL}) edition_parts on true
+    left join lateral ({DISCOGS_LACKS_SQL}) discogs_lacks on true
     left join lateral ({_RESEARCH_SQL}) research on true
     left join lateral ({_WEB_FACTS_SQL}) web_facts on true
     left join lateral ({_WEB_MATCH_SQL}) web_match on true
@@ -695,6 +714,7 @@ LABELLED_ALBUM_IDS_SQL = f"""
       or exists ({_EDITION_MISSING_SQL})
       or exists ({_EDITION_PARTS_SQL})
       or exists ({_LENGTHS_DIFFER_SQL})
+      or exists ({DISCOGS_LACKS_SQL})
       or exists ({_RESEARCH_SQL})
       or exists ({_WEB_MATCH_SQL}))
 """
@@ -716,6 +736,7 @@ LABEL_PARAMETERS = {"not_found": MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, "extra": EXT
                     "combine": TRACKS_NEED_COMBINING_LABEL, "rare": RARE_EDITION_LABEL, "one_file": ONE_FILE_LABEL,
                     "edition_missing": EDITION_MISSING_LABEL, "edition_part": EDITION_PART_LABEL,
                     "bonus_disc": BONUS_DISC_LABEL, "lengths_differ": LENGTHS_DIFFER_LABEL,
+                    "lacks_album": LACKS_ALBUM_LABEL, "lacks_edition": LACKS_EDITION_LABEL,
                     "match_not_confirmed": MATCH_NOT_CONFIRMED_LABEL}
 
 
@@ -864,6 +885,9 @@ def edition_details(album: Mapping[str, object]) -> dict[str, object]:
         release = album.get("edition_missing_discogs_release_id")
         details["musicbrainz_edition_missing"] = {
             "source": source, "discogs_url": f"https://www.discogs.com/release/{release}" if release else None}
+    if missing := album.get("discogs_missing"):
+        details["discogs_lacks"] = lacks_detail(str(album["album_key"]), missing, album.get("discogs_searched") or {},
+                                                proposed=bool(album.get("discogs_proposed")))
     if others := album.get("edition_part_others"):
         details["musicbrainz_edition_parts"] = {"disc_number": album.get("edition_part_disc"),
                                                  "total_discs": album.get("edition_part_total_discs"),
@@ -959,7 +983,10 @@ def labelled_items(items: list[tuple[int | None, dict[str, object]]], albums: Ma
 
 def current_names(item: dict[str, object]) -> dict[str, object]:
     """A stored item with its retired reasons under their present names. "MBID: Album not found" stands alone: an item
-    stored with the edition label beside it loses that one; "Files missing" has no label at all beside it."""
+    stored with the edition label beside it loses that one; "Files missing" has no label at all beside it. Of the Discogs
+    releases stored as suggestions those that still may be one are left (``shown_lacks``)."""
+    if lacks := item.get("discogs_lacks"):
+        item = {**item, "discogs_lacks": shown_lacks(lacks)}
     reasons = item.get("problem_reasons") or ()
     if not any(reason in RETIRED_REASONS for reason in reasons):
         return item

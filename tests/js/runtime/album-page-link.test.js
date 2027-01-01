@@ -72,10 +72,15 @@ function open(link, { answers = {}, item = {}, allows = () => true } = {}) {
   };
   context.renderProblematicFiles();
   const settled = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
-  const nodes = { '[data-musicbrainz-info-action]': { innerHTML: '' }, '[data-album-link-connect]': { setAttribute() {} } };
-  const panel = { querySelector: (selector) => nodes[selector] };
+  // The nodes of each of the panel's three fields, and the field itself.
+  const fields = Object.fromEntries(['musicbrainz-album', 'discogs-release', 'web-page'].map((kind) => {
+    const field = { '[data-detail-link-open]': { innerHTML: '' }, '[data-detail-link-connect]': { setAttribute() {}, closest: () => field },
+      '[data-detail-link-helper]': { textContent: '', classList: { toggle() {} } }, querySelector: (selector) => field[selector], getAttribute: () => kind };
+    return [kind, field];
+  }));
+  const panel = {};
   return {
-    album, requests, toasts, timers, page, context, settled, nodes, dialogs, held,
+    album, requests, toasts, timers, page, context, settled, fields, dialogs, held,
     // The open form dialog with its fields filled: whether Apply is free and what is said, and ``apply`` presses it.
     form: (values = {}) => {
       const { options, resolve } = dialogs.at(-1);
@@ -90,8 +95,17 @@ function open(link, { answers = {}, item = {}, allows = () => true } = {}) {
         close: async () => { resolve(null); await settled(); } };
     },
     shown: () => text(page.html),
-    type: (value) => context.handleMusicBrainzArtistProblemEvent({ type: 'input', target: { value, closest: () => panel, matches: (selector) => selector === '[data-album-link-value]' } }),
-    press: async (name, index = 0) => {
+    // ``kind``: the field written in, by default the one the value is for.
+    type: (value, kind = value === RELEASE || value.includes('musicbrainz.org') ? 'musicbrainz-album' : 'web-page') => context.handleMusicBrainzArtistProblemEvent({ type: 'input',
+      target: { value, closest: (selector) => (selector === '[data-album-link]' ? panel : fields[kind]), matches: (selector) => selector === '[data-album-link-value]' } }),
+    connect: async (kind = 'web-page') => {
+      const button = fields[kind]['[data-detail-link-connect]'];
+      const handled = context.handleMusicBrainzArtistProblemEvent({ type: 'click', preventDefault() {},
+        target: { closest: (selector) => (selector === '[data-album-link]' ? panel : selector === '[data-detail-link-connect]' ? button : null) } });
+      await settled();
+      return handled;
+    },
+    press: async (name, index = name === 'album-link-confirm' ? 'web-page' : 0) => {
       const handled = context.handleMusicBrainzArtistProblemEvent({ type: 'click', preventDefault() {},
         target: { closest: (selector) => (selector === '[data-album-link]' ? panel : selector === `[data-${name}]` ? { dataset: { [camel(name)]: String(index) } } : null) } });
       await settled();
@@ -101,39 +115,60 @@ function open(link, { answers = {}, item = {}, allows = () => true } = {}) {
   };
 }
 
-test('the field stands in the panel of every album, under its connected resources', () => {
+test('the three fields stand in the panel of every album, under its connected resources, each under its badge', () => {
   const panel = open(NONE);
-  assert.match(panel.page.html, /class="search-field-control ui-input-action">\s*<input id="problematic-album-link" type="search"/);
-  assert.match(panel.page.html, /placeholder="Paste release group or release URL or MBID, or a web page"/);
-  assert.match(panel.shown(), /MusicBrainz release group or release URL or MBID, or a web page .*Connect .*Where the app finds no track list on a page, Claude reads it\./);
-  assert.match(panel.page.html, /<button[^>]*disabled[^>]*data-album-link-connect|<button[^>]*data-album-link-connect[^>]*disabled/);
-  assert.match(panel.shown(), /^Connected Resources No connected resources yet\. MusicBrainz release group/);
-  assert.match(panel.shown(), /Connect Paste raw info/);
+  assert.match(panel.shown(), /^Connected Resources No connected resources yet\. MusicBrainz release group or release Connect Discogs release Connect Another web page Connect Paste raw info Where the app finds no track list on a page, Claude reads it\./);
+  assert.match(panel.page.html, /class="search-field-control ui-input-action">\s*<input id="problematic-album-musicbrainz-album" type="search"/);
+  assert.deepEqual([...panel.page.html.matchAll(/__name"><span class="ui-external-link--(\w+)"/g)].map(([, service]) => service), ['musicbrainz', 'discogs', 'website']);
+  assert.equal(panel.page.html.match(/<button[^>]*(disabled[^>]*data-detail-link-connect|data-detail-link-connect[^>]*disabled)/g).length, 3);
   assert.match(open(undefined).shown(), /^Connected Resources No connected resources yet\./, 'an album with a certain match too');
   assert.doesNotMatch(open(NONE, { item: { musicbrainz_album_key: '' } }).page.html, /data-album-link/);
   assert.equal(panel.requests.length, 0);
 });
 
-test('a pasted web address has the button that opens it at the right of the field', async () => {
+test('a pasted address has the badge that opens it at the right of its field', () => {
   const panel = open(NONE);
-  const opened = [];
-  panel.context.open = (...args) => opened.push(args);
+  const badge = (kind) => panel.fields[kind]['[data-detail-link-open]'].innerHTML;
   panel.type(URL_GIVEN);
-  assert.match(panel.nodes['[data-musicbrainz-info-action]'].innerHTML, /aria-label="Open entered page"[^>]*data-album-link-open|data-album-link-open[^>]*aria-label="Open entered page"/);
-  await panel.press('album-link-open');
-  assert.deepEqual(opened, [[URL_GIVEN, '_blank', 'noopener,noreferrer']]);
+  assert.match(badge('web-page'), new RegExp(`^<a class="ui-external-link ui-external-link--website[^>]*href="${URL_GIVEN}" target="_blank"`));
   panel.type(`https://musicbrainz.org/release/${RELEASE}`);
-  assert.match(panel.nodes['[data-musicbrainz-info-action]'].innerHTML, /Open entered release on MusicBrainz/);
+  assert.match(badge('musicbrainz-album'), new RegExp(`^<a class="ui-external-link ui-external-link--musicbrainz[^>]*href="https://musicbrainz.org/release/${RELEASE}"`));
   assert.equal(panel.requests.length, 0);
+});
+
+test('a link of another service is refused where it was pasted, and what stands in the other fields stays', () => {
+  const panel = open(NONE);
+  panel.type(URL_GIVEN);
+  panel.type('https://www.discogs.com/release/4411', 'musicbrainz-album');
+  assert.equal(panel.fields['musicbrainz-album']['[data-detail-link-helper]'].textContent, 'This is a Discogs link. Paste it in the Discogs field.');
+  assert.equal(panel.fields['musicbrainz-album']['[data-detail-link-connect]'].disabled, true);
+  panel.context.renderProblematicFiles();
+  assert.match(panel.page.html, /id="problematic-album-musicbrainz-album"[^>]* value="https:\/\/www\.discogs\.com\/release\/4411"/);
+  assert.match(panel.page.html, /id="problematic-album-web-page"[^>]* value="https:\/\/lanterns\.example\/amber"/);
+  assert.match(panel.shown(), /This is a Discogs link\. Paste it in the Discogs field\./);
+});
+
+test('a Discogs release is connected from its own field, and one that does not exist cannot be kept as a link', async () => {
+  const url = 'https://www.discogs.com/release/4411';
+  const panel = open(NONE, { answers: { [`PUT ${PAGE}`]: { status: 'saved' }, [`GET ${PAGE}`]: { ...NONE, resources: [resource({ url, reference: url, site: 'Discogs' })] } } });
+  panel.type(`${url}-Amber-Cedar`, 'discogs-release');
+  await panel.connect('discogs-release');
+  assert.deepEqual(panel.requests[0], [`PUT ${PAGE}`, { album_key: 'k1', url }]);
+  assert.match(panel.shown(), /Amber Cedar Discogs Added by you/);
+
+  const gone = open(NONE, { answers: { [`PUT ${PAGE}`]: new Error('Discogs has no such release.') } });
+  gone.type(url, 'discogs-release');
+  await gone.connect('discogs-release');
+  assert.match(gone.shown(), /Discogs release Connect Discogs has no such release\. Another web page/);
+  assert.doesNotMatch(gone.shown(), /Keep as a link/);
 });
 
 test('typing changes the field alone, and Connect takes a page or a release only', () => {
   const panel = open(NONE);
   const renders = panel.page.renders;
-  const connect = panel.nodes['[data-album-link-connect]'];
-  for (const [value, off] of [['lanterns', true], [URL_GIVEN, false], [RELEASE, false], ['', true], ['file:///c', true]]) {
-    assert.equal(panel.type(value), true);
-    assert.equal(connect.disabled, off, value);
+  for (const [value, off, kind] of [['lanterns', true], [URL_GIVEN, false], [RELEASE, false, 'musicbrainz-album'], ['', true], ['file:///c', true]]) {
+    assert.equal(panel.type(value, kind), true);
+    assert.equal(panel.fields[kind || 'web-page']['[data-detail-link-connect]'].disabled, off, value);
   }
   assert.equal(panel.page.renders, renders);
   assert.equal(panel.requests.length, 0);
@@ -144,7 +179,7 @@ test('a page our own reader connects shows its link with the button that takes i
   const panel = open(NONE, { item: { musicbrainz_research: note }, answers: { [`PUT ${PAGE}`]: { status: 'saved' }, [`GET ${PAGE}`]: [CONNECTED, NONE] } });
   assert.match(panel.shown(), /Two songs are missing/);
   panel.type(URL_GIVEN);
-  const pressed = panel.press('album-link-connect');
+  const pressed = panel.connect();
   assert.match(panel.shown(), /Reading the page…/);
   assert.match(panel.page.html, /aria-busy="true"/);
   assert.equal(await pressed, true);
@@ -164,7 +199,7 @@ test('fewer than half of the songs are shown with what fits, and connect only on
   const few = { ...NONE, state: 'few_fit', url: URL_GIVEN, site: 'lanterns.example', fit: FIT };
   const panel = open(NONE, { answers: { [`PUT ${PAGE}`]: { status: 'few_fit', fit: FIT }, [`GET ${PAGE}`]: [few, CONNECTED] } });
   panel.type(URL_GIVEN);
-  await panel.press('album-link-connect');
+  await panel.connect();
   assert.match(panel.shown(), /Fewer than half of this album's songs are on this page\./);
   assert.match(panel.shown(), /Your page Evidence Actions Amber Cedar The Lantern Choir · lanterns\.example · .*3 titles not on it .*Evidence 1 of 4 lengths .*Connect anyway/);
   await panel.press('album-link-confirm');
@@ -201,7 +236,7 @@ test('another address can be given while Claude reads, and stays when the answer
   const panel = open(asking, { answers: { [`GET ${PAGE}`]: { ...asking, state: 'failed', message: 'No list.' } } });
   assert.doesNotMatch(panel.page.html, /<input[^>]* disabled/);
   panel.type('https://lanterns.example/other');
-  assert.equal(panel.nodes['[data-album-link-connect]'].disabled, false);
+  assert.equal(panel.fields['web-page']['[data-detail-link-connect]'].disabled, false);
   await panel.tick();
   assert.match(panel.page.html, /value="https:\/\/lanterns\.example\/other"/);
   assert.doesNotMatch(panel.shown(), /No list/);
@@ -223,16 +258,16 @@ test('a release goes the way MusicBrainz Info goes, and one with other tracks is
   const verified = { status: 'ok', tracklist: { agrees: false, local_count: 4, remote_count: 9 }, artist_line: { case: 'belongs' } };
   const panel = open(NONE, { answers: { [`POST ${IDENTITY}/verify`]: verified, [`GET ${IDENTITY}`]: { revision: 'r1' }, [`PUT ${IDENTITY}`]: { status: 'saved' } } });
   panel.type(RELEASE);
-  await panel.press('album-link-connect');
+  await panel.connect('musicbrainz-album');
   assert.match(panel.shown(), /This album has 4 tracks; the release lists 9\. Connect anyway/);
   assert.equal(panel.requests.length, 1);
-  await panel.press('album-link-confirm');
+  await panel.press('album-link-confirm', 'musicbrainz-album');
   assert.deepEqual(panel.requests.at(-1), [`PUT ${IDENTITY}`, { album_key: 'k1', revision: 'r1', reference: RELEASE }]);
   assert.match(panel.toasts[0][1], /Connected to this MusicBrainz release/);
 
   const unknown = open(NONE, { answers: { [`POST ${IDENTITY}/verify`]: { status: 'not_found' } } });
   unknown.type(RELEASE);
-  await unknown.press('album-link-connect');
+  await unknown.connect('musicbrainz-album');
   assert.match(unknown.shown(), /MusicBrainz has no release group or release with that ID\./);
   assert.doesNotMatch(unknown.shown(), /Keep as a link/);
 });
@@ -240,7 +275,7 @@ test('a release goes the way MusicBrainz Info goes, and one with other tracks is
 test('a refused request says why and leaves the field usable', async () => {
   const panel = open(NONE, { answers: { [`PUT ${PAGE}`]: new Error('That is not the address of a web page.') } });
   panel.type(URL_GIVEN);
-  await panel.press('album-link-connect');
+  await panel.connect();
   assert.match(panel.shown(), /That is not the address of a web page\./);
   assert.doesNotMatch(panel.page.html, /aria-busy/);
 });

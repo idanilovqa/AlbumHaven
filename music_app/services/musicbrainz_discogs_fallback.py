@@ -55,7 +55,7 @@ _MAX_BARCODES = 6
 _MAX_NAME_SEARCHES = 4
 _CERTAIN = frozenset({"track_list", "track_count"})
 # What a release keeps besides its tracks and credits (0405).
-_DETAILS = ("extraartists", "genres", "styles", "labels", "country", "formats", "released")
+_DETAILS = ("extraartists", "genres", "styles", "labels", "country", "formats", "released", "images")
 
 
 class _Budget:
@@ -105,6 +105,12 @@ def _agreement(local_title: str, remote_title: str, names: tuple[str, ...]) -> s
     return None
 
 
+def release_title_agreement(local_title: object, remote_title: object, names: tuple[str, ...]) -> str | None:
+    """How a Discogs title agrees with an album's: either side of "original = translation", and
+    abbreviations spelt out. None when it does not."""
+    return _agreement(str(local_title or ""), str(remote_title or ""), names)
+
+
 # Quote marks the tags use for an apostrophe, and the punctuation a free-text search reads as noise.
 _APOSTROPHES = re.compile(r"[`´‘’ʼ′]")
 _SEARCH_NOISE = re.compile(r"[^\w\s']+")
@@ -141,6 +147,7 @@ def _resolve(context, discogs, musicbrainz, budget) -> dict[str, object]:
             best = (candidate, found)
     if best is None:
         return {"classification": "not_found", "albums": [], "musicbrainz_hints": [], "remote_info_needed": True,
+                "name_on_discogs": bool(named),
                 "evidence_summary": "Neither MusicBrainz nor Discogs has an artist with these albums."}
     candidate, matched = best
     detail = _call(budget, discogs.artist, candidate["id"])
@@ -274,6 +281,11 @@ def _credits(artist_name: str, release: dict[str, object]) -> bool:
     return credit_names_artist(artist_name, [
         {"name": part.get("name"), "artist_name": part.get("anv"), "join_phrase": part.get("join") or " & "}
         for part in release.get("artists") or []])
+
+
+def release_credits_artist(names: tuple[str, ...], release: dict[str, object]) -> bool:
+    """Whether a release's credit names the artist by any of ``names``."""
+    return any(_credits(name, release) for name in names)
 
 
 def _media(tracks: list[dict[str, object]]) -> dict[int, list[dict[str, object]]]:

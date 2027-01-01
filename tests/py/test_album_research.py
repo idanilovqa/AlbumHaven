@@ -1427,6 +1427,32 @@ def test_no_album_is_begun_beside_a_request_while_a_page_somebody_waits_for_is(m
     assert order == ["aside", "album"]
 
 
+@pytest.mark.parametrize("state, answer", [
+    ("absent", {"state": "not_found"}), ("has", None), ("unclear", None), ("failed", None), ("not_asked", None)])
+@pytest.mark.parametrize("kind", ["album", "artist"])
+def test_only_an_answer_that_discogs_lists_nothing_says_that_it_lacks_it(kind, state, answer):
+    key = "amber-cedar" if kind == "album" else 7
+    asked = []
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_error):
+            return None
+
+        def execute(self, _sql, params):
+            asked.append(params)
+            stored = [{"key": key, "state": state, "observed_at": NOW, "asking": False}] if "keys" in params else []
+            return SimpleNamespace(fetchone=lambda: None, fetchall=lambda: stored)
+
+    repository = AlbumResearchPostgresRepository({"ALBUM_HAVEN_APP_DATABASE_URL": "fake"}, connect=lambda _url: Connection())
+    entry = {"library_id": 3, "subject_kind": kind, "album_key": "amber-cedar" if kind == "album" else None,
+             "local_artist_id": 7}
+    assert repository.discogs(entry) == answer
+    assert (asked[-1]["library_id"], asked[-1]["keys"]) == (3, [key])
+
+
 # --- The order of the steps, and those after the question ---
 
 def _found(site, **changes):

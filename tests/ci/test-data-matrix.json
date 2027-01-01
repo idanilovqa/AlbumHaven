@@ -78629,6 +78629,21 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/musicbrainzLookups.spec.js",
+    "case": "MusicBrainz Info at 375 px: each service has its own field, and its button goes under it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-info-one-field-per-service"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/enhancementTab.spec.js",
     "case": "a section folds by its heading, with the chevron left of its name",
     "profile": null,
@@ -119325,6 +119340,36 @@
     "ownerApproval": "approved"
   },
   {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "the album's own \"!\" stands above the first row at the table's right end and never flashes on a tap, phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-album-s-own-stands-above-the-first"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumTrackTable.spec.js",
+    "case": "the album's own \"!\" stands above the first row at the table's right end and never flashes on a tap, web",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-album-s-own-stands-above-the-first"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/phoneOwnerRegressions.functional.spec.js",
@@ -129723,60 +129768,30 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
-    "test": "tests/components/unmatchedAlbumDetail.spec.js",
-    "case": "an unmatched album's picked suggestion is compared with its tracks in the desktop Settings dialog",
+    "test": "tests/components/discogsLacksDetail.spec.js",
+    "case": "the closest Discogs edition and its differing tracks fit in the desktop Settings dialog, the solid button last",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "unmatched-album-suggestion-is-compared"
+      "the-closest-discogs-edition-and-its-differing"
     ],
     "ownerApproval": "approved"
   },
   {
     "config": "playwright.component.config.js",
     "project": "",
-    "test": "tests/components/unmatchedAlbumDetail.spec.js",
-    "case": "an unmatched album's picked suggestion is compared with its tracks in a 390 px phone",
+    "test": "tests/components/discogsLacksDetail.spec.js",
+    "case": "the closest Discogs edition and its differing tracks fit in the mobile Settings page, the solid button last",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "unmatched-album-suggestion-is-compared"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/unmatchedAlbumDetail.spec.js",
-    "case": "an unmatched album's buttons end with the solid Apply in the desktop Settings dialog",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "unmatched-album-buttons-end-with-apply"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/unmatchedAlbumDetail.spec.js",
-    "case": "an unmatched album's buttons end with the solid Apply in a 390 px phone",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "unmatched-album-buttons-end-with-apply"
+      "the-closest-discogs-edition-and-its-differing"
     ],
     "ownerApproval": "approved"
   },
@@ -131052,6 +131067,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-saved-release-leaves-the-open-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/unmatchedAlbumDetail.spec.js",
+    "case": "an unmatched album's picked suggestion is compared with its tracks in the desktop Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unmatched-album-suggestion-is-compared"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/unmatchedAlbumDetail.spec.js",
+    "case": "an unmatched album's picked suggestion is compared with its tracks in a 390 px phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unmatched-album-suggestion-is-compared"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/unmatchedAlbumDetail.spec.js",
+    "case": "an unmatched album's buttons end with the solid Apply in the desktop Settings dialog",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unmatched-album-buttons-end-with-apply"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/unmatchedAlbumDetail.spec.js",
+    "case": "an unmatched album's buttons end with the solid Apply in a 390 px phone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "unmatched-album-buttons-end-with-apply"
     ],
     "ownerApproval": "approved"
   },

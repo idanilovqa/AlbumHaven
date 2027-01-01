@@ -30,6 +30,9 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     _row_mapping,
     _transaction,
 )
+from music_app.services.discogs_metadata import has_discogs_key
+from music_app.services.discogs_edition_display import (
+    album_edition_sql, edition_info, edition_labels, edition_waits_sql, release_media)
 from music_app.services.edition_placement import settled_placement
 from music_app.services.loose_album_scope import out_of_scope_decision_sql
 from music_app.services.musicbrainz_evidence import name_keys
@@ -54,6 +57,7 @@ class MusicBrainzAlbumInfoPostgresRepository:
         if not self._database_url:
             raise RuntimeError("Database configuration is required for MusicBrainz Info.")
         self._connect = connect or pooled_connection
+        self._asks_discogs = has_discogs_key(config)
 
     def read(self, *, album_key: str, actor_account_id: int) -> dict[str, object] | None:
         """The album's stored identity, release, suggestions and Discogs release with a ``revision``, and what album
@@ -71,7 +75,16 @@ class MusicBrainzAlbumInfoPostgresRepository:
                         "artist_research": current_artist_answer(connection, row["library_id"], album_key),
                         "web_facts": web_facts(connection, row["library_id"], album_key),
                         "web_genres": web_genres(connection, row["library_id"], album_key)}
+        # A queued comparison that nothing will run is no wait to speak of.
+        row = {**row, "discogs_edition_waits": row["discogs_edition_waits"] and self._asks_discogs}
         return {**_info(row, suggestions), **research}
+
+    def given_discogs_release(self, *, library_id: int, album_key: str) -> dict[str, object] | None:
+        """The Discogs release its owner connected the album to last, as ``read`` gives ``discogs_release``; None for none.
+        One keyed query, made only for an album with a Discogs page among its resources."""
+        with self._connect(self._database_url) as connection:
+            row = _row_mapping(connection.execute(_GIVEN_DISCOGS_SQL, {"library_id": library_id, "album_key": album_key}).fetchone())
+        return {"id": row["id"], "title": row["title"], "year": row["year"], **discogs_facts(row, ())} if row else None
 
     def verify_context(self, *, album_key: str, actor_account_id: int,
                        with_band: bool = True) -> dict[str, object] | None:
@@ -207,8 +220,8 @@ def discogs_facts(release: Mapping[str, object], signals: Sequence[str]) -> dict
     # Lengths alone proved the tracks, or a title differs or is translated: then the titles do not agree.
     apart = {"lengths_only", "renamed_track", "translated_titles"} & set(signals)
     return {
-        "labels": [{"name": label["name"], "catno": label.get("catno")} for label in release.get("labels") or [] if label.get("name")],
-        "formats": [", ".join([str(item["name"]), *(item.get("descriptions") or [])]) for item in release.get("formats") or [] if item.get("name")],
+        "labels": [{"name": label["name"], "catno": label["catno"]} for label in edition_labels(release)],
+        "formats": release_media(release.get("formats")),
         "country": release.get("country"),
         "matches_on": [label for signal, label in _AGREED.items() if signal in signals and not (apart and signal == "track_list")],
     }
@@ -237,6 +250,11 @@ def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> di
         "discogs_release": {"id": row["discogs_release_id"], "title": row["discogs_title"], "year": row["discogs_year"],
                             **discogs_facts(row.get("discogs_facts") or {}, row.get("discogs_signals") or ())}
         if row.get("discogs_release_id") else None,
+        "discogs_edition": edition_info(row.get("discogs_edition"), waits=bool(row.get("discogs_edition_waits")),
+                                        decision={"state": row["release_state"], "source": row["release_source"],
+                                                  "exact": row.get("release_fits"),
+                                                  "release": {"date": row.get("release_date"),
+                                                              "barcode": row.get("release_barcode")}}),
         "suggestions": [{"release_group_mbid": text(item["release_group_mbid"]), "title": item["title"],
                          "year": item["year"], "title_agrees": item["title_agrees"],
                          "tracks_agree": item["tracks_agree"], "track_count": item["track_count"]}
@@ -282,6 +300,7 @@ _READ_SQL = _active_library_cte(owner=True) + """
            releases.decision_source as release_source, groups.title as group_title,
            editions.artist_credit as release_credit,
            left(groups.first_release_date, 4)::integer as group_year, editions.title as release_title,
+           editions.release_date, editions.barcode as release_barcode,
            exists (select 1 from library.local_album_release_unlinks unlinks
                    where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key
                      and """ + suggestions_only_sql("unlinks") + """) as unlinked,
@@ -291,6 +310,10 @@ _READ_SQL = _active_library_cte(owner=True) + """
                               'country', discogs_release.country) as discogs_facts,
            """ + discogs_edition_sql("albums", "signals") + """ as discogs_signals,
            sound.result as sound_result,
+           (releases.match_quality = 'order_exact' and releases.unpaired_release_positions = '[]'::jsonb
+            and not releases.no_matching_edition and not releases.track_order_differs) as release_fits,
+           """ + album_edition_sql("albums") + """ as discogs_edition,
+           """ + edition_waits_sql("albums") + """ as discogs_edition_waits,
 """ + _facts_sql(f"""(select {_RELEASE_FACTS} from library.local_album_musicbrainz_releases releases
        where releases.library_id = albums.library_id and releases.album_key = albums.album_key)""") + """
     from active_library
@@ -315,6 +338,20 @@ _READ_SQL = _active_library_cte(owner=True) + """
       on sound.library_id = albums.library_id and sound.album_key = albums.album_key
     left join integration.discogs_releases discogs_release on discogs_release.id = discogs.discogs_release_id
 """ + ALBUM_REVIEWER_SQL + ";"
+
+# A page connected before its release was stored with it still names the release by its own title.
+_GIVEN_DISCOGS_SQL = """
+    select given.id, coalesce(release.title, given.title) as title, release.release_year as year,
+           release.labels, release.formats, release.country
+    from (select substring(pages.url from '/release/([0-9]{1,12})$')::bigint as id, pages.title, pages.added_at, pages.id as page_id
+          from library.web_release_pages pages
+          where pages.library_id = %(library_id)s and pages.album_key = %(album_key)s and pages.site = 'discogs.com'
+            and pages.added_by is not null and pages.rejected_at is null) given
+    left join integration.discogs_releases release on release.id = given.id
+    where given.id is not null
+    order by given.added_at desc, given.page_id desc
+    limit 1;
+"""
 
 _SUGGESTIONS_SQL = f"""
     select suggestions.release_group_mbid, groups.title, left(groups.first_release_date, 4)::integer as year,

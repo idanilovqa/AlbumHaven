@@ -26,9 +26,10 @@ from music_app.services.album_page_lists_postgres import AlbumPageListStore
 from music_app.services.album_page_requests_postgres import AlbumPageRequests
 from music_app.services.album_research_check import web_address
 from music_app.services.album_research_keys import has_claude_key
+from music_app.services.album_research_links import site_of
 from music_app.services.album_research_pages import public_address
 from music_app.services.album_suggested_matches import SuggestedMatches
-from music_app.services.album_web_page import AlbumWebPageRepository
+from music_app.services.album_web_page import DISCOGS_SITE, AlbumWebPageRepository
 from music_app.services.musicbrainz_album_info import artist_line, verify_reference
 from music_app.services.musicbrainz_correction_kinds import ARTIST_RENAME_KIND, KINDS
 from music_app.services.musicbrainz_enrichment_worker import discogs_client
@@ -45,13 +46,18 @@ _TAG_KINDS = frozenset(KINDS) - {ARTIST_RENAME_KIND}
 
 @router.get("")
 def read_album_identity(request: Request, album_key: str = ""):
-    """What the modal opens with, and ``resources``: every source the album is connected to. Asks no provider."""
+    """What the modal opens with, and ``resources``: every source the album is connected to. ``discogs_given``: the Discogs
+    release its owner connected last, where there is one; it is read only then. Asks no provider."""
     actor_id = _actor_id(request, album_key)
     info = _guarded(request, "read", lambda: _repository(request).read(album_key=album_key, actor_account_id=actor_id))
     if info is None:
         raise HTTPException(404, "Album was not found.")
     library_id = _context(request, album_key, actor_id)["library_id"]
-    return {**info, "resources": _guarded(request, "read", lambda: _resources(request).list(library_id=library_id, album_key=album_key))}
+    album = {"library_id": library_id, "album_key": album_key}
+    resources = _guarded(request, "read", lambda: _resources(request).list(**album))
+    given = _guarded(request, "read", lambda: _repository(request).given_discogs_release(**album)) if any(
+        row["source"] == WEB and site_of(row["url"]) == DISCOGS_SITE for row in resources) else None
+    return {**info, "resources": resources, "discogs_given": given}
 
 
 @router.post("/verify")
@@ -63,16 +69,6 @@ def verify_album_identity(request: Request, body: dict):
     context = _context(request, body["album_key"], actor_id)
     verified = _verify(request, body["reference"], context)
     return _answer(verified, context)
-
-
-@router.post("/web-page/verify")
-def verify_album_web_page(request: Request, body: dict):
-    """Body ``{"album_key", "url"}``: whether that page shows this album. Writes nothing and asks no AI provider."""
-    if set(body) != {"album_key", "url"} or not isinstance(body["url"], str):
-        raise HTTPException(400, "Invalid web page request.")
-    context = _context(request, body["album_key"], _actor_id(request, body["album_key"]))
-    page = _read_web_page(request, body["url"], context, body["album_key"])
-    return {name: page[name] for name in ("status", "url", "site", "proves_album", "match_note", "problem", "outcome", "fit") if name in page}
 
 
 @router.get("/web-page")
@@ -125,6 +121,7 @@ def save_album_web_page(request: Request, body: dict):
     """Body ``{"album_key", "url"}``: the album is connected to that page. ``{"status": "saved"}`` when half of its songs are on
     it; else ``few_fit`` with ``fit``, ``asking`` while Claude reads a page our own reader found no list on, or ``failed`` with
     ``message``. With ``"confirmed": true`` the page is connected as far as it is known, and nobody is asked.
+    A Discogs address must be a release that Discogs has, also when confirmed; the release is stored with it.
     ``{"album_key", "refuse"}``: the page of that address, which the album shows, is taken off and not proposed again.
     The server reads the page again and trusts nothing the client says about it."""
     keys = set(body)
@@ -138,19 +135,24 @@ def save_album_web_page(request: Request, body: dict):
     album = {"library_id": context["library_id"], "album_key": album_key}
     now = datetime.now(timezone.utc)
 
-    def choose(page: dict[str, object]) -> dict[str, object]:
+    def choose(page: dict[str, object], release: dict[str, object] | None = None) -> dict[str, object]:
         _guarded(request, "save", lambda: _web_pages(request).choose(
-            **album, page=page, refused=refused, account_id=actor_id, now=now, request_ref=uuid4().hex))
+            **album, page=page, discogs_release=release, refused=refused, account_id=actor_id, now=now, request_ref=uuid4().hex))
         return {"status": SAVED}
 
     if refused:
         return choose({"url": address})
-    known = _guarded(request, "read", lambda: _page_requests(request).read_page(**album, url=web_address(address) or address)) if confirmed else None
+    url = web_address(address) or address
+    on_discogs = site_of(url) == DISCOGS_SITE
+    known = _guarded(request, "read", lambda: _page_requests(request).read_page(**album, url=url)) if confirmed and not on_discogs else None
     page = known or _read_web_page(request, address, context, album_key)
     if page["status"] != "ok":
         raise HTTPException(422, "That is not the address of a web page.")
+    release = page.pop("discogs_release", None)
+    if on_discogs and release is None:
+        raise HTTPException(422, page["problem"])
     if confirmed or page["outcome"] == FITS:
-        return choose(page)
+        return choose(page, release)
     return _guarded(request, "save", lambda: _wait_for_page(request, page, album, account_id=actor_id, now=now))
 
 
@@ -160,7 +162,8 @@ def _wait_for_page(request: Request, page: dict[str, object], album: dict[str, o
     of opening the page, where the app could not make out a list (``unsure``)."""
     requests, few = _page_requests(request), page["outcome"] == FEW_FIT
     message = None if few else page["problem"]
-    if page["outcome"] == UNREAD if pasted is None else page["unsure"]:
+    # A Discogs release was read whole: Claude would find no other list there.
+    if page["outcome"] == UNREAD and page["site"] != DISCOGS_SITE if pasted is None else page["unsure"]:
         worker = getattr(request.app.state, "album_research_worker", None)
         message = without_claude(enabled=requests.enabled(), can_ask=worker is not None and has_claude_key(request.app.state.config))
         host_address = getattr(request.app.state, "album_web_page_host_address", None) or public_address

@@ -21,7 +21,8 @@ from music_app.services.musicbrainz_release_identity_postgres import EnrichmentJ
 JOB_KIND = "discogs_artist_identity"
 
 # The artist's evidence: its matched MusicBrainz artist's Discogs link, and every Discogs artist the
-# releases matched to its albums credit (album lookups and the artist fallback). ``scope`` names one artist.
+# releases matched to its albums credit (the artist fallback's, the album lookups' and, since Delivery 4, the
+# editions certainly the album). ``scope`` names one artist.
 _EVIDENCE = f"""
     , link as (
       select remote.discogs_artist_id from scope
@@ -31,12 +32,15 @@ _EVIDENCE = f"""
       join integration.musicbrainz_artists remote on remote.mbid = matches.artist_mbid
       where remote.discogs_artist_id is not null
     ), credited as (
-      select (credit.value ->> 'id')::bigint as discogs_artist_id
+      select (credit.value ->> 'id')::bigint as discogs_artist_id, credit.value ->> 'name' as name, albums.id as album_id
       from scope
       join library.local_albums albums on albums.library_id = scope.library_id and albums.artist_id = scope.local_artist_id
       join (select library_id, album_key, discogs_release_id from library.local_album_discogs_lookups where state = 'found'
             union
-            select library_id, album_key, discogs_release_id from library.local_album_discogs_releases) found
+            select library_id, album_key, discogs_release_id from library.local_album_discogs_releases
+            union
+            select library_id, album_key, discogs_release_id from library.local_album_discogs_editions
+            where state = 'matched') found
         on found.library_id = albums.library_id and found.album_key = albums.album_key
       join integration.discogs_releases releases on releases.id = found.discogs_release_id
       cross join lateral jsonb_array_elements(releases.artists) credit
@@ -84,12 +88,18 @@ class DiscogsArtistIdentityPostgresRepository(EnrichmentJobQueue):
               where jobs.id = %(job_id)s and jobs.job_kind = %(job_kind)s and jobs.state = 'leased'
                 and jobs.lease_owner = %(worker_id)s
             )""" + _EVIDENCE + """
-            select (select discogs_artist_id from link) as musicbrainz_link,
+            select (select name from library.local_artists where id = scope.local_artist_id) as local_name,
+                   (select discogs_artist_id from link) as musicbrainz_link,
                    coalesce((select array_agg(discogs_artist_id order by discogs_artist_id) from credited), '{}')
                      as credited,
-                   -- A record whose profile was never read (before 0428) is read again once, for its country.
+                   (select jsonb_agg(jsonb_build_object('id', named.discogs_artist_id, 'name', named.name,
+                                                        'albums', named.albums) order by named.discogs_artist_id)
+                    from (select discogs_artist_id, min(name) as name, count(distinct album_id) as albums
+                          from credited group by discogs_artist_id) named) as credited_names,
+                   -- A record whose profile (before 0428), or members and bands (before 0530), were never read is
+                   -- read again once.
                    array(select known.id from integration.discogs_artists known
-                         where known.profile_read_at is not null
+                         where known.profile_read_at is not null and known.relationships_read_at is not null
                            and known.id in (select discogs_artist_id from link
                                             union select discogs_artist_id from credited
                                             union select identity.discogs_artist_id
@@ -106,8 +116,9 @@ class DiscogsArtistIdentityPostgresRepository(EnrichmentJobQueue):
             from scope;
         """
         context = self._one(sql, params) or None
-        if context and isinstance(context.get("current"), str):
-            context["current"] = json.loads(context["current"])
+        for column in ("current", "credited_names"):
+            if context and isinstance(context.get(column), str):
+                context[column] = json.loads(context[column])
         return context
 
     def store(self, *, job_id: int, worker_id: str, row: dict[str, object] | None,

@@ -177,9 +177,17 @@ def lengths_agree_in_place(local_tracks: list[dict[str, object]], remote_tracks:
                    for local, remote in zip(local_tracks, remote_tracks)]
     if any(difference is None for difference, _length in differences):
         return False
+    return paired_lengths_agree(differences)[1]
+
+
+def paired_lengths_agree(differences: list[tuple[float, float]]) -> tuple[int, bool]:
+    """The one rule for the lengths of songs already paired, each as (seconds apart, the listed length in seconds):
+    how many are close, within 3 s or 3 % (another transfer's speed), and whether the lengths agree: nearly all
+    (80 %) close and none past 15 s."""
     close = sum(abs(difference) <= max(_LENGTH_TOLERANCE_SECONDS, _TITLED_LENGTH_SHARE * length)
                 for difference, length in differences)
-    return close >= 0.8 * len(differences) and max(abs(difference) for difference, _length in differences) <= 15
+    return close, bool(differences) and close >= 0.8 * len(differences) and max(
+        abs(difference) for difference, _length in differences) <= 15
 
 
 def track_length_agrees(local: dict[str, object], remote: dict[str, object]) -> bool:

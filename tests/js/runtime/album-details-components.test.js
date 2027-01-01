@@ -938,6 +938,16 @@ test('the server-rendered Gallery Bar gains the romanized slot right after the n
 // before the album page is presented (is-mobile-page), so placement decided at render time saw
 // a desktop modal. Placement now follows the mobile composition, which runs after presentation
 // and on every breakpoint change.
+test('Album Details names the Discogs label, linked, and never an empty line', () => {
+  const context = loadComponents();
+  const text = (html) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const html = context.buildAlbumDetailsLabelsHtml({ discogs_labels: [{ id: 31, name: 'Quiet <Label>', catno: 'QL-001' }] }, { inline: true });
+  assert.match(html, /href="https:\/\/www\.discogs\.com\/label\/31"/);
+  assert.equal(text(html), 'Label: Quiet &lt;Label&gt; · QL-001');
+  assert.equal(text(context.buildAlbumDetailsLabelsHtml({ discogs_labels: [{ id: null, name: 'Own' }, { id: 5, name: 'Two' }] })), 'Labels Own Two');
+  for (const album of [null, {}, { discogs_labels: [] }]) assert.equal(context.buildAlbumDetailsLabelsHtml(album), '');
+});
+
 test('phone album details place Series after the track table once the page is presented (4A)', () => {
   const context = loadComponents();
   const placed = [];

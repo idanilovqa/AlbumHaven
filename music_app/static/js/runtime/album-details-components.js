@@ -1065,11 +1065,27 @@ function buildAlbumDetailsBonusDiscHtml(album, { inline = false } = {}) {
     : `<div class="album-details-series" data-album-details-bonus-disc><div class="section-split-label">Bonus disc of</div><span class="album-details-series__names">${text}</span></div>`;
 }
 
+// The label of the album's Discogs release, each a link to its Discogs page, in the Series lines' shape.
+function buildAlbumDetailsLabelsHtml(album, { inline = false } = {}) {
+  const labels = (Array.isArray(album?.discogs_labels) ? album.discogs_labels : []).filter((label) => label?.name);
+  if (!labels.length) return '';
+  const names = labels.map((label) => {
+    const name = [label.name, label.catno].filter(Boolean).join(' · ');
+    return ButtonComponent.renderExternalServiceLink({ service: 'discogs', href: `https://www.discogs.com/label/${label.id}`, subject: name, text: name })
+      || `<span>${escapeHtml(name)}</span>`;
+  }).join('');
+  const title = labels.length === 1 ? 'Label' : 'Labels';
+  return inline
+    ? `<div class="album-details-series album-details-series--inline" data-album-details-labels><span class="album-details-series__label">${title}:</span> <span class="album-details-series__names">${names}</span></div>`
+    : `<div class="album-details-series" data-album-details-labels><div class="section-split-label">${title}</div><span class="album-details-series__names">${names}</span></div>`;
+}
+
 // Web: under the cover. Phone: below the track table; the header never grows.
 function syncAlbumDetailsSeries(album, { cover, list, mobile } = {}) {
-  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc]')
+  document.querySelectorAll('#track-modal [data-album-details-series], #track-modal [data-album-details-bonus-disc], #track-modal [data-album-details-labels]')
     .forEach((block) => block.remove());
-  const html = buildAlbumDetailsBonusDiscHtml(album, { inline: !mobile }) + buildAlbumDetailsSeriesHtml(album, { inline: !mobile });
+  const html = buildAlbumDetailsBonusDiscHtml(album, { inline: !mobile }) + buildAlbumDetailsSeriesHtml(album, { inline: !mobile })
+    + buildAlbumDetailsLabelsHtml(album, { inline: !mobile });
   if (!html) return;
   if (mobile) list?.insertAdjacentHTML('afterend', html);
   else cover?.insertAdjacentHTML('beforeend', html);

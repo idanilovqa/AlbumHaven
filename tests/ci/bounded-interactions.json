@@ -1754,7 +1754,7 @@
     },
     {
       "id": "js:runtime/album-page-link.js#wireAlbumRemoteResources",
-      "action": "MusicBrainz Info's Remote resources: the page field and one resource's buttons update only the form's own nodes",
+      "action": "MusicBrainz Info's Discogs and web page fields and one resource's buttons: a keystroke updates its own field; a connected page reads the album once and redraws the list and the Discogs section",
       "entrypoints": [
         "js:music_app/static/js/runtime/album-page-link.js#wireAlbumRemoteResources:event:click",
         "js:music_app/static/js/runtime/album-page-link.js#wireAlbumRemoteResources:event:input"
@@ -4404,6 +4404,28 @@
       "testIdentity": "bounded interaction: page scroll repositions the open calendar beside 1,000 log rows",
       "performanceTargets": [],
       "rollback": "Test-only registration; scrolling already repositions only the open calendar against its trigger, so removing the contract changes no product behavior."
+    },
+    {
+      "id": "js:runtime/discogs-information.js#keepAlbumOffDiscogs",
+      "action": "Problematic Files: keep one album's \"Discogs: Missing the album\" or \"Missing the edition\" label away",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/discogs-information.js#keepAlbumOffDiscogs:request:fetch"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/discogs-information.js"
+      ],
+      "rules": [
+        "BI-03",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static",
+      "requestOwnership": {
+        "allowed": [
+          "/api/discogs/albums/not-on-discogs"
+        ],
+        "forbidden": []
+      }
     },
     {
       "id": "js:runtime/discovery-center-navigation.js#create",
@@ -7215,10 +7237,9 @@
     },
     {
       "id": "js:runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo",
-      "action": "MusicBrainz Info: the field, a candidate choice and an external link update only the modal's own nodes",
+      "action": "MusicBrainz Info: the MusicBrainz field and a candidate choice update only the modal's own nodes",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo:event:change",
-        "js:music_app/static/js/runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo:event:click",
         "js:music_app/static/js/runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo:event:input"
       ],
       "owners": [
@@ -18104,6 +18125,53 @@
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
+      "id": "py:routes/discogs_albums_asgi.py#keep_album_off_discogs",
+      "action": "Problematic Files: store the owner's word that Discogs lacks one album, by its key",
+      "entrypoints": [
+        "py:music_app/routes/discogs_albums_asgi.py#keep_album_off_discogs:route:POST /not-on-discogs"
+      ],
+      "owners": [
+        "music_app/routes/discogs_albums_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-14"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
+      "id": "py:routes/discogs_artist_asgi.py#read_artist_relationships",
+      "action": "Artist info: one artist's stored Discogs members, bands, aliases and spellings, by its key",
+      "entrypoints": [
+        "py:music_app/routes/discogs_artist_asgi.py#read_artist_relationships:route:GET /relationships"
+      ],
+      "owners": [
+        "music_app/routes/discogs_artist_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13",
+        "BI-20"
+      ],
+      "workClass": "constant",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 20,
+        "production": 1000
+      },
+      "budgets": {
+        "scanned_rows": 12
+      },
+      "growth": {
+        "metric": "scanned_rows",
+        "largeMinusSmallMax": 0
+      },
+      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
+      "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
       "id": "py:routes/download_links_asgi.py#download_by_link",
       "action": "Serve GET|HEAD /downloads/{token}",
       "entrypoints": [
@@ -18238,7 +18306,7 @@
     },
     {
       "id": "py:routes/musicbrainz_album_info_asgi.py#read_album_identity",
-      "action": "Open MusicBrainz Info for one album: two keyed reads of its stored identity, release and at most five suggestions; no provider call",
+      "action": "Open MusicBrainz Info for one album: two keyed reads of its stored identity, release and at most five suggestions, and one of the Discogs release its owner connected, only where there is one; no provider call",
       "entrypoints": [
         "py:music_app/routes/musicbrainz_album_info_asgi.py#read_album_identity:route:GET "
       ],
@@ -18444,37 +18512,6 @@
       },
       "budgets": {
         "scanned_rows": 10
-      },
-      "growth": {
-        "metric": "scanned_rows",
-        "largeMinusSmallMax": 0
-      },
-      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
-      "rollback": "Revert the contract test commit; no product code changed for this interaction."
-    },
-    {
-      "id": "py:routes/musicbrainz_album_info_asgi.py#verify_album_web_page",
-      "action": "Serve POST /web-page/verify",
-      "entrypoints": [
-        "py:music_app/routes/musicbrainz_album_info_asgi.py#verify_album_web_page:route:POST /web-page/verify"
-      ],
-      "owners": [
-        "music_app/routes/musicbrainz_album_info_asgi.py"
-      ],
-      "rules": [
-        "BI-04",
-        "BI-14",
-        "BI-20"
-      ],
-      "workClass": "affected-set",
-      "proof": "contract",
-      "cardinalities": {
-        "small": 20,
-        "production": 1000
-      },
-      "budgets": {
-        "scanned_rows": 33
       },
       "growth": {
         "metric": "scanned_rows",

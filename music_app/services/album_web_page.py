@@ -16,8 +16,10 @@ from music_app.services.album_given_page import BY_CHOICE, BY_PASTE, FACTS_ONLY
 from music_app.services.album_research_links import artists_own
 from music_app.services.album_research_postgres import keep_pasted_facts
 from music_app.services.musicbrainz_corrections_postgres import schedule_correction_refresh
+from music_app.services.musicbrainz_discogs_fallback_postgres import upsert_discogs_release
 from music_app.services.postgres_connections import pooled_connection
 
+DISCOGS_SITE = "discogs.com"
 # A page that is a link alone gives way to one the files are paired with.
 _YIELD_SQL = """
     update library.web_release_pages set chosen_at = null, chosen_by_account_id = null
@@ -114,6 +116,14 @@ _CLEAR_MISSING_SQL = """
 """ + _UNPROVEN_SQL
 # Without the page the album is looked at again, in the group it belongs to; nobody is asked while another page proves it.
 _QUEUE_SQL = "select library.requeue_album_research(%(library_id)s, %(album_key)s)"
+# One writer of an album's pages at a time: two that each found no page speaking first would both choose theirs.
+_LOCK_SQL = "select pg_advisory_xact_lock(hashtextextended('album-haven:album-pages:' || %(library_id)s::text || ':' || %(album_key)s::text, 0))"
+# Problematic Files looks at the album again: 0506's triggers miss a page without a kind of match that is added beside the
+# one that speaks first.
+_MARK_SQL = """
+    select library.mark_problematic_album_dirty(library_id, id) from library.local_albums
+    where library_id = %(library_id)s and album_key = %(album_key)s
+"""
 _AUDIT_SQL = """
     insert into app.security_audit_events (
       actor_account_id, target_account_id, event_category, outcome, reason_code, request_ref, occurred_at, metadata)
@@ -144,17 +154,24 @@ class AlbumWebPageRepository:
                 "file_count": sum(len(album[part]) for part in ("tracks", "copies", "unpaired"))}
 
     def choose(self, *, library_id: int, album_key: str, page: Mapping[str, object], account_id: int, now: datetime,
-               request_ref: str, refused: bool = False, asked_at: datetime | None = None) -> None:
+               request_ref: str, refused: bool = False, asked_at: datetime | None = None,
+               discogs_release: Mapping[str, object] | None = None) -> None:
         """``page`` (from ``check_web_page`` or ``check_pasted_text``) becomes one of the album's own pages, and the one that
         speaks first where none with a track list does. ``refused``: it (its ``url`` is enough), added or found, is taken off
         and never proposed for this album again, unless its address is given here once more.
-        ``asked_at``: when it was given, for a page Claude read; nothing happens when another was given since."""
+        ``asked_at``: when it was given, for a page Claude read; nothing happens when another was given since.
+        ``discogs_release``: the release a Discogs page is of, stored whole for the surfaces that tell its facts."""
         with self._connect(self._database_url) as connection, connection.transaction():
             params = {"library_id": library_id, "album_key": album_key, "account_id": account_id, "now": now,
                       "request_ref": request_ref, "reason_code": "album_web_page_cleared" if refused else "album_web_page_chosen",
                       "metadata": json.dumps({"album_key": album_key, "url": page["url"]}), "url": page["url"]}
+            connection.execute(_LOCK_SQL, params)
             if asked_at and connection.execute(STILL_ASKED_SQL, {**params, "requested_at": asked_at}).fetchone() is None:
                 return
+            if discogs_release:
+                upsert_discogs_release(connection, {
+                    **discogs_release, "discogs_release_id": discogs_release["release_id"], "discogs_master_id": discogs_release.get("master_id"),
+                    "discogs_title": discogs_release["title"], "discogs_year": discogs_release.get("year")}, now)
             if refused:
                 taken_off = connection.execute(_REFUSE_SQL, params).fetchone()
                 if taken_off is None:
@@ -181,6 +198,8 @@ class AlbumWebPageRepository:
                 decided = not pasted and connection.execute(_CHOOSE_DECIDED_SQL, params).rowcount
                 steps = (*(() if decided else (_CHOOSE_SQL,)), _RETIRE_ANSWER_SQL)
                 drop_request(connection, library_id, album_key)
+            if not refused and page.get("match_kind") is None:
+                steps = (*steps, _MARK_SQL)
             for sql in (*steps, _AUDIT_SQL):
                 connection.execute(sql, params)
         schedule_correction_refresh(self._database_url)  # What the page corrects, or no longer does.

@@ -47,7 +47,8 @@ def _discogs(versions, *, found_order=range(4), fail_on=None):
 
 def test_master_versions_lists_each_version_with_its_format():
     found = _discogs({701: range(4)}).master_versions(501)
-    assert found == {"classification": "complete", "versions": [{"id": 701, "format": "CD, Album", "year": None}]}
+    assert found == {"classification": "complete", "versions": [{"id": 701, "format": "CD, Album"}],
+                     "total": 1}
 
 
 def test_a_master_version_in_the_files_order_is_recorded_as_the_order_source():

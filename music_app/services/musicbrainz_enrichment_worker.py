@@ -7,6 +7,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.discogs_metadata import DiscogsMetadataClient, discogs_get_json, discogs_rests, has_discogs_key
 from music_app.services import foreground_requests
 from music_app.services.enrichment_job_leases import RENEW_SECONDS, EnrichmentLeaseRepository, lane_at_work
 from music_app.services.gallery_projection_postgres import (
@@ -228,10 +229,11 @@ class MusicBrainzEnrichmentChain:
     repair while it runs, then the folders of untagged songs, each matched as one release (0952), then the
     loose tracks, each matched by itself (0761), then the Discogs fallback
     for artists MusicBrainz lacks, then the Discogs lookups of single albums (each queued once its
-    artist's albums are decided), then the Wikipedia introductions of the library's series,
-    in one enrichment queue. The library owner's manual lookups (S5)
-    go first: each step gives waiting lookups their job and settles finished lookups, manual
-    album jobs run before the artist backlog, and manual artist jobs lead it by priority.
+    artist's albums are decided), then the Wikipedia introductions of the library's series, and last of
+    all every album's best Discogs edition (Delivery 4), in one enrichment queue. While Discogs asks for
+    a rest, its steps are skipped. The library owner's manual lookups (S5) go first: each step gives
+    waiting lookups their job and settles finished lookups, manual album jobs run before the artist
+    backlog, and manual artist jobs lead it by priority.
 
     The Discogs lookups of single albums do not wait for MusicBrainz to go idle: the lane ``discogs_lane`` takes one
     first whenever their queue has entries, and a ``lone_lane`` takes one after each MusicBrainz step. No other
@@ -243,7 +245,8 @@ class MusicBrainzEnrichmentChain:
 
     def __init__(self, artist_processor, album_processor, fallback_processor=None, lookups=None,
                  now: Callable[[], datetime] | None = None, series_processor=None, decision_passes=None,
-                 album_discogs_processor=None, discogs_identity_processor=None, discogs_lane: str | None = None,
+                 album_discogs_processor=None, discogs_identity_processor=None, discogs_editions_processor=None,
+                 discogs_rests: Callable[[], bool] | None = None, discogs_lane: str | None = None,
                  lone_lane: bool = False, loose_tracks_processor=None, untagged_folders_processor=None,
                  store_latin_readings: Callable[[], object] | None = None) -> None:
         self._store_latin_readings = store_latin_readings
@@ -256,6 +259,10 @@ class MusicBrainzEnrichmentChain:
         self._fallback = fallback_processor
         self._album_discogs = album_discogs_processor
         self._discogs_identity = discogs_identity_processor
+        self._discogs_editions = discogs_editions_processor
+        self._asking_discogs = (fallback_processor, album_discogs_processor, discogs_identity_processor,
+                                discogs_editions_processor)
+        self._discogs_rests = discogs_rests or (lambda: False)
         self._series = series_processor
         self._decision_passes = decision_passes
         self._lookups = lookups
@@ -299,7 +306,7 @@ class MusicBrainzEnrichmentChain:
                 if result.get("processed"):
                     return result
         if self._album_discogs is not None and worker_id == self._discogs_lane \
-                and not (self._lone_lane and self._discogs_was_last):
+                and not (self._lone_lane and self._discogs_was_last) and not self._discogs_rests():
             result = self._album_discogs.process_next(worker_id=worker_id)
             if result.get("processed"):
                 self._discogs_was_last = True
@@ -316,8 +323,10 @@ class MusicBrainzEnrichmentChain:
         if result.get("processed"):
             return self._after_albums(result)
         for idle_step in (self._decision_passes, self._fallback, self._album_discogs, self._discogs_identity,
-                          self._untagged_folders, self._loose_tracks, self._series):
-            if idle_step is not None:
+                          self._untagged_folders, self._loose_tracks, self._series,
+                          self._discogs_editions):
+            asks_discogs = idle_step in self._asking_discogs
+            if idle_step is not None and not (asks_discogs and self._discogs_rests()):
                 result = idle_step.process_next(worker_id=worker_id)
                 if result.get("processed"):
                     return self._after_idle_step(idle_step, result)
@@ -334,9 +343,13 @@ class MusicBrainzEnrichmentChain:
             # Discogs answered for the artist MusicBrainz lacks: each album is asked of Discogs too, on
             # its own when Discogs did not find the artist either (G8).
             self._album_discogs.queue_artist(int(result["local_artist_id"]))
-        if idle_step is self._album_discogs and result.get("found"):
+        if idle_step in (self._album_discogs, self._discogs_editions) and result.get("found"):
             # The albums' Discogs releases may name the artist's Discogs identity.
             self._queue_identity(result.get("local_artist_id"))
+        if idle_step in self._asking_discogs and result.get("classification") == "rate_limited" \
+                and self._discogs_rests():
+            # Discogs' limit, not MusicBrainz's: the worker must not make MusicBrainz wait for it.
+            return {**result, "classification": "discogs_rate_limited"}
         return result
 
     def _queue_identity(self, local_artist_id) -> None:
@@ -358,6 +371,11 @@ class MusicBrainzEnrichmentChain:
                 self._album_discogs.queue_artist(int(local_artist_id))
             elif local_album_id:
                 self._album_discogs.queue_album(int(local_album_id))
+        if result.get("state") == "succeeded" and self._discogs_editions is not None:
+            if local_artist_id:
+                self._discogs_editions.queue_artist(int(local_artist_id))
+            elif local_album_id:
+                self._discogs_editions.queue_album(int(local_album_id))
         if result.get("state") == "succeeded" and local_artist_id:
             if self._artists.match_from_album_credits(local_artist_id=int(local_artist_id)):
                 self._albums.queue_artist(int(local_artist_id))
@@ -392,6 +410,8 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object]):
         MusicBrainzLookupQueuePostgresRepository(config),
         album_discogs_processor=_album_discogs_processor(config, discogs),
         discogs_identity_processor=_discogs_identity_processor(config, discogs),
+        discogs_editions_processor=_discogs_editions_processor(config, client, discogs),
+        discogs_rests=discogs_rests,
         loose_tracks_processor=_loose_tracks_processor(config, client),
         untagged_folders_processor=_untagged_folders_processor(config, client),
         series_processor=SeriesWikipediaProcessor(repository=SeriesWikipediaPostgresRepository(config),
@@ -427,12 +447,9 @@ def _publish_after_pass(config):
 
 
 def discogs_client(config: Mapping[str, object]):
-    """Only with the operator's Discogs key: Discogs is asked only about what MusicBrainz lacks."""
-    from music_app.services.discogs_metadata import DiscogsMetadataClient, discogs_get_json, has_discogs_key
-
+    """Only with the operator's Discogs key."""
     if not has_discogs_key(config):
         return None
-
     user_agent = str(config.get("MUSICBRAINZ_USER_AGENT") or "Album Haven")
     return DiscogsMetadataClient(lambda path, params: discogs_get_json(path, params, user_agent=user_agent))
 
@@ -463,6 +480,16 @@ def _discogs_identity_processor(config: Mapping[str, object], discogs):
     from music_app.services.discogs_artist_identity_postgres import DiscogsArtistIdentityPostgresRepository
 
     return DiscogsArtistIdentityProcessor(repository=DiscogsArtistIdentityPostgresRepository(config), discogs=discogs)
+
+
+def _discogs_editions_processor(config: Mapping[str, object], client: MusicBrainzClient, discogs):
+    if discogs is None:
+        return None
+    from music_app.services.discogs_album_editions import DiscogsAlbumEditionsProcessor
+    from music_app.services.discogs_album_editions_postgres import DiscogsAlbumEditionsPostgresRepository
+
+    return DiscogsAlbumEditionsProcessor(repository=DiscogsAlbumEditionsPostgresRepository(config), discogs=discogs,
+                                         musicbrainz=client)
 
 
 def start_musicbrainz_enrichment_worker(app):

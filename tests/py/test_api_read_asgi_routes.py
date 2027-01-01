@@ -196,6 +196,20 @@ def test_asgi_status_shows_the_cover_signature_backfills_progress_from_the_worke
     assert _decode_json(body)["cover_signature_backfill"] == progress
 
 
+def test_the_status_reads_an_admins_ai_notices(monkeypatch):
+    from music_app.routes import api_read_asgi_routes as routes
+
+    monkeypatch.setattr(routes, "allowed_actions_for_request", lambda request, actions: SimpleNamespace(
+        as_payload=lambda: {"system.preview_storage.read": True}))
+    monkeypatch.setattr(routes, "_app_config", lambda request: {})
+    monkeypatch.setattr(routes.AiNotices, "__init__", lambda self, config: None)
+    monkeypatch.setattr(routes.AiNotices, "open", lambda self, account_id, *, now: [
+        {"account": account_id, "aware": now.tzinfo is not None}])
+    request = SimpleNamespace(state=SimpleNamespace(current_actor=SimpleNamespace(account_id=7)))
+
+    assert routes._ai_notices(request) == [{"account": 7, "aware": True}]
+
+
 @pytest.mark.parametrize("head", [None, 10])
 def test_asgi_status_carries_the_newest_live_change(app, head):
     asgi_app = _make_asgi_app()
@@ -3752,6 +3766,25 @@ def test_asgi_album_details_preserves_statuses_and_client_surface(app, monkeypat
         "album": {"album_key": "album-1", "surface": "tv"},
     }
     assert detail_calls == [("missing", "private_web"), ("album-1", "tv")]
+
+
+@pytest.mark.parametrize(("owner", "labels", "shown"), [
+    (True, ["Missing year", "MBID: Album not found"], ["Missing year", "MBID: Album not found"]),
+    (True, ["MusicBrainz has no info"], ["MBID: Album not found"]),  # A name it had before is shown as its present one.
+    (False, ["Missing year", "MusicBrainz has no info"], ["Missing year"]),
+    (False, ["MBID: Album not found"], None),
+])
+def test_asgi_album_details_names_musicbrainz_labels_to_the_library_owner_alone(app, monkeypatch, owner, labels, shown):
+    """As Problematic Files does: another listener sees the album's other labels, and no mark for these alone."""
+    from music_app.routes import api_read_asgi_routes as asgi_read_routes
+
+    _postgres_album_details_route(monkeypatch, asgi_read_routes, lambda album_key, **_surface: {
+        "album_key": album_key, "problem_labels": list(labels)})
+    monkeypatch.setattr(asgi_read_routes, "_is_current_library_owner", lambda _actor: owner)
+    status, _headers, body = _run_asgi_request(
+        _make_asgi_app(), "GET", "/album-details", query={"album_key": "album-1"})
+    assert status == 200
+    assert _decode_json(body)["album"].get("problem_labels") == shown
 
 
 def test_asgi_album_details_uses_postgres_repository_when_library_browse_is_postgres(

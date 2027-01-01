@@ -334,6 +334,8 @@ def _configure_asgi_app(app, runtime) -> None:
     )
     from music_app.routes.musicbrainz_corrections_asgi import router as musicbrainz_corrections_asgi_router
     from music_app.routes.musicbrainz_album_identity_asgi import router as musicbrainz_album_identity_asgi_router
+    from music_app.routes.discogs_albums_asgi import router as discogs_albums_asgi_router
+    from music_app.routes.discogs_artist_asgi import router as discogs_artist_asgi_router
     from music_app.routes.musicbrainz_album_info_asgi import router as musicbrainz_album_info_asgi_router
     from music_app.routes.musicbrainz_new_album_asgi import router as musicbrainz_new_album_asgi_router
     from music_app.routes.musicbrainz_series_asgi import router as musicbrainz_series_asgi_router
@@ -508,6 +510,8 @@ def _configure_asgi_app(app, runtime) -> None:
     app.include_router(musicbrainz_series_asgi_router)
     app.include_router(musicbrainz_album_identity_asgi_router)
     app.include_router(musicbrainz_album_info_asgi_router)
+    app.include_router(discogs_artist_asgi_router)
+    app.include_router(discogs_albums_asgi_router)
     app.include_router(musicbrainz_new_album_asgi_router)
     app.include_router(admin_asgi_router)
     app.include_router(web_asgi_router)
@@ -1010,6 +1014,7 @@ def create_asgi_app():
                     # database error must not keep the application down.
                     runtime.logger.warning("MusicBrainz startup backfill could not be scheduled.")
             start_musicbrainz_enrichment_worker(_app)
+            start_album_research_worker(_app)
             # A measured album's CUE sheet is written by the corrections writer (one_file_sheet_requests).
             start_one_file_levels_worker(_app, on_measured=lambda album_key: request_sheets([album_key]))
             start_sound_lookup_worker(_app)

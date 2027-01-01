@@ -540,11 +540,6 @@ def _read_page(library) -> None:
     assert (answer["connected"]["url"], [resource["url"] for resource in answer["resources"]]) == (_PAGE_URL, [_PAGE_URL]), answer
 
 
-def _verify_page(library) -> None:
-    answer = library.json("POST", f"{_PAGE}/verify", json_body={"album_key": library.info_key, "url": _PAGE_URL})
-    assert (answer["outcome"], answer["proves_album"]) == ("fits", True), answer
-
-
 def _paste_page(library) -> None:
     answer = library.json("POST", f"{_PAGE}/paste", json_body={
         "album_key": library.info_key, "url": _PAGE_URL, "text": _PAGE_TEXT})
@@ -640,6 +635,44 @@ def _series_tree(library) -> None:
     assert series["mbid"] == SERIES and series["count"] > library.album_count
 
 
+# Artist info ---------------------------------------------------------------------------------------------------------
+
+def _every_artist_on_discogs(library) -> None:
+    """Every artist has its Discogs identity, whose own page lists two members no local artist is. The selected
+    artist lists three members and an alias, and one sibling's page names it as a member of that band."""
+    params = {"library_id": library.library_id, "artist_id": library.artist_id, "now": NOW}
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        connection.execute(
+            "insert into integration.discogs_artists (id, name, aliases, relationships_read_at, refreshed_at)"
+            " select 1000000 + id, name, case when id = %(artist_id)s"
+            "        then '[{\"id\": 7, \"name\": \"Selected Alias\"}]'::jsonb else '[]'::jsonb end, %(now)s, %(now)s"
+            " from library.local_artists where library_id = %(library_id)s on conflict (id) do nothing", params)
+        connection.execute(
+            "insert into library.local_artist_discogs_identities (library_id, local_artist_id, state, discogs_artist_id,"
+            " source, observed_at) select library_id, id, 'found', 1000000 + id, 'musicbrainz_relationship', %(now)s"
+            " from library.local_artists where library_id = %(library_id)s on conflict do nothing", params)
+        connection.execute(
+            "insert into integration.discogs_artist_relationships (discogs_artist_id, kind, related_discogs_artist_id,"
+            " name, active, position) select 1000000 + artists.id, 'member', 100000000 + artists.id * 10 + number,"
+            "        'Member ' || number, number < 3, number"
+            " from library.local_artists artists cross join generate_series(1, 3) number"
+            " where artists.library_id = %(library_id)s and (number < 3 or artists.id = %(artist_id)s)"
+            " on conflict do nothing", params)
+        connection.execute(
+            "insert into integration.discogs_artist_relationships (discogs_artist_id, kind, related_discogs_artist_id,"
+            " name, active, position) select 1000000 + id, 'member', 1000000 + %(artist_id)s, 'Selected Artist', true, 3"
+            " from library.local_artists where library_id = %(library_id)s and name = 'Artist 0000'"
+            " on conflict do nothing", params)
+    isolatedPostgres.settle_maintenance(library.fixture.setup_url)
+
+
+def _artist_relationships(library) -> None:
+    answer = library.json("GET", "/api/discogs/artists/relationships", query={"artist": "Selected Artist"})["discogs"]
+    assert {item["kind"]: item["names"] for item in answer["lists"]} == {
+        "members": ["Member 1", "Member 2"], "former_members": ["Member 3"], "groups": ["Artist 0000"],
+        "aliases": ["Selected Alias"]}, answer
+
+
 def _nothing(_library) -> None:
     """No setup: the request changes nothing."""
 
@@ -691,11 +724,13 @@ GROUPS = {
     "album_page": {
         "py:routes/musicbrainz_album_info_asgi.py#read_album_identity": (_with_page, _read_identity),
         "py:routes/musicbrainz_album_info_asgi.py#read_album_web_page": (_with_page, _read_page),
-        "py:routes/musicbrainz_album_info_asgi.py#verify_album_web_page": (_without_page, _verify_page),
         "py:routes/musicbrainz_album_info_asgi.py#paste_album_web_page": (_without_page, _paste_page),
         "py:routes/musicbrainz_album_info_asgi.py#save_album_web_page": (_without_page, _connect_and_take_off),
         "py:routes/musicbrainz_album_info_asgi.py#read_album_tag_source": (_with_page, _read_tag_source),
         "py:routes/musicbrainz_album_info_asgi.py#save_album_tag_source": (_with_page, _save_tag_source),
+    },
+    "artist info": {
+        "py:routes/discogs_artist_asgi.py#read_artist_relationships": (_every_artist_on_discogs, _artist_relationships),
     },
     "series": {"py:routes/api_read_asgi_routes.py#series_tree": (_nothing, _series_tree)},
 }

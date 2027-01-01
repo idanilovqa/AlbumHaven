@@ -14,6 +14,10 @@
 /* A phone's pinch sets the size (1 to 1.6) for every track table on its pages; titles ellipsize as rows grow. */
 #mobile-page-outlet .album-track-table { zoom: var(--album-track-table-scale, 1); }
 
+/* The table's header: its actions stand on the right, above the first row. */
+.album-track-table__header { display: flex; justify-content: flex-end; align-items: center; min-height: 18px; padding: 0 2px 4px; }
+.album-track-table__header-actions { display: inline-flex; align-items: center; gap: 6px; }
+
 /* Column priority: #, Track and Length always fit; Problem appears only when needed; File path yields first. */
 .album-track-table { container-type: inline-size; }
 .album-track-table__frame { --album-track-table-columns: 36px minmax(0, 1fr) minmax(54px, auto); min-width: 0; }

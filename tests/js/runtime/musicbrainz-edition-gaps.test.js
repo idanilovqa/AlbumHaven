@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
+const albumProblemDetailModules = require('../helpers/album-problem-detail-modules.js');
 
 const repoRoot = path.join(__dirname, '..', '..', '..');
 const read = (relative) => fs.readFileSync(path.join(repoRoot, relative), 'utf8');
@@ -33,8 +34,7 @@ function loadContext() {
     buildUtilityAlbumArtbox: (_album, { label }) => `<span class="album-artbox" aria-label="${label}"></span>`,
   };
   vm.createContext(context);
-  for (const name of ['markup-format-helpers', 'alert-components', 'compact-data-table', 'album-details-components',
-    'album-research', 'album-page-link', 'musicbrainz-album-info', 'utility-list-builders', 'musicbrainz-corrections']) {
+  for (const name of [...albumProblemDetailModules, 'musicbrainz-corrections']) {
     vm.runInContext(read(`music_app/static/js/runtime/${name}.js`), context);
   }
   return context;

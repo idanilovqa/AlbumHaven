@@ -139,6 +139,13 @@ def test_what_the_page_leaves_out_changes_nothing():
     assert compared["rows"] == []
 
 
+def test_a_titles_spelling_is_applied_on_a_certain_page_whose_lengths_do_not_all_agree():
+    files = [{**FILES[0], "duration_seconds": 900}, *FILES[1:]]
+
+    assert _told(_compared(files, PAIRS, title="amber cedar")) == [("album", "Amber Cedar", "auto", "web")]
+    assert _told(_compared(files, PAIRS, title="amber cedar", waits=True)) == [("album", "Amber Cedar", "review", "web")]
+
+
 def test_a_doubtful_answer_changes_nothing_by_itself():
     compared = _compared([_file(1, "dawn over slate"), *FILES[1:]], PAIRS, waits=True)
 
@@ -273,7 +280,9 @@ def test_what_musicbrainz_itself_says_of_the_album_stands_beside_a_page(page):
 
     def own(told):
         return sorted((row["kind"], row["field"], row["proposed_value"], row["mode"]) for row in told["rows"] if row["kind"] in ("original_year", "artist_rename"))
-    assert own(compared) == own(alone) and len(own(alone)) > 1
+    # The release group's year is known: it is applied with a page and without one.
+    assert ("original_year", "year", "1999", "auto") in own(alone) and len(own(alone)) > 1
+    assert own(compared) == own(alone)
 
 
 def test_a_file_without_a_pair_is_left_alone():

@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
+const albumProblemDetailModules = require('../js/helpers/album-problem-detail-modules.js');
 
 const root = path.join(__dirname, '..', '..');
 const read = (relative) => fs.readFileSync(path.join(root, relative), 'utf8');
@@ -47,18 +48,7 @@ async function mount(page, body, { width = 1440, height = 900 } = {}) {
   for (const file of [
     'music_app/static/js/button-component.js',
     'music_app/static/js/navigation-tree.js',
-    'music_app/static/js/runtime/markup-format-helpers.js',
-    'music_app/static/js/runtime/alert-components.js',
-    'music_app/static/js/runtime/album-artbox.js',
-    'music_app/static/js/runtime/cover-lookup-notification-helpers.js',
-    'music_app/static/js/runtime/compact-data-table.js',
-    'music_app/static/js/runtime/utility-list-builders.js',
-    'music_app/static/js/runtime/problematic-detail-builders.js',
-    'music_app/static/js/runtime/album-research.js',
-    'music_app/static/js/runtime/album-page-link.js',
-    'music_app/static/js/runtime/unmatched-album-detail.js',
-    'music_app/static/js/runtime/musicbrainz-album-info.js',
-    'music_app/static/js/runtime/musicbrainz-lookups.js',
+    ...['album-artbox', ...albumProblemDetailModules, 'cover-lookup-notification-helpers', 'musicbrainz-lookups'].map((name) => `music_app/static/js/runtime/${name}.js`),
   ]) {
     await page.addScriptTag({ path: path.join(root, file) });
   }
@@ -149,7 +139,7 @@ async function openInfoWindow(page, width, options = null) {
       identity: { artist_mbid: mbid(10), name: `Harbourline and ${long}`, disambiguation: 'Swedish trio' },
       release: { state: 'release', release_group_mbid: mbid(11), release_mbid: mbid(12), title: long, year: 1998 },
       discogs_release: { id: 9100901, title: `${long}_${'Unbroken'.repeat(12)}`, year: 1998, labels: [{ name: 'Pier Records', catno: 'PR 7' }],
-        formats: ['CD, Album'], country: 'Sweden', matches_on: ['Track titles', 'Track lengths'] }, suggestions: [], sound: null,
+        formats: ['CD'], country: 'Sweden', matches_on: ['Track titles', 'Track lengths'] }, suggestions: [], sound: null,
       resources: [{ source: 'discogs', url: 'https://www.discogs.com/release/9100901', site: 'Discogs', title: long, how: 'found by the app', removable: false },
         { source: 'web', url: 'https://shop.example/lights', site: 'shop.example', title: 'Harbour Lights', how: 'added by you', removable: true }] };
     window.fetch = async () => ({ ok: true, status: 200, json: async () => info });
@@ -220,6 +210,31 @@ for (const width of [1440, 390]) {
     await expect(dialog.locator('[data-album-resource="0"] [data-album-resource-remove]')).toHaveCount(0);
   });
 }
+
+test('MusicBrainz Info at 375 px: each service has its own field, and its button goes under it', async ({ page }) => {
+  const dialog = await openInfoWindow(page, 375);
+  const fields = dialog.locator('[data-detail-link-field]');
+  await expect(fields.locator('label')).toHaveText(['MusicBrainz release group or release', 'Discogs release', 'Another web page']);
+  await expect(fields.locator('[data-detail-link-connect]')).toHaveCount(2);
+  for (const kind of ['discogs-release', 'web-page']) {
+    const field = dialog.locator(`[data-detail-link-field="${kind}"]`);
+    await field.scrollIntoViewIfNeeded();
+    const input = await field.locator('.musicbrainz-manual-field').boundingBox();
+    const connect = await field.locator('[data-detail-link-connect]').boundingBox();
+    expect(input.width).toBeGreaterThanOrEqual(200);
+    expect(connect.x + connect.width).toBeLessThanOrEqual(375);
+    expect(connect.width, 'as wide as its word').toBeLessThan(120);
+  }
+  expect(await sideways(page)).toEqual([]);
+
+  const discogs = dialog.locator('[data-detail-link-field="discogs-release"]');
+  await discogs.locator('input').fill('https://shop.example/lights');
+  await expect(discogs.locator('[data-detail-link-helper]')).toHaveText('This is not a Discogs link. Paste it in the web page field.');
+  await expect(discogs.locator('[data-detail-link-connect]')).toBeDisabled();
+  await discogs.locator('input').fill('https://www.discogs.com/release/4411-Lights');
+  await expect(discogs.locator('[data-detail-link-connect]')).toBeEnabled();
+  await expect(discogs.locator('[data-detail-link-open] a')).toHaveAttribute('href', 'https://www.discogs.com/release/4411');
+});
 
 test('an ordinary form keeps the dialog\'s own width', async ({ page }) => {
   const dialog = await openInfoWindow(page, 1440, { title: 'Ordinary', contentHtml: '<p>One line.</p>' });

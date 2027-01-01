@@ -1189,23 +1189,29 @@ def test_what_changes_at_a_provider_queues_only_albums_with_facts_and_asks_nothi
     looked_up = ("insert into library.local_album_discogs_lookups (library_id, album_key, state, searched_signature, observed_at)"
                  " values (%(library_id)s, %(key)s, 'not_found', 's', %(now)s) on conflict (library_id, album_key) do update"
                  " set observed_at = now()")
+    checked = ("insert into library.local_album_discogs_editions (library_id, album_key, state, reasons, searched_signature,"
+               " scorer_version, observed_at) values (%(library_id)s, %(key)s, 'not_found', %(reasons)s::jsonb, 's', 1, %(now)s)"
+               " on conflict (library_id, album_key) do update set reasons = excluded.reasons")
     _decide(database, album, "release", release=RELEASE, group=GROUP)
-    assert touch(refreshed) is None and touch(looked_up) is None
+    assert touch(refreshed) is None and touch(looked_up) is None and touch(checked, reasons="[]") is None
 
     _decide(database, album, "release", tier="cautious", release=RELEASE, group=GROUP)
     _answer(database, album, Checked("same", "Listed there.", facts=FACTS))
     _decide(database, album, "release", source="manual", release=RELEASE, group=GROUP)
+    with database.setup() as connection:
+        connection.execute("delete from library.local_album_discogs_editions where album_key = %s", (album.key,))
     for change in (refreshed, looked_up):
         assert (entry := touch(change))["priority"] == 0 and entry["album_key"] == album.key
-    assert database.research.discogs(entry)["state"] == "not_found"
+    assert database.research.discogs(entry) is None  # A lookup's miss alone does not say that Discogs lacks the album.
+    for reasons, answer in (([{"key": "tracks", "agrees": False, "text": "Other tracks"}], None), ([], {"state": "not_found"})):
+        assert (entry := touch(checked, reasons=json.dumps(reasons)))["priority"] == 0 and entry["album_key"] == album.key
+        assert database.research.discogs(entry) == answer
     # Research found it there since, if only without lengths: Discogs does not lack it.
     release = {**PAGE, "url": "https://www.discogs.com/release/9004", "site": "discogs.com", "proves_album": False, "names_tracks": True, "match_kind": None}
     database.research.save_discogs_page(entry, release, now=NOW)
     assert database.research.discogs(entry) is None
     with database.setup() as connection:
         connection.execute("delete from library.web_release_pages where album_key = %s and url = %s", (album.key, release["url"]))
-        connection.execute("update library.local_album_discogs_lookups set reason = 'credit_disagrees' where album_key = %s", (album.key,))
-    assert database.research.discogs(entry) is None
     # While every key rests, only such entries are taken.
     _decide(database, album, "release", tier="cautious", release=RELEASE, group=GROUP)
     database.research.put_back(entry, at=NOW, counted=False)
@@ -1230,6 +1236,16 @@ def test_a_discogs_release_is_read_whole_and_only_once_its_details_are_stored(da
         connection.execute("update integration.discogs_releases set details_version = 1, released = '1993-03' where id = %s", (number,))
     found = database.research.discogs(entry)
     assert (found["state"], found["released"], found["labels"]) == ("found", "1993-03", [{"name": "Fixture"}])
+    # The edition check's release counts too when the album is that release, not when it is only the closest one.
+    with database.setup() as connection:
+        connection.execute("delete from library.local_album_discogs_lookups where album_key = %s", (album.key,))
+        connection.execute("insert into library.local_album_discogs_editions (library_id, album_key, state, discogs_release_id, score,"
+                           " fit, searched_signature, scorer_version, observed_at) values (%s, %s, 'matched', %s, 95, 'exact', 's', 1, %s)",
+                           (database.library_id, album.key, number, NOW))
+    assert database.research.discogs(entry) == found
+    with database.setup() as connection:
+        connection.execute("update library.local_album_discogs_editions set state = 'partial' where album_key = %s", (album.key,))
+    assert database.research.discogs(entry) is None
 
 
 def test_an_artists_flags_stand_beside_each_other_and_its_match_queues_a_comparison(database, album):
@@ -1242,6 +1258,11 @@ def test_an_artists_flags_stand_beside_each_other_and_its_match_queues_a_compari
     claimed = _claim(database)
     assert (claimed["subject_kind"], claimed["priority"], claimed["local_artist_id"]) == ("artist", 0, album.artist_id)
     assert database.research.discogs(entry) is None  # Nothing says whether Discogs has the name.
+    for listed, answer in ((True, None), (False, {"state": "not_found"})):
+        with database.setup() as connection:
+            connection.execute("update library.local_artist_discogs_identities set name_on_discogs = %s where local_artist_id = %s",
+                               (listed, album.artist_id))
+        assert database.research.discogs(entry) == answer
     database.research.save_answer(entry, {"signature": "b" * 32}, Checked("same", "A band.", names_provider=True, facts=(
         _fact("country", "Norway", subject="artist"),)), provider="claude", model="m", now=NOW)
     database.research.settle_facts(entry, has=[], raised=["missing_from_discogs"], cleared=[], now=NOW)

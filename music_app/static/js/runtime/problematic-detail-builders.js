@@ -6,14 +6,35 @@
 // passes data and never draws these itself.
 
 // What a hand-connected link may be, by kind: the service whose page it opens and the pages a pasted address may name.
+// A 'web-page' is any address but one of the other two services'.
 const DETAIL_LINK_KINDS = {
   'musicbrainz-album': { service: 'musicbrainz', pages: ['release-group', 'release'] },
   'musicbrainz-recording': { service: 'musicbrainz', pages: ['recording'], bare: 'recording' },
   'musicbrainz-artist': { service: 'musicbrainz', pages: ['artist'], bare: 'artist' },
   'discogs-release': { service: 'discogs', pages: ['release'] },
   'discogs-artist': { service: 'discogs', pages: ['artist'] },
+  'web-page': { service: 'website' },
 };
 const DETAIL_MBID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
+// Whose page a pasted address is: 'musicbrainz', 'discogs' or 'website'; '' for what is no address.
+function detailLinkService(value) {
+  const text = String(value || '').trim();
+  const own = text.match(/^(?:https?:\/\/)?(?:[a-z0-9-]+\.)*(musicbrainz\.org|discogs\.com)(?:[/?#:]|$)/i);
+  return own ? own[1].toLowerCase().split('.')[0] : /^https?:\/\//i.test(text) ? 'website' : '';
+}
+
+// Why a field refuses an address as it is pasted: another field's link, or a page of Discogs that is no release. '' while
+// nothing is known against it. `fields`: the kinds that stand beside it, which the sentence may name.
+const DETAIL_LINK_NAMES = { musicbrainz: 'MusicBrainz', discogs: 'Discogs', website: 'web page' };
+function detailLinkRefusal(kind, value, fields = []) {
+  const own = DETAIL_LINK_KINDS[kind].service;
+  const given = detailLinkService(value);
+  if (!given) return '';
+  if (given === own) return kind === 'discogs-release' && !detailLinkUrl(kind, value) ? 'Paste the address of one release on Discogs.' : '';
+  const what = given === 'website' ? `This is not a ${DETAIL_LINK_NAMES[own]} link.` : `This is a ${DETAIL_LINK_NAMES[given]} link.`;
+  return fields.some((field) => DETAIL_LINK_KINDS[field].service === given) ? `${what} Paste it in the ${DETAIL_LINK_NAMES[given]} field.` : what;
+}
 
 // The page a typed or pasted value names, as its address, or '' while it names none of the kind's pages. A bare
 // MusicBrainz ID names a page only for a kind with one page; an album's may be a release or a release group.
@@ -21,11 +42,12 @@ function detailLinkUrl(kind, value) {
   const known = DETAIL_LINK_KINDS[kind];
   const text = String(value || '').trim();
   if (!known || !text) return '';
+  if (known.service === 'website') return /^https?:\/\/[^\s"'<>]+$/i.test(text) && detailLinkService(text) === 'website' ? text : '';
   if (known.service === 'discogs') {
-    const found = text.match(new RegExp(`^(?:https?://(?:www\\.)?discogs\\.com/(?:[a-z]{2}/)?(${known.pages.join('|')})/)([1-9][0-9]{0,11})(?:[-/?#].*)?$`, 'i'));
+    const found = text.match(new RegExp(`^(?:(?:https?://)?(?:www\\.)?discogs\\.com/(?:[a-z]{2}/)?(${known.pages.join('|')})/)([1-9][0-9]{0,11})(?:[-/?#].*)?$`, 'i'));
     return found ? `https://www.discogs.com/${found[1].toLowerCase()}/${found[2]}` : '';
   }
-  const page = text.match(new RegExp(`^https?://(?:[a-z0-9-]+\\.)?musicbrainz\\.org/(${known.pages.join('|')})/(${DETAIL_MBID})(?:[/?#].*)?$`, 'i'));
+  const page = text.match(new RegExp(`^(?:https?://)?(?:[a-z0-9-]+\\.)?musicbrainz\\.org/(${known.pages.join('|')})/(${DETAIL_MBID})(?:[/?#].*)?$`, 'i'));
   if (page) return `https://musicbrainz.org/${page[1].toLowerCase()}/${page[2].toLowerCase()}`;
   return known.bare && new RegExp(`^${DETAIL_MBID}$`, 'i').test(text) ? `https://musicbrainz.org/${known.bare}/${text.toLowerCase()}` : '';
 }
@@ -76,23 +98,29 @@ function buildDetailSuggestedLinksHtml({ id, ariaLabel, inputName, heading = 'Su
   });
 }
 
-// The badge that opens the page a field's value names, in a new tab; nothing while the value names no page.
-function detailLinkFieldOpenHtml(kind, value) {
-  const url = detailLinkUrl(kind, value);
+// The badge that opens the page a field's value names, in a new tab; nothing while the value names no page. `known`: the
+// page of an ID that does not say itself what it is, once the app knows.
+function detailLinkFieldOpenHtml(kind, value, known = '') {
+  const url = detailLinkUrl(kind, value) || known;
   return url ? ButtonComponent.renderExternalServiceLink({ service: DETAIL_LINK_KINDS[kind].service, variant: 'icon', href: url, subject: 'the pasted page' }) : '';
 }
 
 // "Connect it yourself": the app's link input. `attribute` (a data-* name) marks the input for the detail's own
-// handler; the field carries its kind, so syncDetailLinkField can show the open badge once a page is pasted.
-function buildDetailLinkFieldHtml({ id, kind, label, placeholder = 'Paste an ID or a link', value = '', attribute, helper = '', error = false, disabled = false }) {
+// handler; the field carries its kind, so syncDetailLinkField can show the open badge once a page is pasted. The badge of
+// its service stands before its name. `connect` ({ disabled, busy }): with a button that connects at once, for a field
+// that no Save of a dialog's footer is for; `buttonsHtml`: what else stands beside it.
+function buildDetailLinkFieldHtml({ id, kind, label, placeholder = 'Paste an ID or a link', value = '', attribute, helper = '', error = false, disabled = false,
+  known = '', connect = null, buttonsHtml = '' }) {
   if (!DETAIL_LINK_KINDS[kind]) throw new TypeError('Unknown link kind.');
   if (!/^data-[a-z][a-z0-9-]*$/.test(String(attribute || ''))) throw new TypeError('Invalid link field attribute.');
+  const buttons = (connect ? ButtonComponent.renderButton({ label: 'Connect', disabled: connect.disabled || connect.busy,
+    attributes: { 'data-detail-link-connect': '1', ...(connect.busy ? { 'aria-busy': 'true' } : {}) } }) : '') + buttonsHtml;
   return `<div class="utility-detail-link-field" data-detail-link-field="${escapeHtml(kind)}">
-    <label class="musicbrainz-manual-field-label" for="${escapeHtml(id)}">${escapeHtml(label)}</label>
-    <div class="search-field musicbrainz-manual-field"><div class="search-field-control ui-input-action">
+    <span class="utility-detail-link-field__name">${ButtonComponent.renderServiceBadge(DETAIL_LINK_KINDS[kind].service)}<label class="musicbrainz-manual-field-label" for="${escapeHtml(id)}">${escapeHtml(label)}</label></span>
+    <div class="musicbrainz-manual-field-row"><div class="search-field musicbrainz-manual-field"><div class="search-field-control ui-input-action">
       <input id="${escapeHtml(id)}" type="search" autocomplete="off" spellcheck="false" placeholder="${escapeHtml(placeholder)}" value="${escapeHtml(value)}" ${attribute}="1"${disabled ? ' disabled' : ''}>
-      <span class="search-field-action" data-detail-link-open>${detailLinkFieldOpenHtml(kind, value)}</span>
-    </div></div>
+      <span class="search-field-action" data-detail-link-open>${detailLinkFieldOpenHtml(kind, value, known)}</span>
+    </div></div>${buttons}</div>
     <div class="musicbrainz-manual-helper${error ? ' is-error' : ''}" role="status" aria-live="polite" data-detail-link-helper>${escapeHtml(helper)}</div>
   </div>`;
 }
@@ -104,6 +132,12 @@ function syncDetailLinkField(input) {
   if (!open) return false;
   open.innerHTML = detailLinkFieldOpenHtml(field.getAttribute('data-detail-link-field'), input.value);
   return true;
+}
+
+// The line under a link field: what became of its value, or why it is refused.
+function setDetailLinkHelper(helper, text, error = false) {
+  helper.textContent = text;
+  helper.classList.toggle('is-error', error);
 }
 
 // One query for every search of a detail: the artist and the title, never a year or a file name.
@@ -232,7 +266,7 @@ function buildDetailDecisionHtml({ title, reason = '' }) {
 }
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { detailLinkUrl, detailSearchQuery, buildDetailEvidenceHtml, buildDetailPageLinkHtml, buildDetailSuggestedLinksHtml, buildDetailLinkFieldHtml,
+  module.exports = { detailLinkUrl, detailLinkService, detailLinkRefusal, setDetailLinkHelper, detailSearchQuery, buildDetailEvidenceHtml, buildDetailPageLinkHtml, buildDetailSuggestedLinksHtml, buildDetailLinkFieldHtml,
     syncDetailLinkField, buildDetailSearchLinksHtml, buildDetailLookedAtHtml, detailChangeText, buildDetailCompareTableHtml,
     buildDetailFooterHtml, conciseDetailReason, buildDetailDecisionHtml };
 }

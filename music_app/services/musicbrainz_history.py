@@ -33,6 +33,9 @@ EVENTS = {
     "musicbrainz_correction_undo": "MusicBrainz tags put back",
     "file_rename_undo": "MusicBrainz file names put back",
     "file_move_undo": "MusicBrainz files moved back",
+    # An Undo and a Redo in the Edits Queue: a decision on a change, with no file touched and no Undo of its own.
+    "musicbrainz_change_undone": "MusicBrainz change undone",
+    "musicbrainz_change_redone": "MusicBrainz change redone",
     "musicbrainz_release_choice": "MusicBrainz release chosen",
     "musicbrainz_release_choice_undo": "MusicBrainz release choice undone",
     "album_bonus_join": "Bonus songs joined to album",
@@ -111,6 +114,23 @@ def entry(event_type: str, *, album: Mapping[str, object], files: Iterable[objec
     if undo_ref:
         item["undo_ref"] = undo_ref
     return item
+
+
+def decided_entries(event_type: str, changes: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    """An entry an album for the ``changes`` a queue Undo or Redo decided (each with its album's ``album_key``,
+    ``album_title`` and ``artist_name``): a tag's change with its old and new value, any other change by its name
+    alone, as its values may name folders."""
+    albums: dict[str, list[Mapping[str, object]]] = {}
+    for change in changes:
+        albums.setdefault(str(change["album_key"]), []).append(change)
+    entries = []
+    for rows in albums.values():
+        others = sorted({str(row["field"]).replace("_", " ").capitalize() for row in rows
+                         if row["field"] not in _FIELD_LABELS})
+        message = "; ".join(part for part in (
+            change_text(row for row in rows if row["field"] in _FIELD_LABELS), *others) if part)
+        entries.append(entry(event_type, album=rows[0], message=message, count=len(rows)))
+    return entries
 
 
 def scope(*, library_id: int, account_id: int | None):

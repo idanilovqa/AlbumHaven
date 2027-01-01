@@ -23,9 +23,12 @@ from datetime import datetime, timezone
 from time import sleep
 from typing import Any
 
-from music_app.services import edits_queue_flat_order, edits_queue_states, foreground_requests, musicbrainz_rules_refresh
+from music_app.services import (
+    edits_queue_flat_order, edits_queue_states, foreground_requests, musicbrainz_history, musicbrainz_rules_refresh,
+)
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql
+from music_app.services.log_history_postgres import append_many
 from music_app.services.discogs_album_search import TRANSLATED_TITLES
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.album_bonus_joins import joined_disc_titles_sql
@@ -2186,7 +2189,27 @@ _CHOSEN_COLUMNS_SQL = """
              correction.track_number, correction.current_value, correction.proposed_value, correction.id, correction.mode,
              correction.song_track_id
 """
-_RECORD_DECISION_SQL = """
+# What a queue Undo or Redo of picked rows answers besides: each change it decided, with its album as Log History
+# names it. One row, as long as the picked rows are many.
+_DECIDED_CHANGES_SQL = """
+    select count(*)::integer as decided, coalesce(array_agg(distinct decided.album_key), '{}'::text[]) as album_keys,
+           coalesce(jsonb_agg(jsonb_build_object(
+             'library_id', decided.library_id, 'album_key', decided.album_key, 'album_title', albums.title,
+             'artist_name', artists.name, 'field', decided.field, 'disc_number', decided.disc_number,
+             'track_number', decided.track_number, 'current_value', decided.current_value,
+             'proposed_value', decided.proposed_value)
+             order by decided.album_key, decided.disc_number, decided.track_number, decided.field), '[]'::jsonb) as changes
+    from DECIDED decided
+    left join lateral (
+      select title, artist_id from library.local_albums
+      where library_id = decided.library_id and album_key = decided.album_key offset 0
+    ) albums on true
+    left join lateral (
+      select name from library.local_artists where id = albums.artist_id offset 0
+    ) artists on true;
+"""
+_DECIDED_ROW_SQL = "library_id, album_key, field, disc_number, track_number, current_value, proposed_value"
+_RECORD_DECISION_CTE_SQL = """
     ), decided as (
       insert into library.local_album_musicbrainz_correction_decisions (
         library_id, album_key, field, disc_number, track_number, current_value, proposed_value, decision,
@@ -2206,9 +2229,12 @@ _RECORD_DECISION_SQL = """
                     file_mtime_ns = excluded.file_mtime_ns,
                     local_track_id = coalesce(excluded.local_track_id,
                                               local_album_musicbrainz_correction_decisions.local_track_id)
-      returning album_key
+      returning """ + _DECIDED_ROW_SQL + """
     )
-""" + _DECIDED_SQL
+"""
+_RECORD_DECISION_SQL = _RECORD_DECISION_CTE_SQL + _DECIDED_SQL
+# An Undo of picked rows: the same, answered with its changes.
+_RECORD_UNDO_SQL = _RECORD_DECISION_CTE_SQL + _DECIDED_CHANGES_SQL.replace("DECIDED", "decided")
 # Redo: an undone automatic change is automatic again, as before its Undo, so a library that only shows changes writes
 # no file by it; one that needed approval is approved. A split or a conversion waits again: it is approved from its own
 # dialog alone. Each is listed in the Edits Queue again, its days counted from now, also after it had left.
@@ -2232,7 +2258,7 @@ _REDO_SQL = f"""
       using chosen
       where (chosen.mode = 'auto' or chosen.field in ({_DIALOG_FIELDS_SQL}))
         and {_CHOSEN_KEY_SQL.format(table="decision")}
-      returning decision.album_key
+      returning {", ".join(f"decision.{column}" for column in _DECIDED_ROW_SQL.split(", "))}
     ), approved as (
       update library.local_album_musicbrainz_correction_decisions decision
       set decision = 'approved', decided_by_account_id = %(account_id)s, decided_at = %(now)s,
@@ -2241,11 +2267,11 @@ _REDO_SQL = f"""
       from chosen
       where chosen.mode <> 'auto' and not chosen.field in ({_DIALOG_FIELDS_SQL})
         and {_CHOSEN_KEY_SQL.format(table="decision")}
-      returning decision.album_key
+      returning {", ".join(f"decision.{column}" for column in _DECIDED_ROW_SQL.split(", "))}
+    ), redone as (
+      select * from decided union all select * from approved
     )
-    select count(*)::integer as decided, coalesce(array_agg(distinct album_key), '{{}}'::text[]) as album_keys
-    from (select album_key from decided union all select album_key from approved) redone;
-"""
+""" + _DECIDED_CHANGES_SQL.replace("DECIDED", "redone")
 # A redone bonus disc is no longer kept apart (_KEEP_BONUS_DISCS_APART_SQL): only the exception its Undo recorded goes.
 _JOIN_BONUS_DISCS_AGAIN_SQL = _active_library_cte() + """
     delete from library.local_album_tag_exceptions kept
@@ -3375,7 +3401,8 @@ class MusicBrainzCorrectionsPostgresRepository:
         Returns how many rows were decided."""
         if decision is not None and decision not in _DECIDED_AS:
             raise ValueError("Unknown decision.")
-        tail = {None: _CLEAR_DECISION_SQL, "redo": _REDO_SQL}.get(decision, _RECORD_DECISION_SQL)
+        tail = {None: _CLEAR_DECISION_SQL, "redo": _REDO_SQL, "undone": _RECORD_UNDO_SQL}.get(
+            decision, _RECORD_DECISION_SQL)
         params = {"decision": decision, "from_states": list(from_states), "account_id": actor_account_id,
                   "now": _aware_utc(observed_at), "approving": decision == "approved",
                   **{key: (plan or {}).get(key) for key in _APPROVED_PLAN_KEYS}}
@@ -3392,6 +3419,11 @@ class MusicBrainzCorrectionsPostgresRepository:
                     connection.execute(_KEEP_BONUS_DISCS_APART_SQL, {"album_keys": decided_keys, "now": params["now"]})
                 if decided and decision == "redo" and any(row["field"] == "bonus_disc" for row in rows):
                     connection.execute(_JOIN_BONUS_DISCS_AGAIN_SQL, {"rows": params["rows"]})
+                # A queue Undo or Redo is told in Log History, an entry an album, with the decision it records.
+                changes = (_json(result.get("changes")) or []) if decision in ("undone", "redo") else []
+                if changes:
+                    append_many(connection, int(changes[0]["library_id"]), musicbrainz_history.decided_entries(
+                        "musicbrainz_change_redone" if decision == "redo" else "musicbrainz_change_undone", changes))
                 changed = self._store_derived(connection, decided_keys) if decided else ()
         self._decided(changed)
         return decided

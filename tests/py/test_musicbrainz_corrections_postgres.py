@@ -1889,6 +1889,56 @@ def test_undo_and_redo_of_one_applied_field_of_an_album_leave_its_other_fields(m
     assert states() == {**before, "album": "undone"}
 
 
+def test_an_undo_and_a_redo_in_the_queue_are_each_told_in_log_history_and_an_approval_is_not(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    stored = [("year", 0, "1994", "1977", "original_year", "auto"),
+              ("title", 1, "sail out", "Sail Out", "case", "auto"),
+              ("album_artist", 0, "Robin Example", "Sam Fixture", "album_artist_renamed", "review")]
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_correction_rows where album_key = 'rel-harbor'")
+        for field, track, current, proposed, kind, mode in stored:
+            connection.execute(
+                "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field,"
+                " disc_number, track_number, current_value, proposed_value, kind, mode)"
+                " select library_id, album_key, %s, %s, %s, %s, %s, %s, %s from library.local_albums"
+                " where album_key = 'rel-harbor'", (field, 1 if track else 0, track, current, proposed, kind, mode))
+        album = connection.execute(
+            "select albums.title, artists.name from library.local_albums albums"
+            " left join library.local_artists artists on artists.id = albums.artist_id"
+            " where albums.album_key = 'rel-harbor'").fetchone()
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    picked = lambda field, track, current, proposed: {
+        "album_key": "rel-harbor", "field": field, "disc_number": 1 if track else 0, "track_number": track,
+        "current_value": current, "proposed_value": proposed}
+    year, title = picked("year", 0, "1994", "1977"), picked("title", 1, "sail out", "Sail Out")
+
+    def told():
+        with isolatedPostgres._connect(setup_url) as connection:
+            return [(row["payload"]["action"], row["payload"]["album"], row["payload"].get("artist") or None,
+                     row["payload"]["message"], "undo_ref" in row["payload"])
+                    for row in connection.execute(
+                        "select payload from ops.log_history_events"
+                        " where payload->>'source' = 'musicbrainz' order by revision").fetchall()]
+
+    assert service.decide_rows(action="approve", section="review", actor_account_id=None,
+                               rows=[picked("album_artist", 0, "Robin Example", "Sam Fixture")]) == 1
+    assert told() == [], "an approval is no entry"
+
+    # Two rows of one album undone by one press are one entry, with no Undo of its own.
+    assert service.decide_rows(action="undo", section="applied", rows=[year, title], actor_account_id=None) == 2
+    undone = ("MusicBrainz change undone", album["title"], album["name"],
+              "Year: 1994 → 1977; Disc 1 track 1 title: sail out → Sail Out", False)
+    assert told() == [undone]
+
+    assert service.decide_rows(action="redo", section="applied", rows=[year], actor_account_id=None) == 1
+    assert told() == [undone, ("MusicBrainz change redone", album["title"], album["name"], "Year: 1994 → 1977", False)]
+
+    # A press that decides nothing tells nothing.
+    assert service.decide_rows(action="redo", section="applied", rows=[year], actor_account_id=None) == 0
+    assert len(told()) == 2
+
+
 def _own_fields(repository, album_key):
     return {row[0]: (row[4], row[5]) for row in _rows(repository, album_key) if row[0] in ("album", "year", "album_artist")}
 

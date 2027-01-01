@@ -2917,7 +2917,10 @@ async function showHeldQueue(page, view) {
   await mount(page);
   await showQueue(page);
   await page.evaluate(() => {
-    Object.values(editsQueue.pages).forEach((queued) => queued.rows.forEach((row) => { row.mode = row.section === 'applied' ? 'auto' : 'review'; }));
+    // As a read brings them: new rows, never a row changed where it stands (a list is drawn again for new rows only).
+    Object.values(editsQueue.pages).forEach((queued) => {
+      queued.rows = queued.rows.map((row) => ({ ...row, mode: row.section === 'applied' ? 'auto' : 'review' }));
+    });
     renderUtilityEditsQueue();
     window.toasts = [];
     window.showToast = (message) => window.toasts.push(message);

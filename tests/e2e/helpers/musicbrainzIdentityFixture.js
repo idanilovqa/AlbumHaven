@@ -748,16 +748,20 @@ const CASES = {
     }
     await fixture.albumsDecided(artist, SHOWN_ALBUMS.band.mbid);
   },
-  'FTC-MBID-025': async (fixture) => {
-    const { editions } = SHOWN_ALBUMS;
-    // Each album first under a name of its own, then under the title and edition tag its files would give it.
-    const artist = await shownBand(fixture, editions.map((_, index) => `Edition Fixture ${index + 1}`));
-    for (const [index, album] of editions.entries()) {
-      await fixture.albumEdition(artist, artist.keys[`Edition Fixture ${index + 1}`], album.title, album.edition);
-    }
-    await fixture.albumsDecided(artist, SHOWN_ALBUMS.band.mbid);
-  },
+  'FTC-MBID-025': editionAlbums,
+  'FTC-MBID-085': editionAlbums,
 };
+
+// The band's albums with an edition: pairs of two editions, and two albums whose one edition has no other beside it.
+async function editionAlbums(fixture) {
+  const albums = [...SHOWN_ALBUMS.editions, ...SHOWN_ALBUMS.loneEditions];
+  // Each album first under a name of its own, then under the title and edition tag its files would give it.
+  const artist = await shownBand(fixture, albums.map((_, index) => `Edition Fixture ${index + 1}`));
+  for (const [index, album] of albums.entries()) {
+    await fixture.albumEdition(artist, artist.keys[`Edition Fixture ${index + 1}`], album.title, album.edition);
+  }
+  await fixture.albumsDecided(artist, SHOWN_ALBUMS.band.mbid);
+}
 
 // The band of the shown-album cases with these albums, each with the eighteen named songs.
 async function shownBand(fixture, titles) {
@@ -816,6 +820,11 @@ export const SHOWN_ALBUMS = {
     { title: 'Paper Lamps', edition: 'Mono' }, { title: 'Paper Lamps', edition: '' },
     { title: 'Lanterns Over the Northern Gate and the Slow Cold Sea', edition: 'Deluxe Edition' },
     { title: 'Lanterns Over the Northern Gate and the Slow Cold Sea', edition: 'Anniversary Edition' },
+  ],
+  // One edition each and no other beside it: a short name, and one wider than a phone's row.
+  loneEditions: [
+    { title: 'Single Lamp', edition: 'Mono' },
+    { title: 'Harbour Ledger', edition: 'Thirtieth Anniversary Super Deluxe Collector Edition Remixed and Expanded' },
   ],
 };
 

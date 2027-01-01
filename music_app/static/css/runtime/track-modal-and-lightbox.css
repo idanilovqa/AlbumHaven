@@ -57,7 +57,7 @@
 .track-modal-tabs[hidden] { display: none; }
 .track-modal-tabs > .in-page-tabs { width: 100%; gap: 18px; overflow-x: auto; }
 .track-modal-tabs > .in-page-tabs > [role="tab"] { flex: 0 0 auto; }
-/* A tab that stands alone has nothing to scroll to: it shrinks to the row and ends in "…" (its title holds the name). */
+/* A tab that stands alone has nothing to scroll to: it shrinks to the row and ends in "…" (the app's label shows the whole name). */
 .track-modal-tabs > .in-page-tabs > [role="tab"]:only-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .track-modal-tab-wrap {
   position: relative;

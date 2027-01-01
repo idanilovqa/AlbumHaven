@@ -9,6 +9,18 @@ export class ShownAlbums {
     this.discs = this.table.locator('.album-track-table__disc').filter({ has: page.locator('.album-track-table__row') });
     this.discHeadings = this.table.locator('.album-track-table__disc-heading');
     this.rows = this.table.locator('.album-track-table__row');
+    this.editionTabs = page.locator('#track-modal-tabs [role="tab"]');
+    this.selectedEditionTab = page.locator('#track-modal-tabs [role="tab"][aria-selected="true"]');
+    this.otherEditionTab = page.locator('#track-modal-tabs [role="tab"][aria-selected="false"]');
+    // The app's own small label for a name its box cuts.
+    this.nameLabel = page.locator('.hover-label');
+    this.pageTitle = page.locator('#mobile-page-title');
+  }
+
+  /** Whether the element's box cuts its own text. */
+  cutsItsText(locator) {
+    // parity-check: allow-read-only-measurement-evaluate -- compare an element's text width with its box
+    return locator.evaluate((node) => node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1);
   }
 
   /** The card whose title line reads exactly `text` ("Title" or "Title (Edition)"). */

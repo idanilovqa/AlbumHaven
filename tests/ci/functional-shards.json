@@ -4000,6 +4000,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShownAlbums.spec.js",
+      "case": "FTC-MBID-085 a long hold on a cut edition tab shows its whole name on a phone, and a tap still switches tabs",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/musicbrainzDiscogsStandIn.spec.js",
       "case": "FTC-MBID-005 Album Details links the Discogs release an album lookup found",
       "area": "gallery-search",

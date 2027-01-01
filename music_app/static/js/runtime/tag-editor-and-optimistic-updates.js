@@ -2230,6 +2230,8 @@ function renderTrackModalTabs(els) {
     return;
   }
   els.tabs.hidden = false;
+  // A label shown for a tab goes with the tab it named.
+  if (typeof hideHoverLabel === 'function') hideHoverLabel();
   const restoreTabFocus = els.tabs.contains?.(document.activeElement);
   els.tabs.innerHTML = buildInPageTabsHtml({
     id: 'album-edition-tabs',
@@ -2244,17 +2246,14 @@ function renderTrackModalTabs(els) {
     button.dataset.trackTabIndex = String(index);
     // Every version after the original can be separated into its own release.
     if (index > 0 && releases[index]?.key) button.dataset.versionContextKey = releases[index].key;
+    // A name its tab cuts is shown whole by the app's label: on hover or keyboard focus, and on a phone by a long
+    // hold, except on a tab whose long hold already opens the version menu.
+    button.setAttribute('data-hover-label', '');
+    if (!button.dataset.versionContextKey) button.setAttribute('data-hover-label-hold', '');
   });
   mountInPageTabs(tablist);
   const selected = tablist?.querySelector('[aria-selected="true"]');
-  if (releases.length === 1) {
-    // The one tab may be shortened (its row never scrolls): hovering it then shows its whole name. Asked when the
-    // pointer comes, since only a drawn tab knows whether it is cut, and a window can change its width.
-    selected?.addEventListener?.('pointerenter', () => {
-      if (selected.scrollWidth > selected.clientWidth) selected.title = selected.textContent;
-      else selected.removeAttribute('title');
-    });
-  } else if (selected && tablist.scrollWidth > tablist.clientWidth) {
+  if (releases.length > 1 && selected && tablist.scrollWidth > tablist.clientWidth) {
     // A row too long for its width scrolls sideways; the selected tab is brought into its middle, and a tab wider
     // than the row to its start.
     const [tab, row] = [selected.getBoundingClientRect(), tablist.getBoundingClientRect()];

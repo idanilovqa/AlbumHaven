@@ -79481,6 +79481,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "the queue left for another Settings tab comes back as it stood, and a changed row still updates, on a phone (390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "new counts are written once every kind's list is drawn, in the same words and order, on a phone (390 px)",
     "profile": null,
     "setupScope": "suite",
@@ -79557,6 +79572,21 @@
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "a press draws the list of its own kind and of no other kind, on desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "the queue left for another Settings tab comes back as it stood, and a changed row still updates, on desktop",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

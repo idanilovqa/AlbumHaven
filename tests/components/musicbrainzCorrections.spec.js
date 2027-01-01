@@ -3386,6 +3386,37 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     await expect(page.locator('[data-edits-queue-kind-group="accents"] [data-edits-queue-row]'), 'the other kind stands as it was').toHaveCount(1);
   });
 
+  test(`the queue left for another Settings tab comes back as it stood, and a changed row still updates, on ${name}`, async ({ page }) => {
+    await queueWith(page, [{ kind: 'case', albums: 1, rows: 2 }], { case: album(rows) });
+    await expect(page.locator('[data-edits-queue-row]')).toHaveCount(2);
+    const seen = await page.evaluate(() => {
+      const { detail } = getUtilityModalElements();
+      const rowsNow = () => [...detail.querySelectorAll('[data-edits-queue-row]')];
+      const before = rowsNow();
+      const texts = [];
+      const write = Object.getOwnPropertyDescriptor(Element.prototype, 'innerHTML');
+      // Another tab takes the page and gives it back, as the tab bar does.
+      leaveEditsQueueTab();
+      detail.innerHTML = '<p>Another tab</p>';
+      Object.defineProperty(detail, 'innerHTML', { configurable: true, get: write.get, set(html) { texts.push(String(html)); write.set.call(this, html); } });
+      renderUtilityEditsQueue();
+      const back = rowsNow();
+      // What a read brought meanwhile: the second row was undone.
+      editsQueue.pages.case.rows = editsQueue.pages.case.rows.map((row, index) => (index ? { ...row, state: 'undone' } : row));
+      mergeEditsQueueKinds();
+      renderUtilityEditsQueue();
+      const after = rowsNow();
+      delete detail.innerHTML;
+      return { kept: back.length === before.length && back.every((row, index) => row === before[index]),
+        first: after[0] === before[0], written: texts.length, shown: document.body.contains(before[0]) };
+    });
+    expect(seen.kept, 'the rows on the page are the rows drawn before: none was built again').toBe(true);
+    expect(seen.written, 'the page was not written anew, so no loading text showed').toBe(0);
+    expect(seen.first && seen.shown, 'the unchanged row kept its node through the change of the other').toBe(true);
+    await expect(page.locator('[data-edits-queue-row]').nth(1).getByRole('button'), 'the changed row shows its new button').toHaveText(['Redo']);
+    await expect(page.locator('[data-edits-queue-row]').first().getByRole('button')).toHaveText(['Redo']);
+  });
+
   test(`new counts are written once every kind's list is drawn, in the same words and order, on ${name}`, async ({ page }) => {
     const accents = [{ ...change(3, 'applied', 'cafe', 'Café'), kind: 'accents' }];
     await queueWith(page, [{ kind: 'case', albums: 1, rows: 2 }, { kind: 'accents', albums: 1, rows: 1 }], { case: album(rows), accents: album(accents) });

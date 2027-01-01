@@ -84,7 +84,10 @@ async function scrollTheSongsDown(page) {
 
 for (const [name, next, shows] of [
   ['whose songs are already known', album(2), 'Album 2 Song 1'],
-  // Without its songs it opens on a loading view, and its songs come with the details' answer.
+  // Without its songs it opens on a loading view, and its songs come with the details' answer. That view is short,
+  // and a list emptied for it cannot stay scrolled: this case holds without any reset and only checks the opening.
+  // On a phone the songs scroll with the page, and going back takes the album out of the page's scroller, which is
+  // then empty (as read in mobile-navigation.js; no case here runs it).
   ['that first shows its loading view', album(2, { preview_only: true, tracks: [] }), 'Album 2 Song 1'],
 ]) {
   test(`after an album scrolled down was closed, an album ${name} opens at its first song`, async ({ page }) => {

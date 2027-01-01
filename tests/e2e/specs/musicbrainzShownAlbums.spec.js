@@ -94,7 +94,8 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
   const shown = new ShownAlbums(page);
   const row = shown.rows.nth(guests.number - 1);
   const linked = shown.creditLink(row, guests.linked);
-  const picture = async (name) => testInfo.attach(name, { body: await page.screenshot(), contentType: 'image/png' });
+  // Run-only: the pictures are also written where every run's results are uploaded from.
+  const picture = async (name) => testInfo.attach(name, { body: await page.screenshot({ path: `test-results/playwright-artifacts/guest-pictures/${name}` }), contentType: 'image/png' });
   await atBothSizes({ page, stepLogger }, async (size) => {
     await openAlbumShowing({ galleryActions, trackModalActions }, guests.album, async () => {
       await expect(shown.credit(row)).toHaveText(`feat. ${guests.linked}, ${guests.outside}`, { timeout: 5000 });

@@ -1199,3 +1199,17 @@ names the other. Four triggers mark a pair when a Discogs page, a MusicBrainz pa
 marks lie in `library.problematic_dirty_cue_sources` (0376) with the source kind `artist_relationship`. The migration
 changes no stored row, and the app lists no pair until its own switch is on. Rollback: drop the four triggers and the
 six functions, and delete the marks of that source kind.
+
+## 0607: an album's type with fewer reads
+
+Migration `0607_read_an_album_type_once.sql` replaces the refresh of 0606 and its trigger of 0600 and changes no stored
+row. An answer stored again as it was refreshes nothing; one that changed hands the album its trigger found to the
+refresh, which reads the stored type once, where it locks it, and marks a matched album for the Problematic Files index
+by that same read. The foreign key of `library_id` goes: the album's own row already ties the type to its library.
+Rollback: create the refresh again as 0606 has it and its trigger function as 0600 has it.
+
+## 0608: changed Discogs releases matched once
+
+Migration `0608_match_changed_discogs_releases_once.sql` replaces the trigger function of 0600 that refreshes album types
+after an update of Discogs releases, and changes no stored row. It matches a statement's old rows with its new ones by a
+full join, which costs the same whatever the session updated before. Rollback: create the function again as 0600 has it.

@@ -12,6 +12,7 @@ from typing import Any
 from music_app.services.album_connected_resources import track_milliseconds
 from music_app.services.album_one_copy_postgres import read_one_copy_now
 from music_app.services.album_page_match import TRACK_LIMIT
+from music_app.services.country_names import COUNTRY_NAMES
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.music_sites import page_badge
 from music_app.services.musicbrainz_correction_kinds import credited_album_artist
@@ -23,14 +24,15 @@ from music_app.services.postgres_connections import pooled_connection
 
 RENAME, REORDER = "rename", "reorder"
 # Of a release group's stored editions the ones compared: those nearest to the album's number of tracks.
-EDITIONS_READ, EDITIONS_COMPARED = 10, 3
-# Without the album's artist a suggestion is shown from this share of the files, and from two of them.
+EDITIONS_READ, EDITIONS_COMPARED = 10, 5
+# A suggestion is shown from this share of the files, and from two of them.
 _FITS_SHARE, _FITS_FROM = 0.6, 2
 _SUGGESTED_SQL = f"""
     select suggestions.release_group_mbid::text as release_group_mbid, groups.title, left(groups.first_release_date, 4) as year,
            groups.artist_credit, suggestions.tracks_agree, suggestions.track_count,
            (select coalesce(jsonb_agg(to_jsonb(edition)), '[]'::jsonb) from (
-              select releases.mbid::text as mbid, releases.title, releases.release_date, releases.artist_credit, releases.media
+              select releases.mbid::text as mbid, releases.title, releases.release_date, releases.artist_credit, releases.media,
+                     releases.country, releases.disambiguation
               from integration.musicbrainz_releases releases
               where releases.release_group_mbid = suggestions.release_group_mbid
               order by releases.release_date nulls last, releases.mbid
@@ -101,25 +103,38 @@ def compare(files: Sequence[Track], media: object) -> dict[str, object]:
 
 def matches_of(rows: Sequence[Mapping[str, object]], files: Sequence[Track], *, artist: object, year: object) -> list[dict[str, object]]:
     """``_SUGGESTED_SQL``'s rows as the detail lists them, best first: ``[{reference, url, release_mbid, title, artist, year,
-    track_count, evidence, comparison}]``. A release group none of whose editions fits is named by its own page, without a
-    ``comparison``. One that shows neither the album's artist nor its songs is no suggestion."""
+    edition, track_count, evidence, comparison}]``. Only what has the album's songs (``_fits``) is one. Of a release group
+    each edition that holds as many of them as its best one is listed, for the reader to choose; ``edition`` tells them
+    apart. A group none of whose stored editions fits is named by its own page, without a ``comparison``."""
     found = []
     for row in rows:
-        release, comparison = _nearest_edition(row, files)
-        credit = credited_album_artist(list((release or {}).get("artist_credit") or row["artist_credit"] or []))
-        by_artist = bool(credit and fold(credit) == fold(artist))
-        if not comparison and not by_artist and not _fits(row["tracks_agree"], row["track_count"]):
-            continue
-        released = str((release or {}).get("release_date") or "")[:4] or row["year"]
-        kind, mbid = ("release", release["mbid"]) if release else ("release-group", row["release_group_mbid"])
-        url = f"https://musicbrainz.org/{kind}/{mbid}"
-        found.append({"reference": url, "url": url, "release_mbid": mbid if release else None,
-                      "title": (release or {}).get("title") or row["title"], "artist": credit, "year": released or None,
-                      "track_count": len(release_tracks(release["media"])) if release else None,
-                      "evidence": [_songs_evidence(row, files, comparison), "Artist" if by_artist else "",
-                                   "Year" if released and str(year or "") in (released, row["year"]) else ""],
-                      "comparison": comparison})
-    return [{**match, "evidence": [chip for chip in match["evidence"] if chip]} for match in found]
+        editions = _fitting_editions(row, files)
+        if not editions and _fits(row["tracks_agree"], row["track_count"]):
+            editions = [(None, None)]
+        found += [_match(row, release, comparison, files, artist=artist, year=year) for release, comparison in editions]
+    return found
+
+
+def _match(row: Mapping[str, object], release: Mapping[str, object] | None, comparison: dict[str, object] | None, files: Sequence[Track], *,
+           artist: object, year: object) -> dict[str, object]:
+    release = release or {}
+    credit = credited_album_artist(list(release.get("artist_credit") or row["artist_credit"] or []))
+    released = str(release.get("release_date") or "")[:4] or row["year"]
+    kind, mbid = ("release", release["mbid"]) if release else ("release-group", row["release_group_mbid"])
+    url = f"https://musicbrainz.org/{kind}/{mbid}"
+    evidence = [_songs_evidence(row, files, comparison), "Artist" if credit and fold(credit) == fold(artist) else "",
+                "Year" if released and str(year or "") in (released, row["year"]) else ""]
+    return {"reference": url, "url": url, "release_mbid": mbid if release else None, "title": release.get("title") or row["title"],
+            "artist": credit, "year": released or None, "edition": _edition_facts(release),
+            "track_count": len(release_tracks(release["media"])) if release else None,
+            "evidence": [chip for chip in evidence if chip], "comparison": comparison}
+
+
+def _edition_facts(release: Mapping[str, object]) -> list[str]:
+    """What tells one edition of an album from another: its country, its formats and MusicBrainz' own note."""
+    country = str(release.get("country") or "")
+    formats = dict.fromkeys(str(medium.get("format") or "") for medium in release.get("media") or [])
+    return [fact for fact in (COUNTRY_NAMES.get(country, country), " + ".join(filter(None, formats)), release.get("disambiguation")) if fact]
 
 
 def titles_proven_by(files: Sequence[Track], comparison: Mapping[str, object], sources: Mapping[str, object]) -> dict[str, object] | None:
@@ -163,18 +178,18 @@ class SuggestedMatches:
                  if sources and _finding(match) == RENAME else None} for match in matches]
 
 
-def _nearest_edition(row: Mapping[str, object], files: Sequence[Track]) -> tuple[Mapping[str, object] | None, dict[str, object] | None]:
-    """The group's stored edition the files fit best, with its comparison; (None, None) where they fit none."""
+def _fitting_editions(row: Mapping[str, object], files: Sequence[Track]) -> list[tuple[Mapping[str, object], dict[str, object]]]:
+    """The group's stored editions that hold the most of the files, each with its comparison, the nearest first."""
     def apart(edition: Mapping[str, object]) -> int:
         return abs(len(release_tracks(edition["media"])) - len(files))
 
-    editions = [edition for edition in row["editions"] or [] if 0 < len(release_tracks(edition["media"])) <= TRACK_LIMIT]
     if not files or len(files) > TRACK_LIMIT:
-        return None, None
+        return []
+    editions = [edition for edition in row["editions"] or [] if 0 < len(release_tracks(edition["media"])) <= TRACK_LIMIT]
     compared = [(edition, compare(files, edition["media"])) for edition in sorted(editions, key=apart)[:EDITIONS_COMPARED]]
-    fitting = [(edition, comparison) for edition, comparison in compared if _fits(comparison["paired"], len(files))]
-    return max(fitting, key=lambda found: (found[1]["paired"], found[1]["lengths"], found[1]["finding"] is None, -apart(found[0])),
-               default=(None, None))
+    most = max((comparison["paired"] for _edition, comparison in compared), default=0)
+    return sorted((found for found in compared if found[1]["paired"] == most and _fits(most, len(files))),
+                  key=lambda found: (-found[1]["lengths"], found[1]["finding"] is not None, apart(found[0])))
 
 
 def _fits(agreeing: object, count: object) -> bool:

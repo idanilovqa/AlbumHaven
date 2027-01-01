@@ -91,12 +91,11 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
 }) => {
   test.setTimeout(300000);
   const tab = utilityProblematicFilesActions.utilityProblematicFilesTab;
-  const { album, band, unlabelled, candidates: [first, second], other } = RELEASE_CANDIDATES;
+  const { album, band, unlabelled, titledAlike, candidates: [first], other } = RELEASE_CANDIDATES;
   const group = (candidate) => `https://musicbrainz.org/release-group/${candidate.mbid}`;
   const listed = [
     { text: `${first.title} ${first.artist} · ${first.year} · 18 tracks 17 of 18 tracks agree`,
       pages: [group(first), `https://www.discogs.com/release/${first.discogs}`] },
-    { text: `${second.title} ${second.year} Similar title`, pages: [group(second)] },
   ];
   const openProblems = async () => {
     await settingsModalAppBarActions.openSettings();
@@ -120,7 +119,7 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await galleryActions.waitForContextName(name);
   };
 
-  await stepLogger.step('The album lists both releases, each with its pages, and does not say MusicBrainz lacks it', async () => {
+  await stepLogger.step('The album lists the release its songs support, with its pages, not the one only titled alike, and does not say MusicBrainz lacks it', async () => {
     await galleryActions.goto('/?surface=albums');
     await galleryActions.waitForGalleryReady();
     await settingsModalAppBarActions.openSettings();
@@ -169,12 +168,22 @@ test('FTC-MBID-079 an album without a certain match lists its suggested releases
     await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
   });
 
-  await stepLogger.step('An album without another tag is listed for a correction once a suggested release has half of its songs', async () => {
+  await stepLogger.step('An album with nothing but a release titled like it says it is not on MusicBrainz, lists no release and offers no pick', async () => {
+    await utilityProblematicFilesActions.applySingleProblemFilter(NOT_FOUND);
+    await selectAlbum(titledAlike.album);
+    await expect(tab.detailTitle).toHaveText(titledAlike.album, { timeout: 60000 });
+    await expect(tab.detailMetaLines.filter({ hasText: 'MusicBrainz' })).toHaveText(['Not on MusicBrainz.']);
+    await expect(tab.releaseCandidateRows).toHaveCount(0);
+    await expect(tab.pickMatchButton).toBeHidden();
+    await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
+  });
+
+  await stepLogger.step('An album without another tag is listed for a correction once its songs support a suggested release', async () => {
     await utilityProblematicFilesActions.applySingleProblemFilter('Data Correction Needed');
     await selectAlbum(unlabelled);
     await expect(tab.detailTitle).toHaveText(unlabelled, { timeout: 60000 });
     expect(await utilityProblematicFilesActions.readReleaseCandidates()).toEqual([
-      { text: `${other.title} ${other.artist} · ${other.year} · 12 tracks 9 of 18 tracks agree`, pages: [group(other)] }]);
+      { text: `${other.title} ${other.artist} · ${other.year} · 12 tracks 11 of 18 tracks agree`, pages: [group(other)] }]);
   });
 
   await stepLogger.step('On a phone the album\'s page lists them whole too, and Back returns to the albums', async () => {

@@ -650,10 +650,13 @@ const CASES = {
     await fixture.discogsLookupsRest(artist);
     await undecidedHarbourline(fixture);
   },
-  // An album its look-up left undecided between two releases, and one it has no label for (musicbrainzShortTags.spec.js).
+  // An album its look-up left undecided between two releases, one it has no label for, and one with nothing but a
+  // release titled like it (musicbrainzShortTags.spec.js).
   'FTC-MBID-079': async (fixture) => {
-    const { source, band, album, unlabelled, candidates, other } = RELEASE_CANDIDATES;
-    const artist = await fixture.infoAlbums(source, band.name, [album, unlabelled], band);
+    const { source, band, album, unlabelled, titledAlike, candidates, other } = RELEASE_CANDIDATES;
+    const artist = await fixture.infoAlbums(source, band.name, [album, unlabelled, titledAlike.album], band);
+    await fixture.releaseSuggestions(artist, artist.keys[titledAlike.album], [titledAlike.release]);
+    await fixture.albumUnknown(artist, artist.keys[titledAlike.album]);
     await fixture.albumTracks(artist, artist.keys[album], MUSICBRAINZ_INFO.pasted.tracks);
     await fixture.discogsRelease(candidates[0].discogs, { title: candidates[0].title });
     await fixture.releaseSuggestions(artist, artist.keys[album], candidates);
@@ -857,6 +860,7 @@ export const MUSICBRAINZ_INFO = {
 };
 
 // FTC-MBID-079: the first candidate is the release the app's MusicBrainz stand-in serves (MUSICBRAINZ_INFO.pasted).
+// The second shares only a title with the album, as stored before a release needed the album's songs: never listed.
 export const RELEASE_CANDIDATES = {
   source: 'Soundtrack Signal Guest',
   band: { mbid: '0e2e0001-0000-4000-8000-000000000076', name: 'Cinder Wharf', disambiguation: 'estuary quintet' },
@@ -870,7 +874,10 @@ export const RELEASE_CANDIDATES = {
       tracksAgree: null, trackCount: 18 },
   ],
   other: { mbid: '0e2e0001-0000-4000-8000-000000000178', title: 'Quarry Lamps', year: 1991, artist: 'Slate Choir',
-    releaseTracks: 12, titleAgrees: true, tracksAgree: 9, trackCount: 18 },
+    releaseTracks: 12, titleAgrees: true, tracksAgree: 11, trackCount: 18 },
+  // An album with nothing but a release titled like it.
+  titledAlike: { album: 'Chalk Pit Radio', release: { mbid: '0e2e0001-0000-4000-8000-000000000179',
+    title: 'Chalk Pit Radio', year: 1987, titleAgrees: true, tracksAgree: null, trackCount: 18 } },
 };
 
 // How many songs of FTC-MBID-058's album are on the release found by their sound.

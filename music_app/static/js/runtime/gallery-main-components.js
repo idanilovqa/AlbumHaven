@@ -762,8 +762,12 @@ function galleryGroupCardArtistNameList(group = {}) {
       .filter((album) => String(album?.album_artist_mbid || '').trim() === mbid)
       .map((album) => String(album?.display_artist || album?.album_artist || '').trim()).filter(Boolean))];
   } else {
-    const shown = new Set(albums.map((album) => String(album?.display_artist || '').trim()));
-    names = shown.size === 1 && !shown.has('') ? [...shown] : [];
+    // Only the artist's own albums can rename it: an album of another album artist standing in the group (a
+    // soundtrack or a joint release the artist plays on) shows that artist's name, which is no name of this one.
+    const own = String(group?.artist || '').trim();
+    const shown = new Set(albums.map((album) => (
+      String(album?.album_artist || '').trim() === own ? String(album?.display_artist || '').trim() : '')));
+    names = own && shown.size === 1 && !shown.has('') ? [...shown] : [];
   }
   galleryGroupCardArtistNamesCache.set(albums, { mbid, names });
   return names;

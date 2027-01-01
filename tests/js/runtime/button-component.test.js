@@ -328,6 +328,11 @@ test('the indicator dot is one solid fill with no ring and leaves an open trigge
     'an open trigger keeps the open-anchor interior it draws with ::before');
   const mobileCss = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'mobile-layout.css'), 'utf8');
   assert.doesNotMatch(mobileCss, /#mobile-search-button::before/, 'no page-local copy of the dot rule');
+  // An applied filter shows that one colour on every page: no button asks for a tone of its own.
+  assert.doesNotMatch(css, /data-indicator-tone/);
+  const modals = fs.readFileSync(path.join(repoRoot, 'music_app', 'templates', 'partials', 'primary-modals.html'), 'utf8');
+  assert.match(modals, /id="utility-problem-filter-button"/);
+  assert.doesNotMatch(modals, /data-indicator-tone/);
 });
 
 test('a text link reads as the text around it and is underlined, with a pointer, only on hover', () => {

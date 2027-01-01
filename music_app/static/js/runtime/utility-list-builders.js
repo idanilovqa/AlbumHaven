@@ -3907,7 +3907,7 @@ function renderProblemFilterControls(els) {
     els.problemFilterButton.setAttribute('aria-label', `Filters${countSuffix}`);
     els.problemFilterButton.setAttribute('title', `Filter by problem type${countSuffix}`);
     els.problemFilterButton.classList.toggle('is-active', Boolean(selected.length));
-    // The ActionButton indicator dot, in its error tone (data-indicator-tone in the template), says some types are on.
+    // The ActionButton indicator dot says some types are on: the one colour every applied filter shows.
     els.problemFilterButton.setAttribute('data-indicator', selected.length ? 'dot' : 'none');
     els.problemFilterButton.setAttribute('aria-expanded', state.utility.problemDropdownOpen ? 'true' : 'false');
     els.problemFilterButton.hidden = false;

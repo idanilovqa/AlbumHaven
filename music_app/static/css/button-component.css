@@ -251,10 +251,6 @@ pointer-events: none;
 :is(.action-button, .search-field-button, .gallery-menu-action)[data-search-match='true']:not([aria-expanded='true'], .trigger-anchor-open)::before {
 background: var(--appearance-play, #0fa66f);
 }
-/* Error tone: a filter that hides problem rows, such as the Problematic Files type filter. */
-:is(.action-button, .search-field-button)[data-indicator='dot'][data-indicator-tone='error']:not([aria-expanded='true'], .trigger-anchor-open)::before {
-background: var(--appearance-error, #ef4444);
-}
 .action-button--round { border-radius: 50%; }
 /* Small: an icon beside a label inside one control, no taller than the label's line. */
 .action-button--small {

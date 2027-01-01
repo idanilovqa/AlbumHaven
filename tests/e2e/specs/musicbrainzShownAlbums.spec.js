@@ -139,6 +139,8 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     await expect(shown.creditOutside(row, guests.outside)).toHaveCSS('text-decoration-line', 'none');
     // The underline is drawn, not only set: it crosses the gap between the name's two words, where the name beside
     // it, in the same line, shows nothing.
+    await picture(`guest-before-the-drawn-check-${size}.png`);
+    console.log(`[guest line] ${JSON.stringify({ line: await shown.credit(row).boundingBox(), link: await linked.boundingBox() })}`);
     const outsideGap = await shown.drawnWordGap(row, shown.creditOutside(row, guests.outside));
     expect(outsideGap.equals(await shown.drawnWordGap(row, linked)), 'the underline is drawn under the name that can be pressed').toBe(false);
     await picture(`guest-at-rest-${size}.png`);

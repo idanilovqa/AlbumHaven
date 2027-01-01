@@ -18,6 +18,29 @@ _LOCK_TEXT = "hashtext('album-haven:local-inventory-publication')"
 _write_lock = threading.Lock()
 _output = None
 _held: dict[int, tuple[float, float, str]] = {}  # by connection: held since, waited ms, who asked
+_asked: dict[int, dict[str, list[float]]] = {}  # by connection with the lock: the statements' number and ms
+LONG_HOLD_MS = 300
+
+
+def asked_by() -> str:
+    """The app's function that sent a statement, past the ones that only pass statements on."""
+    frame = sys._getframe(2)
+    while frame is not None:
+        name, file = frame.f_code.co_name, frame.f_code.co_filename.replace("\\", "/")
+        if "/music_app/" in file and not name.startswith(("_execute_", "<")):
+            return f"{file.rsplit('/', 1)[1][:-3]}.{name}:{frame.f_lineno}"
+        frame = frame.f_back
+    return "test"
+
+
+def target(query) -> str:
+    """What a statement does, by the names of its tables or functions alone."""
+    text = query if isinstance(query, str) else str(query)
+    for pattern in (r"\b(insert into|update|delete from|merge into)\s+(library\.\w+)", r"\b(from|select)\s+(library\.\w+)"):
+        found = re.search(pattern, text, re.I)
+        if found:
+            return f"{found[1].lower()} {found[2]}"
+    return "other"
 
 
 def _write(**line) -> None:
@@ -48,12 +71,26 @@ def _watch_the_lock() -> None:
     def ended(connection) -> None:
         lock = _held.pop(id(connection), None)
         if lock is not None:
-            _write(lock=lock[2], wait_ms=round(lock[1], 1), held_ms=round((perf_counter() - lock[0]) * 1000, 1))
+            held = (perf_counter() - lock[0]) * 1000
+            asked = _asked.pop(id(connection), {})
+            _write(lock=lock[2], wait_ms=round(lock[1], 1), held_ms=round(held, 1))
+            if held > LONG_HOLD_MS:
+                longest = sorted(asked.items(), key=lambda item: -item[1][1])[:12]
+                _write(long_hold=lock[2], held=round(held, 1), in_statements=round(sum(ms for _, ms in asked.values()), 1),
+                       statements=[[name, number, round(ms, 1)] for name, (number, ms) in longest])
 
     def measured(self, query, *arguments, **options):
         text = query if isinstance(query, str) else ""
         if _LOCK_TEXT not in text or "pg_try_" in text:  # a refused try holds nothing
-            return execute(self, query, *arguments, **options)
+            if id(self.connection) not in _held:
+                return execute(self, query, *arguments, **options)
+            started = perf_counter()
+            try:
+                return execute(self, query, *arguments, **options)
+            finally:
+                entry = _asked.setdefault(id(self.connection), {}).setdefault(f"{asked_by()} | {target(query)}", [0, 0.0])
+                entry[0] += 1
+                entry[1] += (perf_counter() - started) * 1000
         started = perf_counter()
         result = execute(self, query, *arguments, **options)
         caller = re.search(r"/\* ([a-z_ ]+) \*/", text)

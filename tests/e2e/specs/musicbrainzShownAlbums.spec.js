@@ -145,7 +145,7 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     // Run only: the same link with a made-up name that has descenders, then the fixture's name again.
     const label = linked.locator('.ui-button__content');
     const own = await label.textContent();
-    await label.evaluate((node) => { node.textContent = 'Gypsy Jumping Quay'; });
+    await label.evaluate((node) => { node.textContent = 'Foggy Jumping Quay'; });
     await picture(`guest-descenders-at-rest-${size}.png`);
     await linked.focus();
     await page.keyboard.press('Shift+Tab');

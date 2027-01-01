@@ -3,6 +3,7 @@
 // album titles spelled out with their second part kept, and the edition on the cards of two editions.
 // The seeds (musicbrainzIdentityFixture.js, FTC-MBID-021 to 025) run before the app starts; the application compares
 // the seeded releases by itself afterwards, so each case waits for the result to be shown.
+import { solidBlack } from '../helpers/solidBlackPictures.js';
 import { expect, test } from '../support/baseFixtures.js';
 import { SHOWN_ALBUMS } from '../helpers/musicbrainzIdentityFixture.js';
 import { ShownAlbums } from '../poms/shownAlbums.js';
@@ -88,9 +89,10 @@ test('FTC-MBID-022 a song tagged with a placeholder shows its release\'s title',
 });
 
 test('FTC-MBID-023 guests stand under their song as "feat." names of their own, and a guest in the library opens its gallery', { tag: '@area:album-details' }, async ({
-  galleryActions, page, stepLogger, trackModalActions,
+  galleryActions, page, stepLogger, trackModalActions, settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions,
 }, testInfo) => {
-  test.setTimeout(480000);
+  test.setTimeout(900000);
+  await solidBlack({ page, settingsModalAppBarActions, utilityTabBarActions, utilityAppearanceActions }, 'guest');
   const shown = new ShownAlbums(page);
   const row = shown.rows.nth(guests.number - 1);
   const linked = shown.creditLink(row, guests.linked);

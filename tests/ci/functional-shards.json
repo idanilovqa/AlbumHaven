@@ -4311,7 +4311,15 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
-      "case": "FTC-MBID-079 an album without a certain match lists its suggested releases with both services' pages, picking one makes it the album's release, and Undo brings the list back",
+      "case": "FTC-MBID-079 an album without a certain match lists its suggested releases with both services' pages, whole at PC and phone width, and one with only a release titled like it lists none",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
+      "case": "FTC-MBID-083 a suggested release is picked and saved in the album's details in Problematic Files, the album shows it, Undo in Log History brings the album and its list back, and MusicBrainz Info is only as wide as it needs",
       "area": "problematic-files",
       "suite": "playback-utilities"
     },

@@ -256,8 +256,20 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   releaseCandidateLinks(row) { return row.getByRole('link'); }
 
-  get pickMatchButton() {
-    return this.page.locator('#utility-problematic-detail').getByRole('button', { name: 'Pick a match in MusicBrainz Info', exact: true });
+  // The pick of a suggested release in the album's own details: what saving it would do, its Save and its toast.
+  get releasePickLines() {
+    return this.page.locator('#utility-problematic-detail .musicbrainz-info__result .musicbrainz-info__line');
+  }
+
+  releasePickLineParts(line) { return line.locator(':scope > *'); }
+
+  get saveReleaseButton() { return this.page.locator('#utility-problematic-detail [data-musicbrainz-save-release]'); }
+
+  get releaseSavedToast() { return this.page.locator('#toast-layer .toast').filter({ hasText: 'MusicBrainz Info saved.' }); }
+
+  // Any button here that names MusicBrainz Info: the pick is made in the details, so none opens the window.
+  get musicBrainzInfoButtons() {
+    return this.page.locator('#utility-problematic-detail').getByRole('button', { name: /MusicBrainz Info/ });
   }
 
   get musicBrainzAlbumLookupButton() {

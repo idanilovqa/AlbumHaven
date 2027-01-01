@@ -4901,27 +4901,59 @@ function buildMusicBrainzSuggestedReleasesHtml(suggestions, {
 }
 
 const MUSICBRAINZ_SUGGESTS_TEXT = 'MusicBrainz suggests the matches below.';
-function buildMusicBrainzPickMatchHtml(albumKey) {
-  return canReviewMusicBrainzMatches() ? `<div class="utility-detected-actions">${ButtonComponent.renderButton({
-    label: 'Pick a match in MusicBrainz Info', variant: 'primary', attributes: { 'data-musicbrainz-info-album': albumKey },
-  })}</div>` : '';
+
+// The release picked in an opened album's list of suggested releases, and what MusicBrainz Info's verify said of it.
+// One album's pick is kept at a time.
+function musicBrainzReleasePick(albumKey) {
+  const pick = state.utility.musicBrainzReleasePick;
+  return pick?.albumKey === albumKey ? pick : null;
+}
+
+// A release that credits no artist cannot decide the album's band, so it is never saved.
+const musicBrainzReleasePickSaves = (pick) => pick?.verified?.status === 'ok'
+  && pick.verified.artist_line?.case !== 'no_artist' && !pick.busy;
+
+// An album's suggested releases, one of which is picked and saved here as MusicBrainz Info saves it: the artist
+// choice's table, what the save would make of the album, and Save. Without the permission, the list alone.
+function buildMusicBrainzReleasePickHtml(albumKey, suggestions, { id, ariaLabel, prefix }) {
+  if (!suggestions.length) return '';
+  if (!canReviewMusicBrainzMatches()) {
+    return `<div class="utility-detected-table">${buildMusicBrainzSuggestedReleasesHtml(suggestions, { id, ariaLabel, prefix })}</div>`;
+  }
+  const pick = musicBrainzReleasePick(albumKey) || {};
+  const verified = pick.verified?.status === 'ok' ? pick.verified : null;
+  const refusal = pick.verified && !verified
+    ? MUSICBRAINZ_INFO_REFUSALS[pick.verified.status] || MUSICBRAINZ_INFO_REFUSALS.invalid : '';
+  const table = buildMusicBrainzIdentityTableHtml({
+    rows: suggestions.map((item) => ({
+      mbid: item.release_group_mbid, name: item.title || 'Unknown release', prefix, facts: musicBrainzSuggestionFacts(item),
+      evidence: musicBrainzSuggestionEvidence(item), url: item.musicbrainz_url, discogsUrl: item.discogs_url,
+    })),
+    selectedMbid: pick.mbid || null, ariaLabel, targetLabel: 'Suggested match', mobile: 'stack',
+    inputName: `${id}-pick`, id, linkTitle: 'Open release group page',
+  });
+  const save = ButtonComponent.renderButton({
+    label: 'Save', variant: 'primary', disabled: !musicBrainzReleasePickSaves(pick),
+    attributes: { 'data-musicbrainz-save-release': albumKey },
+  });
+  return `<div class="utility-detected-table" data-musicbrainz-release-pick="${escapeHtml(albumKey)}">${table}</div>
+    ${pick.verifying ? '<p class="utility-detail-meta" role="status">Verifying with MusicBrainz…</p>' : ''}
+    ${verified ? `<div class="musicbrainz-info__result">${buildMusicBrainzInfoVerifiedHtml(verified)}</div>` : ''}
+    ${pick.error || refusal ? buildOnPageAlertHtml({ severity: 'error', title: 'MusicBrainz action failed', message: pick.error || refusal }) : ''}
+    <div class="utility-detected-actions">${save}</div>`;
 }
 
 // An album the user unlinked from MusicBrainz (Edit Tags' Continue & Unlink, a cleared MBID): no match is picked
-// for it automatically; the release groups suggested for it are the ones MusicBrainz Info lists and picks from.
+// for it automatically; one of the release groups suggested for it is picked here.
 function buildMusicBrainzUnlinkedBodyHtml(unlinked) {
   const suggestions = Array.isArray(unlinked.suggestions) ? unlinked.suggestions : [];
-  const table = buildMusicBrainzSuggestedReleasesHtml(suggestions, {
-    id: 'problematic-musicbrainz-unlinked-suggestions', ariaLabel: 'Suggested MusicBrainz matches',
-  });
-  const pick = buildMusicBrainzPickMatchHtml(unlinked.album_key);
   return `<p class="utility-detail-meta">You unlinked this album from MusicBrainz, so no match is picked for it automatically. ${suggestions.length ? MUSICBRAINZ_SUGGESTS_TEXT : 'No match is suggested yet.'}</p>
-    ${table ? `<div class="utility-detected-table">${table}</div>` : ''}
-    ${pick}`;
+    ${buildMusicBrainzReleasePickHtml(unlinked.album_key, suggestions, {
+    id: 'problematic-musicbrainz-unlinked-suggestions', ariaLabel: 'Suggested MusicBrainz matches', prefix: 'Suggested: ' })}`;
 }
 
 // An album the look-up left undecided: the releases it compared, read by the album's key when its details open and
-// kept while they stay open. One is picked where every release is: in MusicBrainz Info.
+// kept while they stay open. One is picked here.
 function buildMusicBrainzReleaseCandidatesHtml({ album_key: albumKey }) {
   const read = state.utility.musicBrainzReleaseCandidates;
   const known = read?.albumKey === albumKey ? read : null;
@@ -4930,12 +4962,11 @@ function buildMusicBrainzReleaseCandidatesHtml({ album_key: albumKey }) {
       message: 'Unable to load the releases suggested for this album.' });
   }
   if (!known?.suggestions) return '<p class="utility-detail-meta" role="status">Loading suggested releases...</p>';
-  const table = buildMusicBrainzSuggestedReleasesHtml(known.suggestions, {
+  const pick = buildMusicBrainzReleasePickHtml(albumKey, known.suggestions, {
     id: 'problematic-musicbrainz-release-candidates', ariaLabel: 'Suggested MusicBrainz releases', prefix: '',
   });
-  return table ? `<p class="utility-detail-meta">${MUSICBRAINZ_SUGGESTS_TEXT}</p>
-    <div class="utility-detected-table">${table}</div>
-    ${buildMusicBrainzPickMatchHtml(albumKey)}` : '';
+  return pick ? `<p class="utility-detail-meta">${MUSICBRAINZ_SUGGESTS_TEXT}</p>
+    ${pick}` : '';
 }
 
 // One read per opened album; the newest opened album's answer is the one kept.
@@ -4948,16 +4979,77 @@ async function loadMusicBrainzReleaseCandidates(candidates) {
     const payload = await response.json().catch(() => ({}));
     if (!response.ok || !Array.isArray(payload?.suggestions)) throw new Error('Suggested releases unavailable.');
     read.suggestions = payload.suggestions;
+    read.revision = payload.revision;
   } catch {
     read.failed = true;
   }
   if (state.utility.musicBrainzReleaseCandidates === read) renderProblematicFiles({ preserveProblematicTree: true });
 }
 
-async function pickMusicBrainzUnlinkedMatch(albumKey) {
-  if (await openMusicBrainzAlbumInfo(albumKey) !== 'saved') return;
+// What the save compares the album with: read with the album's releases when its details opened, else now.
+async function musicBrainzReleasePickRevision(albumKey) {
+  const read = state.utility.musicBrainzReleaseCandidates;
+  if (read?.albumKey === albumKey && read.revision) return read.revision;
+  return (await readMusicBrainzInfoAnswer(await fetch(`/api/musicbrainz/albums/identity?album_key=${encodeURIComponent(albumKey)}`,
+    { headers: { Accept: 'application/json' } }))).revision;
+}
+
+// A picked row asks what MusicBrainz Info asks of a pasted ID; an answer for a row no longer picked is dropped.
+async function pickMusicBrainzSuggestedRelease(albumKey, mbid) {
+  const pick = state.utility.musicBrainzReleasePick = {
+    albumKey, mbid, revision: musicBrainzReleasePick(albumKey)?.revision, verifying: true, verified: null, busy: false, error: '' };
+  renderProblematicFiles({ preserveProblematicTree: true });
+  let answer;
+  try {
+    [answer, pick.revision] = await Promise.all([verifyMusicBrainzAlbumInfo(albumKey, mbid),
+      pick.revision || musicBrainzReleasePickRevision(albumKey)]);
+  } catch {
+    answer = { status: 'unavailable' };
+  }
+  if (state.utility.musicBrainzReleasePick !== pick) return;
+  pick.verifying = false;
+  pick.verified = answer;
+  renderProblematicFiles({ preserveProblematicTree: true });
+}
+
+// MusicBrainz Info's own save of the picked release; the list's next read says what became of the album.
+async function saveMusicBrainzSuggestedRelease(albumKey) {
+  const pick = musicBrainzReleasePick(albumKey);
+  if (!musicBrainzReleasePickSaves(pick) || !canReviewMusicBrainzMatches()) return;
+  pick.busy = true;
+  renderProblematicFiles({ preserveProblematicTree: true });
+  let status;
+  try {
+    status = await saveMusicBrainzAlbumInfo(albumKey, pick.revision, { reference: pick.mbid });
+  } catch (error) {
+    // Nothing was saved: the album's releases are read anew, and one is picked again.
+    state.utility.musicBrainzReleaseCandidates = null;
+    state.utility.musicBrainzReleasePick = { albumKey, error: error?.message || 'MusicBrainz action failed.' };
+    renderProblematicFiles({ preserveProblematicTree: true });
+    return;
+  }
+  state.utility.musicBrainzReleasePick = null;
   state.utility.musicBrainzReleaseCandidates = null;
+  if (status === 'saved') {
+    if (typeof showToast === 'function') showToast('MusicBrainz Info saved.', 'success', 2400);
+    if (typeof refreshMusicBrainzLookupNotifications === 'function') void refreshMusicBrainzLookupNotifications({ force: true });
+  }
   await loadProblematicFiles(true);
+}
+
+function handleMusicBrainzReleasePickEvent(event) {
+  const target = event.target;
+  const table = event.type === 'change' && target?.matches?.('[data-musicbrainz-select-identity]')
+    && target.closest?.('[data-musicbrainz-release-pick]');
+  if (table) {
+    void pickMusicBrainzSuggestedRelease(table.dataset.musicbrainzReleasePick, target.value);
+    return true;
+  }
+  const save = event.type === 'click' && target?.closest?.('[data-musicbrainz-save-release]');
+  if (!save) return false;
+  event.preventDefault();
+  void saveMusicBrainzSuggestedRelease(save.dataset.musicbrainzSaveRelease);
+  return true;
 }
 
 // "MBID: Remote info update needed" names the field MusicBrainz lacks; a missing value is a problem label.
@@ -5367,13 +5459,8 @@ function handleMusicBrainzArtistProblemEvent(event) {
     if (url && /^https:\/\/musicbrainz\.org\//.test(url)) window.open(url, '_blank', 'noopener,noreferrer');
     return true;
   }
+  if (handleMusicBrainzReleasePickEvent(event)) return true;
   if (handleMusicBrainzArtistUndecidedEvent(event)) return true;
-  const pickMatch = event.type === 'click' && target?.closest?.('[data-musicbrainz-info-album]');
-  if (pickMatch) {
-    event.preventDefault();
-    void pickMusicBrainzUnlinkedMatch(pickMatch.dataset.musicbrainzInfoAlbum);
-    return true;
-  }
   const item = getSelectedMusicBrainzArtistProblem();
   if (!item) return false;
   const ui = item.musicbrainz_ui || (item.musicbrainz_ui = {});

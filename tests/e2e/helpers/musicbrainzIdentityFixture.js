@@ -676,6 +676,8 @@ const CASES = {
     await fixture.albumsDecided(artist, band.mbid);
     await fixture.discogsLookupsRest(artist);
   },
+  // The pick of a suggested release in Problematic Files starts from FTC-MBID-079's albums.
+  'FTC-MBID-083': (fixture) => CASES['FTC-MBID-079'](fixture),
   'FTC-MBID-005': async (fixture) => {
     const { artist, album, release } = DISCOGS_STAND_IN.lookup;
     await fixture.discogsRelease(release, { title: album });

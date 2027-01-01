@@ -149,10 +149,12 @@ def test_a_change_undone_while_it_waited_stays_listed_where_it_was_and_is_redone
     # The queue itself, and a filter of its kinds alone, list both as undone: each in the section it was undone in.
     kinds = sorted({kind["kind"] for part in service.edits_queue_sections(wanted=undone)["sections"].values()
                     for kind in part["kinds"]})
-    for listed in (_grouped(service, None), _flat(service, None), _grouped(service, _choice(service, kinds=kinds))):
+    for listed in (_grouped(service, None), _flat(service, None)):
         assert (listed[waited], listed[applied]) == ("undone", "undone")
         assert {key: state for key, state in listed.items() if key not in both} == \
             {key: state for key, state in before.items() if key not in both}, "no other change moved"
+    of_kinds = _grouped(service, _choice(service, kinds=kinds))
+    assert (of_kinds[waited], of_kinds[applied]) == ("undone", "undone")
     sections = {(album["album_key"], *(row[field] for field in _KEY)): section
                 for section, part in service.edits_queue_sections()["sections"].items() for kind in part["kinds"]
                 for album in service.edits_queue_page(section=section, kind=kind["kind"], after=None, limit=50)["albums"]
@@ -202,9 +204,10 @@ def test_the_album_after_a_redone_changes_own_is_the_one_listed_after_it_whateve
     for album_key, key in chosen.items():
         kind = kinds[album_key]
         assert service.decide_rows(action="undo", section="review", rows=[_named(key)], actor_account_id=None) == 1
-        own = next(album for album in listed("applied", kind) if album["album_key"] == album_key)
+        # Undone, it stands where it waited.
+        own = next(album for album in listed("review", kind) if album["album_key"] == album_key)
         following = listed("review", kind, after=(own["sort_title"], album_key), limit=1)
-        assert service.decide_rows(action="redo", section="applied", rows=[_named(key)], actor_account_id=None) == 1
+        assert service.decide_rows(action="redo", section="review", rows=[_named(key)], actor_account_id=None) == 1
         order = [album["album_key"] for album in listed("review", kind)]
         assert [album["album_key"] for album in following] == order[order.index(album_key) + 1:][:1], own["sort_title"]
         names = [album["sort_title"] for album in listed("review", kind)]
@@ -493,9 +496,9 @@ def test_the_fill_stores_an_album_whose_only_change_was_undone_while_it_waited(m
     assert service.decide_rows(action="undo", section="review", rows=[_named(waited)], actor_account_id=None) == 1
     undone = _choice(service, "undone")
     assert _grouped(service, undone)[waited] == "undone"
-    # As before the states: the queue listed nothing of it, only Problematic Files did.
+    # As before the states: nothing of it is stored by state; the queue lists it where it waited.
     _before_the_fill(setup_url)
-    assert _sections_of(setup_url, "scale::1") == ["needed"]
+    assert _sections_of(setup_url, "scale::1") == ["needed", "review"]
 
     service._repository.refresh(observed_at=NOW)
 
@@ -529,8 +532,8 @@ def test_0987_lists_the_changes_undone_before_it_again_and_stores_no_other_album
     waited = sorted(key for key, state in before.items() if state == "pending")[:2]
     for key in waited:
         assert service.decide_rows(action="undo", section="review", rows=[_named(key)], actor_account_id=None) == 1
-    columns = "album_key, section, grouping, sort_title, flat_artist, flat_title, row_count, leaves_at, album_count"
-    totals = ("select section, grouping, leaves_at, sum(album_count) as albums, sum(row_count) as rows from"
+    columns = "album_key, section, grouping, sort_title, flat_artist, flat_title, row_count, leaves_at::text, album_count"
+    totals = ("select section, grouping, leaves_at::text, sum(album_count) as albums, sum(row_count) as rows from"
               " library.musicbrainz_correction_group_counts group by 1, 2, 3 having sum(row_count) <> 0 order by 1, 2, 3")
 
     def stored(connection):

@@ -383,7 +383,9 @@ test('each decision is sent with its row\'s own section; a mixed selection sends
     ['/api/musicbrainz/corrections/rows/undo', 'review', 1], ['/api/musicbrainz/corrections/rows/undo', 'applied', 1]]));
   const after = vm.runInContext('editsQueueListedRows()', context);
   assert.equal(after.find((row) => row.current_value === 'sail out').state, 'undone', 'an undone automatic row stays, Undone');
-  assert.equal(after.some((row) => row.current_value === 'Lumor (Live)'), false, 'an undone waiting row leaves');
+  const waited = after.find((row) => row.current_value === 'Lumor (Live)');
+  assert.equal(JSON.stringify([waited?.state, waited?.section]), JSON.stringify(['undone', 'review']),
+    'an undone waiting row stays where it was, Undone');
 });
 
 test('a change applied automatically shows its album, track, field, old → new, Applied and Undo in its kind\'s table', async () => {
@@ -2886,7 +2888,7 @@ test('a filter reads only its changes, puts no line over the list, and its two b
   assert.doesNotMatch(detail.innerHTML, /data-edits-queue-deciding/);
 });
 
-test('a waiting change undone while the filter shows Undone too is read again, as an undone one with Redo', async () => {
+test('a waiting change undone while the filter shows Undone too keeps its place as an undone one, with no read of the whole queue', async () => {
   const url = '/api/musicbrainz/corrections/edits?section=all&states=state_pending,state_undone';
   const page = (section, state) => ({ sections: { review: { kinds: [], pages: {} }, applied: { kinds: [], pages: {} },
     [section]: { kinds: [{ kind: 'case', albums: null, rows: 1 }],
@@ -2895,9 +2897,11 @@ test('a waiting change undone while the filter shows Undone too is read again, a
   const { context, requests } = await openedWithFilter({
     'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { decided: 1 } } });
   context.fetch = ((ask) => (asked, options = {}) => {
-    if (options.method === 'POST') stored = filteredQueue(1, page('applied', 'undone'));
+    if (options.method === 'POST') stored = filteredQueue(1, page('review', 'undone'));
     const name = decodeURIComponent(String(asked));
-    if (name !== url) return ask(asked, options);
+    // The whole read, and the read of the counts that follows a decision.
+    if (options.method === 'POST' || !name.startsWith('/api/musicbrainz/corrections/edits?section=all')
+      || !name.endsWith('&states=state_pending,state_undone')) return ask(asked, options);
     requests.push(['GET', name]);
     return Promise.resolve({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(stored.body)) });
   })(context.fetch);
@@ -2905,8 +2909,8 @@ test('a waiting change undone while the filter shows Undone too is read again, a
   const listed = () => vm.runInContext('editsQueueListedRows().map((row) => [row.section, row.state])', context);
   assert.equal(JSON.stringify(listed()), JSON.stringify([['review', 'pending']]));
   await context.decideEditsQueueRows('undo', vm.runInContext('editsQueueListedRows()', context));
-  assert.equal(JSON.stringify(listed()), JSON.stringify([['applied', 'undone']]));
-  assert.equal(requests.filter(([, name]) => name === url).length, 2);
+  assert.equal(JSON.stringify(listed()), JSON.stringify([['review', 'undone']]));
+  assert.equal(requests.filter(([, name]) => name === url).length, 1, 'the whole queue is not read again');
 });
 
 test('under a filter, a decision on a part of a joined artist change keeps the decided row where it stood after the queue is read again', async () => {

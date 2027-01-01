@@ -1271,7 +1271,8 @@ def test_undoing_a_waiting_change_is_remembered_and_a_refresh_keeps_it(monkeypat
     repository.refresh(observed_at=NOW)
 
     assert {row[3]: row[-1] for row in _rows(repository, "rel-cedar")} == {"case": "applied", "track_artist_joined": "undone"}
-    assert "track_artist_joined" not in {group["kind"] for group in service.edits_queue(section="review")["kinds"]}
+    # Undone while it waited, it stays listed where it was.
+    assert set(_queue(service, "review", "track_artist_joined").values()) == {"undone"}
 
 
 def _queue(service, section, kind):
@@ -1354,7 +1355,9 @@ def test_an_approved_row_waits_solid_until_written_counts_toward_write_and_appro
     assert set(_queue(service, "applied", "case").values()) == {"undone"}, \
         "undone automatic rows stay listed in the history"
     assert decide_all(service, action="undo", section="review") == 2
-    assert service.edits_queue(section="review")["kinds"] == []
+    # Undone while they waited, they stay listed where they were.
+    assert {state for group in service.edits_queue(section="review")["kinds"]
+            for state in _queue(service, "review", group["kind"]).values()} == {"undone"}
 
 
 def test_the_guard_sends_an_album_to_review_whole_and_ambiguous_pairing_compares_no_tracks_and_fixes_its_title(monkeypatch):

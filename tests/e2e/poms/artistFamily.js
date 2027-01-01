@@ -18,7 +18,7 @@ export class ArtistFamily extends BasePage {
     this.chipLabels = this.chips.locator(this.chipLabelSelector);
     this.header = page.locator(`${this.boxSelector} > header`);
     this.combineRow = page.locator(`${this.boxSelector} > .artist-family-panel__combine-row`);
-    this.combineSwitch = this.combineRow.getByRole('switch', { name: 'Combine similar artists' });
+    this.switches = this.combineRow.getByRole('switch');
     this.total = page.locator(`${this.boxSelector} [data-gallery-family-panel-total]`);
   }
 
@@ -92,6 +92,9 @@ export class ArtistFamily extends BasePage {
     // parity-check: allow-read-only-measurement-evaluate -- inspect shared filter-pill interaction paint
     return chip.evaluate((element) => ({
       backgroundColor: getComputedStyle(element).backgroundColor,
+      // The dropdown rows' hover fill where this row stands, as trigger-anchor.css gives it.
+      rowFill: ['--dropdown-item-hover-background', '--text', '--panel']
+        .map((name) => getComputedStyle(element).getPropertyValue(name).trim()),
       labelDecoration: getComputedStyle(
         element.querySelector('.artist-family-panel__name'),
       ).textDecorationLine,
@@ -100,12 +103,14 @@ export class ArtistFamily extends BasePage {
     }));
   }
 
-  async readCombineInteractionState() {
-    // parity-check: allow-read-only-measurement-evaluate -- inspect shared dropdown-row interaction paint
-    return this.combineSwitch.evaluate((element) => ({
+  async readSwitchRowPaint(control) {
+    // parity-check: allow-read-only-measurement-evaluate -- inspect a switch row's own paint and state
+    return control.evaluate((element) => ({
       backgroundColor: getComputedStyle(element).backgroundColor,
-      transitionProperty: getComputedStyle(element).transitionProperty,
-      transitionDuration: getComputedStyle(element).transitionDuration,
+      backgroundImage: getComputedStyle(element).backgroundImage,
+      checked: element.getAttribute('aria-checked'),
+      hovered: element.matches(':hover'),
+      pressed: element.matches(':active'),
     }));
   }
 

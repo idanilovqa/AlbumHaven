@@ -69,14 +69,33 @@ def test_a_suggestion_names_its_fitting_edition_and_what_speaks_for_it():
 
 
 @pytest.mark.parametrize("values, artist, shown", [
-    ({"tracks_agree": 1, "track_count": 9}, "Harbourline", ["1 of 9 tracks", "Artist", "Year"]),
+    ({"tracks_agree": 0, "track_count": 9}, "Harbourline", None),
+    ({"tracks_agree": 1, "track_count": 9}, "Harbourline", None),
+    ({"tracks_agree": 6, "track_count": 9}, "Harbourline", ["6 of 9 tracks", "Artist", "Year"]),
     ({"tracks_agree": 6, "track_count": 9}, "Someone Else", ["6 of 9 tracks", "Year"]),
     ({"tracks_agree": 1, "track_count": 9}, "Someone Else", None)])
-def test_a_group_without_a_fitting_edition_is_named_by_itself_and_one_without_the_artist_or_the_songs_is_not_shown(values, artist, shown):
+def test_a_group_without_a_fitting_edition_is_named_by_itself_and_one_without_the_songs_is_not_shown_whoever_made_it(values, artist, shown):
     matches = _matches(_suggested(artist_credit=CREDIT, **values), artist=artist)
     assert [match["evidence"] for match in matches] == ([shown] if shown else [])
     for match in matches:
         assert (match["reference"], match["release_mbid"], match["comparison"]) == (f"https://musicbrainz.org/release-group/{GROUP}", None, None)
+
+
+def test_an_edition_with_the_albums_title_artist_and_year_and_other_songs_is_no_suggestion():
+    others = [("Slate Roof", 100), ("Long Weather", 131), ("Tin Whistle", 402), ("Old Ferry", 77)]
+    assert _matches(_suggested(_media(others))) == []
+
+
+def test_each_edition_that_has_as_many_of_the_songs_is_offered_with_what_tells_it_apart():
+    row = _suggested([{**_media()[0], "format": "CD"}], [{**_media((*SONGS, ("Night Ferry", 222)))[0], "format": "Vinyl"}])
+    row["editions"][0].update(country="SE", disambiguation=None)
+    row["editions"][1].update(country="JP", disambiguation="bonus track")
+    row["editions"].append({**row["editions"][0], "mbid": GROUP, "media": _media(SONGS[:3])})
+
+    matches = _matches(row)
+
+    assert [(match["release_mbid"], match["edition"], match["track_count"]) for match in matches] == [
+        (RELEASE, ["Sweden", "CD"], 4), (OTHER, ["Japan", "Vinyl", "bonus track"], 5)], "the one with fewer of the songs is not"
 
 
 def _discogs(songs, lengths=("3:20", "4:05", "3:07", "5:12")):

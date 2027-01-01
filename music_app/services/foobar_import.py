@@ -78,7 +78,7 @@ class _ChoiceChanged(Exception):
     what it read is dropped, so what was asked for next does not wait for a read nobody wants."""
 
 
-def _watch_choice(connection: Any, source: dict[str, Any]) -> Callable[[], None]:
+def _choice_check(connection: Any, source: dict[str, Any]) -> Callable[[], None]:
     """A check a run calls between the parts of its work: it ends the run once the source's row is no longer what
     the run began with. The row is read by its key, at most every CHOICE_CHECK_SECONDS."""
     looked = [time.monotonic()]
@@ -344,7 +344,7 @@ def _run(context, connection: Any, source: dict[str, Any]) -> float | None:
     # Saved at the end, so the account's own choice never waits for the run and is never written over by it.
     changes: dict[str, object] = {}
     new_file = False
-    still_chosen = _watch_choice(connection, source)
+    still_chosen = _choice_check(connection, source)
 
     def show(step: str, done: int, total: int) -> None:
         context.show(step=step, processed=done, total=total)

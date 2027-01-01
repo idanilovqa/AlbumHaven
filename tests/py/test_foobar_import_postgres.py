@@ -428,10 +428,10 @@ def test_undoing_the_import_takes_back_only_what_nobody_changed(foobar):
     assert not foobar_import.change_source(*source, imported_at=datetime.now(timezone.utc))
     assert not foobar_import.change_source(*source, write_back_enabled=True)
     set_preference(foobar, 1, rating=4)
-    # Another source is chosen only after this import is removed, so what it wrote is taken back first.
-    with pytest.raises(foobar_import.FoobarSourceError, match="Remove"):
-        foobar_import.choose_source(
-            *source, foobar.library.library_id, ZONE, database=str(foobar.folder / "metadb.sqlite"))
+    # A file chosen in place of the imported one is taken, to be read in its turn (owner 2027-01-01: the path stays
+    # usable). What the import wrote stays the import's, and goes with it.
+    foobar_import.choose_source(
+        *source, foobar.library.library_id, ZONE, database=str(foobar.folder / "metadb.sqlite"))
 
     remove(foobar)
 

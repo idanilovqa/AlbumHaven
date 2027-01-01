@@ -260,13 +260,15 @@ function fitMetadataPillPopover(list, popover, button) {
 
 // A card's list in the top layer: under its pill, so it covers none of its own card's details, its left edge at the
 // pill's, or its right edge at the pill's where it would otherwise leave the window. Above the pill only where it does
-// not fit below and has more room above. Never taller than its room, scrolling when it holds more.
+// not fit below and has more room above. The room below ends at a visible player, which the list never covers, by the
+// gallery's own reading of it. Never taller than its room, scrolling when it holds more.
 function placeMetadataPillLayer(list, popover, button) {
   const anchor = button.getBoundingClientRect();
   popover.style.maxHeight = '';
   const { width, height } = popover.getBoundingClientRect();
   const left = anchor.left + width <= document.documentElement.clientWidth - 8 ? anchor.left : Math.max(8, anchor.right - width);
-  const below = Math.floor(window.innerHeight - anchor.bottom - 12);
+  const floor = typeof getGalleryArtistInfoViewportBottom === 'function' ? getGalleryArtistInfoViewportBottom() : window.innerHeight;
+  const below = Math.floor(floor - anchor.bottom - 12);
   const above = Math.floor(anchor.top - 12);
   const side = height <= below || below >= above ? 'below' : 'above';
   const room = Math.max(side === 'below' ? below : above, 24);

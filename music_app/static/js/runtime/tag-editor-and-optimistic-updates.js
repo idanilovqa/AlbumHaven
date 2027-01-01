@@ -2248,8 +2248,8 @@ function renderTrackModalTabs(els) {
     if (index > 0 && releases[index]?.key) button.dataset.versionContextKey = releases[index].key;
     // A name its tab cuts is shown whole by the app's label: on hover or keyboard focus, and on a phone by a long
     // hold, except on a tab whose long hold already opens the version menu.
-    button.setAttribute('data-hover-label', '');
-    if (!button.dataset.versionContextKey) button.setAttribute('data-hover-label-hold', '');
+    button.dataset.hoverLabel = '';
+    if (!button.dataset.versionContextKey) button.dataset.hoverLabelHold = '';
   });
   mountInPageTabs(tablist);
   const selected = tablist?.querySelector('[aria-selected="true"]');

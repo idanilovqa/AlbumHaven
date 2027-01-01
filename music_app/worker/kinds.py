@@ -87,10 +87,10 @@ def register(registry: Registry) -> None:
     # Home's Recent: each connected account's new Last.fm plays, every few minutes; each run queues the next.
     registry.add_kind(JobKind(RECENT_LASTFM_JOB_KIND, "integrations", run_recent_lastfm_job, max_attempts=1))
     # New and upcoming releases: one daily read of the feeds; each run queues the next (a failed run is not
-    # retried, tomorrow's reads the same feeds).
-    registry.add_kind(JobKind(RELEASE_REFRESH_JOB_KIND, "integrations", run_release_refresh_job, max_attempts=1))
-    # Their covers, round by round, so a card never waits for the site its cover lives on. A round takes minutes: on
-    # a lane of its own it holds up neither the plays from Last.fm nor the daily read.
+    # retried, tomorrow's reads the same feeds). It and the covers below take minutes, so they share a lane without
+    # the plays from Last.fm, which are due every few minutes.
+    registry.add_kind(JobKind(RELEASE_REFRESH_JOB_KIND, "maintenance", run_release_refresh_job, max_attempts=1))
+    # Their covers, round by round, so a card never waits for the site its cover lives on.
     registry.add_kind(JobKind(RELEASE_COVERS_JOB_KIND, "maintenance", run_release_covers_job, max_attempts=1))
     # The gallery membership catch-up after a restore (0344), batch by batch from its cursor row.
     registry.add_kind(JobKind(CATCH_UP_JOB_KIND, "projections", run_catch_up_job))

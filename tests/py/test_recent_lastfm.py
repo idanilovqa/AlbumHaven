@@ -76,3 +76,11 @@ def test_nothing_is_queued_at_startup_where_lastfm_is_not_set_up():
         assert queued == []
         recent_lastfm.ensure_recent_lastfm_queued(LASTFM_ON)
     assert queued == [recent_lastfm.RECENT_LASTFM_JOB_KIND]
+
+
+def test_the_long_release_jobs_never_hold_up_the_plays():
+    from music_app.worker import load_registry
+
+    kinds = load_registry().kinds
+    plays = kinds[recent_lastfm.RECENT_LASTFM_JOB_KIND].lane
+    assert plays not in {kinds["releases.refresh"].lane, kinds["releases.covers"].lane}

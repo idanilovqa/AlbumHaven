@@ -1908,7 +1908,8 @@ for (const [presses, mode] of [['automatic', 'auto'], ['written_undone', 'auto']
       const beside = { ...change, field: field === 'title' ? 'artist' : 'year', current_value: 'a', proposed_value: 'b', state: 'applied', undo_ref: undefined };
       const album = { ...ALBUM, album_key: 'night', sort_title: 'night', ...(field === 'title' ? {} : { [name]: named(steps[0].row.named) }) };
       const kinds = [{ kind: 'case', albums: 2, rows: 3 }];
-      const pages = { case: { albums: [{ ...album, rows: [change, beside] }, { ...ALBUM, album_key: 'other', sort_title: 'other', [name]: 'quay dusk', rows: [beside] }], next_after: null } };
+      const pages = { case: { albums: [{ ...album, rows: [change, beside] }, { ...ALBUM, album_key: 'other', sort_title: 'other', [name]: 'quay dusk',
+        rows: [{ ...beside, ...(field === 'title' ? { track_title: 'quay dusk' } : {}) }] }], next_after: null } };
       const sections = { review: { kinds: [], pages: {} }, applied: { kinds: [], pages: {} }, [section]: { kinds, pages } };
       // "Write in tags": Write to files writes the automatic changes too.
       const answers = { section: 'all', write_count: 0, settings: APPLIED.settings, sections,

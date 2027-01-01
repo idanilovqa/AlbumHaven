@@ -211,11 +211,11 @@ def test_an_artist_and_album_artist_changing_alike_are_marked_one_change_in_ever
     # Redone, it applies again, or is approved where it had waited.
     rows = assert_one_change(section, {"applied" if certain else "approved"})
 
-    # Once one song is decided apart they are changes of their own.
+    # Once one song is decided apart they are changes of their own; the undone one stays listed, also where it waited.
     assert _decided(built, "undo", section, [next(row for row in rows if row["track_number"] == 1)]) == 1
     for path in whole:
         apart = _artists(built, path)
-        assert len(apart) == (songs + 1 if certain else songs) and not any("artists_joined" in row for row in apart), path
+        assert len(apart) == songs + 1 and not any("artists_joined" in row for row in apart), path
 
 
 def _at_once(count, work):

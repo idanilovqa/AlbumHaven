@@ -36,7 +36,7 @@
         {# The Edits Queue's search box: the shared search field, placed in the queue's controls by its script. #}
         <template id="edits-queue-search-template"><div class="utility-search-row utility-problem-filter">
           {% call(action_class) search_input('edits-queue-search', placeholder='Filter artist, album, or track', label='Search changes', button_type='button') %}
-            <button class="{{ action_class }} utility-problem-filter-button" type="button" data-edits-queue-filter-toggle="1" aria-label="Filters" aria-haspopup="listbox" aria-controls="edits-queue-filter-menu" aria-expanded="false" title="Filter by state or section">
+            <button class="{{ action_class }} utility-problem-filter-button" type="button" data-edits-queue-filter-toggle="1" data-indicator="none" aria-label="Filters" aria-haspopup="listbox" aria-controls="edits-queue-filter-menu" aria-expanded="false" title="Filter by state or section">
               {{ search_filter_icon() }}
             </button>
           {% endcall %}

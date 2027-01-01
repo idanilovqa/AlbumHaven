@@ -255,7 +255,6 @@ function startTrackModalAtTop(els) {
 function openTrackModalShell(album, releaseSet = getAlbumReleaseSet(album)) {
   const els = getTrackModalElements();
   if (!els.overlay || !album) return;
-  const opens = els.overlay.hidden;
   state.modalReleases = Array.isArray(releaseSet?.releases) && releaseSet.releases.length
     ? releaseSet.releases
     : [album];
@@ -266,7 +265,6 @@ function openTrackModalShell(album, releaseSet = getAlbumReleaseSet(album)) {
   renderTrackModalLoadingState(album);
   if (typeof renderTrackModalTabs === 'function') renderTrackModalTabs(els);
   els.overlay.hidden = false;
-  if (opens) startTrackModalAtTop(els);
   document.body.classList.add('modal-open');
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(album);
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(album);

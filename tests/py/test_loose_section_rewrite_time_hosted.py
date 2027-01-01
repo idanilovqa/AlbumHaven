@@ -41,7 +41,7 @@ def test_the_rewrite_of_the_loose_changes_section_is_told_with_its_time(watcher_
         connection.execute(
             f"insert into {COPY} ({', '.join(columns)})"
             f" select {', '.join(OWN.get(column, 'seed.' + column) for column in columns)}"
-            f" from (select * from {TABLE} limit 1) seed cross join generate_series(1, %s) n", (ROWS,))
+            f" from (select * from {TABLE} limit 1) seed cross join generate_series(1, {ROWS}) n")
         connection.execute(f"analyze {COPY}")
         connection.commit()
         before = connection.execute(

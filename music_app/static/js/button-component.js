@@ -25,6 +25,8 @@
     previous: 'm15 6-6 6 6 6',
     next: 'm9 6 6 6-6 6',
     filter: 'M4 4h16l-6 7v7l-4 2v-9L4 4Z',
+    // A page with the change going back out of it: undoing what was written to files.
+    'undo-write': 'M10 7V3h6l5 5v13H10v-3M16 17.5c0-3-1.5-5-4.5-5H3M7 8.5l-4 4 4 4',
     refresh: 'M20 11a8 8 0 1 0-2.34 5.66M20 5v6h-6',
     bolt: 'm13 2-9 12h7l-1 8 10-13h-7z',
     info: 'M12 3.2a2.1 2.1 0 1 1 0 4.2 2.1 2.1 0 1 1 0-4.2ZM8.6 9h5v8.4h1.8v1.8H8.6v-1.8h1.8v-6.6H8.6V9Z',
@@ -72,11 +74,17 @@
     }).join('');
   }
 
+  // icon: a pictogram before the label. progress (0 to 100): the button counts its own work in the label and fills with
+  // it; it cannot be pressed meanwhile, and does not look switched off.
   function renderButton(options = {}) {
-    return renderButtonMarkup(
-      options,
-      `<span class="ui-button__content">${escape(options.label || '')}</span>`,
-    );
+    const icon = options.icon ? renderIconSvg(options.icon, { className: 'ui-button__icon' }) : '';
+    let shown = options;
+    if (options.progress != null) {
+      const done = Math.round(Math.min(100, Math.max(0, Number(options.progress) || 0)) * 10) / 10;
+      shown = { ...options, disabled: true, className: ['ui-button--progress', options.className || ''].filter(Boolean).join(' '),
+        attributes: { ...(options.attributes || {}), style: `--ui-button-progress:${done}%` } };
+    }
+    return renderButtonMarkup(shown, `<span class="ui-button__content">${icon}${escape(options.label || '')}</span>`);
   }
 
   function renderActionButton(options = {}) {

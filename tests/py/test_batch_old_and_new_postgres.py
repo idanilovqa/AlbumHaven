@@ -38,12 +38,27 @@ def _tables(connection):
 
 
 def _dump(connection, tables, known):
-    """Every row as text. A time the batch itself wrote reads NOW: one that stood there before keeps its value."""
+    """Every row as text. A time the batch itself wrote reads NOW: one that stood there before keeps its value.
+
+    A new file row gets its number in the order the server's join returns the rows, and that order changes with the
+    number of rows sent. So a file's number reads as its path, wherever a table names it."""
+    paths = {row["id"]: row["private_path"] for row in connection.execute(
+        "select id, private_path from library.local_track_files").fetchall()}
+
+    def named(value, key=""):
+        if isinstance(value, dict):
+            return {name: named(one, name) for name, one in value.items()}
+        if isinstance(value, list):
+            return [named(one, key) for one in value]
+        return paths.get(value, value) if key.endswith(("file_id", "file_ids")) and isinstance(value, int) else value
+
     dump = {}
     for table in tables:
         rows = []
         for row in connection.execute(f'select to_jsonb(one) as row from library."{table}" one').fetchall():
-            kept = {key: value for key, value in row["row"].items() if "xid" not in key}
+            kept = named({key: value for key, value in row["row"].items() if "xid" not in key})
+            if table == "local_track_files":
+                kept["id"] = paths[kept["id"]]
             text = json.dumps(kept, sort_keys=True)
             rows.append(NOW.sub(lambda found: found[0] if found[0] in known else "NOW", text))
         dump[table] = sorted(rows)

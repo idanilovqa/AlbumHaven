@@ -119,6 +119,8 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     await linked.hover();
     await expect(linked).toHaveCSS('text-decoration-line', 'underline');
     await picture(`guest-under-the-pointer-${size}.png`);
+    // Its tooltip is the artist's name alone.
+    await expect(linked).toHaveAttribute('title', guests.linked);
     await shown.creditOutside(row, guests.outside).hover();
     await expect(linked).toHaveCSS('text-decoration-line', 'none');
     await expect(shown.creditOutside(row, guests.outside)).toHaveCSS('text-decoration-line', 'none');

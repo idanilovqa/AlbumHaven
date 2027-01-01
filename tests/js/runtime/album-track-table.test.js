@@ -1390,6 +1390,9 @@ test('AlbumTrackTable links each credited name under the title to its gallery, t
   assert.match(text, /^<span title="Not in your library">Remixer One<\/span> \/ feat\. <span class="album-track-table__credit-guest"><button[^>]*ui-text-link ui-text-link--focus-underlined[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button><\/span>, <span class="album-track-table__credit-guest"><button[^>]*ui-text-link ui-text-link--focus-underlined[^>]*data-open-artist="Ben Sol \(UK\)"[^>]*>Ben Sol<\/button><\/span>$/);
   assert.doesNotMatch(text.split(' / ')[0], /credit-guest|underlined/);
   assert.doesNotMatch(text, /ui-text-link--underlined/);
+  // A link's tooltip is its artist's name as the library spells it, and nothing else.
+  assert.match(text, /<button[^>]*title="Ben Sol \(UK\)"[^>]*>Ben Sol<\/button>/);
+  assert.doesNotMatch(text, /title="Show /);
   assert.match(html, /album-track-table__row--secondary/);
   // MusicBrainz's "A feat. B": the join before the guest names it; a later " / " ends the guests.
   const mb = context.buildAlbumTrackCreditHtml('Aster Lane feat. Mira Vale / Remixer One', [

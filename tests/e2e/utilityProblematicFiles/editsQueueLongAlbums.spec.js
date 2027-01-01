@@ -26,7 +26,8 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     utilityEditsQueueActions,
     utilityTabBarActions,
   }, testInfo) => {
-    testInfo.setTimeout(performanceTestTimeout(240000));
+    // Run-only: the four openings below take their own time.
+    testInfo.setTimeout(performanceTestTimeout(480000));
     expect(process.env.PLAYWRIGHT_ISOLATED_LIBRARY_APP).toBe('1');
     const seeded = await stepLogger.step('Store 5,667 long albums\' changes in the isolated database', async () => (
       seedLongAlbumCorrections()
@@ -69,6 +70,81 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     // The first opening after the changes are stored is cold; the next, in a page loaded anew, is warm.
     const cold = await open('Open the Edits Queue cold until its first changes are on screen');
     const warm = await open('Load the page again and open the Edits Queue warm');
+
+    // Run-only, never merged: how the queue opens the first time, with Settings opened again, after another tab, and
+    // after another tab once many pages were read. Printed, judged by nobody.
+    const readsEnded = async () => {
+      let known = -1;
+      await expect.poll(() => {
+        const quiet = !reads.open.size && reads.started === known;
+        known = reads.started;
+        return quiet;
+      }, { message: 'the queue reads nothing more', intervals: [300], timeout: 30000 }).toBe(true);
+    };
+    const watchBuilt = async () => {
+      // parity-check: allow-read-only-measurement-evaluate -- count what an opening puts on the page
+      const held = await page.evaluateHandle(() => {
+        const counted = { rows: 0, lists: 0, loading: 0 };
+        const observer = new MutationObserver((records) => {
+          for (const record of records) {
+            for (const node of record.addedNodes) {
+              if (/Loading the Edits Queue/u.test(node.textContent || '')) counted.loading += 1;
+              if (node.nodeType !== 1) continue;
+              const all = (selector) => (node.matches(selector) ? 1 : 0) + node.querySelectorAll(selector).length;
+              counted.rows += all('[data-edits-queue-row]');
+              counted.lists += all('[data-edits-queue-kind-group]');
+            }
+          }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        return { counted, observer };
+      });
+      // parity-check: allow-read-only-measurement-evaluate -- give what the count above holds
+      return () => held.evaluate(({ counted, observer }) => {
+        observer.disconnect();
+        return { ...counted, mounted: document.querySelectorAll('[data-edits-queue-row]').length };
+      });
+    };
+    const opening = async (label, action) => stepLogger.step(`Four openings: ${label}`, async () => {
+      await readsEnded();
+      const readsBefore = reads.started;
+      const built = await watchBuilt();
+      const measured = await measureInteractionToPaint(page, action, () => utilityEditsQueueActions.waitForFirstChanges());
+      await readsEnded();
+      const counts = await built();
+      const frame = measured.longFrames?.[0];
+      console.log(`[four-openings] ${label}: ${Math.round(measured.durationMs)} ms to the first rows; longest task `
+        + `${Math.round(measured.maxLongTaskMs)} ms of ${measured.longTaskCount}; longest frame ${frame ? `${frame.durationMs} ms `
+        + `(script ${frame.scriptMs}, style and layout from ${frame.styleAndLayoutStartMs})` : 'none over 50 ms'}; `
+        + `${counts.rows} rows built in ${counts.lists} kinds put on the page, ${counts.mounted} rows on the page after; `
+        + `the loading text put on the page ${counts.loading} times; ${reads.started - readsBefore} reads`);
+    });
+    const toQueue = () => utilityTabBarActions.openTab('edits-queue');
+    await galleryActions.goto('/');
+    reads.open.clear();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('problematic-files');
+    await opening('first opening', toQueue);
+    const again = async () => {
+      await settingsModalAppBarActions.closeSettings();
+      await settingsModalAppBarActions.openSettings();
+      await toQueue();
+    };
+    await opening('Settings opened again', again);
+    await utilityTabBarActions.openTab('log-history');
+    await opening('after another tab', toQueue);
+    const pagesBefore = reads.started;
+    for (let turn = 0; turn < 40 && reads.started - pagesBefore < 12; turn += 1) {
+      await utilityEditsQueueActions.wheelDown(3);
+      await readsEnded();
+    }
+    console.log(`[four-openings] scrolled until ${reads.started - pagesBefore} more pages were read`);
+    await utilityTabBarActions.openTab('log-history');
+    await opening('after another tab, many pages read', toQueue);
+    await opening('Settings opened again, many pages read', again);
+    await utilityEditsQueueActions.wheelToEnd(-1);
+    await readsEnded();
+    requests.splice(0);
 
     const { utilityEditsQueueTab: tab } = utilityEditsQueueActions;
     const rowButton = (id, name) => tab.rowById(id).getByRole('button', { name, exact: true });

@@ -277,19 +277,29 @@ test('the phone page header draws the picture on hand, and the address only when
     outlet.getBoundingClientRect = () => ({ top: 0 });
     document.body.append(outlet);
     const thumbnail = document.getElementById('mobile-page-cover');
+    const cardPicture = document.getElementById('gallery-card-cover').getAttribute('src');
     const show = (album) => {
-      mobilePageState.pages = [{ kind: 'album', coverSrc: buildAlbumDisplayCoverUrl(album) }];
+      mobilePageState.pages = album ? [{ kind: 'album', coverSrc: buildAlbumDisplayCoverUrl(album) }] : [];
       syncMobileAlbumHeader();
       syncMobileAlbumHeader();
-      return { hidden: thumbnail.hidden, src: thumbnail.getAttribute('src'), named: thumbnail.getAttribute('data-production-cover-src') };
+      return {
+        hidden: thumbnail.hidden, src: thumbnail.getAttribute('src'), named: thumbnail.getAttribute('data-production-cover-src'),
+        held: galleryCoverPreviewCache.imageObjectUrls.get(thumbnail) || '',
+        holders: galleryCoverPreviewCache.objectUrlConsumerCounts.get(cardPicture),
+      };
     };
-    const result = { onHand: show(card), other: show({ ...card, cover_ref: 'another-ref' }) };
-    mobilePageState.pages = [];
-    return result;
+    return {
+      onHand: show(card), other: show({ ...card, cover_ref: 'another-ref' }), again: show(card), closed: show(null),
+    };
   }, singleCard);
   expect(shown.onHand.hidden).toBe(false);
   expect(shown.onHand.src).toBe(await page.locator('#gallery-card-cover').getAttribute('src'));
   expect(new URL(shown.onHand.named, secureOrigin).href).toBe(held.coverAddress);
+  expect(shown.onHand).toMatchObject({ held: shown.onHand.src, holders: 2 });
+  // Another album's cover by its address, and no cover at all: only the card still holds the picture.
   expect(shown.other.src).toContain('another-ref');
+  expect(shown.other).toMatchObject({ held: '', holders: 1 });
+  expect(shown.again).toMatchObject({ src: shown.onHand.src, holders: 2 });
+  expect(shown.closed).toEqual({ hidden: true, src: null, named: null, held: '', holders: 1 });
   expect(held.coverRequests()).toBe(1);
 });

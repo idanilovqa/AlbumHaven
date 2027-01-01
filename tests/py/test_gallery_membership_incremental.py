@@ -96,7 +96,7 @@ def test_gallery_patch_reads_only_affected_album_membership(monkeypatch):
                                 "view_state": state, "revision": "a" * 64, "source_generation": 7}])
             if "local_relation_projection_entries" in sql:
                 assert params == {'library_id': 1, 'names': ['New Artist', 'guest alias', 'missing alias']}
-                assert "entry_key=wanted.name" in sql
+                assert "entry_key=any" in sql
                 return Cursor([{'entry_key': 'guest alias', 'payload': 'Guest Canonical'},
                                {'entry_key': 'missing alias', 'payload': 'Missing Canonical'}])
             if "jsonb_to_recordset(%(headers)s)" in sql:

@@ -140,7 +140,7 @@ def test_repository_persists_full_player_group_and_palette_in_one_account_owned_
     assert "on conflict (account_id, client_profile)" in sql
     assert tuple(params[:14]) == (52, "desktop", None, None, "steelblue", 2, PLAYER["background"], PLAYER["fill"], PLAYER["edge"], [], "docked", "follow_sidebar", False, "normal")
     assert getattr(params[14], "obj", params[14]) == {"source": "player", "color": None}
-    assert tuple(params[15:]) == ("classic_bar", "enabled", "ember", None, None, None)
+    assert tuple(params[15:]) == ("classic_bar", "enabled", "ember", None, None, None, None)
     assert connection.closed
 
 

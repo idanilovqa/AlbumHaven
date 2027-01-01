@@ -4,7 +4,7 @@
 // once in the footer. Each keystroke compares at most three fields against values album details already
 // carries (musicbrainz_release.tag_values); opening compares each of the album's tracks once.
 
-const TAG_EDITOR_MUSICBRAINZ_FIELDS = [['album_artist', 'Album artist'], ['album', 'Album'], ['title', 'Track name']];
+const TAG_EDITOR_MUSICBRAINZ_FIELDS = [['album_artist', 'Album artist'], ['album', 'Album'], ['artist', 'Artist'], ['title', 'Track name']];
 
 // Edit Tags can open from the gallery's copy of the album before Album Details has loaded it, and that copy
 // carries no match. The editor then reads the loaded details, settling the values once they are known.
@@ -29,7 +29,8 @@ function refreshTagEditorMusicBrainzRelease(albumKey, album) {
 }
 
 // The MusicBrainz value each compared field is checked against, for the tracks selected now. Album and
-// album artist are compared while every selected track holds one value; a title while one track is selected.
+// album artist are compared while every selected track holds one value; a song's artist while they also share one
+// MusicBrainz artist; a title while one track is selected.
 function tagEditorMusicBrainzExpected(release, selectedPaths) {
   return TAG_EDITOR_MUSICBRAINZ_FIELDS.map(([field, label]) => {
     if (field === 'title') {
@@ -37,7 +38,9 @@ function tagEditorMusicBrainzExpected(release, selectedPaths) {
       return { field, label, expected: expected || '', value: String(state.tagEditor.values?.[selectedPaths[0]]?.title ?? '') };
     }
     const shown = getTagEditorFieldDisplayValue(field, selectedPaths);
-    return { field, label, expected: shown.mixed ? '' : String(release[field] || ''), value: String(shown.value ?? '') };
+    const theirs = field === 'artist' ? new Set(selectedPaths.map((path) => release.track_artists?.[path] || '')) : [release[field]];
+    const [expected] = theirs;
+    return { field, label, expected: shown.mixed || [...theirs].length !== 1 ? '' : String(expected || ''), value: String(shown.value ?? '') };
   }).filter((entry) => entry.expected);
 }
 
@@ -48,6 +51,7 @@ function tagEditorOpenedWithMusicBrainzDifferences(release) {
   return (state.tagEditor.tracks || []).some((track) => {
     const values = getTrackTagInitialValues(track, state.tagEditor.album);
     return differs('album', values.album, release.album) || differs('album_artist', values.album_artist, release.album_artist)
+      || differs('artist', values.artist, release.track_artists?.[getTagEditorTrackIdentity(track)])
       || differs('title', values.title, release.tracks?.[getTagEditorTrackIdentity(track)]);
   });
 }
@@ -147,7 +151,7 @@ function tagEditMusicBrainzDifferences(updates) {
   if (!release || !edited.length) return [];
   const songs = tagEditSongArtistDifferences(release, updates, tracks);
   if (edited.length === 1 && tracks.length > 1) return songs;
-  return TAG_EDITOR_MUSICBRAINZ_FIELDS.filter(([field]) => field !== 'title').flatMap(([field, label]) => {
+  return TAG_EDITOR_MUSICBRAINZ_FIELDS.filter(([field]) => field.startsWith('album')).flatMap(([field, label]) => {
     const values = new Set(edited.map((changes) => changes?.[field]));
     const [value] = values;
     if (values.size !== 1 || value === undefined || !release[field]) return [];

@@ -15,10 +15,11 @@ test.use({ viewport: { width: 1280, height: 800 } });
 const RELEASE = { release: 'Brackenfold Choir – Signal Atlas (2003)', album: 'Signal Atlas', album_artist: 'Brackenfold Choir',
   tracks: { 'Signal Atlas/05.flac': 'Stockholm Lights' } };
 
-async function mountEditor(page, { values = {}, release = RELEASE, selected = ['Signal Atlas/05.flac'], album = null } = {}) {
+async function mountEditor(page, { values = {}, release = RELEASE, selected = ['Signal Atlas/05.flac'], album = null,
+  fields = ['album_artist', 'album', 'title'] } = {}) {
   await page.setContent(`<!doctype html><html><body><div class="tag-editor-modal"><div class="tag-editor-dialog">
     <form class="tag-editor-form" id="tag-editor-form"><div class="tag-editor-artwork" id="tag-editor-artwork"></div>
-      ${field('album_artist')}${field('album')}${field('title')}</form>
+      ${fields.map(field).join('')}</form>
     <div class="tag-editor-actions utility-modal-footer" id="tag-editor-footer">${NOTE}</div></div></div></body></html>`);
   for (const css of ['appearance-backgrounds.css', 'runtime/utilities.css', 'runtime/alert-components.css', 'button-component.css']) {
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css', css) });
@@ -27,7 +28,7 @@ async function mountEditor(page, { values = {}, release = RELEASE, selected = ['
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js', js) });
   }
   await page.evaluate(({ values, release, selected, album }) => {
-    const initial = { album_artist: 'Brackenfold Choir', album: 'Signal Atlas', title: 'Stockholm Lights', ...values };
+    const initial = { album_artist: 'Brackenfold Choir', album: 'Signal Atlas', artist: 'Brackenfold Choir', title: 'Stockholm Lights', ...values };
     window.escapeHtml = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
     window.state = { tagEditor: { album: album || { musicbrainz_release: release ? { tag_values: release } : null },
       tracks: selected.map((path) => ({ path })), values: Object.fromEntries(selected.map((path) => [path, { ...initial }])) } };
@@ -153,6 +154,31 @@ test('an artist one to three letters away is a hint; a word added is the panel',
   await input(page, 'album_artist').fill('The Brackenfold Choir');
   await expect(page.locator('label:has([data-tag-field="album_artist"]) .tag-editor-musicbrainz-hint')).toHaveCount(0);
   await expect(page.locator('[data-tag-editor-musicbrainz-panel] .musicbrainz-differs-list li')).toHaveCount(1);
+});
+
+test('a song artist far from its MusicBrainz artist shows the panel, as an album artist does', async ({ page }) => {
+  const release = { ...RELEASE, track_artists: { 'Signal Atlas/05.flac': 'Oru Sund', 'Signal Atlas/06.flac': 'Oru Sund',
+    'Signal Atlas/07.flac': 'Brackenfold Choir' } };
+  const fields = ['album_artist', 'album', 'artist', 'title'];
+  await mountEditor(page, { release, fields, values: { artist: 'Oru Sund' } });
+  await expect(page.locator('.tag-editor-musicbrainz-panel')).toHaveCount(0);
+  await expect(page.locator('#tag-editor-musicbrainz-note')).toBeHidden();
+
+  await input(page, 'artist').fill('The Brackenfold Collective');
+  await expect(input(page, 'artist')).toHaveClass(/ui-field-warning-glow/);
+  await expect(page.locator('.tag-editor-musicbrainz-panel .musicbrainz-differs-list li')).toHaveText(['Artist: MusicBrainz: Oru Sund (Use this)']);
+  await page.locator('.tag-editor-musicbrainz-panel [data-use-musicbrainz-value="artist"]').click();
+  await expect(input(page, 'artist')).toHaveValue('Oru Sund');
+  await expect(page.locator('.tag-editor-musicbrainz-panel')).toHaveCount(0);
+
+  // One letter away is the hint under the field; songs with different MusicBrainz artists are not compared together.
+  await input(page, 'artist').fill('Oru Sunt');
+  await expect(page.locator('.tag-editor-musicbrainz-hint')).toHaveText('MusicBrainz: Oru Sund (Use this)');
+  await mountEditor(page, { release, fields, selected: ['Signal Atlas/05.flac', 'Signal Atlas/06.flac'], values: { artist: 'Lumo Duo' } });
+  await expect(page.locator('.tag-editor-musicbrainz-panel .musicbrainz-differs-list li')).toHaveText(['Artist: MusicBrainz: Oru Sund (Use this)']);
+  await mountEditor(page, { release, fields, selected: ['Signal Atlas/05.flac', 'Signal Atlas/07.flac'], values: { artist: 'Lumo Duo' } });
+  await expect(input(page, 'artist')).not.toHaveClass(/ui-field-warning-glow/);
+  await expect(page.locator('.tag-editor-musicbrainz-panel')).toHaveCount(0);
 });
 
 test('no match or the same value shows no glow, line or panel', async ({ page }) => {

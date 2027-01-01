@@ -18,7 +18,8 @@ const PATHS = Object.keys(RELEASE.tracks);
 
 async function openConfirm(page, edit, { paths = PATHS, review = true } = {}) {
   await page.setContent(`<!doctype html><html><body>${MODAL}</body></html>`);
-  for (const css of ['runtime/utilities.css', 'runtime/alert-components.css', 'button-component.css']) {
+  // The app's base button style is loaded too: it once showed the hidden plain button as a fourth action.
+  for (const css of ['runtime/base-layout.css', 'runtime/utilities.css', 'runtime/alert-components.css', 'button-component.css']) {
     await page.addStyleTag({ path: path.join(root, 'music_app/static/css', css) });
   }
   for (const js of ['button-component.js', 'runtime/alert-components.js', 'runtime/musicbrainz-tag-warnings.js', 'runtime/tag-editor-musicbrainz-hints.js']) {

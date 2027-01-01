@@ -10,6 +10,9 @@ const editsQueueFilterOn = () => editsQueue.filter.states.length > 0 || editsQue
 const editsQueueNarrowed = () => Boolean(editsQueue.query) || editsQueueFilterOn();
 // What the listed changes are asked with: an answer to anything else is not shown.
 const editsQueueAskedWith = () => JSON.stringify([editsQueue.query, editsQueue.filter.states, editsQueue.filter.kinds]);
+// A kind's name wherever it is shown; one that has none yet still reads as words, never as its key.
+const musicBrainzCorrectionKindName = (kind) => MUSICBRAINZ_CORRECTION_KINDS[kind]
+  || String(kind).replace(/_/g, ' ').replace(/^./, (letter) => letter.toUpperCase());
 const editsQueueShowsToBeWritten = () => editsQueue.filter.states.join() === 'to_write' && !editsQueue.filter.kinds.length;
 
 // The filter as the server takes it: the stored states of the choices, those of them listed also after they left the
@@ -78,7 +81,9 @@ function editsQueueFilterCounts() {
     .filter((row) => row.rows || (row.left_rows && chosenLeft.has(row.state))).map((row) => row.kind),
     ...unsaved.map((row) => row.kind), ...kinds])];
   return { states: choices.filter(({ key }) => EDITS_QUEUE_CHOICES[key]).map(({ key }) => [key, EDITS_QUEUE_CHOICES[key], count([key], kinds)]),
-    kinds: listed.map((kind) => [kind, MUSICBRAINZ_CORRECTION_KINDS[kind] || kind, count(states, [kind])]) };
+    // The sections by name, in alphabetical order.
+    kinds: listed.map((kind) => [kind, musicBrainzCorrectionKindName(kind), count(states, [kind])])
+      .sort(([, name], [, other]) => name.localeCompare(other, 'en', { sensitivity: 'base' })) };
 }
 
 function editsQueueFilterParts() {

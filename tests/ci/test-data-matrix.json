@@ -79991,6 +79991,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-SELECT: with a change selected, a mouse drag over the rows' text selects them, a drag from a selected row unselects them, and no text highlights",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-drag-selection"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "EQ-READS: on a phone (390 px) a queue with every kind open reads two pages at once at most, and one refused read shows no alert and brings its rows later",
     "profile": null,
     "setupScope": "suite",
@@ -125207,6 +125222,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a-loose-tracks-row-drag-starts-on-the-blank-space-beside-the-title-and-on-a-title-or-a-path-it-highlights-text"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/selectableText.spec.js",
+    "case": "once a row is selected, a drag that starts on text selects the rows it crosses, one from a selected row unselects them, and no text highlights",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "once-a-row-is-selected-a-drag-that-starts-on-text-selects-the-rows-it-crosses-one-from-a-selected-row-unselects-them-and-no-text-highlights"
     ],
     "ownerApproval": "approved"
   },

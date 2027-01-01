@@ -63,7 +63,7 @@ async function openPage(page) {
 const places = (page, song) => page.evaluate((title) => {
   const dialog = document.querySelector('#track-modal .track-modal-dialog');
   const list = document.getElementById('track-modal-list');
-  const row = [...list.querySelectorAll('tr, li')].find((one) => one.textContent.includes(title));
+  const row = [...list.querySelectorAll('.album-track-table__row')].find((one) => one.textContent.includes(title));
   const [box, view, frame] = [row?.getBoundingClientRect(), list.getBoundingClientRect(), dialog.getBoundingClientRect()];
   return {
     scrolled: [dialog, list, document.getElementById('track-modal-cover')].map((scroller) => Math.round(scroller.scrollTop)),
@@ -78,6 +78,7 @@ async function scrollTheSongsDown(page) {
   await page.mouse.move(box.x + box.width / 2, box.y + Math.min(box.height, 400) / 2);
   await page.mouse.wheel(0, 900);
   await expect.poll(async () => Math.max(...(await places(page, 'Album 1 Song 1')).scrolled), 'the wheel scrolled the songs').toBeGreaterThan(300);
+  await expect(list.locator('.album-track-table__row').first(), 'the songs are rows this test can find').toContainText('Album 1 Song 1');
   expect((await places(page, 'Album 1 Song 1')).songInView, 'the first song is scrolled out of view').toBe(false);
 }
 

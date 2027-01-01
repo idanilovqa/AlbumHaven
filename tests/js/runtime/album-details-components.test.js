@@ -654,6 +654,7 @@ function renderReleaseHeader(layout, album) {
     groupAlbumTracks: () => ({ groups: [] }),
     formatAlbumDuration: () => '',
     buildTrackListHtml: () => '',
+    buildAlbumRatingHtml: () => '',
     renderTrackModalTabs: () => {},
     refreshTrackModalPlaybackState: () => {},
     // The album cover's stack shows its first cover.

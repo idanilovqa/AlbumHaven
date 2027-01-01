@@ -3181,10 +3181,9 @@
     },
     {
       "id": "js:runtime/browser-dialog-helpers.js#showAppFormDialog",
-      "action": "ResizeObserver observers installed by showAppFormDialog",
+      "action": "scroll listener installed by showAppFormDialog",
       "entrypoints": [
-        "js:music_app/static/js/runtime/browser-dialog-helpers.js#showAppFormDialog:event:scroll",
-        "js:music_app/static/js/runtime/browser-dialog-helpers.js#showAppFormDialog:observer:ResizeObserver"
+        "js:music_app/static/js/runtime/browser-dialog-helpers.js#showAppFormDialog:event:scroll"
       ],
       "owners": [
         "music_app/static/js/runtime/browser-dialog-helpers.js"

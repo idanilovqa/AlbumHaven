@@ -341,8 +341,10 @@ test('both rails offer Artists, Series, Custom Collections as library navigation
   const template = fs.readFileSync(path.join(repoRoot, 'music_app', 'templates', 'index.html'), 'utf8');
   const expanded = navBlock(template, 'class="library-navigation-mode-rail');
   const compact = navBlock(template, 'id="shell-navigation-compact"');
-  assert.deepEqual(modeOrder(expanded), ['artists', 'series', 'custom-collections']);
-  assert.deepEqual(modeOrder(compact), ['artists', 'series', 'custom-collections']);
+  // The saved lists (Playlists, Album Tops) follow them.
+  const modes = ['artists', 'series', 'custom-collections', 'playlists', 'album-tops'];
+  assert.deepEqual(modeOrder(expanded), modes);
+  assert.deepEqual(modeOrder(compact), modes);
   for (const rail of [expanded, compact]) {
     const series = rail.slice(rail.indexOf("'data-library-navigation-mode': 'series'"));
     assert.match(series.slice(0, series.indexOf('{% endcall %}')), SLEEVES);

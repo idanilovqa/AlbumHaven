@@ -90,6 +90,8 @@ UI_ACTIONS = tuple(sorted({
     "library.playlists.create", "library.playlists.manage", "library.playlists.items.manage",
     "library.album_tops.create", "library.album_tops.manage", "library.album_tops.items.manage",
     "integration.local_playlists.analyze",
+    # The Edits Queue offers "Choose folder" beside a move only where the folders may be browsed.
+    "library.filesystem.browse",
 }))
 
 

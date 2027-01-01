@@ -142,8 +142,9 @@ test('FTC-MB-SPLIT-001 an album in one file approved in its Split dialog is spli
     const openEditor = () => tagEditorActions.openForAlbum({ artist: fixture.artist, album: fixture.album, year: YEAR,
       expectedTrackCount: ONE_FILE_SONGS.length, galleryActions, trackModalActions });
     const cardShowsTheRating = (when) => expect.poll(
-      async () => (rating = await galleryActions.readAlbumRatingSurface(fixture.artist, fixture.album)).ariaLabel,
-      { message: `the card shows the rating ${when}`, timeout: 15000 }).toBe('Album rating 4/10');
+      // The stars an owner can click are a slider named "Album rating": the number stands beside them.
+      async () => (rating = await galleryActions.readAlbumRatingSurface(fixture.artist, fixture.album)).text,
+      { message: `the card shows the rating ${when}`, timeout: 15000 }).toBe('4/10');
     await openEditor();
     await tagEditorActions.setAlbumRating(4);
     await tagEditorActions.applyCueTagsAndWaitForSave();

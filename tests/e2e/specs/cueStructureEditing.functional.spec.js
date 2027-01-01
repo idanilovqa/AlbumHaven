@@ -87,9 +87,10 @@ test("FTC-TAGS-062 a lenient CUE END enables Apply, moves the next track's start
         artist: ARTIST, album: ALBUM, year: YEAR, expectedTrackCount: TRACKS.length, galleryActions, trackModalActions,
       });
       const cardShowsTheRating = (when) => expect.poll(
-        async () => (await galleryActions.readAlbumRatingSurface(ARTIST, ALBUM)).ariaLabel,
+        // The stars an owner can click are a slider named "Album rating": the number stands beside them.
+        async () => (await galleryActions.readAlbumRatingSurface(ARTIST, ALBUM)).text,
         { message: `the card shows the rating ${when}`, timeout: 15000 },
-      ).toBe('Album rating 4/10');
+      ).toBe('4/10');
       await openArtist();
       await openEditor();
       await tagEditorActions.setAlbumRating(4);

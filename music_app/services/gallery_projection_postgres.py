@@ -593,12 +593,15 @@ def load_saved_list_occurrences(connection, context, view_state, list_id, *, cur
     """One page of an Album Top in the order shown: its albums' stored occurrences, each with its number in the whole
     top, where the next page starts (None at the end), and how many albums `rated` leaves (None without it).
     None when the scope was never published. `rated` keeps the albums with a rating, or those without one."""
-    if not context or not context.get("incremental_membership") or not _header(
-            connection, context, view_state, allow_stale=True, include_sidebar=False):
+    if not context or not context.get("incremental_membership"):
+        return None
+    # The scope that is served: a previous builder's until the running one's is published.
+    header, scope_key, _stale = _servable_header(connection, context, view_state, allow_stale=True, include_sidebar=False)
+    if not header:
         return None
     place, _, number = str(cursor or "").partition("-")
     place, number = (int(place), int(number)) if place.isdecimal() and number.isdecimal() else (0, 0)
-    parameters = {"library_id": context["library_id"], "scope_key": gallery_projection_scope_key(view_state),
+    parameters = {"library_id": context["library_id"], "scope_key": scope_key,
                   "list_id": list_id, "place": place, "number": number, "limit": SAVED_LIST_PAGE + 1, "rated": rated}
     shown = """
         select items.place, albums.album_key, entry.payload

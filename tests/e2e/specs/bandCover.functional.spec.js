@@ -37,8 +37,9 @@ async function expectOneCoveredTrack(bandCover, seeded, { wraps = false } = {}) 
   expect(read.credit).toBe(COVER_TEXT);
   const [first] = read.creditLines;
   if (wraps) {
-    // The phone's line is too short for both: the band goes on below.
-    expect(read.creditLines.at(-1).bottom, 'the line wraps').toBeGreaterThan(read.titleBox.bottom + 4);
+    // The phone's line is too short for both: the band goes on below the title's first line, whether the title
+    // itself fills that line or runs on beside the band.
+    expect(read.creditLines.at(-1).top, 'the line wraps').toBeGreaterThan(read.titleBox.top + 4);
   } else {
     expect(read.creditLines, 'on one line').toHaveLength(1);
     expect(first.left, 'the band follows the title').toBeGreaterThanOrEqual(read.titleBox.right);

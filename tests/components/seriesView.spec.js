@@ -161,7 +161,7 @@ async function loadModeRails(page) {
   }
 }
 
-test('both rails stack Artists, Series, Custom Collections and the saved lists alike; Series has the Linked sleeves icon', async ({ page }) => {
+test('both rails stack Artists, Series, Custom Collections alike; Series has the Linked sleeves icon', async ({ page }) => {
   await loadModeRails(page);
   for (const rail of ['.library-navigation-mode-rail', '#shell-navigation-compact']) {
     const buttons = page.locator(`${rail} [data-library-navigation-mode]`);

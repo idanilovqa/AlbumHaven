@@ -134,13 +134,73 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     });
     const redone = [['a change applied by itself', await redo('case', applied)], ['a change that needed approval', await redo('track_title', waiting)]];
 
+    // Every page of a kind asked for from here on: its kind, section and the place it follows.
+    const pagesAsked = [];
+    page.on('request', (request) => {
+      const { pathname, searchParams } = new URL(request.url());
+      if (!pathname.startsWith(`${QUEUE_PATHNAME}/`) || pathname.endsWith('/filter')) return;
+      pagesAsked.push(`${pathname.slice(QUEUE_PATHNAME.length + 1)} ${searchParams.get('section')} after ${searchParams.get('after') || 'nothing'}`);
+    });
+    const readsEnded = async () => {
+      let known = -1;
+      await expect.poll(() => {
+        const quiet = !reads.open.size && reads.started === known;
+        known = reads.started;
+        return quiet;
+      }, { message: 'the queue reads nothing more', intervals: [300], timeout: 30000 }).toBe(true);
+    };
+    const watchBuilt = async () => {
+      // parity-check: allow-read-only-measurement-evaluate -- count what an opening puts on the page
+      const held = await page.evaluateHandle(() => {
+        const counted = { rows: 0, loading: 0 };
+        const observer = new MutationObserver((records) => {
+          for (const record of records) {
+            for (const node of record.addedNodes) {
+              if (/Loading the Edits Queue/u.test(node.textContent || '')) counted.loading += 1;
+              if (node.nodeType !== 1) continue;
+              counted.rows += (node.matches('[data-edits-queue-row]') ? 1 : 0) + node.querySelectorAll('[data-edits-queue-row]').length;
+            }
+          }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+        return { counted, observer };
+      });
+      // parity-check: allow-read-only-measurement-evaluate -- give what the count above holds
+      return () => held.evaluate(({ counted, observer }) => {
+        observer.disconnect();
+        return { ...counted, mounted: document.querySelectorAll('[data-edits-queue-row]').length };
+      });
+    };
+
     const reopened = await stepLogger.step('Close Settings and open it on the Edits Queue again', async () => {
+      await readsEnded();
+      pagesAsked.splice(0);
       const listed = queueRead();
-      return measureInteractionToPaint(page, async () => {
+      const measured = await measureInteractionToPaint(page, async () => {
         await settingsModalAppBarActions.closeSettings();
         await settingsModalAppBarActions.openSettings();
         await utilityTabBarActions.openTab('edits-queue');
       }, () => utilityEditsQueueActions.waitForFirstChanges(), { settle: async () => { await (await listed).finished(); } });
+      await readsEnded();
+      const asked = pagesAsked.splice(0);
+      console.log(`[settings-reopened] ${asked.length} pages asked for: ${asked.join(' | ') || 'none'}`);
+      expect(asked.filter((read, index) => asked.indexOf(read) !== index), 'no page is asked for twice').toEqual([]);
+      return measured;
+    });
+
+    await stepLogger.step('Leave the Edits Queue for another Settings tab and come back: the queue stands as it was', async () => {
+      await readsEnded();
+      const before = await (await watchBuilt())();
+      const built = await watchBuilt();
+      await utilityTabBarActions.openTab('log-history');
+      await utilityTabBarActions.openTab('edits-queue');
+      await utilityEditsQueueActions.waitForFirstChanges();
+      await readsEnded();
+      const counts = await built();
+      console.log(`[tab-switch] ${counts.rows} rows built, the loading text ${counts.loading} times, ${counts.mounted} rows on the page (${before.mounted} before)`);
+      expect(counts.loading, 'the loading text never shows').toBe(0);
+      expect(counts.rows, 'no row is built again').toBe(0);
+      expect(counts.mounted, 'the same rows are on the page').toBe(before.mounted);
     });
 
     const timings = [['cold', cold], ['warm', warm]]

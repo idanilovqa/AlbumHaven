@@ -84,6 +84,11 @@ export class UtilityEditsQueueTab extends BasePage {
     return this.kindRows(kind).filter({ has: this.page.locator(MANUAL_EDIT.selector, { hasText: MANUAL_EDIT.hasText }) });
   }
 
+  // A row's cell naming its song and what the app shows and the file holds.
+  rowTrackCell(row) {
+    return row.locator('[data-cdt-column="track"]');
+  }
+
   // A row's state badge beside its buttons (Applied, Undone).
   rowStateBadge(row) {
     return row.locator('[data-cdt-column="actions"] .ui-status-badge');

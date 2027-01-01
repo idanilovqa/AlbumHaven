@@ -116,7 +116,7 @@ test('FTC-MBID-077 a written change stays in the Edits Queue as Written: Undo wr
       await readAgain();
       await expect.poll(said, { timeout: 30_000 }).toEqual(pressed);
     };
-    const track = (song) => row(song).locator('[data-cdt-column="track"]');
+    const track = (song) => utilityEditsQueueActions.utilityEditsQueueTab.rowTrackCell(row(song));
     await expect(track(HELD)).toContainText(HELD.released);
     await expect(track(UNDONE)).toContainText(UNDONE.tagged);
     await same();

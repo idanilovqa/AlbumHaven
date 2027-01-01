@@ -955,7 +955,8 @@ test('a listed entry that is gone shows its name, old folder and original proble
   assert.match(html, /alert-label--warning[^>]*>MBID: Rare edition</);
   assert.match(words, /Entry no longer exists Its files were deleted from disk\./);
   assert.ok(html.indexOf('Broken Files') < html.indexOf('Entry no longer exists'));
-  assert.doesNotMatch(html, /<button(?![^>]*data-open-problematic-album-details)/);
+  assert.doesNotMatch(html, /<button|data-open-problematic-album-details/);
+  assert.match(html, /<h3 class="utility-detail-title">Loose Tracks<\/h3>/);
   assert.doesNotMatch(words, /Unable to load/);
 
   // An album entry has no folder of its own in the list: the line is left out.

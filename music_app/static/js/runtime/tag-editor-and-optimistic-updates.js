@@ -1800,7 +1800,8 @@ function buildVariantLabel(album, baseName, isFirst) {
     .replace(/^\{(.*)\}$/, '$1')
     .trim();
 
-  const editionText = String(album.edition || '').trim();
+  // The edition a corrected title lost comes before the tag, as wherever else the edition is shown.
+  const editionText = String(album.display_edition || album.edition || '').trim();
 
   if (editionText) {
     if (instrumental && !/instrumental/i.test(editionText)) {
@@ -2218,7 +2219,11 @@ async function revertProblemIgnore(item) {
 function renderTrackModalTabs(els) {
   if (!els.tabs) return;
   const releases = state.modalReleases || [];
-  if (releases.length <= 1) {
+  // An album's edition is named by its tab, never by a label in the header, so one edition alone has its tab too.
+  // An album without an edition and without another version has none.
+  const shownEdition = release => (typeof albumShownEdition === 'function' ? albumShownEdition(release) : '');
+  const alone = releases.length === 1 && shownEdition(releases[0]);
+  if (releases.length <= 1 && !alone) {
     els.tabs.hidden = true;
     els.tabs.innerHTML = '';
     hideVersionContextMenu();
@@ -2230,7 +2235,9 @@ function renderTrackModalTabs(els) {
     id: 'album-edition-tabs',
     label: 'Album editions',
     selectedKey: String(state.modalReleaseIndex),
-    tabs: releases.map((release, index) => ({ key: String(index), label: release.tabLabel })),
+    // A tab made before the album's details came names the edition they brought.
+    tabs: releases.map((release, index) => ({ key: String(index),
+      label: shownEdition(release) ? extractVariantLabel(release, release.name || 'Album', index === 0) : release.tabLabel })),
   });
   const tablist = els.tabs.querySelector('.in-page-tabs');
   tablist?.querySelectorAll('[data-in-page-tab]').forEach((button, index) => {
@@ -2777,7 +2784,8 @@ function buildTrackModalHeaderHtml(album, { missing = false } = {}) {
     releaseType: albumDetailsReleaseType(album),
     genres: album.musicbrainz_genres,
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
-    tags: [albumShownEdition(album), missing ? 'Missing' : ''].filter(Boolean),
+    // The edition is named by its tab (renderTrackModalTabs).
+    tags: [missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
     actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing }),
   });

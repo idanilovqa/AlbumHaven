@@ -138,12 +138,16 @@ for (const [name, album, changes, title] of [
 
 // A title too long ends after a whole word, with "…" a
 // space apart, and hovering it shows all of it. A redraw with the same details keeps Close, and another width fits it again.
-test('a long title ends after a whole word, shows itself whole on hover, and its edition is a label', async ({ page }) => {
+test('a long title ends after a whole word, shows itself whole on hover, and its edition is a tab', async ({ page }) => {
   const name = 'Songs of the Quiet Harbour and Its Lantern Keepers in the Long Winter of the Northern Lights, Volume Two';
   const album = { ...card, display_title: name, display_edition: '20th Anniversary Edition Remix' };
   const details = await openFromCard(page, album);
   await details.answer({ display_title: name, display_edition: album.display_edition });
-  await expect(page.locator('#track-modal .album-details-header__tag')).toHaveText(['20th Anniversary Edition Remix']);
+  // One edition alone: one tab that names it, selected, and no label for it in the header.
+  await expect(page.locator('#track-modal-tabs [role="tab"]')).toHaveText(['20th Anniversary Edition Remix - 2002']);
+  await expect(page.locator('#track-modal-tabs [role="tab"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#track-modal .album-details-header__tag')).toHaveCount(0);
+  await expect(page.locator('#track-modal .album-details-header')).not.toContainText('Anniversary');
   const whole = `Sample Artist • ${name} • 2002`;
   await expect(details.title).toHaveText(whole);
   const cut = () => details.title.evaluate((title) => {

@@ -9025,6 +9025,31 @@ test('request capture: once the server answers again, a view that could not load
   });
 });
 
+// FTC-IAR-W17 (hosted run 52870784526): back online, the refresh for the saved Sources failed while the connection
+// was still coming back. Nothing asked again, so the page kept the kept page's "No new arrivals.".
+test('a refresh the server could not be reached for runs once the server answers again, and only once', async () => {
+  const gallery = unreachableCapturedGallery();
+  const views = () => gallery.capture.urls().filter(url => ['/view-data', '/home-data'].includes(new URL(url, 'http://localhost').pathname));
+  const recover = async () => {
+    gallery.bringUp();
+    gallery.timers.at(-1)();
+    await settleRequests();
+  };
+  await assert.rejects(gallery.context.refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true }));
+  assert.equal(gallery.context.state.ui.galleryUnreachable ?? null, null, 'the view on screen stays');
+  const failed = views();
+  assert.equal(failed.length, 1);
+  await recover();
+  assert.deepEqual(views().slice(failed.length), [failed[0]], 'the same view is asked for again');
+
+  // Another drop with no failed refresh: nothing is owed any more.
+  const asked = views().length;
+  gallery.cutOff();
+  await gallery.context.fetchRetryingPendingProjection('/album-details', {}).catch(() => {});
+  await recover();
+  assert.equal(views().length, asked);
+});
+
 test('request capture: while the server is unreachable, one /health probe per tick, however many requests failed', async () => {
   const id = 'js:runtime/pending-projection-fetch.js#serverReachability';
   const failRequest = gallery => gallery.context.fetchRetryingPendingProjection('/view-data', {}).catch(() => {});

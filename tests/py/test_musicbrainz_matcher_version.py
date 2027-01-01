@@ -33,7 +33,9 @@ PINNED_VERSION = 19
 # Also 19: an album whose job was not answered whole keeps its release group too (holds_match); no rule reads that.
 # Also 19: an album left undecided names the releases it was compared with (0975); a candidate decides nothing.
 # Also 19: a job's result says that it joined albums (decided_joins), so the worker applies the join at once.
-PINNED_FINGERPRINT = "3584d12590bb51a5107ebb39ffdeb18d4061b8e1720948fc4e1c78e59f8d017b"
+# Also 19: an artist credited with others on every matched album is settled by his own name; no release decision
+# reads that, and an artist still in review is looked at again when his albums next are.
+PINNED_FINGERPRINT = "cff37386ca06edb91a38545c95de213df1f01a647cee671229f2a869d461d159"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

@@ -20,7 +20,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: git config --global core.autocrlf false && git checkout -q -f df9505d7d69c9032697ec2e9233b70b29add96eb
+      - run: git config --global core.autocrlf false && git checkout -q -f 680facec9755015911ef6d1d302d309d559329d3
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -80,7 +80,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: df9505d7d69c9032697ec2e9233b70b29add96eb
+          ref: 680facec9755015911ef6d1d302d309d559329d3
 
       # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
       - name: Sample this machine's CPU speed

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from tests.e2e.support import isolatedPostgres
+from tests.py.test_musicbrainz_corrections_scale_postgres import _add_albums
 from tests.py.test_musicbrainz_release_identity_postgres import AMBER
 from tests.py.test_other_local_edition_postgres import library  # noqa: F401 (live fixture)
 
@@ -28,8 +29,9 @@ IDENTITIES = """
 """
 
 
-def _prepare(connection, *, tags):
-    connection.execute("set local enable_seqscan = off")  # A table of a page is read whole otherwise.
+def _prepare(connection, *, tags, seqscan=False):
+    if not seqscan:
+        connection.execute("set local enable_seqscan = off")  # A table of a page is read whole otherwise.
     connection.execute(
         "insert into integration.musicbrainz_release_groups (mbid, title, primary_type, tags, refreshed_at)"
         " values (md5('once group')::uuid, 'Harbor Field', 'EP', %s::jsonb, now())", (tags,))
@@ -89,6 +91,49 @@ def test_a_new_decision_reads_its_album_and_release_group_once(library):  # noqa
     assert read["library.local_albums"] <= 6, read
     # The triggers once, and the decision's key.
     assert read["integration.musicbrainz_release_groups"] <= 2, read
+
+
+def test_saving_one_album_among_a_thousand_reads_no_table_of_the_library(library):  # noqa: F811
+    """With the tables' statistics and the planner's own choice: a table read for every album shows here."""
+    _add_albums(library.url, 1, 1000)
+    library.run("insert into library.album_cover_states (album_id, state) select id, 'waiting' from library.local_albums"
+                " on conflict (album_id) do nothing")
+    library.run("insert into library.album_edition_checks (album_id) select id from library.local_albums"
+                " on conflict (album_id) do nothing")
+    library.run("insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, matcher_version)"
+                " select library_id, album_key, %s, 14 from library.local_albums where album_key like 'scale::%%'", AMBER)
+    for table in ("album_cover_states", "album_edition_checks", "local_album_artist_identities", "local_album_types",
+                  "local_albums", "local_album_musicbrainz_releases", "musicbrainz_contribution_items"):
+        library.run(f"analyze library.{table}")
+        if table in ("album_cover_states", "local_albums", "local_album_musicbrainz_releases"):
+            assert library.run(f"select count(*) as n from library.{table}")[0]["n"] >= 1000, table
+    with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
+        _prepare(connection, tags=None, seqscan=True)
+        for statement, parameters in ((DECISIONS, (["rel-cedar"],)), (IDENTITIES, (AMBER, ["rel-cedar"]))):
+            read = _rows_read(connection, statement, parameters)
+            # A few rows of each table, found by key; a table of a handful of rows may be read whole.
+            assert max(read.values()) <= 10, {name: rows for name, rows in read.items() if rows}
+
+
+def test_a_look_for_covers_writes_the_states_it_finds_and_no_other(library):  # noqa: F811
+    """One album whose right cover gets another look, one that waits already, and one nobody asked about."""
+    with isolatedPostgres._connect(library.url) as connection, connection.transaction(force_rollback=True):
+        _prepare(connection, tags=None)
+        connection.execute("update library.local_albums set cover_path = 'fixture-root/cover.jpg'"
+                           " where album_key in ('rel-cedar', 'rel-else')")
+        connection.execute("delete from library.album_cover_states")
+        connection.execute(
+            "insert into library.album_cover_states (album_id, state, priority, attempt_count)"
+            " select id, case album_key when 'rel-harbor' then 'waiting' else 'confirmed' end, 1,"
+            " case album_key when 'rel-harbor' then 3 else 0 end from library.local_albums"
+            " where album_key in ('rel-cedar', 'rel-harbor', 'rel-else')")
+        connection.execute(DECISIONS, (["rel-cedar", "rel-harbor"],))
+        states = {row["album_key"]: (row["state"], row["priority"], row["attempt_count"], row["free_look"],
+                                     row["asked_from_state"]) for row in connection.execute(
+            "select albums.album_key, states.* from library.album_cover_states states"
+            " join library.local_albums albums on albums.id = states.album_id").fetchall()}
+    assert states == {"rel-cedar": ("waiting", 3, 0, True, "confirmed"), "rel-harbor": ("waiting", 1, 0, False, None),
+                      "rel-else": ("confirmed", 1, 0, False, None)}
 
 
 def test_a_new_identity_wakes_a_waiting_family_and_marks_its_album(library):  # noqa: F811

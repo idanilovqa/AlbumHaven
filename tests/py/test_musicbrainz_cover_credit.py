@@ -93,6 +93,30 @@ def test_the_original_band_is_the_earliest_released_recording_that_is_no_cover()
                                                  "artist_name": "Ironvale", "join_phrase": ""}]}
 
 
+def test_a_recording_as_early_under_a_credit_led_by_the_same_band_is_no_other_artist():
+    guest = {"name": "Ada North", "joinphrase": "", "artist": {"id": LATER_BAND, "name": "Ada North"}}
+    with_guest = _recording("00000000-0000-4000-8000-0000000000e4", (ORIGINAL_BAND, "Ironvale"), "1983-10",
+                            _performance(WORK))
+    with_guest["artist-credit"] = [{**with_guest["artist-credit"][0], "joinphrase": " feat. "}, guest]
+    alone = _recording("00000000-0000-4000-8000-0000000000e5", (ORIGINAL_BAND, "Ironvale"), "1983", _performance(WORK))
+    client, _asked = _client(_browse([with_guest, alone]))
+
+    found = client.work_original_artist(WORK)
+
+    # The earliest of them is named, as it is credited.
+    assert (found["state"], found["original_recording_mbid"]) == ("found", "00000000-0000-4000-8000-0000000000e5")
+    assert [part["name"] for part in found["original_artist_credit"]] == ["Ironvale"]
+
+    # A credit the band only guests on is another artist's: it leads with somebody else.
+    led_by_the_guest = _recording("00000000-0000-4000-8000-0000000000e6", (LATER_BAND, "Ada North"), "1983",
+                                  _performance(WORK))
+    led_by_the_guest["artist-credit"] = [
+        {**led_by_the_guest["artist-credit"][0], "joinphrase": " feat. "},
+        {"name": "Ironvale", "joinphrase": "", "artist": {"id": ORIGINAL_BAND, "name": "Ironvale"}}]
+    client, _asked = _client(_browse([alone, led_by_the_guest]))
+    assert client.work_original_artist(WORK)["state"] == "undetermined"
+
+
 def test_no_original_band_is_named_when_it_cannot_be_told():
     tie = [_recording("00000000-0000-4000-8000-0000000000e4", (LATER_BAND, "Night Ferry"), "1983", _performance(WORK)),
            _recording("00000000-0000-4000-8000-0000000000e5", (ORIGINAL_BAND, "Ironvale"), "1983-10",

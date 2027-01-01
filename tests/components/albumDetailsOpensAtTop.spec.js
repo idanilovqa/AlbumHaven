@@ -116,3 +116,21 @@ test('the open album keeps the place its songs were scrolled to when its details
 
   expect(await places(page, 'Album 1 Song 1'), 'the songs stay where they were scrolled to').toEqual(before);
 });
+
+// A window made smaller, or a screen turned, draws the open album again: that is no opening.
+test('the open album keeps the place its songs were scrolled to when the window changes its size', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await openPage(page);
+  await page.evaluate((opened) => openTrackModal(opened), album(1));
+  await scrollTheSongsDown(page);
+  const before = (await places(page, 'Album 1 Song 1')).scrolled;
+
+  for (const size of [{ width: 1100, height: 640 }, { width: 960, height: 1100 }]) {
+    await page.setViewportSize(size);
+    // Two frames: whatever a resize draws again has drawn.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const now = (await places(page, 'Album 1 Song 1')).scrolled;
+    expect(Math.max(...now), `${size.width}x${size.height}: the songs are still scrolled down`).toBeGreaterThan(300);
+    expect(now, `${size.width}x${size.height}: every scroller where it was`).toEqual(before);
+  }
+});

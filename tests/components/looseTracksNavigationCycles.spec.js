@@ -191,7 +191,10 @@ page errors: ${errors.join(' | ')}`); });
 // Counted in elements, not time; 100 rows are drawn in one piece, so none arrive later. Adding the stylesheets moves
 // --player-height, which :root animates and every element inherits: each frame of that restyles the whole page, and a
 // fast machine opened Loose Tracks before it was over (7143 elements). So what runs before the opening ends first. Without genres or Latin titles on the cards the opening restyled 2132 elements.
-const RESTYLED_AT_MOST = 2150;
+// With a rating, plays and Love on every Loose Tracks row (22 elements a row, not 12) the page's own pass restyles 714
+// elements where it restyled 602; the cards' passes stay as they were (307 and 1161 for 60 cards): 2183, measured
+// beside the version without those columns on 2027-01-01.
+const RESTYLED_AT_MOST = 2200;
 test('opening Loose Tracks on a phone restyles whole gallery cards once', async ({ page, browser }) => {
   await page.setViewportSize(MOBILE);
   const errors = await mountLooseTracksShell(page, Array.from({ length: 100 }, (_, index) => ({

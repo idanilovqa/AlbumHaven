@@ -333,10 +333,20 @@ def _context_sql(band_columns: str = "", band_joins: str = "") -> str:
 
 
 _CONTEXT_SQL = _context_sql()
-_CONTEXT_WITH_BAND_SQL = _context_sql("identities.artist_mbid, remote.canonical_name as artist_name,", """
+# The artist the album belongs to now, from the places the window itself names it from (_READ_SQL), by keys.
+_CONTEXT_WITH_BAND_SQL = _context_sql(
+    "coalesce(identities.artist_mbid, matched.artist_mbid, releases.artist_mbid) as artist_mbid,"
+    " remote.canonical_name as artist_name,", """
     left join library.local_album_artist_identities identities
       on identities.library_id = albums.library_id and identities.album_key = albums.album_key
-    left join integration.musicbrainz_artists remote on remote.mbid = identities.artist_mbid""")
+    left join library.local_artist_musicbrainz_matches matched
+      on matched.library_id = albums.library_id and matched.local_artist_id = albums.artist_id
+     and matched.state = 'matched'
+    left join library.local_album_musicbrainz_releases releases
+      on releases.library_id = albums.library_id and releases.album_key = albums.album_key
+     and not """ + out_of_scope_decision_sql("releases", "albums") + """
+    left join integration.musicbrainz_artists remote
+      on remote.mbid = coalesce(identities.artist_mbid, matched.artist_mbid, releases.artist_mbid)""")
 
 _KNOWN_ARTIST_SQL = "select 1 from integration.musicbrainz_artists where mbid = %(artist_mbid)s::uuid;"
 

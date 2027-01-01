@@ -1358,8 +1358,13 @@ function updateEditsQueueKinds(tables) {
 // The loaded rows each kind's list was last given, by the list. A row that did not change is the same row (see
 // changeEditsQueueRows), so a change to one kind draws the other kinds' lists no more.
 const editsQueueKindGiven = new WeakMap();
+// Of the selected changes alone a list shows a part of its rows, by a selection that changes in place: then, and
+// the next time after it, the list is drawn.
+function noteEditsQueueKindGiven(list, kind) {
+  if (editsQueue.onlySelected) editsQueueKindGiven.delete(list);
+  else editsQueueKindGiven.set(list, editsQueueKindRows(editsQueueGroup(kind) || {}));
+}
 function editsQueueKindDrawnAsIs(kind, group) {
-  // Of the selected changes alone a list shows a part of its rows, by a selection that changes in place.
   if (editsQueue.onlySelected) return false;
   const list = editsQueue.lists.get(kind);
   const given = list && editsQueueKindGiven.get(list);
@@ -1627,6 +1632,7 @@ function mountEditsQueueLists(keys) {
   samples.forEach((sample) => sample.item.remove());
   if (measured) holdEditsQueueUnreadRooms();
   const draws = samples.map((sample) => ({ list: createEditsQueueList(sample), items: sample.items }));
+  samples.forEach((sample, at) => { if (sample.key !== 'flat') noteEditsQueueKindGiven(draws[at].list, sample.key); });
   if (draws.length > 1) editsQueueVirtualList().renderTogether(draws);
   else draws.forEach(({ list, items }) => list.render(items, ''));
 }
@@ -1723,7 +1729,7 @@ function renderEditsQueueKind(kind, { ahead = false, reached = false } = {}) {
     // Rows read ahead at the end of the page's last list have nothing below to push.
     const last = key === 'flat' || editsQueue.kinds?.at(-1)?.kind === kind;
     const rows = editsQueueListRows(key);
-    if (key !== 'flat') editsQueueKindGiven.set(list, editsQueueKindRows(editsQueueGroup(kind) || {}));
+    if (key !== 'flat') noteEditsQueueKindGiven(list, kind);
     // While the scroll bar is held every change of the list waits, not only rows read ahead.
     const held = editsQueueVirtualList()?.barHeld?.(editsQueue.drawn?.tables) === true;
     list.render(rows, '', { ahead: ahead || held, pushes: ahead && !last });

@@ -134,10 +134,28 @@ def test_a_not_found_artist_with_two_agreeing_albums_is_matched(monkeypatch):
     assert len(match["album_evidence"]) == 2 and queued == 1
 
 
+def test_an_artist_credited_with_a_guest_on_one_album_is_matched_by_the_name_every_album_credits(monkeypatch):
+    """The guest is credited beside the artist; every album credits the artist under the local name itself."""
+    setup_url, repository, ids, _albums = _seed(monkeypatch)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_artist_musicbrainz_matches where local_artist_id = %s",
+                           (ids["amber"],))
+        _set_match(connection, ids["amber"], "manual_review", "automatic")
+        _decide(connection, "rel-cedar", [(CREDITED, "Amberline")], 1)
+        _decide(connection, "rel-harbor", [(CREDITED, "Amberline"), (FEATURED, "Guest")], 2)
+
+    client, match, _queued = _run(setup_url, repository, ids["amber"])
+
+    assert client.lookups == [CREDITED]
+    assert (match["state"], match["artist_mbid"]) == ("matched", CREDITED)
+    assert len(match["album_evidence"]) == 2
+
+
+# Two artists of the local name, on different albums or credited together on each, name neither.
 @pytest.mark.parametrize("credits", [
     [[(CREDITED, "Amberline")], [(FEATURED, "Amberline")]],
-    [[(CREDITED, "Amberline")], [(CREDITED, "Amberline"), (FEATURED, "Guest")]],
-], ids=["albums disagree", "a featured credit"])
+    [[(CREDITED, "Amberline"), (FEATURED, "Amberline")], [(CREDITED, "Amberline"), (FEATURED, "Amberline")]],
+], ids=["albums disagree", "two of the name on every album"])
 def test_disagreeing_or_featured_credits_leave_the_artist_unchecked(monkeypatch, credits):
     setup_url, repository, ids, _albums = _seed(monkeypatch)
     with isolatedPostgres._connect(setup_url) as connection:

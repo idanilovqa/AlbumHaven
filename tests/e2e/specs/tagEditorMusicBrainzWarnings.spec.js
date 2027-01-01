@@ -1,6 +1,6 @@
 // MusicBrainz Delivery 2, tag warnings, through the real UI: Edit Tags measured against the album's matched
 // MusicBrainz release (rows 4–6: the hint under a field, the difference panel, the footer note), Apply on an edit
-// that no longer matches it (rows 7–8: No, Continue, Continue & Unlink), and a rename to a title the band has
+// that no longer matches it (rows 7–8: Cancel, Save, keep match, Save & unlink), and a rename to a title the band has
 // nowhere (row 11), which with rows 7–8 is one dialog. The classifier's own thresholds are covered at unit level
 // (tests/py/test_musicbrainz_tag_warnings.py, tests/js/runtime/tag-warnings*.test.js), not here.
 import { expect, test } from '../support/baseFixtures.js';
@@ -135,7 +135,7 @@ test('FTC-MBTW-001 Edit Tags hints a near spelling under its field, lists a big 
   });
 });
 
-test('FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: No keeps the edit unsaved, Continue writes it and keeps the match', { tag: '@area:tag-edit' }, async ({
+test('FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: Cancel keeps the edit unsaved, Save, keep match writes it and keeps the match', { tag: '@area:tag-edit' }, async ({
   galleryActions,
   stepLogger,
   tagEditorActions,
@@ -151,7 +151,7 @@ test('FTC-MBTW-002 an album artist change that no longer matches MusicBrainz ask
     await expect(editor.musicbrainzConfirmDialog).toBeVisible();
     await expect(editor.musicbrainzConfirmDiffers).toContainText(`MusicBrainz: ${RELEASE}`);
     await expect(editor.musicbrainzConfirmDiffersLines).toHaveText([
-      `Album artist: MusicBrainz: ${ARTIST} → ${changed}`]);
+      `Album artist: ${ARTIST}→${changed}`]);
     await expect(editor.musicbrainzConfirmDialog).toContainText('Are you sure to apply these tag edits?');
     await expect(editor.musicbrainzConfirmNo).toBeVisible();
     await expect(editor.musicbrainzConfirmContinue).toBeVisible();
@@ -166,7 +166,7 @@ test('FTC-MBTW-002 an album artist change that no longer matches MusicBrainz ask
     everyFile(await fileTags(ALBUM), { album: ALBUM, albumArtist: ARTIST });
   });
 
-  await stepLogger.step('Row 7.2: Continue writes the tags; the match stays and the change is a tag exception', async () => {
+  await stepLogger.step('Row 7.2: Save, keep match writes the tags; the match stays and the change is a tag exception', async () => {
     await tagEditorActions.applyAndWaitForSavedFiles({ confirmButton: editor.musicbrainzConfirmContinue });
     everyFile(await fileTags(ALBUM), { album: ALBUM, albumArtist: changed });
     const stored = await readMatchAndExceptions({ artist: changed, album: ALBUM });
@@ -183,7 +183,7 @@ test('FTC-MBTW-002 an album artist change that no longer matches MusicBrainz ask
   });
 });
 
-test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album\'s match and starts its MusicBrainz look up', { tag: '@area:tag-edit' }, async ({
+test('FTC-MBTW-003 Save & unlink writes the album artist change, removes this album\'s match and starts its MusicBrainz look up', { tag: '@area:tag-edit' }, async ({
   coverLookupActions,
   galleryActions,
   settingsModalAppBarActions,
@@ -197,7 +197,7 @@ test('FTC-MBTW-003 Continue & Unlink writes the album artist change, removes thi
   const editor = await openEditor({ galleryActions, tagEditorActions, trackModalActions });
   const changed = 'The Quillmere Collective';
 
-  await stepLogger.step('Row 7.3: Continue & Unlink writes the tags and records no tag exception', async () => {
+  await stepLogger.step('Row 7.3: Save & unlink writes the tags and records no tag exception', async () => {
     await tagEditorActions.setAlbumArtist(changed);
     // The message that the look up runs shows over the open Album Details, beside the save's own.
     await Promise.all([
@@ -249,7 +249,7 @@ test('FTC-MBTW-004 a rename to a title the band has nowhere that also leaves Mus
     await expect(editor.newAlbumDialog).toBeVisible();
     await expect(editor.newAlbumDialog).toContainText(
       `No MusicBrainz or Discogs release of ${ARTIST} is titled “${wanted}”.`);
-    await expect(editor.newAlbumDiffers).toHaveText([`Album: MusicBrainz: ${ALBUM} → ${wanted}`]);
+    await expect(editor.newAlbumDiffers).toHaveText([`Album: ${ALBUM}→${wanted}`]);
     await expect(editor.newAlbumSuggestions.filter({ hasText: known })).toHaveCount(1);
     await expect(editor.newAlbumActions.filter({ visible: true })).toHaveText(['No', 'Save anyway', 'Save anyway & Unlink']);
     await expect(editor.musicbrainzConfirmDialog).toBeHidden();
@@ -304,7 +304,7 @@ test('FTC-MBTW-005 "Save anyway & Unlink" in the one dialog saves the new title 
   });
 });
 
-test("FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks first: No writes nothing, Continue writes that song alone and keeps the match", { tag: '@area:tag-edit' }, async ({
+test("FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks first: Cancel writes nothing, Save, keep match writes that song alone and keeps the match", { tag: '@area:tag-edit' }, async ({
   galleryActions,
   stepLogger,
   tagEditorActions,
@@ -324,7 +324,7 @@ test("FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks
     await editor.applyButton.click();
     await expect(editor.musicbrainzConfirmDialog).toBeVisible();
     await expect(editor.musicbrainzConfirmDiffers).toContainText(`MusicBrainz: ${RELEASE}`);
-    await expect(editor.musicbrainzConfirmDiffersLines).toHaveText([`Artist: MusicBrainz: ${ARTIST} → ${changed}`]);
+    await expect(editor.musicbrainzConfirmDiffersLines).toHaveText([`Artist: ${ARTIST}→${changed}`]);
     await expect(editor.musicbrainzConfirmContinue).toBeVisible();
     await expect(editor.musicbrainzConfirmUnlink).toBeVisible();
   });

@@ -145,7 +145,7 @@ test('a rename that is a new album and no longer matches MusicBrainz asks once, 
   await apply(page, { answer: NEW, review: true });
   await expect(dialog(page).locator('#app-form-title')).toHaveText('Saving makes a new album');
   await expect(dialog(page).locator('.musicbrainz-differs-list li')).toHaveText(
-    ['Album: MusicBrainz: Signal Atlas → Signal Atlas Demos']);
+    ['Album: Signal Atlas→Signal Atlas Demos']);
   await expect(dialog(page).locator('.navigation-tree--choice .navigation-tree-item')).toHaveCount(2);
   await expect(actions(page)).toHaveText(['No', 'Save anyway', 'Save anyway & Unlink']);
 });

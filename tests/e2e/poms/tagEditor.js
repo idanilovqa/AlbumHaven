@@ -227,9 +227,9 @@ export class TagEditor extends BasePage {
     });
     this.musicbrainzConfirmDiffers = this.confirmOverlay.locator('#tag-edit-musicbrainz-differs');
     this.musicbrainzConfirmDiffersLines = this.musicbrainzConfirmDiffers.locator('li');
-    this.musicbrainzConfirmNo = this.confirmOverlay.getByRole('button', { name: 'No', exact: true });
-    this.musicbrainzConfirmContinue = this.confirmOverlay.getByRole('button', { name: 'Continue', exact: true });
-    this.musicbrainzConfirmUnlink = this.confirmOverlay.getByRole('button', { name: 'Continue & Unlink', exact: true });
+    this.musicbrainzConfirmNo = this.confirmOverlay.getByRole('button', { name: 'Cancel', exact: true });
+    this.musicbrainzConfirmContinue = this.confirmOverlay.getByRole('button', { name: 'Save, keep match', exact: true });
+    this.musicbrainzConfirmUnlink = this.confirmOverlay.getByRole('button', { name: 'Save & unlink', exact: true });
     // "Saving makes a new album" (row 11, and with rows 7–8 the one combined dialog): the shared form dialog.
     this.newAlbumOverlay = page.locator('#app-form-modal');
     this.newAlbumDialog = this.newAlbumOverlay.getByRole('dialog', { name: 'Saving makes a new album', exact: true });

@@ -3,7 +3,7 @@ const path = require('node:path');
 const { test, expect } = require('../e2e/helpers/ownedBrowserTest.cjs');
 
 // Delivery 2 tag warnings, rows 7-8 (approved E5): an edit that moves an album away from its MusicBrainz
-// match asks first, with No, Continue and Continue & Unlink.
+// match asks first, with Cancel, Save, keep match and Save & unlink.
 const root = path.join(__dirname, '..', '..');
 const TEMPLATE = fs.readFileSync(path.join(root, 'music_app/templates/partials/confirm-modals.html'), 'utf8');
 const MODAL = TEMPLATE.match(/<div class="confirm-modal" id="tag-edit-confirm-modal"[\s\S]*?\r?\n {2}<\/div>\r?\n/)[0]
@@ -45,31 +45,36 @@ test('a big album and artist change asks with the approved three actions', async
   const differs = modal(page).locator('#tag-edit-musicbrainz-differs');
   await expect(differs.locator('.tag-editor-musicbrainz-hint')).toHaveText('MusicBrainz: Brackenfold Choir – Signal Atlas (2003)');
   await expect(differs.locator('.musicbrainz-differs-list li')).toHaveText([
-    'Album artist: MusicBrainz: Brackenfold Choir → The Brackenfold Collective',
-    'Album: MusicBrainz: Signal Atlas → Rehearsal Room Sessions']);
+    'Album artist: Brackenfold Choir→The Brackenfold Collective',
+    'Album: Signal Atlas→Rehearsal Room Sessions']);
+  // Each line is the shared change line: the matched value, an arrow, the typed value as a label.
+  await expect(differs.locator('.musicbrainz-differs-list .alert-label-change .alert-label')).toHaveText(
+    ['The Brackenfold Collective', 'Rehearsal Room Sessions']);
+  await expect(differs.locator('.musicbrainz-differs-list .alert-label-change__from')).toHaveText(
+    ['Brackenfold Choir', 'Signal Atlas']);
   await expect(modal(page).locator('#tag-edit-confirm-text')).toHaveText('Are you sure to apply these tag edits?');
-  await expect(visibleButtons(page)).toHaveText(['No', 'Continue', 'Continue & Unlink']);
+  await expect(visibleButtons(page)).toHaveText(['Cancel', 'Save, keep match', 'Save & unlink']);
   await expect(modal(page).locator('[data-musicbrainz-choice="continue"]')).toHaveClass(/ui-button--tonal/);
   await expect(modal(page).locator('[data-musicbrainz-choice="unlink"]')).toHaveClass(/ui-button--primary/);
 });
 
 test('an artist two letters away asks too', async ({ page }) => {
   expect(await openConfirm(page, { album_artist: 'Brackenfold Cho' })).toBe(true);
-  await expect(modal(page).locator('.musicbrainz-differs-list li')).toHaveText(['Album artist: MusicBrainz: Brackenfold Choir → Brackenfold Cho']);
+  await expect(modal(page).locator('.musicbrainz-differs-list li')).toHaveText(['Album artist: Brackenfold Choir→Brackenfold Cho']);
 });
 
 test('one song given another artist asks, naming that song\'s own MusicBrainz artist', async ({ page }) => {
   expect(await openConfirm(page, { artist: 'The Brackenfold Collective' }, { paths: [PATHS[1]] })).toBe(true);
   await expect(modal(page).locator('#tag-edit-confirm-title')).toHaveText('This edit no longer matches MusicBrainz');
-  await expect(modal(page).locator('.musicbrainz-differs-list li')).toHaveText(['Artist: MusicBrainz: Oru Sund → The Brackenfold Collective']);
-  await expect(visibleButtons(page)).toHaveText(['No', 'Continue', 'Continue & Unlink']);
+  await expect(modal(page).locator('.musicbrainz-differs-list li')).toHaveText(['Artist: Oru Sund→The Brackenfold Collective']);
+  await expect(visibleButtons(page)).toHaveText(['Cancel', 'Save, keep match', 'Save & unlink']);
 });
 
 test('every song given another artist lists each MusicBrainz artist once, after the album\'s own changes', async ({ page }) => {
   expect(await openConfirm(page, { artist: 'Lumo Duo', album: 'Rehearsal Room Sessions' })).toBe(true);
   await expect(modal(page).locator('.musicbrainz-differs-list li')).toHaveText([
-    'Album: MusicBrainz: Signal Atlas → Rehearsal Room Sessions',
-    'Artist: MusicBrainz: Brackenfold Choir → Lumo Duo', 'Artist: MusicBrainz: Oru Sund → Lumo Duo']);
+    'Album: Signal Atlas→Rehearsal Room Sessions',
+    'Artist: Brackenfold Choir→Lumo Duo', 'Artist: Oru Sund→Lumo Duo']);
 });
 
 for (const [name, edit, options] of [
@@ -90,9 +95,9 @@ for (const [name, edit, options] of [
   });
 }
 
-test('without match review there is no Continue & Unlink', async ({ page }) => {
+test('without match review there is no Save & unlink', async ({ page }) => {
   expect(await openConfirm(page, { album: 'Rehearsal Room Sessions' }, { review: false })).toBe(true);
-  await expect(visibleButtons(page)).toHaveText(['No', 'Continue']);
+  await expect(visibleButtons(page)).toHaveText(['Cancel', 'Save, keep match']);
 });
 
 test('a later plain edit gets the plain confirm back', async ({ page }) => {

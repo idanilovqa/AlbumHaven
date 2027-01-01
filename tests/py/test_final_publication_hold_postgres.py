@@ -1,6 +1,7 @@
 """Trial only, never merged: what the one publication of the whole library at the end of a first scan does while it holds
 the publication lock, and what a user waits for meanwhile. 15,000 made-up albums of ten songs, published in batches first,
-as a first scan does. The user's saves and reads run in a process of their own, as the app's pages do beside its worker."""
+as a first scan does (with 40,000 songs: test_final_publication_hold_40000_postgres.py). The user's saves and reads run in
+a process of their own, as the app's pages do beside its worker."""
 from __future__ import annotations
 
 import logging
@@ -23,11 +24,12 @@ from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
     _finish_live_reconciliation, _finish_live_startup, watcher_repair_inventory,
 )
 
-ALBUMS, SONGS, BATCH = 15_000, 10, 200
+ALBUMS, BATCH = 15_000, 200
+TEN = (10,)  # the songs of an album, in turns
 ROUNDS = 3
 
 
-def _album(root, album, change=0):
+def _album(root, album, songs, change=0):
     folder, artist = Path(root) / f"Artist {album // 10:04d}" / f"Album {album:05d}", f"Artist {album // 10:04d}"
     return {path: {
         "path": path, "mtime": 1_700_000_000.0 + change, "size": 1000, "album": f"Album {album:05d}",
@@ -35,7 +37,7 @@ def _album(root, album, change=0):
         "track_number": number, "disc_number": 1, "duration_seconds": 60, "year": 1970 + album % 50, "edition": "",
         "album_rating": 0, "library_root_id": "repair-main", "library_root_category": "main_library",
         "exception_type": None,
-    } for number in range(1, SONGS + 1) for path in (str(folder / f"{number:02d}.flac"),)}
+    } for number in range(1, songs[album % len(songs)] + 1) for path in (str(folder / f"{number:02d}.flac"),)}
 
 
 def _asked_by() -> str:
@@ -121,7 +123,7 @@ class _Held:
             self.released_at = perf_counter()
 
 
-def _user(config, root, asked, answers):
+def _user(config, root, songs, asked, answers):
     """One user beside the scan: a tag save, a cover chosen half a second later, and reads until both are done."""
     from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
 
@@ -137,8 +139,8 @@ def _user(config, root, asked, answers):
                 failed.append(f"{name}: {type(error).__name__}")
             took[name].append(round((perf_counter() - begun) * 1000))
 
-        song = _album(root, ALBUMS - 1 - turn, turn + 1)
-        covered = set(_album(root, ALBUMS - 100 - turn))
+        song = _album(root, ALBUMS - 1 - turn, songs, turn + 1)
+        covered = set(_album(root, ALBUMS - 100 - turn, songs))
         saves = [threading.Thread(target=timed, args=arguments) for arguments in (
             ("a tag save", lambda: adapter.persist_targeted_inventory_mutation(
                 root_id="repair-main", active_file_entries=song, caller="tag_edit")),
@@ -156,15 +158,18 @@ def _user(config, root, asked, answers):
             timed("a search", lambda: browse.build_search_payload(
                 query_params={"q": f"Album {album:05d}", "surface": "albums"}))
             timed("an album opened", lambda: browse.build_album_detail_payload(
-                f"artist {album // 10:04d}::album {album:05d}")["tracks"][SONGS - 1])
+                f"artist {album // 10:04d}::album {album:05d}")["tracks"][songs[album % len(songs)] - 1])
             time.sleep(0.2)
         answers.put((dict(took), failed))
 
 
 def test_what_the_last_publication_holds(watcher_repair_inventory, capsys):  # noqa: F811
+    measure(watcher_repair_inventory, capsys, TEN)
+
+
+def measure(fixture, capsys, songs):
     if os.environ.get("GITHUB_ACTIONS") != "true":
         pytest.skip("Measured on GitHub's runners only.")
-    fixture = watcher_repair_inventory
     root, roots, began = fixture.roots[0]["path"], {item["id"] for item in fixture.roots}, perf_counter()
 
     def say(text):
@@ -176,22 +181,23 @@ def test_what_the_last_publication_holds(watcher_repair_inventory, capsys):  # n
     persistence._LOGGER.addHandler(app_lines)
     persistence._LOGGER.setLevel(logging.INFO)
 
-    whole = {path: entry for album in range(ALBUMS) for path, entry in _album(root, album).items()}
-    fixture.adapter.save_snapshot(_album(root, 0), "watcher-repair", 1.0, observed_library_root_ids=roots)
+    whole = {path: entry for album in range(ALBUMS) for path, entry in _album(root, album, songs).items()}
+    fixture.adapter.save_snapshot(_album(root, 0, songs), "watcher-repair", 1.0, observed_library_root_ids=roots)
     _finish_live_startup(fixture.config)
     for first in range(0, ALBUMS, BATCH):
-        brought = {path: entry for album in range(first, first + BATCH) for path, entry in _album(root, album).items()}
+        brought = {
+            path: entry for album in range(first, first + BATCH) for path, entry in _album(root, album, songs).items()}
         fixture.adapter.persist_targeted_inventory_mutation(
             root_id="repair-main", active_file_entries=brought, rebase_under_lock=lambda _latest, b=brought: b,
             caller="scan_batch")
         _finish_live_reconciliation(fixture.config)
         if first % 3000 == 0:
             say(f"{first + BATCH} albums published in batches")
-    say("every album published in batches")
+    say(f"every album published in batches: {len(whole)} songs")
 
     spawn = multiprocessing.get_context("spawn")
     asked, answers = spawn.Queue(), spawn.Queue()
-    user = spawn.Process(target=_user, args=(fixture.config, root, asked, answers), daemon=True)
+    user = spawn.Process(target=_user, args=(fixture.config, root, songs, asked, answers), daemon=True)
     user.start()
     failures = []
 

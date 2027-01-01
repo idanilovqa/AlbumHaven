@@ -72861,6 +72861,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/ruleRevertConfirm.spec.js",
+    "case": "a window found open together with the one under it takes the focus from a control of the lower one",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a window found open together with the one under it takes the focus from a control of the lower one"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/ruleRevertConfirm.spec.js",
+    "case": "a redraw that removes the focused control leaves the keyboard with the window at the next key",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a redraw that removes the focused control leaves the keyboard with the window at the next key"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/triggerAnchorSurface.spec.js",
     "case": "nested calendar dates remain clickable beyond the parent panel clipping boundary",
     "profile": null,
@@ -100483,6 +100513,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "leading-insert-keeps-shown-card-nodes"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/coverLookupSelectionDuringUpdate.spec.js",
+    "case": "a re-render that takes away the focused control leaves the focus on the window's own part; a kept card keeps it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "re-render-keeps-focus-in-window"
     ],
     "ownerApproval": "approved"
   },

@@ -3985,6 +3985,7 @@ function replaceCoverLookupModalMarkup(body, markup) {
   // and swallows the first click on controls such as the zoom button.
   if (body.__coverLookupMarkup === markup && body.firstElementChild
     && body.__coverLookupFirstElement === body.firstElementChild) return;
+  const heldFocus = Boolean(body.contains?.(document.activeElement));
   if (body.firstChild) {
     // Candidate polls land several times a second while a search runs. Patch the shown nodes by card key so a
     // pressed card stays mounted (Chromium drops a click whose press target was detached) and decoded previews
@@ -4006,6 +4007,8 @@ function replaceCoverLookupModalMarkup(body, markup) {
   });
   body.__coverLookupMarkup = markup;
   body.__coverLookupFirstElement = body.firstElementChild;
+  // The draw took away the control that held the focus: the window's own part holds it then, not the page.
+  if (heldFocus && (!document.activeElement || document.activeElement === document.body)) body.focus?.({ preventScroll: true });
 }
 
 function formatCoverLookupImageCount(count) {

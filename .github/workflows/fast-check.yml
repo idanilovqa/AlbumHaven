@@ -20,7 +20,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: git config --global core.autocrlf false && git checkout -q -f a6941b23885cd7412cde99923a4e9138df5e6047
+      - run: git config --global core.autocrlf false && git checkout -q -f 8072cb4edce9f202ce911a7603f6ddd4af9edd51
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -70,7 +70,7 @@ jobs:
       matrix:
         include:
           - shard: 1
-            files: tests/py/test_album_bonus_join_apply_contract_live.py tests/py/test_musicbrainz_album_info_postgres.py tests/py/test_musicbrainz_route_library_scans_postgres.py tests/py/test_album_given_page.py tests/py/test_album_page_fit.py tests/py/test_album_suggested_matches.py tests/py/test_discogs_information.py tests/py/test_missing_relationships.py tests/py/test_musicbrainz_album_info_asgi.py tests/py/test_musicbrainz_contributions.py tests/py/test_musicbrainz_contributions_asgi.py tests/py/test_shared_app_bar_templates.py
+            files: tests/py/test_album_bonus_join_apply_contract_live.py tests/py/test_musicbrainz_album_info_postgres.py tests/py/test_musicbrainz_route_library_scans_postgres.py tests/py/test_album_details_facts.py tests/py/test_album_given_page.py tests/py/test_album_page_fit.py tests/py/test_album_suggested_matches.py tests/py/test_discogs_information.py tests/py/test_missing_relationships.py tests/py/test_musicbrainz_album_info_asgi.py tests/py/test_musicbrainz_contributions.py tests/py/test_musicbrainz_contributions_asgi.py tests/py/test_shared_app_bar_templates.py
           - shard: 2
             files: tests/py/test_artist_family_postgres_live.py tests/py/test_musicbrainz_contributions_postgres.py
     timeout-minutes: 30
@@ -80,7 +80,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          ref: a6941b23885cd7412cde99923a4e9138df5e6047
+          ref: 8072cb4edce9f202ce911a7603f6ddd4af9edd51
 
       # A fixed CPU measurement, so a slow machine shows as a number (scripts/ci/cpu-sample.cjs).
       - name: Sample this machine's CPU speed

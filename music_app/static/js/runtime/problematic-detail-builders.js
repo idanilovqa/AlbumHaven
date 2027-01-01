@@ -73,9 +73,9 @@ function buildDetailPageLinkHtml({ url, site, icon, variant, subject = '' }) {
 
 // The suggested links of a detail, to pick one from: the app's selectable table. A row: value (what picking it
 // names), name, facts (a muted line), evidence (chips), service and url (its page, opened by the service's badge; service
-// 'web' with site and icon for any other site's), artHtml (an artbox before the name). A row is the table's own choice (a radio drawn as the app's selection
-// check) carrying `data-detail-suggestion`; the detail's own action (its solid button) applies the picked one. Without an
-// `inputName` the rows only show what is suggested: a choice of one is none.
+// 'web' with site and icon for any other site's), artHtml (an artbox before the name). A row is the table's own choice (a
+// radio drawn as the app's selection check) carrying `data-detail-suggestion`; the detail's own action (its solid button)
+// applies the picked one. Without an `inputName` the rows only show what is suggested: a choice of one is none.
 function buildDetailSuggestedLinksHtml({ id, ariaLabel, inputName, heading = 'Suggested', rows = [], selected = '' }) {
   if (!rows.length) return '';
   return buildCompactDataTable({
@@ -319,33 +319,6 @@ async function openProblematicCoverLookup(item) {
     console.error('[AlbumHaven][CoverLookup] Failed to load the album for Cover Look Up.', error);
     showToast('Unable to load album details.', 'error', 3200);
   }
-}
-
-// A text's sentences. A full stop inside a web address or a number, or after an abbreviation or an initial, ends none.
-function detailSentences(text) {
-  const pieces = String(text ?? '').replace(/\s+/g, ' ').trim().match(/[^.!?\u2026]+(?:[.!?\u2026]+["\u201d\u2019')\]]*|$)|[.!?\u2026]+/g) || [];
-  const sentences = [];
-  for (const piece of pieces) {
-    const last = sentences.length - 1;
-    const begins = last < 0 || (/^\s+["\u201c\u2018'(\[]?[^\p{Ll}\s]/u.test(piece)
-      && !/(?:^|[\s(])(?:\p{L}|vol|no|nos|feat|ft|st|mr|mrs|ms|dr|vs|pt|op|e\.g|i\.e)\.$/iu.test(sentences[last]));
-    if (begins) sentences.push(piece.trim());
-    else sentences[last] += piece;
-  }
-  return sentences;
-}
-
-// A stored reason as a detail shows it: its first two whole sentences. A sentence that only repeats the verdict the
-// block's title gives ("The verdict is wrong.", "This cover looks wrong.") is left out, unless nothing else is said.
-function conciseDetailReason(reason) {
-  const sentences = detailSentences(reason);
-  const said = sentences.filter((sentence) => !/^(?:(?:so )?the (?:verdict|answer|result) (?:is|stays|remains)\b|this cover looks wrong\.$)/i.test(sentence));
-  return (said.length ? said : sentences).slice(0, 2).join(' ');
-}
-
-// What a check decided about the album, and why: a compact block in the detail's body, never a sentence in a label.
-function buildDetailDecisionHtml({ title, reason = '' }) {
-  return buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true, compact: 'wrapped', title, message: conciseDetailReason(reason) });
 }
 
 if (typeof module !== 'undefined' && module.exports) {

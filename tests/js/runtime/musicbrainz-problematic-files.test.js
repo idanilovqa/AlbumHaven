@@ -1099,7 +1099,7 @@ test('a suggested cover names what proves it and links its page, whichever site 
   assert.deepEqual(['release:x', 'release_group:x', 'edition:x', 'web:x', 'toString:x'].map(evidence),
     ['Cover of your release', 'The album\u2019s main cover', 'Cover of another edition', 'Checked', 'Checked']);
   assert.match(html({ id: 'edition:x', page_url: 'https://www.discogs.com/release/77' }), /ui-external-link--discogs ui-external-link--icon-only" href="https:\/\/www\.discogs\.com\/release\/77"/);
-  assert.match(html({ id: 'web:x', page_url: 'https://pages.example/a' }), /<a class="ui-text-link[^>]*href="https:\/\/pages\.example\/a"[^>]*>The suggested cover</);
+  assert.match(html({ id: 'web:x', page_url: 'https://pages.example/a' }), /<li><a class="album-details-service-link [^>]*href="https:\/\/pages\.example\/a"[^>]*><svg[\s\S]*?<\/svg><span[^>]*>The suggested cover</);
   assert.doesNotMatch(html({ id: 'web:x', page_url: 'javascript:alert(1)' }), /javascript:/);
   // An item stored before the suggestion was named: the verdict, the searches and the way on still stand.
   const bare = context.buildWrongCoverDetailHtml({ name: 'Low Tide', problem_reasons: ['Cover looks wrong'], cover_doubt: 'It names another album.' });

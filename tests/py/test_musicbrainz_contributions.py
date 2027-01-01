@@ -104,6 +104,28 @@ def test_discogs_s_words_for_no_label_are_never_a_label_s_name(name):
     assert [field["label"] for field in copied["fields"]] == ["Date"]
 
 
+def test_a_label_under_two_of_its_names_is_one_label():
+    def labels(discogs=(), facts=()):
+        draft = build_draft("add_release", _album(discogs=_discogs(labels=list(discogs)), facts=list(facts)))
+        return [(field["value"], [source["name"] for source in field["sources"]])
+                for key, field in _fields(draft).items() if key.startswith("label-")]
+
+    pier = {"id": 9, "name": "Pier Records", "catno": "PR 1"}
+    pages = [_fact("label", "Pier"), _fact("label", "Pier Records Ltd.", 2), _fact("label", "Pier Nine", 3)]
+    # A page that writes it otherwise confirms Discogs's label; another label does not.
+    assert labels([pier], pages) == [("Pier Records – PR 1", ["Discogs", "page1.example", "page2.example"])]
+    # Pages alone: one label with both of them as its sources.
+    assert labels(facts=pages) == [("Pier", ["page1.example", "page2.example"]), ("Pier Nine", ["page3.example"])]
+    # Given twice by Discogs: once, and a second catalogue number is kept.
+    assert [value for value, _sources in labels([{"id": 9, "name": "Pier", "catno": "none"}, pier, {**pier, "name": "Pier"}])] == [
+        "Pier Records – PR 1"]
+    assert [value for value, _sources in labels([pier, {**pier, "name": "Pier", "catno": "PR 2"}])] == [
+        "Pier Records – PR 1", "Pier – PR 2"]
+    # And among the facts a release on MusicBrainz lacks.
+    lacking = build_draft("release_facts", _album(release=_release(), facts=pages))
+    assert [(field["value"], len(field["sources"])) for field in lacking["fields"]] == [("Pier", 2), ("Pier Nine", 1)]
+
+
 def test_a_title_is_changed_only_to_the_files_own_and_only_where_discogs_states_it_too():
     def titles(files, stated):
         tracks = [_track(1, number, title) for number, title in enumerate(files, 1)]

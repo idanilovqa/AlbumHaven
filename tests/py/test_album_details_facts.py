@@ -110,6 +110,20 @@ def test_a_label_stands_once_and_neither_its_numbers_nor_the_format_are_the_albu
     assert texts(facts, "release") == ["Label: Tidewater; Other"]
 
 
+def test_a_label_under_two_of_its_names_stands_once_under_the_first():
+    names = [("Pier", "P 1"), ("Pier Records", None), ("Pier Records Ltd.", None), ("Pier Nine", None)]
+    read = release_facts(payload([], labels=names))
+    undated = album_facts({"musicbrainz": stored(read, date=None, country=None, formats=())})
+    assert texts(undated, "release") == ["Label: Pier; Pier Nine"]
+    dated = album_facts({"musicbrainz": stored(read, date="2014-01-01", country=None, formats=())})
+    assert texts(dated, "release") == ["Released: 1 January 2014", "© 2014 Pier", "© 2014 Pier Nine"]
+    # The owner is the label, whichever of its names each is given under, and an owner is named once under each sign.
+    owned = release_facts(payload([], labels=names[:2], relations=[
+        label_right("phonographic copyright", "Pier Records", "2004"), label_right("phonographic copyright", "Pier", "2004")]))
+    assert texts(album_facts({"musicbrainz": stored(owned, date=None, country=None, formats=())}), "release") == [
+        "℗ 2004 Pier Records"]
+
+
 def test_an_album_that_is_one_disc_of_a_box_gets_that_discs_people_only():
     two = payload([SINGER])
     two["media"].append({"position": 2, "tracks": [{"title": "Other", "recording": {

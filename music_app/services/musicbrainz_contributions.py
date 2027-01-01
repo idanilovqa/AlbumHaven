@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from music_app.services import musicbrainz_seeding as seeding
 from music_app.services.country_names import COUNTRY_NAMES
-from music_app.services.discogs_edition_display import names_no_label
+from music_app.services.discogs_edition_display import label_key, names_no_label
 from music_app.services.discogs_edition_scoring import _country_code as country_code
 from music_app.services.discogs_edition_scoring import joined_tracks
 from music_app.services.discogs_metadata import artist_name
@@ -363,22 +363,37 @@ def _release_draft(context: Mapping[str, object]) -> Json:
     return {"mode": "form", "form": form, "fields": fields, "notes": notes}
 
 
+def _fact_key(field: str, value: object) -> str:
+    """What two sources' words for one fact share: a label's also without the company words at the end of its name."""
+    return label_key(value) or str(value) if field == "label" else fold(value)
+
+
 def _label_fields(labels, facts, link) -> list[Json]:
     """Each label with its catalogue number. A page's label or number confirms Discogs's, or stands alone."""
     pages = {field: _facts(facts, field) for field in ("label", "catalogue_number")}
     entries = [(None if names_no_label(label["name"]) else label["name"],
                 None if str(label.get("catno") or "").casefold() == "none" else label.get("catno"), [link])
                for label in labels]
-    entries = [entry for entry in entries if entry[0] or entry[1]]
+    # A label given under two of its names is one label; one that stands with two catalogue numbers keeps both.
+    numbered = {_fact_key("label", name) for name, catno, _sources in entries if name and catno}
+    once: dict[tuple, tuple] = {}
+    for name, catno, sources in entries:
+        key = _fact_key("label", name) if name else ""
+        if catno or name and key not in numbered:
+            once.setdefault((key, fold(catno) or catno), (name, catno, sources))
+    entries = list(once.values())
     if not entries:
         for field, values in pages.items():
-            for value in dict.fromkeys(str(value) for value, _source in values):
-                sources = [source for other, source in values if fold(other) == fold(value)]
+            said: dict[str, tuple[str, list[Json]]] = {}
+            for value, source in values:
+                said.setdefault(_fact_key(field, value), (str(value), []))[1].append(source)
+            for value, sources in said.values():
                 entries.append((value, None, sources) if field == "label" else (None, value, sources))
     fields = []
     for place, (name, catno, sources) in enumerate(entries, 1):
         confirming = [source for field, own in (("label", name), ("catalogue_number", catno)) if own
-                      for value, source in pages[field] if fold(value) == fold(own) and source not in sources]
+                      for value, source in pages[field]
+                      if _fact_key(field, value) == _fact_key(field, own) and source not in sources]
         fields.append(_field(
             f"label-{place}", _FACT_LABELS["label" if name else "catalogue_number"],
             " – ".join(str(part) for part in (name, catno) if part), [*sources, *confirming],
@@ -550,7 +565,8 @@ def _fact_fields(facts: Iterable[Mapping[str, object]], fields: Iterable[str]) -
     for fact in facts:
         if fact["field"] in fields:
             place = (fact.get("disc_number"), fact.get("track_number"))
-            grouped.setdefault((fact["field"], place, fold(fact["value"]), fold(fact.get("role"))), []).append(fact)
+            said = _fact_key(fact["field"], fact["value"])
+            grouped.setdefault((fact["field"], place, said, fold(fact.get("role"))), []).append(fact)
     shown = []
     for (field, (disc, track), _value, _role), same in grouped.items():
         value = _length(same[0]["value"]) if field == "length" else same[0]["value"]

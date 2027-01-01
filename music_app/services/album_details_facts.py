@@ -13,7 +13,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from music_app.services.album_lineup import plays, without_number
 from music_app.services.album_research_facts import HIGH, LOW, NOTE, about_the_work
 from music_app.services.album_research_roles import OTHER, role_words, standard_roles
-from music_app.services.discogs_edition_display import edition_labels, names_no_label
+from music_app.services.discogs_edition_display import edition_labels, label_key, names_no_label
 from music_app.services.discogs_release_credits import release_credits
 from music_app.services.music_sites import site_badge
 from music_app.services.musicbrainz_artist_family import GUEST_ATTRIBUTES
@@ -354,30 +354,40 @@ def _credit_lines(source: Mapping[str, object]) -> tuple[list[dict[str, object]]
     return lines, said
 
 
+def _names_once(names: Iterable[str]) -> dict[str, str]:
+    """The names by what a label's names share (``label_key``), each under the first one given."""
+    once: dict[str, str] = {}
+    for name in names:
+        once.setdefault(label_key(name) or name, name)
+    return once
+
+
 def _release_lines(source: Mapping[str, object]) -> tuple[list[object], int]:
     """The lines, and how many facts they hold: when the album came out, its label, then whose it is. Rights stand as
     their source gives them; where it gives none, a label is the release's owner in the year it came out. What belongs
     to one edition (its country, its format and number of media, its catalogue number) is not the album's and stays
     with the editions."""
-    labels = list(dict.fromkeys(name for name, _number in source["labels"]))
-    rights: dict[tuple, list[str]] = {}
+    labels = _names_once(name for name, _number in source["labels"])
+    said: dict[tuple, list[str]] = {}
     for sign, year, name in source["rights"]:
-        rights.setdefault((sign, year), []).append(name)
+        said.setdefault((sign, year), []).append(name)
+    rights = {key: _names_once(names) for key, names in said.items()}
     date = _date(source["date"])
     year = date[-4:] if date and not rights else None
-    named = {name for names in rights.values() for name in names}
+    named = {key for names in rights.values() for key in names}
     lines: list[object] = []
     # The year alone stands in the album's title line already.
     if date and (labels or rights or not re.fullmatch(r"\d{4}", date)):
         lines.append({"label": "Released", "names": [date]})
     # A label stands once: as the owner where it is one, else under its own name.
-    if not year and (kept := [name for name in labels if name not in named]):
+    if not year and (kept := [name for key, name in labels.items() if key not in named]):
         lines.append({"label": "Label", "names": kept})
-    lines += [" ".join(filter(None, (sign, held, ", ".join(names))))
+    lines += [" ".join(filter(None, (sign, held, ", ".join(names.values()))))
               for (sign, held), names in sorted(rights.items(), key=lambda item: item[0][0] != "℗")]
-    lines += [f"© {year} {name}" for name in labels] if year else []
+    lines += [f"© {year} {name}" for name in labels.values()] if year else []
     # A whole date says more than a year.
-    return lines, len([*labels, *([date] if date else []), *source["rights"]]) + str(source["date"] or "").count("-") if lines else 0
+    facts = len(labels) + bool(date) + sum(map(len, rights.values())) + str(source["date"] or "").count("-")
+    return lines, facts if lines else 0
 
 
 def _release_said(sources: Sequence[Mapping[str, object]]) -> list[object]:

@@ -86,4 +86,9 @@ export class ShownAlbums {
   creditGuests(row) {
     return this.credit(row).locator('.album-track-table__credit-guest');
   }
+
+  /** A credited name that opens its gallery. */
+  creditLink(row, name) {
+    return this.credit(row).getByRole('button', { name, exact: true });
+  }
 }

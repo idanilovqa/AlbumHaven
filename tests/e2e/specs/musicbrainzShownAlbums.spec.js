@@ -89,12 +89,13 @@ test('FTC-MBID-022 a song tagged with a placeholder shows its release\'s title',
 
 test('FTC-MBID-023 guests stand under their song as "feat." names of their own, and a guest in the library opens its gallery', { tag: '@area:album-details' }, async ({
   galleryActions, page, stepLogger, trackModalActions,
-}) => {
+}, testInfo) => {
   test.setTimeout(480000);
   const shown = new ShownAlbums(page);
   const row = shown.rows.nth(guests.number - 1);
-  const linked = shown.credit(row).getByRole('button', { name: guests.linked, exact: true });
-  await atBothSizes({ page, stepLogger }, async () => {
+  const linked = shown.creditLink(row, guests.linked);
+  const picture = async (name) => testInfo.attach(name, { body: await page.screenshot(), contentType: 'image/png' });
+  await atBothSizes({ page, stepLogger }, async (size) => {
     await openAlbumShowing({ galleryActions, trackModalActions }, guests.album, async () => {
       await expect(shown.credit(row)).toHaveText(`feat. ${guests.linked}, ${guests.outside}`, { timeout: 5000 });
     });
@@ -109,6 +110,28 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     await expect(linked).toBeVisible();
     await expect(shown.creditOutside(row, guests.outside)).toBeVisible();
     await expect(shown.credit(row).getByRole('button', { name: guests.outside })).toHaveCount(0);
+    // At rest no guest is underlined, so an underline always means a name that can be pressed.
+    await page.mouse.move(0, 0);
+    for (const guest of await shown.creditGuests(row).all()) await expect(guest).toHaveCSS('text-decoration-line', 'none');
+    await expect(linked).toHaveCSS('text-decoration-line', 'none');
+    await picture(`guest-at-rest-${size}.png`);
+    // Under the pointer the guest in the library is underlined; the guest outside it never is.
+    await linked.hover();
+    await expect(linked).toHaveCSS('text-decoration-line', 'underline');
+    await picture(`guest-under-the-pointer-${size}.png`);
+    await shown.creditOutside(row, guests.outside).hover();
+    await expect(linked).toHaveCSS('text-decoration-line', 'none');
+    await expect(shown.creditOutside(row, guests.outside)).toHaveCSS('text-decoration-line', 'none');
+    for (const guest of await shown.creditGuests(row).all()) await expect(guest).toHaveCSS('text-decoration-line', 'none');
+    // So is it when the keyboard reaches it: away with Shift+Tab and back with Tab.
+    await page.mouse.move(0, 0);
+    await linked.focus();
+    await page.keyboard.press('Shift+Tab');
+    await expect(linked).not.toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(linked).toBeFocused();
+    await expect(linked).toHaveCSS('text-decoration-line', 'underline');
+    await picture(`guest-with-keyboard-focus-${size}.png`);
     // The guest's name opens that artist's gallery in place of Album Details.
     await linked.click();
     await expect.poll(() => new URL(page.url()).searchParams.get('artist'), { timeout: 30000 }).toBe(guests.linked);

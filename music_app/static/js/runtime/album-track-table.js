@@ -89,7 +89,7 @@ function buildAlbumTrackPlayButtonHtml(track = {}) {
   return `<button class="play-track-button album-track-table__play" data-src="${source}" data-track-path="${escapeHtml(trackIdentity)}" data-track-id="${escapeHtml(trackId)}" data-track-format="${escapeHtml(fileFormat)}"${sampleRate > 0 ? ` data-track-sample-rate="${sampleRate}"` : ''}${mediaRef ? ` data-media-ref="${escapeHtml(mediaRef)}"` : ''}${cueSegmentRef ? ` data-cue-segment-ref="${escapeHtml(cueSegmentRef)}"` : ''}${playbackRef ? ` data-playback-ref="${escapeHtml(playbackRef)}"` : ''}${playbackRefExpiresAt ? ` data-playback-ref-expires-at="${escapeHtml(playbackRefExpiresAt)}"` : ''} data-track-title="${escapeHtml(title)}" data-track-artist="${escapeHtml(artist)}" data-track-album-artist="${escapeHtml(albumArtist)}" data-track-album="${escapeHtml(album)}" data-track-cover="${escapeHtml(coverRef)}" data-track-duration-seconds="${durationSeconds}" type="button" aria-label="${isPlaying ? 'Pause track' : 'Play track'}">${icon}</button>`;
 }
 
-// A credit line's featured artists, underlined on the dimmed line (album-track-table.css): the names after "feat."
+// A credit line's featured artists, each marked as a part of its own: the names after "feat."
 // (at the start or after a space, comma or slash, never inside a name such as "Defeat."), up to a " / " join or the
 // " • " before a year.
 const albumTrackCreditGuestHtml = (html) => `<span class="album-track-table__credit-guest">${html}</span>`;
@@ -108,7 +108,7 @@ function buildAlbumTrackCreditPartsHtml(parts) {
     const before = String(parts[index - 1]?.join || '');
     if (before.includes('/')) guest = false;
     if (ALBUM_TRACK_CREDIT_FEAT.test(String(part.lead || '')) || ALBUM_TRACK_CREDIT_FEAT.test(before)) guest = true;
-    const name = buildCreditPartsHtml([{ ...part, lead: '', join: '' }], { underlined: guest });
+    const name = buildCreditPartsHtml([{ ...part, lead: '', join: '' }], { focusUnderlined: guest });
     return `${escapeHtml(part.lead || '')}${guest ? albumTrackCreditGuestHtml(name) : name}${escapeHtml(part.join || '')}`;
   }).join('');
 }

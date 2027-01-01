@@ -345,7 +345,8 @@ test('a row dragged in the Edit window stays under the pointer, and the list scr
     const start = performance.now();
     const tops = [list.scrollTop];
     const read = () => {
-      if (performance.now() - start >= tops.length * 250) tops.push(list.scrollTop);
+      // Short stretches: the window's list is over before two long ones have passed.
+      if (performance.now() - start >= tops.length * 90) tops.push(list.scrollTop);
       if (tops.length > 2) done(tops); else requestAnimationFrame(read);
     };
     requestAnimationFrame(read);

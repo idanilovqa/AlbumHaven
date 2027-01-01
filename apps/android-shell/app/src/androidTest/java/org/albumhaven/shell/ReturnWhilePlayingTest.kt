@@ -312,8 +312,8 @@ class ReturnWhilePlayingTest {
 
     /** The mini player's titles and time, and the rows offering Pause with the first one's time. */
     private data class Shown(val titles: List<String>, val time: String, val rows: List<String>, val rowTime: String) {
-        val barSeconds get() = seconds(time)
-        val rowSeconds get() = seconds(rowTime)
+        val barSeconds get() = seconds(time, LONG_TRACK in titles.firstOrNull().orEmpty())
+        val rowSeconds get() = seconds(rowTime, rows.firstOrNull() == LONG_TRACK)
 
         fun plays(title: String) =
             titles.isNotEmpty() && titles.all { title in it } && rows == listOf(title) && barSeconds != null && rowSeconds != null
@@ -326,8 +326,9 @@ class ReturnWhilePlayingTest {
         fun within(real: Double, before: Double, after: Double) =
             listOf(barSeconds, rowSeconds).all { it != null && it >= real - before && it <= real + after }
 
-        private fun seconds(time: String) =
-            Regex("""^(\d+):(\d{2})""").find(time)?.destructured?.let { (m, s) -> m.toInt() * 60 + s.toInt() }
+        /** The seconds heard: the current song counts down to its end (`-m:ss`), so its length gives them. */
+        private fun seconds(time: String, long: Boolean) =
+            RealServerPhone.heardSeconds(time, if (long) LONG_SECONDS else SHORT_SECONDS)
     }
 
     private fun shown(screen: Screen): Shown {
@@ -366,6 +367,10 @@ class ReturnWhilePlayingTest {
 
         /** The time away: the rest of the short song and the start of the long one. */
         const val AWAY_MS = 50_000L
+
+        /** `tests/e2e/support/phase7PlaybackFixture.py`, `ANDROID_HANDOVER_TRACKS`. */
+        const val SHORT_SECONDS = 40
+        const val LONG_SECONDS = 900
 
         /** The time away in which the short song ends, and the long one starts, is moved near its end and ends. */
         const val AWAY_TO_THE_END_MS = 70_000L

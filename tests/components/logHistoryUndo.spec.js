@@ -100,7 +100,7 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
 
     test('a whole write counts what it puts back in its Undo, and says at the end what stayed', async ({ page }) => {
       const note = "340 changes undone. Redo them in the Edits Queue."
-        + " Not put back: Harbor Lights, 01 - Lantern Song.flac: the title was changed to 'Lantern Song (Live)' afterwards.";
+        + " Not undone: Harbor Lights, 01 - Lantern Song.flac: the title was changed to 'Lantern Song (Live)' afterwards.";
       const waits = 'Writing to files is turned off on this server. The Undo goes on by itself once it is on again.';
       await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'ready', questions: [] } },
         undo: { status: 200, body: { state: 'undoing', done: 120, total: 345, waits } } });

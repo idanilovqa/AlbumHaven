@@ -1431,7 +1431,8 @@ function handlePlayerLoopEditKeydown(event) {
 }
 
 function attachSharedPlayer() {
-  document.querySelectorAll('.play-track-button').forEach((btn) => {
+  // Only those not bound yet are looked at: a long table calls this for every hundred rows it adds.
+  document.querySelectorAll('.play-track-button:not([data-bound="1"])').forEach((btn) => {
     if (btn.dataset.bound === '1') return;
     btn.dataset.bound = '1';
     const trackRow = btn.closest?.('.album-track-table__row');

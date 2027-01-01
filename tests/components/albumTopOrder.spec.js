@@ -151,7 +151,8 @@ test('the Edit window drags an album by its number, and keeps the settings of th
   // Every album of the top, whatever part of the gallery has been read.
   const numbers = dialog(page).locator('[data-move-album]');
   await expect(numbers).toHaveCount(40);
-  await expect(chosenOrder(page)).toHaveAccessibleName('Original order');
+  // The order of a top that exists is chosen from its gallery's sort menu, not here (owner 2027-01-01).
+  await expect(dialog(page).locator('.album-top-order')).toHaveCount(0);
   await numbers.nth(2).scrollIntoViewIfNeeded();
   const from = await centre(numbers.nth(2));
   const to = await centre(numbers.nth(0));
@@ -160,13 +161,19 @@ test('the Edit window drags an album by its number, and keeps the settings of th
   await page.mouse.move(to.x, to.y, { steps: 5 });
   await expect(dialog(page).locator('.utility-list-item-title').first()).toHaveText('Album 3');
   await page.mouse.up();
-  await expect(chosenOrder(page)).toHaveAccessibleName('By hand');
   await dialog(page).getByRole('switch', { name: 'Show position numbers in the gallery' }).click();
   // Turning the loading on adds what the top's artists released since, to be seen before Save; off takes it out.
   const loading = dialog(page).getByRole('switch', { name: /Automatically load new albums/ });
   await loading.click();
   await expect(dialog(page).getByText('Newest album')).toBeVisible();
   await expect(numbers).toHaveCount(41);
+  // Only what the switch brought in is marked, left of its X.
+  const marks = dialog(page).locator('.saved-list-entry__auto');
+  await expect(marks).toHaveCount(1);
+  await expect(marks).toHaveText('Added automatically');
+  const newest = dialog(page).locator('.saved-list-entry', { hasText: 'Newest album' });
+  const [mark, cross] = await Promise.all([newest.locator('.saved-list-entry__auto'), newest.locator('[data-saved-list-remove]')].map(item => item.boundingBox()));
+  expect(mark.x + mark.width).toBeLessThanOrEqual(cross.x);
   await loading.click();
   await expect(numbers).toHaveCount(40);
   await loading.click();
@@ -179,14 +186,17 @@ test('the Edit window drags an album by its number, and keeps the settings of th
   await expect(card(page, 'Album 3')).toBeVisible();
   await expect(page.locator('#artist-groups .album-position')).toHaveCount(0);
 
-  // A chosen order shows at once in the list.
   await page.getByRole('button', { name: 'Edit Album Top' }).click();
   await expect(dialog(page).getByRole('button', { name: 'Reorder' })).toHaveCount(0);
-  await orderNamed(page, 'Year').click();
-  await expect(chosenOrder(page)).toHaveAccessibleName('Year');
-  await expect(dialog(page).locator('.utility-list-item-title').first()).toHaveText('Album 40');
-  await dialog(page).getByRole('button', { name: 'Save' }).click();
-  await expect.poll(() => patches(writes).at(-1)).toEqual({ order: 'year' });
+  await expect(dialog(page).locator('.saved-list-entry__auto'), 'a saved album is an album like the others').toHaveCount(0);
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+
+  // A new top has its order to choose, and no numbers yet whose look could be set.
+  await page.getByRole('button', { name: 'New Album Top' }).click();
+  await expect(chosenOrder(page)).toHaveAccessibleName('Original order');
+  await expect(dialog(page).getByRole('switch', { name: 'Show position numbers in the gallery' })).toBeVisible();
+  await expect(dialog(page).getByRole('switch', { name: 'Put the numbers on the covers' })).toHaveCount(0);
+  await expect(dialog(page).getByRole('switch', { name: /Dark shade behind the numbers/ })).toHaveCount(0);
 });
 
 test('an imported relisten is suggested by year, and only an Album Top has an order', async ({ page }) => {
@@ -281,7 +291,11 @@ test('the numbers can stand on the bottom left corner of the covers', async ({ p
   await expect(onCovers, 'without numbers there is nothing to put there').toBeHidden();
   await expect(dialog(page).getByRole('switch').last(), 'a line parts the settings').toHaveCSS('border-top-width', '1px');
   await numbers.click();
+  // The shade belongs to numbers that stand on the covers.
+  const shaded = dialog(page).getByRole('switch', { name: /Dark shade behind the numbers/ });
+  await expect(shaded).toBeHidden();
   await onCovers.click();
+  await expect(shaded).toBeVisible();
   await dialog(page).getByRole('button', { name: 'Save' }).click();
   await expect.poll(() => patches(writes).at(-1)).toEqual({ positions_on_cover: true });
   const number = card(page, 'Album 1').locator('.album-position');

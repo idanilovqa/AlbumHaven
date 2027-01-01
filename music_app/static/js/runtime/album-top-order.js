@@ -8,8 +8,10 @@ const ALBUM_TOP_RATED = [{ value: '1', label: 'Rated' }, { value: '0', label: 'N
 // The switches of the windows, each with when it means something.
 const ALBUM_TOP_SWITCHES = [
   { key: 'show_positions', label: 'Show position numbers in the gallery' },
-  { key: 'positions_on_cover', label: 'Put the numbers on the covers', applies: ({ show_positions: shown }) => shown },
-  { key: 'shade_positions', label: 'Dark shade behind the numbers on covers', note: 'Off: only the numbers, with a thin outline', applies: ({ show_positions: shown }) => shown },
+  // How the numbers look is set on a top that exists, where it can be seen (owner 2027-01-01): `made`.
+  { key: 'positions_on_cover', label: 'Put the numbers on the covers', made: true, applies: ({ show_positions: shown }) => shown },
+  { key: 'shade_positions', label: 'Dark shade behind the numbers on covers', note: 'Off: only the numbers, with a thin outline', made: true,
+    applies: ({ show_positions: shown, positions_on_cover: onCover }) => shown && onCover },
   { key: 'group_artists', label: 'Group albums by artist', applies: ({ order }) => order === 'artist' },
   { key: 'load_new_albums', label: 'Automatically load new albums from the artists in the top', note: 'Will load extended families to the top' },
 ];
@@ -149,14 +151,18 @@ function showAlbumTopSettings(content, settings) {
   showAlbumTopOrder(content, settings.order, settings.arranged);
   ALBUM_TOP_SWITCHES.forEach(({ key, applies }) => {
     const toggle = content.querySelector(`#album-top-${key}`);
+    if (!toggle) return;
     toggle.hidden = applies?.(settings) === false;
     toggle.setAttribute('aria-checked', String(settings[key]));
   });
 }
 
-function albumTopSettingsHtml(settings) {
-  return `<div class="saved-list-form__field"><span>Order</span>${albumTopOrderPickerHtml(settings.order, settings.arranged)}</div>
-    <div class="album-top-switches">${ALBUM_TOP_SWITCHES.map(({ key, label, note }) => buildGallerySwitchHtml({ id: `album-top-${key}`, label, note })).join('')}</div>`;
+// `made`: the top exists. Its order is then chosen from its gallery's sort menu, and the look of its numbers here;
+// a new top has the order to choose, and no numbers to look at yet.
+function albumTopSettingsHtml(settings, { made = false } = {}) {
+  return `${made ? '' : `<div class="saved-list-form__field"><span>Order</span>${albumTopOrderPickerHtml(settings.order, settings.arranged)}</div>`}
+    <div class="album-top-switches">${ALBUM_TOP_SWITCHES.filter((one) => made || !one.made)
+    .map(({ key, label, note }) => buildGallerySwitchHtml({ id: `album-top-${key}`, label, note })).join('')}</div>`;
 }
 
 // The albums a dialog holds, as the server will sort them once saved.
@@ -193,17 +199,24 @@ function centreOfElement(element) {
 }
 
 // Where in the grid a point is. The offsets are the layout's own: what is still sliding to its place does not count.
-function gridIndexAt(grid, { x, y }, at) {
+// `known` keeps the grid's measures for the one carrying: they are read once, not at every frame.
+function gridIndexAt(grid, { x, y }, at, known = {}) {
   const items = grid.children;
-  const first = items[0];
   if (grid.matches?.('.compact-data-table-body')) return rowIndexAt(grid, y, at);
-  const style = getComputedStyle(grid);
-  const columns = Math.min(items.length, style.gridTemplateColumns.split(' ').length);
-  const width = columns > 1 ? items[1].offsetLeft - first.offsetLeft : first.offsetWidth;
-  const height = items.length > columns ? items[columns].offsetTop - first.offsetTop : first.offsetHeight + (parseFloat(style.rowGap) || 0);
+  if (known.grid !== grid || known.count !== items.length || known.across !== grid.clientWidth) {
+    const first = items[0];
+    const style = getComputedStyle(grid);
+    const columns = Math.min(items.length, style.gridTemplateColumns.split(' ').length);
+    Object.assign(known, {
+      grid, count: items.length, across: grid.clientWidth, columns, left: first.offsetLeft, top: first.offsetTop,
+      width: columns > 1 ? items[1].offsetLeft - first.offsetLeft : first.offsetWidth,
+      height: items.length > columns ? items[columns].offsetTop - first.offsetTop : first.offsetHeight + (parseFloat(style.rowGap) || 0),
+    });
+  }
+  const { columns, width, height } = known;
   const box = grid.getBoundingClientRect();
-  const column = Math.floor((x - box.left - first.offsetLeft) / width);
-  const row = Math.floor((y - box.top + grid.scrollTop - first.offsetTop) / height);
+  const column = Math.floor((x - box.left - known.left) / width);
+  const row = Math.floor((y - box.top + grid.scrollTop - known.top) / height);
   return Math.max(0, Math.min(items.length - 1, Math.max(0, row) * columns + Math.max(0, Math.min(columns - 1, column))));
 }
 
@@ -289,6 +302,9 @@ function carryAlbum(event, { lifted, item = null, grid = null, elsewhere = null,
   let scrollingFor = 0;
   let drawnPointer = { ...pointer };
   const lean = { x: 0, y: 0 };
+  const measures = {};
+  // Where the pointer and the scroll stood when the album's place was last worked out.
+  let placedFor = '';
   let origin = null;
   const grabbed = centreOfElement(lifted);
   const grab = { x: (grabbed.x - pointer.x) / lifted.offsetWidth, y: (grabbed.y - pointer.y) / lifted.offsetHeight };
@@ -335,7 +351,12 @@ function carryAlbum(event, { lifted, item = null, grid = null, elsewhere = null,
         const speed = Math.min(ALBUM_CARRY_FASTEST, ALBUM_CARRY_SCROLL_SPEED * past * Math.max(1, past) * Math.min(3, 1 + scrollingFor));
         if (over) scroller.scrollTop += Math.sign(over) * Math.max(1, speed * passed);
       }
-      moveTo(gridIndexAt(grid, pointer, at));
+      // Its place is worked out again only when the pointer or the scroll has moved.
+      const standing = `${pointer.x},${pointer.y},${scroller?.scrollTop || 0},${grid.children.length}`;
+      if (standing !== placedFor) {
+        placedFor = standing;
+        moveTo(gridIndexAt(grid, pointer, at, measures));
+      }
     }
     // Its place moves with the grid; the album stays where it is seen and goes on from there.
     const place = lifted === item ? centreOfElement(item) : item ? centreOfElement(item.querySelector('[data-album-place]')) : grabbed;
@@ -347,14 +368,15 @@ function carryAlbum(event, { lifted, item = null, grid = null, elsewhere = null,
     // A row stays in its column, and right under the pointer.
     if (lifted === item) goal.x = 0;
     if (away) goal.y = 0;
-    const pace = still || lifted === item ? 1 : 0.3;
+    // By the time that has passed, so that a slow screen follows as closely as a fast one.
+    const pace = still || lifted === item ? 1 : 1 - Math.exp(-elapsed / 45);
     Object.keys(shift).forEach((key) => { shift[key] += (goal[key] - shift[key]) * pace; });
     applied = { ...shift };
     seen = { x: place.x + shift.x, y: place.y + shift.y };
     if (!still) {
       ['x', 'y'].forEach((axis) => {
         const speed = (pointer[axis] - drawnPointer[axis]) / elapsed;
-        lean[axis] += (Math.max(-ALBUM_CARRY_LEAN_MOST, Math.min(ALBUM_CARRY_LEAN_MOST, speed * ALBUM_CARRY_LEAN)) - lean[axis]) * 0.16;
+        lean[axis] += (Math.max(-ALBUM_CARRY_LEAN_MOST, Math.min(ALBUM_CARRY_LEAN_MOST, speed * ALBUM_CARRY_LEAN)) - lean[axis]) * (1 - Math.exp(-elapsed / 92));
       });
     }
     drawnPointer = { ...pointer };
@@ -394,6 +416,7 @@ function carryAlbum(event, { lifted, item = null, grid = null, elsewhere = null,
       const size = lifted.offsetWidth;
       letGo();
       ({ lifted, item, grid } = next);
+      placedFor = '';
       shift.scale = size / lifted.offsetWidth;
       start = { ...pointer };
       moved = false;

@@ -19299,7 +19299,7 @@ const SAVED_LIST_SEARCH_DELAY_MS = 250;
 // The space above the playing album when its Album Top opens at it.
 const PLAYING_ALBUM_OFFSET_PX = 16;
 const ALBUM_GRIP_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="6" r="1.7"/><circle cx="15" cy="6" r="1.7"/><circle cx="9" cy="12" r="1.7"/><circle cx="15" cy="12" r="1.7"/><circle cx="9" cy="18" r="1.7"/><circle cx="15" cy="18" r="1.7"/></svg>';
-const savedLists = { lists: {}, titles: {}, requests: {}, playlist: null };
+const savedLists = { lists: {}, titles: {}, requests: {}, asked: {}, answered: {}, playlist: null };
 
 function savedListAllowed(mode, action) {
   const capabilities = window.AlbumHavenCapabilities;
@@ -19361,7 +19361,7 @@ function savedListCount(mode, count) {
   return `${Number(count || 0).toLocaleString('en-US')} ${unit}${Number(count) === 1 ? '' : 's'}`;
 }
 
-// How long a list plays (owner 2026-12-29, design B of list-listen-time): a clock whose ring fills once a day, the
+// How long a list plays (owner 2026-12-29, design B of list-listen-time): a clock, the
 // time in words where the header has the room and short where it has not, and from a day on what it is in days.
 function listenTimeHtml(seconds) {
   const total = Math.floor(Number(seconds) || 0);
@@ -19374,9 +19374,9 @@ function listenTimeHtml(seconds) {
   const [days, hours] = [Math.floor(total / 86400), Math.floor(total / 3600) % 24];
   const inDays = [[days, 'day'], [hours, 'hour']].filter(([number]) => number)
     .map(([number, name]) => `${number.toLocaleString('en-US')}${words(name, number)}`).join(' and ');
-  const filled = ((total % 86400) / 864 || 100).toFixed(1);
-  return `<span class="listen-time__dot" aria-hidden="true">•</span><svg class="listen-time__clock" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="16"></circle>`
-    + `<circle class="listen-time__filled" cx="18" cy="18" r="16" pathLength="100" stroke-dasharray="${filled} 100" transform="rotate(-90 18 18)"></circle><path d="M18 9.5V18l5.5 3.5"></path></svg>`
+  // A whole ring: a part of it read as how much had been listened to (owner 2027-01-01).
+  return `<span class="listen-time__dot" aria-hidden="true">•</span><svg class="listen-time__clock" viewBox="0 0 36 36" aria-hidden="true">`
+    + `<circle cx="18" cy="18" r="16"></circle><path d="M18 9.5V18l5.5 3.5"></path></svg>`
     + `<span class="listen-time"><span class="listen-time__words">${text(words)}</span>`
     + `<span class="listen-time__short">${text((name) => name[0])}</span>`
     + `${days ? `<span class="listen-time__days">${inDays} without a break</span>` : ''}</span>`;
@@ -19431,8 +19431,11 @@ function renderSavedListNavigation(mode, failure = '') {
 
 function loadSavedLists(mode, { fresh = false } = {}) {
   if (!fresh && savedLists.requests[mode]) return savedLists.requests[mode];
+  const asked = savedLists.asked[mode] = (savedLists.asked[mode] || 0) + 1;
   const request = requestSavedLists(SAVED_LIST_KINDS[mode].route).then(({ lists }) => {
-    if (savedLists.requests[mode] !== request) return;
+    // An answer is shown unless a later question was answered first: a newer question alone keeps nothing back.
+    if (asked < (savedLists.answered[mode] || 0)) return;
+    savedLists.answered[mode] = asked;
     savedLists.lists[mode] = lists;
     lists.forEach(({ ref, title }) => { savedLists.titles[ref] = title; });
     if (state.ui.libraryNavigationMode === mode) renderSavedListNavigation(mode);
@@ -19444,6 +19447,18 @@ function loadSavedLists(mode, { fresh = false } = {}) {
   }).finally(() => { if (savedLists.requests[mode] === request) delete savedLists.requests[mode]; });
   savedLists.requests[mode] = request;
   return request;
+}
+
+// A list just made stands in the side bar from the answer that made it (owner 2027-01-01: an import showed nothing
+// for a long time); the reading that follows brings its covers.
+function holdNewSavedList(mode, list) {
+  savedLists.titles[list.ref] = list.title;
+  const lists = savedLists.lists[mode];
+  if (!lists || lists.some((item) => item.ref === list.ref)) return;
+  const name = String(list.title).toLowerCase();
+  const at = lists.findIndex((item) => String(item.title).toLowerCase() > name);
+  lists.splice(at < 0 ? lists.length : at, 0, { count: 0, covers: [], ...list });
+  if (state.ui.libraryNavigationMode === mode) renderSavedListNavigation(mode);
 }
 
 async function showSavedListNavigation(mode) {
@@ -19644,6 +19659,24 @@ function syncMobilePlaylistHeader(header, page) {
   }
 }
 
+// A window narrowed to a phone's width moves the open playlist into the phone's page with the rows it has (owner
+// 2027-01-01: drawing thousands of them again froze the page). Says whether it did.
+function presentDrawnPlaylistPage() {
+  const collectionName = String(state.ui?.nonAlbumCollectionName || '').trim();
+  const playlist = state.ui?.nonAlbumLibraryWide ? openPlaylist(collectionName) : null;
+  const { table } = getNonAlbumModalElements();
+  if (!playlist || playlist.none || !table?.querySelector('.compact-data-table-body')) return false;
+  const scrolled = table.closest('.non-album-modal-table-wrap')?.scrollTop || 0;
+  presentMobilePage({
+    ...mobilePageDescriptor('non-album', null, { libraryWide: true, collectionName, navigationSource: state.ui.nonAlbumNavigationSource }),
+    title: playlistPageTitle(collectionName), subtitle: savedListCount('playlists', playlist.count),
+  });
+  // The page scrolls in another box now.
+  const scroller = findAlbumTrackTableScroller(table);
+  if (scroller && scrolled) scroller.scrollTop = scrolled;
+  return true;
+}
+
 let playlistReads = 0;
 async function loadPlaylistPage(pageKey, { more = false, through = '' } = {}) {
   const ref = playlistPageRef(pageKey);
@@ -19700,7 +19733,9 @@ function observePlaylistPageEnd(table, plan, pageKey) {
       if (chunks.length) appendNonAlbumTrackChunks(table, plan, chunks, { current, done, stopped() {} });
       else done();
     }).catch((error) => { if (current()) showToast(error.message, 'error', 3200); });
-  }, { rootMargin: '0px 0px 1200px 0px' });
+  // Within the box the table scrolls in: against the window the margin would add nothing, and the next songs would
+  // be asked for only once the last row is on screen.
+  }, { root: findAlbumTrackTableScroller(last) || null, rootMargin: '0px 0px 1200px 0px' });
   observer.observe(last);
   playlistPageEndObserver = observer;
 }
@@ -19841,6 +19876,12 @@ const removedSavedLists = new Set();
 // the live feed both report it; the first report moves on.
 function savedListRemoved(mode, ref, known = savedLists.lists[mode] || []) {
   savedLists.lists[mode] = savedLists.lists[mode]?.filter((item) => item.ref !== ref);
+  // What plays from it plays to its end, the album of a top or the song of a playlist, and nothing follows it
+  // (owner 2027-01-01).
+  const queue = state.player?.playbackQueue;
+  const playing = queue?.tracks?.[0]?.savedList;
+  if (playing?.mode === mode && String(playing.ref) === String(ref)) queue.playbackContext = null;
+  syncPlayingSavedList();
   if (openSavedListRef(mode) === ref && !removedSavedLists.has(ref)) {
     removedSavedLists.add(ref);
     const place = known.findIndex((item) => item.ref === ref);
@@ -19859,8 +19900,12 @@ function savedListRemoved(mode, ref, known = savedLists.lists[mode] || []) {
 
 // A click anywhere on a found row adds its song or album. Only the X beside a row in the list takes it out
 // (owner 2026-12-29).
+// An album that the switch for new albums has just brought into the Edit list (owner 2027-01-01): a cover with the
+// arrow that brought it, and the words.
+const AUTO_ADDED_MARK = '<span class="saved-list-entry__auto"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="7" width="10.5" height="10.5" rx="2.2"/><path d="M17.5 12.5V7a3.5 3.5 0 0 0-3.5-3.5h-3.5"/><path d="m12.5 1.5-2 2 2 2"/></svg>Added automatically</span>';
+
 function savedListEntryHtml(mode, item, { chosen, selected, number = 0 }) {
-  const mark = chosen ? ''
+  const mark = chosen ? (item.added_automatically ? AUTO_ADDED_MARK : '')
     : `<span class="ui-button ui-button--icon action-button action-button--bare" role="img" aria-label="Add">${ButtonComponent.renderIconSvg('add', { className: 'action-button__icon' })}</span>`;
   const row = window.NavigationTree.renderItem({
     variant: 'wide',
@@ -19868,9 +19913,9 @@ function savedListEntryHtml(mode, item, { chosen, selected, number = 0 }) {
     key: String(item.id),
     label: item.title || '',
     selected,
-    // An album found by a song on it names that song.
-    subtitle: [item.artist, mode === 'playlists' ? item.album : item.song && `“${item.song}”`].filter(Boolean).join(' · '),
-    year: mode === 'playlists' ? '' : String(item.year || ''),
+    // An album has its year after its artist; one found by a song on it names that song.
+    subtitle: (mode === 'playlists' ? [item.artist, item.album] : [item.artist, item.year, item.song && `“${item.song}”`])
+      .filter(Boolean).join(' • '),
     artworkHtml: buildUtilityAlbumArtbox({ cover_ref: item.cover_ref }, { label: '' }),
     trailingHtml: mark,
     attributes: { 'data-saved-list-entry': String(item.id) },
@@ -19965,7 +20010,8 @@ function openSavedListDialog(mode, saved = null, entries = []) {
     title: `${saved ? 'Edit' : 'New'} ${name}`,
     submitLabel: saved ? 'Save' : 'Create',
     submitEnabled: Boolean(saved),
-    contentHtml: savedListDialogHtml(saved?.title || '', isTop ? albumTopSettingsHtml(settings) : ''),
+    // A top that exists is sorted from its gallery's own menu (owner 2027-01-01); a new one has no cover numbers to set yet.
+    contentHtml: savedListDialogHtml(saved?.title || '', isTop ? albumTopSettingsHtml(settings, { made: Boolean(saved) }) : ''),
     onMount(content, controls) {
       const field = (key) => content.querySelector(key === 'search' ? 'input[type="search"]' : `[data-saved-list-${key}]`);
       Object.assign(field('search'), { placeholder: find, ariaLabel: find });
@@ -20026,7 +20072,7 @@ function openSavedListDialog(mode, saved = null, entries = []) {
             // What the top's artists released since comes with it, to be seen and taken out before Save.
             if (settings.load_new_albums) {
               offered = saved.newer.filter((album) => !chosen.has(album.id));
-              offered.forEach((album) => chosen.set(album.id, album));
+              offered.forEach((album) => chosen.set(album.id, { ...album, added_automatically: true }));
             } else offered.forEach((album) => chosen.delete(album.id));
             draw();
           } else if (choice) {
@@ -20079,7 +20125,8 @@ function openSavedListDialog(mode, saved = null, entries = []) {
     if (saved) {
       void refreshSavedLists(mode, new Set([saved.ref]));
     } else {
-      await loadSavedLists(mode, { fresh: true });
+      holdNewSavedList(mode, list);
+      void loadSavedLists(mode, { fresh: true });
       openSavedList(mode, list.ref);
     }
     return list;
@@ -20318,13 +20365,22 @@ function playlistImportEntriesHtml(entry) {
   return rows || (found ? window.NavigationTree.renderEmpty({ text: 'No match found' }) : '');
 }
 
+// The heading of a folding part ends in an arrow that turns when it opens; songs not found have a note with a cross.
+const PLAYLIST_IMPORT_FOLD_MARK = '<svg class="saved-list-import__fold" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3.5 4.5 4.5L6 12.5"/></svg>';
+const PLAYLIST_IMPORT_MISSING_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 17.5V5.5l9-2v5"/><ellipse cx="6.8" cy="17.5" rx="2.7" ry="2.2"/><path d="m15 14.5 5 5m0-5-5 5"/></svg>';
+
 function playlistImportRowHtml(entry, index, withEntries) {
   if (entry.error) return `<li class="saved-list-import"><strong>${escapeHtml(entry.file)}</strong><small role="alert">${escapeHtml(entry.error)}</small></li>`;
   const { preview } = entry;
+  // What will be imported and what was not found are two parts of one look, each folding at its heading (owner
+  // 2027-01-01).
+  const part = (heading, body, open) => `<details class="saved-list-import__part"${open ? ' open' : ''}><summary>${heading}${PLAYLIST_IMPORT_FOLD_MARK}</summary>${body}</details>`;
   const missing = preview.missing_names?.length
-    ? `<details><summary>Not found (${preview.missing.toLocaleString('en-US')})</summary><ul>${preview.missing_names.map((name) => `<li>${escapeHtml(name)}</li>`).join('')}${
-      preview.missing > preview.missing_names.length ? `<li>and ${(preview.missing - preview.missing_names.length).toLocaleString('en-US')} more</li>` : ''}</ul></details>` : '';
+    ? part(`<span class="saved-list-import__result saved-list-import__result--missing">${PLAYLIST_IMPORT_MISSING_ICON}<span><b>${preview.missing.toLocaleString('en-US')}</b> song${preview.missing === 1 ? '' : 's'} not found</span></span>`,
+      `<ul>${preview.missing_names.map((name) => `<li>${escapeHtml(name)}</li>`).join('')}${
+        preview.missing > preview.missing_names.length ? `<li>and ${(preview.missing - preview.missing_names.length).toLocaleString('en-US')} more</li>` : ''}</ul>`, false) : '';
   const note = (text) => (text ? `<small>${text}</small>` : '');
+  const result = (tag) => `<${tag} class="saved-list-import__result" role="status" data-playlist-import-summary></${tag}>`;
   return `<li class="saved-list-import saved-list-form" data-playlist-import="${index}">
     <div class="saved-list-import__name">
       <label class="saved-list-form__field"><span>Name</span><input type="text" maxlength="100" value="${escapeHtml(preview.title)}" data-playlist-import-title${preview.ref ? '' : ' disabled'}></label>
@@ -20332,9 +20388,8 @@ function playlistImportRowHtml(entry, index, withEntries) {
     note(preview.kind === 'album_top' && 'Suggested: whole albums')}</div>
     </div>
     <div class="saved-list-form__field" data-playlist-import-order><span>Order</span>${albumTopOrderPickerHtml(entry.order)}${note(preview.relisten && 'Suggested: relisten by year')}</div>
-    <p class="saved-list-import__result" role="status" data-playlist-import-summary></p>
-    ${withEntries && preview.ref ? `${document.getElementById('saved-list-search-field').innerHTML}
-    <div class="navigation-tree navigation-tree--choice" data-saved-list-entries></div><p class="saved-list-import__more" data-playlist-import-more hidden></p>` : ''}${missing}</li>`;
+    ${withEntries && preview.ref ? part(result('span'), `${document.getElementById('saved-list-search-field').innerHTML}
+    <div class="navigation-tree navigation-tree--choice" data-saved-list-entries></div><p class="saved-list-import__more" data-playlist-import-more hidden></p>`, true) : result('p')}${missing}</li>`;
 }
 
 // What the import is doing. The bar shows only for work that says how far it is; without a text nothing shows.
@@ -20497,8 +20552,9 @@ async function openPlaylistImport(files) {
     if (entries.some((entry) => entry.done)) Object.keys(SAVED_LIST_KINDS).forEach((mode) => refreshSavedLists(mode));
     return null;
   }
-  Object.keys(SAVED_LIST_KINDS).forEach((mode) => { void loadSavedLists(mode, { fresh: true }); });
   const mode = imported.kind === 'album_top' ? 'album-tops' : 'playlists';
+  holdNewSavedList(mode, imported.list);
+  Object.keys(SAVED_LIST_KINDS).forEach((kind) => { void loadSavedLists(kind, { fresh: true }); });
   if (mode === 'playlists') closeWhatLiesOverLists({ keep: 'non-album' });
   void openSavedList(mode, imported.list.ref);
   return imported;
@@ -20518,8 +20574,10 @@ const ALBUM_TOP_RATED = [{ value: '1', label: 'Rated' }, { value: '0', label: 'N
 // The switches of the windows, each with when it means something.
 const ALBUM_TOP_SWITCHES = [
   { key: 'show_positions', label: 'Show position numbers in the gallery' },
-  { key: 'positions_on_cover', label: 'Put the numbers on the covers', applies: ({ show_positions: shown }) => shown },
-  { key: 'shade_positions', label: 'Dark shade behind the numbers on covers', note: 'Off: only the numbers, with a thin outline', applies: ({ show_positions: shown }) => shown },
+  // How the numbers look is set on a top that exists, where it can be seen (owner 2027-01-01): `made`.
+  { key: 'positions_on_cover', label: 'Put the numbers on the covers', made: true, applies: ({ show_positions: shown }) => shown },
+  { key: 'shade_positions', label: 'Dark shade behind the numbers on covers', note: 'Off: only the numbers, with a thin outline', made: true,
+    applies: ({ show_positions: shown, positions_on_cover: onCover }) => shown && onCover },
   { key: 'group_artists', label: 'Group albums by artist', applies: ({ order }) => order === 'artist' },
   { key: 'load_new_albums', label: 'Automatically load new albums from the artists in the top', note: 'Will load extended families to the top' },
 ];
@@ -20659,14 +20717,18 @@ function showAlbumTopSettings(content, settings) {
   showAlbumTopOrder(content, settings.order, settings.arranged);
   ALBUM_TOP_SWITCHES.forEach(({ key, applies }) => {
     const toggle = content.querySelector(`#album-top-${key}`);
+    if (!toggle) return;
     toggle.hidden = applies?.(settings) === false;
     toggle.setAttribute('aria-checked', String(settings[key]));
   });
 }
 
-function albumTopSettingsHtml(settings) {
-  return `<div class="saved-list-form__field"><span>Order</span>${albumTopOrderPickerHtml(settings.order, settings.arranged)}</div>
-    <div class="album-top-switches">${ALBUM_TOP_SWITCHES.map(({ key, label, note }) => buildGallerySwitchHtml({ id: `album-top-${key}`, label, note })).join('')}</div>`;
+// `made`: the top exists. Its order is then chosen from its gallery's sort menu, and the look of its numbers here;
+// a new top has the order to choose, and no numbers to look at yet.
+function albumTopSettingsHtml(settings, { made = false } = {}) {
+  return `${made ? '' : `<div class="saved-list-form__field"><span>Order</span>${albumTopOrderPickerHtml(settings.order, settings.arranged)}</div>`}
+    <div class="album-top-switches">${ALBUM_TOP_SWITCHES.filter((one) => made || !one.made)
+    .map(({ key, label, note }) => buildGallerySwitchHtml({ id: `album-top-${key}`, label, note })).join('')}</div>`;
 }
 
 // The albums a dialog holds, as the server will sort them once saved.
@@ -20703,17 +20765,24 @@ function centreOfElement(element) {
 }
 
 // Where in the grid a point is. The offsets are the layout's own: what is still sliding to its place does not count.
-function gridIndexAt(grid, { x, y }, at) {
+// `known` keeps the grid's measures for the one carrying: they are read once, not at every frame.
+function gridIndexAt(grid, { x, y }, at, known = {}) {
   const items = grid.children;
-  const first = items[0];
   if (grid.matches?.('.compact-data-table-body')) return rowIndexAt(grid, y, at);
-  const style = getComputedStyle(grid);
-  const columns = Math.min(items.length, style.gridTemplateColumns.split(' ').length);
-  const width = columns > 1 ? items[1].offsetLeft - first.offsetLeft : first.offsetWidth;
-  const height = items.length > columns ? items[columns].offsetTop - first.offsetTop : first.offsetHeight + (parseFloat(style.rowGap) || 0);
+  if (known.grid !== grid || known.count !== items.length || known.across !== grid.clientWidth) {
+    const first = items[0];
+    const style = getComputedStyle(grid);
+    const columns = Math.min(items.length, style.gridTemplateColumns.split(' ').length);
+    Object.assign(known, {
+      grid, count: items.length, across: grid.clientWidth, columns, left: first.offsetLeft, top: first.offsetTop,
+      width: columns > 1 ? items[1].offsetLeft - first.offsetLeft : first.offsetWidth,
+      height: items.length > columns ? items[columns].offsetTop - first.offsetTop : first.offsetHeight + (parseFloat(style.rowGap) || 0),
+    });
+  }
+  const { columns, width, height } = known;
   const box = grid.getBoundingClientRect();
-  const column = Math.floor((x - box.left - first.offsetLeft) / width);
-  const row = Math.floor((y - box.top + grid.scrollTop - first.offsetTop) / height);
+  const column = Math.floor((x - box.left - known.left) / width);
+  const row = Math.floor((y - box.top + grid.scrollTop - known.top) / height);
   return Math.max(0, Math.min(items.length - 1, Math.max(0, row) * columns + Math.max(0, Math.min(columns - 1, column))));
 }
 
@@ -20799,6 +20868,9 @@ function carryAlbum(event, { lifted, item = null, grid = null, elsewhere = null,
   let scrollingFor = 0;
   let drawnPointer = { ...pointer };
   const lean = { x: 0, y: 0 };
+  const measures = {};
+  // Where the pointer and the scroll stood when the album's place was last worked out.
+  let placedFor = '';
   let origin = null;
   const grabbed = centreOfElement(lifted);
   const grab = { x: (grabbed.x - pointer.x) / lifted.offsetWidth, y: (grabbed.y - pointer.y) / lifted.offsetHeight };
@@ -20845,7 +20917,12 @@ function carryAlbum(event, { lifted, item = null, grid = null, elsewhere = null,
         const speed = Math.min(ALBUM_CARRY_FASTEST, ALBUM_CARRY_SCROLL_SPEED * past * Math.max(1, past) * Math.min(3, 1 + scrollingFor));
         if (over) scroller.scrollTop += Math.sign(over) * Math.max(1, speed * passed);
       }
-      moveTo(gridIndexAt(grid, pointer, at));
+      // Its place is worked out again only when the pointer or the scroll has moved.
+      const standing = `${pointer.x},${pointer.y},${scroller?.scrollTop || 0},${grid.children.length}`;
+      if (standing !== placedFor) {
+        placedFor = standing;
+        moveTo(gridIndexAt(grid, pointer, at, measures));
+      }
     }
     // Its place moves with the grid; the album stays where it is seen and goes on from there.
     const place = lifted === item ? centreOfElement(item) : item ? centreOfElement(item.querySelector('[data-album-place]')) : grabbed;
@@ -20857,14 +20934,15 @@ function carryAlbum(event, { lifted, item = null, grid = null, elsewhere = null,
     // A row stays in its column, and right under the pointer.
     if (lifted === item) goal.x = 0;
     if (away) goal.y = 0;
-    const pace = still || lifted === item ? 1 : 0.3;
+    // By the time that has passed, so that a slow screen follows as closely as a fast one.
+    const pace = still || lifted === item ? 1 : 1 - Math.exp(-elapsed / 45);
     Object.keys(shift).forEach((key) => { shift[key] += (goal[key] - shift[key]) * pace; });
     applied = { ...shift };
     seen = { x: place.x + shift.x, y: place.y + shift.y };
     if (!still) {
       ['x', 'y'].forEach((axis) => {
         const speed = (pointer[axis] - drawnPointer[axis]) / elapsed;
-        lean[axis] += (Math.max(-ALBUM_CARRY_LEAN_MOST, Math.min(ALBUM_CARRY_LEAN_MOST, speed * ALBUM_CARRY_LEAN)) - lean[axis]) * 0.16;
+        lean[axis] += (Math.max(-ALBUM_CARRY_LEAN_MOST, Math.min(ALBUM_CARRY_LEAN_MOST, speed * ALBUM_CARRY_LEAN)) - lean[axis]) * (1 - Math.exp(-elapsed / 92));
       });
     }
     drawnPointer = { ...pointer };
@@ -20904,6 +20982,7 @@ function carryAlbum(event, { lifted, item = null, grid = null, elsewhere = null,
       const size = lifted.offsetWidth;
       letGo();
       ({ lifted, item, grid } = next);
+      placedFor = '';
       shift.scale = size / lifted.offsetWidth;
       start = { ...pointer };
       moved = false;
@@ -36905,7 +36984,8 @@ var TrackSelectionController = class {
     this.pathList = this.rowList.map(row => this.pathForRow(row)).filter(Boolean);
     this.rowByPath = new Map(this.rowList.map(row => [this.pathForRow(row), row]).filter(([path]) => path));
     this.indexByPath = new Map(this.pathList.map((path, index) => [path, index]));
-    this.rowList.forEach(row => row.setAttribute?.('tabindex', '0'));
+    // Written once per row: a long table comes here again for every page it adds.
+    this.rowList.forEach((row) => { if (row.getAttribute?.('tabindex') !== '0') row.setAttribute?.('tabindex', '0'); });
   }
 
   rowFromEvent(event) {
@@ -72357,7 +72437,8 @@ function handlePlayerLoopEditKeydown(event) {
 }
 
 function attachSharedPlayer() {
-  document.querySelectorAll('.play-track-button').forEach((btn) => {
+  // Only those not bound yet are looked at: a long table calls this for every hundred rows it adds.
+  document.querySelectorAll('.play-track-button:not([data-bound="1"])').forEach((btn) => {
     if (btn.dataset.bound === '1') return;
     btn.dataset.bound = '1';
     const trackRow = btn.closest?.('.album-track-table__row');
@@ -79181,6 +79262,7 @@ function promoteVisibleMobileDialogs() {
     // Loose Tracks keeps its own header (count, scope, collection): repainting it presents its page and keeps
     // the route a desktop page already has (CHAT-11, 11-16).
     if (kind === 'non-album' && typeof repaintNonAlbumPage === 'function') {
+      if (typeof presentDrawnPlaylistPage === 'function' && presentDrawnPlaylistPage()) continue;
       repaintNonAlbumPage();
       continue;
     }

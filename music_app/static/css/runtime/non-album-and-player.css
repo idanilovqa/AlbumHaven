@@ -1352,9 +1352,10 @@ height: var(--player-waveform-height);
 .global-player[data-player-seekbar-presentation="regular"] .player-controls {
 margin-top: calc(var(--player-regular-centerline) - (var(--player-controls-size) / 2));
 }
-.global-player[data-player-seekbar-presentation="regular"] .player-meta { top: 10px; left: 0; }
-.global-player[data-player-seekbar-presentation="regular"] .player-time { top: 11px; }
-.global-player[data-player-seekbar-presentation="regular"] .player-timeline-wrap { top: 15px; height: 48px; }
+/* The text line and the bar under it both stand within the height of the art and Play (owner 2027-01-01). */
+.global-player[data-player-seekbar-presentation="regular"] .player-meta { top: 18px; left: 0; }
+.global-player[data-player-seekbar-presentation="regular"] .player-time { top: 19px; }
+.global-player[data-player-seekbar-presentation="regular"] .player-timeline-wrap { top: 27px; height: 48px; }
 /* Keep both modes in the same grid so changing presentation cannot reparent geometry. */
 .global-player[data-player-seekbar-presentation="regular"] .player-controls { grid-row: 1; }
 .global-player[data-player-seekbar-presentation="regular"] .player-main { grid-column: 1 / -1; grid-row: 1; display: grid; grid-template-columns: subgrid; }
@@ -2236,12 +2237,20 @@ appearance: none; -webkit-appearance: none; height: 100%; margin: 0; background:
 text-shadow: 0 0 4px color-mix(in srgb, var(--appearance-waveform-edge, #AFD8C2) 24%, transparent),
 0 0 8px color-mix(in srgb, var(--appearance-play, #24B86B) 16%, transparent);
 }
-/* Back to the playlist or Album Top the music is played from (owner 12-31): a plain icon beside the heart. */
+/* Back to the playlist or Album Top the music is played from: a plain icon. A phone has it beside the heart
+   (owner 12-31); a wide player has it before the song's text, clear of the art under it (owner 2027-01-01). */
 :root .player-saved-list { flex: 0 0 auto; width: 28px; height: 36px; min-width: 28px; min-height: 36px; padding: 0; border: 0; background: transparent; color: var(--appearance-play, #4ade80); }
 :root .player-saved-list.action-button--bare:is(:hover, :active):not(:disabled) { background: transparent; color: color-mix(in srgb, var(--appearance-play, #4ade80) 70%, white); }
 .player-saved-list[hidden] { display: none; }
 .player-saved-list .ui-button__content { width: auto; height: auto; }
 .player-saved-list svg { display: block; width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+@media (min-width: 901px) {
+  :root .player-saved-list { position: absolute; z-index: 8; width: 22px; height: 22px; min-width: 22px; min-height: 22px; }
+  .global-player .player-saved-list svg { width: 21px; height: 21px; }
+  .global-player[data-player-seekbar-presentation="waveform"] .player-saved-list { left: 0; top: -29px; }
+  .global-player[data-player-seekbar-presentation="regular"] .player-saved-list { left: calc(100% + 8px); top: 3px; }
+  .global-player .player-controls:has(> .player-saved-list:not([hidden])) + .player-main .player-meta { left: 30px; }
+}
 @media (max-width: 900px) {
   :root .player-saved-list { grid-column: 2; grid-row: 1; align-self: center; justify-self: end; width: 36px; height: 44px; z-index: 2; }
   .global-player[data-player-seekbar-presentation="thin"] .player-saved-list { grid-row: 1 / 3; height: 32px; min-height: 32px; }

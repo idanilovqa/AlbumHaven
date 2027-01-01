@@ -127,8 +127,9 @@ export class GlobalPlayerActions {
       normalized,
     );
     const expected = normalized === 'waveform'
-      ? { height: 100, centerline: 57, metadataTop: 7, timestampTop: 8, timelineHeight: 56 }
-      : { height: 76, centerline: 39, metadataTop: 10, timestampTop: 11, timelineHeight: 48 };
+      ? { height: 100, centerline: 57, timelineCenter: 57, metadataTop: 7, timestampTop: 8, timelineHeight: 56 }
+      // The text line and the bar under it both stand within the height of the art and Play (owner 2027-01-01).
+      : { height: 76, centerline: 39, timelineCenter: 51, metadataTop: 18, timestampTop: 19, timelineHeight: 48 };
     await expect(this.globalPlayer.player).toHaveCSS('height', `${expected.height}px`);
     // Regular mode folds the retained canvas to preserve the mode-transition animation.
     // Verify its painted/interactive state, not DOM removal or a null bounding box.
@@ -144,11 +145,12 @@ export class GlobalPlayerActions {
       ['collapse', checkpoint.collapse],
       ['cover', checkpoint.cover],
       ['play', checkpoint.play],
-      ['timeline', checkpoint.timeline],
     ]) {
       expect.soft(Math.abs(centerY(bounds) - expectedCenterY), `${name} centerline offset`)
         .toBeLessThanOrEqual(1);
     }
+    expect.soft(Math.abs(centerY(checkpoint.timeline) - checkpoint.player.y - expected.timelineCenter), 'timeline centre')
+      .toBeLessThanOrEqual(1);
     expect(Math.abs(checkpoint.metadata.y - (checkpoint.player.y + expected.metadataTop)))
       .toBeLessThanOrEqual(1);
     expect(Math.abs(checkpoint.timestamp.y - (checkpoint.player.y + expected.timestampTop)))

@@ -86,7 +86,7 @@ test('an Album Top is made from the library search and opens as a gallery of its
   await dialog(page).locator('input[type="search"]').fill('orch');
   // The rows of the shared navigation tree: a click anywhere on one adds its album; only its X takes it out.
   const row = title => entryRow(page, title);
-  await expect(row('Harvest')).toContainText('The Long Field · “Orchard Lane”');
+  await expect(row('Harvest')).toContainText('The Long Field • 2001 • “Orchard Lane”');
   await expect(row('Orchard')).toHaveCSS('cursor', 'pointer');
   await expect(row('Orchard')).toHaveAccessibleName(/Orchard.*Add$/);
   await row('Orchard').click({ position: { x: 90, y: 20 } });
@@ -235,12 +235,17 @@ test('playlist files show what was found, take the chosen kind and open once imp
   await expect(dialog(page).locator('[data-saved-list-entries]')).toHaveCount(0);
   expect(writes.reads.filter(path => path.includes('/entries'))).toEqual([]);
 
-  // Missing songs are counted beside "Not found", which looks clickable.
+  // Missing songs are counted in a heading that looks like the one above it, and unfolds at a click.
   const notFound = rows.nth(0).locator('summary').last();
-  await expect(notFound).toHaveText('Not found (4)');
+  await expect(notFound).toHaveText('4 songs not found');
   await expect(notFound).toHaveCSS('cursor', 'pointer');
+  const sizes = await rows.nth(0).locator('.saved-list-import__result b').evaluateAll(numbers => numbers.map(number => getComputedStyle(number).fontSize));
+  expect(sizes).toHaveLength(2);
+  expect(sizes[0]).toBe(sizes[1]);
+  await expect(rows.nth(0).locator('details').last().locator('li').first()).toBeHidden();
   await notFound.click();
   await expect(rows.nth(0).locator('details').last().locator('li')).toHaveText(['Nobody - Unknown', 'and 3 more']);
+  await expect(notFound.locator('.saved-list-import__fold')).toHaveCSS('transform', /matrix\(0, 1, -1, 0/);
 
   // Work already done is not lost to Escape or to a click beside the window.
   await page.keyboard.press('Escape');
@@ -894,8 +899,9 @@ test('the listen time stands beside the buttons with its clock, short where the 
   expect(time.x).toBeGreaterThanOrEqual(clock.x + clock.width);
   expect(edit.x, 'the time stands left of the buttons').toBeGreaterThanOrEqual(time.x + time.width);
   expect(Math.abs(clock.y + clock.height / 2 - edit.y - edit.height / 2)).toBeLessThanOrEqual(2);
-  // 7 h 13 min 20 s are three tenths of a day, and so is the ring.
-  await expect(page.locator('#non-album-modal .listen-time__filled')).toHaveAttribute('stroke-dasharray', '30.1 100');
+  // The ring is whole: a part of it would read as how much had been listened to.
+  await expect(page.locator('#non-album-modal .listen-time__clock circle')).toHaveCount(1);
+  await expect(page.locator('#non-album-modal .listen-time__clock [stroke-dasharray]')).toHaveCount(0);
   // From a day on it also says how many days.
   await summary.evaluate((line) => { line.innerHTML = savedListSummaryHtml('playlists', 1596, 200000); });
   await expect(summary).toHaveText('1,596 songs 55 hours 33 minutes 2 days and 7 hours without a break', { useInnerText: true });

@@ -791,6 +791,7 @@ function promoteVisibleMobileDialogs() {
     // Loose Tracks keeps its own header (count, scope, collection): repainting it presents its page and keeps
     // the route a desktop page already has (CHAT-11, 11-16).
     if (kind === 'non-album' && typeof repaintNonAlbumPage === 'function') {
+      if (typeof presentDrawnPlaylistPage === 'function' && presentDrawnPlaylistPage()) continue;
       repaintNonAlbumPage();
       continue;
     }

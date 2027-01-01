@@ -179,13 +179,17 @@ test('expanded regular player uses the approved centerline and seekbar-edge text
   const expectedCenterline = playerBox.y + 39;
 
   expect(playerBox.height).toBe(76);
-  for (const [name, box] of [['collapse', collapseBox], ['cover', coverBox], ['play', playBox], ['timeline', timelineBox]]) {
+  for (const [name, box] of [['collapse', collapseBox], ['cover', coverBox], ['play', playBox]]) {
     expect.soft(Math.abs(centerY(box) - expectedCenterline), `${name} centerline offset`).toBeLessThanOrEqual(1);
   }
   expect(Math.abs(metadataBox.x - timelineBox.x)).toBeLessThanOrEqual(1);
-  expect(Math.abs(metadataBox.y - (playerBox.y + 10))).toBeLessThanOrEqual(1);
-  expect(Math.abs(timestampBox.y - (playerBox.y + 11))).toBeLessThanOrEqual(1);
-  expect(Math.abs((playerBox.y + playerBox.height) - (timelineBox.y + timelineBox.height) - 13)).toBeLessThanOrEqual(1);
+  // The text line and the bar under it both stand within the height of the art (owner 2027-01-01).
+  expect(metadataBox.y).toBeGreaterThanOrEqual(coverBox.y);
+  expect(Math.abs(metadataBox.y - (playerBox.y + 18))).toBeLessThanOrEqual(1);
+  expect(Math.abs(timestampBox.y - (playerBox.y + 19))).toBeLessThanOrEqual(1);
+  expect(Math.abs(centerY(timelineBox) - (playerBox.y + 51))).toBeLessThanOrEqual(1);
+  expect(centerY(timelineBox)).toBeLessThanOrEqual(coverBox.y + coverBox.height);
+  expect(metadataBox.y + metadataBox.height).toBeLessThanOrEqual(centerY(timelineBox));
   await expect(player).toHaveScreenshot('expanded-regular-player.png', { animations: 'disabled' });
 });
 

@@ -37,7 +37,10 @@ def preview(connection: Any, account_id: int, library_id: int, filename: str, da
     songs = list(dict.fromkeys(track_id for track_id in found if track_id is not None))
     # A song listed twice is missing once, as it would be found once.
     missing = list(dict.fromkeys(_shown(entry) for entry, track_id in zip(entries, found) if track_id is None))
+    # The counting that follows takes its time on a large playlist: the bar keeps moving through it.
+    progress(0.92)
     albums, whole, several = _albums(connection, songs)
+    progress(0.95)
     counts = {
         "entries": len(entries), "songs": len(songs), "albums": albums, "whole_albums": whole,
         "repeated": _repeated(entries, found) + sum(track_id is None for track_id in found) - len(missing),

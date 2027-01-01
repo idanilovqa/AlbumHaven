@@ -88,10 +88,26 @@
 .saved-list-form .navigation-tree--choice { grid-template-columns: minmax(0, 1fr); overflow: hidden auto; }
 .saved-list-form .navigation-tree-item .action-button { flex: 0 0 auto; pointer-events: none; }
 /* A row in the list is taken out by its X only, so the row itself is no control. */
-.saved-list-form .saved-list-entry--chosen .navigation-tree-item { padding-right: 52px; cursor: default; }
+#app-form-modal .saved-list-form .saved-list-entry--chosen .navigation-tree-item { padding-right: 52px; cursor: default; }
 .saved-list-form .saved-list-entry [data-saved-list-remove] { position: absolute; top: 50%; right: 10px; transform: translateY(-50%); }
-/* The X and the + have no line until the pointer is on them. */
-.saved-list-form .saved-list-entry :is([data-saved-list-remove]:hover, .navigation-tree-item:hover .action-button) { border-color: var(--appearance-item-action-hover-border, var(--appearance-line, #526173)) !important; }
+/* The X and the + have no line until the pointer is on them; the + then also glows (owner 2027-01-01). A click on
+   it is the row's own. */
+.saved-list-form .saved-list-entry [data-saved-list-remove]:hover { border-color: var(--appearance-item-action-hover-border, var(--appearance-line, #526173)) !important; }
+.saved-list-form .navigation-tree-item .action-button[role="img"] { pointer-events: auto; transition: border-color 140ms ease, box-shadow 140ms ease, color 140ms ease; }
+.saved-list-form .navigation-tree-item .action-button[role="img"]:hover { border-color: color-mix(in srgb, var(--appearance-play, #1db954) 70%, transparent) !important; color: var(--appearance-play, #1db954); box-shadow: 0 0 0 3px color-mix(in srgb, var(--appearance-play, #1db954) 16%, transparent), 0 0 14px color-mix(in srgb, var(--appearance-play, #1db954) 55%, transparent); }
+/* An album the switch for new albums has just brought in. */
+.saved-list-entry__auto { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; margin-left: 8px; color: var(--appearance-play, #1db954); font-size: .74rem; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
+.saved-list-entry__auto svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.saved-list-entry__auto rect { fill: color-mix(in srgb, currentColor 14%, transparent); }
+@media (max-width: 520px) { .saved-list-entry__auto { font-size: 0; gap: 0; } }
+/* The window itself scrolls, with the search held at its top once it gets there, and then the list goes on under
+   it: one scroll bar (owner 2027-01-01). */
+.saved-list-form > .navigation-tree--choice { max-height: none; overflow: visible; }
+.saved-list-form > .search-field { position: sticky; z-index: 5; top: -4px; padding: 6px 0; margin-block: -6px; background: var(--panel, var(--appearance-panel-background, #101a29)); }
+/* A long list draws only the rows near the screen. */
+.saved-list-form .saved-list-entry { content-visibility: auto; contain-intrinsic-size: auto 62px; }
+.saved-list-form .saved-list-entry--song { contain-intrinsic-size: auto 42px; }
+.saved-list-form .saved-list-entry.is-carried { content-visibility: visible; }
 /* Songs are many: their rows are lower than an album's. */
 #app-form-modal .saved-list-entry--song .navigation-tree-item { min-height: 0; padding-block: 4px; }
 .saved-list-entry--song .navigation-tree-artwork { width: 30px; height: 30px; flex-basis: 30px; border-radius: 5px; }
@@ -120,7 +136,21 @@
 .saved-list-import__result b { margin-right: 2px; color: var(--text); font-size: 1.7rem; font-weight: 300; line-height: 1; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .saved-list-import__result small { margin-top: 3px; }
 .saved-list-import__more { margin: 8px 0 4px; color: var(--muted, var(--appearance-muted)); }
-.saved-list-import summary { width: fit-content; cursor: pointer; }
+/* What will be imported and what was not found: two parts with one look. Each folds at its heading, whose arrow
+   turns; the second is told apart by its own drawing and a quieter colour. */
+.saved-list-import__part { display: grid; gap: 12px; }
+.saved-list-import__part > summary { display: flex; align-items: center; gap: 12px; list-style: none; cursor: pointer; border-top: 1px solid color-mix(in srgb, var(--text) 14%, transparent); border-radius: 0; }
+.saved-list-import__part > summary::-webkit-details-marker { display: none; }
+.saved-list-import__part > summary > .saved-list-import__result { flex: 1 1 auto; min-width: 0; border-top: 0; }
+.saved-list-import__part > summary:focus-visible { outline: 2px solid var(--appearance-interaction-outline, var(--appearance-focus-outline, #55c7ff)); outline-offset: 2px; }
+.saved-list-import__fold { flex: none; width: 16px; height: 16px; margin-top: 10px; fill: none; stroke: var(--muted, var(--appearance-muted)); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform 160ms ease; }
+.saved-list-import__part[open] > summary > .saved-list-import__fold { transform: rotate(90deg); }
+.saved-list-import__part > summary:hover > .saved-list-import__fold { stroke: var(--text); }
+.saved-list-import__result--missing svg { stroke: var(--appearance-warning, #e0a63a); }
+.saved-list-import__part > ul { display: grid; gap: 5px; max-height: min(260px, 36vh); margin: 0; padding: 0 0 0 36px; overflow: hidden auto; list-style: none; color: var(--muted, var(--appearance-muted)); font-size: .9rem; overflow-wrap: anywhere; scrollbar-width: thin; }
+.saved-list-import__part > .search-field { position: sticky; z-index: 5; top: -4px; padding: 6px 0; margin-block: -6px; background: var(--panel, var(--appearance-panel-background, #101a29)); }
+.saved-list-import__part > .navigation-tree--choice { max-height: none; overflow: visible; }
+@media (prefers-reduced-motion: reduce) { .saved-list-import__fold { transition: none; } }
 .saved-list-progress { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; margin-top: 10px; }
 .saved-list-progress[hidden], .saved-list-progress [hidden] { display: none; }
 .saved-list-progress p { margin: 0; overflow-wrap: anywhere; }

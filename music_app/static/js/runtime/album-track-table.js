@@ -655,7 +655,8 @@ var TrackSelectionController = class {
     this.pathList = this.rowList.map(row => this.pathForRow(row)).filter(Boolean);
     this.rowByPath = new Map(this.rowList.map(row => [this.pathForRow(row), row]).filter(([path]) => path));
     this.indexByPath = new Map(this.pathList.map((path, index) => [path, index]));
-    this.rowList.forEach(row => row.setAttribute?.('tabindex', '0'));
+    // Written once per row: a long table comes here again for every page it adds.
+    this.rowList.forEach((row) => { if (row.getAttribute?.('tabindex') !== '0') row.setAttribute?.('tabindex', '0'); });
   }
 
   rowFromEvent(event) {

@@ -469,8 +469,9 @@ body[data-gallery-view-unreachable] #app-copy-offline-notice { display: none; }
    words, or short where the words do not fit. */
 .gallery-bar__summary:has(> .listen-time) { container: list-summary / inline-size; gap: 6px; }
 .gallery-bar .listen-time__clock { flex: none; width: 15px; height: 15px; margin-right: -2px; fill: none; stroke: var(--appearance-ink, var(--text)); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
-.listen-time__clock > circle:first-child { stroke-opacity: .18; }
-.listen-time__clock > .listen-time__filled { stroke: var(--appearance-play, #4ade80); }
+/* A clock and nothing more: a ring filled in part read as how much had been listened to (owner 2027-01-01). */
+.listen-time__clock > circle { stroke-opacity: .45; }
+.listen-time__clock > path { stroke: var(--appearance-play, #4ade80); }
 .listen-time { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; container: listen-time / inline-size; }
 .listen-time b { color: var(--appearance-ink, var(--text)); font-size: 1.12em; font-weight: 700; font-variant-numeric: tabular-nums; }
 .listen-time :is(.listen-time__short, .listen-time__days) { display: none; }

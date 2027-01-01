@@ -259,6 +259,7 @@ test('playlist files show what was found, take the chosen kind and open once imp
 });
 
 test('a list that was imported or chosen stays open, whatever page was open before it', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
   await openLibrary(page);
   await page.evaluate(() => window.addEventListener('popstate', () => { window.backSteps = (window.backSteps || 0) + 1; handleMobilePagePopState(); }));
   // The Back step that once closed the page before landed a moment after the new list had been asked for.

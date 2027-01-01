@@ -247,8 +247,11 @@ async function openMusicBrainzAlbumInfo(albumKey, album = null) {
   }
   let readChange = () => null;
   let change = null;
+  // The dialog's regular width; its wide one only for the table of candidate release groups, which needs the room.
+  const listsCandidates = !info.release && (info.suggestions || []).length > 0;
   const saved = await showAppFormDialog({
-    title: 'MusicBrainz Info', submitLabel: 'Save', submitEnabled: false, phoneSheet: true, width: 'wide',
+    title: 'MusicBrainz Info', submitLabel: 'Save', submitEnabled: false, phoneSheet: true,
+    ...(listsCandidates ? { width: 'wide' } : {}),
     contentHtml: buildMusicBrainzAlbumInfoHtml(info),
     onMount: (content, dialog) => { readChange = wireMusicBrainzAlbumInfo(content, dialog, info, albumKey); },
     onSubmit: async () => {

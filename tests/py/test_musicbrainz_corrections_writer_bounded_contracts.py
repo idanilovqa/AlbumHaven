@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from datetime import timedelta
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -147,13 +148,21 @@ def _approved_albums(database) -> dict[str, dict[str, object]]:
 
 def _measure_writer(library_app, tmp_path, monkeypatch, track_count: int, albums_to_write: int) -> OperationCounts:
     from music_app.routes import api_wave_a_asgi_routes
-    from music_app.services import edit_state, ignored_repairs, library_browse_postgres
+    from music_app.services import edit_state, ignored_repairs, library_browse_postgres, storage_devices
     from music_app.services.metadata import read_editable_tag_values
+    from music_app.services.storage_devices import volume_has_this_computers_clock
 
     monkeypatch.setattr(ignored_repairs, "load_ignored_repair_keys", lambda _config: set())
+    # Whose clock a volume's files follow is looked up once a volume and kept for the process (one path resolve on
+    # Windows): each size looks it up itself, or only the first size measured would count it.
+    monkeypatch.setattr(storage_devices, "_OWN_CLOCK_VOLUMES", {})
     monkeypatch.setattr(api_wave_a_asgi_routes, "library_root_cache_identity", lambda _config: "contract-root")
     database, counts = _correction_library(
         library_app, tmp_path / f"musicbrainz-{track_count}-{albums_to_write}", track_count, albums_to_write)
+    # A process asks once per volume whose clock its files' times come from, and that resolves a path: whichever test
+    # is first would count it. An album's write resolves none.
+    first_song = next(iter(database.albums.values()))[0]
+    assert volume_has_this_computers_clock(first_song, os.stat(first_song).st_dev)
     # The real builder even when an earlier size of the same test counted it: each size counts its own calls.
     builder = edit_state.build_albums_from_file_cache
     real_builder = getattr(builder, "__wrapped__", builder)
@@ -234,7 +243,9 @@ def test_musicbrainz_corrections_writer_contract_writes_one_album_alike_at_produ
 
     measure_scale_pair(run=run, **_registered(WRITER))
     small, large = (_counters(counts) for counts in measured)
-    assert small == large, "an album's write grew with the library"
+    # With the threads each counted operation ran on: a difference names where it came from.
+    threads = [getattr(counts, "by_thread", {}) for counts in measured]
+    assert small == large, f"an album's write grew with the library; by thread, small then large: {threads}"
 
 
 @pytest.mark.parametrize("albums_to_write", [1, 4, 16])
@@ -243,6 +254,7 @@ def test_musicbrainz_corrections_writer_contract_grows_only_with_the_albums_to_w
 ):
     counts = _measure_writer(library_app, tmp_path, monkeypatch, 2000, albums_to_write)
     assert counts.sql_statements == 6 + 16 * albums_to_write
+    assert counts.path_resolves == 0
     assert counts.membership_rows == 0
 
 

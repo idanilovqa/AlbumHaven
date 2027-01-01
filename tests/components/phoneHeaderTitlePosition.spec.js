@@ -66,7 +66,6 @@ const SCREENS = {
   'album, scrolled past its cover': { lead: 1, art: true, html: mobilePage('album', { ...ALBUM, cover: true }) },
   'album, Compact and Centered pinned bar': { lead: 1, art: true, html: mobilePage('album', { ...ALBUM, cover: true, attributes: 'data-inline-album-layout="true" data-album-identity-in-body="false"' }) },
   'album, long title': { lead: 1, html: mobilePage('album', { ...ALBUM, title: LONG, summary: `${LONG} · 2004` }) },
-  'album with an edition': { lead: 1, html: mobilePage('album', { ...ALBUM, title: '<span class="album-details-header__name">Gypsum Evenings</span><span class="album-details-header__edition">(Tour Edition)</span>' }).replace('class="gallery-bar__title" id="mobile-page-title"', 'class="gallery-bar__title has-edition" id="mobile-page-title"') },
   'album of an artist with a romanized name': { lead: 1, html: mobilePage('album', { ...ALBUM, summary: `${ALBUM.summary}<span class="mobile-page-romanized">(Gipsovyy Prichal)</span>` }) },
   'artist with a romanized name': { lead: 1, html: gallery(galleryBar({ kind: 'artist', title: 'Gypsum Quay', info: true, summary: '10 albums', mobileSummary: LABELS }).replace('</span><button class="gallery-info-button"', '</span><span class="gallery-artist-romanized" data-gallery-context-romanized>Gipsovyy Prichal</span><button class="gallery-info-button"')) },
   series: { lead: 1, series: true, html: gallery(galleryBar({ kind: 'series', title: 'Gypsum Tales', info: true, summary: 'Series · 5 albums' })) },
@@ -123,7 +122,7 @@ const readHeader = () => {
     const line = document.createElement('span'); text.before(line); line.append(mark, text);
     const baseline = mark.getBoundingClientRect().bottom; line.replaceWith(text);
     const round = (value) => Math.round(value * 100) / 100;
-    return { top: round(letter.top), baseline: round(baseline), left: round(letter.left), font: style.fontSize, weight: style.fontWeight, line: style.lineHeight };
+    return { top: round(letter.top), bottom: round(letter.bottom), baseline: round(baseline), left: round(letter.left), font: style.fontSize, weight: style.fontWeight, line: style.lineHeight };
   };
   return { title: run(title), summary: summary ? run(summary) : null, bottom: Math.round(header.getBoundingClientRect().bottom * 100) / 100 };
 };
@@ -201,6 +200,8 @@ for (const width of [360, 390, 412, 768]) {
     }
     if (process.env.PHONE_TITLE_TABLE) fs.writeFileSync(`${process.env.PHONE_TITLE_TABLE}-${width}.json`, JSON.stringify(table));
     const reference = table[REFERENCE];
+    // Every screen is held to this one below, so the room between the two lines is every header's.
+    expect(reference.summary.top - reference.title.bottom, 'the second line\'s letters start at or below the end of the title\'s').toBeGreaterThanOrEqual(0);
     const moved = {};
     for (const [name, screen] of Object.entries(SCREENS)) {
       const { title, summary, bottom } = table[name];

@@ -2174,6 +2174,8 @@ function openNonAlbumModal(options = {}) {
       attributes: { 'data-close-non-album-modal': '1' },
     })
     : '';
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  const drawsOverFocus = Boolean(active) && [els.header, els.table].some(part => part?.contains?.(active));
   if (els.header) {
     els.header.innerHTML = buildLooseTracksPageHeaderHtml({
       title,
@@ -2219,6 +2221,9 @@ function openNonAlbumModal(options = {}) {
   const scroller = samePage ? null : els.table.closest?.('.non-album-modal-table-wrap');
   if (scroller) scroller.scrollTop = 0;
   els.overlay.hidden = false;
+  // The control that had the focus was drawn anew: the window takes it, so the next key does not act on the page behind.
+  if (drawsOverFocus && typeof focusWindow === 'function' && !(typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())
+    && document.activeElement === document.body) focusWindow(els.overlay);
   if (!hydrationPending) readMissingLooseTrackProblemFlags(looseTracks);
   // Every open path (tree click, Back/Forward, direct load, a search's best match) shows its tree with this row
   // selected (owner 2026-11-18); a repaint never moves the navigation (FTC-ARTIST-TREE-005).

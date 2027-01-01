@@ -3334,6 +3334,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/galleryBehindOverlays.spec.js",
+      "case": "FTC-MBID-076 a window that opens takes the keyboard: Tab goes round between it and the player, Page Down and the arrows scroll it, Space plays, and closing it gives the focus back to the card without moving the gallery",
+      "area": "gallery-search",
+      "suite": "gallery-search-visual"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/searchTreeCorrectness.spec.js",
       "case": "FTC-MBID-060 the open search suggestions stay at the search box while the side bar folds and unfolds",
       "area": "gallery-search",
@@ -3928,6 +3936,14 @@
     {
       "config": "playwright.config.js",
       "project": "functional",
+      "test": "tests/e2e/specs/creditedOtherwiseHeadings.functional.spec.js",
+      "case": "FTC-MBID-084 the header and the heading over an artist's cards read the name the cards show, and a search by the tag's name still finds them",
+      "area": "gallery-search",
+      "suite": "metadata-mutations"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
       "test": "tests/e2e/specs/bandCover.functional.spec.js",
       "case": "FTC-MBID-026 Album Details names the original band after a covered track's title, dimmed, and after no other title",
       "area": "album-details",
@@ -3946,6 +3962,14 @@
       "project": "functional",
       "test": "tests/e2e/specs/musicbrainzAlbumInfo.spec.js",
       "case": "FTC-MBID-009 MusicBrainz Info shows each album's release, suggestions or none, and a pasted release moves the album to its band",
+      "area": "album-details",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzAlbumInfo.spec.js",
+      "case": "FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown ID, warns of another track count, saves nothing over a change made meanwhile, and a choice unlinked since cannot be undone",
       "area": "album-details",
       "suite": "playback-utilities"
     },
@@ -4228,7 +4252,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
-      "case": "FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: No keeps the edit unsaved, Continue writes it and keeps the match",
+      "case": "FTC-MBTW-002 an album artist change that no longer matches MusicBrainz asks first: Cancel keeps the edit unsaved, Save, keep match writes it and keeps the match",
       "area": "tag-edit",
       "suite": "metadata-mutations"
     },
@@ -4236,7 +4260,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
-      "case": "FTC-MBTW-003 Continue & Unlink writes the album artist change, removes this album's match and starts its MusicBrainz look up",
+      "case": "FTC-MBTW-003 Save & unlink writes the album artist change, removes this album's match and starts its MusicBrainz look up",
       "area": "tag-edit",
       "suite": "metadata-mutations"
     },
@@ -4260,7 +4284,7 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/tagEditorMusicBrainzWarnings.spec.js",
-      "case": "FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks first: No writes nothing, Continue writes that song alone and keeps the match",
+      "case": "FTC-MBTW-006 one song's new artist that no longer matches MusicBrainz asks first: Cancel writes nothing, Save, keep match writes that song alone and keeps the match",
       "area": "tag-edit",
       "suite": "metadata-mutations"
     },
@@ -4303,7 +4327,15 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
-      "case": "FTC-MBID-079 an album without a certain match lists its suggested releases with both services' pages, picking one makes it the album's release, and Undo brings the list back",
+      "case": "FTC-MBID-079 an album without a certain match lists its suggested releases with both services' pages, whole at PC and phone width, and one with only a release titled like it lists none",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/musicbrainzShortTags.spec.js",
+      "case": "FTC-MBID-083 a suggested release is picked and saved in the album's details in Problematic Files, the album shows it, Undo in Log History brings the album and its list back, and MusicBrainz Info is only as wide as it needs",
       "area": "problematic-files",
       "suite": "playback-utilities"
     },
@@ -4311,7 +4343,23 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/filesMissing.functional.spec.js",
-      "case": "FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep takes one off the list until its files change, Remove takes the other out of the library",
+      "case": "FTC-MBID-067 albums whose files are gone are listed as Files missing with Remove from library alone: one is removed after a confirmation, the other stays listed",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/problematicGoneEntry.functional.spec.js",
+      "case": "FTC-MBID-081 a Loose Tracks entry whose file was deleted opens its details: name, old folder, labels and that it is gone",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/looseEntrySupposedArtist.functional.spec.js",
+      "case": "FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its folders name, marked as supposed, and Unknown Artist where they name none",
       "area": "problematic-files",
       "suite": "playback-utilities"
     }

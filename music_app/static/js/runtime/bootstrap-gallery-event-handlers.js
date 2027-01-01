@@ -45,12 +45,6 @@ function handleGalleryBootstrapClick(event) {
     }
     return;
   }
-  const keepMissingAlbumButton = event.target.closest('[data-keep-missing-album="1"]');
-  if (keepMissingAlbumButton) {
-    event.preventDefault();
-    void keepMissingAlbum(resolveTrackModalActionAlbum(keepMissingAlbumButton));
-    return;
-  }
   const rescanMissingAlbumButton = event.target.closest('[data-rescan-missing-album="1"]');
   if (rescanMissingAlbumButton) {
     event.preventDefault();
@@ -3066,7 +3060,8 @@ function handleGalleryBootstrapMouseOut(event) {
 
 function handleGalleryBootstrapFocusIn(event) {
   const albumCard = event.target.closest('.album-card');
-  if (albumCard) {
+  // The pointer brings its own glow; a focus given back by a window closed with it shows none.
+  if (albumCard && event.target.matches?.(':focus-visible') !== false) {
     scheduleGalleryFocusGlow(albumCard);
   }
   return true;

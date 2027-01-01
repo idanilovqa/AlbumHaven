@@ -160,7 +160,6 @@ function createContext(stateOverrides = {}) {
     renders: 0,
     serverQueries: 0,
     filterRenders: 0,
-    keptMissingAlbums: [],
     rescannedMissingAlbums: [],
     missingAlbumRemovalConfirms: [],
     exceptionMenuToggles: [],
@@ -259,10 +258,6 @@ function createContext(stateOverrides = {}) {
     },
     openAlbumInExplorer() {},
     openAlbumOnDiscogs() {},
-    keepMissingAlbum(album) {
-      calls.keptMissingAlbums.push(album);
-      return Promise.resolve(true);
-    },
     rescanMissingAlbum(album, button) {
       calls.rescannedMissingAlbums.push({ album, button });
       return Promise.resolve(true);
@@ -784,33 +779,6 @@ test('Problematic Files uses the shared missing-album removal confirmation', () 
     album,
     runtimeOptions: { source: 'problematic-files' },
   }]);
-});
-
-test('Problematic Files uses the selected missing album for shared recovery actions', async () => {
-  const album = {
-    key: 'transatlantic-roine-stolt-mixes',
-    inventory_status: 'missing',
-  };
-  const { context, calls } = createContext({
-    problematicFiles: [album],
-    selectedProblematicKey: album.key,
-  });
-  context.getSelectedProblematicAlbum = () => album;
-  const reloads = [];
-  context.loadProblematicFiles = (force) => { reloads.push(force); };
-  const keepClick = createEvent({
-    '#utility-modal [data-keep-missing-album="1"]': createElement({ 'data-keep-missing-album': '1' }),
-  });
-  await context.handleUtilityBootstrapClick(keepClick.event);
-  assert.equal(keepClick.wasPrevented(), true);
-  assert.deepEqual(calls.keptMissingAlbums, [album]);
-  await Promise.resolve();
-  assert.deepEqual(reloads, [true], 'the kept album leaves the list');
-
-  context.keepMissingAlbum = () => Promise.resolve(false);
-  await context.handleUtilityBootstrapClick(keepClick.event);
-  await Promise.resolve();
-  assert.deepEqual(reloads, [true], 'a refused Keep changes nothing');
 });
 
 test('Problematic Files handler leaves Album Details missing-album actions to the gallery handler', async () => {

@@ -15,6 +15,8 @@ from collections.abc import Iterable, Mapping
 
 _LOGGER = logging.getLogger(__name__)
 
+# What an Undo of the whole queue says it undid.
+UNDONE_COUNT_TEXT = "{count} change{s}"
 # Each type and the label its entries show (the Log History type filter lists the labels).
 EVENTS = {
     "musicbrainz_correction": "MusicBrainz tags written",
@@ -33,6 +35,9 @@ EVENTS = {
     "musicbrainz_correction_undo": "MusicBrainz tags put back",
     "file_rename_undo": "MusicBrainz file names put back",
     "file_move_undo": "MusicBrainz files moved back",
+    # An Undo and a Redo in the Edits Queue: a decision on a change, with no file touched and no Undo of its own.
+    "musicbrainz_change_undone": "MusicBrainz change undone",
+    "musicbrainz_change_redone": "MusicBrainz change redone",
     "musicbrainz_release_choice": "MusicBrainz release chosen",
     "musicbrainz_release_choice_undo": "MusicBrainz release choice undone",
     "album_bonus_join": "Bonus songs joined to album",
@@ -111,6 +116,48 @@ def entry(event_type: str, *, album: Mapping[str, object], files: Iterable[objec
     if undo_ref:
         item["undo_ref"] = undo_ref
     return item
+
+
+def run_entry(count: int) -> dict[str, object]:
+    """The one entry of an Undo of the whole queue: how many changes it undid, no album and no value named."""
+    return entry("musicbrainz_change_undone", album={}, message=UNDONE_COUNT_TEXT.format(
+        count=count, s="" if count == 1 else "s"), count=count)
+
+
+def decided_entries(event_type: str, changes: Iterable[Mapping[str, object]],
+                    albums: Mapping[str, Mapping[str, object]]) -> list[dict[str, object]]:
+    """An entry an album for the ``changes`` a queue Undo or Redo decided (each with its ``album_key``; ``albums``:
+    by that key the album's ``title`` and ``artist_name``): a tag's change with its old and new value, any other
+    change by its name alone, as its values may name folders."""
+    of_albums: dict[str, list[Mapping[str, object]]] = {}
+    for change in changes:
+        of_albums.setdefault(str(change["album_key"]), []).append(change)
+    entries = []
+    for album_key, rows in of_albums.items():
+        others = sorted({str(row["field"]).replace("_", " ").capitalize() for row in rows
+                         if row["field"] not in _FIELD_LABELS})
+        message = "; ".join(part for part in (
+            change_text(row for row in rows if row["field"] in _FIELD_LABELS), *others) if part)
+        album = albums.get(album_key) or {}
+        entries.append(entry(event_type, album={"album_title": album.get("title"), "artist_name": album.get("artist_name")},
+                             message=message, count=len(rows)))
+    return entries
+
+
+def loose_entries(event_type: str, changes: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    """An entry a song for the loose tracks' ``changes`` a queue Undo or Redo decided (each with its ``track_id`` and
+    the song as it was compared, ``compared_title`` and ``compared_artist``). A song whose title does not change is
+    named before its changes."""
+    tracks: dict[int, list[Mapping[str, object]]] = {}
+    for change in changes:
+        tracks.setdefault(int(change["track_id"]), []).append(change)
+    entries = []
+    for rows in tracks.values():
+        text, title = change_text(rows), str(rows[0].get("compared_title") or "")
+        named = any(row["field"] == "title" for row in rows) or not title
+        entries.append(entry(event_type, album={"artist_name": rows[0].get("compared_artist")},
+                             message=text if named else f"{title} · {text}", count=len(rows)))
+    return entries
 
 
 def scope(*, library_id: int, account_id: int | None):

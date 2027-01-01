@@ -545,7 +545,7 @@ def test_0410_sets_the_album_flag_reason_list_every_flag_writer_migration_sets()
         "musicbrainz_no_matching_edition", "credit_repeats_artist", "part_number_style"}
 
 
-def test_an_album_left_undecided_names_the_releases_it_was_compared_with_and_asks_nothing_more_for_them(monkeypatch):
+def test_an_album_left_undecided_names_no_release_that_shares_only_its_title_and_asks_nothing_more(monkeypatch):
     from music_app.services import musicbrainz_release_identity as module
     other = [("Else", 100), ("Other", 400), ("Third", 90)]
 
@@ -560,11 +560,7 @@ def test_an_album_left_undecided_names_the_releases_it_was_compared_with_and_ask
     album, urls = asked()
 
     assert album["state"] == "unresolved" and album["release_group_mbid"] is None, "a candidate decides nothing"
-    assert album["candidates"] == [{
-        "release_group": {"id": group_id(ARTIST, "Ashen Wings"), "title": "Ashen Wings",
-                          "first_release_date": album["candidates"][0]["release_group"]["first_release_date"]},
-        "title_agreement": "exact", "year": album["candidates"][0]["year"], "artist_name": "Varrow",
-        "tracks_agree": 0, "release_track_count": 3}]
+    assert album["candidates"] == [], "a release titled like the album with none of its songs is no candidate"
     assert album["local_track_count"] == len(TRACKS)
     monkeypatch.setattr(module, "attach_candidates", lambda *_args: None)
     assert asked()[1] == urls, "the same requests as without them"
@@ -579,25 +575,35 @@ def test_a_decided_album_and_one_whose_look_up_was_cut_short_name_no_candidates(
     assert "candidates" not in _resolve(_album("Ashen Wings"))["albums"][0]
 
 
-def test_at_most_five_candidates_are_kept_the_closest_first():
+def _noted(leads):
+    """An undecided album's candidates after the matcher met ``leads``: (group id, its compared songs or None)."""
     from types import SimpleNamespace
 
     from music_app.services import musicbrainz_release_candidates as candidates
     album = _album("Ashen Wings")
     mirror = SimpleNamespace(leads={})
-    for number in range(1, 8):
-        candidates.note(mirror, album, {"id": f"group-{number}", "title": "Ashen Wings"}, "exact",
-                        artist="Varrow", year=1990 + number, track_count=len(TRACKS))
-    candidates.note(mirror, album, {"id": "group-7", "title": "Ashen Wings"}, "exact",
-                    tracks=[{"title": TRACKS[0][0]}, {"title": "Else"}])
-    candidates.note(mirror, album, {"id": "group-9", "title": "Other Title"}, None)
+    for number, (group, songs) in enumerate(leads, start=1):
+        candidates.note(mirror, album, {"id": group, "title": "Ashen Wings"}, "exact", artist="Varrow",
+                        year=1990 + number, track_count=len(TRACKS),
+                        tracks=songs and [{"title": title, "length": seconds * 1000} for title, seconds in songs])
     result = {"local_album_id": 1, "state": "unresolved", "diagnostic": "tracks_differ"}
-
     candidates.attach(mirror, [album], [result], "Varrow")
+    return [(item["release_group"]["id"], item["tracks_agree"], item["release_track_count"])
+            for item in result["candidates"]]
 
-    assert [(item["release_group"]["id"], item["tracks_agree"], item["release_track_count"])
-            for item in result["candidates"]] == [("group-7", 1, 2), *(
-        (f"group-{number}", None, len(TRACKS)) for number in range(1, 5))]
+
+def test_only_releases_whose_songs_support_them_are_candidates():
+    longer, other_take = [*TRACKS, ("Encore", 100)], [(title, seconds + 60) for title, seconds in TRACKS]
+    assert _noted([("titled-alike", None), ("two-of-three", [*TRACKS[:2], ("Else", 90)]), ("whole", longer),
+                   ("one-of-three", [TRACKS[0], ("Else", 90), ("Other", 80)]), ("other-take", other_take),
+                   ]) == [("whole", 3, 4), ("two-of-three", 2, 3)]
+
+
+def test_at_most_five_candidates_are_kept_and_a_release_titled_alike_takes_no_ones_place():
+    titled_alike = [(f"titled-{number}", None) for number in range(1, 8)]
+    supported = [(f"group-{number}", TRACKS) for number in range(1, 8)]
+    assert [group for group, _agree, _count in _noted([*titled_alike, *supported])] == [
+        f"group-{number}" for number in range(1, 6)]
 
 
 def test_a_release_credit_reads_as_one_line():

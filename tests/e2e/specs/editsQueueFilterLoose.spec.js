@@ -109,14 +109,17 @@ test('FTC-MBID-072 the Edits Queue filter lists loose tracks\' changes by their 
   await stepLogger.step('An approved song is found under To be written, alone, with the number of Write to files', async () => {
     await utilityEditsQueueActions.approveChange(LOOSE.kind, fixture.artist, approved.released);
     await expect(tab.writeButton).toHaveText('Write to files (1)', { timeout: 30000 });
-    await tab.filterClearButton.click();
-    await expect(tab.filteredLine).toHaveCount(0);
+    // The filter ends in its menu: its two options, picked again.
+    await pick('Approval needed', LOOSE.name);
+    await expect(tab.filterButton).toHaveAttribute('data-indicator', 'none');
     await utilityEditsQueueActions.openFilter();
     await expectNumber('To be written', 1, 'the approved song');
     await utilityEditsQueueActions.pickFilter('To be written');
     await utilityEditsQueueActions.closeFilter();
     await expectSongs([approved]);
-    await expect(tab.filteredLine).toContainText('1 change.');
+    await expect(tab.filterButton, 'the dot says a filter is on').toHaveAttribute('data-indicator', 'dot');
+    await expect(tab.filteredLine, 'no line over the list repeats the filter').toHaveCount(0);
+    await expect(tab.filterClearButton).toHaveCount(0);
     await utilityEditsQueueActions.switchView('Flat');
     await expectSongs([approved]);
     await utilityEditsQueueActions.switchView('Grouped');
@@ -125,8 +128,8 @@ test('FTC-MBID-072 the Edits Queue filter lists loose tracks\' changes by their 
   await stepLogger.step('The others still wait: Approval needed lists them without the approved one', async () => {
     await pick('To be written', 'Approval needed', LOOSE.name);
     await expectSongs(waiting);
-    await tab.filterClearButton.click();
-    await expect(tab.filteredLine).toHaveCount(0);
+    await pick('Approval needed', LOOSE.name);
+    await expect(tab.filterButton).toHaveAttribute('data-indicator', 'none');
   });
 
   await stepLogger.step('A search that finds more than it lists says so', async () => {

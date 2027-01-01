@@ -379,11 +379,12 @@ test('missing Album Details uses OnPageAlert and renders no track table', () => 
   });
   assert.match(html, /Album details unavailable/);
   assert.match(html, /Remove from library/);
-  assert.match(html, /data-keep-missing-album="1"[^]*>Keep</);
+  assert.doesNotMatch(html, /Keep|data-keep-missing-album/);
   assert.match(html, /data-rescan-missing-album="1"[^>]*>[\s\S]*?Re-scan/);
   // Remove from library is the right-most action (owner, 2026-11-25).
-  const order = ['data-rescan-missing-album', 'data-keep-missing-album', 'data-remove-missing-album'].map((attr) => html.indexOf(attr));
-  assert.ok(order.every((index) => index >= 0) && order[0] < order[1] && order[1] < order[2], `action order: ${order}`);
+  const order = ['data-rescan-missing-album', 'data-remove-missing-album'].map((attr) => html.indexOf(attr));
+  assert.ok(order.every((index) => index >= 0) && order[0] < order[1], `action order: ${order}`);
+  assert.equal(html.match(/<button/g).length, 2, 'Re-scan and Remove from library alone');
   assert.doesNotMatch(html, /small-alert/);
   assert.doesNotMatch(html, /album-track-table/);
 });
@@ -424,9 +425,9 @@ test('missing Album Details states why the album is missing', () => {
   const viewer = context.buildMissingAlbumDetailsHtml({ canRemove: false, albumKey: 'a', reason: 'unreachable' });
   assert.match(deleted, /The files of this album were deleted from disk\. Its library entry is still saved\./);
   assert.match(unreachable, /drive or network share holding this album cannot be reached/);
-  assert.doesNotMatch(viewer, /Re-scan|Remove from library|data-keep-missing-album/);
-  assert.match(viewer, /data-close-track-modal="1"[^>]*>[\s\S]*?Keep as missing/);
-  assert.match(deleted, /data-keep-missing-album="1"[^>]*>[\s\S]*?>Keep</);
+  // Someone who may not remove the album gets no button at all.
+  assert.doesNotMatch(viewer, /<button|on-page-alert__actions/);
+  assert.doesNotMatch(deleted, /Keep/);
   assert.match(viewer, /Ask an owner or administrator to remove it\./);
 });
 
@@ -676,9 +677,10 @@ for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
 
       assert.ok(html.includes(`data-album-details-layout="${layout}"`), html);
       assert.ok(html.includes(shown) && html.includes('First Album'), html);
+      // The edition is named by its tab, not in the header.
       assert.deepEqual(
         [...html.matchAll(/<span class="album-details-header__tag[^"]*">([^<]*)</g)].map((match) => match[1]),
-        ['Deluxe'],
+        [],
       );
       assert.doesNotMatch(html, /MusicBrainz:|Tagged as/);
     });
@@ -1038,7 +1040,7 @@ test('The bonus disc link opens the main album through the gallery click owner',
     title: 'Ten Floors Below', preview_only: true, tracks: [] });
 });
 
-test('the phone title names the edition once, dimmed in parentheses after it', () => {
+test('a list row names the edition once after its title; the phone\'s Album Details title never does', () => {
   const context = loadComponents();
   const titled = (album) => context.albumTitleEdition(album);
   assert.equal(titled({ name: 'Quiet Harbour', edition: 'Deluxe Edition' }), 'Deluxe Edition', 'the edition tag');
@@ -1049,8 +1051,6 @@ test('the phone title names the edition once, dimmed in parentheses after it', (
   assert.equal(titled({ name: 'Quiet Harbour (Deluxe Edition)', edition: 'deluxe edition' }), '', 'the title still names it');
   assert.equal(titled({ name: 'Alive', edition: 'Live' }), 'Live', 'a word that only ends alike is no edition');
   assert.equal(titled({ name: 'Quiet Harbour' }), '');
-  const html = context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Quiet Harbour', titleEdition: 'Deluxe <Edition>' });
   assert.equal(titled({ name: 'Quiet Harbour', edition: 'Deluxe Edition', edition_on_tracks: true }), '', 'the heading over its songs names it');
-  assert.match(html, /<span class="album-details-header__name">Quiet Harbour<\/span> <span class="album-details-header__edition">\(Deluxe &lt;Edition&gt;\)<\/span><\/h3>/);
-  assert.doesNotMatch(context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Quiet Harbour' }), /__edition/);
+  assert.doesNotMatch(context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Quiet Harbour', titleEdition: 'Deluxe Edition' }), /Deluxe|__edition/);
 });

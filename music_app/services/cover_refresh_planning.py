@@ -11,6 +11,7 @@ from music_app.services.album_local_membership import (
 )
 from music_app.services.cover_refresh_policy import automatic_cover_repair_minimum_edge
 from music_app.services.covers import image_dimensions
+from music_app.services.untagged_folder_albums import in_their_folders_albums
 
 # Queue order: no cover, then tiny covers, then covers under the goal size.
 _TINY_COVER_EDGE = 500
@@ -83,6 +84,8 @@ def build_cover_refresh_jobs(
     require_missing_cover: bool = False,
     logger=None,
 ) -> list[dict[str, object]]:
+    # An album the library names from its folders is planned, and searched, by that name.
+    file_cache = in_their_folders_albums(file_cache)
     jobs_by_folder: dict[tuple[object, ...], dict[str, object]] = {}
     album_ids_by_folder: dict[str, set[int]] = {}
     skipped_folders: list[dict[str, object]] = []

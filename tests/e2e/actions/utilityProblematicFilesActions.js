@@ -839,6 +839,77 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     return read;
   }
 
+  // Picks the suggested release [name] in the album's details and waits until its Save can be pressed.
+  async pickSuggestedRelease(name) {
+    const tab = this.utilityProblematicFilesTab;
+    await tab.musicBrainzIdentityChoice(`Select ${name}`).check();
+    await expect(tab.saveReleaseButton).toBeEnabled({ timeout: 30000 });
+  }
+
+  // The opened album's details carry exactly these MusicBrainz labels, each named once here.
+  async expectMusicBrainzLabels(labels) {
+    const tab = this.utilityProblematicFilesTab;
+    await expect.poll(async () => [...new Set((await tab.detailAlertLabels.allInnerTexts())
+      .map((text) => String(text).replace(/\s+/g, ' ').trim()).filter((text) => text.startsWith('MBID:')))].sort(),
+    { timeout: 60000 }).toEqual([...labels].sort());
+  }
+
+  // An album unlinked by hand says so and lists its one suggested release, whose row holds every one of ``words``,
+  // with nothing picked and Save off.
+  async expectUnlinkedSuggestion(words) {
+    const tab = this.utilityProblematicFilesTab;
+    await expect(tab.mainBody.detail).toContainText(
+      'You unlinked this album from MusicBrainz, so no match is picked for it automatically. MusicBrainz suggests the matches below.',
+      { timeout: 60000 });
+    await expect(tab.unlinkedSuggestionRows).toHaveCount(1);
+    for (const word of words) await expect(tab.unlinkedSuggestionRows).toContainText(word);
+    await expect(tab.suggestionChoice(tab.unlinkedSuggestionRows)).not.toBeChecked();
+    await expect(tab.releasePickLines).toHaveCount(0);
+    await expect(tab.saveReleaseButton).toBeDisabled();
+  }
+
+  // Picks the unlinked album's suggested release. Returns how often the page read an album's MusicBrainz Info for it.
+  async pickUnlinkedSuggestionCountingReads() {
+    const tab = this.utilityProblematicFilesTab;
+    let reads = 0;
+    const count = (request) => {
+      if (request.method() === 'GET' && request.url().includes('/api/musicbrainz/albums/identity?')) reads += 1;
+    };
+    tab.page.on('request', count);
+    try {
+      await tab.suggestionChoice(tab.unlinkedSuggestionRows).check();
+      await expect(tab.saveReleaseButton).toBeEnabled({ timeout: 30000 });
+    } finally {
+      tab.page.off('request', count);
+    }
+    return reads;
+  }
+
+  // No suggested release is picked yet: every row's choice is open and Save is off.
+  async expectNoReleasePicked() {
+    const tab = this.utilityProblematicFilesTab;
+    await expect(tab.releaseCandidateRows.getByRole('radio', { checked: true })).toHaveCount(0);
+    await expect(tab.releasePickLines).toHaveCount(0);
+    await expect(tab.saveReleaseButton).toBeDisabled();
+  }
+
+  // What saving the picked release would do: each line's words and links, one space apart.
+  async readReleasePickLines() {
+    const tab = this.utilityProblematicFilesTab;
+    const lines = [];
+    for (const line of await tab.releasePickLines.all()) {
+      lines.push(String((await tab.releasePickLineParts(line).allInnerTexts()).join(' ')).replace(/\s+/g, ' ').trim());
+    }
+    return lines;
+  }
+
+  // Saves the picked release with the details' own Save and waits until the app says it is saved.
+  async saveSuggestedRelease() {
+    const tab = this.utilityProblematicFilesTab;
+    await tab.saveReleaseButton.click();
+    await expect(tab.releaseSavedToast).toBeVisible({ timeout: 30000 });
+  }
+
   // All [count] suggested releases and their links stand inside the window, none cut off at a side.
   async expectReleaseCandidatesWhole(count) {
     const tab = this.utilityProblematicFilesTab;

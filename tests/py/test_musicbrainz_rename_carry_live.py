@@ -313,6 +313,37 @@ def _credit_the_songs(fixture):
 
 
 @pytest.mark.parametrize("choice", ["continue", "unlink"])
+def test_live_one_song_s_new_name_keeps_its_own_exception_or_unlinks_its_album(watcher_repair_inventory, choice):
+    """A song's name far from MusicBrainz's is answered for as its artist is, by the comparison after the save."""
+    fixture = watcher_repair_inventory
+    entries, _old_key = _seed_matched_album(fixture, "automatic")
+    _credit_the_songs(fixture)
+    [second] = [path for path in entries if "Tidewater" in path]
+
+    _complete(fixture, _prepared_intent(fixture, entries, [second], choice, title="Quiet Engines"))
+    assert _match_by_album(fixture) == {"Signal Atlas": ("automatic", RELEASE, 1)}, "the save leaves it to the comparison"
+    _compare(fixture)
+
+    if choice == "unlink":
+        assert _match_by_album(fixture) == {"Signal Atlas": (None, None, 0)}
+        return
+    assert ("Signal Atlas", "title", "Quiet Engines", "Tidewater", "confirmed_edit") in _exceptions(fixture)
+    assert [row for row in _exceptions(fixture) if row[1] == "artist"] == [], "only what the save set"
+
+
+def test_live_a_song_s_name_near_musicbrainz_s_adds_no_exception(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    entries, _old_key = _seed_matched_album(fixture, "automatic")
+    _credit_the_songs(fixture)
+    [second] = [path for path in entries if "Tidewater" in path]
+
+    _complete(fixture, _prepared_intent(fixture, entries, [second], "continue", title="Tidewaters"))
+    _compare(fixture)
+
+    assert [row for row in _exceptions(fixture) if row[1] == "title"] == []
+
+
+@pytest.mark.parametrize("choice", ["continue", "unlink"])
 def test_live_one_song_s_new_artist_keeps_its_own_exception_or_unlinks_its_album(watcher_repair_inventory, choice):
     """The album still holds the songs the save did not touch, and is the album that was edited all the same."""
     fixture = watcher_repair_inventory

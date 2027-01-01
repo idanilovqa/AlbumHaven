@@ -37,6 +37,8 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.listEmptyState = page.locator(this.listEmptyStateSelector).first();
     this.detailEmptyState = page.locator('#utility-problematic-detail .utility-empty-state').first();
     this.detailTitle = page.locator(this.detailTitleSelector).first();
+    this.detailAlert = page.locator(`${this.detailScrollerSelector} .on-page-alert`);
+    this.detailProblemList = page.locator(`${this.detailScrollerSelector} .utility-album-problem-list`);
     this.artistDetailSelector = '#utility-problematic-detail [data-musicbrainz-artist-problem]';
     this.detailScroller = page.locator(this.detailScrollerSelector).first();
     this.detailArtist = page.locator('#utility-problematic-detail .utility-detail-meta').first();
@@ -256,8 +258,30 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   releaseCandidateLinks(row) { return row.getByRole('link'); }
 
-  get pickMatchButton() {
-    return this.page.locator('#utility-problematic-detail').getByRole('button', { name: 'Pick a match in MusicBrainz Info', exact: true });
+  // Every label the opened album's details carry.
+  get detailAlertLabels() { return this.page.locator('#utility-problematic-detail .alert-label'); }
+
+  // The releases suggested for an album unlinked by hand, each with its choice.
+  get unlinkedSuggestionRows() {
+    return this.page.locator('#problematic-musicbrainz-unlinked-suggestions .compact-data-table-row');
+  }
+
+  suggestionChoice(row) { return row.getByRole('radio'); }
+
+  // The pick of a suggested release in the album's own details: what saving it would do, its Save and its toast.
+  get releasePickLines() {
+    return this.page.locator('#utility-problematic-detail .musicbrainz-info__result .musicbrainz-info__line');
+  }
+
+  releasePickLineParts(line) { return line.locator(':scope > *'); }
+
+  get saveReleaseButton() { return this.page.locator('#utility-problematic-detail [data-musicbrainz-save-release]'); }
+
+  get releaseSavedToast() { return this.page.locator('#toast-layer .toast').filter({ hasText: 'MusicBrainz Info saved.' }); }
+
+  // Any button here that names MusicBrainz Info: the pick is made in the details, so none opens the window.
+  get musicBrainzInfoButtons() {
+    return this.page.locator('#utility-problematic-detail').getByRole('button', { name: /MusicBrainz Info/ });
   }
 
   get musicBrainzAlbumLookupButton() {
@@ -368,6 +392,15 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   get detailScrollerSelector() {
     return '#utility-problematic-detail';
+  }
+
+  // What the details of an entry hold, for one read of them at a single moment.
+  get detailPartSelectors() {
+    return {
+      alert: '.on-page-alert', title: '.utility-detail-title', folder: '[data-problematic-detail-folder]',
+      labelRow: '.utility-album-problem-labels', label: '.utility-album-problem-labels .alert-label', button: 'button',
+      errorToast: '#toast-layer .toast.is-error',
+    };
   }
 
   get problematicTrackRowSelector() {

@@ -152,6 +152,14 @@ test('S2b: stored candidates are a stacked identity table under a sub-heading, a
   assert.match(html, new RegExp(`ui-external-link--icon-only" href="https://musicbrainz.org/release-group/${GROUP}"`));
 });
 
+test('an album whose chosen release moved nothing says where it stays', () => {
+  const { context } = loadContext();
+  const identity = { ...IDENTITY, decision_source: 'manual', stays_under: 'Rowan Vale' };
+  const shown = text(context.buildMusicBrainzAlbumInfoHtml(info({ identity, release: RELEASE_ROW }), RELEASE));
+  assert.match(shown, /This album stays under Rowan Vale\. Its chosen release is by Harbourline \(Swedish trio\)/);
+  assert.doesNotMatch(shown, /This album belongs to/);
+});
+
 const openedPage = (html) => html.match(/data-musicbrainz-info-action>.*?data-open-musicbrainz-url="([^"]*)"/s)[1];
 
 test('the field\'s link opens the page of what its ID is, and a bare ID of unknown kind opens none', () => {
@@ -214,6 +222,9 @@ test('a verified reference names what saving changes for this album', () => {
   assert.match(line({ case: 'belongs', previous: null }), /This album belongs to Harbourline$/);
   assert.match(line({ case: 'will_change', previous: { artist_mbid: PREVIOUS, name: 'Harbourline (UK)' } }),
     /This album will change ownership from Harbourline \(UK\) to Harbourline$/);
+  const stays = line({ case: 'stays', previous: { artist_mbid: PREVIOUS, name: 'Harbourline (UK)' } });
+  assert.match(stays, /Its songs differ, so this album stays where it is\. The release is by Harbourline$/);
+  assert.doesNotMatch(stays, /change ownership|will now belong/);
   const differs = text(context.buildMusicBrainzInfoVerifiedHtml({
     status: 'ok', entity: 'release', title: 'Harbour Lights', year: 1998, credits, release_group_mbid: GROUP,
     release_mbid: RELEASE, tracklist: { local_count: 7, remote_count: 9, agrees: false },
@@ -221,12 +232,23 @@ test('a verified reference names what saving changes for this album', () => {
   assert.match(differs, /This album has 7 tracks; the release lists 9/);
 });
 
-test('the window opens as a wide form', async () => {
-  const { context, dialogs } = loadContext({ responses: {
-    'GET /api/musicbrainz/albums/identity?album_key=k1': { status: 200, body: info() } } });
-  await context.openMusicBrainzAlbumInfo('k1');
-  assert.equal(dialogs[0].width, 'wide');
-  assert.equal(dialogs[0].mode, undefined, 'a form with Save, not a reading form');
+test('the window is a form of the regular width, and a wide one only for its table of candidates', async () => {
+  const candidate = { release_group_mbid: GROUP, title: 'Harbour Lights', year: 1998, title_agrees: true,
+    tracks_agree: 8, track_count: 8 };
+  const stored = { release_group_mbid: GROUP, release_mbid: RELEASE, title: 'Harbour Lights', year: 1998 };
+  for (const [body, width] of [
+    [info(), undefined],
+    [info({ release: stored }), undefined],
+    // A matched album lists no candidates, whatever is stored for it.
+    [info({ release: stored, suggestions: [candidate] }), undefined],
+    [info({ suggestions: [candidate] }), 'wide'],
+  ]) {
+    const { context, dialogs } = loadContext({ responses: {
+      'GET /api/musicbrainz/albums/identity?album_key=k1': { status: 200, body } } });
+    await context.openMusicBrainzAlbumInfo('k1');
+    assert.equal(dialogs[0].width, width);
+    assert.equal(dialogs[0].mode, undefined, 'a form with Save, not a reading form');
+  }
 });
 
 test('opening reads once into a phone-sheet dialog, and Cancel writes nothing', async () => {

@@ -146,13 +146,6 @@ async function handleUtilityBootstrapClick(event) {
   if (exceptionInput) toggleTagEditorExceptionMenu(exceptionInput);
   else if (!event.target.closest('[data-tag-editor-exception-anchor]')) closeTagEditorExceptionMenu();
 
-  const keepMissingAlbumButton = event.target.closest('#utility-modal [data-keep-missing-album="1"]');
-  if (keepMissingAlbumButton) {
-    event.preventDefault();
-    // A kept album leaves the list.
-    void keepMissingAlbum(getSelectedProblematicAlbum()).then((kept) => { if (kept) void loadProblematicFiles(true); });
-    return;
-  }
   const removeMissingAlbumButton = event.target.closest('#utility-modal [data-remove-missing-album="1"]');
   if (removeMissingAlbumButton) {
     event.preventDefault();
@@ -349,7 +342,8 @@ async function handleUtilityBootstrapClick(event) {
     state.utility.problemExclusionSelections = {};
     state.utility.separateReleaseSelections = {};
     const selectedAlbum = getSelectedProblematicAlbum();
-    if (selectedAlbum && !selectedAlbum.detail_loaded) {
+    // A gone entry's details are never asked for again: the list drops it at its next read.
+    if (selectedAlbum && !selectedAlbum.detail_loaded && !selectedAlbum.detail_gone) {
       selectedAlbum.detail_load_failed = false;
       void loadProblematicAlbumDetail(state.utility.selectedProblematicKey, true);
     }

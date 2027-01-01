@@ -85,11 +85,11 @@
     if (!theirs.trim() || mine === theirs) return { level: 'same', confirm: false };
     // Symbols alone have no letters to be near on.
     if (!plainLetters(mine) && !plainLetters(theirs)) {
-      return { level: 'panel', confirm: field !== 'title' };
+      return { level: 'panel', confirm: true };
     }
     if (field === 'album' || field === 'title') {
       const kind = titleKind(mine, theirs);
-      return { level: kind === 'near' ? 'hint' : 'panel', confirm: field === 'album' && kind === 'different' };
+      return { level: kind === 'near' ? 'hint' : 'panel', confirm: kind === 'different' };
     }
     const letters = artistLetters(mine, theirs);
     return {

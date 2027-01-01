@@ -64,6 +64,15 @@ _CHOICES = {
              %(account_id)s, now())""",
         f"""select 1 from library.local_album_musicbrainz_releases where {_BY_KEY}
             and decision_source = 'manual' and release_mbid = %(release_mbid)s"""),
+    "undo of the picked release": (
+        f"""insert into library.musicbrainz_release_choices (library_id, album_key, release_group_mbid, release_mbid,
+              chosen_by_account_id, chosen_at, before)
+            select library_id, album_key, release_group_mbid, release_mbid, decided_by_account_id, decided_at, '{{}}'
+            from library.local_album_musicbrainz_releases where {_BY_KEY} and decision_source = 'manual'""",
+        """select 1 from library.musicbrainz_release_choices choices
+           join library.local_album_musicbrainz_releases decided on decided.library_id = choices.library_id
+            and decided.album_key = choices.album_key and decided.decided_at = choices.chosen_at
+           where choices.library_id = %(library_id)s and choices.album_key = %(album_key)s"""),
     "release unlinked": (
         """insert into library.local_album_release_unlinks (library_id, album_key, unlinked_release_group_mbid,
              unlinked_release_mbid, unlinked_by_account_id, unlinked_at)
@@ -154,7 +163,7 @@ _SEPARATE = """insert into library.separate_releases (library_id, release_key, m
 # Each kind of the list (emptied_album_choices.KINDS) with its choices above and the name Log History gives it.
 _NAMED = [
     ("holds_manual_artist", ["artist picked by hand", "who picked the artist"], "MusicBrainz artist"),
-    ("holds_manual_release", ["release picked by hand"], "MusicBrainz release"),
+    ("holds_manual_release", ["release picked by hand", "undo of the picked release"], "MusicBrainz release"),
     ("holds_release_unlink", ["release unlinked"], "MusicBrainz unlink"),
     ("holds_filing", [], "artist page"),
     ("holds_tag_exception", ["tag exception on the album"], "tag exception"),
@@ -172,8 +181,8 @@ _NAMED = [
 ]
 # An album holds one front cover, and an unlinked one has no release: two sets hold every kind between them.
 _SECOND_SET = {"release unlinked", "cover from the folder"}
-_NOT_WITH_SECOND_SET = {"release picked by hand", "artist picked by hand", "who picked the artist",
-                        "cover from the web"}
+_NOT_WITH_SECOND_SET = {"release picked by hand", "undo of the picked release", "artist picked by hand",
+                        "who picked the artist", "cover from the web"}
 SETS = {"matched": [kind for kind in _CHOICES if kind not in _SECOND_SET],
         "unlinked": [kind for kind in _CHOICES if kind not in _NOT_WITH_SECOND_SET]}
 sets = pytest.mark.parametrize("held", sorted(SETS))
@@ -349,6 +358,59 @@ def test_live_every_choice_goes_along_when_the_album_becomes_a_separate_release(
                 "select release_key from library.separate_releases").fetchall()] == [album["album_key"]]
 
 
+def test_live_a_picked_release_is_undone_on_the_album_its_songs_moved_to(
+        watcher_repair_inventory, monkeypatch):  # noqa: F811
+    """The choice, the move of its record and the Undo each run as the app's own database role, not as the one that
+    owns the table."""
+    from datetime import datetime, timezone
+
+    from music_app.services import empty_local_album_retirement as retirement
+    from music_app.services.musicbrainz_album_filing import album_owners
+    from music_app.services.musicbrainz_album_info_postgres import _LOCK_SQL, _REVISION_SQL
+    from music_app.services.musicbrainz_release_choice import record_choice, undo_choice
+
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    fixture.seed(*songs)
+    album = _album_of(fixture, songs[0]["path"])
+    _store(fixture, album, ["MusicBrainz lacks it"])
+    role = """select current_user as name, pg_has_role(current_user, relowner, 'member') as owns_the_table
+              from pg_class where oid = 'library.musicbrainz_release_choices'::regclass"""
+    moved_by, carry = [], retirement.carry_choices
+
+    def carried(connection, emptied):
+        moved_by.append(connection.execute(role).fetchone())
+        carry(connection, emptied)
+
+    monkeypatch.setattr(retirement, "carry_choices", carried)
+    now = datetime.now(timezone.utc)
+    ids = "select id, album_key from library.musicbrainz_release_choices"
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        app_role = connection.execute(role).fetchone()
+        assert app_role["owns_the_table"] is False
+        # The album and its state as the save reads them.
+        locked = connection.execute(_LOCK_SQL, {**album, "actor_account_id": album["account_id"]}).fetchone()
+        record_choice(connection, locked, state=connection.execute(_REVISION_SQL, locked).fetchone(),
+                      owners=album_owners(connection, locked["album_id"]),
+                      release_group_mbid=GROUP_MBID, release_mbid=RELEASE_MBID, title="Quiet Harbour", year=2025,
+                      actor_account_id=album["account_id"], now=now)
+        connection.execute(f"delete from library.musicbrainz_contribution_flags where {_BY_KEY}", album)
+        connection.execute(_CHOICES["release picked by hand"][0], album)
+        connection.execute(f"update library.local_album_musicbrainz_releases set decided_at = %(now)s where {_BY_KEY}",
+                           {**album, "now": now})
+        chosen = connection.execute(ids).fetchone()
+
+    fixture.seed(*_retagged(songs, TITLES["title"]))
+
+    successor = _album_of(fixture, songs[0]["path"])
+    assert successor["album_key"] != album["album_key"]
+    assert moved_by == [app_role]
+    with isolatedPostgres._connect(fixture.runtime_url) as connection:
+        assert connection.execute(ids).fetchall() == [{"id": chosen["id"], "album_key": successor["album_key"]}]
+        assert undo_choice(connection, chosen["id"], actor_account_id=album["account_id"], now=now) is None
+    assert _lost(fixture, successor, ["release picked by hand", "MusicBrainz lacks it"]) == ["release picked by hand"]
+
+
 def _own(fixture, held):
     """The songs' album with a set's choices, and beside it the album they are about to join, one song of its own."""
     songs, album, kinds = _with_choices(fixture, held)
@@ -437,7 +499,7 @@ def test_every_kind_of_the_list_is_tried_here():
 
 # What a new album does not get when the songs went to several: each is matched again by itself, and the tags took the
 # album apart.
-_ENDS_WITH_A_SPLIT = {"release picked by hand", "MusicBrainz lacks it", "kept together"}
+_ENDS_WITH_A_SPLIT = {"release picked by hand", "undo of the picked release", "MusicBrainz lacks it", "kept together"}
 # One of the new albums gets it: the one with the song, with the disc, or with the most songs.
 _OF_ONE_ALBUM = {"tag exception on a song", "folder named for a move", "disc rating", "another album is its version"}
 
@@ -625,6 +687,85 @@ def test_live_of_two_albums_that_join_one_the_choice_left_over_is_named(watcher_
         ["Cover dropped: the album its files joined has its own."], [])
 
 
+# The record a hand-picked release keeps for its Undo (musicbrainz_release_choice), as the save stores it.
+_UNDO_RECORD = f"""insert into library.musicbrainz_release_choices (library_id, album_key, release_group_mbid,
+      release_mbid, chosen_by_account_id, chosen_at, before)
+    select library_id, album_key, release_group_mbid, release_mbid, decided_by_account_id, decided_at, '{{}}'::jsonb
+    from library.local_album_musicbrainz_releases where {_BY_KEY} returning id"""
+
+
+@pytest.mark.parametrize("by", ["another program", "Edit Tags"])
+def test_live_a_release_picked_by_hand_can_still_be_undone_after_the_album_is_renamed(
+        watcher_repair_inventory, by):  # noqa: F811
+    from datetime import datetime, timezone
+
+    from music_app.services.musicbrainz_release_choice import undo_choice
+
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    fixture.seed(*songs)
+    album = _album_of(fixture, songs[0]["path"])
+    assert _store(fixture, album, ["release picked by hand"]) == ["release picked by hand"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        choice_id = connection.execute(_UNDO_RECORD, album).fetchone()["id"]
+
+    if by == "another program":
+        _watch(fixture, _retagged(songs, TITLES["title"]))
+    else:
+        fixture.adapter.persist_structural_tag_edit(
+            changed_paths={song["path"] for song in songs},
+            previous_file_entries={song["path"]: dict(song) for song in songs},
+            updated_file_entries={song["path"]: {**song, **TITLES["title"]} for song in songs},
+            changed_field_names={"album"}, rebuild_relation_projection=True)
+
+    renamed = _album_of(fixture, songs[0]["path"])
+    assert renamed["album_key"] != album["album_key"], "the songs are on another album"
+    assert _lost(fixture, renamed, ["release picked by hand"]) == []
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert [row["album_key"] for row in connection.execute(
+            "select album_key from library.musicbrainz_release_choices where id = %s", (choice_id,)).fetchall()] == [
+                renamed["album_key"]], "the entry in Log History names this record by its id"
+        refused = undo_choice(connection, choice_id, actor_account_id=album["account_id"],
+                              now=datetime.now(timezone.utc))
+        assert refused is None, "Undo is refused after the rename"
+    assert _lost(fixture, renamed, ["release picked by hand"]) == ["release picked by hand"], "the choice is undone"
+
+
+@pytest.mark.parametrize("by", ["another program", "Edit Tags"])
+def test_live_a_release_no_longer_picked_by_hand_takes_no_undo_record_to_the_renamed_album(
+        watcher_repair_inventory, by):  # noqa: F811
+    """The record of an earlier pick stays behind when the album's release is an automatic one again: the album
+    the songs go to is matched on its own and has nothing of a person's to undo."""
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    fixture.seed(*songs)
+    album = _album_of(fixture, songs[0]["path"])
+    assert _store(fixture, album, ["release picked by hand"]) == ["release picked by hand"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        choice_id = connection.execute(_UNDO_RECORD, album).fetchone()["id"]
+        connection.execute(
+            f"update library.local_album_musicbrainz_releases set decision_source = 'automatic' where {_BY_KEY}",
+            album)
+
+    if by == "another program":
+        _watch(fixture, _retagged(songs, TITLES["title"]))
+    else:
+        fixture.adapter.persist_structural_tag_edit(
+            changed_paths={song["path"] for song in songs},
+            previous_file_entries={song["path"]: dict(song) for song in songs},
+            updated_file_entries={song["path"]: {**song, **TITLES["title"]} for song in songs},
+            changed_field_names={"album"}, rebuild_relation_projection=True)
+
+    renamed = _album_of(fixture, songs[0]["path"])
+    assert renamed["album_key"] != album["album_key"], "the songs are on another album"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(
+            "select album_key from library.musicbrainz_release_choices where id = %s", (choice_id,)).fetchall() == []
+        assert connection.execute(
+            f"select decision_source from library.local_album_musicbrainz_releases where {_BY_KEY}"
+            " and decision_source = 'manual'", renamed).fetchall() == [], "no pick of a person's came along"
+
+
 @pytest.mark.parametrize("by", ["another program", "Edit Tags"])
 def test_live_a_separate_release_mark_left_with_the_old_name_is_named(watcher_repair_inventory, by):  # noqa: F811
     fixture = watcher_repair_inventory
@@ -738,7 +879,7 @@ def test_live_no_choice_is_gone_when_the_songs_come_back_as_new_files(watcher_re
 # An album of New Arrivals is removed by itself once its files are deleted, unless the user did something to it.
 @pytest.mark.parametrize("kind", [kind for kind in _CHOICES if kind not in {
     "cover from the web", "cover from the folder", "additional artwork",  # a picture never counts there
-    "who picked the artist"}])
+    "who picked the artist", "undo of the picked release"}])  # each only beside the choice it belongs to
 def test_live_a_new_arrivals_album_with_a_choice_stays_when_its_files_are_deleted(inventory, kind):  # noqa: F811
     song = _entry_in(inventory, "Owner/Quiet Harbour/01.flac", album="Quiet Harbour")
     inventory.seed(song)

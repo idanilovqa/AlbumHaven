@@ -305,7 +305,7 @@ def test_live_a_structural_save_commits_while_another_transaction_holds_a_librar
     _owner_drain_clears_marker(library, queued)
 
 
-# (b) The same for move-album, confirm-removal and keep-missing.
+# (b) The same for move-album and confirm-removal.
 
 def test_live_a_move_commits_while_another_transaction_holds_a_library_wide_marker(library, monkeypatch):
     fixture = library
@@ -355,20 +355,6 @@ def test_live_confirming_a_removal_commits_while_another_transaction_holds_a_lib
     assert result["removed_album_key"] == album_key
     assert not _rows(library, "select 1 from library.local_albums where album_key = %s", (album_key,))
     assert _markers(library) == 1, "The removal's own transaction drained marker 0."
-    _owner_drain_clears_marker(library, queued)
-
-
-# A guard, not a red: keeping a missing album never reached the publication gate, so it already
-# commits at 5ffbaba62. (b)'s reds are the move and the confirmed removal above.
-def test_live_keeping_a_missing_album_commits_while_another_transaction_holds_a_library_wide_marker(library, monkeypatch):
-    from music_app.services.missing_album_removal_postgres import PostgresMissingAlbumRemovalService
-
-    album_key = _missing_album(library)
-    queued = _hold_library_wide_marker(library, monkeypatch)
-
-    PostgresMissingAlbumRemovalService(library.config, connect=isolatedPostgres._connect).keep_missing(album_key)
-
-    assert _markers(library) == 1, "Keeping the album drained marker 0 in its own transaction."
     _owner_drain_clears_marker(library, queued)
 
 
@@ -464,18 +450,23 @@ def _assert_reads_do_not_grow_with_the_library(name, grown, unchanged=None):
     A save meets the old row versions and the artists the saves before it left behind, so a later save reads more in
     a library of any size. The size's own part is what a save reads beyond the same-numbered save in the library
     that got no albums: a step that comes once is held to SIZE_GROWTH_ROWS there. That it is no growth is what the
-    second bound holds: from 4,001 to 6,001 albums the reads stay flat.
+    second bound holds: from 4,001 to 6,001 albums the reads stay flat, beyond what the same two saves differ by in
+    the library that got no albums (a blank-Album save reads the index entries its earlier cycles left, at any
+    size).
 
-    With statistics only the second bound applies."""
+    With statistics only the second bound applies, on the grown library alone."""
     print(f"{name}, (statements, rows read, seconds, per table) at 2,001, 4,001 and 6,001 albums:", *grown)
     small, large, largest = grown
     assert small[0] == large[0] == largest[0], (
         f"The save's statements grew with the library: {small[0]}, {large[0]}, {largest[0]}.")
-    assert largest[1] - large[1] <= SIZE_GROWTH_ROWS, (
-        f"The save's rows read grew from 4,001 to 6,001 albums: {large} vs {largest}.")
+    if unchanged is not None:
+        print(f"{name}, the same saves with no albums added:", *unchanged)
+    left_behind = 0 if unchanged is None else unchanged[2][1] - unchanged[1][1]
+    assert largest[1] - large[1] - left_behind <= SIZE_GROWTH_ROWS, (
+        f"The save's rows read grew from 4,001 to 6,001 albums: {large} vs {largest}; "
+        f"{left_behind} more with no albums added.")
     if unchanged is None:
         return
-    print(f"{name}, the same saves with no albums added:", *unchanged)
     for number, (same, more) in enumerate(zip(unchanged, grown), start=1):
         assert more[0] == same[0], (
             f"Save {number} runs other statements in a larger library: {same[0]} vs {more[0]}.")

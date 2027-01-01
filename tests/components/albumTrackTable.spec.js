@@ -518,12 +518,12 @@ test('on a phone a Latin form stays on the title\'s line after its dot and the c
   await expect(credit).toHaveText('Aster Lane, feat. Mira Vale');
   await expect(credit).toHaveCSS('color', 'rgb(154, 169, 188)');
   await expect(credit).toHaveCSS('font-weight', '400');
-  // The featured artist: dimmed like the line, at its weight, told apart by an underline alone.
+  // The featured artist: dimmed like the line, at its weight, and not underlined at rest.
   const guest = credit.locator('.album-track-table__credit-guest');
   await expect(guest).toHaveText('Mira Vale');
   await expect(guest).toHaveCSS('color', 'rgb(154, 169, 188)');
   await expect(guest).toHaveCSS('font-weight', '400');
-  await expect(guest).toHaveCSS('text-decoration-line', 'underline');
+  await expect(guest).toHaveCSS('text-decoration-line', 'none');
   // The Latin form starts on the title's own line (it may wrap on, never start a line of its own); the credit
   // follows below it, all inside the row.
   const titleLine = await title.evaluate((node) => { const range = document.createRange(); range.setStart(node.firstChild, 0); range.setEnd(node.firstChild, node.firstChild.length); return range.getBoundingClientRect(); });

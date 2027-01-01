@@ -13,7 +13,7 @@ from pathlib import Path
 
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
 
-PINNED_VERSION = 19
+PINNED_VERSION = 21
 # 16: matches certain although a credit, a title, the speed or the track count differs (certainty_marker).
 # 17: the main discs of an edition are read from the release group's editions (edition_main_discs).
 # 18: lengths in place prove a release with a few off or under a near title; an edition an album opens with;
@@ -32,7 +32,12 @@ PINNED_VERSION = 19
 # Also 19: a decision the database refuses is left out of its job (musicbrainz_refused_data); it decides nothing else.
 # Also 19: an album whose job was not answered whole keeps its release group too (holds_match); no rule reads that.
 # Also 19: an album left undecided names the releases it was compared with (0975); a candidate decides nothing.
-PINNED_FINGERPRINT = "9bda8a734971841aa65a76f63e8dfb2d2f393dedb9f1e025780f35568894f7e5"
+# Also 19: a job's result says that it joined albums (decided_joins), so the worker applies the join at once.
+# Also 19: an artist credited with others on every matched album is settled by his own name; no release decision
+# reads that, and an artist still in review is looked at again when his albums next are.
+# 20: an album title with umlauts is also the one that spells them out; 0993 queues the undecided albums titled so.
+# 21: a later disc is a bonus disc by its songs only after discs holding the whole standard edition.
+PINNED_FINGERPRINT = "622a43e84fac83bf55285bdc2daff01ab07b8a29b48a67b74552792da656bfa5"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

@@ -25,7 +25,10 @@ def _state_of(key: str) -> str | None:
     """The section the states' totals count the key under, as library.loose_track_state tells it; None: nowhere."""
     certain, decision, written, failed, left = key[0] == "c", key[1], key[2] == "w", key[3] == "f", key[4] == "l"
     if decision == "u" or written:
-        return None if left else states.UNDONE if decision == "u" else states.WRITTEN
+        if left:
+            return None
+        # Undone while it waited for approval, it stays under the waiting changes.
+        return states.WRITTEN if decision != "u" else states.UNDONE if certain or written else states.UNDONE_WAITED
     if decision == "a":
         state = ((states.FAILED_CHOSEN if failed else states.CHOSEN) if certain
                  else states.FAILED_APPROVED if failed else states.APPROVED)

@@ -161,7 +161,7 @@ class _Library:
             return _Result([])  # no finished save waits with an answer about its songs' artists, by their own index
         if "%(artist)s, %(title)s, %(key)s" in sql:
             return _Result([])  # whether an album stands after the page, by the groups' key
-        if sql.startswith("with") and "select picked_key, album_key from held" in sql:
+        if sql.startswith("with") and "picked_key" in sql and "from held" in sql:
             return _Result([])  # no album was renamed while its decision waited for it
         if "musicbrainz_correction_refresh_marks" in sql:
             if sql.startswith("select"):
@@ -195,7 +195,7 @@ class _Library:
             "release_title": "Album 1", "artist_name": None, "year": 1999, "cover_path": None, "sort_title": "album 1",
             "page_key": "album-1", "page_title": "album 1",
             "signature": "new", "stored_signature": "old", "release_mbid": None, "rows": [], "kind": (params.get("kinds") or ["case"])[0],
-            "albums": 1, "total": 1, "decided": 1, "album_keys": ["album-1"], "auto_submit_bulks": False, "section": "applied", "grouping": "case",
+            "albums": 1, "total": 1, "decided": 1, "decided_changes": 1, "album_keys": ["album-1"], "auto_submit_bulks": False, "section": "applied", "grouping": "case",
             "leaves_at": "infinity", "origin": "rows",
             "changed_at": None, "kept": True, "before_through": False,
             "folder_year": 1999, "folder_artist": None, "folder_album": "Album 1", "folder_edition": None, "titles": None,

@@ -365,11 +365,6 @@
   #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-actions { grid-column: 3; grid-row: 1; align-self: start; justify-self: end; flex-direction: column; }
   #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-identity { grid-column: 1 / -1; grid-row: 2; text-align: center; }
   #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-overview > .album-details-genres { grid-column: 1 / -1; grid-row: 3; justify-self: center; margin-top: 0; }
-  /* The edition starts a line of its own under a one-line title. Under a wrapped title it follows on the last line
-     where all of it fits: it wraps as one box, and only a first line's space pushes it down. */
-  #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-identity .album-details-header__primary::first-line { word-spacing: 100vw; }
-  #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-identity .album-details-header__primary > .album-details-header__name { word-spacing: 0; }
-  #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-identity .album-details-header__primary > .album-details-header__edition { display: inline-block; max-width: 100%; word-spacing: 0; }
   /* The title row is a flex row for its quality alert; it centers under the cover with the line above it. */
   #track-modal.is-mobile-page[data-mobile-album-layout="editorial_canvas"] .mobile-album-identity .album-details-header__primary-row { justify-content: center; }
   .is-mobile-page .appearance-album-layout-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
@@ -652,8 +647,13 @@
      offset of its own, or the text jumps from screen to screen (phoneHeaderTitlePosition.spec.js reads them all). */
   [data-gallery-bar-layout="mobile-primary"] {
     --gallery-bar-title-line: 22px;
+    /* How far the second line starts below the title line's row, for every header: at 0 a label on the title line
+       (a country) and one on the second line (a genre) have room between them. No page sets its own. */
+    --gallery-bar-second-line-offset: 0px;
     display: grid;
-    grid-template-rows: minmax(var(--gallery-bar-title-line), auto) minmax(16px, auto);
+    /* The second row is as tall as a second line (20px) from where it starts, also in a header without one: every
+       header ends at the same height. */
+    grid-template-rows: minmax(var(--gallery-bar-title-line), auto) minmax(calc(20px + var(--gallery-bar-second-line-offset)), auto);
     grid-template-columns: [menu] auto [back] auto [art] auto [text] minmax(0, 1fr) [actions] auto [end];
     align-items: start; gap: 2px 0; padding-bottom: 6px;
   }
@@ -682,7 +682,7 @@
   .family-artist-header > .gallery-info-button { margin-inline-start: -8px; }
   /* Owner (MOBILE-SETTINGS-HEADER 2): the subtext sits right under the title, as on the Gallery header. */
   [data-gallery-bar-layout="mobile-primary"] .gallery-bar__summary {
-    grid-column: text; grid-row: 2; align-self: start; min-width: 0; margin: -4px 0 0; line-height: 14px;
+    grid-column: text; grid-row: 2; align-self: start; min-width: 0; margin: var(--gallery-bar-second-line-offset) 0 0; line-height: 14px;
   }
   [data-gallery-bar-layout="mobile-primary"] .gallery-bar__context > .album-details-cover-source-markers {
     grid-column: text / end; grid-row: 3;
@@ -710,7 +710,7 @@
     display: flex; grid-column: text / actions; grid-row: 2; align-items: center; flex-wrap: nowrap; gap: 6px; min-width: 0;
     margin-inline-end: 8px;
     min-height: 20px; align-self: start;
-    margin-top: -4px; color: var(--muted); font-size: 12px; line-height: 14px; white-space: nowrap; overflow: hidden;
+    margin-top: var(--gallery-bar-second-line-offset); color: var(--muted); font-size: 12px; line-height: 14px; white-space: nowrap; overflow: hidden;
   }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__artist-mobile-summary .gallery-bar__artist-genres { display: contents; }
   [data-gallery-bar-instance="gallery"][data-gallery-context-kind="artist"] .gallery-bar__summary { display: none; }
@@ -869,11 +869,10 @@
   }
   /* A long title ends in an ellipsis, which a flex title cannot draw. */
   .mobile-page-header[data-gallery-bar-layout="mobile-primary"] .gallery-bar__title { display: block; }
-  /* One line for a title and its edition: the title shortens first. */
-  .shell-main-surface:has(> #mobile-page-outlet[data-mobile-page-kind="album"]) > #mobile-page-header:not([data-album-identity-in-body="true"]) #mobile-page-title.has-edition,
+  /* One line for a list row's title and its edition: the title shortens first. */
   .album-card[data-gallery-display="list"] .gallery-card-info--edition .album-title-button [data-gallery-metadata-text] { display: flex; gap: .25em; max-width: 100%; animation: none; }
-  :is(#mobile-page-title > .album-details-header__name, .album-card[data-gallery-display="list"] .gallery-card__title-name) { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-  :is(#mobile-page-title > .album-details-header__edition, .album-card[data-gallery-display="list"] .gallery-card__edition) { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
+  .album-card[data-gallery-display="list"] .gallery-card__title-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .album-card[data-gallery-display="list"] .gallery-card__edition { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
 
   .album-card .gallery-card-info { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 6px; align-content: start; align-items: center; }
   .album-card .gallery-card-info > .album-title { grid-column: 1 / -1; grid-row: 1; margin: 0; min-width: 0; }

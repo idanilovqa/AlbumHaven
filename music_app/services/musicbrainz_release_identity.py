@@ -190,6 +190,10 @@ from music_app.services.tracklist_sections import (
 # songs, another title with an unsettled credit is no certain match; an album whose numbers start again pairs each file
 # with the disc that lists it; a group first released in the album's own year is compared with its siblings; and a song
 # without tags is read by its file's and folder's names. 0967 queues exactly the albums these can change.
+# 20: an album title with umlauts is also the one that spells them out ("oe" for "ö"). 0993 queues the undecided
+# albums titled either way.
+# 21: a later disc of the matched edition is a bonus disc by its songs only when the discs before it hold all of the
+# standard edition's songs (``edition_main_discs``).
 # tests/py/test_musicbrainz_matcher_version.py pins the rules to this version.
 # A bump adds its version here with what its sweep re-checks: "all" every automatic decision,
 # "uncertain" every one except a certain release whose tracks pair in the release's order, "parts" those without a
@@ -199,7 +203,7 @@ from music_app.services.tracklist_sections import (
 # A decision of a version before the last "all" one is always re-checked.
 RELEASE_MATCHER_SCOPES = {7: "all", 8: "uncertain", 9: "uncertain", 10: "uncertain", 11: "uncertain", 12: "all",
                           13: "all", 14: "uncertain", 15: "parts", 16: "uncertain", 17: "discs", 18: "uncertain",
-                          19: "named"}
+                          19: "named", 20: "named", 21: "discs"}
 RELEASE_MATCHER_VERSION = max(RELEASE_MATCHER_SCOPES)
 # The reason of a job that asks MusicBrainz nothing: the releases stored for its albums say whose they are (0967).
 CERTAIN_ALBUM_ARTIST = "certain_album_artist"
@@ -3045,12 +3049,11 @@ def edition_main_discs(editions: list[dict[str, object]] | None, matched: dict[s
                        local_count: int) -> dict[str, object] | None:
     """How many discs of the matched edition are the main album, from the release group's editions (their media
     with each track's title and recording). The standard edition is the earliest official one of those with the
-    fewest discs. A later disc goes on with the album when it adds songs of the standard edition that no disc
-    before it holds: two, or one that is half of the disc. Any other later disc is a bonus disc
-    ("standard_edition_songs": songs the album lacks, or its songs again as other takes), as is one MusicBrainz
-    titles so ("medium_titles"). The main album ends at the last disc going on with it, every disc of an edition
-    that spreads the album's songs over its discs ("extended_edition"). An edition holding under half of the
-    standard edition's songs lists the album as other tracks: only a titled disc is told apart. None: the edition
+    fewest discs. A later disc goes on with the album while the discs before it lack a song of the standard
+    edition. A disc after all of those songs is a bonus disc ("standard_edition_songs": songs the album lacks, or
+    its songs again as other takes), as is one MusicBrainz titles so ("medium_titles"). The main album ends at the
+    last disc going on with it, every disc of an edition that never holds the standard edition whole
+    ("extended_edition": the album spread over its discs, or cut into other tracks). None: the edition
     is not listed with as many discs as the local album, or is itself one of the fewest discs (the other evidence
     counts it)."""
     listed = [edition for edition in editions or [] if edition.get("media")]
@@ -3070,14 +3073,11 @@ def edition_main_discs(editions: list[dict[str, object]] | None, matched: dict[s
               for medium in (matched or {}).get("media") or []}
     holds = [{number for number, song in enumerate(songs)
               if any(_standard_song(track, song) for track in medium.get("tracks") or [])} for medium in own["media"]]
-    recut = 2 * len(set().union(*holds)) < len(songs)
     held: set[int] = set()
     main, reasons = 1, {}
     for index, (medium, here) in enumerate(zip(own["media"], holds), start=1):
-        added = len(here - held)
-        goes_on = recut or added >= 2 or (added and 2 * added >= len(medium.get("tracks") or []))
         reason = None if index == 1 else "medium_titles" if titled.get(medium.get("position")) \
-            else None if goes_on else "standard_edition_songs"
+            else None if len(held) < len(songs) else "standard_edition_songs"
         if reason is None:
             main = index
         reasons[index] = reason

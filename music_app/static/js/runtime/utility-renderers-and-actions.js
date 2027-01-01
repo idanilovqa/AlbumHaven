@@ -33,6 +33,13 @@ function syncProblematicFilesVirtualWindow() {
   problematicFilesVirtualList?.sync?.();
 }
 
+// Settings opens again: its list may have changed, or the window its size, while it was closed. The rows of where it
+// stands now are mounted before it is painted.
+function placeUtilityListsOnOpening() {
+  if (state.utility.activeTab === 'problematic-files') problematicFilesVirtualList?.moved?.();
+  else if (state.utility.activeTab === 'edits-queue' && typeof moveEditsQueueLists === 'function') moveEditsQueueLists();
+}
+
 function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
   const els = getUtilityModalElements();
   if (!els.overlay || !els.list || !els.detail || !els.count) return;
@@ -305,6 +312,12 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     return;
   }
   if (selectedAlbum?.detail_load_failed) {
+    // A gone entry is a failed load whose cause is known; it is read here alone, so a render of a loaded entry
+    // reads no more of its album than before.
+    if (selectedAlbum.detail_gone) {
+      showProblematicDetail(els.detail, selectedAlbum.key, buildProblematicGoneDetail(selectedAlbum));
+      return;
+    }
     els.detail.innerHTML = buildOnPageAlertHtml({ severity: 'error', title: 'Album details unavailable', message: 'Unable to load the selected problematic album.' });
     return;
   }
@@ -1128,6 +1141,8 @@ function renderUtilityModalShell(options) {
   if (utilityPageFooter && utilityPageFooter.tab !== activeTab) unmountUtilityPageFooter();
   els.overlay?.setAttribute('data-active-tab', activeTab);
   els.overlay?.removeAttribute?.('data-utility-tab-pending');
+  // Settings opened with its body hidden: the focus waited on the window and goes on to the part that scrolls.
+  if (typeof document !== 'undefined' && document.activeElement?.classList?.contains?.('utility-modal-dialog')) focusWindow(els.overlay);
   // The box shows the selected tab's own query at once, before its content loads.
   showUtilitySearchBoxForTab(els.search, activeTab);
   if (activeTab === 'problematic-files' && typeof renderedProblematicViewKey === 'function') {

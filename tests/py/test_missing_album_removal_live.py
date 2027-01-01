@@ -152,16 +152,12 @@ def _forget_scan_source(fixture, album):
             (album["id"],))
 
 
-def test_live_keep_takes_a_missing_album_off_the_list_until_its_files_change(watcher_repair_inventory):
-    from music_app.services.missing_album_removal_postgres import PostgresMissingAlbumRemovalService
-
+def test_live_a_missing_album_stays_listed_and_a_stored_keep_hides_nothing(watcher_repair_inventory):
     fixture = watcher_repair_inventory
     deleted, kept = _album(fixture, "Signal Fires", "Signal Fires"), _album(fixture, "Harbour Lights", "Harbour Lights")
     fixture.seed(*deleted, *kept)
     album = _album_row(fixture, "Signal Fires")
     folder = Path(deleted[0]["path"]).parent
-    backup = folder.with_name("backup-signal-fires")
-    shutil.copytree(folder, backup)
 
     def settled():
         _finish_live_reconciliation(fixture.config)
@@ -195,22 +191,12 @@ def test_live_keep_takes_a_missing_album_off_the_list_until_its_files_change(wat
     reason("deleted")
     assert settled() == ["Files missing"]
 
-    PostgresMissingAlbumRemovalService(fixture.config).keep_missing(album["album_key"])
-    assert settled() is None, "a kept album is not listed, by no tag at all"
-    assert _album_row(fixture, "Signal Fires") is not None, "and it stays in the library"
-    _full_scan(fixture, folder, kept)
-    assert settled() is None, "a scan that finds nothing new leaves it kept"
-
-    reason("unreachable")
-    assert settled() is None
-    reason("deleted")
-    assert settled() is None, "the drive is back and the files are missing as they were"
-
-    # The files came back and went again: a new loss, which the earlier Keep did not answer.
-    shutil.copytree(backup, folder)
-    _full_scan(fixture, folder, [*deleted, *kept])
-    assert _file_states(fixture, album["id"]) == [(False, None), (False, None)]
-    lose_files()
+    # "Keep" of an earlier build stored this mark; it stays in the row and takes nothing off the list.
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute("""update library.local_albums set metadata = metadata || jsonb_build_object(
+                                'missing_kept_at', now()::text, 'missing_kept_reason', 'deleted') where id = %s""",
+                           (album["id"],))
+        connection.execute("select library.mark_problematic_album_dirty(%s, %s)", (album["library_id"], album["id"]))
     assert settled() == ["Files missing"]
 
 

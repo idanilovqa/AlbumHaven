@@ -10,6 +10,9 @@ const editsQueueFilterOn = () => editsQueue.filter.states.length > 0 || editsQue
 const editsQueueNarrowed = () => Boolean(editsQueue.query) || editsQueueFilterOn();
 // What the listed changes are asked with: an answer to anything else is not shown.
 const editsQueueAskedWith = () => JSON.stringify([editsQueue.query, editsQueue.filter.states, editsQueue.filter.kinds]);
+// A kind's name wherever it is shown; one that has none yet still reads as words, never as its key.
+const musicBrainzCorrectionKindName = (kind) => MUSICBRAINZ_CORRECTION_KINDS[kind]
+  || String(kind).replace(/_/g, ' ').replace(/^./, (letter) => letter.toUpperCase());
 const editsQueueShowsToBeWritten = () => editsQueue.filter.states.join() === 'to_write' && !editsQueue.filter.kinds.length;
 
 // The filter as the server takes it: the stored states of the choices, those of them listed also after they left the
@@ -68,8 +71,7 @@ function editsQueueFilterCounts() {
     const held = new Set(picked.flatMap((choice) => choice.states));
     const left = new Set(picked.flatMap((choice) => choice.left));
     return (editsQueue.filterCounts || []).reduce((sum, row) => (
-      // A change undone while it waited left the queue: only "Undone" shows it.
-      (wanted.length && !wanted.includes(row.kind)) || (chosen.length ? !held.has(row.state) : row.state === 'state_undone_waited') ? sum
+      (wanted.length && !wanted.includes(row.kind)) || (chosen.length && !held.has(row.state)) ? sum
         : sum + row.rows + (left.has(row.state) ? row.left_rows : 0)), 0)
       + unsaved.filter((row) => editsQueueFilterTakesUnsaved(row, { states: chosen, kinds: wanted })).length;
   };
@@ -79,7 +81,9 @@ function editsQueueFilterCounts() {
     .filter((row) => row.rows || (row.left_rows && chosenLeft.has(row.state))).map((row) => row.kind),
     ...unsaved.map((row) => row.kind), ...kinds])];
   return { states: choices.filter(({ key }) => EDITS_QUEUE_CHOICES[key]).map(({ key }) => [key, EDITS_QUEUE_CHOICES[key], count([key], kinds)]),
-    kinds: listed.map((kind) => [kind, MUSICBRAINZ_CORRECTION_KINDS[kind] || kind, count(states, [kind])]) };
+    // The sections by name, in alphabetical order.
+    kinds: listed.map((kind) => [kind, musicBrainzCorrectionKindName(kind), count(states, [kind])])
+      .sort(([, name], [, other]) => name.localeCompare(other, 'en', { sensitivity: 'base' })) };
 }
 
 function editsQueueFilterParts() {
@@ -187,53 +191,6 @@ function pickEditsQueueFilter(name, value) {
     [name]: chosen.includes(value) ? chosen.filter((entry) => entry !== value) : [...chosen, value] });
 }
 
-// Clear filter: of "Selected" alone, the queue is as it was and stays selected.
-function clearEditsQueueFilter() {
-  editsQueue.onlySelected = false;
-  if (editsQueueFilterOn()) return setEditsQueueFilter({});
-  mergeEditsQueueKinds();
-  renderUtilityEditsQueue();
-  renderEditsQueueFilter();
-  return null;
-}
-
-// What the filter shows, over the list, with its end.
-function buildEditsQueueFilteredHtml() {
-  if (!editsQueueFilterOn() && !editsQueue.onlySelected) return '';
-  const { states, kinds } = editsQueue.filter;
-  const names = [...(editsQueue.onlySelected ? ['Selected'] : []), ...states.map((key) => EDITS_QUEUE_CHOICES[key]),
-    ...(kinds.length > 2 ? [`${kinds.length} sections`] : kinds.map((kind) => MUSICBRAINZ_CORRECTION_KINDS[kind] || kind))];
-  const count = editsQueue.onlySelected ? editsQueueSelectedCount() : (editsQueue.kinds || []).reduce((sum, group) => sum + group.rows, 0);
-  const unsaved = states.includes('to_write') && !editsQueue.onlySelected
-    ? editsQueueDeviceRows().length : 0;
-  return `<div data-edits-queue-filtered>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true, className: 'on-page-alert--compact',
-    title: names.join(' \u00b7 '), message: `${count.toLocaleString('en-US')} change${count === 1 ? '' : 's'}.${unsaved
-      ? ` ${unsaved === 1 ? '1 is an Edit Tags change' : `${unsaved} are Edit Tags changes`} not saved yet and kept on this device: Write to files sends ${unsaved === 1 ? 'it' : 'them'} again.` : ''}`,
-    actionsPlacement: 'inline', actionsHtml: ButtonComponent.renderButton({ label: 'Clear filter', size: 'small',
-      attributes: { 'data-edits-queue-filter-clear': '1' } }) })}</div>`;
-}
-
-// Beside Write to files: the queue shows only what it would write, and all of it again.
-function buildEditsQueueToBeWrittenHtml() {
-  const on = editsQueueShowsToBeWritten();
-  const label = on ? 'Show all changes' : 'Show only the changes to be written';
-  return ButtonComponent.renderActionButton({ ariaLabel: label, title: label, icon: on ? 'close' : 'filter', size: 'small', presentation: 'bare',
-    disabled: !editsQueue.statesReady, attributes: { 'data-edits-queue-to-be-written': '1' } });
-}
-
-// Kept as one node, as the search box is: a draw of the queue puts it back, and only another state of it is built.
-const editsQueueToBeWritten = { html: '', node: null };
-
-function updateEditsQueueToBeWritten() {
-  const html = buildEditsQueueToBeWrittenHtml();
-  if (html !== editsQueueToBeWritten.html) {
-    const node = editsQueueElement(html);
-    editsQueueToBeWritten.node?.replaceWith(node);
-    Object.assign(editsQueueToBeWritten, { html, node });
-  }
-  return editsQueueToBeWritten.node;
-}
-
 function handleEditsQueueFilterKeydown(event) {
   const { button, menu } = editsQueueFilterParts();
   if (state.utility.activeTab !== 'edits-queue' || !menu || !(button.contains(event.target) || menu.contains(event.target))) return false;
@@ -254,8 +211,4 @@ const EDITS_QUEUE_FILTER_ACTIONS = [
   ['[data-edits-queue-filter-toggle]', () => { if (!closeEditsQueueFilter()) void openEditsQueueFilter(); }],
   ['[data-edits-queue-filter-state]', (node) => { if (!node.disabled) void pickEditsQueueFilter('states', node.getAttribute('data-edits-queue-filter-state')); }],
   ['[data-edits-queue-filter-kind]', (node) => { void pickEditsQueueFilter('kinds', node.getAttribute('data-edits-queue-filter-kind')); }],
-  ['[data-edits-queue-filter-clear]', () => { void clearEditsQueueFilter(); }],
-  ['[data-edits-queue-to-be-written]', (node) => {
-    if (!node.disabled) void setEditsQueueFilter(editsQueueShowsToBeWritten() ? {} : { states: ['to_write'] });
-  }],
 ];

@@ -302,22 +302,40 @@
     markScrollHost();
     const scrollListenerOptions = { passive: true, capture: !scrollsItself };
     let forcedOffset = null;
-    const getStride = () => (
-      horizontal ? Math.min(240, Math.max(1, Number(list.clientWidth) * 0.78)) + 8 : rowStride
-    );
+    // Where the list stands, read for all lists drawn together before any of them mounts a row (see renderTogether).
+    let knownPlace = null;
+    // Where the list last stood while it was drawn.
+    let seenPlace = null;
+    // A strip's stride follows its width, which is 0 while it is not drawn: then it keeps the last one, as its place.
+    let stripStride = 9;
+    const getStride = () => {
+      if (!horizontal) return rowStride;
+      const width = Number(list.clientWidth);
+      if (width) stripStride = Math.min(240, Math.max(1, width * 0.78)) + 8;
+      return stripStride;
+    };
     // The list's scroll offset and visible extent along its axis. `reach`: how much of that extent the list mounts.
     // One a page scrolls mounts its whole first screen of rows until it lies a screen below what is seen, then less
     // of it, and past two screens only the overscan: the lists of a long page do not add up, and the rows of one
     // that comes near are there before it is seen.
     const readViewport = () => {
+      if (knownPlace) return knownPlace;
       if (forcedOffset !== null) return { offset: forcedOffset, viewport: Number(global.innerHeight) };
+      // Not drawn (its window is closed), a list has no place: read as the top of the screen, every list of the page
+      // would mount a whole screen of rows, to drop them one list after another when the window opens again, and one
+      // scrolled down would open without the rows it stands at. What opens the window calls `moved`. It is told by the
+      // sizes read here anyway: a list that is drawn is measured no more than before.
+      const known = (width, height, place) => {
+        if (!seenPlace || width !== 0 || height !== 0) seenPlace = place;
+        return seenPlace;
+      };
       if (scrollsItself) {
-        return horizontal
-          ? { offset: Number(list.scrollLeft), viewport: Number(list.clientWidth) }
-          : { offset: Number(list.scrollTop), viewport: Number(list.clientHeight) };
+        const width = Number(list.clientWidth), height = Number(list.clientHeight);
+        return known(width, height, horizontal ? { offset: Number(list.scrollLeft), viewport: width }
+          : { offset: Number(list.scrollTop), viewport: height });
       }
-      const { top } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
-      return { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) };
+      const { top, width, height } = list.getBoundingClientRect(), viewport = Number(global.innerHeight);
+      return known(width, height, { offset: Math.max(0, -top), viewport, reach: clamp(2 * viewport - top, 0, viewport) });
     };
     const mountedRange = ({ offset, viewport, reach = viewport }) => (
       calculateRange({ count: items.length, offset, viewport: reach, stride: getStride(), overscan }));
@@ -477,6 +495,8 @@
       for (const [key, value] of Object.entries(metadata)) {
         if (list.dataset[key] !== value) list.dataset[key] = value;
       }
+      // Drawn together with others: the render that follows for each reads the page again and does the rest.
+      if (knownPlace) return;
       if (remeasures > 0) {
         const settled = mountedRange(readViewport());
         if (settled.start !== range.start || settled.end !== range.end) {
@@ -536,6 +556,15 @@
     // they wait, so it does not move under the hand; and, where they push something below them (`pushes`), while the
     // list's end is on screen, so a heading never moves away from under the pointer. Then they are listed; at the page's
     // very end, by one more push down.
+    // Of `next`, the rows already listed, when every other row of it is one that waits: null when it brings a row
+    // that is neither, which is a change of the list and lists everything.
+    const listedWhileHeld = (next) => {
+      const listed = new Set(items.map((item) => String(item.key)));
+      const held = new Set(heldItems.map((item) => String(item.key)));
+      const others = next.filter((item) => !listed.has(String(item.key)));
+      return others.length && others.every((item) => held.has(String(item.key)))
+        ? next.filter((item) => listed.has(String(item.key))) : null;
+    };
     const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false, pushes = true } = {}) => {
       if (ahead && mustWait(pushes)) {
         heldItems = nextItems;
@@ -546,9 +575,12 @@
         schedule();
         return;
       }
-      heldItems = null;
+      // A render that only changes listed rows lets no waiting row in: those go on waiting, as they are now.
+      const listed = heldItems && Array.isArray(nextItems) && mustWait(heldPush) ? listedWhileHeld(nextItems) : null;
+      heldItems = listed ? nextItems : null;
+      if (listed) heldTexts = [String(nextSelectedKey || ''), String(nextFooter || '')];
       const previousSelectedKey = selectedKey;
-      const above = countRowsAbove(() => { items = Array.isArray(nextItems) ? nextItems : []; });
+      const above = countRowsAbove(() => { items = listed || (Array.isArray(nextItems) ? nextItems : []); });
       compareRows = Boolean(rowVersion);
       selectedKey = String(nextSelectedKey || '');
       footerText = String(nextFooter || '');
@@ -613,8 +645,35 @@
     // What stands above the list grew or shrank without a scroll: mount its window in the next frame, before its paint.
     const moved = () => schedule();
 
-    return { render, reveal, sync, moved, dispose };
+    // The steps of renderTogether. A list that scrolls itself, or in a page scrolled down, is drawn by its render alone.
+    const drawsAlone = () => scrollsItself || Boolean(scrolledDown(list));
+    const holdRoom = (nextItems) => {
+      items = nextItems;
+      list.replaceChildren(before, after);
+      spaceRows(0, items.length * getStride(), false);
+      spacerGeometry = `0:${items.length * getStride()}:false`;
+    };
+    const readPlace = () => { knownPlace = readViewport(); };
+    const mountAtPlace = () => {
+      renderPass(0, false);
+      knownPlace = null;
+    };
+
+    return { render, reveal, sync, moved, dispose, drawsAlone, holdRoom, readPlace, mountAtPlace };
   }
 
-  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, keepRowsPlace, readAheadExtent, visibleBottom };
+  // Draws several new lists that stand below one another in a page, each given as { list, items }. One after another,
+  // every list would read its place after the one above it was filled, so the page would be laid out for each. Here all
+  // take their full height first, then all read their places, then all mount their rows; the render that ends it reads
+  // the page once more and corrects a list whose rows were not as tall as its room.
+  function renderTogether(draws) {
+    if (draws.length > 1 && !draws.some(({ list }) => list.drawsAlone())) {
+      draws.forEach(({ list, items }) => list.holdRoom(items));
+      draws.forEach(({ list }) => list.readPlace());
+      draws.forEach(({ list }) => list.mountAtPlace());
+    }
+    draws.forEach(({ list, items }) => list.render(items, ''));
+  }
+
+  global.ProblematicFilesVirtualList = { afterBarReleased, barHeld, calculateRange, create, keepPlaceBelow, keepRoomBelow, keepRowsPlace, readAheadExtent, renderTogether, visibleBottom };
 }(window));

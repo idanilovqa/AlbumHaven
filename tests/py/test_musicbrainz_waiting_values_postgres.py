@@ -337,6 +337,30 @@ def test_changes_stored_with_letters_of_another_script_are_compared_once_and_no_
     assert repository.refresh(observed_at=NOW) == 0, "once per library"
 
 
+def test_albums_titled_in_another_script_with_a_latin_release_title_are_compared_once_and_no_others(monkeypatch):
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    runs = "library.musicbrainz_correction_refresh_runs"
+    with isolatedPostgres._connect(setup_url) as connection:
+        # As stored under older rules: the tag is in Cyrillic letters, and nothing was proposed for it.
+        connection.execute("update library.local_albums set title = '\u0412\u0451\u0441\u043b\u0430'"
+                           " where album_key = 'rel-harbor'")
+        connection.execute("update library.local_album_musicbrainz_corrections set signature = 'older rules'")
+        connection.execute("delete from library.musicbrainz_correction_refresh_marks")
+        connection.execute(f"delete from {runs} where reason = %s", (rules.OTHER_SCRIPT_TITLES_REASON,))
+
+    assert repository.refresh(observed_at=NOW) == 1, "the album tagged so alone"
+
+    # Whatever the match's certainty makes of it, the title is never written by itself.
+    assert _own_fields(repository, "rel-harbor").get("album", ("review", "pending"))[0] == "review"
+    with isolatedPostgres._connect(setup_url) as connection:
+        [run] = connection.execute(f"select total_albums, checked_albums, completed_at from {runs} where reason = %s",
+                                   (rules.OTHER_SCRIPT_TITLES_REASON,)).fetchall()
+        assert run["completed_at"] is not None and run["checked_albums"] == run["total_albums"] == 1
+        assert rules.libraries_due(connection) is False
+    assert repository.refresh(observed_at=NOW) == 0, "once per library"
+
+
 def test_a_spoken_bit_is_shown_on_its_numbered_song_after_one_comparison_and_is_never_to_be_written(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     repository.refresh(observed_at=NOW)

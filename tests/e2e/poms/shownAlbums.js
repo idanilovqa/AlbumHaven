@@ -86,4 +86,58 @@ export class ShownAlbums {
   creditGuests(row) {
     return this.credit(row).locator('.album-track-table__credit-guest');
   }
+
+  /** What is drawn on and just under a credited name: its box, four pixels deeper, as a picture. */
+  async drawnName(name) {
+    const box = await name.boundingBox();
+    return this.page.screenshot({ clip: { x: box.x, y: box.y, width: box.width, height: box.height + 4 } });
+  }
+
+  /** What is drawn in the gap between a credited name's two words, as a picture two pixels wide, over every pixel
+   *  row its credit line touches and one more: the line's box ends inside its last row, where the underline is.
+   *  An underline crosses the gap, and nothing else is drawn there. */
+  async drawnWordGap(row, name) {
+    const line = await this.credit(row).boundingBox();
+    // parity-check: allow-read-only-measurement-evaluate -- read where the space between a name's two words is drawn
+    const gap = await name.evaluate((node) => {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+        const at = text.data.indexOf(' ');
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, at + 1);
+        const rect = range.getBoundingClientRect();
+        return rect.x + rect.width / 2;
+      }
+      return null;
+    });
+    const top = Math.floor(line.y);
+    return this.page.screenshot({ clip: { x: Math.round(gap) - 1, y: top, width: 2, height: Math.ceil(line.y + line.height) - top + 1 } });
+  }
+
+  /** What is drawn on a credited name's top or bottom edge: the two pixel rows of its box there, as a picture. */
+  async drawnEdge(name, edge) {
+    const box = await name.boundingBox();
+    const y = edge === 'top' ? Math.floor(box.y) : Math.ceil(box.y + box.height) - 2;
+    return this.page.screenshot({ clip: { x: box.x, y, width: box.width, height: 2 } });
+  }
+
+  /** Puts a finger on the middle of a credited name and keeps it there. Returns what takes the finger away as a
+   *  touch the page cancels, which presses nothing. */
+  async touchHold(name) {
+    const box = await name.boundingBox();
+    const session = await this.page.context().newCDPSession(this.page);
+    const point = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2), id: 0 };
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    return async () => {
+      await session.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+      await session.detach();
+    };
+  }
+
+  /** A credited name that opens its gallery. */
+  creditLink(row, name) {
+    return this.credit(row).getByRole('button', { name, exact: true });
+  }
 }

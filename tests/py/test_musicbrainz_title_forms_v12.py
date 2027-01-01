@@ -208,3 +208,13 @@ def test_a_title_written_beside_its_translation_is_either_title():
     assert same_track_title("The Pain of Ash", "Ash Agrysy = The Pain Of Ash") is False, "the same script: one title"
     assert same_track_title("Lantern Bay", "Фонарная бухта = Lantern Bay")
 
+
+def test_a_title_with_umlauts_is_also_the_one_that_spells_them_out_and_never_the_other_way_round():
+    from music_app.services.musicbrainz_evidence import title_agreement
+
+    assert title_agreement("Nebelhoerner ueber dem Faehrhafen", "Nebelhörner über dem Fährhafen") == "exact"
+    assert title_agreement("Nebelhörner über dem Fährhafen", "Nebelhoerner ueber dem Faehrhafen") == "exact"
+    assert title_agreement("Nebelhorner uber dem Fahrhafen", "Nebelhörner über dem Fährhafen") == "exact", "as before"
+    # "ue" in a word without an umlaut stays what it is.
+    assert title_agreement("Blue", "Blu") != "exact"
+    assert title_agreement("True Hue", "Tru Hu") != "exact"

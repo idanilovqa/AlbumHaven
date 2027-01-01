@@ -56,15 +56,16 @@ test('FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chose
     await expect(tab.kindRows(CHOSEN.kind)).toHaveCount(CHANGES);
     await expect(tab.kindGroups, 'no other kind is listed').toHaveCount(1);
     await expect(tab.stateBadges).toHaveText(badges('Applied'));
-    await expect(tab.filteredLine).toContainText(`Applied · ${CHOSEN.name}`);
-    await expect(tab.filteredLine).toContainText(`${CHANGES} changes.`);
+    await expect(tab.filterButton, 'the dot says a filter is on').toHaveAttribute('data-indicator', 'dot');
+    await expect(tab.filteredLine, 'no line over the list repeats the filter').toHaveCount(0);
+    await expect(tab.filterClearButton).toHaveCount(0);
   });
 
   await stepLogger.step('Flat lists the same changes under the filter', async () => {
     await utilityEditsQueueActions.switchView('Flat');
     await expect(tab.rows).toHaveCount(CHANGES, { timeout: 30000 });
     await expect(tab.stateBadges).toHaveText(badges('Applied'));
-    await expect(tab.filteredLine).toContainText(`Applied · ${CHOSEN.name}`);
+    await expect(tab.filterButton).toHaveAttribute('data-indicator', 'dot');
     await utilityEditsQueueActions.switchView('Grouped');
     await expect(tab.kindRows(CHOSEN.kind)).toHaveCount(CHANGES, { timeout: 30000 });
   });
@@ -86,12 +87,16 @@ test('FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chose
     await expect(tab.kindRows(CHOSEN.kind)).toHaveCount(CHANGES, { timeout: 30000 });
     await expect(tab.rows).toHaveCount(CHANGES);
     await expect(tab.stateBadges).toHaveText(badges('Undone'));
-    await expect(tab.filteredLine).toContainText(`Undone · ${CHOSEN.name}`);
+    await expect(tab.filterButton, 'the dot says a filter is on').toHaveAttribute('data-indicator', 'dot');
+    await expect(tab.filteredLine, 'no line over the list repeats the filter').toHaveCount(0);
   });
 
-  await stepLogger.step('Clear filter lists the whole queue again, and the other section kept its applied changes', async () => {
-    await tab.filterClearButton.click();
-    await expect(tab.filteredLine).toHaveCount(0);
+  await stepLogger.step('Picked again in the menu, the two options end the filter: the whole queue is listed, and the other section kept its applied changes', async () => {
+    await utilityEditsQueueActions.openFilter();
+    await utilityEditsQueueActions.pickFilter('Undone');
+    await utilityEditsQueueActions.pickFilter(CHOSEN.name);
+    await utilityEditsQueueActions.closeFilter();
+    await expect(tab.filterButton).toHaveAttribute('data-indicator', 'none');
     await expect(tab.kindGroups).toHaveCount(kindsListed, { timeout: 30000 });
     await tab.kindSummary(OTHER.kind).scrollIntoViewIfNeeded();
     await expect(tab.kindRows(OTHER.kind)).toHaveCount(CHANGES, { timeout: 30000 });
@@ -106,13 +111,13 @@ test('FTC-MBID-071 the Edits Queue filter lists exactly the changes of the chose
     await utilityEditsQueueActions.openFilter();
     await utilityEditsQueueActions.pickFilter('Undone');
     await utilityEditsQueueActions.closeFilter();
-    await expect(tab.filteredLine).toContainText('Undone');
+    await expect(tab.filterButton).toHaveAttribute('data-indicator', 'dot');
     await page.reload();
     await galleryActions.waitForGalleryReady();
     await settingsModalAppBarActions.openSettings();
     await utilityTabBarActions.openTab('edits-queue');
     await utilityEditsQueueActions.waitForFirstChanges();
-    await expect(tab.filteredLine).toHaveCount(0);
+    await expect(tab.filterButton).toHaveAttribute('data-indicator', 'none');
     await expect(tab.kindGroups).toHaveCount(kindsListed, { timeout: 30000 });
   });
 });

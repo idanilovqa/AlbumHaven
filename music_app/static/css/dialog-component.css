@@ -1,4 +1,7 @@
 /* Shared Dialog primitive (confirm and app-form dialogs). Consumers own only their stacking order. */
+/* A big window holds the focus itself when it opens: that is no control, so nothing shows it.
+   Found by marks of its own: a rule that asks for role or tabindex restyles every list row that is given one. */
+:root :is([data-window-focus], [data-window-dialog]):is(:focus, :focus-visible) { outline: none; }
 .confirm-modal {
   position: fixed;
   inset: 0;

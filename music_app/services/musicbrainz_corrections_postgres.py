@@ -23,9 +23,12 @@ from datetime import datetime, timezone
 from time import sleep
 from typing import Any
 
-from music_app.services import edits_queue_flat_order, edits_queue_states, foreground_requests, musicbrainz_rules_refresh
+from music_app.services import (
+    edits_queue_flat_order, edits_queue_states, foreground_requests, musicbrainz_history, musicbrainz_rules_refresh,
+)
 from music_app.services.artist_credit_parts import collapsed_release
 from music_app.services.discogs_album_matches_postgres import discogs_edition_sql
+from music_app.services.log_history_postgres import append_many
 from music_app.services.discogs_album_search import TRANSLATED_TITLES
 from music_app.services.discogs_correction_source import SOURCE as DISCOGS, discogs_pairing, discogs_remote
 from music_app.services.album_bonus_joins import joined_disc_titles_sql
@@ -126,7 +129,9 @@ _DECIDED_AS = DECISIONS | {"redo"}
 # the albums where such a change applied by itself).
 # 23: letters of another script in a Latin word are the ones they look like, and a symbol for a plain word waits
 # (musicbrainz_rules_refresh marks the albums with such a change, once per library).
-COMPARE_RULES_VERSION = 23
+# 24: an album certain by its songs whose title is tagged in another script is proposed its release's Latin title,
+# always waiting (musicbrainz_rules_refresh marks the albums tagged so, once per library).
+COMPARE_RULES_VERSION = 24
 
 # A row the library owner cleared from the Edits Queue (Clear applied), by its change: the clears' primary key. An Undo
 # from Log History takes its change's clear back (cleared_at '-infinity'), so the change is listed again. Read as a
@@ -581,12 +586,11 @@ _OTHER_DISCOGS_DISCS_LOCAL_SQL = "(" + " or ".join(
 # How the files of an album matched to one disc of that release pair with it, as its lookup stored it.
 _DISCOGS_PAIRING_SQL = discogs_edition_sql("albums", "track_pairing")
 _DISCOGS_QUALITY_SQL = discogs_edition_sql("albums", "match_quality")
-# Bonus tracks found on another edition (0437): each one's local place and that edition's title.
-_EDITION_TITLES_SQL = """(select json_agg(json_build_object('disc_number', nullif(tracks.disc_number, 0),
-                                              'track_number', tracks.track_number, 'proposed', placed ->> 'title'))
+# Bonus tracks found on another edition (0437): each one's file and that edition's title.
+_EDITION_TITLES_SQL = """(select json_agg(json_build_object('track_id', placed -> 'track_id',
+                                              'proposed', placed ->> 'title'))
             from library.local_album_musicbrainz_leftovers leftovers
             cross join lateral jsonb_array_elements(leftovers.edition_tracks) as edition(placed)
-            join library.local_tracks tracks on tracks.id = (placed ->> 'track_id')::bigint
             where leftovers.library_id = albums.library_id and leftovers.album_key = albums.album_key
               and leftovers.outcome = 'other_edition')"""
 # Each disc joined to the album (album_bonus_joins, applied) with its songs and what names it, by the joins' main album
@@ -836,16 +840,22 @@ _CLEAR_MARKS_SQL = """
 # changed while it waited: rows picked before are of the album under its new key.
 _HOLD_ALBUMS_SQL = _active_library_cte() + """
     , picked as materialized (
-      select id, album_key from library.local_albums
+      select id, album_key, library_id from library.local_albums
       where library_id = coalesce(%(library_id)s::bigint, (select library_id from active_library))
         and album_key = any(%(album_keys)s::text[])
     ), held as materialized (
-      select picked.album_key as picked_key, albums.album_key
+      select picked.album_key as picked_key, albums.album_key, picked.library_id, albums.title, albums.artist_id
       from picked join library.local_albums albums on albums.id = picked.id
       order by albums.id
       for key share of albums
     )
-    select picked_key, album_key from held where album_key <> picked_key;
+    -- Each held album with its library, which the statements that follow take instead of resolving it again; with
+    -- ``named`` also as Log History names it.
+    select held.picked_key, held.album_key, held.library_id, held.title, artists.name as artist_name
+    from held
+    left join lateral (
+      select name from library.local_artists where %(named)s::boolean and id = held.artist_id offset 0
+    ) artists on true;
 """
 _ALBUM_IDS_SQL = """
     select id from library.local_albums where library_id = %(library_id)s and album_key = any(%(album_keys)s::text[]);
@@ -1188,9 +1198,9 @@ _DISC_MISSING_SQL = "field = 'disc_number' and current_value in ('', '0')"
 # written), by kind; albums sent to review whole form their own review group. These are the given albums'
 # rows with section and group. A row has at most one decision (its primary key is _DECISION_MATCH),
 # so one join gives _STATE_SQL's state, with "approved" told apart from "applied".
-def _listed_sql(*, named: bool = False, states: bool = False) -> str:
+def _listed_sql(*, named: bool = False, states: bool = False, known: bool = False) -> str:
     """The statement's start; ``named``: each row carries its album's names (_NAMED_KEYS_CTE); ``states``: each its
-    stored state (0961), ``stored_state``, and with them the undone changes that had waited, which only a filter lists."""
+    stored state (0961), ``stored_state``; ``known``: the library may be given (_active_library_cte)."""
     names = ", keys.sort_title, keys.flat_artist, keys.flat_title" if named else ""
     summary = "select keys.review_whole where keys.correction_count is not null" if named else """
         select review_whole from library.local_album_musicbrainz_corrections
@@ -1199,7 +1209,7 @@ def _listed_sql(*, named: bool = False, states: bool = False) -> str:
     stored = f"""), listed as (
       select queued.*, {edits_queue_states.STATE_SQL} as stored_state from queued
     )""" if states else ")"
-    return _active_library_cte() + f"""
+    return _active_library_cte(known=known) + f"""
     , {_NAMED_KEYS_CTE if named else _KEYS_CTE}, rows as (
       select correction.*, stored.review_whole, coalesce(decision.decision = 'approved', false) as chosen,
              {_CLEARED_SQL} as cleared, decision.decided_at,
@@ -1229,14 +1239,16 @@ def _listed_sql(*, named: bool = False, states: bool = False) -> str:
                group by library_id, album_key, {_TITLE_ROW_SQL} having count(distinct (state, cleared)) > 1) end as joined
       from rows
     ), {"queued" if states else "listed"} as (
-      select case when state in ('pending', 'approved') then 'review' else 'applied' end as section,
+      -- An undone change stays where it was: one that waited for approval, under the waiting ones.
+      select case when state in ('pending', 'approved') or (state = 'undone' and mode = 'review') then 'review'
+                  else 'applied' end as section,
              case when state in ('pending', 'approved') and review_whole then '{WHOLE_ALBUM_GROUP}'
                   when joined then joined_kind
                   when kind = 'disc_split' and {_DISC_MISSING_SQL} then '{DISC_MISSING_GROUP}' else kind end as grouping,
              {_leaves_at_sql("correction.state", "correction.decided_at")} as leaves_at,
              correction.*
       from paired correction
-      where state in ('pending', 'approved', 'applied', 'written') or (state = 'undone'{"" if states else " and mode = 'auto'"})
+      where state in ('pending', 'approved', 'applied', 'written', 'undone')
       union all
       -- The finished splits and conversions: their rows left with the files they replaced, and nothing writes or
       -- undoes them again ('finished'). In the row's own columns, so this list follows them.
@@ -1259,7 +1271,7 @@ _WRITTEN_STATES_SQL = ", ".join(f"'{state}'" for state in edits_queue_states.WRI
 # written, so only a change adds to the totals; the groups a change touched are returned, for
 # _COMPACT_COUNTS_SQL. They are named from the albums' stored groups, read once by their key (held), so no
 # write hands its rows back.
-_STORE_GROUPS_SQL = _listed_sql(named=True, states=True) + f"""
+_STORE_GROUPS_SQL = _listed_sql(named=True, states=True, known=True) + f"""
     , desired as (
       -- A row cleared, or finished 7 days ago, leaves the queue's sections; Write to files (below) still writes it
       -- while it is applied. An album's rows leaving at different hours are groups of their own (0768): the last to
@@ -1272,7 +1284,6 @@ _STORE_GROUPS_SQL = _listed_sql(named=True, states=True) + f"""
                as album_count
       from listed
       where not listed.cleared and listed.leaves_at > %(now)s
-        and listed.stored_state <> '{edits_queue_states.UNDONE_WAITED}'
       group by listed.library_id, listed.album_key, listed.section, listed.grouping, listed.leaves_at, listed.sort_title, listed.flat_artist, listed.flat_title
       union all
       select listed.library_id, listed.album_key, '{WRITE_SECTION}', '{WRITE_GROUP}',
@@ -2186,7 +2197,19 @@ _CHOSEN_COLUMNS_SQL = """
              correction.track_number, correction.current_value, correction.proposed_value, correction.id, correction.mode,
              correction.song_track_id
 """
-_RECORD_DECISION_SQL = """
+# What a queue Undo or Redo of picked rows answers besides: each change it decided, for Log History. One row, as long
+# as the picked rows are many. The albums' names come with their hold (_HOLD_ALBUMS_SQL).
+_DECIDED_CHANGES_SQL = """
+    select count(*)::integer as decided, coalesce(array_agg(distinct decided.album_key), '{}'::text[]) as album_keys,
+           coalesce(jsonb_agg(jsonb_build_object(
+             'album_key', decided.album_key, 'field', decided.field, 'disc_number', decided.disc_number,
+             'track_number', decided.track_number, 'current_value', decided.current_value,
+             'proposed_value', decided.proposed_value)
+             order by decided.album_key, decided.disc_number, decided.track_number, decided.field), '[]'::jsonb) as changes
+    from DECIDED decided;
+"""
+_DECIDED_ROW_SQL = "library_id, album_key, field, disc_number, track_number, current_value, proposed_value"
+_RECORD_DECISION_CTE_SQL = """
     ), decided as (
       insert into library.local_album_musicbrainz_correction_decisions (
         library_id, album_key, field, disc_number, track_number, current_value, proposed_value, decision,
@@ -2206,9 +2229,12 @@ _RECORD_DECISION_SQL = """
                     file_mtime_ns = excluded.file_mtime_ns,
                     local_track_id = coalesce(excluded.local_track_id,
                                               local_album_musicbrainz_correction_decisions.local_track_id)
-      returning album_key
+      returning """ + _DECIDED_ROW_SQL + """
     )
-""" + _DECIDED_SQL
+"""
+_RECORD_DECISION_SQL = _RECORD_DECISION_CTE_SQL + _DECIDED_SQL
+# An Undo of picked rows: the same, answered with its changes.
+_RECORD_UNDO_SQL = _RECORD_DECISION_CTE_SQL + _DECIDED_CHANGES_SQL.replace("DECIDED", "decided")
 # Redo: an undone automatic change is automatic again, as before its Undo, so a library that only shows changes writes
 # no file by it; one that needed approval is approved. A split or a conversion waits again: it is approved from its own
 # dialog alone. Each is listed in the Edits Queue again, its days counted from now, also after it had left.
@@ -2232,7 +2258,7 @@ _REDO_SQL = f"""
       using chosen
       where (chosen.mode = 'auto' or chosen.field in ({_DIALOG_FIELDS_SQL}))
         and {_CHOSEN_KEY_SQL.format(table="decision")}
-      returning decision.album_key
+      returning {", ".join(f"decision.{column}" for column in _DECIDED_ROW_SQL.split(", "))}
     ), approved as (
       update library.local_album_musicbrainz_correction_decisions decision
       set decision = 'approved', decided_by_account_id = %(account_id)s, decided_at = %(now)s,
@@ -2241,11 +2267,11 @@ _REDO_SQL = f"""
       from chosen
       where chosen.mode <> 'auto' and not chosen.field in ({_DIALOG_FIELDS_SQL})
         and {_CHOSEN_KEY_SQL.format(table="decision")}
-      returning decision.album_key
+      returning {", ".join(f"decision.{column}" for column in _DECIDED_ROW_SQL.split(", "))}
+    ), redone as (
+      select * from decided union all select * from approved
     )
-    select count(*)::integer as decided, coalesce(array_agg(distinct album_key), '{{}}'::text[]) as album_keys
-    from (select album_key from decided union all select album_key from approved) redone;
-"""
+""" + _DECIDED_CHANGES_SQL.replace("DECIDED", "redone")
 # A redone bonus disc is no longer kept apart (_KEEP_BONUS_DISCS_APART_SQL): only the exception its Undo recorded goes.
 _JOIN_BONUS_DISCS_AGAIN_SQL = _active_library_cte() + """
     delete from library.local_album_tag_exceptions kept
@@ -2330,6 +2356,16 @@ _CLEAR_DECISION_SQL = """
 _QUEUE_STATE_SQL = f"""case when correction.mode = 'review' and exists (
       select 1 from library.local_album_musicbrainz_correction_decisions decision
       where {_DECISION_MATCH} and decision.decision = 'approved') then 'approved' else ({_STATE_SQL}) end"""
+# The same state where the row's one decision is joined as ``own_decision`` (its primary key is _DECISION_MATCH): one
+# read of the decision in place of the three above.
+_JOINED_QUEUE_STATE_SQL = f"""case
+        when correction.mode = 'review' and own_decision.decision = 'approved' then 'approved'
+        when {_WRITTEN_SQL} then 'written'
+        when own_decision.decision = 'approved' then 'applied'
+        when {KEPT_SQL} then 'kept'
+        when own_decision.decision in ('undone', 'skipped') then 'undone'
+        when correction.mode = 'auto' then 'applied'
+        else 'pending' end"""
 _DECIDED_AT_SQL = f"""(select decision.decided_at from library.local_album_musicbrainz_correction_decisions decision
         where {_DECISION_MATCH})"""
 # The rows the library owner picked, each named by its change, in one of the given states, and no other field of the
@@ -2353,7 +2389,7 @@ _KEEP_BONUS_DISCS_APART_SQL = """
         release_mbid = excluded.release_mbid, origin = excluded.origin,
         created_by_account_id = excluded.created_by_account_id, created_at = excluded.created_at;
 """
-_CHOSEN_ROWS_SQL = _active_library_cte() + f"""
+_CHOSEN_ROWS_SQL = _active_library_cte(known=True) + f"""
     , picked as (
       select * from jsonb_to_recordset(%(rows)s::jsonb) as picked(
         album_key text, field text, disc_number integer, track_number integer, current_value text,
@@ -2369,6 +2405,10 @@ _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
       where named.album_key = any(%(album_keys)s::text[])
     ), chosen as ({_CHOSEN_COLUMNS_SQL}
       from library.local_album_musicbrainz_correction_rows correction
+      left join lateral (
+        select decision.decision from library.local_album_musicbrainz_correction_decisions decision
+        where {_DECISION_MATCH} offset 0
+      ) own_decision on true
       -- A row of an album's track order decides the whole order: one proposal for the album.
       -- The picked albums' keys keep the read to their rows.
       where correction.album_key = any(%(album_keys)s::text[])
@@ -2378,7 +2418,7 @@ _CHOSEN_ROWS_SQL = _active_library_cte() + f"""
              -- A title never loses its edition alone: the two are approved and undone together.
              or (correction.field in ('album', 'edition') and (correction.library_id, correction.album_key) in (
                    select library_id, album_key from named where field in ('album', 'edition'))))
-        and ({_QUEUE_STATE_SQL}) = any(%(from_states)s::text[]) and {_MAY_BE_DECIDED_SQL}
+        and ({_JOINED_QUEUE_STATE_SQL}) = any(%(from_states)s::text[]) and {_MAY_BE_DECIDED_SQL}
         -- An album in one file is approved alone, from its Split dialog: never with other rows.
         and not (%(approving)s and correction.kind in ('{CUE_KIND}', '{SPLIT_KIND}', '{CONVERT_KIND}')
                  and jsonb_array_length(%(rows)s::jsonb) > 1)
@@ -2444,7 +2484,7 @@ _EDITION_READS_SQL = "".join(f"""
 # shows on every track at its place. An artist rename shows
 # on each track whose artist is still the old name, in any case, as approving it writes them. An album that shows an
 # edition whose placement is not known is marked to be read (0765). Returns the albums whose values changed.
-_SYNC_SQL = _active_library_cte() + f"""
+_SYNC_SQL = _active_library_cte(known=True) + f"""
     , {_KEYS_CTE}, scope as materialized (
       -- With the values stored now: only the albums and tracks (below) whose values change are met again.
       select albums.*, keys.library_id, keys.album_key
@@ -2902,17 +2942,17 @@ class MusicBrainzCorrectionsPostgresRepository:
         self._on_change = on_change
         self._may_write = config.get("SHARED_LIBRARY_BROWSE_ONLY") is not True
 
-    def _store_derived(self, connection: Any, album_keys: list[str]) -> tuple[str, ...]:
+    def _store_derived(self, connection: Any, album_keys: list[str], library_id: int | None = None) -> tuple[str, ...]:
         """Store the given albums' groups, totals and corrected values. Returns the albums whose
-        corrected values changed."""
-        recount_albums(connection, album_keys)
-        return self._store_shown(connection, album_keys)
+        corrected values changed. ``library_id``: the library, where the transaction has resolved it already."""
+        recount_albums(connection, album_keys, library_id)
+        return self._store_shown(connection, album_keys, library_id)
 
     @staticmethod
-    def _store_shown(connection: Any, album_keys: list[str]) -> tuple[str, ...]:
+    def _store_shown(connection: Any, album_keys: list[str], library_id: int | None = None) -> tuple[str, ...]:
         """Store the given albums' shown values. Returns the albums whose values changed."""
         return tuple(sorted(str(_row_mapping(row)["album_key"]) for row in connection.execute(
-            _SYNC_SQL, {"album_keys": album_keys}).fetchall()))
+            _SYNC_SQL, {"album_keys": album_keys, "library_id": library_id}).fetchall()))
 
     def _keep_up(self, connection: Any) -> None:
         """What is due beside the marked albums (_UPKEEP_DUE_SQL)."""
@@ -3375,7 +3415,8 @@ class MusicBrainzCorrectionsPostgresRepository:
         Returns how many rows were decided."""
         if decision is not None and decision not in _DECIDED_AS:
             raise ValueError("Unknown decision.")
-        tail = {None: _CLEAR_DECISION_SQL, "redo": _REDO_SQL}.get(decision, _RECORD_DECISION_SQL)
+        tail = {None: _CLEAR_DECISION_SQL, "redo": _REDO_SQL, "undone": _RECORD_UNDO_SQL}.get(
+            decision, _RECORD_DECISION_SQL)
         params = {"decision": decision, "from_states": list(from_states), "account_id": actor_account_id,
                   "now": _aware_utc(observed_at), "approving": decision == "approved",
                   **{key: (plan or {}).get(key) for key in _APPROVED_PLAN_KEYS}}
@@ -3383,8 +3424,14 @@ class MusicBrainzCorrectionsPostgresRepository:
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
                 connection.execute(_LOCK_SQL)
-                rows = _of_held_albums(connection, rows)
-                params |= {"rows": json.dumps(rows), "album_keys": sorted({str(row["album_key"]) for row in rows})}
+                # The hold resolves the library once: the statements that follow take it.
+                held = _held_albums(connection, (str(row["album_key"]) for row in rows),
+                                    named=decision in ("undone", "redo"))
+                renamed = {str(album["picked_key"]): str(album["album_key"]) for album in held}
+                rows = [{**row, "album_key": renamed.get(str(row["album_key"]), row["album_key"])} for row in rows]
+                library_id = next((int(album["library_id"]) for album in held if album.get("library_id")), None)
+                params |= {"rows": json.dumps(rows), "album_keys": sorted({str(row["album_key"]) for row in rows}),
+                           "library_id": library_id}
                 result = _row_mapping(connection.execute(statement, params).fetchone())
                 decided = int(result.get("decided") or 0)
                 decided_keys = sorted(str(key) for key in result["album_keys"])
@@ -3392,7 +3439,13 @@ class MusicBrainzCorrectionsPostgresRepository:
                     connection.execute(_KEEP_BONUS_DISCS_APART_SQL, {"album_keys": decided_keys, "now": params["now"]})
                 if decided and decision == "redo" and any(row["field"] == "bonus_disc" for row in rows):
                     connection.execute(_JOIN_BONUS_DISCS_AGAIN_SQL, {"rows": params["rows"]})
-                changed = self._store_derived(connection, decided_keys) if decided else ()
+                # A queue Undo or Redo is told in Log History, an entry an album, with the decision it records.
+                changes = (_json(result.get("changes")) or []) if decision in ("undone", "redo") else []
+                if changes and library_id is not None:
+                    append_many(connection, library_id, musicbrainz_history.decided_entries(
+                        "musicbrainz_change_redone" if decision == "redo" else "musicbrainz_change_undone", changes,
+                        {str(album["album_key"]): album for album in held}))
+                changed = self._store_derived(connection, decided_keys, library_id) if decided else ()
         self._decided(changed)
         return decided
 
@@ -3678,8 +3731,17 @@ def lock_corrections(connection: Any) -> None:
 def hold_albums(connection: Any, album_keys: Iterable[str], *, library_id: int | None = None) -> dict[str, str]:
     """Hold the albums of ``album_keys`` until the transaction ends, in a scan's own order, before their decisions are
     written. Returns the new key of each whose key changed while this waited."""
-    return {str(row["picked_key"]): str(row["album_key"]) for row in map(_row_mapping, connection.execute(
-        _HOLD_ALBUMS_SQL, {"library_id": library_id, "album_keys": sorted(set(album_keys))}).fetchall())}
+    return {str(album["picked_key"]): str(album["album_key"])
+            for album in _held_albums(connection, album_keys, library_id=library_id)
+            if album["album_key"] != album["picked_key"]}
+
+
+def _held_albums(connection: Any, album_keys: Iterable[str], *, library_id: int | None = None,
+                 named: bool = False) -> list[dict[str, object]]:
+    """The albums of ``album_keys``, held (hold_albums): each with the key it was picked by, the key it has now and
+    its library; with ``named`` also its title and its artist's name."""
+    return [dict(_row_mapping(row)) for row in connection.execute(_HOLD_ALBUMS_SQL, {
+        "library_id": library_id, "album_keys": sorted(set(album_keys)), "named": named}).fetchall()]
 
 
 def _of_held_albums(connection: Any, rows: list[Mapping[str, object]], *,
@@ -3689,10 +3751,11 @@ def _of_held_albums(connection: Any, rows: list[Mapping[str, object]], *,
     return [{**row, "album_key": renamed.get(str(row["album_key"]), row["album_key"])} for row in rows]
 
 
-def recount_albums(connection: Any, album_keys: list[str]) -> None:
-    """Store the given albums' Edits Queue groups and totals again, under the corrections' lock."""
+def recount_albums(connection: Any, album_keys: list[str], library_id: int | None = None) -> None:
+    """Store the given albums' Edits Queue groups and totals again, under the corrections' lock. ``library_id``: the
+    library, where the transaction has resolved it already."""
     _compact_counts(connection, connection.execute(
-        _STORE_GROUPS_SQL, {"album_keys": album_keys, "now": _utc_now()}).fetchall())
+        _STORE_GROUPS_SQL, {"album_keys": album_keys, "now": _utc_now(), "library_id": library_id}).fetchall())
 
 
 def _compact_counts(connection: Any, touched: list[object]) -> None:

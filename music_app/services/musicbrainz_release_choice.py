@@ -13,7 +13,7 @@ from typing import Any
 
 from music_app.services import musicbrainz_history as history
 from music_app.services.log_history_postgres import append_many
-from music_app.services.musicbrainz_album_filing import FILED, file_album, unfile_album
+from music_app.services.musicbrainz_album_filing import file_album, unfile_album
 from music_app.services.musicbrainz_album_unlink import UNLINK_SQL
 from music_app.services.musicbrainz_enrichment_postgres import _ARTIST_ENRICHMENT_LOCK_SQL, _row_mapping
 
@@ -26,16 +26,10 @@ _TABLES = ("local_album_musicbrainz_releases", "local_album_artist_identities", 
            "local_album_artist_suggestions", "musicbrainz_contribution_flags")
 _THIS_ALBUM = "library_id = %(library_id)s and album_key = %(album_key)s"
 
+# The first two are the save's own read (``release_row`` and ``identity_row``).
 _BEFORE_SQL = "select jsonb_build_object(" + ", ".join(
     f"'{table}', (select coalesce(jsonb_agg(to_jsonb(kept)), '[]'::jsonb) from library.{table} kept"
-    f" where {_THIS_ALBUM})" for table in _TABLES) + f""",
-    'filed', (select jsonb_build_object('artist_mbid', identities.artist_mbid, 'name', artists.name)
-              from library.local_album_featured_artists credits
-              join library.local_artists artists on artists.id = credits.artist_id
-              join library.local_album_artist_identities identities
-                on identities.library_id = %(library_id)s and identities.album_key = %(album_key)s
-              where credits.album_id = %(album_id)s and credits.featured_kind = 'owner'
-                and credits.metadata ? '{FILED}' limit 1)) as before"""
+    f" where {_THIS_ALBUM})" for table in _TABLES[2:]) + ") as before"
 _RECORD_SQL = """
     insert into library.musicbrainz_release_choices (
       library_id, album_key, release_group_mbid, release_mbid, chosen_by_account_id, chosen_at, before)
@@ -73,14 +67,22 @@ _RESTORE_SQL = """
 """
 
 
-def record_choice(connection: Any, album: Mapping[str, object], *, release_group_mbid: str, release_mbid: str | None,
+def record_choice(connection: Any, album: Mapping[str, object], *, state: Mapping[str, object],
+                  owners: list[dict[str, Any]], release_group_mbid: str, release_mbid: str | None,
                   title: str, year: int | None, actor_account_id: int, now: datetime) -> None:
-    """Before the choice is written: the album's rows as they are, and the entry that offers its Undo."""
-    params = {"library_id": album["library_id"], "album_key": album["album_key"], "album_id": album["album_id"]}
+    """Before the choice is written: the album's rows as they are, and the entry that offers its Undo. ``state`` and
+    ``owners`` (``album_owners``) are what the save read of the album; neither is read again."""
+    params = {"library_id": album["library_id"], "album_key": album["album_key"]}
     before = _row_mapping(connection.execute(_BEFORE_SQL, params).fetchone())["before"]
+    before = dict(before if isinstance(before, Mapping) else json.loads(before))
+    for table, row in zip(_TABLES, ("release_row", "identity_row")):
+        before[table] = [state[row]] if state.get(row) else []
+    filed = next((owner for owner in owners if owner["filed"]), None)
+    before["filed"] = {"artist_mbid": str(state["artist_mbid"]), "name": filed["artist"]["name"]} \
+        if filed and state.get("artist_mbid") else None
     choice = _row_mapping(connection.execute(_RECORD_SQL, {
         **params, "release_group_mbid": release_group_mbid, "release_mbid": release_mbid, "actor": actor_account_id,
-        "now": now, "before": before if isinstance(before, str) else json.dumps(before)}).fetchone())
+        "now": now, "before": json.dumps(before)}).fetchone())
     append_many(connection, int(album["library_id"]), [history.entry(
         "musicbrainz_release_choice", undo_ref=f"{UNDO_KIND}:{choice['id']}", message=release_text(title, year),
         album={"album_title": album.get("title"), "artist_name": album.get("local_artist_name")})])

@@ -145,6 +145,15 @@ def _latin_only(text: str) -> bool:
     return all(unicodedata.name(char, "").startswith("LATIN") for char in text if char.isalpha())
 
 
+def replaces_script(current: object, proposed: object) -> bool:
+    """A Latin value for a tag written in another script. ``is_proposable`` refuses it; an album's title is the one
+    exception: an album found by its songs under another title is that release, so the release's title is proposed
+    for it, on a certain match only and always waiting for approval (``compare_album``)."""
+    current, proposed = str(current or "").strip(), str(proposed or "").strip()
+    return bool(proposed) and not _latin_only(current) and _latin_only(proposed) \
+        and not _SPECIAL_PURPOSE.match(proposed)
+
+
 def is_proposable(field: str, current: object, proposed: object) -> bool:
     """Whether a MusicBrainz value may replace a tag at all: an original year never later than the
     tag's (a later release group is a reissue, compilation or two-in-one); never a special purpose
@@ -1350,7 +1359,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                 change = (field, disc, track, str(current or ""), proposed)
         # Copies with different titles can still share an artist change: it is one change.
         if (_differs(current, proposed) and exceptions.get(change) != "confirmed_edit"
-                and (shown_only or is_proposable(field, current, proposed) or change in exceptions or change in approved)
+                and (shown_only or is_proposable(field, current, proposed) or change in exceptions or change in approved
+                     or field == "album" and replaces_script(current, proposed))
                 and change not in seen_changes):
             seen_changes.add(change)
             rows.append({"field": field, "disc_number": disc, "track_number": track,
@@ -1477,14 +1487,13 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
             add("track_number", disc, number, "", group_keys[id(remote)].split(":")[1], "disc_track_number",
                 track_id=own(local))
     # A bonus track found on another edition of the album (BONUS FROM ANOTHER EDITION, matcher 12) takes that
-    # edition's title: "edition_titles" holds each one's local place and the edition track's title.
-    # Each is addressed as the pairs are (``paired_tracks``).
-    titles = {(local_disc_number(track.get("disc_number"), untagged), int(track.get("track_number") or 0)):
-              track for track in album.get("tracks") or ()}
+    # edition's title: "edition_titles" names each one's file with the edition track's title. Never by its place:
+    # a joined disc without disc tags has its songs at the numbers of the album's own.
+    songs = {int(track.get("track_id") or 0): track for track in album.get("tracks") or ()}
     for item in album.get("edition_titles") or ():
-        place = (local_disc_number(item.get("disc_number"), untagged), int(item.get("track_number") or 0))
-        if place in titles:
-            add("title", *place, titles[place].get("title"), item.get("proposed"), track_id=own(titles[place]))
+        if (local := songs.get(int(item["track_id"]))) is not None:
+            add("title", local_disc_number(local.get("disc_number"), untagged), int(local.get("track_number") or 0),
+                local.get("title"), item.get("proposed"), track_id=own(local))
     # Each track takes the number and name of the release disc it is paired with: an album
     # that is one disc of a release (a "(CD2)" folder, whose title loses the marker through the album title row
     # above), and an album holding several discs' tracks on one level, whose tracks moving to another disc are
@@ -1602,6 +1611,10 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
                                                         int(row.get("local_track_id") or 0)) in proven:
                 row["pair_proven"] = True
     replaced_by = None
+    # The release's Latin title for a title tagged in another script: only where the songs make the release certain.
+    if not certain:
+        rows = [row for row in rows
+                if not (row["field"] == "album" and replaces_script(row["current_value"], row["proposed_value"]))]
     # A symbol for a plain word is a styling, which waits; an album title's edition waits with it.
     styled = {row["field"] for row in rows if row["field"] in ("album", "album_artist")
               and row["kind"] != "placeholder" and puts_symbols(row["current_value"], row["proposed_value"])}
@@ -1611,6 +1624,8 @@ def compare_album(album: Mapping[str, object]) -> dict[str, object]:
         kept, marker = row.pop("kept"), row.pop("marker")
         symbols = row["field"] in styled or row["field"] in ("title", "artist") and row["kind"] != "placeholder" \
             and puts_symbols(row["current_value"], row["proposed_value"])
+        # A title in other letters is another name to the reader: never written without approval.
+        symbols = symbols or row["field"] == "album" and replaces_script(row["current_value"], row["proposed_value"])
         if row["field"] in ALBUM_OWN_FIELDS:
             # Not on an album sent to review whole: its pairing or its titles are in doubt whatever the tier. A small
             # fix is the same name on any of them.

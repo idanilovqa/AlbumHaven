@@ -234,6 +234,8 @@ PICKED = {"album_key": "lumor", "field": "album_artist", "disc_number": 0, "trac
     ("approve", {"section": "review", "rows": [PICKED]}),
     ("unapprove", {"section": "review", "rows": [PICKED]}),
     ("redo", {"section": "applied", "rows": [PICKED]}),
+    # A change undone while it waited is redone where it stands.
+    ("redo", {"section": "review", "rows": [PICKED]}),
     # A split approved from its dialog names the format the dialog showed; anything but text is no format.
     ("approve", {"section": "review", "rows": [PICKED], "split_format": "mp3"}),
     ("approve", {"section": "review", "rows": [PICKED], "split_format": 5}),
@@ -426,7 +428,6 @@ def test_a_server_without_the_worker_records_no_run():
     ("undo", {"section": "applied", "rows": [{key: value for key, value in PICKED.items() if key != "field"}]}),
     ("approve", {"section": "applied", "all": True}),
     ("unapprove", {"section": "applied", "rows": [PICKED]}),
-    ("redo", {"section": "review", "rows": [PICKED]}),
     ("redo", {"section": "applied", "all": True}),
     ("redo", {"all": True}),
     ("skip", {"section": "review", "all": True}),

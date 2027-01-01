@@ -60,19 +60,19 @@ test('each number is what its choice shows with what is chosen in the other part
   const numbers = () => value('editsQueueFilterCounts()');
   assert.deepEqual(Object.fromEntries(numbers().states.map(([key, , count]) => [key, count])),
     { pending: 4, to_write: 16, applied: 10, written: 0, undone: 0, failed: 1 });
-  assert.deepEqual(numbers().kinds.map(([kind, , count]) => [kind, count]), [['track_title', 7], ['case', 9], ['other_tags', 1]]);
+  assert.deepEqual(numbers().kinds.map(([kind, , count]) => [kind, count]), [['case', 9], ['other_tags', 1], ['track_title', 7]]);
 
   run("editsQueue.filter = { states: ['to_write'], kinds: ['case'] }");
-  assert.deepEqual(numbers().kinds.map(([kind, , count]) => [kind, count]), [['track_title', 3], ['case', 12], ['other_tags', 1]]);
+  assert.deepEqual(numbers().kinds.map(([kind, , count]) => [kind, count]), [['case', 12], ['other_tags', 1], ['track_title', 3]]);
   assert.equal(numbers().states.find(([key]) => key === 'to_write')[2], 12);
 });
 
-test('a change undone while it waited counts under Undone, and in a section only with Undone chosen', () => {
+test('a change undone while it waited counts under Undone and, as every listed change, under its kind', () => {
   const { run, value } = page();
   run("editsQueue.choices.find(({ key }) => key === 'undone').states.push('state_undone_waited')");
   run("editsQueue.filterCounts.push({ state: 'state_undone_waited', kind: 'case', rows: 2, left_rows: 0 })");
   const count = (part, name) => value('editsQueueFilterCounts()')[part].find(([key]) => key === name)[2];
-  assert.deepEqual([count('states', 'undone'), count('kinds', 'case')], [2, 9]);
+  assert.deepEqual([count('states', 'undone'), count('kinds', 'case')], [2, 11]);
   run("editsQueue.filter = { states: ['undone'], kinds: [] }");
   assert.equal(count('kinds', 'case'), 2);
 });
@@ -81,11 +81,11 @@ test('a kind whose changes all left the queue is offered only while a chosen sta
   const { run, value } = page();
   run("editsQueue.filterCounts.push({ state: 'state_approved', kind: 'other_tags', rows: 0, left_rows: 5 })");
   const kinds = () => value('editsQueueFilterCounts()').kinds.map(([kind, , count]) => [kind, count]);
-  assert.deepEqual(kinds(), [['track_title', 7], ['case', 9]]);
+  assert.deepEqual(kinds(), [['case', 9], ['track_title', 7]]);
   run("editsQueue.filter = { states: ['to_write'], kinds: [] }");
-  assert.deepEqual(kinds(), [['track_title', 3], ['case', 12], ['other_tags', 5]]);
+  assert.deepEqual(kinds(), [['case', 12], ['other_tags', 5], ['track_title', 3]]);
   run("editsQueue.filter = { states: ['pending'], kinds: [] }");
-  assert.deepEqual(kinds().map(([kind]) => kind), ['track_title', 'case']);
+  assert.deepEqual(kinds().map(([kind]) => kind), ['case', 'track_title']);
 });
 
 test('a decided change leaves a filter that is not for its new state, and stays without one', () => {
@@ -98,17 +98,27 @@ test('a decided change leaves a filter that is not for its new state, and stays 
   assert.deepEqual(kept(), ['approved', 'applied'], 'where automatic changes are written too');
 });
 
-test('the line over a filtered list names what is chosen, says what an unsaved save is, and ends the filter', () => {
-  const { run, value } = page({ unsaved: [{ kind: 'other_tags', save_id: 'one' }] });
-  const line = () => value('buildEditsQueueFilteredHtml()');
-  assert.equal(line(), '');
-  run("editsQueue.filter = { states: ['to_write'], kinds: [] }; editsQueue.kinds = [{ kind: 'case', rows: 1201 }, { kind: 'other_tags', rows: 1 }]");
-  assert.match(line(), /To be written/);
-  assert.match(line(), /1,202 changes\. 1 is an Edit Tags change not saved yet and kept on this device: Write to files sends it again\./);
-  assert.match(line(), /data-edits-queue-filter-clear/);
-  run("editsQueue.filter = { states: ['pending'], kinds: ['case', 'track_title', 'other_tags'] }");
-  assert.match(line(), /Approval needed · 3 sections/);
-  assert.doesNotMatch(line(), /this device/);
+test('the menu lists its sections by name in alphabetical order, and no section reads as its key', () => {
+  const { run, value } = page();
+  run("editsQueue.filterCounts.push({ state: 'state_pending', kind: 'a_new_kind', rows: 1, left_rows: 0 })");
+  const names = value('editsQueueFilterCounts()').kinds.map(([, name]) => name);
+  assert.deepEqual(names, ['A new kind', 'Case only', 'Track title']);
+  assert.ok(names.every((name) => !name.includes('_')));
+});
+
+test('every kind the server stores a change under has a name of its own', () => {
+  const kinds = fs.readFileSync(path.join(root, 'music_app/services/musicbrainz_correction_kinds.py'), 'utf8');
+  const listed = kinds.match(/^KINDS = \(([^)]*)\)/m)[1].match(/[a-z_]+/g);
+  const named = [...kinds.matchAll(/^[A-Z_]+_(?:KIND|GROUP)(?:, [A-Z_]+)? = "([a-z_]+)"/gm)].map(([, kind]) => kind);
+  const names = read('runtime/musicbrainz-corrections.js').match(/const MUSICBRAINZ_CORRECTION_KINDS = Object\.freeze\(\{[\s\S]*?\n\}\);/)[0];
+  assert.ok(listed.length > 20 && named.includes('bonus_disc_of_album'));
+  for (const kind of [...listed, ...named]) assert.match(names, new RegExp(`\\b${kind}: `), kind);
+});
+
+test('no line over the list says what the filter shows or ends it: the menu alone does', () => {
+  const { value } = page({ unsaved: [{ kind: 'other_tags', save_id: 'one' }] });
+  assert.equal(value("typeof buildEditsQueueFilteredHtml + typeof clearEditsQueueFilter"), 'undefinedundefined');
+  assert.ok(!value("EDITS_QUEUE_FILTER_ACTIONS.some(([selector]) => /clear/.test(selector))"));
 });
 
 test('a pick adds or takes away its choice and reads the queue once', () => {

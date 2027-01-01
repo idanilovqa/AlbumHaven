@@ -65,6 +65,14 @@ export class UtilityLogHistoryActions {
     await expect(tab.undoWriteButton).toHaveCount(0);
   }
 
+  // The selected entry's write cannot be undone: Undo is off and the reason stands beside it.
+  async expectUndoRefused(reason, { timeout = 60000 } = {}) {
+    const tab = this.utilityLogHistoryTab;
+    await expect(tab.undoRefusal).toHaveText(reason, { timeout });
+    await expect(tab.undoWriteButton).toBeDisabled();
+    await expect(tab.undoneBadge).toHaveCount(0);
+  }
+
   async readSelectedEntryId() {
     return String(
       await this.utilityLogHistoryTab.activeListItem.getAttribute('data-utility-log-history-id')

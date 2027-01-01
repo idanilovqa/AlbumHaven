@@ -37,6 +37,37 @@ export class GenrePills {
     return this.list(scope).locator(':scope > .ui-metadata-pill-popover');
   }
 
+  // The card's first keyboard stop; its genre label is the next.
+  artwork(card) {
+    return card.locator('.album-card__artbox-trigger');
+  }
+
+  // A card's open genre list as drawn: its box, its label's, the card's, the boxes of the card's own details (artwork,
+  // title, artist line, track count, length), whether every genre is on top where it is drawn, and the page's scroll.
+  async readOpenCardList(card) {
+    // parity-check: allow-read-only-measurement-evaluate -- read where one card's open genre list is drawn
+    return card.evaluate((element) => {
+      const box = (node) => {
+        const rect = node.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
+      };
+      const popover = element.querySelector('[data-metadata-pill-list] > .ui-metadata-pill-popover');
+      return {
+        list: box(popover),
+        label: box(element.querySelector('[data-metadata-pill-counted]')),
+        card: box(element),
+        details: [...element.querySelectorAll('.album-artbox, .album-title, .album-subtitle, .track-count, .album-length')]
+          .filter((node) => node.getClientRects().length).map(box),
+        inSight: [...popover.children].every((pill) => {
+          const rect = pill.getBoundingClientRect();
+          return pill.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+        }),
+        window: { width: document.documentElement.clientWidth, height: window.innerHeight },
+        scroll: [...document.querySelectorAll('html, .shell-main-surface, #artist-groups')].map((node) => node.scrollTop),
+      };
+    });
+  }
+
   // The pills a list shows on its line, the "…" pill's state, and the names its popover holds when open.
   // Playwright finds the list and measures it in two calls. Album Details can redraw its header between them, and a
   // replaced list measures as empty, so the list is found again only then: a drawn list with no pill reads as empty.

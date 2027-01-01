@@ -11,10 +11,12 @@ from typing import Any
 
 from psycopg.rows import dict_row
 
+from music_app.services import musicbrainz_history
 from music_app.services.edits_queue_states import QueueFilter
 from music_app.services.loose_track_states import (
     CHANGES as _CHANGES, FOLDERS_HELD_SQL, HELD_SQL, HOLD_TRACK_SQL, held_folders_sql, keys_of, listed_keys,
     many_changes_sql, with_folders_held, write_many)
+from music_app.services.log_history_postgres import append_many
 from music_app.services.musicbrainz_corrections_postgres import LOOSE_WRITTEN_NOW_SQL, leaving_hour_sql
 from music_app.services.musicbrainz_enrichment_postgres import _active_library_cte
 from music_app.services.musicbrainz_loose_track_edits import KIND, album_written
@@ -156,6 +158,19 @@ _REDO_ONE_SQL, _REDO_PICKED_SQL, _REDO_FOLDERS_SQL = _picked_writes(f"""
         written_at = case when changes.put_back_at is null then changes.written_at end, put_back_at = null,
         leaves_at = case when changes.state = 'certain' or (changes.written_at is not null and changes.put_back_at is null)
                          then {_LEAVES} else 'infinity' end""")
+# The picked changes an Undo or a Redo is about to decide, each with its song as it was compared: what Log History is
+# told of them. Each is read by the table's key.
+_TOLD_SQL = _PICKED_SQL + f"""
+    select changes.library_id, changes.track_id, changes.field, changes.current_value, changes.proposed_value,
+           matches.compared_title, matches.compared_artist
+    from picked join active_library on true
+    join {_CHANGES} changes on {_IS_PICKED_SQL}
+    left join lateral (
+      select stored.compared_title, stored.compared_artist from library.local_track_musicbrainz_matches stored
+      where stored.library_id = changes.library_id and stored.track_id = changes.track_id offset 0) matches on true
+    where %(decision)s = 'redo' or changes.leaves_at > %(now)s
+    order by changes.track_id, changes.field
+"""
 # Whether a selection's run (rests) decides a change: with rests, one that follows the loose tracks' place.
 _IN_RESTS_SQL = f"""(%(rests)s::jsonb is null or exists (
           select 1 from jsonb_to_recordset(%(rests)s::jsonb)
@@ -224,7 +239,9 @@ _FOLDER_CHANGES_SQL = _active_library_cte() + f""",
     where changes.field in ('album', 'artist')
 """
 _CLEAR_SQL = many_changes_sql(_active_library_cte(), sets="leaves_at = %(now)s", source="active_library",
-                              where="""changes.library_id = active_library.library_id and changes.queue_section = 'applied'
+                              # With the applied ones, the changes undone while they waited: each by the queue's index.
+                              where="""changes.library_id = active_library.library_id
+      and (changes.queue_section = 'applied' or changes.queue_section = 'review' and changes.state_key like 'ru%%')
       and changes.leaves_at > %(now)s""")
 # The tracks the writer owes a tag, each with all it is owed and its live file, by track; a page at a time.
 _DUE_SQL = _active_library_cte() + f"""
@@ -354,12 +371,22 @@ class LooseTrackEdits:
         one, many, with_folders = ((_REDO_ONE_SQL, _REDO_PICKED_SQL, _REDO_FOLDERS_SQL) if decision == "redo"
                                    else (_DECIDE_ONE_SQL, _DECIDE_PICKED_SQL, _DECIDE_FOLDERS_SQL))
         with self._connect(self._database_url) as connection:
+            told = []
+            if decision in ("undone", "redo"):
+                with connection.cursor(row_factory=dict_row) as cursor:
+                    told = cursor.execute(_TOLD_SQL, params).fetchall()
             if of_folders:
-                return int(with_folders_held(connection, with_folders, params)["written"])
-            if len(picked) > 1:
-                return int(write_many(connection, many, params)["written"])
-            with connection.cursor(row_factory=dict_row) as cursor:
-                return int(cursor.execute(one, params).fetchone()["written"])
+                written = int(with_folders_held(connection, with_folders, params)["written"])
+            elif len(picked) > 1:
+                written = int(write_many(connection, many, params)["written"])
+            else:
+                with connection.cursor(row_factory=dict_row) as cursor:
+                    written = int(cursor.execute(one, params).fetchone()["written"])
+            # An Undo or a Redo is told in Log History, an entry a song: only where every change read was decided.
+            if told and written == len(told):
+                append_many(connection, int(told[0]["library_id"]), musicbrainz_history.loose_entries(
+                    "musicbrainz_change_redone" if decision == "redo" else "musicbrainz_change_undone", told))
+            return written
 
     def _changes_of_their_folders(self, picked: list[Mapping[str, object]]) -> list[dict[str, object]]:
         """The album and artist changes of all songs of the picked ones' untagged folders; none without a folder."""

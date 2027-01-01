@@ -156,6 +156,45 @@ test('a selectable-row table still clicks, holds and drags rows from off the tex
   expect(await selectedText(page)).toBe('');
 });
 
+test('once a row is selected, a drag that starts on text selects the rows it crosses, one from a selected row unselects them, and no text highlights', async ({ page }) => {
+  await mount(page, { controller: true });
+  const rows = page.locator('[data-track-row-path]');
+  const selected = page.locator('.album-track-table__row--selected');
+  const onTitle = async (index) => {
+    const title = await rows.nth(index).locator('.album-track-table__title').boundingBox();
+    return { x: title.x + 4, y: title.y + title.height / 2 };
+  };
+  const drag = async (from, to) => {
+    const [a, b] = [await onTitle(from), await onTitle(to)];
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    await page.mouse.move(b.x, b.y, { steps: 8 });
+    await page.mouse.up();
+  };
+  // Selection starts with a hold.
+  const first = await onTitle(0);
+  await page.mouse.move(first.x, first.y);
+  await page.mouse.down();
+  await page.waitForTimeout(700);
+  await page.mouse.up();
+  await expect(selected).toHaveCount(1);
+
+  await drag(1, 3);
+  await expect(selected).toHaveCount(4);
+  expect(await selectedText(page)).toBe('');
+  await drag(3, 2);
+  await expect(selected).toHaveCount(2);
+  await expect(rows.nth(0)).toHaveClass(/album-track-table__row--selected/);
+  await expect(rows.nth(1)).toHaveClass(/album-track-table__row--selected/);
+  expect(await selectedText(page)).toBe('');
+
+  // With nothing selected a press on text highlights text again.
+  await page.evaluate(() => window.controller.clear());
+  await dragAcross(page, rows.nth(1), 'Second Harbour');
+  expect(await selectedText(page)).toBe('Second Harbour');
+  await expect(selected).toHaveCount(0);
+});
+
 // The Loose Tracks table: a two-line title cell (title, dimmed credit) beside the File path column.
 const LONG_TITLE = 'An Intentionally Long Fixture Harbour Title That Its Own Column Has To Cut Off '.repeat(3).trim();
 const looseTracksTable = titles => ({

@@ -251,10 +251,6 @@ pointer-events: none;
 :is(.action-button, .search-field-button, .gallery-menu-action)[data-search-match='true']:not([aria-expanded='true'], .trigger-anchor-open)::before {
 background: var(--appearance-play, #0fa66f);
 }
-/* Error tone: a filter that hides problem rows, such as the Problematic Files type filter. */
-:is(.action-button, .search-field-button)[data-indicator='dot'][data-indicator-tone='error']:not([aria-expanded='true'], .trigger-anchor-open)::before {
-background: var(--appearance-error, #ef4444);
-}
 .action-button--round { border-radius: 50%; }
 /* Small: an icon beside a label inside one control, no taller than the label's line. */
 .action-button--small {
@@ -439,9 +435,12 @@ box-shadow: 0 10px 24px rgb(0 0 0 / .45);
 }
 /* The gap under an open list belongs to it, so the pointer crossing to the rest has not left the list. */
 .ui-metadata-pill-list[data-metadata-pill-open]::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 5px; }
-/* A card's list opens above its pill: nothing of the card is below it, and the card clips. */
-.ui-metadata-pill-list[data-metadata-pill-fit="count"] > .ui-metadata-pill-popover { top: auto; bottom: calc(100% + 4px); }
-.ui-metadata-pill-list[data-metadata-pill-fit="count"][data-metadata-pill-open]::after { top: auto; bottom: 100%; }
+/* A card's list is drawn in the top layer, placed by its pill's place in the window (gallery-main-components.js):
+   under the pill, over the next row, so it covers none of its own card's details. Without that layer it opens above
+   its pill, inside the card, which clips. The gap toward a list that stands above its pill is the list's too. */
+.ui-metadata-pill-popover[popover] { position: fixed; inset: auto; margin: 0; color: inherit; }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"] > .ui-metadata-pill-popover:not([popover]) { top: auto; bottom: calc(100% + 4px); }
+.ui-metadata-pill-list[data-metadata-pill-side="above"][data-metadata-pill-open]::after { top: auto; bottom: 100%; }
 /* Removable: a neutral pill with an x that removes the value it names (Settings excluded languages). */
 .ui-metadata-pill--removable {
 gap: 4px;
@@ -694,6 +693,13 @@ color: var(--appearance-primary-button-ink, #fff);
 }
 /* Underlined (Delivery 2 tag warnings): a link inside running text, such as "Use this". */
 .ui-text-link--underlined { text-decoration-line: underline; text-underline-offset: .18em; }
+/* Underlined, tight (a track's featured artists): a name that opens its gallery, underlined at rest too, on a line
+   one line high that clips. Nothing of it is drawn outside its own box: the underline sits one pixel under the text
+   (the line ends two pixels under it, so the underlined variant's .18em is already cut off there), and the
+   keyboard's focus ring is drawn on the box's own edge. The app-wide ring (appearance-backgrounds.css) stands a
+   pixel outside a control and outranks every rule here, so only its distance is set, and as important. */
+.ui-text-link--underlined-tight { text-decoration-line: underline; text-underline-offset: 1px; }
+.ui-text-link--underlined-tight:focus-visible:not(:disabled) { outline-offset: -1px !important; }
 .ui-text-link:focus-visible:not(:disabled) {
   outline: 2px solid var(--appearance-interaction-outline, var(--appearance-accent, #72baff));
   outline-offset: 2px;

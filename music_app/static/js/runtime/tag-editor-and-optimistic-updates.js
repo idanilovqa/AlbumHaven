@@ -1800,7 +1800,8 @@ function buildVariantLabel(album, baseName, isFirst) {
     .replace(/^\{(.*)\}$/, '$1')
     .trim();
 
-  const editionText = String(album.edition || '').trim();
+  // The edition a corrected title lost comes before the tag, as wherever else the edition is shown.
+  const editionText = String(album.display_edition || album.edition || '').trim();
 
   if (editionText) {
     if (instrumental && !/instrumental/i.test(editionText)) {
@@ -2218,7 +2219,11 @@ async function revertProblemIgnore(item) {
 function renderTrackModalTabs(els) {
   if (!els.tabs) return;
   const releases = state.modalReleases || [];
-  if (releases.length <= 1) {
+  // An album's edition is named by its tab, never by a label in the header, so one edition alone has its tab too.
+  // An album without an edition and without another version has none.
+  const shownEdition = release => (typeof albumShownEdition === 'function' ? albumShownEdition(release) : '');
+  const alone = releases.length === 1 && shownEdition(releases[0]);
+  if (releases.length <= 1 && !alone) {
     els.tabs.hidden = true;
     els.tabs.innerHTML = '';
     hideVersionContextMenu();
@@ -2230,7 +2235,9 @@ function renderTrackModalTabs(els) {
     id: 'album-edition-tabs',
     label: 'Album editions',
     selectedKey: String(state.modalReleaseIndex),
-    tabs: releases.map((release, index) => ({ key: String(index), label: release.tabLabel })),
+    // A tab made before the album's details came names the edition they brought.
+    tabs: releases.map((release, index) => ({ key: String(index),
+      label: shownEdition(release) ? extractVariantLabel(release, release.name || 'Album', index === 0) : release.tabLabel })),
   });
   const tablist = els.tabs.querySelector('.in-page-tabs');
   tablist?.querySelectorAll('[data-in-page-tab]').forEach((button, index) => {
@@ -2239,7 +2246,21 @@ function renderTrackModalTabs(els) {
     if (index > 0 && releases[index]?.key) button.dataset.versionContextKey = releases[index].key;
   });
   mountInPageTabs(tablist);
-  if (restoreTabFocus) tablist?.querySelector('[aria-selected="true"]')?.focus();
+  const selected = tablist?.querySelector('[aria-selected="true"]');
+  if (releases.length === 1) {
+    // The one tab may be shortened (its row never scrolls): hovering it then shows its whole name. Asked when the
+    // pointer comes, since only a drawn tab knows whether it is cut, and a window can change its width.
+    selected?.addEventListener?.('pointerenter', () => {
+      if (selected.scrollWidth > selected.clientWidth) selected.title = selected.textContent;
+      else selected.removeAttribute('title');
+    });
+  } else if (selected && tablist.scrollWidth > tablist.clientWidth) {
+    // A row too long for its width scrolls sideways; the selected tab is brought into its middle, and a tab wider
+    // than the row to its start.
+    const [tab, row] = [selected.getBoundingClientRect(), tablist.getBoundingClientRect()];
+    if (tab.left < row.left || tab.right > row.right) tablist.scrollLeft += tab.left - row.left - Math.max(0, (row.width - tab.width) / 2);
+  }
+  if (restoreTabFocus) selected?.focus();
 }
 
 // Version releases reuse the shared album context menu; "Separate release" records a version rule.
@@ -2555,23 +2576,6 @@ function clearMissingAlbumRescanResult() {
   missingAlbumRescanResult = null;
 }
 
-async function keepMissingAlbum(album) {
-  const albumKey = getTrackModalAlbumRequestKey(album) || String(album?.key || '').trim();
-  if (typeof closeTrackModal === 'function') closeTrackModal();
-  if (!albumKey) return false;
-  try {
-    const response = await fetch(`/api/library/albums/${encodeURIComponent(albumKey)}/keep-missing`, {
-      method: 'POST',
-      headers: { Accept: 'application/json' },
-    });
-    if (!response.ok) throw new Error('Unable to keep this album.');
-    return true;
-  } catch (error) {
-    if (typeof showToast === 'function') showToast(error?.message || 'Unable to keep this album.', 'error', 3600);
-    return false;
-  }
-}
-
 async function rescanMissingAlbum(album, button) {
   if (!album || String(album?.inventory_status || '').trim().toLowerCase() !== 'missing') return false;
   const albumKey = getTrackModalAlbumRequestKey(album) || String(album?.key || '').trim();
@@ -2777,7 +2781,8 @@ function buildTrackModalHeaderHtml(album, { missing = false } = {}) {
     releaseType: albumDetailsReleaseType(album),
     genres: album.musicbrainz_genres,
     sourceMarkersHtml: buildAlbumCoverSourceMarkersHtml(album),
-    tags: [albumShownEdition(album), missing ? 'Missing' : ''].filter(Boolean),
+    // The edition is named by its tab (renderTrackModalTabs).
+    tags: [missing ? 'Missing' : ''].filter(Boolean),
     poorArtQuality: album.poor_art_quality === true,
     actionsHtml: buildAlbumDetailsHeaderActionsHtml({ missing }),
   });

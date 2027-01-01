@@ -244,6 +244,14 @@ function scheduleTrackModalCleanupAfterPaint(generation, coverLoadSuspensionToke
   scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(cleanup));
 }
 
+// An opening starts at the top of its songs and covers. Chrome keeps the place of a scroller that is not drawn, and
+// only a drawn one can be moved: call this once the window shows. A redraw of the open window keeps its place.
+function startTrackModalAtTop(els) {
+  for (const scroller of [els.list, els.cover, els.overlay.querySelector?.('.track-modal-dialog')]) {
+    if (scroller) scroller.scrollTop = 0;
+  }
+}
+
 function openTrackModalShell(album, releaseSet = getAlbumReleaseSet(album)) {
   const els = getTrackModalElements();
   if (!els.overlay || !album) return;
@@ -1421,6 +1429,7 @@ function openTrackModal(album, options = {}) {
   markAlbumOpenPhase('rendered');
   rememberShownTrackModalAlbumDetails(detailsAlbum);
   els.overlay.hidden = false;
+  if (opensFromGallery) startTrackModalAtTop(els);
   document.body.classList.add('modal-open');
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(albumWithPlaybackContext);
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(albumWithPlaybackContext);
@@ -1970,22 +1979,12 @@ function attachModalEvents() {
   });
   document.addEventListener('keydown', handleModalEscapeKeydown, true);
   document.addEventListener('keydown', (event) => {
-    const lightboxEls = getLightboxElements();
-    if (!lightboxEls.overlay || lightboxEls.overlay.hidden) return;
-    if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
-      const controls = Array.from(lightboxEls.overlay.querySelectorAll?.('button, [href], input, select, textarea, [tabindex]') || [])
-        .filter(control => !control.hidden && !control.disabled && control.tabIndex >= 0
-          && !control.closest?.('[hidden], [inert]') && control.getClientRects().length > 0);
-      const first = controls[0];
-      const last = controls[controls.length - 1];
-      if (!first) return;
-      const outside = !lightboxEls.overlay.contains(document.activeElement);
-      if (outside || (event.shiftKey ? document.activeElement === first : document.activeElement === last)) {
-        event.preventDefault();
-        (event.shiftKey ? last : first).focus();
-      }
+    if (event.key === 'Tab') {
+      if (typeof keepTabInWindow === 'function') keepTabInWindow(event);
       return;
     }
+    const lightboxEls = getLightboxElements();
+    if (!lightboxEls.overlay || lightboxEls.overlay.hidden) return;
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
       stepLightbox(-1);

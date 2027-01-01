@@ -7,7 +7,8 @@ album renames its row in place, so the match is already there. A save that merge
 already held tracks leaves that album's match alone: it is the destination's own.
 - continue: each album and album artist change the dialog asked about is kept as a confirmed exception;
 - unlink: the album's match is removed (musicbrainz_album_unlink).
-A song artist's answer waits in the intent, and the comparison that follows the save applies it (apply_song_answers).
+The answer for a song's artist or name waits in the intent, and the comparison that follows the save applies it
+(apply_song_answers).
 The server asks the same question again (asks_first) and records only what it would have asked about.
 """
 from __future__ import annotations
@@ -112,13 +113,16 @@ def apply_tag_edit_match_choice(connection: Any, intent_id: str, now: datetime) 
     return choice
 
 
-# A song's artist is answered for by the background comparison, not by the save: its change waits here until then.
+# A song's artist or name is answered for by the background comparison, not by the save: its change waits here until
+# then. The mark keeps the name it was stored and indexed under (0314).
 SONG_ANSWER = "song_artist_answer"
+# A song's field the question asks about, and where ``editor_values`` holds what MusicBrainz has for it.
+_SONG_FIELDS = {"artist": "track_artists", "title": "tracks"}
 
 
 def with_waiting_song_answers(changes: list[dict[str, object]]) -> list[dict[str, object]]:
-    """An answered save's changes, each new song artist marked as still to be kept or unlinked."""
-    return [{**change, SONG_ANSWER: "waiting"} if "artist" in change["requested_values"] else change
+    """An answered save's changes, each new song artist or name marked as still to be kept or unlinked."""
+    return [{**change, SONG_ANSWER: "waiting"} if _SONG_FIELDS.keys() & change["requested_values"].keys() else change
             for change in changes]
 
 
@@ -183,16 +187,16 @@ _SONG_CHOICE_SQL = """
     where choice.intent_id = %(intent_id)s::uuid
 """
 
-# Every song's confirmed artist of one album in one statement.
+# Every song's confirmed artist and name of one album in one statement.
 _CONFIRM_SONGS_SQL = """
     insert into library.local_album_tag_exceptions (
       library_id, album_key, field, local_track_id, user_value, musicbrainz_value, release_mbid, origin,
       created_by_account_id, created_at)
-    select %(library_id)s, %(album_key)s, 'artist', kept.track_id, kept.user_value, kept.musicbrainz_value,
+    select %(library_id)s, %(album_key)s, kept.field, kept.track_id, kept.user_value, kept.musicbrainz_value,
            decision.release_mbid, 'confirmed_edit', %(account_id)s, %(now)s
     from library.local_album_musicbrainz_releases decision
-    cross join unnest(%(track_ids)s::bigint[], %(user_values)s::text[], %(musicbrainz_values)s::text[])
-      as kept(track_id, user_value, musicbrainz_value)
+    cross join unnest(%(fields)s::text[], %(track_ids)s::bigint[], %(user_values)s::text[],
+                      %(musicbrainz_values)s::text[]) as kept(field, track_id, user_value, musicbrainz_value)
     where decision.library_id = %(library_id)s and decision.album_key = %(album_key)s
     on conflict (library_id, album_key, field, coalesce(local_track_id, 0)) do update
     set user_value = excluded.user_value, musicbrainz_value = excluded.musicbrainz_value,
@@ -216,8 +220,8 @@ def waiting_song_answers(connection: Any, limit: int) -> list[str]:
 
 
 def apply_song_answers(connection: Any, intent_id: str, now: datetime) -> None:
-    """In one transaction of the comparison: each song artist the save set is kept as the user's own, or its album is
-    unlinked, once. An album matched by hand since the save keeps that match."""
+    """In one transaction of the comparison: each song artist and name the save set is kept as the user's own, or its
+    album is unlinked, once. An album matched by hand since the save keeps that match."""
     if connection.execute(_ANSWERED_SQL, {"intent_id": intent_id}).fetchone() is None:
         return
     row = connection.execute(_SONG_CHOICE_SQL, {"intent_id": intent_id}).fetchone()
@@ -225,8 +229,8 @@ def apply_song_answers(connection: Any, intent_id: str, now: datetime) -> None:
         return
     found = _row_mapping(row)
     account_id = found.get("chosen_by_account_id")
-    artists = {str(change.get("path") or ""): str(values["artist"] or "") for change in found.get("changes") or []
-               if "artist" in (values := change.get("requested_values") or {})}
+    typed = {field: {str(change.get("path") or ""): str(values[field] or "") for change in found.get("changes") or []
+                     if field in (values := change.get("requested_values") or {})} for field in _SONG_FIELDS}
     for album in found.get("albums") or []:
         key = {"library_id": int(album["library_id"]), "album_key": str(album["album_key"])}
         if found["choice"] == "unlink":
@@ -235,12 +239,15 @@ def apply_song_answers(connection: Any, intent_id: str, now: datetime) -> None:
                 unlink(connection, key["library_id"], key["album_key"], account_id, now)
             continue
         songs = [_row_mapping(song) for song in connection.execute(_SONGS_SQL, key).fetchall()]
-        expected = (editor_values(album, songs) or {}).get("track_artists") or {}
-        # One row a song: a song held as two files is confirmed once.
-        kept = {song["track_id"]: (artists[song["path"]], expected.get(song["path"])) for song in songs
-                if song["path"] in artists and asks_first("artist", artists[song["path"]], expected.get(song["path"]))}
+        values = editor_values(album, songs) or {}
+        # One row a song and field: a song held as two files is confirmed once.
+        kept = {(field, song["track_id"]): (typed[field][song["path"]], theirs)
+                for field, held in _SONG_FIELDS.items() for song in songs
+                if song["path"] in typed[field]
+                and asks_first(field, typed[field][song["path"]], theirs := (values.get(held) or {}).get(song["path"]))}
         if kept:
             connection.execute(_CONFIRM_SONGS_SQL, {
-                **key, "track_ids": list(kept), "user_values": [value for value, _ in kept.values()],
+                **key, "fields": [field for field, _ in kept], "track_ids": [track_id for _, track_id in kept],
+                "user_values": [value for value, _ in kept.values()],
                 "musicbrainz_values": [value for _, value in kept.values()], "account_id": account_id,
                 "now": _aware_utc(now)})

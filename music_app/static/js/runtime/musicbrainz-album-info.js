@@ -3,6 +3,10 @@
 // OnPageAlert, the MusicBrainz manual field, the identity table and ExternalServiceLink.
 const MUSICBRAINZ_INFO_VERIFY_DELAY_MS = 350;
 const MUSICBRAINZ_INFO_HINT = 'Paste a MusicBrainz release group or release page URL or MBID.';
+// A release of another artist whose songs differ from the album's: saving stores it and moves nothing.
+const MUSICBRAINZ_INFO_STAYS = 'Its songs differ, so this album stays where it is. The release is by';
+// The same release once saved: the album is still listed under its own artist.
+const MUSICBRAINZ_INFO_KEPT = (artist) => `This album stays under ${artist}. Its chosen release is by`;
 
 function musicBrainzInfoLinkHtml(service, page, id, name) {
   const href = service === 'discogs' ? `https://www.discogs.com/${page}/${id}` : `https://musicbrainz.org/${page}/${id}`;
@@ -58,7 +62,8 @@ function musicBrainzInfoStoredHtml(info) {
   // The album's artist; without one, the artists its release credits.
   const credited = musicBrainzInfoCreditParts(info.credits);
   lines.push(info.identity
-    ? musicBrainzInfoLineHtml(['This album belongs to',
+    ? musicBrainzInfoLineHtml([
+      info.identity.stays_under ? MUSICBRAINZ_INFO_KEPT(info.identity.stays_under) : 'This album belongs to',
       ['musicbrainz', 'artist', info.identity.artist_mbid, musicBrainzInfoBandName(info.identity)]])
     : musicBrainzInfoLineHtml(credited.length ? ['This album belongs to', ...credited]
       : ['No MusicBrainz artist match was found']));
@@ -74,7 +79,8 @@ function buildMusicBrainzInfoVerifiedHtml(verified) {
     : line.case === 'will_belong' ? ['This album will now belong to', ...bands]
       : line.case === 'will_change' ? ['This album will change ownership from',
         ['musicbrainz', 'artist', line.previous.artist_mbid, line.previous.name], 'to', ...bands]
-        : ['This album belongs to', ...bands];
+        : line.case === 'stays' ? [MUSICBRAINZ_INFO_STAYS, ...bands]
+          : ['This album belongs to', ...bands];
   const tracklist = verified.tracklist || {};
   return [
     musicBrainzInfoLineHtml(['Release:', ['musicbrainz', page, id, musicBrainzInfoTitle(verified.title, verified.year)]]),
@@ -241,8 +247,11 @@ async function openMusicBrainzAlbumInfo(albumKey, album = null) {
   }
   let readChange = () => null;
   let change = null;
+  // The dialog's regular width; its wide one only for the table of candidate release groups, which needs the room.
+  const listsCandidates = !info.release && (info.suggestions || []).length > 0;
   const saved = await showAppFormDialog({
-    title: 'MusicBrainz Info', submitLabel: 'Save', submitEnabled: false, phoneSheet: true, width: 'wide',
+    title: 'MusicBrainz Info', submitLabel: 'Save', submitEnabled: false, phoneSheet: true,
+    ...(listsCandidates ? { width: 'wide' } : {}),
     contentHtml: buildMusicBrainzAlbumInfoHtml(info),
     onMount: (content, dialog) => { readChange = wireMusicBrainzAlbumInfo(content, dialog, info, albumKey); },
     onSubmit: async () => {

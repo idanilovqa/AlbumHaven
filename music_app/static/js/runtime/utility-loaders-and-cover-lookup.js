@@ -748,6 +748,15 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
         || problematicSaveTookAlbumOff(normalizedKey))) {
         return null;
       }
+      if (responseStatus === 404) {
+        // The listed entry is gone (its files were deleted since the list was read): its details say so from the
+        // list's own row, and nothing is asked again.
+        for (const owner of ['problematicFiles', 'problematicArtistItems', 'problematicServerSearchItems']) {
+          state.utility[owner] = (state.utility[owner] || []).map((item) => (
+            String(item?.key || '') === normalizedKey ? { ...item, detail_load_failed: true, detail_gone: true } : item));
+        }
+        return null;
+      }
       if (!response.ok) {
         throw new Error(readProblematicPayloadError(data, 'Unable to load problematic album detail.'));
       }
@@ -2384,6 +2393,7 @@ function openUtilityModal({ resetSearch = false, resetSelection = true, forceLoa
     clearBrowserTimeout(state.utility.pendingOpenLoadTimer);
     state.utility.pendingOpenLoadTimer = 0;
   }
+  if (typeof placeUtilityListsOnOpening === 'function') placeUtilityListsOnOpening();
   utilityOpenGeneration += 1;
   scheduleUtilityModalOpenWorkAfterPaint(utilityOpenGeneration, forceLoad);
 }

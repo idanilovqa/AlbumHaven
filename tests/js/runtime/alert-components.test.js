@@ -115,7 +115,7 @@ test('OnPageAlert supports semantic variants and shared action slots', () => {
     severity: 'warning',
     title: 'Album details unavailable',
     message: 'Cannot find <album>.',
-    actionsHtml: '<button class="ui-button">Keep as missing</button>',
+    actionsHtml: '<button class="ui-button">Remove from library</button>',
   });
 
   assert.match(html, /class="on-page-alert on-page-alert--warning"/);
@@ -123,7 +123,7 @@ test('OnPageAlert supports semantic variants and shared action slots', () => {
   assert.match(html, /Album details unavailable/);
   assert.match(html, /Cannot find &lt;album&gt;\./);
   assert.match(html, /on-page-alert__actions/);
-  assert.match(html, /Keep as missing/);
+  assert.match(html, /Remove from library/);
 });
 
 test('AlertLabel renders static and interactive semantic problem pills', () => {

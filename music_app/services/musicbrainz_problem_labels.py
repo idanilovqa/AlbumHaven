@@ -16,6 +16,7 @@ from collections.abc import Iterable, Mapping
 
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.musicbrainz_unlink_rules import suggestions_only_sql
+from music_app.services.release_suggestion_rule import songs_support_sql
 from music_app.services.musicbrainz_client import (
     VIDEO_FORMATS, artist_url, discogs_artist_url, discogs_release_url, release_group_url, release_url)
 from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
@@ -28,9 +29,12 @@ from music_app.services.musicbrainz_enrichment_postgres import (
 
 # MusicBrainz's own gap, not the local copy's: its decided release lacks track lengths.
 REMOTE_INFO_LABEL = "MBID: Remote info update needed"
-# Its reason an item stores for the album's detail (musicbrainz_remote_reasons): the release group carries no genre.
+# Its reasons an item stores for the album's detail (musicbrainz_remote_reasons), by the flag that gives each: the
+# release group carries no genre, a credit names one artist twice, a work's parts are numbered in another style.
 REMOTE_GENRE_REASON = "genre"
 GENRE_MISSING_FLAG = "musicbrainz_genre_missing"
+REMOTE_REASONS = {GENRE_MISSING_FLAG: REMOTE_GENRE_REASON, "credit_repeats_artist": "credit", "part_number_style": "parts"}
+_REMOTE_REASON_FLAGS = ", ".join(f"'{flag}'" for flag in REMOTE_REASONS)
 # The exact edition's tracks no file holds, on a disc that holds files; and an edition the matcher found the files to
 # hold only part of, in order (its partial-copy flag).
 MISSING_TRACKS_LABEL = "MBID: Missing tracks"
@@ -357,17 +361,17 @@ _UNLINKED_SUGGESTIONS_SQL = f"""
       group by unlinks.album_key
 """
 
-# How many releases the look-up of an album left undecided proposes (0975), by its key; no row when it has none. The
-# releases themselves are read when the album's details open. 0430 marks it. ``listed``: one of them has half or more
-# of the album's songs, enough to list an album nothing else lists; songs never compared do not count.
-_RELEASE_CANDIDATES_SQL = """
-      select count(*)::integer as count,
-             coalesce(bool_or(suggestions.tracks_agree > 0
-                              and suggestions.tracks_agree * 2 >= suggestions.track_count), false) as listed
+# How many releases the look-up of an album left undecided proposes (0975), by its key; no row when it has none. Only
+# a release the album's songs support counts (release_suggestion_rule): one titled alike, or stored before that rule
+# with too few songs, proposes nothing, and any that counts lists an album nothing else lists. The releases
+# themselves are read when the album's details open. 0430 marks it.
+_RELEASE_CANDIDATES_SQL = f"""
+      select count(*)::integer as count
       from library.local_album_musicbrainz_releases undecided_release
       join library.local_album_musicbrainz_release_suggestions suggestions
         on suggestions.library_id = undecided_release.library_id
        and suggestions.album_key = undecided_release.album_key
+       and {songs_support_sql("suggestions.tracks_agree", "suggestions.track_count")}
       where undecided_release.library_id = albums.library_id and undecided_release.album_key = albums.album_key
         and undecided_release.state = 'unresolved'
       having count(*) > 0
@@ -550,8 +554,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(correction)s::text, 3 where unlinked.suggestions is not null
                union
-               -- An album without another label, one of whose suggested releases has half or more of its songs.
-               select %(correction)s::text, 3 where release_candidates.listed
+               -- An album without another label, for which a release its songs support is proposed.
+               select %(correction)s::text, 3 where release_candidates.count > 0
                  and undecided.evidence is null and edition_missing.source is null
                  and not exists (select 1 from library.musicbrainz_contribution_flags flags
                                  where flags.library_id = albums.library_id and flags.album_key = albums.album_key
@@ -577,10 +581,10 @@ _ALBUM_LABELS_ROW_SQL = f"""
                      and groups.section = '{NEEDED_SECTION}') as needs_correction,
            stored.correction_count, stored.auto_count, stored.review_count, stored.review_whole,
            remote_lengths.rows as remote_length_rows, remote_lengths.total as remote_length_total,
-           exists (select 1 from library.musicbrainz_contribution_flags flags
-                   where flags.library_id = albums.library_id and flags.album_key = albums.album_key
-                     and flags.target_kind = 'album' and flags.source = 'automatic'
-                     and flags.reason = '{GENRE_MISSING_FLAG}') as remote_genre_missing
+           array(select flags.reason from library.musicbrainz_contribution_flags flags
+                 where flags.library_id = albums.library_id and flags.album_key = albums.album_key
+                   and flags.target_kind = 'album' and flags.source = 'automatic'
+                   and flags.reason in ({_REMOTE_REASON_FLAGS})) as remote_reason_flags
     from library.local_albums albums
     -- Looked up per album (offset 0): a plain join lets the planner read and sort the whole table for one album.
     left join lateral (
@@ -627,7 +631,7 @@ LABELLED_ALBUM_IDS_SQL = f"""
                    and {suggestions_only_sql("unlinks")})
       or exists (select 1 from ({_EDITION_GAPS_SQL}) gaps
                  where jsonb_array_length(gaps.missing_tracks) + jsonb_array_length(gaps.missing_discs) > 0)
-      or exists (select 1 from ({_RELEASE_CANDIDATES_SQL}) candidates where candidates.listed)
+      or exists ({_RELEASE_CANDIDATES_SQL})
       or exists ({_EDITION_MAPPING_SQL})
       or exists ({_COPIED_LENGTHS_SQL})
       or exists ({_BONUS_DISC_OF_SQL})
@@ -711,10 +715,11 @@ def remote_lengths(album: Mapping[str, object]) -> dict[str, object] | None:
 
 
 def remote_reasons(album: Mapping[str, object]) -> dict[str, object]:
-    """The label's reason an item stores for its detail: the album's release group carries no genre."""
-    if REMOTE_INFO_LABEL not in (album.get("labels") or ()) or not album.get("remote_genre_missing"):
+    """The label's reasons an item stores for its detail, in ``REMOTE_REASONS``' order."""
+    flags = set(album.get("remote_reason_flags") or ())
+    if REMOTE_INFO_LABEL not in (album.get("labels") or ()) or not flags:
         return {}
-    return {"musicbrainz_remote_reasons": [REMOTE_GENRE_REASON]}
+    return {"musicbrainz_remote_reasons": [reason for flag, reason in REMOTE_REASONS.items() if flag in flags]}
 
 
 def album_item(album: Mapping[str, object]) -> dict[str, object]:

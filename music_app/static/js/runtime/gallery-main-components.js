@@ -222,6 +222,7 @@ function closeMetadataPillPopover(list) {
   if (!popover) return;
   popover.remove();
   delete list.dataset.metadataPillOpen;
+  delete list.dataset.metadataPillSide;
   Array.from(list.children).find((child) => child.matches(METADATA_PILL_OPENER))?.setAttribute('aria-expanded', 'false');
   if (metadataPillDismissal?.list === list) {
     window.removeEventListener('pointerdown', metadataPillDismissal.press, true);
@@ -234,9 +235,11 @@ function closeMetadataPillPopover(list) {
 
 // The rest opens under its "…", inside whatever clips the list: its left edge at the pill's, or its right edge at
 // the pill's where it would otherwise leave that box; never taller than the room below, scrolling when it holds more.
-// A card's list opens above its pill (button-component.css), since the pill is on the card's last line and the card
-// clips: it is never wider than the card nor taller than the room above.
+// A card's list is drawn in the top layer (placeMetadataPillLayer). Where the browser has no such layer it opens
+// above its pill (button-component.css), since the pill is on the card's last line and the card clips: it is never
+// wider than the card nor taller than the room above.
 function fitMetadataPillPopover(list, popover, button) {
+  if (popover.hasAttribute('popover')) { placeMetadataPillLayer(list, popover, button); return; }
   let clip = list.parentElement;
   while (clip && clip !== document.body && getComputedStyle(clip).overflowY === 'visible') clip = clip.parentElement;
   const edge = clip && clip !== document.body ? clip.getBoundingClientRect()
@@ -244,12 +247,35 @@ function fitMetadataPillPopover(list, popover, button) {
   const origin = (popover.offsetParent || list).getBoundingClientRect();
   const anchor = button.getBoundingClientRect();
   const above = list.dataset.metadataPillFit === 'count';
-  if (above) popover.style.maxWidth = `${Math.floor(edge.right - edge.left - 16)}px`;
+  if (above) {
+    popover.style.maxWidth = `${Math.floor(edge.right - edge.left - 16)}px`;
+    list.dataset.metadataPillSide = 'above';
+  }
   const width = popover.getBoundingClientRect().width;
   const left = anchor.left + width <= edge.right - 8 ? anchor.left : Math.max(edge.left + 8, anchor.right - width);
   popover.style.left = `${left - origin.left}px`;
   const room = Math.floor(above ? origin.top - edge.top - 8 : edge.bottom - origin.bottom - 8);
   if (popover.getBoundingClientRect().height > room) popover.style.maxHeight = `${Math.max(room, 24)}px`;
+}
+
+// A card's list in the top layer: under its pill, so it covers none of its own card's details, its left edge at the
+// pill's, or its right edge at the pill's where it would otherwise leave the window. Above the pill only where it does
+// not fit below and has more room above. The room below ends at a visible player, which the list never covers, by the
+// gallery's own reading of it. Never taller than its room, scrolling when it holds more.
+function placeMetadataPillLayer(list, popover, button) {
+  const anchor = button.getBoundingClientRect();
+  popover.style.maxHeight = '';
+  const { width, height } = popover.getBoundingClientRect();
+  const left = anchor.left + width <= document.documentElement.clientWidth - 8 ? anchor.left : Math.max(8, anchor.right - width);
+  const floor = typeof getGalleryArtistInfoViewportBottom === 'function' ? getGalleryArtistInfoViewportBottom() : window.innerHeight;
+  const below = Math.floor(floor - anchor.bottom - 12);
+  const above = Math.floor(anchor.top - 12);
+  const side = height <= below || below >= above ? 'below' : 'above';
+  const room = Math.max(side === 'below' ? below : above, 24);
+  if (height > room) popover.style.maxHeight = `${room}px`;
+  popover.style.left = `${left}px`;
+  popover.style.top = `${side === 'below' ? anchor.bottom + 4 : anchor.top - 4 - Math.min(height, room)}px`;
+  list.dataset.metadataPillSide = side;
 }
 
 // how: 'pinned' (a press on "…": stays until dismissed) or 'reveal' (hover or keyboard focus: also closes on leave).
@@ -268,6 +294,12 @@ function openMetadataPillPopover(button, how) {
   popover.innerHTML = values.slice(shown)
     .map((value) => metadataPillHtml(value, list.dataset.metadataPillTone || 'gold', list.dataset.metadataPillSize)).join('');
   list.append(popover);
+  // A card clips what leaves it and the next row's cards cover what is below it: its list stays the list's child and
+  // is drawn in the top layer, over both. Only the open list is there; a closed card holds nothing for it.
+  if (counted && typeof popover.showPopover === 'function') {
+    popover.setAttribute('popover', 'manual');
+    popover.showPopover();
+  }
   list.dataset.metadataPillOpen = how;
   button.setAttribute('aria-expanded', 'true');
   if (typeof activateTriggerSurface === 'function') activateTriggerSurface(popover, () => closeMetadataPillPopover(list), { anchor: button });
@@ -708,25 +740,52 @@ function gallerySeriesHasInfo(series) {
   return Boolean(series);
 }
 
-// The names a group's cards show for the group artist's own MusicBrainz artist (each album's credited or
-// corrected name, else its tag), in card order: one name, or every name of that one MBID as "A / B". Only albums
-// that resolve to the group's MBID (album_artist_mbid) count, never a guest, family member, joint credit or
-// compilation of another artist; with no MBID, or none of its albums proven, the header reads the artist. Read once
-// per group's album list.
+// The names a group's cards show, in card order, for the heading over them. Read once per group's album list.
+// - A group artist with a MusicBrainz artist: the names (each album's credited or corrected name, else its tag) of the
+//   albums that resolve to that MBID (album_artist_mbid), never a guest, family member, joint credit or compilation
+//   of another artist.
+// - A group artist without one: the one name all of its albums show in place of their tag (display_artist). A joint
+//   tag artist whose release credits another name is such a group. One album that shows its tag, or another name,
+//   and the heading keeps the artist's own.
+// No name: the heading reads the artist.
 const galleryGroupCardArtistNamesCache = new WeakMap();
-function galleryGroupCardArtistNames(group = {}) {
+function galleryGroupCardArtistNameList(group = {}) {
   // A series section names the series, not the artists of its albums.
-  if (group?.series) return '';
+  if (group?.series) return [];
   const mbid = String(group?.artist_musicbrainz?.artist_mbid || '').trim();
-  if (!mbid) return '';
   const albums = Array.isArray(group?.albums) ? group.albums : [];
   const cached = galleryGroupCardArtistNamesCache.get(albums);
   if (cached?.mbid === mbid) return cached.names;
-  const names = [...new Set(albums
-    .filter((album) => String(album?.album_artist_mbid || '').trim() === mbid)
-    .map((album) => String(album?.display_artist || album?.album_artist || '').trim()).filter(Boolean))].join(' / ');
+  let names;
+  if (mbid) {
+    names = [...new Set(albums
+      .filter((album) => String(album?.album_artist_mbid || '').trim() === mbid)
+      .map((album) => String(album?.display_artist || album?.album_artist || '').trim()).filter(Boolean))];
+  } else {
+    const shown = new Set(albums.map((album) => String(album?.display_artist || '').trim()));
+    names = shown.size === 1 && !shown.has('') ? [...shown] : [];
+  }
   galleryGroupCardArtistNamesCache.set(albums, { mbid, names });
   return names;
+}
+
+// A section heading: one name, or every name of one MusicBrainz artist as "A / B".
+function galleryGroupCardArtistNames(group = {}) {
+  return galleryGroupCardArtistNameList(group).join(' / ');
+}
+
+// The gallery header over several groups (a family) or one, none of them a MusicBrainz artist: the one name every
+// album under it shows, else none.
+function galleryGroupsCardArtistName(groups = []) {
+  let name = '';
+  for (const group of groups) {
+    // An artist with a MusicBrainz id keeps its main name in the header.
+    if (String(group?.artist_musicbrainz?.artist_mbid || '').trim()) return '';
+    const names = galleryGroupCardArtistNameList(group);
+    if (names.length !== 1 || (name && names[0] !== name)) return '';
+    [name] = names;
+  }
+  return name;
 }
 
 function buildFamilyArtistHeaderHtml(config = {}) {
@@ -761,13 +820,14 @@ function buildGalleryRatingHtml(config = {}) {
   return `<div class="${escapeHtml(className)}" data-rating-value="${value}" data-rating-maximum="${maximum}"><div class="stars" role="${ratingRole}" aria-label="${escapeHtml(config.label || `Rated ${value} out of ${maximum}`)}">${points}</div>${value ? `<div class="rating-text">${value}/${maximum}</div>` : ''}</div>`;
 }
 
-// Credited names: each one with a gallery in the library is a text link to it, a name not in
+// Credited names: each one with a gallery in the library is a text link to it, its tooltip that artist's name
+// alone (the name as the library spells it, where the credit spells it another way), a name not in
 // the library is text with a tooltip; the text around them ("feat. ", the joins) stays text. tabStop: false keeps
-// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button); underlined
-// gives the links the text link's underlined variant (a track's featured artists).
-function buildCreditPartsHtml(parts, { tabStop = true, underlined = false } = {}) {
+// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button); underlinedTight
+// gives the links the text link's underlined-tight variant (a track's featured artists).
+function buildCreditPartsHtml(parts, { tabStop = true, underlinedTight = false } = {}) {
   return parts.map((part) => `${escapeHtml(part.lead || '')}${part.artist
-    ? ButtonComponent.renderButton({ label: part.name, className: underlined ? 'ui-text-link ui-text-link--underlined' : 'ui-text-link', title: `Show ${part.artist}`,
+    ? ButtonComponent.renderButton({ label: part.name, className: underlinedTight ? 'ui-text-link ui-text-link--underlined-tight' : 'ui-text-link', title: part.artist,
       attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
     : `<span title="Not in your library">${escapeHtml(part.name)}</span>`}${escapeHtml(part.join || '')}`).join('');
 }

@@ -696,6 +696,14 @@ test('what MusicBrainz lacks is sorted by kind under section headings, and the l
   assert.ok(sections.includes(`<div data-musicbrainz-remote-kind="lengths">${heading('Missing track lengths')}<p class="utility-detail-meta">MusicBrainz has no track length`));
   assert.ok(sections.includes(`<div data-musicbrainz-remote-kind="copied">${heading('Repeated track lengths')}`));
   assert.deepEqual(kinds(lengthsOnly), ['lengths']);
+  // The two reasons the Edits Queue finds are worded too, each under its heading, after the genre.
+  const queue = context.buildMusicBrainzAlbumSectionsHtml({ key: 'q', problem_reasons: [label],
+    musicbrainz_remote_reasons: ['genre', 'credit', 'parts'], musicbrainz_remote_lengths: lengths });
+  assert.deepEqual([...queue.matchAll(/data-musicbrainz-remote-kind="([a-z]+)"/g)].map((match) => match[1]),
+    ['genre', 'credit', 'parts', 'lengths']);
+  assert.ok(queue.includes(`${heading('Artist credit')}<p class="utility-detail-meta" data-musicbrainz-remote-credit>MusicBrainz credits one artist twice on this release.</p>`));
+  assert.ok(queue.includes(`${heading('Part numbers')}<p class="utility-detail-meta" data-musicbrainz-remote-parts>MusicBrainz numbers the parts of this work in another style.</p>`));
+  assert.deepEqual(kinds({ key: 'c', problem_reasons: [label], musicbrainz_remote_reasons: ['credit'] }), ['credit']);
   assert.doesNotMatch(context.buildMusicBrainzAlbumSectionsHtml(lengthsOnly), /no genre|>Genre</);
   assert.deepEqual(kinds({ key: 'n', problem_reasons: ['Missing cover art'] }), [], 'no heading without something to list');
 
@@ -939,4 +947,38 @@ test('a filter for the retired "File rating mismatch" is dropped: it matches eve
   assert.equal(context.albumMatchesProblemFilters(album, ['File rating mismatch']), true);
   assert.equal(context.albumMatchesProblemFilters(album, ['File rating mismatch', 'Missing cover art']), false);
   assert.equal(context.albumMatchesProblemFilters(album, ['Missing year']), true);
+});
+
+test('a listed entry that is gone shows its name, old folder and original problems, and says that it is gone', () => {
+  const { context } = loadContext();
+  context.buildUtilityAlbumArtbox = () => '';
+  context.buildOnPageAlertHtml = ({ title, message }) => `<div class="on-page-alert">${title} ${message}</div>`;
+  const html = context.buildProblematicGoneDetail({ key: 'loose-1', name: 'Loose Tracks',
+    loose_track_folder_path: 'Fixture Root/Fixture Folder', problem_reasons: ['Broken Files', 'MBID: Rare edition'] });
+  const words = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+  assert.match(words, /Loose Tracks/);
+  assert.match(words, /Path: ?Fixture Root\/Fixture Folder/);
+  assert.match(html, /alert-label--error[^>]*>Broken Files</);
+  assert.match(html, /alert-label--warning[^>]*>MBID: Rare edition</);
+  assert.match(words, /Entry no longer exists Its files were deleted from disk\./);
+  assert.ok(html.indexOf('Broken Files') < html.indexOf('Entry no longer exists'));
+  assert.doesNotMatch(html, /<button|data-open-problematic-album-details/);
+  assert.match(html, /<h3 class="utility-detail-title">Loose Tracks<\/h3>/);
+  assert.doesNotMatch(words, /Unable to load/);
+
+  // An album entry has no folder of its own in the list: the line is left out.
+  assert.doesNotMatch(context.buildProblematicGoneDetail({ key: 'a', name: 'Album', problem_reasons: [] }), /Path|alert-label/);
+});
+
+test('a Loose Tracks entry without an artist shows the one its folder supposes, marked as supposed', () => {
+  const { context } = loadContext();
+  context.getProblematicAlbumDisplayValue = (album) => album.album_artist || '';
+  const artist = (album) => context.problematicDetailArtist(album, true);
+
+  assert.equal(artist({ album_artist: 'Unknown Artist', loose_track_supposed_artist: 'Harbour Lanterns' }), 'Harbour Lanterns (supposed)');
+  assert.equal(artist({ album_artist: 'Tagged Artist', loose_track_artist: 'Tagged Artist', loose_track_supposed_artist: 'Harbour Lanterns' }),
+    'Tagged Artist', 'a tag of the file\'s own comes first');
+  assert.equal(artist({ album_artist: 'Unknown Artist' }), 'Unknown Artist');
+  assert.equal(artist({}), 'Unknown Artist');
 });

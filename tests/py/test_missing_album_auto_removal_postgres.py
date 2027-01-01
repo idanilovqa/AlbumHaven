@@ -188,11 +188,6 @@ def _ignored_repair(c, a):
               (a.library_id, f"{a.album_key}::problem-album::undecoded-characters"))
 
 
-def _kept_as_missing(c, a):
-    c.execute("""update library.local_albums set metadata = metadata || '{"missing_kept_at": "now"}'::jsonb
-                 where id = %s""", (a.album_id,))
-
-
 # PR #159 review H3: plays and preferences are written by file path with no track id, so a lookup by track
 # id alone would miss them; each is checked by its path as well.
 def _track_preference_by_path(c, a):
@@ -222,7 +217,7 @@ def _loop_order(c, a):
 
 @pytest.mark.parametrize("touch", [
     _user_rating, _track_preference, _loop, _play, _loved, _override, _written_correction, _tag_edit,
-    _separate_release, _ignored_version, _manual_version, _ignored_repair, _kept_as_missing,
+    _separate_release, _ignored_version, _manual_version, _ignored_repair,
     _track_preference_by_path, _play_by_path, _scrobble_by_path, _loved_by_path, _loop_order,
 ], ids=lambda touch: touch.__name__.strip("_"))
 def test_live_a_new_arrivals_album_the_user_touched_stays_missing(inventory, touch):
@@ -422,15 +417,17 @@ def test_live_an_unreachable_loose_track_stays_missing(inventory):
     assert _files(inventory)[track.path][:2] == (True, "unreachable")
 
 
-def test_live_keep_as_missing_is_recorded_and_keeps_the_album(inventory):
-    from music_app.services.missing_album_removal_postgres import PostgresMissingAlbumRemovalService
-
-    album = _album(inventory, "Kept By The User")
-    PostgresMissingAlbumRemovalService(inventory.config, connect=isolatedPostgres._connect).keep_missing(album.album_key)
+def test_live_a_stored_keep_of_an_earlier_build_protects_nothing(inventory):
+    """"Keep" is gone from the app: the mark it once stored stays in the row and is read by nothing."""
+    album = _album(inventory, "Kept By An Earlier Build")
+    with isolatedPostgres._connect(inventory.setup_url) as connection:
+        connection.execute("""update library.local_albums set metadata = metadata
+                              || '{"missing_kept_at": "2026-01-01T00:00:00+00:00", "missing_kept_reason": "deleted"}'::jsonb
+                              where id = %s""", (album.album_id,))
 
     _delete_by_watcher(inventory, album)
 
-    assert _album_exists(inventory, album.album_key)
+    assert not _album_exists(inventory, album.album_key)
 
 
 def test_live_confirmed_removal_keeps_the_gallery_baseline_for_the_next_watcher_event(inventory):

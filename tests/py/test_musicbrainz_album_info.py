@@ -137,3 +137,11 @@ def test_the_artist_line_names_the_change_for_this_album_only():
     assert artist_line(guest, current={"artist_mbid": BAND, "name": "Harbourline"})["case"] == "belongs", \
         "the album's identity is the first credited artist"
     assert artist_line([], current=None) == {"case": "no_artist", "previous": None}
+
+
+def test_a_release_of_another_artist_that_is_not_these_files_album_changes_no_owner():
+    previous = {"artist_mbid": PREVIOUS, "name": "Harbourline (UK)"}
+    assert artist_line(CREDIT, current=previous, matches=False) == {"case": "stays", "previous": previous}
+    assert artist_line(CREDIT, current=previous, matches=True)["case"] == "will_change"
+    assert artist_line(CREDIT, current={"artist_mbid": BAND, "name": "Harbourline"}, matches=False)["case"] == "belongs"
+    assert artist_line(CREDIT, current=None, matches=False)["case"] == "will_belong"

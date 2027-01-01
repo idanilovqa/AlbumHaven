@@ -37,13 +37,15 @@ def album_artist_sql(albums: str) -> str:
               limit 1), {albums}.artist_id)"""
 
 
-def file_album(connection: Any, album: Any, artist_mbid: str, artist_name: str, *, another_band: bool) -> None:
+def file_album(connection: Any, album: Any, artist_mbid: str, artist_name: str, *, another_band: bool,
+               owners: list[dict[str, Any]] | None = None) -> None:
     """In the transaction that saves the choice, with the album's row locked: its owner is ``artist_name``, or
-    the tags' own where ``another_band`` is false or an owner credit names that artist already."""
-    owners = _owners(connection, album["album_id"])
+    the tags' own where ``another_band`` is false or an owner credit names that artist already. ``owners``:
+    ``album_owners``, where the transaction has read them."""
+    owners = album_owners(connection, album["album_id"]) if owners is None else owners
     if any(owner["filed"] for owner in owners):
         unfile_album(connection, album["library_id"], album["album_key"])
-        owners = _owners(connection, album["album_id"])
+        owners = album_owners(connection, album["album_id"])
     if not another_band:
         return
     params = {"library_id": album["library_id"], "album_id": album["album_id"], "artist_mbid": artist_mbid,
@@ -61,7 +63,8 @@ def file_album(connection: Any, album: Any, artist_mbid: str, artist_name: str, 
     connection.execute(_RENAME_OWNER_SQL if owners else _INSERT_OWNER_SQL, params)
 
 
-def _owners(connection: Any, album_id: int) -> list[dict[str, Any]]:
+def album_owners(connection: Any, album_id: int) -> list[dict[str, Any]]:
+    """The album's owner credits: ``id``, the ``artist`` each names and whether a saved choice ``filed`` it."""
     return [_row_mapping(row) for row in connection.execute(_OWNERS_SQL, {"album_id": album_id}).fetchall()]
 
 
@@ -94,15 +97,16 @@ _INSERT_ARTIST_SQL = """
     returning id;
 """
 
-# The album's owner credits, each with its artist as a filed credit keeps it.
+# The album's owner credits, each with its artist as a filed credit keeps it. The artist is looked up by its key, not
+# joined: planning the join reads a row of each table on top.
 _OWNERS_SQL = f"""
     select credits.id, credits.metadata ? '{FILED}' as filed,
-           jsonb_build_object('id', artists.id, 'artist_key', artists.artist_key, 'name', artists.name,
-                              'sort_name', artists.sort_name) as artist
+           (select jsonb_build_object('id', artists.id, 'artist_key', artists.artist_key, 'name', artists.name,
+                                      'sort_name', artists.sort_name)
+            from library.local_artists artists where artists.id = credits.artist_id) as artist
     from library.local_album_featured_artists credits
-    join library.local_artists artists on artists.id = credits.artist_id
     where credits.album_id = %(album_id)s and credits.featured_kind = 'owner'
-    order by artists.id;
+    order by credits.artist_id;
 """
 
 _FILED_METADATA_SQL = f"jsonb_build_object('source', 'runtime_scan_cache', '{FILED}', %(kept)s::jsonb)"

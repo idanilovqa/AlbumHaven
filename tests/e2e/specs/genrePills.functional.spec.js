@@ -94,21 +94,57 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
           expectCardLine(single, ONE_GENRE);
         });
 
-        await stepLogger.step('Pointing at the counted label lists every genre inside the card; leaving it closes the list', async () => {
+        // The list as the page draws it: under its label, so none of the card's own details is covered, past the
+        // card's edge, which cannot clip it, on top of whatever is there, with nothing on the card or the page moved.
+        const expectListUnderItsLabel = async (before) => {
+          await expect(pills.popover(manyCard)).toBeVisible();
+          expect((await pills.readList(manyCard)).popover).toEqual(EVERY_GENRE);
+          const open = await pills.readOpenCardList(manyCard);
+          expect(await pills.readCardLayout(manyCard), 'nothing on the card moves').toEqual(before.layout);
+          expect(open.scroll, 'the page keeps its place').toEqual(before.scroll);
+          expect(open.list.top, 'under the label').toBeGreaterThanOrEqual(open.label.bottom);
+          expect(open.list.top - open.label.bottom, 'and next to it').toBeLessThanOrEqual(5);
+          for (const detail of open.details) {
+            const apart = open.list.right <= detail.left || detail.right <= open.list.left || open.list.bottom <= detail.top || detail.bottom <= open.list.top;
+            expect(apart, 'the list covers none of its card\'s own details').toBe(true);
+          }
+          expect(open.details.length, 'artwork, title, artist line, track count and length were read').toBeGreaterThanOrEqual(4);
+          expect(open.list.bottom, 'the card does not clip it').toBeGreaterThan(open.card.bottom);
+          expect(open.list.left).toBeGreaterThanOrEqual(0);
+          expect(open.list.right).toBeLessThanOrEqual(open.window.width);
+          expect(open.list.bottom).toBeLessThanOrEqual(open.window.height);
+          expect(open.inSight, 'every genre is on top where it is drawn').toBe(true);
+        };
+
+        await stepLogger.step('Pointing at the counted label lists every genre under it, clear of the card\'s details; leaving it closes the list', async () => {
           // Pointing at a label off the screen scrolls the page, so the card is brought into view before it is measured.
           await pills.counted(manyCard).scrollIntoViewIfNeeded();
-          const before = await pills.readCardLayout(manyCard);
+          await pills.trackCount(manyCard).hover();
+          const before = { layout: await pills.readCardLayout(manyCard) };
           await pills.counted(manyCard).hover();
           await expect(pills.popover(manyCard)).toBeVisible();
-          const open = await pills.readList(manyCard);
-          expect(open.popover).toEqual(EVERY_GENRE);
-          const after = await pills.readCardLayout(manyCard);
-          expect(after, 'nothing on the card moves').toEqual(before);
-          expect(open.popoverBox.top).toBeGreaterThanOrEqual(after.card.top);
-          expect(open.popoverBox.bottom, 'above the label').toBeLessThanOrEqual(after.pill.top);
-          expect(open.popoverBox.left).toBeGreaterThanOrEqual(after.card.left);
-          expect(open.popoverBox.right).toBeLessThanOrEqual(after.card.right);
+          before.scroll = (await pills.readOpenCardList(manyCard)).scroll;
+          await expectListUnderItsLabel(before);
           await pills.trackCount(manyCard).hover();
+          await expect(pills.popover(manyCard)).toHaveCount(0);
+
+          // The keyboard: the artwork is the card's first stop and the label the next; Escape closes the list alone.
+          await pills.artwork(manyCard).focus();
+          await page.keyboard.press('Tab');
+          await expect(pills.counted(manyCard)).toBeFocused();
+          await expectListUnderItsLabel(before);
+          await page.keyboard.press('Escape');
+          await expect(pills.popover(manyCard)).toHaveCount(0);
+          await expect(pills.counted(manyCard)).toBeFocused();
+          // Escape was the list's: Album Details is not open.
+          await trackModalActions.waitForClosed();
+
+          // A press keeps it open with the pointer elsewhere; a press elsewhere closes it.
+          await pills.counted(manyCard).click();
+          // On the card's own track count: another album may be off the screen, and pointing at it would scroll the page.
+          await pills.trackCount(manyCard).hover();
+          await expectListUnderItsLabel(before);
+          await page.keyboard.press('Escape');
           await expect(pills.popover(manyCard)).toHaveCount(0);
         });
 
@@ -218,6 +254,7 @@ test.describe('FTC-GENRE-PILLS-002 phone genre pills', () => {
           for (const [card, genres] of [[manyCard, EVERY_GENRE], [oneCard, ONE_GENRE]]) {
             const line = await pills.readList(card);
             expect(line.pills.length, 'a genre shows').toBeGreaterThan(0);
+            await expect(pills.counted(card), 'a phone card\'s genre is text: it opens no list').toHaveCount(0);
             expectCardLine(line, genres);
             const { info, pill, tracks, length, rating } = await pills.readCardLayout(card);
             const others = [tracks, length, rating].filter(Boolean);

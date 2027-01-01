@@ -330,39 +330,72 @@ test('a fitted row is not written again, and genre names are measured once', asy
   expect(count).toEqual({ again: 0, probes: 0 });
 });
 
-// The card clips what leaves it and the next row's cards cover what is below it, so the list opens inside the card.
-test('a card\'s counted genre lists every genre on hover, focus and a press, inside the card and moving nothing', async ({ page }) => {
-  await mount(page, { width: 1440 });
-  const genres = ['folk metal', ...GENRES];
-  await mountCards(page, [{ title: 'Debut', artist: 'Avlen', year: '1993', genres }, { title: 'Utopia', artist: 'Avlen', year: '2017', genres: ['art pop'] }],
-    { columns: 2, cardWidth: 226, align: 'start' });
+// A card's genre list, open: where it stands against its label, its card and the window, and that nothing moved.
+const COUNTED = ['folk metal', ...GENRES];
+async function mountCountedCards(page, { width = 1440, height = 900, topLayer = true } = {}) {
+  await mount(page, { width, height });
+  // A browser without the top layer has no showPopover.
+  if (!topLayer) await page.evaluate(() => { HTMLElement.prototype.showPopover = undefined; });
+  const one = { artist: 'Avlen', year: '1993', genres: ['art pop'] };
+  await mountCards(page, [{ title: 'Debut', artist: 'Avlen', year: '1993', genres: COUNTED }, { title: 'Utopia', ...one },
+    { title: 'Below', ...one }, { title: 'Beside', ...one }], { columns: 2, cardWidth: 226, align: 'start' });
+  await page.evaluate(() => {
+    window.pressed = [];
+    document.addEventListener('click', (event) => {
+      const card = event.target.closest('section.album-card');
+      window.pressed.push(event.target.closest('.ui-metadata-pill-popover') ? 'list' : card ? card.querySelector('.album-title').textContent.trim() : 'page');
+    }, true);
+  });
   const card = page.locator('section.album-card').first();
-  const label = card.getByRole('button', { name: `folk metal +${GENRES.length}, show all ${genres.length} genres` });
-  const popover = card.locator('.ui-metadata-pill-popover');
+  return { card, below: page.locator('section.album-card').nth(2), popover: card.locator('.ui-metadata-pill-popover'),
+    label: card.getByRole('button', { name: `folk metal +${GENRES.length}, show all ${COUNTED.length} genres` }) };
+}
+const apart = (a, b) => a.right <= b.x || b.right <= a.x || a.bottom <= b.y || b.bottom <= a.y;
+const placeOf = async (page, { card, label, popover }) => ({ card: await box(card), label: await box(label), list: await box(popover),
+  scroll: await page.evaluate(() => [window.scrollX, window.scrollY]),
+  details: await card.locator('.album-title, .album-subtitle, .track-count, .album-length, .album-artbox').evaluateAll((nodes) => nodes
+    .map((node) => { const r = node.getBoundingClientRect(); return { x: r.x, y: r.y, right: r.right, bottom: r.bottom }; })) });
+// On top where it is drawn: not under the artwork, its own card's text or another card.
+const everyGenreInSight = (popover) => popover.evaluate((node) => [...node.children].every((pill) => {
+  const r = pill.getBoundingClientRect();
+  return pill.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+}));
+
+// A card clips what leaves it, and a list above its label covers the card's own title and artwork. The list is drawn
+// in the top layer instead: under its label, over the next row, still the label's own list.
+test('a card\'s counted genre lists every genre under its label, over the next row, covering none of its own details and moving nothing', async ({ page }) => {
+  const cards = await mountCountedCards(page);
+  const { card, below, label, popover } = cards;
   await expect(label).toHaveText(`folk metal +${GENRES.length}`);
   await expect(page.locator('section.album-card').nth(1).locator('[data-metadata-pill-counted]'), 'one genre has nothing more to list').toHaveCount(0);
-  const before = [await box(card), await box(label)];
+  const before = { card: await box(card), label: await box(label), scroll: [0, 0] };
   const expectOpen = async () => {
-    await expect(popover.locator('.ui-metadata-pill--genre')).toHaveText(genres);
-    const [cardBox, labelBox, list] = [await box(card), await box(label), await box(popover)];
-    expect([cardBox, labelBox], 'nothing moves').toEqual(before);
-    expect(list.bottom, 'above the label').toBeLessThanOrEqual(labelBox.y);
-    expect(list.x).toBeGreaterThanOrEqual(cardBox.x);
-    expect(list.right).toBeLessThanOrEqual(cardBox.right);
-    expect(list.y).toBeGreaterThanOrEqual(cardBox.y);
-    // On top where it is drawn, not under the artwork or the card's text.
-    expect(await popover.evaluate((node) => [...node.children].every((pill) => {
-      const r = pill.getBoundingClientRect();
-      return pill.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
-    })), 'every genre is in sight').toBe(true);
+    await expect(popover.locator('.ui-metadata-pill--genre')).toHaveText(COUNTED);
+    const at = await placeOf(page, cards);
+    expect({ card: at.card, label: at.label, scroll: at.scroll }, 'nothing moves').toEqual(before);
+    expect(at.list.y, 'under the label').toBeGreaterThanOrEqual(at.label.bottom);
+    expect(at.list.y - at.label.bottom, 'and next to it').toBeLessThanOrEqual(5);
+    expect(at.list.x, 'its left edge at the label\'s').toBeCloseTo(at.label.x, 0);
+    for (const detail of at.details) expect(apart(at.list, detail), 'covers none of the card\'s own details').toBe(true);
+    expect(at.list.bottom, 'it leaves the card, which cannot clip it').toBeGreaterThan(at.card.bottom);
+    expect(apart(at.list, await box(below)), 'and stands over the next row\'s card').toBe(false);
+    expect(await everyGenreInSight(popover), 'every genre is in sight').toBe(true);
+    await expect(label).toHaveAttribute('aria-expanded', 'true');
+    expect(await popover.evaluate((node) => node.parentElement.matches('[data-metadata-pill-list]')), 'the list stays its label\'s own').toBe(true);
   };
   await label.hover();
   await expectOpen();
-  await expect(label).toHaveAttribute('aria-expanded', 'true');
-  // The pointer may go up into the list, across the gap.
-  const [labelBox, listBox] = [await box(label), await box(popover)];
-  await page.mouse.move(labelBox.x + 10, (labelBox.y + listBox.bottom) / 2);
-  await page.mouse.move(listBox.x + 12, listBox.bottom - 12);
+  // The pointer may go down into the list, across the gap, and on over the next row's card.
+  const at = await placeOf(page, cards);
+  await page.mouse.move(at.label.x + 10, (at.label.bottom + at.list.y) / 2);
+  await page.mouse.move(at.list.x + 12, at.list.y + 8);
+  const overNextRow = [at.list.x + 12, at.list.bottom - 8];
+  expect(overNextRow[1], 'that point is on the next row\'s card').toBeGreaterThan((await box(below)).y);
+  await page.mouse.move(...overNextRow);
+  await expect(popover).toHaveCount(1);
+  // A press there is the list's: the card under it is not pressed through.
+  await page.mouse.click(...overNextRow);
+  expect(await page.evaluate(() => window.pressed)).toEqual(['list']);
   await expect(popover).toHaveCount(1);
   await page.mouse.move(900, 800);
   await expect(popover).toHaveCount(0);
@@ -375,11 +408,106 @@ test('a card\'s counted genre lists every genre on hover, focus and a press, ins
   await expectOpen();
   await page.keyboard.press('Escape');
   await expect(popover).toHaveCount(0);
+  await expect(label, 'Escape leaves the focus where it was').toBeFocused();
   await label.click();
   await page.mouse.move(900, 800);
   await expectOpen();
   await page.mouse.click(900, 800);
   await expect(popover).toHaveCount(0);
+});
+
+test('a card\'s genre list follows its label when the page scrolls, and opens above it only where there is no room below', async ({ page }) => {
+  const cards = await mountCountedCards(page);
+  const { label, popover } = cards;
+  await page.evaluate(() => { document.body.style.paddingBottom = '900px'; });
+  await label.click();
+  const open = await placeOf(page, cards);
+  await page.evaluate(() => window.scrollTo(0, 60));
+  await expect.poll(async () => (await placeOf(page, cards)).list.y - (await box(label)).bottom, 'the list went with its label').toBeCloseTo(open.list.y - open.label.bottom, 1);
+  expect((await box(label)).y).toBeCloseTo(open.label.y - 60, 1);
+  expect((await box(popover)).y, 'and is placed where the label now is').toBeCloseTo(open.list.y - 60, 1);
+  await page.keyboard.press('Escape');
+  await page.evaluate(() => window.scrollTo(0, 0));
+  // A window that ends just under the label has no room for the list below it.
+  await page.setViewportSize({ width: 1440, height: Math.ceil(open.label.bottom + 30) });
+  await label.click();
+  await expect(popover.locator('.ui-metadata-pill--genre')).toHaveText(COUNTED);
+  const above = await placeOf(page, cards);
+  expect(above.list.bottom, 'above the label').toBeLessThanOrEqual(above.label.y);
+  expect(above.list.y, 'inside the window').toBeGreaterThanOrEqual(0);
+  expect(await everyGenreInSight(popover)).toBe(true);
+});
+
+test('a card on the last row above the player opens its genre list clear of the player', async ({ page }) => {
+  const cards = await mountCountedCards(page);
+  const { label, popover } = cards;
+  await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/gallery-main-interactions.js') });
+  const labelBox = await box(label);
+  // The player's top edge stands a little under the card: the window has room for the list there, the page has not.
+  await page.evaluate((top) => {
+    const player = document.createElement('div');
+    player.dataset.shellSlot = 'bottom_player';
+    player.style.cssText = `position:fixed;left:0;right:0;top:${top}px;bottom:0;background:#222`;
+    document.body.append(player);
+  }, Math.ceil(labelBox.bottom + 40));
+  const player = await box(page.locator('[data-shell-slot="bottom_player"]'));
+  expect(player.h, 'the window goes on far under the player\'s top edge').toBeGreaterThan(300);
+  for (const open of [() => label.hover(), () => label.click()]) {
+    await open();
+    await expect(popover.locator('.ui-metadata-pill--genre')).toHaveText(COUNTED);
+    const at = await placeOf(page, cards);
+    expect(at.list.h, 'the list is taller than the room above the player').toBeGreaterThan(player.y - at.label.bottom);
+    expect(apart(at.list, player), 'clear of the player').toBe(true);
+    expect(at.list.bottom, 'above the label').toBeLessThanOrEqual(at.label.y);
+    expect(await everyGenreInSight(popover)).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(popover).toHaveCount(0);
+    await page.mouse.move(900, 20);
+  }
+  // With the player gone the same list opens under its label again.
+  await page.evaluate(() => document.querySelector('[data-shell-slot="bottom_player"]').remove());
+  await label.click();
+  await expect(popover.locator('.ui-metadata-pill--genre')).toHaveText(COUNTED);
+  const free = await placeOf(page, cards);
+  expect(free.list.y, 'under the label').toBeGreaterThanOrEqual(free.label.bottom);
+});
+
+test('near the window\'s right edge a card\'s genre list opens leftwards and stays inside the window', async ({ page }) => {
+  await mount(page, { width: 390, height: 844 });
+  await mountCards(page, [{ title: 'Utopia', artist: 'Avlen', year: '2017', genres: ['art pop'] }, { title: 'Debut', artist: 'Avlen', year: '1993', genres: COUNTED }],
+    { columns: 2, cardWidth: 170, align: 'start' });
+  const label = page.locator('[data-metadata-pill-counted]');
+  const popover = page.locator('.ui-metadata-pill-popover');
+  await label.click();
+  await expect(popover.locator('.ui-metadata-pill--genre')).toHaveText(COUNTED);
+  const [list, labelBox] = [await box(popover), await box(label)];
+  expect(labelBox.x + list.w, 'the list does not fit rightwards from its label').toBeGreaterThan(390 - 8);
+  expect(list.x).toBeGreaterThanOrEqual(8);
+  expect(list.right).toBeLessThanOrEqual(390 - 8);
+  expect(list.y, 'under the label').toBeGreaterThanOrEqual(labelBox.bottom);
+  expect(await everyGenreInSight(popover)).toBe(true);
+});
+
+// Without the top layer the list opens as it did: above its label, inside the card, which clips.
+test('in a browser without the top layer a card\'s genre list still opens, above its label and inside the card', async ({ page }) => {
+  const cards = await mountCountedCards(page, { topLayer: false });
+  const { label, popover } = cards;
+  const before = { card: await box(cards.card), label: await box(label) };
+  for (const open of [() => label.hover(), () => label.click()]) {
+    await open();
+    await expect(popover.locator('.ui-metadata-pill--genre')).toHaveText(COUNTED);
+    await expect(popover).not.toHaveAttribute('popover');
+    const at = await placeOf(page, cards);
+    expect({ card: at.card, label: at.label }, 'nothing moves').toEqual(before);
+    expect(at.list.bottom, 'above the label').toBeLessThanOrEqual(at.label.y);
+    expect(at.list.x).toBeGreaterThanOrEqual(at.card.x);
+    expect(at.list.right).toBeLessThanOrEqual(at.card.right);
+    expect(at.list.y).toBeGreaterThanOrEqual(at.card.y);
+    expect(await everyGenreInSight(popover), 'every genre is in sight').toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(popover).toHaveCount(0);
+    await page.mouse.move(900, 800);
+  }
 });
 
 test('a card whose genre line cannot hold the number keeps the name, which still lists every genre, and a phone card\'s label is text', async ({ page }) => {

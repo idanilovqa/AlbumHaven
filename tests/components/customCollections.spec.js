@@ -523,11 +523,11 @@ test('every search dot is the same component dot on the rail, the folded panel a
       width: '8px', height: '8px', radius: '50%', top: first.top, right: first.right, colour: first.colour, ring: first.ring,
     });
   }
-  // The other dots are the same component in their own tones: the hidden-sources state dot (info) and the
-  // Problematic Files type filter (error) keep the search dot's size, place and ring.
+  // The other dots are the same component: the hidden-sources state dot and the Problematic Files type filter keep the
+  // search dot's size, place and ring, and every applied filter shows the one state colour.
   await page.locator('.gallery-bar').evaluate((bar) => bar.insertAdjacentHTML('beforeend',
     '<button class="search-field-button" type="button" data-indicator="dot" aria-label="Sources">S</button>'
-    + '<button class="search-field-button utility-problem-filter-button" type="button" data-indicator="dot" data-indicator-tone="error" aria-label="Filters">F</button>'));
+    + '<button class="search-field-button utility-problem-filter-button" type="button" data-indicator="dot" aria-label="Filters">F</button>'));
   const toneDots = await page.locator('.gallery-bar [data-indicator="dot"]').evaluateAll(readSearchDots);
   expect(toneDots).toHaveLength(2);
   for (const dot of toneDots) {
@@ -536,7 +536,8 @@ test('every search dot is the same component dot on the rail, the folded panel a
       drawn: true, width: '8px', height: '8px', radius: '50%', top: first.top, right: first.right, ring: first.ring,
     });
   }
-  expect(new Set([first.colour, ...toneDots.map(dot => dot.colour)]).size, 'each tone has its own colour').toBe(3);
+  expect(new Set(toneDots.map(dot => dot.colour)).size, 'an applied filter shows the same dot wherever it is').toBe(1);
+  expect(toneDots[0].colour, 'the search match keeps its own colour').not.toBe(first.colour);
 });
 
 // Owner 2026-12-11: "Since we find results in artist tree, let's add green dot in artist tree button too, when it has

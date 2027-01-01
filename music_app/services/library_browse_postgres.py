@@ -6,7 +6,6 @@ import binascii
 from copy import deepcopy
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime
 import fnmatch
 from functools import lru_cache, partial
 import hashlib
@@ -5486,7 +5485,8 @@ class PostgresLibraryBrowseRepository:
             )
             rows.append(row)
         _attach_loose_ignored_repair_keys(connection, rows)
-        return _attach_good_copies(connection, rows)
+        # One opened entry's details name its supposed artist; the list's stored entries do not carry it.
+        return _attach_good_copies(connection, _attach_supposed_artists(rows) if album_key else rows)
 
     def _load_utility_rules_rows(self) -> list[object]:
         with self._browse_connection_context() as connection:
@@ -7663,6 +7663,7 @@ def _problematic_album_projection_payloads(
                 "loose_track_album": str(
                     row_payload.get("loose_track_album") or ""
                 ).strip(),
+                "loose_track_supposed_artist": str(row_payload.get("loose_track_supposed_artist") or "").strip(),
                 "artists": [str(artist or "").strip() for artist in artists if str(artist or "").strip()],
                 "is_compilation": bool(metadata.get("is_compilation")),
                 # An incomplete copy of a fuller album (copy_folder_links) lacks its other songs by nature.
@@ -7704,6 +7705,7 @@ def _problematic_album_projection_payloads(
                 "loose_track_folder_path",
                 "loose_track_artist",
                 "loose_track_album",
+                "loose_track_supposed_artist",
             ):
                 if not album.get(field) and row_payload.get(field):
                     album[field] = str(row_payload[field]).strip()
@@ -7963,7 +7965,6 @@ def _missing_album_projection_payloads(
                 "inventory_status": "missing",
                 "missing_since": stale_timestamps[0] if stale_timestamps else None,
                 "missing_reason": _album_missing_reason(album_rows),
-                "_missing_kept": _missing_album_is_kept(metadata, album_rows),
                 "track_count_preview": 0,
                 "total_duration_seconds": 0,
                 "tracks": [],
@@ -7983,22 +7984,9 @@ def _album_missing_reason(album_rows: list[Mapping[str, object]]) -> str | None:
     return "deleted" if reasons == {"deleted"} else None
 
 
-def _missing_album_is_kept(metadata: Mapping[str, object], album_rows: list[Mapping[str, object]]) -> bool:
-    """Whether the user kept this missing album and its files are as they were then: none went missing after it, and
-    the reason they are missing is the same. "Keep" of an earlier build recorded no reason, and hides nothing."""
-    if "missing_kept_reason" not in metadata or metadata["missing_kept_reason"] != _album_missing_reason(album_rows):
-        return False
-    try:
-        kept_at = datetime.fromisoformat(str(metadata["missing_kept_at"]))
-        return all(datetime.fromisoformat(str(marked)) <= kept_at
-                   for row in album_rows if (marked := row.get("file_stale_marked_at")))
-    except (KeyError, TypeError, ValueError):
-        return False
-
-
 def _missing_album_reasons(album: Mapping[str, object]) -> list[str]:
-    """"Files missing", but not while the drive or share holding them is unreachable, nor after the user's "Keep"."""
-    if album.get("missing_reason") == "unreachable" or album.get("_missing_kept"):
+    """"Files missing", but not while the drive or share holding them is unreachable."""
+    if album.get("missing_reason") == "unreachable":
         return []
     return [musicbrainz_problem_labels.FILES_MISSING_REASON]
 
@@ -8246,6 +8234,17 @@ def _broken_file_sentence(entry: Mapping[str, object]) -> str | None:
     if _file_is_empty(entry):
         return "The file is empty."
     return "The file is damaged." if entry.get("audio_read_problem") else None
+
+
+def _attach_supposed_artists(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Each loose row whose file names no artist with the one its folders' names suppose (``loose_entry_artist``)."""
+    from music_app.services.loose_entry_artist import supposed_artist
+
+    for row in rows:
+        if not row.get("loose_track_artist") and (artist := supposed_artist(
+                str(row.get("file_private_path") or ""), str(row.get("root_path") or ""))):
+            row["loose_track_supposed_artist"] = artist
+    return rows
 
 
 def _attach_good_copies(connection: Any, rows: list[object]) -> list[object]:
@@ -9722,6 +9721,7 @@ def _problematic_album_summary_payload(
         ),
         "loose_track_artist": str(album.get("loose_track_artist") or ""),
         "loose_track_album": str(album.get("loose_track_album") or ""),
+        "loose_track_supposed_artist": str(album.get("loose_track_supposed_artist") or ""),
         "artists": list(album.get("artists") or []),
         "is_compilation": bool(album.get("is_compilation")),
         "cover_path": album.get("cover_path") or None,

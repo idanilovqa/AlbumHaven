@@ -994,9 +994,37 @@ test('reusable GalleryBar, switch, panel, divider, and artist heading render acc
     { album_artist: 'Orrin Vale', display_artist: 'Orrin Vale', album_artist_mbid: other },
     { album_artist: 'Vessel Choir & Orrin Vale' },
     { album_artist: 'Vessel, Choir' }] }), 'Vessel Choir');
-  // An artist with no MBID keeps its own name (the header falls back to it).
+  // An artist with no MBID keeps its own name (the header falls back to it) while any of its albums shows its tag
+  // or the albums show different names.
   assert.equal(groupNames({ artist: 'Vessel Choir', albums: [{ album_artist: 'Vessel Choir', display_artist: 'Vessel Choir Live' },
     { album_artist: 'Vessel, Choir' }] }), '');
+  assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall' },
+    { album_artist: 'Vale/Orrin', display_artist: 'Lantern Fall' }] }), '');
+  assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [] }), '');
+  // With no MBID, the one name every album shows in place of its tag is the group's: a joint tag artist whose
+  // release credits another name reads that name, as its cards do.
+  assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall' }] }), 'Lanternfall');
+  assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall' },
+    { album_artist: 'Vale / Orrin', display_artist: 'Lanternfall' }] }), 'Lanternfall');
+  // An album's own MBID proves nothing about a group artist that has none.
+  assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall', album_artist_mbid: other },
+    { album_artist: 'Vale/Orrin' }] }), '');
+  // The gallery header stands over one group or over a family's: it reads a name only when every group under it
+  // shows that one name.
+  const headerName = requireContract(context, 'galleryGroupsCardArtistName');
+  const renamed = { artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall' }] };
+  assert.equal(headerName([renamed]), 'Lanternfall');
+  assert.equal(headerName([renamed, { artist: 'Orrin', albums: [{ album_artist: 'Orrin', display_artist: 'Lanternfall' }] }]), 'Lanternfall');
+  assert.equal(headerName([renamed, { artist: 'Orrin', albums: [{ album_artist: 'Orrin' }] }]), '');
+  assert.equal(headerName([renamed, { artist: 'Orrin', albums: [{ album_artist: 'Orrin', display_artist: 'Orrin Vale' }] }]), '');
+  assert.equal(headerName([]), '');
+  // An artist with a MusicBrainz id keeps its main name in the header, whatever its cards show, and so does a
+  // family that holds one.
+  const identified = { artist: 'A&Z', artist_musicbrainz: own, albums: [
+    { album_artist: 'A&Z', display_artist: 'Lanternfall', album_artist_mbid: own.artist_mbid }] };
+  assert.equal(groupNames(identified), 'Lanternfall');
+  assert.equal(headerName([identified]), '');
+  assert.equal(headerName([renamed, identified]), '');
   assert.equal(groupNames({ artist: 'Solo', artist_musicbrainz: own, albums: [] }), '');
   assert.equal(groupNames({ artist: 'List', series: { name: 'List' }, artist_musicbrainz: own,
     albums: [{ album_artist: 'One', album_artist_mbid: own.artist_mbid }] }), '');
@@ -1072,7 +1100,7 @@ test('current GalleryBar owner keeps desktop and mobile metadata to two lines wi
   assert.match(galleryMainCssSource, /\.gallery-bar__summary\s*\{[^}]*display:\s*flex;[^}]*white-space:\s*nowrap/s);
   assert.doesNotMatch(galleryMainCssSource + mobileLayoutCssSource, /\.gallery-bar__artist-metadata\s*\{[^}]*flex-wrap:\s*wrap/s);
   assert.equal((markup.match(/data-gallery-context-mobile-summary/g) || []).length, 1, 'mobile metadata has one owner');
-  assert.match(mobileLayoutCssSource, /\[data-gallery-bar-layout="mobile-primary"\] \{[^}]*--gallery-bar-title-line:\s*22px;[^}]*grid-template-rows:\s*minmax\(var\(--gallery-bar-title-line\), auto\) minmax\(16px, auto\);/s);
+  assert.match(mobileLayoutCssSource, /\[data-gallery-bar-layout="mobile-primary"\] \{[^}]*--gallery-bar-title-line:\s*22px;[^}]*grid-template-rows:\s*minmax\(var\(--gallery-bar-title-line\), auto\) minmax\(calc\(20px \+ var\(--gallery-bar-second-line-offset\)\), auto\);/s);
   assert.doesNotMatch(mobileLayoutCssSource, /data-gallery-context-kind="artist"[^{}]*\{[^}]*grid-template-rows/s,
     'the artist header keeps the two rows every header shares');
   // Owner (MOBILE-SETTINGS-HEADER 2, 6, 7; 2026-11-18): one line that stops before the title-line buttons.

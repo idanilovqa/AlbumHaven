@@ -155,13 +155,56 @@ def _detail_by_every_loose_header(repository, item_key):
                 where library_id = ({problematic_index._LIBRARY_SQL}) and item_key = %s""", (item_key,)).fetchone()
         item = browse._row_mapping(row)["item"]
         item = json.loads(item) if isinstance(item, str) else item
-        rows = browse._lay_pending_ignored_repairs(repository._load_problematic_loose_file_rows(
+        # An opened entry names its supposed artist, which the rows of a whole list do not carry.
+        rows = repository._load_problematic_loose_file_rows(
             connection=connection, limit=None, album_keys={item_key}, seed_private_paths=set(item["track_paths"]),
-        ), connection)
+        )
+        rows = browse._lay_pending_ignored_repairs(browse._attach_supposed_artists(rows), connection)
         payload = repository._build_problematic_files_payload_from_rows(
             connection=connection, rows=rows, missing_rows=[], include_initial_detail=False, cache_albums=True,
         )
     return browse._problematic_album_detail_payload(payload[browse._PROBLEMATIC_PAGE_ALBUMS_KEY][item_key])
+
+
+def test_live_a_loose_entry_whose_file_was_deleted_answers_not_found(indexed_library):
+    """A listed Loose Tracks entry answers its details until its file is deleted; once the watcher's pass has
+    recorded that, both detail routes answer 404, which the page shows as "Entry no longer exists"."""
+    from types import SimpleNamespace
+
+    from music_app.services import problematic_index
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+    from tests.py.asgi_testing import decode_json, run_asgi_request
+    from tests.py.test_isolated_postgres_live import _finish_live_reconciliation
+
+    seed, _app_for, setup_url = indexed_library
+    app = seed(20)
+    config = app.state.config
+    _album_key, loose_key = _measured_keys(setup_url)
+    for route in DETAIL_ROUTES.values():
+        assert _get(app, *route(loose_key))["name"] == "Loose Tracks"
+
+    music_dir = Path(config["MUSIC_DIR"])
+    deleted = music_dir / "Owner" / "A Strays" / "01.flac"
+    deleted.unlink()
+    TargetedLibraryReconciler(
+        config, repository=PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect),
+        root_definitions=[{"id": "intents-main", "path": str(music_dir), "layout_mode": "artist",
+                           "category": "main_library_roots"}],
+        metadata_reader=lambda path: {"path": str(path)}, wait=lambda _seconds: None,
+    ).reconcile(SimpleNamespace(
+        root_id="intents-main", paths=(), deleted_paths=(deleted,), deleted_subtrees=(), moves=()))
+    _finish_live_reconciliation(config)
+    # The background pass the watcher's marks queue.
+    problematic_index.refresh(PostgresLibraryBrowseRepository(config))
+    problematic_index.wait_for_background_work()
+
+    for route in DETAIL_ROUTES.values():
+        path, query = route(loose_key)
+        status, _headers, body = run_asgi_request(app, "GET", path, query=query)
+        assert status == 404, body
+        assert decode_json(body) == {"ok": False, "error": "Problematic album not found."}
 
 
 def test_live_problematic_detail_reads_its_album_and_loose_group_by_key(indexed_library):
@@ -189,7 +232,11 @@ def test_live_problematic_detail_reads_its_album_and_loose_group_by_key(indexed_
         assert problematic_index.indexed_loose_group_detail(repository, loose_key) == _detail_by_every_loose_header(
             repository, loose_key)
         # scanned_rows alone: the in-process contract owns the other budgets.
-        return OperationCounts(scanned_rows=counts.scanned_rows, unmeasured_reads=counts.unmeasured_reads)
+        kept = OperationCounts(scanned_rows=counts.scanned_rows, unmeasured_reads=counts.unmeasured_reads)
+        # Each statement's share and plan go along, so a failed budget names the statements that read the rows.
+        for record in ("scanned_by_statement", "scanned_by_table", "plan_by_statement"):
+            setattr(kept, record, getattr(counts, record, type(counts.__dict__.get(record, ()))()))
+        return kept
 
     results = {}
     for tracks in DETAIL_SIZES:
@@ -201,6 +248,8 @@ def test_live_problematic_detail_reads_its_album_and_loose_group_by_key(indexed_
             results[interaction_id, tracks] = measured(app_for(tracks), route, album_key, loose_key)
             _forget_detail_reads(setup_url, started)
             print(f"{interaction_id} at {tracks} tracks: scanned_rows={results[interaction_id, tracks].scanned_rows}")
+            for rows, label in getattr(results[interaction_id, tracks], "scanned_by_statement", ()):
+                print(f"  {rows} rows: {label}")
 
     failures = []
     for interaction_id in sorted(DETAIL_ROUTES):

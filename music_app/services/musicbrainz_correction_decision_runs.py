@@ -24,7 +24,9 @@ from music_app.services.musicbrainz_corrections_postgres import (
     _DECIDED_AT_SQL, _KEEP_BONUS_DISCS_APART_SQL, _LOCK_SQL, _MAY_BE_DECIDED_SQL, _QUEUE_STATE_SQL,
     _RECORD_DECISION_SQL, MusicBrainzCorrectionsPostgresRepository, _active_library_cte, _aware_utc, _leaves_at_sql,
     _listed_sql, _row_mapping, _transaction, hold_albums)
+from music_app.services.log_history_postgres import append_many
 from music_app.services.musicbrainz_file_conversion import CONVERT_KIND
+from music_app.services.musicbrainz_history import run_entry
 from music_app.services.musicbrainz_loose_track_edits import KIND as LOOSE_KIND
 from music_app.services.musicbrainz_loose_track_edits_postgres import (
     decide_next_tracks,
@@ -173,12 +175,15 @@ _KEEP_PLACE_SQL = """
     set cursor_album_key = %(cursor)s, loose_track_id = %(loose_track_id)s,
         checked_changes = case when %(done)s then total_changes
                                else least(total_changes, checked_changes + %(changes)s) end,
-        completed_at = case when %(done)s then %(now)s end
-    where id = %(id)s;
+        completed_at = case when %(done)s then %(now)s end,
+        decided_changes = decided_changes + %(changes)s
+    where id = %(id)s
+    returning decided_changes;
 """
 _FAIL_RUN_SQL = _active_library_cte() + """
     update library.musicbrainz_correction_decision_runs run set completed_at = %(now)s, failed = true
-    where run.library_id = (select library_id from active_library) and run.completed_at is null;
+    where run.library_id = (select library_id from active_library) and run.completed_at is null
+    returning run.library_id, run.action, run.decided_changes;
 """
 
 
@@ -244,7 +249,7 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
                 decided, changed = self._decide_albums(connection, batch, now, run=run, decision=decision, passed_by=passed_by,
                                                        from_states=[state for section in run["sections"]
                                                                     for state in states[section]]) if batch else (0, ())
-                connection.execute(_KEEP_PLACE_SQL, {
+                self._keep_place(connection, run, {
                     "id": run["id"], "cursor": batch[-1] if batch else run["cursor_album_key"], "changes": decided,
                     # The last album decided, the loose tracks follow from the first.
                     "loose_track_id": 0 if len(batch) == len(albums) < RUN_ALBUMS else None,
@@ -263,10 +268,17 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
             "rests": _rests_json(run["rests"]), "decision": decision, "account_id": run["account_id"],
             "started_at": _seen_at(run), "now": now})
         done, decided = int(batch["tracks"]) < RUN_LOOSE_TRACKS, int(batch["decided"])
-        connection.execute(_KEEP_PLACE_SQL, {
+        self._keep_place(connection, run, {
             "id": run["id"], "cursor": run["cursor_album_key"], "changes": decided,
             "loose_track_id": batch["last_track_id"] or run["loose_track_id"], "done": done, "now": now})
         return not done, decided, run["account_id"] if decision == "undone" and decided else None
+
+    @staticmethod
+    def _keep_place(connection, run: Mapping[str, object], place: Mapping[str, object]) -> None:
+        """Keep the run's place and add what the batch decided; its last batch tells an Undo in Log History."""
+        kept = _row_mapping(connection.execute(_KEEP_PLACE_SQL, place).fetchone())
+        if place["done"]:
+            _tell(connection, {**run, "decided_changes": kept["decided_changes"]})
 
     def _decide_albums(self, connection, album_keys: list[str], now: datetime, *, run: Mapping[str, object],
                        decision: str | None, passed_by: list[str], from_states: list[str]) -> tuple[int, tuple[str, ...]]:
@@ -299,7 +311,15 @@ class MusicBrainzCorrectionDecisionRuns(MusicBrainzCorrectionsPostgresRepository
         """End the open run where it stands: what it decided stays, the rest waits as before."""
         with self._connect(self._database_url) as connection:
             with _transaction(connection):
-                connection.execute(_FAIL_RUN_SQL, {"now": _aware_utc(observed_at)})
+                row = connection.execute(_FAIL_RUN_SQL, {"now": _aware_utc(observed_at)}).fetchone()
+                if row is not None:
+                    _tell(connection, _row_mapping(row))
+
+
+def _tell(connection, run: Mapping[str, object]) -> None:
+    """One Log History entry for an ended Undo run, whole or stopped, with the count of what it undid."""
+    if run["action"] == "undo" and int(run["decided_changes"]):
+        append_many(connection, int(run["library_id"]), [run_entry(int(run["decided_changes"]))])
 
 
 def _stored(sections: Iterable[str], states: Iterable[str] | None, left: Iterable[str] = ()) -> list[str]:

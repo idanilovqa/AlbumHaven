@@ -65,6 +65,7 @@ const BACKGROUND_OVERLAY_IDS = [
 ];
 let desktopLibraryModeRailHideHeld = false;
 let backgroundOverlayWatch = null;
+const openBackgroundOverlays = new Set();
 
 function isBackgroundOverlayOpen() {
   return BACKGROUND_OVERLAY_IDS.some((id) => {
@@ -86,10 +87,22 @@ function holdGalleryBehindOverlays() {
   gallery.classList.toggle('is-behind-overlay', held);
 }
 
+// A phone's pages keep their own focus. What closed gives the focus back before what opened takes it.
+function moveFocusWithOverlays() {
+  const overlays = BACKGROUND_OVERLAY_IDS.map(id => document.getElementById(id)).filter(Boolean);
+  const closed = overlays.filter(overlay => overlay.hidden && openBackgroundOverlays.delete(overlay));
+  const opened = overlays.filter(overlay => overlay.hidden === false && !openBackgroundOverlays.has(overlay));
+  opened.forEach(overlay => openBackgroundOverlays.add(overlay));
+  if (typeof takeWindowFocus !== 'function' || (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout())) return;
+  closed.forEach(overlay => giveBackWindowFocus(overlay));
+  opened.forEach(overlay => takeWindowFocus(overlay));
+}
+
 function installBackgroundOverlayWatch() {
   if (backgroundOverlayWatch || typeof MutationObserver !== 'function') return;
   backgroundOverlayWatch = new MutationObserver(() => {
     holdGalleryBehindOverlays();
+    moveFocusWithOverlays();
     const rail = document.getElementById('shell-navigation-rail');
     if (isBackgroundOverlayOpen()) {
       if (desktopLibraryModeRailHideTimer === null) return;

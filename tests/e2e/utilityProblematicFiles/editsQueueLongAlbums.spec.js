@@ -10,7 +10,7 @@ import {
 const USABLE_BUDGET = Object.freeze(performanceTimingBudget('edits-queue-long-albums.editsQueueUsableMs'));
 const REDO = 'editsQueueRedoMs';
 const REOPEN = 'settingsReopenMs';
-const INTERACTION_BUDGETS = Object.freeze(Object.fromEntries([REDO, longTaskKey(REDO)]
+const INTERACTION_BUDGETS = Object.freeze(Object.fromEntries([REDO, longTaskKey(REDO), REOPEN, longTaskKey(REOPEN)]
   .map((key) => [key, Object.freeze(performanceTimingBudget(`edits-queue-long-albums.${key}`))])));
 const QUEUE_PATHNAME = '/api/musicbrainz/corrections/edits';
 
@@ -36,10 +36,14 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     expect(seeded.waiting, 'about 15,000 changes wait for approval').toBeGreaterThanOrEqual(14900);
 
     const requests = [];
-    const reads = { started: 0, ended: 0 };
+    const reads = { started: 0, open: new Set() };
     const isQueueRead = (request) => new URL(request.url()).pathname.startsWith(QUEUE_PATHNAME);
-    page.on('request', (request) => { if (isQueueRead(request)) reads.started += 1; });
-    for (const end of ['requestfinished', 'requestfailed']) page.on(end, (request) => { if (isQueueRead(request)) reads.ended += 1; });
+    page.on('request', (request) => {
+      if (!isQueueRead(request)) return;
+      reads.started += 1;
+      reads.open.add(request);
+    });
+    for (const end of ['requestfinished', 'requestfailed']) page.on(end, (request) => reads.open.delete(request));
     page.on('requestfinished', (request) => {
       const { pathname, search } = new URL(request.url());
       if (!pathname.startsWith(QUEUE_PATHNAME)) return;
@@ -48,6 +52,9 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     });
     const open = async (label) => stepLogger.step(label, async () => {
       await galleryActions.goto('/');
+      // The page before may have asked until it was gone, and such a read may never be said to have ended. This one
+      // reads the queue only once Settings opens.
+      reads.open.clear();
       await settingsModalAppBarActions.openSettings();
       await utilityTabBarActions.openTab('problematic-files');
       const startedAt = startClock();
@@ -71,20 +78,28 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       await expect(tab.kindRows(kind).nth(count - 1)).toBeVisible();
       return Promise.all(Array.from({ length: count }, (_, index) => tab.kindRows(kind).nth(index).getAttribute('data-edits-queue-row')));
     };
-    const decide = async (id, name) => {
+    // A press leaves the page where it stands: the pressed row and its kind's heading keep their place on screen, also
+    // when the kind above has rows read ahead that wait to be listed.
+    const decide = async (id, name, kind) => {
+      await tab.rowById(id).scrollIntoViewIfNeeded();
+      const tops = async () => [(await tab.rowById(id).boundingBox())?.y, (await tab.kindSummary(kind).boundingBox())?.y];
+      const before = await tops();
       const counted = queueRead();
       await rowButton(id, name).click();
-      await counted;
+      await (await counted).finished();
+      const after = await tops();
+      expect(after[0], `the row stays where it was after ${name}`).toBeCloseTo(before[0], 0);
+      expect(after[1], `its kind's heading stays where it was after ${name}`).toBeCloseTo(before[1], 0);
     };
 
-    // An undone change that needed approval is listed only by the filter; one that was applied by itself always is.
+    // An undone change stays listed as undone where it was, with its Redo, whether it needed approval or not.
     const { applied, waiting } = await stepLogger.step('Undo a change of each sort and list them again beside the applied and approved ones', async () => {
       const [undone, approved] = await firstRowIds('track_title', 2);
-      await decide(approved, 'Approve');
-      await decide(undone, 'Undo');
-      await expect(tab.rowById(undone), 'an undone change that needed approval leaves the queue').toHaveCount(0);
+      await decide(approved, 'Approve', 'track_title');
+      await decide(undone, 'Undo', 'track_title');
+      await expect(rowButton(undone, 'Redo'), 'an undone change that needed approval keeps its place').toBeEnabled();
       const [automatic] = await firstRowIds('case', 1);
-      await decide(automatic, 'Undo');
+      await decide(automatic, 'Undo', 'case');
       await expect(rowButton(automatic, 'Redo')).toBeEnabled();
       await utilityEditsQueueActions.openFilter();
       for (const state of ['Undone', 'Applied', 'To be written']) await utilityEditsQueueActions.pickFilter(state);
@@ -97,7 +112,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     const scrollReadsEnded = async () => {
       let known = -1;
       await expect.poll(() => {
-        const quiet = reads.started === reads.ended && reads.started === known;
+        const quiet = !reads.open.size && reads.started === known;
         known = reads.started;
         return quiet;
       }, { message: 'the pages read by scrolling have arrived', intervals: [300], timeout: 30000 }).toBe(true);
@@ -147,16 +162,14 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         details: { longestTaskMs: measured.maxLongTaskMs, longTasks: measured.longTasks, longFrames: measured.longFrames },
       });
     }
-    // Of the two changes redone, the slower one and the longer task count. Opening Settings again is measured and printed,
-    // not judged yet: its one long task, older than this measurement, still passes the 200 ms limit in some runs. That is a
-    // fault to cure, and the judgement comes back with the cure.
-    const judged = [REDO].flatMap((key) => {
+    // Of the two changes redone, the slower one and the longer task count.
+    const judged = [REDO, REOPEN].flatMap((key) => {
       const own = interactions.filter(([name]) => name === key);
       const slowestOwn = own.reduce((worst, other) => (other[2].durationMs > worst[2].durationMs ? other : worst));
       const longestOwn = own.reduce((worst, other) => (other[2].maxLongTaskMs > worst[2].maxLongTaskMs ? other : worst));
       return [[key, slowestOwn], [longTaskKey(key), longestOwn]];
     });
-    editsQueueLongAlbumsLocalReport.setMetricsPayload({ editsQueueUsableMs: slowest.actualMs, [REOPEN]: reopened.durationMs, [longTaskKey(REOPEN)]: reopened.maxLongTaskMs,
+    editsQueueLongAlbumsLocalReport.setMetricsPayload({ editsQueueUsableMs: slowest.actualMs,
       ...Object.fromEntries(judged.map(([key, [name, , measured]]) => [key, key === name ? measured.durationMs : measured.maxLongTaskMs])) });
     for (const [key, [name, label, measured]] of judged) {
       const budget = INTERACTION_BUDGETS[key];

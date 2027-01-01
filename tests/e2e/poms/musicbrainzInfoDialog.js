@@ -8,6 +8,8 @@ export class MusicBrainzInfoDialog extends BasePage {
     this.title = this.dialog.locator('#app-form-title');
     this.save = this.dialog.locator('#app-form-submit');
     this.close = this.dialog.locator('#app-form-close');
+    // Why a save was refused, in the shared dialog's own place for it.
+    this.saveError = this.dialog.locator('#app-form-error');
     this.reference = this.dialog.locator('[data-musicbrainz-info-reference]');
     this.openPage = this.dialog.locator('[data-musicbrainz-info-action] [data-open-musicbrainz-url]');
     this.helper = this.dialog.locator('[data-musicbrainz-info-helper]');
@@ -21,6 +23,22 @@ export class MusicBrainzInfoDialog extends BasePage {
 
   candidateChoice(name) {
     return this.candidateRows.getByRole('radio', { name: `Select ${name}`, exact: true });
+  }
+
+  // The window's laid-out width, and every part of it wider than its own box: a cut field or line, a table or the
+  // window itself scrolling sideways.
+  async measureFit() {
+    // parity-check: allow-read-only-measurement-evaluate -- the shared dialog's width and its parts' overflow
+    return this.dialog.evaluate((modal) => {
+      const box = modal.querySelector('.confirm-modal-dialog');
+      const parts = [box, modal.querySelector('#app-form-content'), ...modal.querySelectorAll(
+        '[data-musicbrainz-info-reference], .musicbrainz-info__line, .on-page-alert, .compact-data-table')];
+      return {
+        width: Math.round(box.getBoundingClientRect().width),
+        overflowing: parts.filter((part) => part && part.scrollWidth > part.clientWidth + 1)
+          .map((part) => part.id || String(part.className)),
+      };
+    });
   }
 
   // A line's words and links, each its own element.

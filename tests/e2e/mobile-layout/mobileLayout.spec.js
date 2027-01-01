@@ -383,7 +383,7 @@ test('FTC-PHONE-LAYOUT-013 D2 row 20: a phone tracklist keeps the Latin form on 
   await expect(latin).toBeVisible();
   await expect(latin).toContainText('Yoake no Uta');
   await expect(credit).toHaveText('Aster Lane / feat. Mira Vale');
-  // The featured artist is underlined on the dimmed line; a credited library artist is a link.
+  // The featured artist is a part of its own on the dimmed line; a credited library artist is a link.
   await expect(app.trackCreditGuest(row)).toHaveText('Mira Vale');
   const link = credit.getByRole('button', { name: 'Mira Vale', exact: true });
   await expect(link).toHaveAttribute('data-open-artist', 'Mira Vale');

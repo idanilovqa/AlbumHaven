@@ -734,6 +734,11 @@
   gap: 6px;
 }
 
+/* An alert under an entry's labels keeps clear of the box above it. */
+.utility-detail-alert {
+  margin-top: 12px;
+}
+
 .utility-album-problem-list {
   border: 1px solid rgba(148, 163, 184, 0.18);
   border-radius: 12px;
@@ -2322,8 +2327,7 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 #utility-modal.is-mobile-page .edits-queue-controls:has([data-edits-queue-clear-selection], [data-edits-queue-filter-toggle][data-indicator="dot"]) [data-edits-queue-clear-applied] { display: none; }
 #utility-modal.is-mobile-page .edits-queue-controls > [role="group"] { order: 1; margin-left: auto; }
 #utility-modal.is-mobile-page .edits-queue-output { order: 4; flex: 1 0 100%; justify-content: space-between; gap: 8px; }
-#utility-modal.is-mobile-page .edits-queue-output > :is([data-edits-queue-write-slot], [data-edits-queue-to-be-written]) { order: -1; }
-#utility-modal.is-mobile-page .edits-queue-output > [data-edits-queue-to-be-written] { margin-right: auto; }
+#utility-modal.is-mobile-page .edits-queue-output > [data-edits-queue-write-slot] { order: -1; }
 #utility-modal.is-mobile-page .edits-queue-auto-submit > * { flex-direction: row-reverse; }
 /* A kind's rows: actions side by side, also beside a phone's one-cell row; the field muted. A phone's first line ends
    with the change's source. */
@@ -2347,3 +2351,5 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 .edits-queue-move__label { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
 .edits-queue-move__field { display: flex; flex: 1 1 auto; min-width: 0; max-width: 760px; }
 .edits-queue-order__moves { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
+/* A move: the song or place, then its change, on one centre line. */
+.edits-queue-order__moves > li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }

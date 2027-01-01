@@ -129,14 +129,15 @@ def test_live_an_album_left_undecided_with_candidates_is_listed_until_it_is_deci
     listed = _sql(fixture, musicbrainz_problem_labels.LABELLED_ALBUM_IDS_SQL, dict(quiet))
     assert quiet["id"] in {row["album_id"] for row in listed}
 
-    # Suggestions alone list an album only when one of them has half or more of its songs.
-    for agree, songs, listed in ((5, 10, True), (4, 9, False), (5, 9, True), (1, 1, True), (0, 1, False), (0, 0, False),
+    # A release is proposed, and lists the album, only when the album's songs support it: six in ten, and two.
+    for agree, songs, listed in ((6, 10, True), (5, 10, False), (4, 9, False), (5, 9, False), (6, 9, True),
+                                 (2, 3, True), (1, 2, False), (1, 1, True), (0, 1, False), (0, 0, False),
                                  (None, 9, False), (None, 1, False)):
         _sql(fixture, "update library.local_album_musicbrainz_release_suggestions set tracks_agree = %(agree)s,"
                       " track_count = %(songs)s where album_key = %(album_key)s", {**quiet, "agree": agree, "songs": songs})
         item = _by_name(_page(fixture))["Quiet Album"]
         assert (CORRECTION in item["problem_reasons"]) is listed, (agree, songs)
-        assert item["musicbrainz_release_candidates"]["count"] == 1, "listed anyway, it shows its suggestions"
+        assert item.get("musicbrainz_release_candidates", {}).get("count") == (1 if listed else None), (agree, songs)
         ids = {row["album_id"] for row in _sql(fixture, musicbrainz_problem_labels.LABELLED_ALBUM_IDS_SQL, dict(quiet))}
         assert (quiet["id"] in ids) is listed, (agree, songs)
     _sql(fixture, "update library.local_album_musicbrainz_release_suggestions set tracks_agree = 7, track_count = 9"
@@ -154,8 +155,8 @@ def test_live_an_album_left_undecided_with_candidates_is_listed_until_it_is_deci
     assert "musicbrainz_release_candidates" not in _by_name(_page(fixture))["Quiet Album"]
 
 
-def test_live_an_album_listed_for_another_problem_shows_suggestions_too_weak_to_list_it_alone(labelled_library):
-    """From the stored item to the opened details: its own problem stays the only reason, and the list is there."""
+def test_live_an_album_listed_for_another_problem_shows_no_release_its_songs_do_not_support(labelled_library):
+    """From the stored item to the opened details: its own problem stays the only reason, and nothing is proposed."""
     from music_app.services.musicbrainz_album_info_postgres import MusicBrainzAlbumInfoPostgresRepository
 
     fixture = labelled_library
@@ -171,12 +172,10 @@ def test_live_an_album_listed_for_another_problem_shows_suggestions_too_weak_to_
 
     item = _by_name(_page(fixture))["Quiet Album"]
     assert item["problem_reasons"] == reasons
-    assert item["musicbrainz_release_candidates"] == {"album_key": quiet["album_key"], "count": 1}
+    assert "musicbrainz_release_candidates" not in item
     detail = fixture.repository._indexed_initial_detail(item)
-    assert CORRECTION not in detail["problem_reasons"]
-    assert detail["musicbrainz_release_candidates"] == item["musicbrainz_release_candidates"]
+    assert CORRECTION not in detail["problem_reasons"] and "musicbrainz_release_candidates" not in detail
     [owner] = _sql(fixture, "select account_id from app.bootstrap_owners where owner_key = 'local-bootstrap-owner'")
     read = MusicBrainzAlbumInfoPostgresRepository({"ALBUM_HAVEN_APP_DATABASE_URL": fixture.database_url}).read(
-        album_key=detail["musicbrainz_release_candidates"]["album_key"], actor_account_id=owner["account_id"])
-    assert [(row["release_group_mbid"], row["title"], row["tracks_agree"], row["track_count"])
-            for row in read["suggestions"]] == [(GROUP, "Lanterns Over Water", 2, 9)]
+        album_key=quiet["album_key"], actor_account_id=owner["account_id"])
+    assert read["suggestions"] == []

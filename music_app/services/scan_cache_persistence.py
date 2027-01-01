@@ -144,6 +144,7 @@ _SYNCHRONIZED_FEATURED_ARTIST_SOURCES = [
     "repair_featured_artist_backfill",
 ]
 _PIPELINE_BATCH_SIZE = 1_000
+_ROWS_SENT_UNCOMPARED = 50
 _MISSING_STRUCTURAL_VALUE = object()
 _ALBUM_COVER_AUTHORITY_FIELDS = (
     "cover_selection_origin", "cover_selection_provenance", "local_cover_width", "local_cover_height",
@@ -1859,7 +1860,7 @@ class PostgresScanCacheAdapter:
                 _execute_set_based_batches(
                     connection,
                     _upsert_local_track_file_sql(),
-                    track_file_rows,
+                    _differing_local_track_file_rows(connection, track_file_rows),
                 )
                 _record_prevented_file_aliases(
                     connection, prevented_aliases,
@@ -11655,6 +11656,7 @@ def _publish_album_credits(connection, build_albums, separate_release_keys, albu
                 user_choice_keys.add(str(row["album_key"]))
     if not files_by_album:
         return []
+    all_artist_rows = []
     featured_artist_rows = []
     aggregate_rows = []
     published_albums = []
@@ -11664,9 +11666,7 @@ def _publish_album_credits(connection, build_albums, separate_release_keys, albu
         )
         published_albums.extend(complete_albums)
         complete_artists, complete_album_rows, complete_featured, _, _ = _inventory_rows_from_albums(complete_cache, complete_albums)
-        _execute_pipeline_batches(
-            connection, _upsert_local_artist_sql(preserve_existing_identity=True), complete_artists,
-        )
+        all_artist_rows.extend(complete_artists)
         artist_names = {row["artist_key"]: row["name"] for row in complete_artists}
         credit_metadata = {
             "artists": _deduped_artist_names([
@@ -11707,6 +11707,9 @@ def _publish_album_credits(connection, build_albums, separate_release_keys, albu
             if featured_row["featured_kind"] == "owner" and owner_keys[album_key]:
                 featured_row["artist_key"] = owner_keys[album_key]
         featured_artist_rows.extend(complete_featured)
+    _execute_pipeline_batches(
+        connection, _upsert_local_artist_sql(preserve_existing_identity=True), all_artist_rows,
+    )
     _execute_pipeline_batches(
         connection,
         _update_targeted_album_aggregate_sql() if with_cover_and_year else _update_album_credit_metadata_sql(),
@@ -12140,22 +12143,35 @@ def _unchanged_row_fingerprints(connection: Any, sql: str, rows: list[dict[str, 
     between this read and the lock is caught by the revision check under it.
     A row the query does not report is sent, so the guard stays the authority.
     """
-    unchanged: set[str] = set()
+    return {_row_fingerprint(rows[index]) for index in _unchanged_row_indexes(connection, sql, rows)}
+
+
+def _unchanged_row_indexes(connection: Any, sql: str, rows: list[dict[str, object]]) -> set[int]:
+    unchanged: set[int] = set()
     for batch_start in range(0, len(rows), _PIPELINE_BATCH_SIZE):
         batch = [
             {**_jsonb_compatible(row), "row_index": index}
-            for index, row in enumerate(rows[batch_start:batch_start + _PIPELINE_BATCH_SIZE])
+            for index, row in enumerate(rows[batch_start:batch_start + _PIPELINE_BATCH_SIZE], batch_start)
         ]
-        unchanged_indexes = {
+        unchanged.update(
             int(_row_mapping(result).get("row_index", -1))
             for result in connection.execute(sql, {"rows": _jsonb(batch)}).fetchall() or ()
-        }
-        unchanged.update(
-            _row_fingerprint(row)
-            for index, row in enumerate(rows[batch_start:batch_start + _PIPELINE_BATCH_SIZE])
-            if index in unchanged_indexes
         )
+    unchanged.discard(-1)  # a result without an index proves nothing
     return unchanged
+
+
+def _differing_local_track_file_rows(connection: Any, rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The rows whose upsert would write something, for a publication that holds the lock.
+
+    A scan's batch brings every song of each folder with a changed one. Sending an equal row costs several times
+    what comparing it does. A publication of a few albums sends its rows as they are: the comparison would be one
+    more statement for it.
+    """
+    if len(rows) <= _ROWS_SENT_UNCOMPARED:
+        return rows
+    unchanged = _unchanged_row_indexes(connection, _unchanged_local_track_file_rows_sql(), rows)
+    return [row for index, row in enumerate(rows) if index not in unchanged]
 
 
 def _upsert_local_track_file_sql() -> str:

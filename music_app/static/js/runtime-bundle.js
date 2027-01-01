@@ -30430,7 +30430,10 @@ function pageOwnsViewRequestInFlight() {
 
 
 
+
+
 async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = false, ...options } = {}) {
+  state.ui.viewRefreshOwed = false;
   for (
     let attempt = 0;
     attempt <= BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT;
@@ -30450,6 +30453,9 @@ async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = f
       ...options,
       preserveMountedGalleryChildren: true,
       backgroundRefresh: true,
+    }).catch((error) => {
+      state.ui.viewRefreshOwed = error?.serverUnreachable === true;
+      throw error;
     });
     if (refreshApplied) return true;
     if (
@@ -31051,7 +31057,7 @@ function resumeGalleryAfterServerReachable({ copyServed = false } = {}) {
   setGalleryEndOffline('');
   if (state.ui?.galleryUnreachable) {
     void fetchAndRender(`${window.location.pathname}${window.location.search}`, false).catch(() => {});
-  } else if (copyServed) {
+  } else if (copyServed || state.ui?.viewRefreshOwed) {
     void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true }).catch(() => {});
   } else if (endWasOffline) {
     void loadNextRootGalleryPage();
@@ -77926,7 +77932,8 @@ if (shouldStartImmediateHydration) {
 
 window.AlbumHavenAppCopy?.onServerAnswer(async () => {
   const sourcesChanged = Boolean(await window.AlbumHavenDevicePreferences?.refresh?.() && applySavedGallerySources());
-  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, replaceInFlight: sourcesChanged });
+
+  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, replaceInFlight: sourcesChanged }).catch(() => {});
 });
 
 

@@ -358,7 +358,8 @@ if (shouldStartImmediateHydration) {
 // still in flight for the kept ones, which would otherwise keep the refresh from running.
 window.AlbumHavenAppCopy?.onServerAnswer(async () => {
   const sourcesChanged = Boolean(await window.AlbumHavenDevicePreferences?.refresh?.() && applySavedGallerySources());
-  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, replaceInFlight: sourcesChanged });
+  // The connection can drop again at once: the refresh is then owed until the server answers.
+  void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, replaceInFlight: sourcesChanged }).catch(() => {});
 });
 // A view whose page was never kept may still have its data on the device (an artist opened
 // online, app-copy-worker.js): asked for once, it replaces the Offline message when the worker

@@ -1017,7 +1017,10 @@ function pageOwnsViewRequestInFlight() {
 // replaceInFlight: the page's own request in flight asks for a view that no longer applies (a page from the app's
 // copy whose saved Sources changed after reconnecting had already started a refresh), so this refresh replaces it.
 // A request the user started is never replaced.
+// A refresh the server could not be reached for is owed: it runs once the server answers again
+// (resumeGalleryAfterServerReachable), or the view would keep what it showed before (FTC-IAR-W17).
 async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = false, ...options } = {}) {
+  state.ui.viewRefreshOwed = false;
   for (
     let attempt = 0;
     attempt <= BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT;
@@ -1037,6 +1040,9 @@ async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = f
       ...options,
       preserveMountedGalleryChildren: true,
       backgroundRefresh: true,
+    }).catch((error) => {
+      state.ui.viewRefreshOwed = error?.serverUnreachable === true;
+      throw error;
     });
     if (refreshApplied) return true;
     if (
@@ -1630,15 +1636,15 @@ function setGalleryEndOffline(message) {
 }
 
 // The server answers again (onServerReachableAgain): the view that could not load loads, a view
-// shown from the device copy is brought up to date in place, and a gallery that could not load
-// more continues where it stopped.
+// shown from the device copy, or whose refresh failed while the server could not be reached, is
+// brought up to date in place, and a gallery that could not load more continues where it stopped.
 function resumeGalleryAfterServerReachable({ copyServed = false } = {}) {
   const notice = typeof document === 'undefined' ? null : document.getElementById?.('gallery-end-offline');
   const endWasOffline = Boolean(notice && !notice.hidden);
   setGalleryEndOffline('');
   if (state.ui?.galleryUnreachable) {
     void fetchAndRender(`${window.location.pathname}${window.location.search}`, false).catch(() => {});
-  } else if (copyServed) {
+  } else if (copyServed || state.ui?.viewRefreshOwed) {
     void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true }).catch(() => {});
   } else if (endWasOffline) {
     void loadNextRootGalleryPage();

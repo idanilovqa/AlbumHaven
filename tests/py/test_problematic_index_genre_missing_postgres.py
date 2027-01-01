@@ -138,7 +138,11 @@ def test_live_the_one_filter_lists_the_genre_with_the_labels_other_reasons(label
     page = _page(fixture)
     items = _by_name(page)
     assert items["Plain Album"]["musicbrainz_remote_reasons"] == ["genre"]
-    assert "musicbrainz_remote_reasons" not in items["Quiet Album"], "only the genre reason is stored"
+    assert items["Quiet Album"]["musicbrainz_remote_reasons"] == ["credit"], "each reason its details can word"
+    _sql(fixture, "insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key,"
+                  " source, reason) values (%(library_id)s, 'album', %(album_key)s, 'automatic',"
+                  " 'part_number_style')", dict(plain))
+    assert _by_name(_page(fixture))["Plain Album"]["musicbrainz_remote_reasons"] == ["genre", "parts"]
     assert [name for name in page["problem_reason_types"] if name.startswith(REMOTE)] == [REMOTE]
     listed = sorted(row["name"] for row in _page(fixture, reasons=(REMOTE,), query="album")["items"])
     assert listed == ["Plain Album", "Quiet Album"]

@@ -696,6 +696,14 @@ test('what MusicBrainz lacks is sorted by kind under section headings, and the l
   assert.ok(sections.includes(`<div data-musicbrainz-remote-kind="lengths">${heading('Missing track lengths')}<p class="utility-detail-meta">MusicBrainz has no track length`));
   assert.ok(sections.includes(`<div data-musicbrainz-remote-kind="copied">${heading('Repeated track lengths')}`));
   assert.deepEqual(kinds(lengthsOnly), ['lengths']);
+  // The two reasons the Edits Queue finds are worded too, each under its heading, after the genre.
+  const queue = context.buildMusicBrainzAlbumSectionsHtml({ key: 'q', problem_reasons: [label],
+    musicbrainz_remote_reasons: ['genre', 'credit', 'parts'], musicbrainz_remote_lengths: lengths });
+  assert.deepEqual([...queue.matchAll(/data-musicbrainz-remote-kind="([a-z]+)"/g)].map((match) => match[1]),
+    ['genre', 'credit', 'parts', 'lengths']);
+  assert.ok(queue.includes(`${heading('Artist credit')}<p class="utility-detail-meta" data-musicbrainz-remote-credit>MusicBrainz credits one artist twice on this release.</p>`));
+  assert.ok(queue.includes(`${heading('Part numbers')}<p class="utility-detail-meta" data-musicbrainz-remote-parts>MusicBrainz numbers the parts of this work in another style.</p>`));
+  assert.deepEqual(kinds({ key: 'c', problem_reasons: [label], musicbrainz_remote_reasons: ['credit'] }), ['credit']);
   assert.doesNotMatch(context.buildMusicBrainzAlbumSectionsHtml(lengthsOnly), /no genre|>Genre</);
   assert.deepEqual(kinds({ key: 'n', problem_reasons: ['Missing cover art'] }), [], 'no heading without something to list');
 

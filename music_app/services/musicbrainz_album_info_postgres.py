@@ -16,7 +16,7 @@ from typing import Any
 
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.musicbrainz_album_identity_postgres import ALBUM_REVIEWER_SQL
-from music_app.services.musicbrainz_album_filing import album_owners, file_album
+from music_app.services.musicbrainz_album_filing import album_owners, file_album, not_filed_sql
 from music_app.services.musicbrainz_album_unlink import end_suggestions_only, unlink
 from music_app.services.musicbrainz_unlink_rules import suggestions_only_sql
 from music_app.services.musicbrainz_client import discogs_release_url, release_group_url
@@ -202,8 +202,10 @@ def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> di
 
     return {
         "album": {"album_key": row["album_key"], "title": row["title"], "artist": row["local_artist_name"]},
+        # ``stays_under``: the artist the album is still listed under, where its chosen release names another.
         "identity": {"artist_mbid": text(row["artist_mbid"]), "name": row["artist_name"],
-                     "disambiguation": row["artist_disambiguation"], "decision_source": row["identity_source"]}
+                     "disambiguation": row["artist_disambiguation"], "decision_source": row["identity_source"],
+                     "stays_under": row["local_artist_name"] if row.get("stays_under_own") else None}
         if row.get("artist_mbid") else None,
         # Whom the album's release credits, for an album the application knows no artist of: every credited
         # MusicBrainz artist in credit order, as a verified reference's credits read.
@@ -261,6 +263,9 @@ _READ_SQL = _active_library_cte(owner=True) + """
            -- The artist the album belongs to: its own identity, else its artist's match, else its release's.
            coalesce(identities.artist_mbid, matched.artist_mbid, releases.artist_mbid) as artist_mbid,
            identities.decision_source as identity_source,
+           -- A chosen release of another artist that was not this album's moved nothing: the album stays under its own.
+           (identities.decision_source = 'manual' and identities.tag_differs
+            and """ + not_filed_sql("albums.id") + """) as stays_under_own,
            remote.canonical_name as artist_name, remote.disambiguation as artist_disambiguation,
            releases.state as release_state, releases.release_group_mbid, releases.release_mbid,
            releases.decision_source as release_source, groups.title as group_title,

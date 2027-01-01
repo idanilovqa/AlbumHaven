@@ -500,11 +500,15 @@ def test_a_release_that_differs_from_the_album_is_stored_and_moves_nothing(owned
     assert owned["save"](longer()) == "saved"
     assert len(owned["rows"]("select 1 from library.local_album_musicbrainz_releases where album_key = 'info-album'")) == 1
     assert _filed_under(owned) == ["Rowan Vale"]
+    identity = owned["repository"].read(album_key="info-album", actor_account_id=owned["account"])["identity"]
+    assert (identity["name"], identity["stays_under"]) == ("Harbourline", "Rowan Vale"), "the window says it stayed"
 
 
 def test_a_release_that_differs_takes_back_an_earlier_move(owned):
     assert owned["save"](_verified()) == "saved"
     assert _filed_under(owned) == ["Harbourline"]
+    moved = owned["repository"].read(album_key="info-album", actor_account_id=owned["account"])["identity"]
+    assert (moved["name"], moved["stays_under"]) == ("Harbourline", None), "a moved album belongs to its new artist"
     credit = [{"name": "Guest Swell", "artist_mbid": GUEST, "artist_name": "Guest Swell", "join_phrase": ""}]
     owned["rows"]("insert into integration.musicbrainz_artists (mbid, canonical_name, refreshed_at)"
                   f" values ('{GUEST}', 'Guest Swell', now()) returning mbid")

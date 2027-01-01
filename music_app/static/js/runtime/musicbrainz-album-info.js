@@ -5,6 +5,8 @@ const MUSICBRAINZ_INFO_VERIFY_DELAY_MS = 350;
 const MUSICBRAINZ_INFO_HINT = 'Paste a MusicBrainz release group or release page URL or MBID.';
 // A release of another artist whose songs differ from the album's: saving stores it and moves nothing.
 const MUSICBRAINZ_INFO_STAYS = 'Its songs differ, so this album stays where it is. The release is by';
+// The same release once saved: the album is still listed under its own artist.
+const MUSICBRAINZ_INFO_KEPT = (artist) => `This album stays under ${artist}. Its chosen release is by`;
 
 function musicBrainzInfoLinkHtml(service, page, id, name) {
   const href = service === 'discogs' ? `https://www.discogs.com/${page}/${id}` : `https://musicbrainz.org/${page}/${id}`;
@@ -60,7 +62,8 @@ function musicBrainzInfoStoredHtml(info) {
   // The album's artist; without one, the artists its release credits.
   const credited = musicBrainzInfoCreditParts(info.credits);
   lines.push(info.identity
-    ? musicBrainzInfoLineHtml(['This album belongs to',
+    ? musicBrainzInfoLineHtml([
+      info.identity.stays_under ? MUSICBRAINZ_INFO_KEPT(info.identity.stays_under) : 'This album belongs to',
       ['musicbrainz', 'artist', info.identity.artist_mbid, musicBrainzInfoBandName(info.identity)]])
     : musicBrainzInfoLineHtml(credited.length ? ['This album belongs to', ...credited]
       : ['No MusicBrainz artist match was found']));

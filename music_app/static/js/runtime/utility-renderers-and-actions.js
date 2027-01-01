@@ -311,11 +311,13 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     showProblematicDetail(els.detail, selectedAlbum.key, buildCueSheetProblemDetail(selectedAlbum));
     return;
   }
-  if (selectedAlbum?.detail_gone) {
-    showProblematicDetail(els.detail, selectedAlbum.key, buildProblematicGoneDetail(selectedAlbum));
-    return;
-  }
   if (selectedAlbum?.detail_load_failed) {
+    // A gone entry is a failed load whose cause is known; it is read here alone, so a render of a loaded entry
+    // reads no more of its album than before.
+    if (selectedAlbum.detail_gone) {
+      showProblematicDetail(els.detail, selectedAlbum.key, buildProblematicGoneDetail(selectedAlbum));
+      return;
+    }
     els.detail.innerHTML = buildOnPageAlertHtml({ severity: 'error', title: 'Album details unavailable', message: 'Unable to load the selected problematic album.' });
     return;
   }

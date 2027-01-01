@@ -39,7 +39,7 @@ const EXPECTED_SUITE_COUNTS = new Map([
   ['gallery-search-visual', 176],
   ['cover-providers', 76],
   ['metadata-mutations', 119],
-  ['playback-utilities', 141],
+  ['playback-utilities', 143],
 ]);
 const EXPECTED_FUNCTIONAL_CONFIGS = [
   'playwright.config.js',

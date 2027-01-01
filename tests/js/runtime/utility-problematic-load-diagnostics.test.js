@@ -2587,7 +2587,7 @@ test('a listed entry the library no longer has is marked gone, with no error toa
 
   const [item] = context.state.utility.problematicFiles;
   assert.equal(item.detail_gone, true);
-  assert.notEqual(item.detail_load_failed, true);
+  assert.equal(item.detail_load_failed, true, 'a gone entry is a failed load whose cause is known');
   assert.deepEqual(item.problem_reasons, ['Broken Files']);
   assert.deepEqual(calls.toasts, []);
   assert.equal(calls.consoleErrors.length, 0);

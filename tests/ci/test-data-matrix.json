@@ -129256,6 +129256,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "one song given a quite different name asks, naming the name MusicBrainz has; a near spelling does not",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "one song given a quite different name asks, naming the name MusicBrainz has; a near spelling does not"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
     "case": "every song given another artist lists each MusicBrainz artist once, after the album's own changes",
     "profile": null,
     "setupScope": "suite",
@@ -129301,21 +129316,6 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
-    "case": "a song moved to another album with its artist keeps the plain confirm",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "a song moved to another album with its artist keeps the plain confirm"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
     "case": "a near spelling of the album keeps the plain confirm",
     "profile": null,
     "setupScope": "suite",
@@ -129346,14 +129346,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
-    "case": "a single-track edit keeps the plain confirm",
+    "case": "a song given a near spelling of the album keeps the plain confirm",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "a single-track edit keeps the plain confirm"
+      "a song given a near spelling of the album keeps the plain confirm"
     ],
     "ownerApproval": "approved"
   },
@@ -129361,14 +129361,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
-    "case": "a track title change keeps the plain confirm",
+    "case": "one song given another album leaves the album: the match has nothing to answer, only Cancel and Save",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "a track title change keeps the plain confirm"
+      "one song given another album leaves the album: the match has nothing to answer, only Cancel and Save"
     ],
     "ownerApproval": "approved"
   },
@@ -129376,14 +129376,44 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
-    "case": "without match review there is no Continue & Unlink",
+    "case": "one song moved to another album with its artist leaves the album: the match has nothing to answer, only Cancel and Save",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "without match review there is no Continue & Unlink"
+      "one song moved to another album with its artist leaves the album: the match has nothing to answer, only Cancel and Save"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "several songs of a longer album given another album artist leave it together",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "several songs of a longer album given another album artist leave it together"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditConfirmMusicBrainz.spec.js",
+    "case": "without match review there is no Save & unlink",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "without match review there is no Save & unlink"
     ],
     "ownerApproval": "approved"
   },
@@ -129699,6 +129729,21 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "the panel is no larger than the dialog's own text"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/tagEditorMusicBrainzHints.spec.js",
+    "case": "a song artist far from its MusicBrainz artist shows the panel, as an album artist does",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a song artist far from its MusicBrainz artist shows the panel, as an album artist does"
     ],
     "ownerApproval": "approved"
   },

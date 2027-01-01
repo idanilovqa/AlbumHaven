@@ -709,7 +709,7 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
   if (typeof isMusicBrainzCorrectionProblem === 'function' && isMusicBrainzCorrectionProblem(currentAlbum)) {
     return currentAlbum;
   }
-  if ((currentAlbum?.detail_load_failed === true || currentAlbum?.detail_gone === true) && !force) {
+  if (currentAlbum?.detail_load_failed === true && !force) {
     return null;
   }
   const existingPromise = state.utility.detailLoadPromises?.[normalizedKey];
@@ -753,7 +753,7 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
         // list's own row, and nothing is asked again.
         for (const owner of ['problematicFiles', 'problematicArtistItems', 'problematicServerSearchItems']) {
           state.utility[owner] = (state.utility[owner] || []).map((item) => (
-            String(item?.key || '') === normalizedKey ? { ...item, detail_gone: true } : item));
+            String(item?.key || '') === normalizedKey ? { ...item, detail_load_failed: true, detail_gone: true } : item));
         }
         return null;
       }

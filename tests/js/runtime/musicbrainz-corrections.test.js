@@ -620,9 +620,9 @@ test('Write to files writes only the selected rows it can write; selected rows s
 // An Edit Tags save the server never took, as the device keeps it (pending-tag-edits.js): its album with each
 // track's place and tags, and the new values by file.
 const UNSAVED = { id: 'save-1', state: 'waiting', album: { key: 'lumor', name: 'Lumor Ïvel', album_artist: 'Fixture Singer',
-  tracks: [{ path: 'C:/Fixture/Lumor/01.flac', disc_number: 1, track_number: 1, title: 'sail out', year: '1974' },
-    { path: 'C:/Fixture/Lumor/02.flac', disc_number: 1, track_number: 2, title: 'Harbour', year: '1974' }] },
-  updates: { 'C:/Fixture/Lumor/01.flac': { title: 'Sail Away', year: '1975' }, 'C:/Fixture/Lumor/02.flac': { year: '1975' } } };
+  tracks: [{ path: 'Fixture/Lumor/01.flac', disc_number: 1, track_number: 1, title: 'sail out', year: '1974' },
+    { path: 'Fixture/Lumor/02.flac', disc_number: 1, track_number: 2, title: 'Harbour', year: '1974' }] },
+  updates: { 'Fixture/Lumor/01.flac': { title: 'Sail Away', year: '1975' }, 'Fixture/Lumor/02.flac': { year: '1975' } } };
 // Where an unanswered save's changes are listed: each in its field's kind, every other field under Other tags.
 const UNSAVED_TITLE = /Track title: substantial change 1 album, 1 change/;
 const UNSAVED_YEAR = /Original release year 1 album, 2 changes/;
@@ -708,8 +708,8 @@ test('an artist rename is one Artist renamed section: each album\'s album artist
 
 test('an Edit Tags save lists no change for a tag it leaves as it was', async () => {
   const { context, detail } = queueContext();
-  withUnsavedSaves(context, [{ ...UNSAVED, updates: { 'C:/Fixture/Lumor/01.flac': { title: 'sail out', year: '1975' },
-    'C:/Fixture/Lumor/02.flac': { title: 'Harbour' } } }]);
+  withUnsavedSaves(context, [{ ...UNSAVED, updates: { 'Fixture/Lumor/01.flac': { title: 'sail out', year: '1975' },
+    'Fixture/Lumor/02.flac': { title: 'Harbour' } } }]);
   await context.loadUtilityEditsQueue(true);
   const rows = Array.from(vm.runInContext('editsQueueUnsavedRows(editsQueueUnsavedSaves())', context));
   assert.deepEqual(rows.map((row) => [row.field, row.current_value, row.proposed_value]), [['year', '1974', '1975']]);
@@ -720,7 +720,7 @@ test('an Edit Tags save lists no change for a tag it leaves as it was', async ()
 test('an Edit Tags save with no answer is listed in its fields\' kinds like any applied change, Applied with Undo, never with its file paths', async () => {
   const { context, detail } = queueContext();
   withUnsavedSaves(context, [{ ...UNSAVED, updates: { ...UNSAVED.updates,
-    'C:/Fixture/Lumor/02.flac': { year: '1975', genre: 'Chamber Folk' } } }]);
+    'Fixture/Lumor/02.flac': { year: '1975', genre: 'Chamber Folk' } } }]);
   await context.loadUtilityEditsQueue(true);
   const html = detail.innerHTML;
 

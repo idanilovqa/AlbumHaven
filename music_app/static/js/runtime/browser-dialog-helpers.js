@@ -183,6 +183,15 @@ function giveBackWindowFocus(overlay) {
   if (isBackgroundOverlayOpen()) focusWindow(getTopmostOpenModal());
 }
 
+// A redraw can take away the control that held the focus, and the browser then leaves it nowhere without an event.
+// The next key finds the topmost window holding it again. A phone's pages keep their own focus.
+function keepFocusInWindow() {
+  const active = document.activeElement;
+  if ((active && active !== document.body) || typeof isBackgroundOverlayOpen !== 'function' || !isBackgroundOverlayOpen()) return;
+  if (typeof usesMobilePageLayout === 'function' && usesMobilePageLayout()) return;
+  focusWindow(getTopmostOpenModal());
+}
+
 function edgeTabStop(area, last) {
   const nodes = [...area.querySelectorAll('button, [href], input, select, textarea, summary, audio[controls], [contenteditable], [tabindex]')];
   const isStop = (node) => node.tabIndex >= 0 && !node.disabled && !node.closest('[hidden], [inert]')

@@ -61702,7 +61702,8 @@ function buildDiscogsLacksHtml(album) {
   const busy = album.musicbrainz_link_ui?.busy === true;
   const connected = picked && (album.musicbrainz_resources || []).some((resource) => resource.url === picked.discogs_url);
   return [
-    edition ? line(`Discogs has this album, but not this edition. ${compared}`) : '',
+    suggestions.length ? '' : line('No matching release was found on Discogs.'),
+    edition ? line(`${suggestions.length ? 'Discogs has this album, but not this edition. ' : ''}${compared}`) : '',
     links ? `<div class="utility-detected-table">${links}</div>` : '',
     ...differs.map(line),
     table,

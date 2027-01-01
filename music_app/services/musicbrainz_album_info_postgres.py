@@ -154,7 +154,8 @@ def _write_choice(connection, album: Mapping[str, object], state: Mapping[str, o
         **params, "matches": matches, "library_id": album["library_id"], "state": decision["state"], "artist_mbid": first["artist_mbid"],
         "release_group_mbid": group_mbid, "release_mbid": decision.get("release_mbid"),
         "match_quality": quality,
-        "track_pairing": json.dumps(edition.get("track_pairing") or [] if quality == "reordered" else []),
+        # Stored for every release it pairs, as the matcher stores it: the pairing says which discs hold files.
+        "track_pairing": json.dumps(edition.get("track_pairing") or [] if quality else []),
         "unpaired_release_positions": json.dumps(edition.get("unpaired_release_positions") or []
                                                  if quality else []),
         "track_order_cause": edition.get("track_order_cause") if quality in {"reordered", "order_exact"} else None,

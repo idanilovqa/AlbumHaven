@@ -256,6 +256,9 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   releaseCandidateLinks(row) { return row.getByRole('link'); }
 
+  // Every label the opened album's details carry.
+  get detailAlertLabels() { return this.page.locator('#utility-problematic-detail .alert-label'); }
+
   // The releases suggested for an album unlinked by hand, each with its choice.
   get unlinkedSuggestionRows() {
     return this.page.locator('#problematic-musicbrainz-unlinked-suggestions .compact-data-table-row');

@@ -846,6 +846,14 @@ Problematic Files state: ${await this.describeProblematicState(options.diagnosti
     await expect(tab.saveReleaseButton).toBeEnabled({ timeout: 30000 });
   }
 
+  // The opened album's details carry exactly these MusicBrainz labels, each named once here.
+  async expectMusicBrainzLabels(labels) {
+    const tab = this.utilityProblematicFilesTab;
+    await expect.poll(async () => [...new Set((await tab.detailAlertLabels.allInnerTexts())
+      .map((text) => String(text).replace(/\s+/g, ' ').trim()).filter((text) => text.startsWith('MBID:')))].sort(),
+    { timeout: 60000 }).toEqual([...labels].sort());
+  }
+
   // An album unlinked by hand says so and lists its one suggested release, whose row holds every one of ``words``,
   // with nothing picked and Save off.
   async expectUnlinkedSuggestion(words) {

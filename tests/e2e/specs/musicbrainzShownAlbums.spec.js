@@ -95,7 +95,26 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
   const row = shown.rows.nth(guests.number - 1);
   const linked = shown.creditLink(row, guests.linked);
   // Run-only: the pictures are also written where every run's results are uploaded from.
-  const picture = async (name) => testInfo.attach(name, { body: await page.screenshot({ path: `test-results/playwright-artifacts/guest-pictures/${name}` }), contentType: 'image/png' });
+  // Run-only: each picture waits, with a limit, for the start-up screen to be hidden, and the wait is printed.
+  const startUp = page.locator('[data-startup-progress]');
+  const startUpState = () => startUp.evaluate((root) => JSON.stringify({
+    hidden: root.hidden, finishing: 'startupFinishing' in root.dataset, classes: root.className,
+    percent: root.querySelector('[data-startup-percent]')?.textContent,
+    fill: root.querySelector('.progress-fill')?.style.width, now: root.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow'),
+    page: document.visibilityState, focused: document.hasFocus(), inert: document.querySelectorAll('[inert]').length,
+  }));
+  const picture = async (name) => {
+    const began = Date.now();
+    console.log(`[start-up screen] ${name} at the picture: ${await startUpState()}`);
+    try {
+      await expect(startUp).toBeHidden({ timeout: 20000 });
+    } catch (error) {
+      console.log(`[start-up screen] ${name} still shown after ${Date.now() - began} ms: ${await startUpState()}`);
+      throw error;
+    }
+    console.log(`[start-up screen] ${name} hidden ${Date.now() - began} ms after the picture was asked for`);
+    await testInfo.attach(name, { body: await page.screenshot({ path: `test-results/playwright-artifacts/guest-pictures/${name}` }), contentType: 'image/png' });
+  };
   await atBothSizes({ page, stepLogger }, async (size) => {
     await openAlbumShowing({ galleryActions, trackModalActions }, guests.album, async () => {
       await expect(shown.credit(row)).toHaveText(`feat. ${guests.linked}, ${guests.outside}`, { timeout: 5000 });

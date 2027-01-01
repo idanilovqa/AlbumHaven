@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.244 - 2027-01-01
+
+- Covers: a cover you chose is no longer lost when its drive or network folder does not answer during a scan. If the file was really gone and comes back unchanged, the album shows it again; if you rename the album's folder, the cover moves along.
+- Covers: albums that already lost a chosen cover this way get it back if the same picture is still in the album's own folder. The app looks for it once, in the background.
+- Saving while a library scan stores many changed albums waits somewhat less: the scan no longer writes the songs that did not change.
+- Tests: a measure over its target also records what the computer and the server did meanwhile.
+
 ## 0.12.243 - 2026-12-30
 
 - Removing a folder with thousands of songs while the app is running no longer holds up the library for many seconds.

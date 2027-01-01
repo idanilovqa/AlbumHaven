@@ -815,6 +815,11 @@ def create_asgi_app():
                 # Joining the search threads stays off the event loop.
                 ("missing album searches", lambda: asyncio.to_thread(_app.state.missing_album_searches.stop)),
                 (
+                    "emptied cover look",
+                    lambda: asyncio.to_thread(_app.state.emptied_cover_return.stop)
+                    if getattr(_app.state, "emptied_cover_return", None) is not None else None,
+                ),
+                (
                     "file identity backfill",
                     lambda: asyncio.to_thread(getattr(_app.state, "file_identity_backfill", None).stop)
                     if getattr(_app.state, "file_identity_backfill", None) is not None else None,
@@ -1024,6 +1029,15 @@ def create_asgi_app():
             logger=runtime.logger,
         )
         _app.state.file_identity_backfill.start()
+        # The one-time look for user-chosen covers an earlier version emptied; it stops for good once done.
+        from music_app.services.emptied_cover_return import EmptiedCoverReturn
+
+        _app.state.emptied_cover_return = EmptiedCoverReturn(
+            runtime.config,
+            scan_running=lambda: bool(runtime.library_state.get("scan_in_progress")),
+            logger=runtime.logger,
+        )
+        _app.state.emptied_cover_return.start()
         # Migration 0381: the identities of saved cover selections' sources, recorded in the background so the
         # cover replace/delete owner check reads matching albums by key.
         from music_app.services.ordered_cover_sources import OrderedCoverSourceIdentityOwner

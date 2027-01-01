@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from tests.e2e.support import isolatedPostgres
+from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401
 from tests.py.test_musicbrainz_loose_tracks_live import _seeded
 
 ROWS = 200_000

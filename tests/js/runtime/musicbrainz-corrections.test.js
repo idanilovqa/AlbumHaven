@@ -1037,9 +1037,9 @@ test('empty disc numbers filled in are one row of the album, from none', async (
   assert.doesNotMatch(text(html), /move/);
 });
 
-test('an album track order is one row with one Approve, its summary and an expandable old-to-new list', async () => {
+test('an album track order is one row with one Approve, and shows at once where each song goes', async () => {
   // The whole order is the one change, so one row per album;
-  // its moves open from the row. Title and credit fixes of those tracks stay their own rows.
+  // its moves stand in the row, with nothing to open. Title and credit fixes of those tracks stay their own rows.
   const order = (track, field, from, to, id) => ({ id, field, disc_number: 1, track_number: track, current_value: from,
     proposed_value: to, kind: 'track_order', mode: 'review', state: 'pending', track_title: `Song ${track}`, track_count: 4 });
   const moves = [order(1, 'track_number', '1', '3', 'm1'), order(2, 'track_number', '2', '1', 'm2'),
@@ -1056,13 +1056,17 @@ test('an album track order is one row with one Approve, its summary and an expan
 
   assert.equal(html.match(/data-edits-queue-row="/g).length, 1);
   assert.equal(html.match(/data-edits-queue-row-action="approve"/g).length, 1);
-  assert.match(text(html), /tracks 1–3 Track order 3 tracks move/);
-  assert.match(html, /<details(?![^>]* open)[^>]*><summary[^>]*>[\s\S]*?3 tracks move[\s\S]*?<\/summary>/);
-  // The desktop Change cell and the phone summary each carry the list.
-  assert.equal(html.match(/<details/g).length, 2);
-  assert.deepEqual([...html.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].slice(0, 4).map(([, item]) => text(item)), [
-    '1 · Song 1 Track number 1 → 3', '2 · Song 2 Track number 2 → 1', '3 · Song 3 Track number 3 → 2',
-    '3 · Song 3 Disc number 1 → 2']);
+  assert.match(text(html), /tracks 1–3 Track order 3 songs change places/);
+  // The desktop Change cell and the phone summary each carry the list, neither behind a line to open.
+  assert.equal(html.match(/<div class="edits-queue-order">/g).length, 2);
+  assert.doesNotMatch(html, /<details[^>]*edits-queue-order|edits-queue-order[^<]*<summary/);
+  assert.deepEqual([...html.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].slice(0, 4).map(([, item]) => text(item.replace(/<\/span>/, ' </span>'))), [
+    'Song 1 Track 1 → Track 3', 'Song 2 Track 2 → Track 1', 'Song 3 Track 3 → Track 2',
+    'Song 3 Disc 1 → Disc 2']);
+  // Titles that stand on each other's songs: the files stay, each place takes the title of the song it holds.
+  const crossed = (track, from, to) => ({ field: 'title', disc_number: 1, track_number: track, current_value: from, proposed_value: to, track_title: from });
+  const titles = context.buildEditsQueueOrderHtml({ album_key: 'x', members: [crossed(1, 'Amber Gate', 'Low Tide'), crossed(3, 'Low Tide', 'Amber Gate')] });
+  assert.match(text(titles.replace(/<\/span>/g, ' </span>')), /^2 tracks take each other’s titles Track 1 title Amber Gate → Low Tide Track 3 title Low Tide → Amber Gate$/);
 
   const row = vm.runInContext("editsQueueShownListedRows().find((entry) => entry.kind === 'track_order')", context);
   const before = requests.length;

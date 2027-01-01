@@ -3029,42 +3029,21 @@ async function showOrderedQueue(page, viewport) {
 }
 
 for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, phone: true }], ['desktop', { width: 1440, height: 900 }]]) {
-  test(`EQ-ORDER: on ${name} a click on a track order opens its moves with nothing selected and with a row selected, never selects the row, and it stays open when the list is drawn again`, async ({ page }) => {
+  test(`EQ-ORDER: on ${name} a track order shows its moves at once, as songs that change places, with nothing to open`, async ({ page }) => {
     const row = await showOrderedQueue(page, viewport);
-    const summary = row.locator('.edits-queue-order > summary').filter({ visible: true });
-    const moves = row.locator('.edits-queue-order__moves').filter({ visible: true });
-    const turned = () => summary.locator('.utility-section-chevron').evaluate((node) => getComputedStyle(node).transform);
-    await expect(moves).toHaveCount(0);
-    const closed = await turned();
-
-    await summary.click();
-    await expect(moves).toHaveCount(1);
-    await expect(moves).toContainText('Song 1');
-    await expect.poll(turned, 'the triangle turns').not.toBe(closed);
+    const order = row.locator('.edits-queue-order').filter({ visible: true });
+    await expect(order).toHaveCount(1);
+    await expect(order).toContainText('2 songs change places');
+    const moves = order.locator('.edits-queue-order__moves > li');
+    await expect(moves).toHaveText([/^\s*Song 1\s*Track 1\s*→\s*Track 2\s*$/, /^\s*Song 2\s*Track 2\s*→\s*Track 1\s*$/]);
+    // Nothing opens or closes it: no summary line and no triangle.
+    await expect(row.locator('.edits-queue-order summary, .edits-queue-order .utility-section-chevron')).toHaveCount(0);
+    await expect(row.locator('details.edits-queue-order')).toHaveCount(0);
+    await order.click();
+    await expect(moves).toHaveCount(2);
     await expect(row).not.toHaveAttribute('aria-selected', 'true');
-    await summary.click();
-    await expect(moves).toHaveCount(0);
-
-    await holdRow(page, page.locator('[data-edits-queue-row]', { hasText: 'Lantern Song' }));
-    await expect(page.locator('[data-edits-queue-row][aria-selected="true"]')).toHaveCount(1);
-    await summary.click();
-    await expect(moves).toHaveCount(1);
-    await expect(row).not.toHaveAttribute('aria-selected', 'true');
-    await expect(page.locator('[data-edits-queue-row][aria-selected="true"]')).toHaveCount(1);
-
     await page.evaluate(() => { editsQueue.drawn = null; renderUtilityEditsQueue(); });
-    await expect(moves).toHaveCount(1);
-    await summary.click();
-    await expect(moves).toHaveCount(0);
-    await page.evaluate(() => { editsQueue.drawn = null; renderUtilityEditsQueue(); });
-    await expect(moves, 'closed, it stays closed too').toHaveCount(0);
-
-    // The list drawn again right after the click, before the browser tells that the moves opened or closed.
-    const clickAndDraw = () => summary.evaluate((node) => { node.click(); editsQueue.drawn = null; renderUtilityEditsQueue(); });
-    await clickAndDraw();
-    await expect(moves, 'opened as it is drawn again').toHaveCount(1);
-    await clickAndDraw();
-    await expect(moves, 'closed as it is drawn again').toHaveCount(0);
+    await expect(moves, 'drawn again, the moves are still there').toHaveCount(2);
   });
 }
 

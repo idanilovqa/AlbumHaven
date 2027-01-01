@@ -2346,3 +2346,5 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 .edits-queue-move__label { color: var(--muted); font-size: 0.8rem; white-space: nowrap; }
 .edits-queue-move__field { display: flex; flex: 1 1 auto; min-width: 0; max-width: 760px; }
 .edits-queue-order__moves { display: grid; gap: 4px; margin: 6px 0 0; padding: 0; list-style: none; }
+/* A move: the song or place, then its change, on one centre line. */
+.edits-queue-order__moves > li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }

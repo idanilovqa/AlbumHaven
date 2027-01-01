@@ -3010,6 +3010,37 @@ for (const view of ['Grouped', 'Flat']) {
   });
 }
 
+test('EQ-SELECT: with a change selected, a mouse drag over the rows\' text selects them, a drag from a selected row unselects them, and no text highlights', async ({ page }) => {
+  await mount(page, { width: 1440, height: 900 });
+  await showQueue(page);
+  const rows = page.locator('#utility-problematic-detail [data-edits-queue-row]');
+  const selected = page.locator('#utility-problematic-detail [data-edits-queue-row][aria-selected="true"]');
+  // On the change's own words, where a press with nothing selected would highlight text.
+  const onText = async (index) => {
+    const box = await rows.nth(index).locator('[data-cdt-column="change"] .alert-label-change__from').boundingBox();
+    return { x: box.x + 3, y: box.y + box.height / 2 };
+  };
+  const drag = async (from, to) => {
+    const [a, b] = [await onText(from), await onText(to)];
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    await page.mouse.move(b.x, b.y, { steps: 8 });
+    await page.mouse.up();
+  };
+  await holdRow(page, rows.nth(0));
+  await expect(selected).toHaveCount(1);
+
+  await drag(1, 3);
+  await expect(selected).toHaveCount(4);
+  await expect(undoPair(page)).toHaveText('Undo selected (4)');
+  expect(await page.evaluate(() => String(document.getSelection()).trim())).toBe('');
+  await drag(3, 2);
+  await expect(selected).toHaveCount(2);
+  await expect(rows.nth(0)).toHaveAttribute('aria-selected', 'true');
+  await expect(rows.nth(1)).toHaveAttribute('aria-selected', 'true');
+  expect(await page.evaluate(() => String(document.getSelection()).trim())).toBe('');
+});
+
 // A track order row beside another change of the same album.
 async function showOrderedQueue(page, viewport) {
   await mount(page, viewport);

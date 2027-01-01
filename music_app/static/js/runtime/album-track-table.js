@@ -928,7 +928,9 @@ var TrackSelectionController = class {
     const mouse = String(event.pointerType || 'mouse') !== 'touch';
     // A plain mouse press on a row's text starts a text selection (text in the app highlights
     // and copies); a press off the text, or with a modifier, keeps the row gestures and never paints a selection.
-    const onText = mouse && !additive && !event.shiftKey && isPointOnSelectableText(row, event.clientX, event.clientY);
+    // While rows are selected every press is a row gesture, on text too: a drag selects or unselects what it crosses.
+    const onText = mouse && !additive && !event.shiftKey && !this.selectedPaths.size
+      && isPointOnSelectableText(row, event.clientX, event.clientY);
     if (mouse && !onText) event.preventDefault?.();
     this.suppressClick = false;
     this.clearHold();

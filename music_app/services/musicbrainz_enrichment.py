@@ -167,7 +167,7 @@ class MusicBrainzArtistEnrichmentProcessor:
         if evidence.get("unconfirmed_mbid"):
             self._settle_same_name(local_artist_id, evidence["local_name"], str(evidence["unconfirmed_mbid"]))
             return False
-        found = credited_artist(evidence["match"], evidence_albums(evidence))
+        found = credited_artist(evidence["match"], evidence_albums(evidence), evidence.get("local_name"))
         if found is None:
             self._settle_collaboration(local_artist_id, evidence)
             return False

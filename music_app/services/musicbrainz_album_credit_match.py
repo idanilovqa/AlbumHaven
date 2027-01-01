@@ -36,19 +36,27 @@ def is_generic_artist(name: object) -> bool:
 _LONG_TRACK_SECONDS = 600
 
 
-def credited_artist(match: Mapping[str, object] | None,
-                    albums: Sequence[Mapping[str, object]]) -> dict[str, object] | None:
+def credited_artist(match: Mapping[str, object] | None, albums: Sequence[Mapping[str, object]],
+                    local_name: object = None) -> dict[str, object] | None:
     """The one MusicBrainz artist every credited album names, with those albums as evidence;
     None when the match is not open to it or the credits do not all agree (a "feat." or duet
     credit names two artists), or when no credited album has two songs: one song (one title,
     one length) proves no artist; one track over ten minutes is an album. The album stage already accepted only
-    releases whose credit names this artist (``credit_names_artist``)."""
+    releases whose credit names this artist (``credit_names_artist``).
+
+    Where the credits name several artists (a composer with an orchestra and its conductor, a guest), the one
+    every album credits under ``local_name`` itself is the artist: the others are credited beside it."""
     if match is not None and (match.get("decision_source") != "automatic"
                               or match.get("state") not in PROMOTABLE_STATES):
         return None
     credited = [album for album in albums if any(part.get("artist_mbid") for part in album.get("credits") or [])]
     mbids = {str(part["artist_mbid"]).lower() for album in credited for part in album["credits"]
              if part.get("artist_mbid")}
+    if len(mbids) > 1 and local_name:
+        own = set.intersection(*({str(part["artist_mbid"]).lower() for part in album["credits"]
+                                  if part.get("artist_mbid") and _relation(local_name, part) == "same"}
+                                 for album in credited))
+        mbids = own if len(own) == 1 else mbids
     if len(mbids) != 1 or VARIOUS_ARTISTS_MBID in mbids or not any(map(_more_than_one_song, credited)):
         return None
     # ``whole``: every one of those albums is that release with certainty, song for song and length for length.
@@ -70,12 +78,16 @@ def evidence_albums(evidence: Mapping[str, object]) -> list[Mapping[str, object]
                             for album in elsewhere for part in album.get("credits") or []) else []
 
 
-def _names_related(local_name: object, part: Mapping[str, object]) -> bool:
-    """Whether a credited artist, by its credited name, its own name, its sort name or a stored alias, resembles the
+def _relation(local_name: object, part: Mapping[str, object]) -> str:
+    """How a credited artist, by its credited name, its own name, its sort name or a stored alias, relates to the
     local name (``name_relation``)."""
     aliases = [part.get("name"), part.get("sort_name"), *(part.get("aliases") or [])]
     return name_relation(local_name, {"canonical_name": part.get("artist_name") or part.get("name"),
-                                      "aliases": [{"name": name} for name in aliases if name]}) != "different"
+                                      "aliases": [{"name": name} for name in aliases if name]})
+
+
+def _names_related(local_name: object, part: Mapping[str, object]) -> bool:
+    return _relation(local_name, part) != "different"
 
 
 def collaboration_credit(local_name: object, match: Mapping[str, object] | None,

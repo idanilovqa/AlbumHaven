@@ -202,6 +202,42 @@ def test_live_redo_applies_a_certain_title_again_and_approves_one_that_needed_it
     assert edits.counts(now=later)[0] == {"review": (1, 1)}, "an approved one waits for its write, whatever its undo said"
 
 
+def test_live_an_undo_and_a_redo_of_a_loose_tracks_change_are_each_told_in_log_history(watcher_repair_inventory):
+    fixture = watcher_repair_inventory
+    track, other = _seed(fixture, "certain", "review")
+    _also(fixture, other, "artist", "review", "Copper Tyde", "Copper Tide")
+    edits = _edits(fixture)
+
+    def told():
+        with isolatedPostgres._connect(fixture.setup_url) as connection:
+            return [(row["payload"]["action"], row["payload"].get("artist"), row["payload"]["message"],
+                     "undo_ref" in row["payload"])
+                    for row in connection.execute(
+                        "select payload from ops.log_history_events"
+                        " where payload->>'source' = 'musicbrainz' order by revision").fetchall()]
+
+    assert edits.decide(decision="approved", from_states=("pending",), picked=[_picked(other)],
+                        actor_account_id=None, now=NOW) == 1
+    assert told() == [], "an approval is no entry"
+
+    assert edits.decide(decision="undone", from_states=("applied",), picked=[_picked(track)],
+                        actor_account_id=None, now=NOW) == 1
+    change = f"Title: Harbuor Glass {track} → Harbour Glass {track}"
+    assert told() == [("MusicBrainz change undone", "Copper Tide", change, False)]
+    assert _redo(edits, track) == 1
+    assert told()[1:] == [("MusicBrainz change redone", "Copper Tide", change, False)]
+
+    # A change that is not the title names its song first.
+    artist = {"track_id": other, "field": "artist", "current_value": "Copper Tyde", "proposed_value": "Copper Tide"}
+    assert edits.decide(decision="undone", from_states=("pending",), picked=[artist], actor_account_id=None, now=NOW) == 1
+    assert told()[2:] == [("MusicBrainz change undone", "Copper Tide",
+                           f"Harbuor Glass {other} · Artist: Copper Tyde → Copper Tide", False)]
+
+    # A press that decides nothing tells nothing.
+    assert _redo(edits, track) == 0
+    assert len(told()) == 3
+
+
 def test_live_a_redone_title_is_written_again_once_its_old_value_was_put_back(watcher_repair_inventory):
     put_back, asked_early = _seed(watcher_repair_inventory, "review", "review")
     edits = _edits(watcher_repair_inventory)

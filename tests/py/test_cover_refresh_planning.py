@@ -613,3 +613,26 @@ def test_planning_uses_stored_cover_sizes_and_queues_worst_covers_first(tmp_path
     assert [(job["folder"].name, job["needs_cover_fetch"]) for job in jobs] == [
         ("No cover", True), ("Tiny", True), ("Small", True), ("Under goal", True), ("Good", False),
     ]
+
+
+def test_albums_named_from_their_folders_are_searched_by_that_name(tmp_path):
+    """A box folder of four works, each in its disc folders, whose files name an artist and no album: the library
+    names each album from its folders, and the cover search asks for it by that name."""
+    box = tmp_path / "Ilse Varnholt" / "The Salt Road Cycle"
+    works = {"The Ferry at Dusk": (41, 2), "The Lantern Keeper": (42, 4), "Ashes of the Mill": (43, 4),
+             "The Last Causeway": (44, 4)}
+    entries = {
+        str(box / work / f"CD{disc}" / f"{number:02d}.mp3"): {
+            "artist": "Ilse Varnholt", "album_artist": "Ilse Varnholt", "album": "", "album_id": album_id,
+            "album_from_names": {"album": work, "album_artist": "Ilse Varnholt", "artist": "Ilse Varnholt"},
+        }
+        for work, (album_id, discs) in works.items() for disc in range(1, discs + 1) for number in (1, 2, 3)
+    }
+
+    jobs = cover_refresh_planning.build_cover_refresh_jobs(entries)
+
+    assert sorted((job["album"], job["folder"].name, job["album_id"], job["artist"], job["needs_cover_fetch"],
+                   len(job["track_paths"])) for job in jobs) == sorted(
+        (work, f"CD{disc}", album_id, "Ilse Varnholt", True, 3)
+        for work, (album_id, discs) in works.items() for disc in range(1, discs + 1))
+    assert all(entry["album"] == "" for entry in entries.values()), "the files' own tags are left as they were read"

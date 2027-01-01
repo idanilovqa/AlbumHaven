@@ -2246,7 +2246,16 @@ function renderTrackModalTabs(els) {
     if (index > 0 && releases[index]?.key) button.dataset.versionContextKey = releases[index].key;
   });
   mountInPageTabs(tablist);
-  if (restoreTabFocus) tablist?.querySelector('[aria-selected="true"]')?.focus();
+  const selected = tablist?.querySelector('[aria-selected="true"]');
+  if (releases.length === 1) {
+    // The one tab may be shortened (its row never scrolls): hovering it shows its whole name.
+    if (selected) selected.title = selected.textContent;
+  } else if (selected && tablist.scrollWidth > tablist.clientWidth) {
+    // A row too long for its width scrolls sideways; the selected tab is brought into it.
+    const [tab, row] = [selected.getBoundingClientRect(), tablist.getBoundingClientRect()];
+    if (tab.left < row.left || tab.right > row.right) tablist.scrollLeft += tab.left - row.left - (row.width - tab.width) / 2;
+  }
+  if (restoreTabFocus) selected?.focus();
 }
 
 // Version releases reuse the shared album context menu; "Separate release" records a version rule.

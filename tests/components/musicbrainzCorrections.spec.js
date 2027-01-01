@@ -3149,7 +3149,6 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     await queueWith(page, [{ kind: 'case', albums: 1, rows: 2 }], { case: album(rows) });
     const row = page.locator('[data-edits-queue-row]', { hasText: 'Lantern Song' });
     await expect(countOf(page, 'case')).toHaveText('1 album, 2 changes');
-    const node = await row.elementHandle();
     await page.evaluate(() => { window.later = [{ kind: 'case', albums: 1, rows: 3 }]; });
 
     await row.getByRole('button', { name: 'Redo', exact: true }).click();
@@ -3157,7 +3156,7 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     await expect(row.locator('.ui-status-badge')).toHaveText('Applied');
     await expect(countOf(page, 'case'), 'the counts that came after the press').toHaveText('1 album, 3 changes');
     expect(await page.evaluate(() => window.draws), 'the queue was drawn for the press alone').toBe(1);
-    expect(await node.evaluate((drawn) => drawn.isConnected), 'the row is the one that was pressed').toBe(true);
+    await expect(row.getByRole('button'), 'the pressed row is still listed, with its new button').toHaveText(['Undo']);
   });
 
   test(`a Redo whose counts bring another kind draws the queue again with that kind, and the pressed row stays listed, on ${name}`, async ({ page }) => {

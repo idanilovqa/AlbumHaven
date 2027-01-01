@@ -1757,6 +1757,8 @@ function createEditsQueueList({ key, body, renderRow, rowStride }) {
     onRowsChanged: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
     onRangeRendered: giveUpEditsQueueReadsLeft,
     onNearEnd: () => {
+      // A list that is not shown (Settings is closed) has no place on the screen: it reads on once it is shown.
+      if (body.getClientRects && !body.getClientRects().length) return;
       // A list still below the screen reads on once it scrolls into view.
       if (body.getBoundingClientRect().top > api.visibleBottom(body)) return;
       // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read

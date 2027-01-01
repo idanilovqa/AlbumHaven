@@ -5024,20 +5024,28 @@ async function saveMusicBrainzSuggestedRelease(albumKey) {
   } catch (error) {
     // Nothing was saved. The reason stands here without its pointer to the window, and the list and the album's
     // releases are read anew, so the details show what is stored now and a release is picked again.
-    state.utility.musicBrainzReleaseCandidates = null;
     state.utility.musicBrainzReleasePick = { albumKey,
       error: String(error?.message || 'MusicBrainz action failed.').replace(/\s*Open MusicBrainz Info again\.$/, '') };
-    await loadProblematicFiles(true);
-    renderProblematicFiles({ preserveProblematicTree: true });
+    await refreshAfterMusicBrainzReleasePick(albumKey);
     return;
   }
   state.utility.musicBrainzReleasePick = null;
-  state.utility.musicBrainzReleaseCandidates = null;
   if (status === 'saved') {
     if (typeof showToast === 'function') showToast('MusicBrainz Info saved.', 'success', 2400);
     if (typeof refreshMusicBrainzLookupNotifications === 'function') void refreshMusicBrainzLookupNotifications({ force: true });
   }
+  await refreshAfterMusicBrainzReleasePick(albumKey);
+}
+
+// The list says what became of the album. Its releases stay as read until the list has answered, so the entry,
+// drawn meanwhile, asks for nothing; they are read anew only for an album the list still holds, or to say why
+// nothing was saved.
+async function refreshAfterMusicBrainzReleasePick(albumKey) {
   await loadProblematicFiles(true);
+  state.utility.musicBrainzReleaseCandidates = null;
+  const listed = (state.utility.problematicFiles || [])
+    .some((item) => item?.musicbrainz_release_candidates?.album_key === albumKey);
+  if (listed || state.utility.musicBrainzReleasePick?.error) renderProblematicFiles({ preserveProblematicTree: true });
 }
 
 function handleMusicBrainzReleasePickEvent(event) {

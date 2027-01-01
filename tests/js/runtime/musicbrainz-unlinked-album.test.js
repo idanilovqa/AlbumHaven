@@ -33,7 +33,13 @@ function loadContext(item, { allowed = true } = {}) {
     setTimeout: (callback) => { callback(); return 1; },
     clearTimeout: () => {},
     buildUtilityAlbumArtbox: (_album, { label }) => `<span class="album-artbox" aria-label="${label}"></span>`,
-    loadProblematicFiles: async () => events.push('reload'),
+    // The list's refresh draws the opened album while it waits, as the page does, and then holds what ``listed`` says.
+    loadProblematicFiles: async () => {
+      events.push('reload');
+      const shown = context.state.utility.problematicFiles[0];
+      if (shown?.musicbrainz_release_candidates) void context.loadMusicBrainzReleaseCandidates(shown.musicbrainz_release_candidates);
+      if (context.listedAfterReload) context.state.utility.problematicFiles = context.listedAfterReload;
+    },
     showToast: (message) => events.push(message),
     fetch: async () => { throw new Error('no request expected'); },
   };
@@ -260,6 +266,7 @@ test('Save sends the save of MusicBrainz Info with what the opened album read, s
   await context.loadMusicBrainzReleaseCandidates(item.musicbrainz_release_candidates);
   choose(context);
   await settle();
+  context.listedAfterReload = [];
 
   assert.equal(save(context), true);
   save(context);
@@ -269,7 +276,7 @@ test('Save sends the save of MusicBrainz Info with what the opened album read, s
     ['GET', '/api/musicbrainz/albums/identity?album_key=lanterns', undefined],
     ['POST', '/api/musicbrainz/albums/identity/verify', { album_key: 'lanterns', reference: GROUP }],
     ['PUT', '/api/musicbrainz/albums/identity', { album_key: 'lanterns', revision: 'r7', reference: GROUP }],
-  ]);
+  ], 'an album that leaves the list is not read again');
   assert.deepEqual(events.slice(-2), ['MusicBrainz Info saved.', 'reload']);
   assert.equal(context.state.utility.musicBrainzReleasePick, null);
   assert.equal(context.state.utility.musicBrainzReleaseCandidates, null, 'the album reads its releases anew if it is still listed');

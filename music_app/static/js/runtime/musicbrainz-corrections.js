@@ -2820,12 +2820,13 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
     return;
   }
   chosen.forEach((id) => editsQueue.selected.delete(id));
-  if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
+  if (!decided) showToast(action === 'redo' ? EDITS_QUEUE_NOT_SUGGESTED : 'The change could not be saved.', action === 'redo' ? 'info' : 'error', 3200);
   const place = await placed;
   // Read again: a change that is no longer suggested, one whose place is not known, an untagged folder's album or
   // artist: decided for one song, it is decided for all of them, and one waiting again of which only the server knows
   // whether the app shows it.
-  const moved = (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
+  // Nothing decided: the rows show what is stored, never a state the server did not take.
+  const moved = !decided || (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
     || place === null || (action === 'redo' && decided < rows.length)
     || (action === 'unapprove' && rows.some((row) => row.shown_unknown));
   // A decided row keeps its place with its new state and button, also where the filter no longer lists that state:

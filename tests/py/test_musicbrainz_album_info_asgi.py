@@ -29,6 +29,10 @@ class Repository:
         self.calls.append(("context", values))
         return self.context
 
+    def given_discogs_release(self, **values):
+        self.calls.append(("given", values))
+        return {"id": 77, "title": "Harbour Lights"}
+
     def known_artist(self, mbid):
         self.calls.append(("known", mbid))
         return self.known
@@ -69,8 +73,19 @@ def test_opening_reads_the_stored_album_and_asks_no_provider():
     assert status == 200 and payload["revision"] == "r1"
     # With every source the album is connected to, for the same list the Problematic Files panel shows.
     assert [(row["site"], row["how"], row["tag_source"]) for row in payload["resources"]] == [("shop.example", "added by you", True)]
-    assert [call[0] for call in repository.calls] == ["read", "context"]
+    assert payload["discogs_given"] is None
+    assert [call[0] for call in repository.calls] == ["read", "context"], "without a Discogs page nobody looks for its release"
     assert client.calls == []
+
+
+def test_opening_names_the_discogs_release_the_owner_connected():
+    repository = Repository()
+    app = _app(repository)
+    page = {**Resources().list(library_id=3, album_key="ark")[0], "url": "https://www.discogs.com/release/77", "site": "Discogs"}
+    app.state.album_connected_resources.list = lambda **_album: [page]
+    status, payload = request(app, "GET", f"{PATH}?album_key=ark")
+    assert (status, payload["discogs_given"]) == (200, {"id": 77, "title": "Harbour Lights"})
+    assert repository.calls[-1] == ("given", {"library_id": 3, "album_key": "ark"})
 
 
 def test_verify_answers_the_artist_line_and_tracklist_and_writes_nothing():
@@ -288,14 +303,10 @@ def _connect(app, **changes):
 
 
 def test_a_pasted_web_page_with_the_albums_songs_is_connected_at_once_and_can_be_taken_off():
-    for method, path in (("POST", f"{PATH}/web-page/verify"), ("PUT", f"{PATH}/web-page"), ("GET", f"{PATH}/web-page")):
+    for method, path in (("PUT", f"{PATH}/web-page"), ("GET", f"{PATH}/web-page")):
         assert private_action_for_route(method, path) == EDIT
     app = _page_app(_listed(SONGS))
     pages, requests = app.state.album_web_page_repository, app.state.album_page_requests
-
-    status, page = request(app, "POST", f"{PATH}/web-page/verify", json_body={"album_key": "ark", "url": URL})
-    assert status == 200 and (page["status"], page["proves_album"], page["problem"]) == ("ok", True, None) and "tracks" not in page
-    assert not pages.chosen
 
     assert _connect(app) == (200, {"status": "saved"})
     chosen = pages.chosen[0]
@@ -351,16 +362,48 @@ def test_without_claude_the_reason_is_told_and_a_confirmed_page_is_still_kept_as
     assert app.state.album_web_page_repository.chosen[0]["page"]["file_pairs"] is None and not requests.asked
 
 
-@pytest.mark.parametrize(("found", "status", "said"), [
-    ({"classification": "complete", "release": {"title": "Harbour Lights", "artists": [], "released": None, "labels": [], "tracks": [
-        {"disc": 1, "title": title, "length": length * 1000} for title, length in SONGS]}}, "saved", None),
-    ({"classification": "not_found"}, "failed", "no such release"), ({"classification": "provider_unavailable"}, "failed", "did not answer")])
-def test_a_discogs_release_is_read_through_discogs_and_never_by_claude(found, status, said):
+DISCOGS = "https://www.discogs.com/release/77"
+
+
+def _on_discogs(found):
     app = _page_app(None)
     app.state.album_discogs_client = type("Discogs", (), {"release": lambda _self, number: dict(found) if number == 77 else 1 / 0})()
+    return app
 
-    _code, answer = _connect(app, url="https://www.discogs.com/release/77-Lights")
-    assert answer["status"] == status and (said is None or said in answer["message"]) and not app.state.album_page_requests.asked
+
+def _discogs(songs):
+    return {"classification": "complete", "release": {"title": "Harbour Lights", "artists": [], "released": None, "labels": [], "tracks": [
+        {"disc": 1, "title": title, "length": length * 1000} for title, length in songs]}}
+
+
+def test_a_discogs_release_is_read_through_discogs_and_stored_with_the_page():
+    app = _on_discogs(_discogs(SONGS))
+    assert _connect(app, url=f"{DISCOGS}-Lights") == (200, {"status": "saved"})
+    chosen = app.state.album_web_page_repository.chosen[0]
+    assert (chosen["page"]["url"], chosen["account_id"], chosen["discogs_release"]["release_id"]) == (DISCOGS, 7, 77)
+    assert "discogs_release" not in chosen["page"] and not app.state.album_page_requests.asked
+
+
+@pytest.mark.parametrize(("found", "url", "said"), [
+    ({"classification": "not_found"}, DISCOGS, "no such release"), ({"classification": "provider_unavailable"}, DISCOGS, "did not answer"),
+    (_discogs(SONGS), "https://www.discogs.com/master/5-Lights", "one release")])
+def test_a_discogs_address_without_a_release_is_refused_also_when_confirmed(found, url, said):
+    app = _on_discogs(found)
+    # A page that was kept earlier under this address does not stand in for the release.
+    app.state.album_page_requests.stored = {"url": url, "outcome": "fits"}
+    for changes in ({}, {"confirmed": True}):
+        status, answer = _connect(app, url=url, **changes)
+        assert status == 422 and said in answer["detail"]
+    assert not app.state.album_web_page_repository.chosen and not app.state.album_page_requests.asked
+
+
+def test_a_discogs_release_with_other_songs_is_never_left_to_claude_and_stays_the_owners_choice():
+    app = _on_discogs(_discogs([("Else", 91), ("Other", 92)]))
+    status, answer = _connect(app, url=DISCOGS)
+    assert status == 200 and answer["status"] == "failed"
+    assert not app.state.album_page_requests.asked and not app.state.album_web_page_repository.chosen
+    assert _connect(app, url=DISCOGS, confirmed=True) == (200, {"status": "saved"})
+    assert app.state.album_web_page_repository.chosen[0]["discogs_release"]["release_id"] == 77
 
 
 # --- Text pasted from a page, the album's resources and the source of its tags -------------------------------------

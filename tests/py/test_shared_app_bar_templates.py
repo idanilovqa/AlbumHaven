@@ -432,6 +432,15 @@ def test_the_enhancement_tab_has_a_tile_per_key_and_no_place_for_other_paid_work
     assert not document.find_all("section", **{"data-other-paid-work": None})
 
 
+def test_the_enhancement_tab_offers_the_languages_that_are_not_translated(render):
+    section = render("admin-server.html").one("section", **{"data-title-languages": None})
+    field, choices = section.one("input", type="search"), section.one("div", role="listbox")
+    assert field.attrs["role"] == "combobox" and field.attrs["aria-controls"] == choices.attrs["id"]
+    assert choices.parent is field.parent.parent and "hidden" in choices.attrs
+    assert "disabled" in field.attrs and "disabled" in section.one("button", **{"data-search-submit": None}).attrs
+    assert section.one("section", **{"data-title-languages-error": None}).attrs["role"] == "alert"
+
+
 def test_server_settings_compose_shared_radio_path_and_button_components(render):
     document = render("admin-server.html", extra_actions=("system.preview_storage.read",), can_browse_server_folders=True)
     form = document.one("form", **{"data-admin-server": None})

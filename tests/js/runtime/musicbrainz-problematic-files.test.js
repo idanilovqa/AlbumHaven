@@ -23,7 +23,6 @@ function loadContext({ item, responses = {} } = {}) {
     setTimeout: (callback) => { callback(); return 1; },
     clearTimeout: () => {},
     buildAlbumArtboxHtml: ({ label }) => `<span class="artbox" aria-label="${label}"></span>`,
-    buildOnPageAlertHtml: ({ title }) => `<div class="on-page-alert">${title}</div>`,
     renderProblematicFiles: () => renders.push('render'),
     loadProblematicFiles: async () => renders.push('reload'),
     refreshGalleryArtistMusicBrainzStatus: () => {},
@@ -1011,8 +1010,11 @@ test('an album research could not settle shows its label, what was found and wha
     replacements: [{ url: 'https://example.org/box', artist: 'Amberline', title: 'Box', year: 2001 }] };
   const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Album not found'], musicbrainz_research: research });
 
-  assert.match(html, /Not found on the web after 1 web search\. No page with its songs was found\..*No page lists it\..*Could replace it: .*Amberline - Box \(2001\)/s);
-  assert.doesNotMatch(html, /role="table"|Related pages/);
+  const text = html.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(text, /Not found on the web No page lists it\. Could replace it .*Box Amberline \u00b7 2001/);
+  assert.match(html, /<a class="ui-external-link ui-external-link--icon-only[^>]*href="https:\/\/example\.org\/box"[^>]*aria-label="Open Box on example\.org"/);
+  assert.match(text, /What was looked at \(1\) 1 web search/);
+  assert.doesNotMatch(text, /Suggested web pages/);
   assert.equal(context.musicBrainzLabelSeverity('MBID: Album not found'), 'error');
   assert.equal(context.musicBrainzLabelSeverity('MBID: Match not confirmed'), 'warning');
   assert.match(context.buildMusicBrainzLabelRowHtml({ problem_reasons: ['MBID: Match not confirmed'] }), /MBID: Match not confirmed/);
@@ -1023,25 +1025,26 @@ const fit = (extra = {}) => ({ title: 'Infancy', artist: 'Amberline', files: 7, 
 const note = (extra = {}) => ({ asked_state: null, verdict: 'not_sure', searches: 16, provider: 'claude', reason: 'A review names several demos.', check_note: null,
   pages: [], related: [], replacements: [], ...extra });
 
-test('pages with part of an unproven album are rows with what fits and what does not', () => {
+test('pages with part of an unproven album are suggested as every other detail suggests, with what fits and what differs', () => {
   const { context } = loadContext();
   const html = context.buildMusicBrainzAlbumSectionsHtml({ problem_reasons: ['MBID: Match not confirmed'], musicbrainz_research: note({ pages: [
     { url: 'https://amberline.bandcamp.com/album/infancy', site: 'Bandcamp', icon: '/static/images/icons/bandcamp-button-circle-aqua-64.png', fit: fit() },
     { url: 'http://wiki.example/a', site: 'wiki.example', fit: fit({ title: null, artist: null, same: 0, by_title: 6, apart: [], apart_count: 0, listed: 6, has_lengths: false }) },
     { url: 'https://uploads.example/a', site: 'uploads.example', fit: fit({ title: null, artist: null, listed: null, same: 5, by_title: 1, apart: [], apart_count: 0, from_search: true }) },
   ], related: [{ url: 'https://band.example/', site: 'band.example' }, { url: 'https://b.example/', site: 'b.example' }] }) });
-  const text = html.replace(/<\/(?:p|span|strong|small|div|a)>/g, '\n').replace(/<[^>]+>/g, '').replace(/\s*\n\s*/g, '\n');
+  const text = html.replace(/<svg[\s\S]*?<\/svg>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 
-  assert.match(text, /No certain match after 16 web searches\. The pages below have part of the album\.\nClaude: A review names several demos\./);
-  assert.match(text, /Amberline - Infancy\nBandcamp\n3 of 7 songs with your lengths\n“Paper Lanterns” differs by 1:13\n3 titles not on it\n7 other titles on it/);
-  assert.match(text, /on it\nTrack list\nwiki\.example\n6 of 7 songs by title\nIt gives no lengths\n1 title not on it\n/);
-  assert.match(text, /Single songs\nuploads\.example\n5 of 7 songs with your lengths\n1 more by title\nIt has single songs, not the album\nSeen only in a search result/);
-  assert.match(text, /Related pages:\nband\.example\nb\.example/);
-  assert.equal(html.match(/<span class="utility-detail-meta-value"><a /g).length, 2, 'each page is an indented line of its own');
-  assert.doesNotMatch(text, /did not open|Looked at/i);
-  assert.match(html, /<a class="ui-text-link[^>]*href="https:\/\/amberline\.bandcamp\.com\/album\/infancy"/);
-  assert.match(html, /<a class="album-details-service-link album-details-service-link--web"[^>]*title="Bandcamp"><img [^>]*bandcamp-button/);
-  assert.match(html, /<a class="ui-text-link[^>]*href="https:\/\/uploads\.example\/a"[^>]*>Single songs</);
+  assert.match(html, /^<section class="on-page-alert on-page-alert--info[^"]*on-page-alert--wrapped"/, 'the decision every detail begins with');
+  assert.match(text, /^ No certain match A review names several demos\. Suggested web pages Evidence/);
+  assert.match(text, /Infancy Amberline · Bandcamp · “Paper Lanterns” differs by 1:13 · 3 titles not on it · 7 other titles on it Evidence 3 of 7 lengths /);
+  assert.match(text, /Track list wiki\.example · It gives no lengths · 1 title not on it Evidence 6 of 7 titles /);
+  assert.match(text, /Single songs uploads\.example · It has single songs, not the album · Seen only in a search result Evidence 5 of 7 lengths 1 more by title /);
+  assert.match(text, /What was looked at \(3\) 16 web searches by Claude band\.example Looked at, not proven to be this album b\.example Looked at/);
+  assert.doesNotMatch(text, /did not open|Related pages/i);
+  assert.match(html, /<a class="ui-external-link ui-external-link--icon-only[^>]*href="https:\/\/amberline\.bandcamp\.com\/album\/infancy"[^>]*aria-label="Open Infancy on Bandcamp"[^>]*><img [^>]*bandcamp-button/);
+  assert.match(html, /<a class="ui-external-link ui-external-link--icon-only[^>]*href="https:\/\/uploads\.example\/a"[^>]*><svg/);
+  assert.match(html, /<a class="ui-text-link[^>]*href="http:\/\/wiki\.example\/a"[^>]*>Open</);
+  assert.match(html, /<a class="album-details-service-link album-details-service-link--web" href="https:\/\/band\.example\/"/);
   // It informs only.
   assert.doesNotMatch(html, /<button|<input|data-apply/);
 });
@@ -1051,7 +1054,7 @@ test('text of a page in the note is never markup, and a doubted match says so', 
   const html = context.buildAlbumResearchNoteHtml(note({ asked_state: 'release', searches: 0, reason: '<img src=x>', pages: [
     { url: 'javascript:alert(1)', site: '<b>x</b>', fit: fit({ title: '<i>t</i>', apart: [{ title: '<u>s</u>', seconds: 5 }] }) }] }));
 
-  assert.match(html, /It is not certain that the match is right\. The page below has part of the album\./);
+  assert.match(html, /It is not certain that the match is right</);
   assert.doesNotMatch(html, /<img|<b>|<i>|<u>|javascript:/);
   assert.equal(context.buildAlbumResearchNoteHtml(null), '');
 });

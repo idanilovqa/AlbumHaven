@@ -211,6 +211,31 @@ for (const width of [1440, 390]) {
   });
 }
 
+test('MusicBrainz Info at 375 px: each service has its own field, and its button goes under it', async ({ page }) => {
+  const dialog = await openInfoWindow(page, 375);
+  const fields = dialog.locator('[data-detail-link-field]');
+  await expect(fields.locator('label')).toHaveText(['MusicBrainz release group or release', 'Discogs release', 'Another web page']);
+  await expect(fields.locator('[data-detail-link-connect]')).toHaveCount(2);
+  for (const kind of ['discogs-release', 'web-page']) {
+    const field = dialog.locator(`[data-detail-link-field="${kind}"]`);
+    await field.scrollIntoViewIfNeeded();
+    const input = await field.locator('.musicbrainz-manual-field').boundingBox();
+    const connect = await field.locator('[data-detail-link-connect]').boundingBox();
+    expect(input.width).toBeGreaterThanOrEqual(200);
+    expect(connect.x + connect.width).toBeLessThanOrEqual(375);
+    expect(connect.width, 'as wide as its word').toBeLessThan(120);
+  }
+  expect(await sideways(page)).toEqual([]);
+
+  const discogs = dialog.locator('[data-detail-link-field="discogs-release"]');
+  await discogs.locator('input').fill('https://shop.example/lights');
+  await expect(discogs.locator('[data-detail-link-helper]')).toHaveText('This is not a Discogs link. Paste it in the web page field.');
+  await expect(discogs.locator('[data-detail-link-connect]')).toBeDisabled();
+  await discogs.locator('input').fill('https://www.discogs.com/release/4411-Lights');
+  await expect(discogs.locator('[data-detail-link-connect]')).toBeEnabled();
+  await expect(discogs.locator('[data-detail-link-open] a')).toHaveAttribute('href', 'https://www.discogs.com/release/4411');
+});
+
 test('an ordinary form keeps the dialog\'s own width', async ({ page }) => {
   const dialog = await openInfoWindow(page, 1440, { title: 'Ordinary', contentHtml: '<p>One line.</p>' });
   expect((await dialog.boundingBox()).width).toBe(440);

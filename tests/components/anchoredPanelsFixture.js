@@ -77,6 +77,9 @@ const NOT_AT_A_TRIGGER = {
   'runtime/gallery-card-component.js#probeGalleryGenrePills': 'genres measured out of sight',
   'runtime/gallery-main-interactions.js#openGalleryMainSurface': 'the phone drawer, under the app bar',
   'runtime/gallery-main-interactions.js#positionGalleryFamilyPanel': 'the closed Artist Family panel, under the gallery bar',
+  'runtime/album-track-table.js#showHoverNote': 'a note shown only while the pointer rests on its cell',
+  'runtime/ratings-and-love.js#showLoveDifference': 'a note shown only while the pointer rests on its heart',
+  'runtime/saved-lists.js#drawSendToList': 'the second layer of a right-click menu, beside its item',
 };
 
 const POSITIONS = ['left', 'top', 'right', 'inset', 'cssText'];

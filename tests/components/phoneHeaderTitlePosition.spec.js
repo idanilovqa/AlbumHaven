@@ -175,7 +175,7 @@ test('every screen with a phone header has a case here', () => {
   expect(new Set(cases.map((screen) => screen.page).filter(Boolean))).toEqual(new Set(pageKinds));
   const galleryKinds = [...runtime('gallery-main-state.js').matchAll(/[?:] \{ kind: '([\w-]+)'/g)].map((kind) => kind[1]);
   expect(new Set(cases.map((screen) => screen.kind).filter(Boolean))).toEqual(new Set(galleryKinds));
-  expect(runtime('gallery-main-interactions.js'), 'the kinds the bar itself adds').toContain("galleryContextKind = mobileHome ? 'home' : (seriesHeader ? 'series' : context.kind);");
+  expect(runtime('gallery-main-interactions.js'), 'the kinds the bar itself adds').toContain("galleryContextKind = mobileHome ? 'home' : albumTop ? 'gallery' : (seriesHeader ? 'series' : context.kind);");
   expect(stylesheets('index.html'), 'also those of an included partial').toEqual(expect.arrayContaining(['css/appearance-backgrounds.css', 'css/mobile-layout.css']));
   expect(UTILITIES.length, 'the Settings sections').toBeGreaterThan(5);
   const templates = fs.readdirSync(path.join(root, 'templates')).filter((file) => file.endsWith('.html') && /\{(\{|% call) page_gallery_bar\(/.test(read(`templates/${file}`)));

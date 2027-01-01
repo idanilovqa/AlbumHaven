@@ -161,13 +161,13 @@ async function loadModeRails(page) {
   }
 }
 
-test('both rails stack Artists, Series, Custom Collections alike; Series has the Linked sleeves icon', async ({ page }) => {
+test('both rails stack Artists, Series, Custom Collections and the saved lists alike; Series has the Linked sleeves icon', async ({ page }) => {
   await loadModeRails(page);
   for (const rail of ['.library-navigation-mode-rail', '#shell-navigation-compact']) {
     const buttons = page.locator(`${rail} [data-library-navigation-mode]`);
-    await expect(buttons).toHaveCount(3);
+    await expect(buttons).toHaveCount(5);
     expect(await buttons.evaluateAll((items) => items.map((item) => item.dataset.libraryNavigationMode)))
-      .toEqual(['artists', 'series', 'custom-collections']);
+      .toEqual(['artists', 'series', 'custom-collections', 'playlists', 'album-tops']);
     const boxes = await buttons.evaluateAll((items) => items.map((item) => item.getBoundingClientRect().toJSON()));
     // One column of equal buttons, Series directly below Artists.
     for (const box of boxes.slice(1)) {

@@ -50,7 +50,7 @@ async function mount(page) {
   for (const file of ['button-component.js', 'navigation-tree.js', 'runtime/album-artbox.js', 'runtime/markup-format-helpers.js', 'runtime/alert-components.js', 'runtime/compact-data-table.js',
     'runtime/player-track-source.js', 'runtime/album-track-table.js', 'runtime/browser-dialog-helpers.js', 'runtime/album-details-components.js',
     'runtime/album-research.js', 'runtime/album-page-link.js', 'runtime/musicbrainz-album-info.js', 'runtime/utility-list-builders.js',
-    'runtime/problematic-detail-builders.js', 'runtime/song-info.js', 'runtime/tag-editor-and-optimistic-updates.js']) {
+    'runtime/problematic-detail-builders.js', 'runtime/song-info.js', 'runtime/ratings-and-love.js', 'runtime/tag-editor-and-optimistic-updates.js']) {
     await page.addScriptTag({ path: path.join(staticRoot, 'js', file) });
   }
   await page.evaluate(() => {

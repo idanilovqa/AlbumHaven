@@ -163,6 +163,8 @@
 }
 
 /* "Send to": an item whose second layer opens beside it. The layers touch, so the pointer can cross between them. */
+/* The menu scrolls inside itself, which would cut the second layer off: while one is open, it does not. */
+.album-card-context-menu:has(.send-to-list__menu:not([hidden])) { overflow: visible; }
 .send-to-list { position: relative; }
 .send-to-list > .album-card-context-menu-item { display: flex; justify-content: space-between; gap: 14px; }
 .send-to-list__menu {

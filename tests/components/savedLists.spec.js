@@ -442,12 +442,12 @@ test('selected songs dragged onto a playlist in the side bar are added to it', a
   await expect(label).toHaveCount(0);
   expect(writes).toEqual([['POST', '/playlists/p2/items', { track_ids: [2, 3].map(fileRef) }]]);
   await expect(page.locator('#non-album-modal')).toContainText('Late night');
-  // Up or down, the drag still changes the selection.
+  // Up or down, a drag that starts beside the text still changes the selection (one on the text selects text).
   await expect(selected).toHaveCount(2);
-  await page.mouse.move(from.x + 20, from.y + 6);
+  const corner = async (row) => { const box = await songTitles(page).nth(row).boundingBox(); return [box.x + box.width - 3, box.y + 2]; };
+  await page.mouse.move(...await corner(2));
   await page.mouse.down();
-  const above = await title(1).boundingBox();
-  await page.mouse.move(above.x + 20, above.y + 6, { steps: 4 });
+  await page.mouse.move(...await corner(1), { steps: 4 });
   await page.mouse.up();
   await expect(selected).toHaveCount(0);
 });
@@ -604,7 +604,10 @@ test('the list of the Edit window is never wider than the window, and its scroll
   await page.evaluate((title) => { void openSavedListDialog('album-tops', null, Array.from({ length: 30 }, (_, index) => ({ id: index + 1, title: index % 2 ? title : `Album ${index + 1}`, artist: title, year: 1980 }))); }, long);
   const list = dialog(page).locator('[data-saved-list-entries]');
   const form = dialog(page).locator('#app-form-content');
-  for (const box of [list, form]) expect(await box.evaluate(node => [node.scrollWidth - node.clientWidth, getComputedStyle(node).overflowX])).toEqual([0, 'hidden']);
+  // The window is the one scroller (owner 2027-01-01): the list in it has no scroll bar of its own.
+  const fit = box => box.evaluate(node => [node.scrollWidth - node.clientWidth, getComputedStyle(node).overflowX]);
+  expect(await fit(list)).toEqual([0, 'visible']);
+  expect(await fit(form)).toEqual([0, 'hidden']);
   // Every album has its X, inside the window.
   const removes = list.locator('[data-saved-list-remove]');
   await expect(removes).toHaveCount(30);
@@ -614,10 +617,10 @@ test('the list of the Edit window is never wider than the window, and its scroll
     expect(cross.x + cross.width).toBeLessThanOrEqual(edge.x + edge.width);
     await expect(removes.nth(index).locator('svg')).toHaveCSS('visibility', 'visible');
   }
-  const bar = () => list.evaluate(node => getComputedStyle(node).scrollbarColor);
+  const bar = () => form.evaluate(node => getComputedStyle(node).scrollbarColor);
   const hidden = await bar();
   expect(hidden).toMatch(/^rgba\(0, 0, 0, 0\) rgba\(0, 0, 0, 0\)$/);
-  await list.evaluate(node => { node.scrollTop = 200; });
+  await form.evaluate(node => { node.scrollTop = 200; });
   await expect.poll(bar).not.toBe(hidden);
   await expect.poll(bar).toBe(hidden);
 });

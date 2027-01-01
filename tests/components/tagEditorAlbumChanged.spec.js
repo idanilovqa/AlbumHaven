@@ -53,6 +53,7 @@ test.beforeEach(async ({ page }) => {
     attachModalEvents();
     document.addEventListener('click', (event) => handleUtilityBootstrapClick(event));
     window.handleLibrarySettingsInput = () => false;
+    window.handleFoobarSourceInput = () => false;
     document.addEventListener('input', (event) => handleUtilityBootstrapInput(event));
   }, { oneFile: ONE_FILE, songs: SONGS });
 });

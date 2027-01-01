@@ -268,10 +268,15 @@ test('sorted by artist, the albums can stand under their artists; the switch is 
   await expect(headers).toHaveCount(0);
   await page.getByRole('button', { name: 'Edit Album Top' }).click();
   await expect(group).toBeHidden();
-  await orderNamed(page, 'Artist').click();
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+  // The order of a made top is set by its sort button; Edit then offers the grouping.
+  await page.locator('[data-album-top-sort]').click();
+  await page.locator('#album-top-sort-menu').getByText('Artist').click();
+  await expect.poll(() => patches(writes).at(-1)).toEqual({ order: 'artist' });
+  await page.getByRole('button', { name: 'Edit Album Top' }).click();
   await group.click();
   await dialog(page).getByRole('button', { name: 'Save' }).click();
-  await expect.poll(() => patches(writes).at(-1)).toEqual({ order: 'artist', group_artists: true });
+  await expect.poll(() => patches(writes).at(-1)).toEqual({ group_artists: true });
   await expect(headers.first().locator('.artist-name')).toHaveText('Artist 0');
   await expect(headers.first()).toContainText('6 albums');
   await expect(page.locator('[data-gallery-context-name]'), 'the header still names the top').toHaveText('Best of 2024');
@@ -335,7 +340,8 @@ test('a row dragged in the Edit window stays under the pointer, and the list scr
   // Held below the list: what is scrolled in the second stretch of time is more than in the first.
   await page.mouse.move(from.x, 596);
   const scrolled = await page.evaluate(() => new Promise((done) => {
-    const list = document.querySelector('#app-form-content [data-saved-list-entries]');
+    // The window is the one scroller of its list.
+    const list = document.querySelector('#app-form-content');
     const start = performance.now();
     const tops = [list.scrollTop];
     const read = () => {

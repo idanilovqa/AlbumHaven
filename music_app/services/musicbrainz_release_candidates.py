@@ -1,15 +1,16 @@
 """The releases a look-up compared for an album it could not decide, kept for the user to pick from.
 
 The matcher notes each release group it meets for an album while it decides (``note``); an album left without a match
-then names the best ``CANDIDATE_LIMIT`` of them (``attach``), stored with its verdict. Nothing here asks MusicBrainz and
-nothing here decides: a candidate is only ever proposed.
+then names the best ``CANDIDATE_LIMIT`` of those whose songs support them (``attach``, release_suggestion_rule),
+stored with its verdict. A release titled like the album whose songs were never read, or differ, is no candidate.
+Nothing here asks MusicBrainz and nothing here decides: a candidate is only ever proposed.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
 from music_app.services.musicbrainz_evidence import TITLE_RANK, year_of
-from music_app.services.musicbrainz_track_order import same_track_title
+from music_app.services.release_suggestion_rule import agreeing_songs, songs_support
 
 CANDIDATE_LIMIT = 5
 # An album not looked up to the end, or a stray copy of another album, names none.
@@ -52,15 +53,13 @@ def note(mirror: object, album: Mapping[str, object], group: Mapping[str, object
         lead["compared"].append(tracks)
 
 
-def _candidate(album: Mapping[str, object], lead: Mapping[str, object], artist_name: str | None) -> dict[str, object]:
-    """``lead`` as it is stored: with its closest compared release, or the number of songs a search named."""
-    def agreeing(tracks: list[dict[str, object]]) -> int:
-        titles = [track.get("title") for track in tracks]
-        return sum(any(same_track_title(track.get("title"), title) for title in titles)
-                   for track in album.get("tracks") or ())
-
-    closest = max(((agreeing(tracks), len(tracks)) for tracks in lead["compared"]), key=lambda found: found[0],
-                  default=(None, lead["track_count"]))
+def _candidate(album: Mapping[str, object], lead: Mapping[str, object],
+               artist_name: str | None) -> dict[str, object] | None:
+    """``lead`` as it is stored, with its closest compared release; None where the songs of none support it."""
+    closest = max(((agreeing_songs(album.get("tracks") or (), tracks)["agreeing"], len(tracks))
+                   for tracks in lead["compared"]), key=lambda found: found[0], default=(0, 0))
+    if not songs_support(closest[0], len(album.get("tracks") or ())):
+        return None
     return {**{key: lead[key] for key in ("release_group", "title_agreement", "year")},
             "artist_name": lead["artist_name"] or artist_name, "tracks_agree": closest[0],
             "release_track_count": closest[1]}
@@ -69,16 +68,18 @@ def _candidate(album: Mapping[str, object], lead: Mapping[str, object], artist_n
 def attach(mirror: object, albums: Iterable[Mapping[str, object]], results: Iterable[dict[str, object]],
            artist_name: str | None) -> None:
     """Each album left without a match gets its ``candidates``, best first: by the songs that agree, then the title,
-    then the number of songs. ``artist_name``: the artist whose own release groups were browsed."""
+    then the number of songs. Those its songs do not support are left out before the best are kept, so none takes a
+    supported one's place. ``artist_name``: the artist whose own release groups were browsed."""
     by_id = {album.get("id"): album for album in albums}
     for result in results:
         album = by_id.get(result.get("local_album_id"))
         if album is None or result.get("state") != "unresolved" or result.get("diagnostic") in _NOT_COMPARED:
             continue
         count = len(album.get("tracks") or ())
-        found = [_candidate(album, lead, artist_name) for lead in mirror.leads.get(album.get("id"), {}).values()]
+        found = [candidate for lead in mirror.leads.get(album.get("id"), {}).values()
+                 if (candidate := _candidate(album, lead, artist_name))]
         result["candidates"] = sorted(found, key=lambda item: (
-            -(item["tracks_agree"] or 0), TITLE_RANK[item["title_agreement"]],
+            -item["tracks_agree"], TITLE_RANK[item["title_agreement"]],
             abs((item["release_track_count"] or 2 * count) - count), item["year"] or 9999,
             item["release_group"]["id"]))[:CANDIDATE_LIMIT]
         result["local_track_count"] = count

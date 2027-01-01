@@ -31,14 +31,14 @@ test('FTC-MBID-081 a Loose Tracks entry whose file was deleted opens its details
     let entry;
     let card;
     await stepLogger.step('A file without artist or album tags is listed as a Loose Tracks entry', async () => {
+      await galleryActions.goto('/?surface=albums');
+      await galleryActions.waitForGalleryReady();
       fixture = await createWatchedAlbumFixture({
         artist: '', trackArtist: '', albumArtist: '', album: '', albumFolderName: 'Gone Loose Entry', year: '',
         trackTitles: [TITLE], ownedDirectoryName: 'problematic-gone-entry', context, managedAppLifecycle,
       });
       [entry] = await utilityProblematicFilesActions.waitForServerListing(TITLE, (items) => items.length === 1);
       expect(entry.problem_reasons.length, 'the entry is listed for at least one problem').toBeGreaterThan(0);
-      await galleryActions.goto('/?surface=albums');
-      await galleryActions.waitForGalleryReady();
       await settingsModalAppBarActions.openSettings();
       await utilityTabBarActions.openTab('problematic-files');
       await utilityProblematicFilesActions.waitForReady({ requirePopulated: true });

@@ -33,9 +33,9 @@ async function openArtist({ galleryActions, searchToolbarActions }, artist) {
   await galleryActions.waitForContextName(artist);
 }
 
-// Another tab of the same browser saves ``reference`` for the album and takes it away again, each in its own
-// MusicBrainz Info.
-async function changeInAnotherTab(page, album, reference, releaseTitle) {
+// Another tab of the same browser saves ``reference`` for the album, reads ``saved`` in its window, and takes the
+// release away again, each in its own MusicBrainz Info.
+async function changeInAnotherTab(page, album, reference, releaseTitle, saved) {
   const tab = await page.context().newPage();
   try {
     const gallery = new GalleryActions(new GalleryPage(tab, test.info()));
@@ -55,6 +55,7 @@ async function changeInAnotherTab(page, album, reference, releaseTitle) {
     await info.saveAndWait();
     await find();
     await info.open(album, EDIT);
+    expect((await info.read()).lines).toEqual(saved);
     await info.unlinkByEmptyField(UNLINKS);
   } finally {
     await tab.close();
@@ -200,14 +201,18 @@ test('FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown 
   await stepLogger.step('A release with another number of tracks warns with both counts and can still be saved', async () => {
     await musicBrainzInfoActions.paste(pasted.release, title(pasted));
     const shown = await musicBrainzInfoActions.read();
-    expect(shown.lines[0]).toBe(`Release: ${title(pasted)}`);
+    // Fewer songs than the release lists: it is not this album, so saving it moves the album nowhere.
+    expect(shown.lines).toEqual([`Release: ${title(pasted)}`,
+      `Its songs differ, so this album stays where it is. The release is by ${pasted.artist.name}`]);
     expect(shown.alerts).toEqual([NO_RELEASE,
       `This album has ${shortCount} tracks; the release lists ${pasted.tracks.length}. Saving still links it.`]);
     expect(shown.saveEnabled).toBe(true);
   });
 
   await stepLogger.step('Saved over a change made meanwhile, it says so, stays open and saves nothing', async () => {
-    await changeInAnotherTab(page, scenes.short, pasted.release, title(pasted));
+    // Saved there, the album is still the band's own, and its window says whose the chosen release is.
+    await changeInAnotherTab(page, scenes.short, pasted.release, title(pasted), [`Release: ${title(pasted)}`,
+      `This album stays under ${band.name}. Its chosen release is by ${pasted.artist.name}`]);
     await musicBrainzInfoActions.expectSaveRefused(CHANGED);
     await musicBrainzInfoActions.closeDialog();
     await musicBrainzInfoActions.open(scenes.short, ADD);

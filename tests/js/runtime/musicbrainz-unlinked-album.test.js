@@ -275,7 +275,7 @@ test('Save sends the save of MusicBrainz Info with what the opened album read, s
   assert.equal(context.state.utility.musicBrainzReleaseCandidates, null, 'the album reads its releases anew if it is still listed');
 });
 
-test('a refused save says why in the entry, saves nothing, and the releases are read anew with nothing picked', async () => {
+test('a refused save says why in the entry without pointing to the window, and the list and the releases are read anew', async () => {
   const item = undecidedItem();
   const { context, events } = loadContext(item);
   const requests = answering(context, { [READ]: { body: { revision: 'r7', suggestions: CANDIDATES } },
@@ -287,10 +287,12 @@ test('a refused save says why in the entry, saves nothing, and the releases are 
   await settle();
 
   assert.equal(context.state.utility.musicBrainzReleaseCandidates, null);
-  assert.ok(!events.includes('reload') && !events.includes('MusicBrainz Info saved.'));
+  assert.deepEqual(events.slice(-2), ['reload', 'render'], 'the list says what became of the album');
+  assert.ok(!events.includes('MusicBrainz Info saved.'));
   await context.loadMusicBrainzReleaseCandidates(item.musicbrainz_release_candidates);
   const html = context.buildMusicBrainzAlbumProblemDetail(item);
-  assert.match(text(html), new RegExp(`MusicBrainz action failed[\\s\\S]*${CHANGED.replace(/\./g, '\\.')}`));
+  assert.match(text(html), /MusicBrainz action failed This album changed, so nothing was saved\.(?! Open)/);
+  assert.doesNotMatch(html, /Open MusicBrainz Info again/);
   assert.doesNotMatch(html, / checked/);
   assert.match(saveButton(html), /disabled/);
   assert.deepEqual(requests.map(([method]) => method), ['GET', 'POST', 'PUT', 'GET']);

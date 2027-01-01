@@ -242,12 +242,15 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
     const visited = {};
     const outside = [];
     let furthest = 0;
+    let held = (await focus()).element;
     for (const key of ['Tab', 'Shift+Tab']) {
       for (let press = 0; press < 24; press += 1) {
         await page.keyboard.press(key);
         const { area, element } = await focus();
         visited[area] = (visited[area] || 0) + 1;
-        if (area !== id && !(playerToo && area === 'player')) outside.push(`${key} ${press + 1}: ${area}, ${element}`);
+        // What held the focus before the press names the control a stray press left.
+        if (area !== id && !(playerToo && area === 'player')) outside.push(`${key} ${press + 1}: ${area}, ${element}, after ${held}`);
+        held = element;
         furthest = Math.max(furthest, Math.abs(await galleryTop() - top));
       }
     }

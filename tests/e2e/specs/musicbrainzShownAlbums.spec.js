@@ -134,7 +134,35 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     expect(underPointer.equals(await shown.drawnName(linked)), 'the pointer changes nothing in how the name is drawn').toBe(true);
     await expect(shown.creditOutside(row, guests.outside)).toHaveCSS('text-decoration-line', 'none');
     for (const guest of await shown.creditGuests(row).all()) await expect(guest).toHaveCSS('text-decoration-line', 'none');
-    // So is it when the keyboard reaches it: away with Shift+Tab and back with Tab.
+    // A press draws no ring and no other outline on the name: with the mouse button held down on it, and after
+    // the button is let go beside it, which presses nothing, so Album Details stays and the name keeps the focus
+    // the press gave it.
+    const noRing = async (when) => {
+      await expect(linked, `no outline ${when}`).toHaveCSS('outline-style', 'none');
+      await expect(linked, `no shadow ring ${when}`).toHaveCSS('box-shadow', 'none');
+      expect(atRest.top.equals(await shown.drawnEdge(linked, 'top')), `nothing is drawn on the name's top edge ${when}`).toBe(true);
+      expect(atRest.bottom.equals(await shown.drawnEdge(linked, 'bottom')), `nothing is drawn on the name's bottom edge ${when}`).toBe(true);
+    };
+    await linked.hover();
+    await page.mouse.down();
+    await noRing('while the mouse button is down');
+    await page.mouse.move(0, 0);
+    await page.mouse.up();
+    await expect(linked).toBeFocused();
+    await noRing('after the mouse press');
+    await expect(shown.table).toBeVisible();
+    await picture(`guest-after-a-press-${size}.png`);
+    // Nor does a finger on it. While it is there only the styles are read, so it lies too short for a long press.
+    const liftFinger = await shown.touchHold(linked);
+    try {
+      await expect(linked, 'no outline while a finger is on it').toHaveCSS('outline-style', 'none');
+      await expect(linked, 'no shadow ring while a finger is on it').toHaveCSS('box-shadow', 'none');
+    } finally {
+      await liftFinger();
+    }
+    await noRing('after the finger is taken away');
+    await expect(shown.table).toBeVisible();
+    // The keyboard's ring is still drawn when Tab reaches the name: away with Shift+Tab and back with Tab.
     await page.mouse.move(0, 0);
     await linked.focus();
     await page.keyboard.press('Shift+Tab');

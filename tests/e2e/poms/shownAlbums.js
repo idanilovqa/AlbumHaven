@@ -123,6 +123,19 @@ export class ShownAlbums {
     return this.page.screenshot({ clip: { x: box.x, y, width: box.width, height: 2 } });
   }
 
+  /** Puts a finger on the middle of a credited name and keeps it there. Returns what takes the finger away as a
+   *  touch the page cancels, which presses nothing. */
+  async touchHold(name) {
+    const box = await name.boundingBox();
+    const session = await this.page.context().newCDPSession(this.page);
+    const point = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2), id: 0 };
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    return async () => {
+      await session.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+      await session.detach();
+    };
+  }
+
   /** A credited name that opens its gallery. */
   creditLink(row, name) {
     return this.credit(row).getByRole('button', { name, exact: true });

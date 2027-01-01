@@ -860,11 +860,12 @@ function buildProblematicAlbumDetail(album) {
 
 // The header every album detail of Problematic Files starts with: the cover, the album's name as the link that opens
 // Album Details, its artist and its year. `meta` holds the detail's further lines, `actions` its header buttons.
-function buildUtilityAlbumDetailHeaderHtml({ cover, title, artist, year, meta = '', actions = '' }) {
+// ``opens`` false names an entry that has nothing to open: its name is plain text.
+function buildUtilityAlbumDetailHeaderHtml({ cover, title, artist, year, meta = '', actions = '', opens = true }) {
   return `<div class="utility-detail-header">
       <div class="utility-detail-cover">${cover}</div>
       <div class="utility-detail-summary">
-        <h3 class="utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">${escapeHtml(title)}</button></h3>
+        <h3 class="utility-detail-title">${opens ? `<button class="ui-text-link" type="button" data-open-problematic-album-details="1">${escapeHtml(title)}</button>` : escapeHtml(title)}</h3>
         <div class="utility-detail-meta">${escapeHtml(artist)}</div>
         <div class="utility-detail-meta">Year: ${escapeHtml(year ?? 'Unknown')}</div>
         ${meta}
@@ -5027,7 +5028,7 @@ function buildProblematicGoneDetail(item) {
   return `${buildUtilityAlbumDetailHeaderHtml({
     cover: buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}` }),
     title, artist: item?.album_artist || 'Unknown Artist', year: item?.year || undefined,
-    meta: buildProblematicFolderMeta('album', [item?.loose_track_folder_path], 'Path', 'Paths'),
+    meta: buildProblematicFolderMeta('album', [item?.loose_track_folder_path], 'Path', 'Paths'), opens: false,
   })}
     ${labels ? `<div class="utility-album-problem-labels">${labels}</div>` : ''}
     ${buildOnPageAlertHtml({ severity: 'error', ...PROBLEMATIC_ENTRY_GONE })}`;

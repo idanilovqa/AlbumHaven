@@ -36,7 +36,8 @@ def _batch(fixture, entries):
 
 def _whole(fixture, entries):
     fixture.adapter.save_snapshot({path: dict(entry) for path, entry in entries.items()}, "watcher-repair", 2.0,
-                                  observed_library_root_ids={root["id"] for root in fixture.roots})
+                                  observed_library_root_ids={root["id"] for root in fixture.roots},
+                                  rebuild_relation_projection=True)
     _finish_live_reconciliation(fixture.config)
 
 

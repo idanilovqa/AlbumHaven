@@ -1464,7 +1464,6 @@ _UPKEEP_DUE_SQL = _active_library_cte() + f"""
            {_fill_due_sql(_ALL_LIBRARIES_SQL, SEARCH_FILL_REASON)} as search_texts,
            {_fill_due_sql(_ALL_LIBRARIES_SQL, edits_queue_flat_order.FILL_REASON)} as flat_order,
            {_fill_due_sql("active_library", edits_queue_states.FILL_REASON)} as states,
-           {_fill_due_sql("active_library", edits_queue_both_sections.FILL_REASON)} as both_sections,
            exists (select 1 from library.musicbrainz_correction_state_counts
                    group by library_id, section, grouping, leaves_at
                    having count(*) > 1 or sum(row_count) = 0) as state_counts;
@@ -1477,7 +1476,6 @@ _KIND_COUNTS_SQL = _active_library_cte() + f"""
     join active_library on active_library.library_id = counts.library_id
     where (counts.section = any(%(sections)s::text[]) or (counts.section = '{WRITE_SECTION}' and counts.grouping = {_WRITE_GROUP_SQL}))
       and counts.leaves_at > %(now)s
-      and (counts.section <> '{edits_queue_both_sections.BOTH}' or {edits_queue_both_sections.READY_SQL})
     group by counts.section, counts.grouping
     having sum(counts.album_count) > 0
     order by counts.section, counts.grouping;
@@ -2970,8 +2968,6 @@ class MusicBrainzCorrectionsPostgresRepository:
             self._fill_flat_order(connection)
         if due["states"]:
             self._fill_states(connection)
-        if due["both_sections"]:
-            self._fill_both_sections(connection)
         if any(due.values()):  # The work above moves totals, too.
             self._fold_state_counts(connection)
 
@@ -3049,21 +3045,6 @@ class MusicBrainzCorrectionsPostgresRepository:
                     edits_queue_states.join_titles(connection, album_keys)
                     recount_albums(connection, album_keys)
                 edits_queue_states.move_fill_on(connection, run_id, album_keys)
-
-    @staticmethod
-    def _fill_both_sections(connection: Any) -> None:
-        """The one-time fill of the albums in both sections (0986), a batch per transaction. No read waits for it."""
-        active_library = _active_library_cte()
-        added: list[dict] | None = []
-        while added is not None:
-            foreground_requests.step_aside()
-            with _transaction(connection):
-                # Counted before the lock: a user's change never waits for it.
-                unopened = edits_queue_both_sections.unopened_fill(connection, active_library=active_library)
-                connection.execute(_LOCK_SQL)
-                added = edits_queue_both_sections.fill_batch(
-                    connection, unopened=unopened, active_library=active_library, now=_utc_now())
-                _compact_counts(connection, added or [])
 
     @staticmethod
     def _fold_state_counts(connection: Any) -> None:

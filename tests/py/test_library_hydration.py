@@ -529,9 +529,6 @@ def test_hydrate_library_state_from_disk_recognizes_completed_empty_postgres_sna
         "last_error": None,
         "relation_views": {
             "artists": ["Stale Artist"],
-            "family_to_artists": {"Stale Family": {"Stale Artist"}},
-            "folder_related": {"Stale Artist": set()},
-            "sidebar_families": [{"family": "Stale Family"}],
         },
         "relations_last_built": 91.0,
         "separate_release_keys": {"stale-release"},
@@ -551,9 +548,6 @@ def test_hydrate_library_state_from_disk_recognizes_completed_empty_postgres_sna
     assert library_state["file_cache"] == {}
     assert library_state["relation_views"] == {
         "artists": [],
-        "family_to_artists": {},
-        "folder_related": {},
-        "sidebar_families": [],
     }
     assert library_state["relations_last_built"] == 0.0
     assert library_state["separate_release_keys"] == set()
@@ -767,9 +761,6 @@ def test_hydrate_library_state_from_disk_reuses_persisted_relation_views(tmp_pat
     persisted_relation_views = {
         "artists": ["Artist"],
         "artists_sidebar": [{"artist": "Artist", "count": 1}],
-        "family_to_artists": {"Family": {"Artist", "Guest"}},
-        "folder_related": {"Artist": {"Guest"}},
-        "sidebar_families": [{"family": "Family", "artists": ["Artist", "Guest"], "count": 2}],
         "alias_to_canonical": {"Artist": "Artist"},
         "canonical_to_aliases": {"Artist": ["Artist"]},
     }
@@ -874,7 +865,6 @@ def test_hydrate_library_state_from_disk_does_not_sync_projection_after_relation
     }
     rebuilt_relation_views = {
         "artists": ["Artist", "Guest Artist"],
-        "folder_related": {"Artist": {"Guest Artist"}},
         "alias_to_canonical": {"Artist": "Artist", "Guest Artist": "Guest Artist"},
         "canonical_to_aliases": {"Artist": ["Artist"], "Guest Artist": ["Guest Artist"]},
     }

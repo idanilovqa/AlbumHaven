@@ -208,6 +208,11 @@ function buildApiUrl(view, options = {}) {
   if (galleryScope) params.set('gallery_scope', galleryScope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
   if (galleryDisplayMode !== 'cards') params.set('gallery_display', galleryDisplayMode);
+  // The Artist Family panel's saved "All albums" choice: a preference, so the page's address never carries it.
+  if (view.selected_artist && !resolveViewSeries(view)
+      && typeof getFamilyAllAlbumsPreference === 'function' && getFamilyAllAlbumsPreference()) {
+    params.set('family_albums', 'all');
+  }
   const selectedArtistFamilyDisplayMode = resolveSelectedArtistFamilyDisplayMode(view);
   if (view.selected_artist && selectedArtistFamilyDisplayMode !== 'grouped') {
     params.set('family_display', selectedArtistFamilyDisplayMode);

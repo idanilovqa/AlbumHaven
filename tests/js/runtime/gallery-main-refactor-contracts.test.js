@@ -10,6 +10,8 @@ const proposedRuntimeFiles = [
   'gallery-main-components.js',
   'gallery-album-types.js',
   'gallery-main-state.js',
+  'artist-family-cards.js',
+  'artist-biography.js',
   'gallery-main-interactions.js',
 ];
 const bootstrapGalleryEventHandlersSource = fs.readFileSync(
@@ -1358,11 +1360,7 @@ test('Combine similar artists sits in its own row directly below the Artist Fami
   const liveCombineRow = livePanel.indexOf('artist-family-panel__combine-row');
   assert.ok(liveHeaderEnd >= 0 && liveHeaderEnd < liveCombineRow);
   assert.doesNotMatch(livePanel.slice(0, liveHeaderEnd), /data-toggle-combine-similar-artists/);
-  assert.match(triggerAnchorCssSource, /:is\([^}]*\.artist-family-panel__combine-row \.gallery-switch[^}]*\)\s*\{[^}]*transition:\s*background-color 150ms ease/);
-  assert.match(triggerAnchorCssSource, /\.artist-family-panel__combine-row \.gallery-switch, \.ui-filter-pill\):hover[^{}]*\{\s*background: var\(--dropdown-item-hover-background/);
-  assert.doesNotMatch(triggerAnchorCssSource, /\.artist-family-panel__combine-row \.gallery-switch:hover[^{}]*\{\s*background: transparent/);
-  assert.match(triggerAnchorCssSource, /\.artist-family-panel__combine-row \.gallery-switch:active[^}]*\{[^}]*background:\s*var\(--dropdown-item-hover-background[^}]*border-color:\s*transparent/);
-  assert.match(triggerAnchorCssSource, /\.artist-family-panel__combine-row \.gallery-switch:hover:not\(:disabled\):not\(\[aria-disabled="true"\]\),\s*:root \.artist-family-panel__combine-row \.gallery-switch:active/);
+  assert.doesNotMatch(triggerAnchorCssSource, /artist-family-panel__combine-row/, 'the panel\'s switches are switch rows like any other');
   assert.match(triggerAnchorCssSource, /\):hover:not\(:where\(\.gallery-switch\)\):not\(:disabled\):not\(\[aria-disabled="true"\]\)\s*\{\s*background: var\(--dropdown-item-hover-background/);
   assert.match(galleryMainCssSource, /\.gallery-switch, \.gallery-type-choice, \.gallery-menu-action[^}]*background:\s*transparent/);
   assert.match(galleryMainCssSource, /\.gallery-switch\[hidden\], \.gallery-menu-action\[hidden\]\s*\{\s*display:\s*none;/,
@@ -1400,6 +1398,46 @@ test('Artist Family pills disable native dragging while the primary artist stays
     plain(reorderGalleryFamilyArtists(['Cosmic Cathedral', 'The Neal Morse Band'], 'The Neal Morse Band', 'Cosmic Cathedral')),
     ['The Neal Morse Band', 'Cosmic Cathedral'],
   );
+});
+
+test('the Artist Family panel says why each artist is listed and lists those not in the library after the pills', () => {
+  const card = { key: 'k', name: 'Ada Birk', reasons: ['Member from the start, 1980–1989'], missing: [], source: 'musicbrainz',
+    musicbrainz_url: null, discogs_url: null, in_library: true, artists: ['Ada Birk'] };
+  const context = loadRuntime({
+    buildUtilitySectionHeading: title => `<h4>${title}</h4>`,
+    state: {
+      view: {
+        selected_artist: 'Velnar',
+        primary_artist_groups: [{ artist: 'Velnar', albums: [{}] }],
+        family_artist_groups: [{ artist: 'Ada Birk', albums: [{}] }],
+        artist_family: { artist: 'Velnar', pending: false, cut: false, cards: [card,
+          { ...card, key: 'k2', name: 'Bo Falk', reasons: ['Current member'], in_library: false, artists: [] }] },
+      },
+      gallery: { mainState: createStateForContract() },
+    },
+  });
+  const markup = context.buildGalleryFamilyPanelBody();
+  const primary = markup.slice(0, markup.indexOf('</button>'));
+  assert.match(primary, /data-gallery-family-artist="Velnar"/);
+  assert.doesNotMatch(primary, /__detail/, 'the artist itself needs no reason');
+  assert.match(markup, /data-gallery-family-artist="Ada Birk"[\s\S]*Member from the start, 1980–1989[\s\S]*<h4>Not in your library<\/h4>[\s\S]*Bo Falk/);
+  assert.equal(markup.match(/data-gallery-family-artist=/g).length, 2, 'only local artists can be selected');
+});
+
+test('the Artist Family panel of a person the library has no artist of has no row for the person', () => {
+  const band = { key: 'k', name: 'Velnar', reasons: ['Member'], missing: [], source: 'musicbrainz',
+    musicbrainz_url: null, discogs_url: null, in_library: true, artists: ['Velnar'] };
+  const view = person => ({ selected_artist: 'Bo Falk', related_artists: ['Velnar'], primary_artist_groups: [],
+    family_artist_groups: [{ artist: 'Velnar', albums: [{}] }],
+    artist_family: { artist: 'Bo Falk', pending: false, cut: false, person, cards: [band] } });
+  const rows = person => {
+    const context = loadRuntime({ state: { view: view(person), gallery: { mainState: createStateForContract() } } });
+    const markup = context.buildGalleryFamilyPanelBody();
+    return { names: [...markup.matchAll(/data-gallery-family-artist="([^"]*)"/g)].map(match => match[1]),
+      divided: markup.includes('artist-family-panel__primary-divider') };
+  };
+  assert.deepEqual(rows(true), { names: ['Velnar'], divided: false });
+  assert.deepEqual(rows(false).names, ['Bo Falk', 'Velnar'], 'an artist of the library keeps the row, albums in this view or not');
 });
 
 function createStateForContract() {
@@ -2349,9 +2387,11 @@ test('Artist Family panel uses fixed-width reusable filter pills with optional a
   const markup = buildGalleryFamilyPanelBody();
   const textOnlyPill = buildFilterPillHtml({ label: 'Text only', count: 3 });
 
-  assert.match(markup, /class="ui-filter-pill artist-family-panel__artist is-active is-primary"[^>]*data-gallery-family-artist="Neal Morse"/);
-  assert.match(markup, /class="ui-filter-pill artist-family-panel__artist is-active"[^>]*data-gallery-family-artist="Cosmic Cathedral"/);
-  assert.match(markup, /title="Cosmic Cathedral"/);
+  assert.match(markup, /class="ui-filter-pill ui-filter-pill--clipped artist-family-panel__artist is-active is-primary"[^>]*data-gallery-family-artist="Neal Morse"/);
+  assert.match(markup, /class="ui-filter-pill ui-filter-pill--clipped artist-family-panel__artist is-active"[^>]*data-gallery-family-artist="Cosmic Cathedral"/);
+  // A cut name is shown whole by the HoverLabel, not by the browser's own title.
+  assert.match(markup, /artist-family-panel__name" data-hover-label>Cosmic Cathedral</);
+  assert.doesNotMatch(markup, / title=/);
   assert.match(galleryMainCssSource, /\.artist-family-panel\s*\{[^}]*width:\s*min\(390px, 92vw\)/);
   assert.doesNotMatch(galleryMainCssSource, /\.artist-family-panel\s*\{[^}]*width:\s*max-content/);
   assert.match(markup, /ui-filter-pill__artwork artist-family-panel__artwork/);
@@ -3635,6 +3675,7 @@ test('retained gallery chrome leaves unchanged Artist Family DOM untouched and s
   body.dataset.galleryRenderSignature = JSON.stringify({
     filters: mainState,
     groups: groups.map(group => [group.artist, group.albums.length]),
+    family: '',
   });
   context.getFilteredGalleryMainModel = () => ({ groups, totals: { artistCount: 1, albumCount } });
   context.getGalleryFamilyPanelGroups = () => groups;
@@ -3799,8 +3840,8 @@ test('the artist panel ends its text with one disabled Open full page and lists 
   const builder = galleryMainInteractionsSource.slice(galleryMainInteractionsSource.indexOf('function renderGalleryArtistInfo('));
   assert.match(builder, /const fullPage = `<button type="button" class="artist-info-overlay__full-page" aria-disabled="true" disabled title="Artist pages are not available yet">\$\{GALLERY_ARTIST_FULL_PAGE_LABEL\}<\/button>`;/,
     'disabled for every artist, with the same title Full page had');
-  assert.match(builder, /<p data-artist-info-summary\$\{isLongBiography \? ' data-artist-info-long' : ''\}>\$\{escapeHtml\(summary\)\} \$\{fullPage\}<\/p>\$\{links \? `<div class="artist-info-overlay__links">\$\{links\}<\/div>` : ''\}/,
-    'the control is the last item of the text, and the service links follow below it');
+  assert.match(builder, /<p data-artist-info-summary\$\{isLongBiography \? ' data-artist-info-long' : ''\}>\$\{escapeHtml\(summary\)\} \$\{fullPage\}<\/p>\$\{biographySource\}\$\{links \? `<div class="artist-info-overlay__links">\$\{links\}<\/div>` : ''\}/,
+    'the control is the last item of the text; the biography source, then the service links follow below it');
   // An artist matched under another name shows the MusicBrainz name as its title, with no
   // "Tagged as" line; a split artist lists its MusicBrainz artists.
   assert.match(builder, /<\/div>` : ''\}\$\{identities\}/);

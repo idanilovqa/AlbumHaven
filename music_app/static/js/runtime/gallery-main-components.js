@@ -589,9 +589,21 @@ function buildFilterPillHtml(config = {}) {
     .map(([name, value]) => ` data-${name}="${escapeHtml(value)}"`)
     .join('');
   const artwork = String(config.artworkHtml || '');
+  // detail: lines under the label, in full (why the item is listed). clipText: each stays one line instead, cut
+  // with an ellipsis, and the HoverLabel shows a cut one whole; the pill keeps its size.
+  const hoverLabel = config.clipText ? ' data-hover-label' : '';
+  const detail = (config.detail || []).filter(Boolean)
+    .map((line) => `<span class="${partClass('detail')}"${hoverLabel}>${escapeHtml(line)}</span>`).join('');
+  const labelHtml = `<span class="${partClass('label')}"${hoverLabel}>${escapeHtml(label)}</span>`;
+  const text = detail ? `<span class="${partClass('text')}">${labelHtml}${detail}</span>` : labelHtml;
+  const classes = `ui-filter-pill${config.static ? ' ui-filter-pill--static' : ''}${detail ? ' ui-filter-pill--detailed' : ''}${config.clipText ? ' ui-filter-pill--clipped' : ''}${config.className ? ` ${escapeHtml(config.className)}` : ''}`;
+  // static: listed beside the pills but not selectable; trailingHtml holds its own links.
+  if (config.static) {
+    return `<div class="${classes}"${config.clipText ? '' : ` title="${escapeHtml(config.title || label)}"`}${dataAttributes}>${text}${String(config.trailingHtml || '')}</div>`;
+  }
   const count = config.count === undefined || config.count === null
     ? '' : `<span class="${partClass('count')}">${escapeHtml(config.count)}</span>`;
-  return `<button class="ui-filter-pill${config.className ? ` ${escapeHtml(config.className)}` : ''}${selected ? ' is-active' : ''}${config.modifierClassName ? ` ${escapeHtml(config.modifierClassName)}` : ''}" type="button" title="${escapeHtml(config.title || label)}" aria-label="${escapeHtml(config.ariaLabel || label)}" aria-pressed="${selected ? 'true' : 'false'}"${dataAttributes}${config.draggable === false ? ' draggable="false"' : ''}><span class="${partClass('marker')}" aria-hidden="true"></span>${artwork ? `<span class="${partClass('artwork')}" aria-hidden="true">${artwork}</span>` : ''}<span class="${partClass('label')}">${escapeHtml(label)}</span>${count}</button>`;
+  return `<button class="${classes}${selected ? ' is-active' : ''}${config.modifierClassName ? ` ${escapeHtml(config.modifierClassName)}` : ''}" type="button"${config.clipText ? '' : ` title="${escapeHtml(config.title || label)}"`} aria-label="${escapeHtml(config.ariaLabel || label)}" aria-pressed="${selected ? 'true' : 'false'}"${dataAttributes}${config.draggable === false ? ' draggable="false"' : ''}><span class="${partClass('marker')}" aria-hidden="true"></span>${artwork ? `<span class="${partClass('artwork')}" aria-hidden="true">${artwork}</span>` : ''}${text}${count}</button>`;
 }
 
 function buildGalleryBarContentsHtml(config = {}) {
@@ -678,7 +690,12 @@ function buildArtistFamilyPanelHtml(config = {}) {
     label: 'Combine similar artists',
     checked: Boolean(config.combineSimilarArtists),
   }).replace('<button ', '<button data-toggle-combine-similar-artists="1" ');
-  return `<aside class="artist-family-panel" data-artist-family-panel aria-label="${escapeHtml(config.title || 'Artist Family')}" aria-hidden="true" hidden><header><div class="artist-family-panel__heading"><div class="artist-family-panel__title-row"><h2 data-gallery-family-panel-title title="${escapeHtml(config.title || 'Artist Family')}">${escapeHtml(config.title || 'Artist Family')}</h2><span aria-hidden="true">•</span><span data-gallery-family-panel-total>${escapeHtml(config.albumTotal || '')}</span></div><p>Select or unselect an artist to update Gallery.</p></div></header><div class="artist-family-panel__combine-row">${combineSwitch}</div><div class="artist-family-panel__body gallery-scrollbar">${String(config.bodyHtml || '')}</div></aside>`;
+  const allAlbumsSwitch = buildGallerySwitchHtml({
+    id: 'artist-family-all-albums',
+    label: 'All albums',
+    checked: Boolean(config.allAlbums),
+  }).replace('<button ', '<button data-toggle-family-all-albums="1" ');
+  return `<aside class="artist-family-panel" data-artist-family-panel aria-label="${escapeHtml(config.title || 'Artist Family')}" aria-hidden="true" hidden><header><div class="artist-family-panel__heading"><div class="artist-family-panel__title-row"><h2 data-gallery-family-panel-title title="${escapeHtml(config.title || 'Artist Family')}">${escapeHtml(config.title || 'Artist Family')}</h2><span aria-hidden="true">•</span><span data-gallery-family-panel-total>${escapeHtml(config.albumTotal || '')}</span></div><p>Select or unselect an artist to update Gallery.</p></div></header><div class="artist-family-panel__combine-row">${combineSwitch}${allAlbumsSwitch}</div><div class="artist-family-panel__body gallery-scrollbar">${String(config.bodyHtml || '')}</div></aside>`;
 }
 
 function buildGalleryEmptySelectionHtml(message = 'Select at least one artist in Artist Family.') {

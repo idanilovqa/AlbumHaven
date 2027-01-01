@@ -79,6 +79,14 @@ function handleGalleryBootstrapClick(event) {
     }
     return;
   }
+  // One choice for every family: the view comes again with all the albums of its bands, or with the connected ones.
+  if (event.target.closest('[data-toggle-family-all-albums="1"]')) {
+    event.preventDefault();
+    setFamilyAllAlbumsPreference(!getFamilyAllAlbumsPreference());
+    updateGalleryMainControls();
+    void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, replaceInFlight: true });
+    return;
+  }
   const openNonAlbumModalButton = event.target.closest('[data-open-non-album-modal="1"]');
   if (openNonAlbumModalButton) {
     event.preventDefault();

@@ -134,9 +134,7 @@ def test_full_initializer_can_replace_malformed_legacy_alias_maps(old_maps):
                   and libraries.library_kind='local'""").fetchone()
             scan_cache = metadata.setdefault('scan_cache', {})
             views = scan_cache.setdefault('relation_views', {})
-            for field in ('family_to_artists', 'folder_related'):
-                views.setdefault(field, {})
-            for field in ('artists', 'artists_sidebar', 'sidebar_families'):
+            for field in ('artists', 'artists_sidebar'):
                 views.setdefault(field, [])
             views.update(alias_to_canonical=old_maps, canonical_to_aliases=old_maps)
             connection.execute('update library.libraries set metadata=%s where id=%s', (Jsonb(metadata), library_id))

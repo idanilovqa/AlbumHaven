@@ -93,6 +93,7 @@ test('interactive summary returns one coherent ready snapshot for the expected a
   assert.equal(reads, snapshots.length);
 });
 
+// An open album regrouped into several albums asks which one to open; the old notice-and-close journey is gone.
 test('TrackModalActions exposes the regrouped-album chooser journey instead of the changed-album notice', async () => {
   const { TrackModalActions } = await import('../e2e/actions/trackModalActions.js');
 

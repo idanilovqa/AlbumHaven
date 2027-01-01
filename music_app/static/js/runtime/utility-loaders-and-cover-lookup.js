@@ -699,10 +699,12 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
     return currentAlbum;
   }
   // MusicBrainz artist rows load their own detail from the MusicBrainz API; an album row
-  // listed only by its MusicBrainz labels is its own detail, and so is a CUE sheet without album.
+  // listed only by its MusicBrainz labels is its own detail, and so are a CUE sheet without album and a
+  // relationship MusicBrainz lacks.
   if ((typeof isMusicBrainzArtistProblem === 'function'
       && (isMusicBrainzArtistProblem(currentAlbum) || isMusicBrainzAlbumProblem(currentAlbum)))
-    || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))) {
+    || (typeof isCueSheetProblem === 'function'
+      && (isCueSheetProblem(currentAlbum) || isMissingRelationshipProblem(currentAlbum)))) {
     return currentAlbum;
   }
   // An album listed only for its data correction is its own detail.

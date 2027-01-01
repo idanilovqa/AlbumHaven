@@ -89,14 +89,19 @@ UNCLEAR_RECORDING_REASONS = ("title_conflict", "length_conflict", "credit_confli
 # The album is matched and neither MusicBrainz nor Discogs gives it a type; 0600 stores and marks it. An album without
 # a match has no type for that reason alone: the labels of the missing match say it, and this one stays away.
 UNKNOWN_TYPE_LABEL = "MBID: Unknown album type"
+# Discogs states that an artist is a member of a band and MusicBrainz relates the two in no way: an entry of its own
+# (missing_relationships), never an album's label.
+MISSING_RELATIONSHIP_LABEL = "MBID: Missing relationship"
 LABELS = frozenset({MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, EXTRA_LOCAL_TRACKS_LABEL, DATA_CORRECTION_LABEL, REMOTE_INFO_LABEL,
                     MISSING_TRACKS_LABEL, MISSING_CD_LABEL,
                     TRACKS_NEED_COMBINING_LABEL, MUSICBRAINZ_ARTIST_UNDECIDED_LABEL, RARE_EDITION_LABEL,
                     ONE_FILE_LABEL, EDITION_MISSING_LABEL, EDITION_PART_LABEL,
                     BONUS_DISC_LABEL, LENGTHS_DIFFER_LABEL, LACKS_ALBUM_LABEL, LACKS_EDITION_LABEL,
-                    MATCH_NOT_CONFIRMED_LABEL, UNCLEAR_RECORDINGS_LABEL, UNKNOWN_TYPE_LABEL})
+                    MATCH_NOT_CONFIRMED_LABEL, UNCLEAR_RECORDINGS_LABEL, UNKNOWN_TYPE_LABEL,
+                    MISSING_RELATIONSHIP_LABEL})
 ALBUM_ITEM_KEY_PREFIX = "musicbrainz-album:"
 ALBUM_ENTITY_KIND = "musicbrainz_album"
+RELATIONSHIP_ENTITY_KIND = "musicbrainz_relationship"
 _LABEL_FIELDS = ("musicbrainz_album_key", "musicbrainz_correction", "musicbrainz_remote_lengths",
                  "musicbrainz_artist_undecided", "musicbrainz_unlinked", "musicbrainz_edition_gaps",
                  "musicbrainz_edition_mapping", "musicbrainz_copied_lengths", "musicbrainz_tracks_to_combine",
@@ -817,7 +822,8 @@ CORRECTION_ALBUM_COUNT_SQL = f"""(
     where counts.library_id = ({{library}}) and counts.section = '{NEEDED_SECTION}')"""
 # Only the library owner's pages list the items a label alone lists.
 PAGE_OWNER_FILTER = f"""
-          and (%(musicbrainz_owner)s or items.item ->> 'entity_kind' is distinct from '{ALBUM_ENTITY_KIND}')"""
+          and (%(musicbrainz_owner)s
+               or (items.item ->> 'entity_kind' in ('{ALBUM_ENTITY_KIND}', '{RELATIONSHIP_ENTITY_KIND}')) is not true)"""
 
 
 # The parameters ``album_labels_column`` reads with.

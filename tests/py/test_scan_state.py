@@ -550,9 +550,6 @@ def test_refresh_library_state_reuses_persisted_relation_views_after_restart(
     persisted_relation_views = {
         "artists": ["Artist"],
         "artists_sidebar": [{"artist": "Artist", "count": 1}],
-        "family_to_artists": {"Family": {"Artist", "Guest"}},
-        "folder_related": {"Artist": {"Guest"}},
-        "sidebar_families": [{"family": "Family", "artists": ["Artist", "Guest"], "count": 2}],
         "alias_to_canonical": {"Artist": "Artist"},
         "canonical_to_aliases": {"Artist": ["Artist"]},
     }

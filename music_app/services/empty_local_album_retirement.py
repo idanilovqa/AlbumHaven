@@ -94,6 +94,9 @@ ALBUM_CHILD_TABLES = frozenset(
         "library.album_keep_together",
         # The join album separation remembers for the family (0464), remade by the pass.
         "library.album_separation_joins",
+        # Who of the band is on the album (0625), worked out by the lineup worker from stored facts: a new album row is
+        # queued by its insert, and a row that takes another album's files by the evidence carried to it.
+        "library.album_member_presence",
         # Album research (Delivery 3), carried by a move: the source the user corrects the tags from (0521), the page
         # they gave (0519), the web pages found or given (0500), the facts read there (0502), the paid answers (0500),
         # what each question did on the web (0508) and the track lists copied from a page (0520).

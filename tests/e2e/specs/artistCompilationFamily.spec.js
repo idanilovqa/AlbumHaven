@@ -339,7 +339,7 @@ test('FTC-ARTIST-FAMILY-015 excludes compilation track credits from family relat
     expect(artistHeadings).not.toContain(COMPILATION_OWNER);
   });
 
-  await stepLogger.step('Keep a separate non-compilation shared release in Artist Family', async () => {
+  await stepLogger.step('Keep the artist linked by hand and their shared release in Artist Family', async () => {
     await navigationPanelActions.selectSidebarArtistByName(CONTROL_LEAD);
     await navigationPanelActions.waitForSidebarSelection(CONTROL_LEAD);
     await artistFamilyActions.waitForViewReady(CONTROL_LEAD);

@@ -376,7 +376,6 @@
   "tests/py/test_exception_override_intents_postgres.py": 33.3,
   "tests/py/test_exception_overrides.py": 0.0,
   "tests/py/test_excluded_transliteration_languages.py": 0.9,
-  "tests/py/test_family.py": 0.0,
   "tests/py/test_family_album_roles_live.py": 6.8,
   "tests/py/test_featured_credit_sync_postgres.py": 17.0,
   "tests/py/test_fetch_test_fixtures.py": 33.6,

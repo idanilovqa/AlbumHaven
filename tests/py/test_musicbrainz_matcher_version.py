@@ -30,9 +30,9 @@ PINNED_VERSION = 19
 # reads the sets.
 # Also 19: an edition of the album's year with other lengths does not keep it from its year's group (queued by 0978).
 # Also 19: a decision the database refuses is left out of its job (musicbrainz_refused_data); it decides nothing else.
-# Also 19: the rule for paired lengths is a function of its own (paired_lengths_agree), its numbers unchanged.
-# Also 19: an album whose job was not answered whole keeps its release group too (holds_match); no rule reads that.
-PINNED_FINGERPRINT = "45bc02b9040b59df1a790b03e6937d66e01aae87fd39f8cf33e7389645159bfd"
+# Recorded again under 19 for two changes that alter no decision: the rule for paired lengths is a function of its
+# own, and the same various-artists names are imported from the relations module.
+PINNED_FINGERPRINT = "733f3cca180ce2560c52c7bf9e647b400c427e59e93af50546abe29aa6b53448"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",

@@ -415,7 +415,7 @@ test('buildLoaderStatusLines exposes cover and relation work on the explicit Sca
   });
 
   assert.equal(coverLines[0].title, 'Fetching covers');
-  assert.equal(relationLines[0].title, 'Building artist families');
+  assert.equal(relationLines[0].title, 'Building artist names');
 });
 
 test('buildLoaderStatusLines names the explicitly opened idle Scan Page', () => {

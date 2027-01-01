@@ -13,7 +13,7 @@ test.use({ trace: TIMED_FUNCTIONAL_FAILURE_TRACE });
 // owner's retry and finishes; the retry's wait shows in /status and in the status indicator while the failure
 // stays shown; its attempt then fills the open artist page's family and gallery without a reload, and a search
 // meanwhile keeps its budget. The case owns its database, so the removed index stays with it.
-// The artist tree, and an artist's family from shared album credits, show with or without relations. Only the
+// The artist tree, and an artist's family linked by hand, show with or without relations. Only the
 // relation index adds the shared owner "Control Signal Lead / Control Signal Partner" to Control Signal Lead's
 // family (diagnostic runs 47695589556 and 47698548996; FTC-ARTIST-FAMILY-015 expects it with relations).
 const CONTROL_LEAD = 'Control Signal Lead';

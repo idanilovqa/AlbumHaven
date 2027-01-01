@@ -3024,9 +3024,11 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     # 15,000 albums, and never more than 3.
     assert max(value_index_blocks) <= 3 * value_index_blocks[0], value_index_blocks
     # A batch is 250 albums of 250 artists, by key. The albums go round the artists, so by batch n each artist
-    # has ceil(250 n / artists) albums and that many gallery entries a header; its relation entries do not grow
-    # with its albums, but from its second album on a batch reads, deletes and rewrites them. The multiples of
-    # the first batch are provisional: they are set from the hosted record of this test at 15,000 albums.
+    # has ceil(250 n / artists) albums and that many gallery entries a header. The multiple of the first batch is
+    # provisional: it is set from the hosted record of this test at 15,000 albums. An artist's relation entries
+    # do not grow with its albums: one in each of four sections. A batch of new artists finds none to read, so
+    # the first batch is no measure of the others: from its second album on an artist's entries are found,
+    # deleted and rewritten, 20 or 21 rows an artist, all by key. One read of every entry would add 6,000.
     #
     # The gallery entries have one accepted read beyond the keyed ones. library.patch_gallery_membership reads
     # its affected artists' entries on a cached generic plan; chosen while the table was nearly empty, that
@@ -3048,7 +3050,7 @@ def test_live_journal_replay_of_fifteen_thousand_albums_runs_in_short_keyed_batc
     assert all(rows <= headers * scope_entries + 3 * gallery[0] * most
                for rows, scope_entries, most in zip(gallery, replayed, albums_an_artist)), (headers, gallery)
     for read in relation_entries:
-        assert max(read) <= 7 * read[0], read  # 5.0 and 5.9 times by key, 8.9 and 10.9 times with every entry read
+        assert max(read) <= 6 * 4 * scoped.REPLAY_BATCH_ALBUMS, read  # 5,250 and 5,000 by key
     assert len(batches) == result["replayed"]["batches"] >= albums // scoped.REPLAY_BATCH_ALBUMS
     steps = [update["step"] for _, update in batches]
     assert steps == sorted(steps) and batches[-1][1] == {
@@ -8020,198 +8022,6 @@ def test_live_root_linkage_migration_fails_atomically_then_succeeds_after_remedi
     finally:
         if not cleanup_complete:
             _drop_application_schemas(setup_url)
-
-
-def test_live_startup_relation_projection_collapses_inventory_whitespace_and_stays_atomic(
-    monkeypatch,
-    tmp_path,
-):
-    setup_url, runtime_url = _dedicated_database_urls_or_skip(monkeypatch)
-    from music_app.services import relation_projection_postgres as projection
-
-    cleanup_complete = False
-    music_dir = (tmp_path / "Music").resolve()
-    try:
-        isolatedPostgres.reset_to_prepared_baseline(setup_url, runtime_url)
-        config = {
-            "ALBUM_HAVEN_APP_DATABASE_URL": runtime_url,
-            "MUSIC_DIR": str(music_dir),
-        }
-        from music_app.services.library_roots_postgres import PostgresLibraryRootSettingsStore
-        from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
-
-        PostgresLibraryRootSettingsStore(config).save_settings(
-            {
-                "main_library_roots": [
-                    {"id": "startup-music", "path": str(music_dir), "layout_mode": "artist"}
-                ],
-                "hoarding_library_roots": [],
-                "new_arrivals_roots": [],
-            }
-        )
-
-        morse_path = str(
-            music_dir / "Families" / "Progressive" / "Morse" / "Album" / "01.mp3"
-        )
-        paul_path = str(
-            music_dir / "Families" / "Progressive" / "Paul" / "Album" / "01.mp3"
-        )
-        file_cache = {
-            morse_path: {
-                "path": morse_path,
-                "mtime": 1.0,
-                "size": 100,
-                "album": "Morse Album",
-                "album_artist": "Morse  Portnoy George",
-                "artist": "Morse  Portnoy George",
-                "title": "Morse Track",
-                "track_number": 1,
-                "disc_number": 1,
-                "duration_seconds": 60,
-                "year": 2026,
-                "edition": "",
-                "album_rating": 0,
-            },
-            paul_path: {
-                "path": paul_path,
-                "mtime": 1.0,
-                "size": 100,
-                "album": "Paul Album",
-                "album_artist": "Paul  Gilbert",
-                "artist": "Paul  Gilbert",
-                "title": "Paul Track",
-                "track_number": 1,
-                "disc_number": 1,
-                "duration_seconds": 60,
-                "year": 2026,
-                "edition": "",
-                "album_rating": 0,
-            },
-        }
-        PostgresScanCacheAdapter(
-            config,
-            connect=isolatedPostgres._connect,
-        ).save_snapshot(
-            file_cache,
-            "startup-relation-normalization",
-            1.0,
-        )
-        with isolatedPostgres._connect(setup_url) as connection:
-            library_id = int(
-                connection.execute(
-                    "select id from library.libraries where name = 'Local Library'"
-                ).fetchone()["id"]
-            )
-            published_artists = connection.execute(
-                """
-                select artist_key, name
-                from library.local_artists
-                where library_id = %s
-                order by artist_key
-                """,
-                (library_id,),
-            ).fetchall()
-        assert [(row["artist_key"], row["name"]) for row in published_artists] == [
-            ("morse portnoy george", "Morse  Portnoy George"),
-            ("paul gilbert", "Paul  Gilbert"),
-        ]
-        result = projection.ensure_relation_projection_ready(
-            config,
-            connect=isolatedPostgres._connect,
-        )
-
-        assert result["ready"] is True
-        with isolatedPostgres._connect(setup_url) as connection:
-            original_links = connection.execute(
-                """
-                select selected.artist_key, related.artist_key as family_artist_key
-                from library.local_artist_family_links as links
-                join library.local_artists as selected on selected.id = links.artist_id
-                join library.local_artists as related on related.id = links.related_artist_id
-                where links.source_family = 'folder_derived_runtime'
-                order by selected.artist_key, related.artist_key
-                """
-            ).fetchall()
-            status = connection.execute(
-                """
-                select metadata #>> '{scan_cache,relation_projection,status}' as status
-                from library.libraries where id = %s
-                """,
-                (library_id,),
-            ).fetchone()["status"]
-        assert [
-            (row["artist_key"], row["family_artist_key"])
-            for row in original_links
-        ] == [
-            ("morse portnoy george", "paul gilbert"),
-            ("paul gilbert", "morse portnoy george"),
-        ]
-        assert status == "ready"
-
-        monkeypatch.setattr(
-            projection,
-            "build_relation_views_from_postgres_rows",
-            lambda *_args: {
-                "artists": ["Morse  Portnoy George", "Missing Artist"],
-                "artists_sidebar": [],
-                "family_to_artists": {},
-                "folder_related": {"Morse  Portnoy George": {"Missing Artist"}},
-                "sidebar_families": [],
-                "alias_to_canonical": {},
-                "canonical_to_aliases": {},
-            },
-        )
-        with isolatedPostgres._connect(setup_url) as connection:
-            connection.execute(
-                """
-                update library.libraries
-                   set metadata = jsonb_set(
-                     metadata,
-                     '{scan_cache,relation_projection,status}',
-                     '"failed"'::jsonb,
-                     true
-                   )
-                 where id = %s
-                """,
-                (library_id,),
-            )
-
-        # Since 35cfab68a startup serves an initialized library's stored relations; the explicit full
-        # initializer owns the rebuild, which must fail atomically.
-        from music_app.services.scoped_relation_projection import initialize_scoped_relation_projection
-
-        with pytest.raises(RuntimeError, match="unresolved_family_count=1"):
-            initialize_scoped_relation_projection(
-                config,
-                connect=isolatedPostgres._connect,
-            )
-
-        with isolatedPostgres._connect(setup_url) as connection:
-            retained_links = connection.execute(
-                """
-                select selected.artist_key, related.artist_key as family_artist_key
-                from library.local_artist_family_links as links
-                join library.local_artists as selected on selected.id = links.artist_id
-                join library.local_artists as related on related.id = links.related_artist_id
-                where links.source_family = 'folder_derived_runtime'
-                order by selected.artist_key, related.artist_key
-                """
-            ).fetchall()
-            failed_status = connection.execute(
-                """
-                select metadata #>> '{scan_cache,relation_projection,status}' as status
-                from library.libraries where id = %s
-                """,
-                (library_id,),
-            ).fetchone()["status"]
-        assert retained_links == original_links
-        assert failed_status == "failed"
-
-        isolatedPostgres.reset_application_tables(setup_url)
-        cleanup_complete = True
-    finally:
-        if not cleanup_complete:
-            isolatedPostgres.reset_application_tables(setup_url)
 
 
 def test_live_startup_relation_projection_accepts_malformed_legacy_stale_metadata(

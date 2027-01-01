@@ -3011,9 +3011,9 @@ def _manual_tags_sql() -> str:
 
 
 def _manual_decision_sql() -> tuple[str, ...]:
-    """The library owner's assignment of an artist already stored: the match, its job, then the assertion,
-    album-credit review and audit (it answers whether the assignment was made)."""
-    return _manual_match_sql(), _manual_job_completion_sql(), _manual_record_sql()
+    """The library owner's assignment of an artist already stored: the match, then all it leaves behind
+    (that statement answers whether the assignment was made)."""
+    return _manual_match_sql(), _manual_record_sql()
 
 
 def _manual_match_sql() -> str:
@@ -3046,26 +3046,6 @@ def _manual_match_sql() -> str:
     """
 
 
-def _manual_job_completion_sql() -> str:
-    return _authorized_artist_cte() + """
-        update ops.metadata_enrichment_jobs jobs
-        set state = 'succeeded',
-            lease_owner = null,
-            lease_expires_at = null,
-            provider_classification = 'manual',
-            provider_observed_at = %(observed_at)s,
-            last_error = null,
-            completed_at = %(observed_at)s,
-            updated_at = %(observed_at)s
-        from authorized_artist
-        where jobs.library_id = authorized_artist.library_id
-          and jobs.local_artist_id = authorized_artist.local_artist_id
-          and jobs.target_kind = 'artist'
-          and jobs.job_kind <> '""" + ALBUM_COMPARISON_JOB_KIND + """'
-          and jobs.state in ('queued', 'leased', 'retry_wait');
-    """
-
-
 # The assigned artist's albums are compared again at once, as after an automatic match. One row by its key: a
 # comparison already waiting is due now, and one at work starts again, its worker's lease gone, since it compares
 # under the match before this one. An artist with no album to compare leaves a job that finds nothing to do.
@@ -3082,11 +3062,27 @@ _COMPARE_ASSIGNED_ALBUMS_SQL = _active_library_cte() + """
 
 
 def _manual_record_sql() -> str:
-    """What a manual match leaves behind, in one statement so the artist is read once: its assertion, the review
-    of an unconfirmed or automatic album-credit match (kept when the library owner chose the same MBID, else
-    undone and never made again) and the audit event."""
+    """What a manual match leaves behind, in one statement so the artist is read once: its lookup jobs done, its
+    assertion, the review of an unconfirmed or automatic album-credit match (kept when the library owner chose
+    the same MBID, else undone and never made again) and the audit event."""
     return _authorized_artist_cte() + """
-        , asserted as (
+        , completed as (
+          update ops.metadata_enrichment_jobs jobs
+          set state = 'succeeded',
+              lease_owner = null,
+              lease_expires_at = null,
+              provider_classification = 'manual',
+              provider_observed_at = %(observed_at)s,
+              last_error = null,
+              completed_at = %(observed_at)s,
+              updated_at = %(observed_at)s
+          from authorized_artist
+          where jobs.library_id = authorized_artist.library_id
+            and jobs.local_artist_id = authorized_artist.local_artist_id
+            and jobs.target_kind = 'artist'
+            and jobs.job_kind <> '""" + ALBUM_COMPARISON_JOB_KIND + """'
+            and jobs.state in ('queued', 'leased', 'retry_wait')
+        ), asserted as (
           insert into library.local_artist_mbid_assertions (
             artist_id, evidence_source, mbid, mbid_assertion_state, confidence,
             explanation, observed_at, source_payload

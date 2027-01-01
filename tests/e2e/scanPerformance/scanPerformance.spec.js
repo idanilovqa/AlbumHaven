@@ -977,7 +977,7 @@ test.describe('isolated scan performance benchmarks', () => {
     // terminal finished state with the relations step complete and reporting every published artist.
     expect(terminalStatus.scan_outcome).toBe('completed');
     expect(terminalStatus.scan_phase).toBe('idle');
-    expect(terminalStatus.relations_phase).toBe('Artist Family ready');
+    expect(terminalStatus.relations_phase).toBe('Artist names ready');
     expect(Number(terminalStatus.relations_processed || 0)).toBe(Number(terminalStatus.relations_total || 0));
     expect(sampleMetrics.scanStartMs).toBeGreaterThanOrEqual(0);
     expect(changedAlbumName).toBe('Album 001 Metadata Updated');

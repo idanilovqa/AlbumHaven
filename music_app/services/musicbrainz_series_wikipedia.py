@@ -72,8 +72,8 @@ def wikidata_item(relations: object) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
-def sitelink_article(payload: object, item: str) -> dict[str, str] | None:
-    """The English Wikipedia article of a Wikidata item, else another Wikipedia article of it."""
+def sitelink_articles(payload: object, item: str) -> dict[str, dict[str, str]]:
+    """A Wikidata item's Wikipedia articles by site ("enwiki")."""
     entity = (payload.get("entities") or {}).get(item) if isinstance(payload, Mapping) else None
     sitelinks = entity.get("sitelinks") if isinstance(entity, Mapping) else None
     found = {}
@@ -83,6 +83,12 @@ def sitelink_article(payload: object, item: str) -> dict[str, str] | None:
             # Wikipedias only: never Commons, Wikiquote or the like.
             if match and site == f"{match['language'].replace('-', '_')}wiki":
                 found[site] = match
+    return found
+
+
+def sitelink_article(payload: object, item: str) -> dict[str, str] | None:
+    """The English Wikipedia article of a Wikidata item, else another Wikipedia article of it."""
+    found = sitelink_articles(payload, item)
     return found.get("enwiki") or (found[min(found)] if found else None)
 
 
@@ -175,16 +181,22 @@ class SeriesWikipediaProcessor:
             link = sitelink_article(entity, item) if entity != NOT_FOUND else None
             if link is None:
                 return False
-        summary = self._get_json(summary_url(link))
-        if summary is None:
-            return None
-        if not isinstance(summary, Mapping) or summary.get("type") == "disambiguation":
-            return False
-        extract = plain_extract(summary.get("extract"))
-        if not extract:
-            return False
-        page = (((summary.get("content_urls") or {}).get("desktop") or {}).get("page")
-                if isinstance(summary.get("content_urls"), Mapping) else None)
-        # The article a redirect lands on, when Wikipedia names it.
-        canonical = _article_from_url(page) or article(link["language"], summary.get("title") or "") or link
-        return {**canonical, "extract": extract}
+        return read_introduction(link, self._get_json)
+
+
+def read_introduction(link: Mapping[str, str], get_json: Callable[[str], object]) -> dict[str, str] | bool | None:
+    """An article and its introduction; False when it has none (or only lists namesakes); None when Wikipedia did
+    not answer."""
+    summary = get_json(summary_url(link))
+    if summary is None:
+        return None
+    if not isinstance(summary, Mapping) or summary.get("type") == "disambiguation":
+        return False
+    extract = plain_extract(summary.get("extract"))
+    if not extract:
+        return False
+    page = (((summary.get("content_urls") or {}).get("desktop") or {}).get("page")
+            if isinstance(summary.get("content_urls"), Mapping) else None)
+    # The article a redirect lands on, when Wikipedia names it.
+    canonical = _article_from_url(page) or article(link["language"], summary.get("title") or "") or link
+    return {**canonical, "extract": extract}

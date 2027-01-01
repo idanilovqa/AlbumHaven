@@ -196,7 +196,7 @@ export class ScanPage extends BasePage {
         }
         const scanCopy = `${title} ${status}`.toLowerCase();
         if (
-          /discovering|scanning music files|updating cover|building artist families|refreshing artist relations/.test(scanCopy)
+          /discovering|scanning music files|updating cover|building artist names|refreshing artist relations/.test(scanCopy)
           || visible(document.querySelector(selectors.backButtonSelector))
         ) {
           result.scanPageActivated = true;

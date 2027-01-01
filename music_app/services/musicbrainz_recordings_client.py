@@ -18,6 +18,7 @@ from music_app.services.musicbrainz_client import (
     _transport_classification,
     _valid_mbid,
 )
+from music_app.services.album_lineup import release_performers
 from music_app.services.track_identity import english_work_title
 
 _RELEASE_INCLUDES = ("recordings artist-credits isrcs recording-level-rels work-level-rels work-rels artist-rels "
@@ -179,7 +180,9 @@ def lookup_release_recordings(client: MusicBrainzClient, release_mbid: object) -
                                "length_ms": _integer(track.get("length")) or None,
                                "artist_credit": found.recordings[mbid]["artist_credit"],
                                "isrcs": sorted({_text(value) for value in recording.get("isrcs") or [] if _text(value)})})
-    return {"classification": "complete", "release_mbid": normalized, "tracks": tracks, **found.rows()}
+    # The same answer says who performs on the release: kept for the albums' lineups (0625), no second request.
+    return {"classification": "complete", "release_mbid": normalized, "tracks": tracks, **found.rows(),
+            **release_performers(payload)}
 
 
 def lookup_recording(client: MusicBrainzClient, recording_mbid: object) -> dict[str, object]:

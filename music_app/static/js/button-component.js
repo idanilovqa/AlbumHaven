@@ -183,6 +183,15 @@
       + `<span class="ui-external-link__text">${escape(service.label)}</span></a>`;
   }
 
+  // A link inside running text that opens another site (a licence, a source). Nothing is rendered for an address
+  // that is not https: the caller shows the plain label instead.
+  function renderTextLink(options = {}) {
+    const href = String(options.href || '');
+    if (!/^https:\/\/[^\s"'<>]+$/.test(href)) return '';
+    const rel = ['noopener', 'noreferrer', ...(options.rel === 'license' ? ['license'] : [])].join(' ');
+    return `<a class="ui-text-link ui-text-link--underlined" href="${escape(href)}" target="_blank" rel="${rel}">${escape(options.label || '')}</a>`;
+  }
+
   // Text Switch (owner 2026-11-18): one On/Off setting shown as text, On solid green.
   // - full: both choices side by side; each button carries `attribute` with its value (`on`/`off` by default);
   //   `on` (true or false) renders the state, else neither choice is pressed until syncTextSwitch.
@@ -276,7 +285,7 @@
     event.stopImmediatePropagation();
   }, true);
 
-  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderServiceBadge, renderExternalSearchLink, renderTextSwitch, syncTextSwitch, renderSwitch, renderRemovablePill, setDisabled, setBusy };
+  const api = { renderButton, renderActionButton, renderIconSvg, renderExternalServiceLink, renderServiceBadge, renderExternalSearchLink, renderTextLink, renderTextSwitch, syncTextSwitch, renderSwitch, renderRemovablePill, setDisabled, setBusy };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (scope) scope.ButtonComponent = api;
 })(typeof window !== 'undefined' ? window : null);

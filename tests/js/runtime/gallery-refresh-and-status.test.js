@@ -8597,7 +8597,7 @@ test('BI an applied refresh redraws the open artist panel with one frame and one
     const { context, counter } = timedGallery(artistCount, () => { counter.count('requests'); return jsonResponse({}); });
     const button = path.join(path.dirname(helperPath), '..', 'button-component.js');
     context.ButtonComponent = require(button);
-    for (const name of ['markup-format-helpers.js', 'gallery-main-state.js', 'gallery-main-interactions.js', 'gallery-main-components.js']) {
+    for (const name of ['markup-format-helpers.js', 'gallery-main-state.js', 'artist-biography.js', 'gallery-main-interactions.js', 'gallery-main-components.js']) {
       const sourcePath = path.join(path.dirname(helperPath), name);
       vm.runInContext(fs.readFileSync(sourcePath, 'utf8'), context, { filename: sourcePath });
     }

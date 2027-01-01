@@ -227,7 +227,7 @@ updateStatusIndicator({
   relations_in_progress: Boolean(bootstrap.relationsInProgress),
   relations_processed: 0,
   relations_total: 0,
-  relations_phase: 'Building family artists',
+  relations_phase: 'Building artist names',
   relations_source: 'local',
   covers_in_progress: Boolean(bootstrap.coversInProgress),
   covers_cancelable: Boolean(bootstrap.coversCancelable),
@@ -263,7 +263,7 @@ renderLibraryLoader({
   scan_in_progress: Boolean(bootstrap.scanInProgress),
   scan_phase: String(bootstrap.scanPhase || 'idle'),
   relations_in_progress: Boolean(bootstrap.relationsInProgress),
-  relations_phase: 'Building artist families',
+  relations_phase: 'Building artist names',
   relations_source: 'local',
   covers_in_progress: Boolean(bootstrap.coversInProgress),
 });

@@ -700,12 +700,9 @@ def artist_search_buckets(all_albums, relation_views, query: str):
     query = normalize_search_text(query)
     alias_to_canonical = relation_views.get("alias_to_canonical", {})
     canonical_to_aliases = relation_views.get("canonical_to_aliases", {})
-    folder_related = relation_views.get("folder_related", {})
 
     direct_albums = []
-    related_albums = []
     direct_artists: set[str] = set()
-    related_artists: set[str] = set()
     direct_album_keys: set[str] = set()
     artist_name_match_artists: set[str] = set()
 
@@ -713,10 +710,7 @@ def artist_search_buckets(all_albums, relation_views, query: str):
         return {
             "albums": list(all_albums),
             "direct_artists": direct_artists,
-            "related_artists": related_artists,
             "direct_artists_ordered": [],
-            "related_artists_ordered": [],
-            "matched_artists": set(),
             "direct_album_keys": direct_album_keys,
             "artist_name_match_artists": artist_name_match_artists,
         }
@@ -733,12 +727,6 @@ def artist_search_buckets(all_albums, relation_views, query: str):
             field
             for artist in member_artists
             for value in canonical_to_aliases.get(artist, [])
-            for field in _normalize_search_fields(value)
-        ]
-        related_fields = [
-            field
-            for artist in member_artists
-            for value in folder_related.get(artist, set())
             for field in _normalize_search_fields(value)
         ]
         direct_fields = [*album_name_fields, *member_fields, *alias_fields]
@@ -759,10 +747,6 @@ def artist_search_buckets(all_albums, relation_views, query: str):
                 track_match
                 or (distributed_query and search_terms_match_fields(query_terms, direct_fields))
             )
-        is_related = (not is_direct) and (
-            any(query in related_key for related_key in related_fields)
-            or (distributed_query and search_terms_match_fields(query_terms, related_fields))
-        )
 
         if is_direct:
             direct_albums.append(album)
@@ -784,33 +768,16 @@ def artist_search_buckets(all_albums, relation_views, query: str):
                     query_terms,
                 ):
                     artist_name_match_artists.add(combined_artist)
-        elif is_related:
-            related_albums.append(album)
-            matched_related = [
-                artist for artist in member_artists
-                if search_terms_match_fields(query_terms, [normalize_search_text(value) for value in folder_related.get(artist, set()) if value])
-            ]
-            related_artists.update(matched_related or member_artists)
-            combined_artist = shared_album_display_artist(album, alias_to_canonical)
-            if _is_shared_artist_album(album) and combined_artist and not _is_various_album(album):
-                related_artists.add(combined_artist)
 
     direct_artists_ordered = sorted(
         direct_artists,
         key=lambda artist: artist_match_rank(query, artist, set(canonical_to_aliases.get(artist, []))),
     )
-    related_artists_ordered = sorted(
-        related_artists,
-        key=lambda artist: artist_match_rank(query, artist, set(canonical_to_aliases.get(artist, []))),
-    )
 
     return {
-        "albums": direct_albums + related_albums,
+        "albums": direct_albums,
         "direct_artists": direct_artists,
-        "related_artists": related_artists,
         "direct_artists_ordered": direct_artists_ordered,
-        "related_artists_ordered": related_artists_ordered,
-        "matched_artists": direct_artists | related_artists,
         "direct_album_keys": direct_album_keys,
         "artist_name_match_artists": artist_name_match_artists,
     }

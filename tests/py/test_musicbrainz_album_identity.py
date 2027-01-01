@@ -18,12 +18,12 @@ NOW = datetime(2026, 11, 22, 12, 0, tzinfo=timezone.utc)
 NORWAY = "166ef05e-53f7-44b8-a5d5-3944c188e12d"
 PATH = "/api/musicbrainz/albums/artist"
 TARGET = {"library_id": 1, "album_key": "ark", "local_artist_id": 12, "local_artist_name": "Ark",
-          "canonical_name": "Ark", "match_state": "per_album", "decided": False}
+          "canonical_name": "Ark", "match_state": "per_album"}
 
 
 class _Connection:
-    def __init__(self, target=TARGET):
-        self.target, self.calls = target, []
+    def __init__(self, target=TARGET, decided=False):
+        self.target, self.decided, self.calls = target, decided, []
 
     def __enter__(self):
         return self
@@ -38,12 +38,13 @@ class _Connection:
         flat = " ".join(sql.lower().split())
         self.calls.append((flat, params))
         row = None
-        if "select albums.artist_id as local_artist_id from active_library" in flat:
-            row = self.target and {"local_artist_id": self.target["local_artist_id"]}
-        elif "as decided" in flat:
+        if "select albums.library_id, albums.artist_id as local_artist_id, active_library.owner_account_id from" in flat:
+            row = self.target and {"owner_account_id": 3,
+                                   **{name: self.target[name] for name in ("library_id", "local_artist_id")}}
+        elif "as match_state" in flat:
             row = self.target
         elif "insert into library.local_album_artist_identities" in flat:
-            row = {"album_key": "ark"}
+            row = None if self.decided else {"album_key": "ark"}
         return type("Cursor", (), {"fetchone": lambda _self: row})()
 
     def writes(self):
@@ -83,21 +84,35 @@ def test_the_artist_s_lock_is_taken_before_the_album_is_read_for_the_decision():
     _assign(connection)
 
     lock = next(n for n, (sql, _p) in enumerate(connection.calls) if "pg_advisory_xact_lock" in sql)
-    decision = next(n for n, (sql, _p) in enumerate(connection.calls) if "as decided" in sql)
+    decision = next(n for n, (sql, _p) in enumerate(connection.calls) if "as match_state" in sql)
     assert lock < decision
-    decided_by = connection.calls[decision][0]
+    decided_by, params = connection.calls[decision]
+    assert "albums.library_id = %(library_id)s" in decided_by and "bootstrap_owners" not in decided_by
+    assert "%(owner_account_id)s::bigint as owner_account_id" in decided_by, "the owner is not looked up again"
+    assert (params["library_id"], params["album_key"], params["local_artist_id"]) == (1, "ark", 12)
+    assert params["owner_account_id"] == 3
     assert "for update of albums" in decided_by
     assert "library.metadata_matches.review" in decided_by, "the actor is checked in the transaction"
 
 
 @pytest.mark.parametrize("change", [
-    {"decided": True}, {"match_state": "matched"}, {"canonical_name": None},
-], ids=["already decided or chosen", "no longer split", "not one of the proposed artists"])
+    {"match_state": "matched"}, {"canonical_name": None},
+], ids=["no longer split", "not one of the proposed artists"])
 def test_an_album_that_changed_is_refused_and_nothing_is_written(change):
     connection, queued = _Connection({**TARGET, **change}), []
 
     assert _assign(connection, queued) == "changed"
     assert connection.writes() == [] and queued == []
+
+
+def test_an_album_that_already_has_its_artist_keeps_it():
+    """The insert that stores nothing says so: the album's choice is not read a second time before it."""
+    connection, queued = _Connection(decided=True), []
+
+    assert _assign(connection, queued) == "changed"
+    (insert,) = connection.writes()
+    assert "on conflict (library_id, album_key) do nothing" in insert and queued == []
+    assert not any("from library.local_album_artist_identities" in sql for sql, _params in connection.calls)
 
 
 def test_an_unknown_album_is_not_found():

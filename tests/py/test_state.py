@@ -2295,9 +2295,6 @@ def test_postgres_relation_refresh_uses_canonical_rebuild_and_adopts_committed_s
     canonical_views = {
         "artists": ["Canonical Artist"],
         "artists_sidebar": [{"artist": "Canonical Artist", "count": 1}],
-        "family_to_artists": {},
-        "folder_related": {"Canonical Artist": set()},
-        "sidebar_families": [],
         "alias_to_canonical": {"Canonical Artist": "Canonical Artist"},
         "canonical_to_aliases": {"Canonical Artist": ["Canonical Artist"]},
     }
@@ -2423,7 +2420,7 @@ def test_postgres_relation_refresh_publishes_terminal_status_from_committed_arti
         "relations_in_progress": True,
         "relations_processed": 0,
         "relations_total": 0,
-        "relations_phase": "Preparing Artist Family build",
+        "relations_phase": "Preparing artist names",
         "relations_source": "local",
     }
     canonical_artists = [f"Canonical Artist {index}" for index in range(100)]
@@ -2460,7 +2457,7 @@ def test_postgres_relation_refresh_publishes_terminal_status_from_committed_arti
 
     assert library_state["relations_total"] == len(canonical_artists)
     assert library_state["relations_processed"] == len(canonical_artists)
-    assert library_state["relations_phase"] == "Artist Family ready"
+    assert library_state["relations_phase"] == "Artist names ready"
     assert library_state["relations_source"] == "local"
     assert library_state["relations_in_progress"] is False
 
@@ -2948,9 +2945,6 @@ def test_file_backed_relation_refresh_keeps_legacy_in_memory_builder_contract(
     legacy_views = {
         "artists": ["File Artist"],
         "artists_sidebar": [{"artist": "File Artist", "count": 1}],
-        "family_to_artists": {},
-        "folder_related": {},
-        "sidebar_families": [],
         "alias_to_canonical": {"File Artist": "File Artist"},
         "canonical_to_aliases": {"File Artist": ["File Artist"]},
     }
@@ -3309,9 +3303,6 @@ def test_relation_repair_waiting_for_database_allows_cancel_and_rejects_stale_co
             "relation_views": {
                 "artists": [],
                 "artists_sidebar": [],
-                "family_to_artists": {},
-                "folder_related": {},
-                "sidebar_families": [],
                 "alias_to_canonical": {},
                 "canonical_to_aliases": {},
             },
@@ -3420,9 +3411,6 @@ def test_guarded_relation_repair_waits_for_database_before_acquiring_cache_lock(
             "relation_views": {
                 "artists": [],
                 "artists_sidebar": [],
-                "family_to_artists": {},
-                "folder_related": {},
-                "sidebar_families": [],
                 "alias_to_canonical": {},
                 "canonical_to_aliases": {},
             },

@@ -33,7 +33,7 @@ from music_app.services.album_copies_wait import CopiesOutOfDate, wait_for_copie
 from music_app.services.album_one_copy import COPY_SECONDS, fold_copies, is_whole_album, one_copy
 from music_app.services.edition_placement import edition_placement, placement_releases, settled_placement
 from music_app.services.edition_title_normalization import compared_title, split_edition
-from music_app.services.family import VA_NAMES
+from music_app.services.relations import VA_NAMES
 from music_app.services.filename_evidence import identify_by_disc_toc, is_placeholder, parse_album_folder
 from music_app.services.musicbrainz_album_credit_match import (
     VARIOUS_ARTISTS_MBID, credit_names_artist, is_generic_artist)

@@ -86,6 +86,8 @@ def test_the_applications_worker_stores_them(monkeypatch):
                         lambda _self: stored.append(True))
     for step, method, result in (("MusicBrainzLookupQueuePostgresRepository", "advance", None),
                                  ("MusicBrainzAlbumReleaseProcessor", "process_next", IDLE),
+                                 ("ArtistFamilyLinks", "process_next", IDLE),
+                                 ("AlbumMemberPresence", "process_next", IDLE),
                                  ("MusicBrainzArtistEnrichmentProcessor", "process_next", DONE)):
         monkeypatch.setattr(getattr(worker_module, step), method, lambda _self, answer=result, **_kwargs: answer)
     for build in ("_loose_tracks_processor", "_untagged_folders_processor"):

@@ -1,11 +1,11 @@
 """U6.3b: a Full Rescan's relation publication writes only the rows that changed.
 
 `save_snapshot(rebuild_relation_projection=True)` computes the relation projection in full and writes each of
-its seven tables as a diff. The diff from empty tables is the full rebuild, so the oracle runs in the same
-database: after each diffed publication a savepoint deletes the library's rows from the seven tables, reruns
+its five tables as a diff. The diff from empty tables is the full rebuild, so the oracle runs in the same
+database: after each diffed publication a savepoint deletes the library's rows from the five tables, reruns
 the same publication, and must find the same rows (ids and the per-row "last written" stamps excluded).
 Randomized edit sequences, with keyed watcher publications interleaved so that diffs also start from
-keyed-written state, drive it. A rescan that changes nothing must write or delete no row of any of the seven
+keyed-written state, drive it. A rescan that changes nothing must write or delete no row of any of the five
 tables: every row keeps its row version (`xmin`).
 
 Without the isolated database these tests fail rather than skip.
@@ -32,7 +32,7 @@ _SEEDS = (11, 23, 47, 59, 71, 83)
 _STEPS = 20
 _ALBUMS = 200
 
-# The seven tables a full relation publication writes, with what identifies a row's content: the
+# The five tables a full relation publication writes, with what identifies a row's content: the
 # surrogate `id` and the per-row "last written" stamps are not part of it.
 _PUBLISHED_TABLES = {
     "library.local_relation_album_facts":
@@ -45,12 +45,6 @@ _PUBLISHED_TABLES = {
         "normalized_artist_key, canonical_artist_name, builder_version",
     "library.local_artist_search_projection":
         "normalized_artist_key, canonical_artist_name, builder_version",
-    "library.local_artist_family_links_current":
-        "artist_id, related_artist_id, relationship_weight, source_family, source_ref,"
-        " metadata - 'relations_last_built' as metadata",
-    "library.local_artist_family_links":
-        "artist_id, related_artist_id, relationship_weight, source_family, source_ref,"
-        " metadata - 'relations_last_built' as metadata",
 }
 
 _ARTISTS = [f"Artist {index:02d}" for index in range(24)]
@@ -214,7 +208,6 @@ def _published_rows(connection) -> dict[str, list]:
 
 def _rebuilt_from_empty(setup_url: str, config) -> dict[str, list]:
     """The same publication, run in a rolled-back savepoint over emptied tables: the full rebuild."""
-    from music_app.services.artist_family_postgres import replace_artist_family_projection_in_transaction
     from music_app.services.cache import deserialize_relation_views, serialize_relation_views
     from music_app.services.relation_projection_postgres import (
         build_relation_views_from_postgres_rows, load_relation_source_rows_sql,
@@ -235,7 +228,6 @@ def _rebuilt_from_empty(setup_url: str, config) -> dict[str, list]:
                 )
             rows = list(connection.execute(load_relation_source_rows_sql()).fetchall())
             payload = serialize_relation_views(build_relation_views_from_postgres_rows(config, rows))
-            replace_artist_family_projection_in_transaction(connection, payload, relations_last_built=published["stamp"])
             replace_artist_search_projection_in_transaction(
                 connection, payload, metadata=published["metadata"], relations_last_built=published["stamp"])
             replace_scoped_relation_projection(
@@ -322,13 +314,11 @@ _ROW_KEYS = {
     "library.local_relation_compatibility_entries": "section, entry_key",
     "library.local_artist_search_projection_current_entries": "normalized_artist_key",
     "library.local_artist_search_projection": "normalized_artist_key",
-    "library.local_artist_family_links_current": "artist_id, related_artist_id, relationship_weight, source_family",
-    "library.local_artist_family_links": "artist_id, related_artist_id, relationship_weight, source_family",
 }
 
 
 def test_unchanged_full_rescan_writes_no_published_row(isolated_library):
-    """Idempotence: a rescan that changes nothing writes or deletes no row of the seven tables. It also
+    """Idempotence: a rescan that changes nothing writes or deletes no row of the five tables. It also
     catches builder output that is not deterministic."""
     setup_url, build = isolated_library
     library = build(_SEEDS[0])

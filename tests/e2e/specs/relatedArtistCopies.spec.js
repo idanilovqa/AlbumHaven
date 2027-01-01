@@ -4,7 +4,8 @@ import path from 'node:path';
 import { expect, test } from '../support/baseFixtures.js';
 import { recordAppRequests } from '../helpers/appRequestRecorder.js';
 import {
-  BAND_ALBUM, RELATED_COPY_TITLES, SOLO_ALBUM, createRelatedArtistCopyFixture, removeRelatedArtistCopyFixture,
+  BAND_ALBUM, RELATED_COPY_TITLES, SOLO_ALBUM, createRelatedArtistCopyFixture, linkRelatedArtistCopyArtists,
+  removeRelatedArtistCopyFixture,
 } from '../helpers/relatedArtistCopyFixture.js';
 import {
   evaluateTimingBudget, expectTimingBudget, formatTimingBudgetOutcome, performanceTimingBudget,
@@ -12,7 +13,7 @@ import {
 import { rescanForNextCase, restartForNextCase } from '../helpers/libraryForNextCase.js';
 
 // Owner, 2026-12-07: one release copied under a band and under a related artist (a member's solo name, linked
-// to the band in the Artist Family the scan derives) is one album copied twice, and "Delete this copy" removes
+// to the band in Artist Family by hand) is one album copied twice, and "Delete this copy" removes
 // the band's copy although its album artist differs from the surviving copy's.
 const ALBUM_TRACK_ARTIST_REASON = 'Album artist does not match track artist';
 const ALBUM_OPEN_BUDGET = performanceTimingBudget('selected-artist.albumDetailsOpenMs');
@@ -28,6 +29,10 @@ test.beforeEach(async ({ managedAppLifecycle, galleryActions, appBarActions }) =
   }
   await galleryActions.goto();
   await galleryActions.waitForGalleryReady();
+  await appBarActions.triggerFullRescanAndWait();
+  await appBarActions.waitForScanAndCoverRefreshIdle();
+  await linkRelatedArtistCopyArtists(ownedFixture);
+  // The link marks both artists' albums; the next scan reads them into Problematic Files.
   await appBarActions.triggerFullRescanAndWait();
   await appBarActions.waitForScanAndCoverRefreshIdle();
 });

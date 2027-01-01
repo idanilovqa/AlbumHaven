@@ -224,39 +224,31 @@ def test_compatibility_preparation_rejects_fingerprint_change_without_journal(co
         scoped.prepare_relation_compatibility(fixture.config, connect=isolatedPostgres._connect)
 
 
-def test_family_reader_isolates_legacy_links_and_keeps_manual_links(compatibility_inventory):
-    from music_app.services.artist_family_postgres import load_selected_artist_family_artists
+def test_sharing_a_folder_writes_no_family_link_and_hand_made_links_survive_every_publication(compatibility_inventory):
+    """FTC-ARTIST-FAMILY-002: both artists lie in one folder, and only the link made by hand relates anybody."""
     fixture = compatibility_inventory
-    joint = "Luca Turilli's Rhapsody"
+    links = ("select artist_id, related_artist_id, source_family, xmin::text as version from library.{} order by id")
+
+    def stored(connection):
+        return [connection.execute(links.format(table)).fetchall()
+                for table in ('local_artist_family_links', 'local_artist_family_links_current')]
+
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        current_before = connection.execute("select * from library.local_artist_family_links_current where source_family='folder_derived_current_v11' order by id").fetchall()
-        assert current_before
+        assert stored(connection) == [[], []]
         connection.execute("""insert into library.local_artist_family_links
           (library_id,artist_id,related_artist_id,source_family)
-          select owner.library_id,owner.id,related.id,'folder_derived_runtime'
+          select owner.library_id,owner.id,related.id,'manual'
           from library.local_artists owner join library.local_artists related on related.library_id=owner.library_id
-          where owner.name=%s and related.name='Unrelated'
-          on conflict(library_id,artist_id,related_artist_id,relationship_weight,source_family) do nothing""", (joint,))
-    assert 'Unrelated' not in load_selected_artist_family_artists(fixture.config, joint, connect=isolatedPostgres._connect)
+          where owner.name='Rhapsody' and related.name='Unrelated'""")
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        connection.execute("update library.local_artist_family_links set source_family='manual_test' where source_family='folder_derived_runtime'")
-        assert connection.execute("select * from library.local_artist_family_links_current where source_family='folder_derived_current_v11' order by id").fetchall() == current_before
-    assert 'Unrelated' in load_selected_artist_family_artists(fixture.config, joint, connect=isolatedPostgres._connect)
-
-
-def test_legacy_family_reader_cannot_see_current_automatic_links(compatibility_inventory):
-    fixture = compatibility_inventory
+        by_hand = stored(connection)
+    assert [len(rows) for rows in by_hand] == [1, 0]
+    changed = {**fixture.joint, 'title': 'Updated title'}
+    PostgresScanCacheAdapter(fixture.config, connect=isolatedPostgres._connect).persist_targeted_inventory_mutation(
+        root_id=fixture.roots[0]['id'], active_file_entries={changed['path']: changed})
+    scoped.initialize_scoped_relation_projection(fixture.config, connect=isolatedPostgres._connect)
     with isolatedPostgres._connect(fixture.setup_url) as connection:
-        old_rows = connection.execute("""select related.name from library.local_artist_family_links links
-          join library.local_artists owner on owner.id=links.artist_id
-          join library.local_artists related on related.id=links.related_artist_id
-          where owner.name=%s""", ("Luca Turilli's Rhapsody",)).fetchall()
-        current_rows = connection.execute("""select related.name from library.local_artist_family_links_current links
-          join library.local_artists owner on owner.id=links.artist_id
-          join library.local_artists related on related.id=links.related_artist_id
-          where owner.name=%s""", ("Luca Turilli's Rhapsody",)).fetchall()
-        assert 'Rhapsody' in {row['name'] for row in current_rows}
-        assert 'Rhapsody' not in {row['name'] for row in old_rows}
+        assert stored(connection) == by_hand
 
 
 def test_targeted_artist_edit_removes_legacy_only_edge_without_rewriting_current_mapping(compatibility_inventory, monkeypatch):
@@ -470,7 +462,7 @@ def test_a_root_first_native_scan_keeps_the_library_relation_publication(watcher
 
 def test_live_the_alias_maps_query_serves_exactly_the_relation_views_alias_sections(compatibility_inventory):
     """Search latency (owner, 12-01): the alias maps read their two projection sections directly instead of
-    building all seven through library.local_relation_views; what they serve stays exactly its two sections."""
+    building every section through library.local_relation_views; what they serve stays exactly its two sections."""
     from music_app.services.library_browse_postgres import _relation_alias_maps_sql
 
     with isolatedPostgres._connect(compatibility_inventory.setup_url) as connection:

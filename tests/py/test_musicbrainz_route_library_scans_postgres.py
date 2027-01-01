@@ -640,6 +640,58 @@ def _series_tree(library) -> None:
 
 # Artist info ---------------------------------------------------------------------------------------------------------
 
+_BIOGRAPHY_ARTIST = "00000000-0000-4000-8000-0000000000f3"
+
+
+def _biographies(library) -> None:
+    """Every artist has a biography's facts: the selected one is matched, "Split Artist" is split per album, and of
+    the other artists, which grow with the library, half are matched and half are split."""
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        params = {"library_id": library.library_id, "selected": _BIOGRAPHY_ARTIST, "split": GERMAN, "now": NOW}
+        connection.execute(
+            "insert into integration.musicbrainz_artists (mbid, canonical_name, sort_name, area_name, refreshed_at)"
+            " values (%(selected)s, 'Selected Artist', 'Selected Artist', null, %(now)s),"
+            " (%(split)s, 'Split Artist', 'Split Artist', 'Springfield', %(now)s) on conflict (mbid) do update"
+            " set area_name = excluded.area_name", params)
+        connection.execute(
+            "insert into library.local_artist_musicbrainz_matches (library_id, local_artist_id, artist_mbid, state,"
+            " decision_source, evidence_summary) select library_id, id,"
+            " case when decided.matched then %(selected)s::uuid end,"
+            " case when decided.matched then 'matched' else 'per_album' end, 'automatic', 'scan'"
+            " from library.local_artists cross join lateral (select name = 'Selected Artist' or"
+            " (name like 'Artist %%' and right(name, 1) in ('0', '2', '4', '6', '8')) as matched) decided"
+            " where library_id = %(library_id)s and (name in ('Selected Artist', 'Split Artist') or name like 'Artist %%')"
+            " on conflict (library_id, local_artist_id) do update set artist_mbid = excluded.artist_mbid,"
+            " state = excluded.state", params)
+        connection.execute(
+            "insert into library.local_album_artist_identities (library_id, album_key, artist_mbid, matcher_version)"
+            " select albums.library_id, albums.album_key, %(split)s, 5 from library.local_albums albums"
+            " join library.local_artist_musicbrainz_matches matches"
+            " on matches.library_id = albums.library_id and matches.local_artist_id = albums.artist_id"
+            " where albums.library_id = %(library_id)s and matches.state = 'per_album' on conflict do nothing", params)
+        connection.execute(
+            "insert into integration.artist_biographies (subject_kind, subject_id, body, source, title, url, language,"
+            " license, license_url, read_at, checked_at)"
+            " select 'musicbrainz', known.mbid, known.body, 'wikipedia', 'Invented', 'https://en.wikipedia.org/wiki/Invented',"
+            " 'en', 'CC BY-SA 4.0', 'https://creativecommons.org/licenses/by-sa/4.0/', %(now)s, %(now)s"
+            " from (select %(selected)s::text as mbid, 'The selected one.' as body union all"
+            " select %(split)s::text, 'The one from Springfield.' union all"
+            " select ('00000000-0000-4000-9000-' || lpad(id::text, 12, '0')), 'Another one.' from library.local_artists"
+            " where library_id = %(library_id)s and name like 'Artist %%') known"
+            " on conflict (subject_kind, subject_id) do update set body = excluded.body, source = excluded.source,"
+            " title = excluded.title, url = excluded.url, language = excluded.language, license = excluded.license,"
+            " license_url = excluded.license_url, read_at = excluded.read_at, checked_at = excluded.checked_at", params)
+    isolatedPostgres.settle_maintenance(library.fixture.setup_url)
+
+
+def _read_biographies(library) -> None:
+    """By the artist's name, and by the label of one of the artists that share a name."""
+    for artist, body in (("Selected Artist", "The selected one."),
+                         ("Split Artist (Springfield)", "The one from Springfield.")):
+        answer = library.json("GET", "/api/artists/biography", query={"artist": artist})
+        assert answer["biography"] and answer["biography"]["text"] == body, (artist, answer)
+
+
 def _every_artist_on_discogs(library) -> None:
     """Every artist has its Discogs identity, whose own page lists two members no local artist is. The selected
     artist lists three members and an alias, and one sibling's page names it as a member of that band."""
@@ -874,6 +926,9 @@ GROUPS = {
         "py:routes/musicbrainz_album_info_asgi.py#save_album_web_page": (_without_page, _connect_and_take_off),
         "py:routes/musicbrainz_album_info_asgi.py#read_album_tag_source": (_with_page, _read_tag_source),
         "py:routes/musicbrainz_album_info_asgi.py#save_album_tag_source": (_with_page, _save_tag_source),
+    },
+    "biography": {
+        "py:routes/artist_biography_asgi.py#read_biography": (_biographies, _read_biographies),
     },
     "artist info": {
         "py:routes/discogs_artist_asgi.py#read_artist_relationships": (_every_artist_on_discogs, _artist_relationships),

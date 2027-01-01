@@ -2041,12 +2041,6 @@ function synchronizeCurrentViewAlbumIndex() {
 // never lays them again (the overlay itself commits through here; FTC-TAGS-043's reload recursion).
 const UPDATED_ALBUMS_COMMIT_OPTIONS = Object.freeze({ trackSidebarReveal: false, overlayPendingTagEdits: false });
 
-// The selected artist's own albums: those it is not only featured on.
-function countOwnAlbums(groups) {
-  return (groups || []).flatMap((group) => group?.albums || [])
-    .filter((album) => album && album.artist_relationship !== 'featured').length;
-}
-
 function trackCreditsArtist(track, artist) {
   // The edited value: a track's ``artists`` list is the one before the save.
   return String(track?.artist || '').trim().toLocaleLowerCase() === String(artist || '').trim().toLocaleLowerCase();
@@ -2061,11 +2055,6 @@ function albumStillCreditsArtist(album, artist, tagEdits) {
 
 function countGroupAlbums(groups) {
   return (groups || []).reduce((sum, group) => sum + (group?.albums || []).length, 0);
-}
-
-function albumCreditsArtistThroughout(album, artist) {
-  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
-  return tracks.length > 0 && tracks.every((track) => trackCreditsArtist(track, artist));
 }
 
 // Removes from ``groups`` the albums with a track credited to ``artist`` and returns them; emptied groups go too.
@@ -2221,9 +2210,9 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
         (artist) => artist !== selectedArtist,
         false,
       );
-    // Some of the artist's album went to another Album Artist and stays in its folder: whether the folder now
-    // makes that artist family is the server's folder rule, which the page cannot read. The page stays as it
-    // is while the save is written and draws the server's answer once (owner, 11-29).
+    // Some of the artist's album went to another Album Artist: whether that name is another spelling of this
+    // artist, whose albums this page shows, is the server's answer. The page stays as it is while the save is
+    // written and draws that answer once (owner, 11-29).
     const selectedKey = selectedArtist.toLocaleLowerCase();
     const albumArtistKeys = new Set(candidates.map((album) => String(album?.album_artist || '').trim().toLocaleLowerCase()));
     const editsAlbumArtist = Object.values(options.tagEdits || {}).some((edit) => edit && 'album_artist' in edit);
@@ -2234,18 +2223,14 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     // As the server builds the page, an album one of whose tracks credits the artist is on its page, under
     // Featured On; the family lists only the albums the page does not.
     const featuredFromFamily = takeAlbumsCreditingArtist(allFamilyGroups, selectedArtist);
-    // The artist lost its last own album while tracks of the edit are still credited to it (only featured now).
-    const lostOwnAlbums = hasMountedRoleGroups && featuredFromFamily.length > 0
-      && countOwnAlbums(state.view.primary_artist_groups) > 0 && countOwnAlbums(primaryGroups) === 0;
-    if (lostOwnAlbums) {
-      if (featuredFromFamily.some((album) => albumCreditsArtistThroughout(album, selectedArtist))) {
-        // Still a family member through an album it is credited on throughout: only the server knows the family.
-        return candidates;
-      }
-      // As the server builds it (owner, 11-29): with no own album and none credited throughout, the artist is in
-      // no family; it keeps its page with the albums its tracks are still credited on.
-      allFamilyGroups.length = 0;
-    }
+    // An edit makes nobody family: an album that goes to an artist outside the family leaves this page.
+    const familyArtistKeys = new Set([
+      ...(Array.isArray(state.view.related_artists) ? state.view.related_artists : []),
+      ...((hasMountedRoleGroups ? state.view.family_artist_groups : state.view.artist_groups) || [])
+        .map((group) => group.artist),
+    ].map((artist) => String(artist || '').trim().toLocaleLowerCase()));
+    const isFamilyArtist = (artist) => familyArtistKeys.has(String(artist || '').trim().toLocaleLowerCase());
+    allFamilyGroups.splice(0, allFamilyGroups.length, ...allFamilyGroups.filter((group) => isFamilyArtist(group.artist)));
     if (featuredFromFamily.length) {
       const featured = featuredFromFamily.map((album) => ({ ...album, artist_relationship: 'featured' }));
       const own = primaryGroups.find((group) => String(group?.artist || '') === selectedArtist);
@@ -2267,14 +2252,14 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     const nextFamilyArtists = [
       ...allFamilyGroups.map((group) => String(group.artist || '').trim()),
       ...featuredFromFamily.map((album) => String(album?.album_artist || '').trim()),
-    ].filter((artist) => artist && artist !== selectedArtist);
-    // An artist whose mounted family group this edit emptied (an undone credit move) is no longer family.
+    ].filter((artist) => artist !== selectedArtist && isFamilyArtist(artist));
+    // The page lists only the family's artists it shows albums of.
     const emptiedFamilyArtists = new Set(
       ((hasMountedRoleGroups ? state.view.family_artist_groups : state.view.artist_groups) || [])
         .map((group) => String(group.artist || '').trim())
         .filter((artist) => artist && artist !== selectedArtist && !nextFamilyArtists.includes(artist)),
     );
-    const allFamilyArtists = lostOwnAlbums ? [] : Array.from(new Set([
+    const allFamilyArtists = Array.from(new Set([
       ...(Array.isArray(state.view.related_artists) ? state.view.related_artists : [])
         .filter((artist) => !emptiedFamilyArtists.has(String(artist || '').trim())),
       ...nextFamilyArtists,
@@ -3019,6 +3004,7 @@ async function watchSaveTask(taskId, context = {}) {
           return !listed.length || listed.length === savedAlbumsShown.length;
         };
         let modalUpdatedAlbums = finalizedAlbums;
+        let modalAlbumsOnPage = false;
         let viewRefreshed = destinationViewReconciled;
         let viewReconciledLocally = false;
         const currentViewContainsAffectedAlbum = () => {
@@ -3149,6 +3135,7 @@ async function watchSaveTask(taskId, context = {}) {
               }
               if (viewRefreshed && originalAlbum && !modalUpdatedAlbums.length) {
                 modalUpdatedAlbums = collectVisibleAlbumsUnique();
+                modalAlbumsOnPage = true;
               }
             } catch (refreshError) {
               console.warn('[AlbumHaven][SaveTask] Saved tags, but failed to refresh the view.', refreshError);
@@ -3226,6 +3213,7 @@ async function watchSaveTask(taskId, context = {}) {
             originalAlbum,
             modalUpdatedAlbums,
             {
+              albumsOnPage: modalAlbumsOnPage,
               patchVisibleState: !viewRefreshed,
               preserveHydratedModalAfterCanonicalSave: (
                 viewRefreshed
@@ -3274,6 +3262,7 @@ async function watchSaveTask(taskId, context = {}) {
                     originalAlbum,
                     modalUpdatedAlbums,
                     {
+                      albumsOnPage: true,
                       patchVisibleState: !viewRefreshed,
                       preserveHydratedModalAfterCanonicalSave: true,
                     },
@@ -3482,6 +3471,8 @@ function completeTagEditMergeDestination(candidate) {
   return candidate;
 }
 
+// ``albumsOnPage``: the save named no albums, so these are all the page's. The saved one may have left the page (it
+// went to an artist outside the family): then none of them stands for it, and Album Details keeps what it shows.
 function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options = {}) {
   const trackModal = document.getElementById('track-modal');
   const modalOpen = Boolean(trackModal && !trackModal.hidden);
@@ -3502,7 +3493,7 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
     ].map((alias) => String(alias || '').trim()).filter(Boolean));
     const sourceAliasOwner = candidates.find((candidate) => (
       albumsShareLogicalReleaseIdentity(candidate, originalAlbum)
-    )) || candidates[0];
+    )) || (options.albumsOnPage ? null : candidates[0]);
     cacheTagEditCandidateAlbums(candidates, sourceAliasOwner, aliases, {
       tagEditMutationClaim: options.tagEditMutationClaim || null,
     });
@@ -3535,7 +3526,9 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
   const updatedAlbum = remainingSourceAlbum
     || updatedCurrentAlbum
     || getUpdatedAlbumForTrackPaths(candidates, originalPaths)
-    || candidates[0];
+    || (options.albumsOnPage
+      ? candidates.find((candidate) => albumsShareLogicalReleaseIdentity(candidate, currentAlbum))
+      : candidates[0]);
   if (!updatedAlbum) return;
   const failedSaveModalAlbum = preserveHydratedModalAfterFailedSave(
     updatedAlbum,
@@ -4383,6 +4376,45 @@ function buildCueSheetProblemDetail(item) {
     </div>
     <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'error', message: reason })}</div>
     <p class="utility-detail-meta" data-cue-sheet-problem-message>${escapeHtml(item.problem_message || '')}</p>`;
+}
+
+// "MBID: Missing relationship": Discogs lists an artist as a member of a band and MusicBrainz relates the two in no
+// way. The entry is the pair: both artists with their pages on either side, and where the link can be added.
+function isMissingRelationshipProblem(item) {
+  return item?.entity_kind === 'musicbrainz_relationship';
+}
+
+function buildMissingRelationshipProblemDetail(item) {
+  const { band = {}, member = {}, former = false } = item.relationship || {};
+  const bandName = String(band.name || '').trim() || 'Unknown band';
+  const memberName = String(member.name || '').trim() || 'Unknown artist';
+  const pages = [['band', 'Band', bandName, band], ['member', former ? 'Former member' : 'Member', memberName, member]];
+  const link = (service, subject, href) => ButtonComponent.renderExternalServiceLink({ service, subject, href });
+  const table = buildUtilityCompactTable({
+    id: 'problematic-missing-relationship', ariaLabel: 'The band and its member',
+    columns: 'minmax(96px,.6fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr)',
+    columnsConfig: [{ key: 'role', label: 'Role' }, { key: 'name', label: 'Artist' },
+      { key: 'musicbrainz', label: 'MusicBrainz' }, { key: 'discogs', label: 'Discogs' }],
+    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
+    rows: pages.map(([key, role, name, artist]) => ({ key, cells: {
+      role: escapeHtml(role), name: escapeHtml(name),
+      musicbrainz: link('musicbrainz', name, artist.musicbrainz_url),
+      discogs: link('discogs', name, artist.discogs_url),
+    } })),
+  });
+  const edit = band.musicbrainz_url
+    ? ButtonComponent.renderTextLink({ href: `${band.musicbrainz_url}/edit`, label: `Edit ${bandName} on MusicBrainz` }) : '';
+  return `<div class="utility-detail-header" data-missing-relationship-problem="${escapeHtml(item.key)}">
+      <div class="utility-detail-cover">${buildAlbumArtboxHtml({ state: 'missing', label: `Artist ${bandName}` })}</div>
+      <div class="utility-detail-summary">
+        <h3 class="utility-detail-title">${escapeHtml(bandName)}</h3>
+        <div class="utility-detail-meta">${escapeHtml(`${former ? 'Former member' : 'Member'}: ${memberName}`)}</div>
+      </div>
+    </div>
+    <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: String(item.problem_reasons?.[0] || '') })}</div>
+    <p class="utility-detail-meta">${escapeHtml(`Discogs lists ${memberName} as a ${former ? 'former member' : 'member'} of ${bandName}. MusicBrainz has no relationship between the two.`)}</p>
+    <div class="utility-detected-table">${table}</div>
+    ${edit ? `<p class="utility-detail-meta">To add it: ${edit}, then add ${escapeHtml(memberName)} under Relationships as a member, with the Discogs page as the source.</p>` : ''}`;
 }
 
 function readMusicBrainzArtistMbid(value) {

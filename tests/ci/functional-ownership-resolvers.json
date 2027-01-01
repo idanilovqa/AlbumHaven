@@ -154,13 +154,19 @@
     "app.virtual_artist_snapshots": {
       "account": "account_id"
     },
+    "integration.artist_biographies": {
+      "kind": "global"
+    },
     "integration.discogs_artist_relationships": {
       "kind": "global"
     },
     "integration.discogs_artists": {
       "kind": "global"
     },
-    "integration.discogs_master_years": {
+    "integration.discogs_family_people": {
+      "kind": "global"
+    },
+    "integration.discogs_family_people_fill": {
       "kind": "global"
     },
     "integration.discogs_masters": {
@@ -205,7 +211,13 @@
     "integration.musicbrainz_artist_tags": {
       "kind": "global"
     },
+    "integration.musicbrainz_artist_relationships": {
+      "kind": "global"
+    },
     "integration.musicbrainz_artists": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_family_artists": {
       "kind": "global"
     },
     "integration.musicbrainz_genre_aliases": {
@@ -220,18 +232,6 @@
     "integration.musicbrainz_recording_covers": {
       "kind": "global"
     },
-    "integration.musicbrainz_recording_relations": {
-      "kind": "global"
-    },
-    "integration.musicbrainz_recording_releases": {
-      "kind": "global"
-    },
-    "integration.musicbrainz_recording_works": {
-      "kind": "global"
-    },
-    "integration.musicbrainz_recordings": {
-      "kind": "global"
-    },
     "integration.musicbrainz_release_group_editions": {
       "kind": "global"
     },
@@ -244,10 +244,10 @@
     "integration.musicbrainz_release_groups": {
       "kind": "global"
     },
-    "integration.musicbrainz_release_recording_reads": {
+    "integration.musicbrainz_release_performer_reads": {
       "kind": "global"
     },
-    "integration.musicbrainz_release_recordings": {
+    "integration.musicbrainz_release_performers": {
       "kind": "global"
     },
     "integration.musicbrainz_release_series": {
@@ -271,16 +271,7 @@
     "integration.musicbrainz_tag_words": {
       "kind": "global"
     },
-    "integration.musicbrainz_work_credits": {
-      "kind": "global"
-    },
     "integration.musicbrainz_work_originals": {
-      "kind": "global"
-    },
-    "integration.musicbrainz_work_relations": {
-      "kind": "global"
-    },
-    "integration.musicbrainz_works": {
       "kind": "global"
     },
     "integration.pending_scrobbles": {
@@ -347,6 +338,20 @@
       ],
       "account": "account_id"
     },
+    "library.album_member_presence": {
+      "owner": [
+        [
+          "album_key",
+          "album_key"
+        ]
+      ]
+    },
+    "library.album_member_presence_fill": {
+      "kind": "aggregate"
+    },
+    "library.album_member_presence_queue": {
+      "kind": "ephemeral"
+    },
     "library.album_regroup_backfill_state": {
       "kind": "aggregate"
     },
@@ -376,6 +381,9 @@
     },
     "library.album_separation_sources": {
       "kind": "global"
+    },
+    "library.artist_family_link_queue": {
+      "kind": "ephemeral"
     },
     "library.change_event_pending": {
       "kind": "ephemeral"
@@ -542,9 +550,6 @@
           "album_key"
         ]
       ]
-    },
-    "library.inferred_recording_works": {
-      "kind": "aggregate"
     },
     "library.libraries": {
       "kind": "global",
@@ -807,50 +812,6 @@
       ],
       "account": "created_by_account_id"
     },
-    "library.local_album_type_choices": {
-      "owner": [
-        [
-          "album_id",
-          "album"
-        ]
-      ],
-      "account": "chosen_by"
-    },
-    "library.local_album_types": {
-      "owner": [
-        [
-          "album_id",
-          "album"
-        ]
-      ]
-    },
-    "library.artist_section_layouts": {
-      "owner": [
-        [
-          "local_artist_id",
-          "artist"
-        ]
-      ],
-      "account": "updated_by"
-    },
-    "library.artist_subsection_albums": {
-      "owner": [
-        [
-          "local_artist_id",
-          "artist"
-        ]
-      ],
-      "account": "assigned_by"
-    },
-    "library.artist_subsections": {
-      "owner": [
-        [
-          "local_artist_id",
-          "artist"
-        ]
-      ],
-      "account": "created_by"
-    },
     "library.local_albums": {
       "owner": [
         [
@@ -1057,14 +1018,6 @@
         ]
       ]
     },
-    "library.local_track_file_songs": {
-      "owner": [
-        [
-          "track_id",
-          "track"
-        ]
-      ]
-    },
     "library.local_track_file_text_correction_writes": {
       "owner": [
         [
@@ -1090,14 +1043,6 @@
         [
           "id",
           "track_file"
-        ]
-      ]
-    },
-    "library.local_track_identities": {
-      "owner": [
-        [
-          "track_id",
-          "track"
         ]
       ]
     },
@@ -1472,12 +1417,6 @@
     "library.tag_edit_intents": {
       "kind": "ephemeral"
     },
-    "library.title_translation_excluded_languages": {
-      "kind": "global"
-    },
-    "library.title_translations": {
-      "kind": "aggregate"
-    },
     "library.track_file_handoffs": {
       "owner": [
         [
@@ -1493,24 +1432,6 @@
           "path"
         ]
       ]
-    },
-    "library.track_identity_albums": {
-      "kind": "ephemeral"
-    },
-    "library.track_identity_backfill": {
-      "kind": "aggregate"
-    },
-    "library.track_identity_marks": {
-      "kind": "ephemeral"
-    },
-    "library.track_identity_tag_requests": {
-      "owner": [
-        [
-          "album_id",
-          "album"
-        ]
-      ],
-      "account": "requested_by_account_id"
     },
     "library.track_references": {
       "owner": [
@@ -1621,6 +1542,123 @@
     },
     "ops.worker_instances": {
       "kind": "ephemeral"
+    },
+    "integration.discogs_master_years": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_recording_relations": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_recording_releases": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_recording_works": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_recordings": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_release_recording_reads": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_release_recordings": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_work_credits": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_work_relations": {
+      "kind": "global"
+    },
+    "integration.musicbrainz_works": {
+      "kind": "global"
+    },
+    "library.inferred_recording_works": {
+      "kind": "aggregate"
+    },
+    "library.local_album_type_choices": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ],
+      "account": "chosen_by"
+    },
+    "library.local_album_types": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ]
+    },
+    "library.artist_section_layouts": {
+      "owner": [
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ],
+      "account": "updated_by"
+    },
+    "library.artist_subsection_albums": {
+      "owner": [
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ],
+      "account": "assigned_by"
+    },
+    "library.artist_subsections": {
+      "owner": [
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ],
+      "account": "created_by"
+    },
+    "library.local_track_file_songs": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ]
+    },
+    "library.local_track_identities": {
+      "owner": [
+        [
+          "track_id",
+          "track"
+        ]
+      ]
+    },
+    "library.title_translation_excluded_languages": {
+      "kind": "global"
+    },
+    "library.title_translations": {
+      "kind": "aggregate"
+    },
+    "library.track_identity_albums": {
+      "kind": "ephemeral"
+    },
+    "library.track_identity_backfill": {
+      "kind": "aggregate"
+    },
+    "library.track_identity_marks": {
+      "kind": "ephemeral"
+    },
+    "library.track_identity_tag_requests": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ]
+      ],
+      "account": "requested_by_account_id"
     },
     "app.ai_settings": {
       "kind": "global"

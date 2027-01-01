@@ -93,6 +93,8 @@
       "js/runtime/discogs-information.js",
       "js/runtime/album-page-link.js",
       "js/runtime/unmatched-album-detail.js",
+      "js/runtime/artist-family-cards.js",
+      "js/runtime/artist-biography.js",
       "js/runtime/musicbrainz-album-info.js",
       "js/runtime/song-info.js",
       "js/runtime/musicbrainz-corrections.js",
@@ -718,6 +720,7 @@
     "js/runtime/view-state-helpers.js": {
       "requires": [
         "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-display-preference-helpers.js",
         "js/runtime/gallery-main-state.js",
         "js/runtime/session-csrf-fetch.js"
       ],
@@ -1004,6 +1007,8 @@
       "requires": [
         "js/button-component.js",
         "js/runtime/album-artbox.js",
+        "js/runtime/artist-biography.js",
+        "js/runtime/artist-family-cards.js",
         "js/runtime/bootstrap-gallery-event-handlers.js",
         "js/runtime/browser-navigation-helpers.js",
         "js/runtime/browser-scheduling-helpers.js",
@@ -1109,6 +1114,7 @@
     },
     "js/runtime/gallery-display-preference-helpers.js": {
       "requires": [
+        "js/runtime/browser-storage-helpers.js",
         "js/runtime/client-preferences-helpers.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/gallery-main-state.js",
@@ -1801,6 +1807,24 @@
         "js/runtime/problematic-detail-builders.js",
         "js/runtime/utility-list-builders.js",
         "js/runtime/utility-loaders-and-cover-lookup.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/artist-family-cards.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/alert-components.js",
+        "js/runtime/core-state-and-helpers.js",
+        "js/runtime/gallery-main-components.js",
+        "js/runtime/utility-list-builders.js"
+      ],
+      "hostReads": []
+    },
+    "js/runtime/artist-biography.js": {
+      "requires": [
+        "js/button-component.js",
+        "js/runtime/markup-format-helpers.js",
+        "js/runtime/session-csrf-fetch.js"
       ],
       "hostReads": []
     },

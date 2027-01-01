@@ -629,6 +629,13 @@ WHITESPACE_FAMILY_FIXTURES = {
     "Signal  Family Lead": ("Double Space Signal", 2011),
     "Signal Family Relative": ("Relative Signal", 2012),
 }
+# The families the library's owner linked by hand.
+LINKED_ARTIST_FAMILIES = (
+    (*NEAL_MORSE_FAMILY_ARTISTS, *MORSE_ALIAS_FIXTURES, TRANSATLANTIC_ARTIST),
+    FLOWER_KINGS_FAMILY_ARTISTS,
+    tuple(WHITESPACE_FAMILY_FIXTURES),
+    CONTROL_FAMILY_MEMBERS,
+)
 SNOW_WHITE_RAW_ARTIST = (
     "Frank Churchill / Leigh Harline / Larry Morey / Frank Churchill / Larry Morey"
 )
@@ -676,6 +683,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from music_app.services.metadata import FILE_METADATA_SCHEMA_VERSION  # noqa: E402
+from tests.e2e.support.artistFamilyLinks import link_artist_families  # noqa: E402
 from tests.e2e.support.isolatedPostgres import (  # noqa: E402
     ISOLATED_APP_SESSION_PREFIX,
     IsolatedDatabaseOwnershipLock,
@@ -3308,6 +3316,7 @@ def persist_fixture_inventory(
     persist_sparse_album_display_year_contract(setup_database_url)
     persist_tag_split_legacy_album_key_contract(setup_database_url)
     persist_fixture_artist_family_compilation_contract(setup_database_url)
+    link_artist_families(setup_database_url, LINKED_ARTIST_FAMILIES)
     persist_fixture_album_rating_contract(setup_database_url)
     persist_duplicate_artist_header_contract(setup_database_url)
     persist_legacy_ignored_album_contract(setup_database_url)

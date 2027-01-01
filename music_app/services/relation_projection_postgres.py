@@ -14,9 +14,6 @@ from time import perf_counter, sleep
 from typing import Any
 
 from music_app.services import foreground_requests
-from music_app.services.artist_family_postgres import (
-    replace_artist_family_projection_in_transaction,
-)
 from music_app.services.library_inventory_postgres import local_inventory_identity_key
 from music_app.services.relation_projection_builder import (
     COMPATIBILITY_SEMANTICS_SQL,
@@ -43,7 +40,7 @@ _COOPERATIVE_YIELD_INTERVAL = 256
 _BACKGROUND_COOPERATIVE_SLEEP_SECONDS = 0.002
 # Whole-projection staleness that no journal replay can repair: the published readiness is gone or came from an
 # older builder. Start-up rebuilds it once in the background, with progress; meanwhile requests serve the stored rows
-# for grouping but no family (FTC-GALLERY-STARTUP-005Q).
+# (FTC-GALLERY-STARTUP-005Q).
 UNPUBLISHED_PROJECTION_REASONS = frozenset({"missing_readiness_metadata", "builder_version_changed"})
 # Reading, fingerprinting, building and publishing the whole library's relations.
 FULL_BUILD_STEPS = 4
@@ -116,13 +113,10 @@ def relation_projection_structure_complete(relation_views: object) -> bool:
     required_mappings = (
         "alias_to_canonical",
         "canonical_to_aliases",
-        "family_to_artists",
-        "folder_related",
     )
     required_lists = (
         "artists",
         "artists_sidebar",
-        "sidebar_families",
     )
     return all(isinstance(relation_views.get(key), Mapping) for key in required_mappings) and all(
         isinstance(relation_views.get(key), list) for key in required_lists
@@ -131,22 +125,6 @@ def relation_projection_structure_complete(relation_views: object) -> bool:
 
 class TargetedRelationPatchUnsupported(RuntimeError):
     pass
-
-
-def _relation_value_contains_artist(value: object, artist_keys: set[str]) -> bool:
-    if isinstance(value, str):
-        return value.strip().casefold() in artist_keys
-    if isinstance(value, Mapping):
-        return any(
-            _relation_value_contains_artist(item, artist_keys)
-            for pair in value.items()
-            for item in pair
-        )
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return any(
-            _relation_value_contains_artist(item, artist_keys) for item in value
-        )
-    return False
 
 
 def _affected_alias_groups_are_trivial(
@@ -181,31 +159,6 @@ def _affected_alias_groups_are_trivial(
     return True
 
 
-def _mapping_values_contain_artist(value: object, artist_keys: set[str]) -> bool:
-    return isinstance(value, Mapping) and any(
-        _relation_value_contains_artist(item, artist_keys) for item in value.values()
-    )
-
-
-def _affected_folder_relations_are_empty(
-    folder_related: object,
-    artist_keys: set[str],
-) -> bool:
-    if not isinstance(folder_related, Mapping):
-        return False
-    for artist, related in folder_related.items():
-        artist_key = str(artist or "").strip().casefold()
-        related_values = related if isinstance(related, (list, tuple, set, frozenset)) else []
-        if artist_key in artist_keys and any(related_values):
-            return False
-        if artist_key not in artist_keys and _relation_value_contains_artist(
-            related_values,
-            artist_keys,
-        ):
-            return False
-    return True
-
-
 def patch_structural_relation_views(
     relation_views: Mapping[str, object],
     *,
@@ -230,28 +183,6 @@ def patch_structural_relation_views(
         raise TargetedRelationPatchUnsupported(
             "Affected artist participates in a nontrivial alias group."
         )
-    if _mapping_values_contain_artist(
-        relation_views.get("family_to_artists"),
-        affected_names,
-    ):
-        raise TargetedRelationPatchUnsupported(
-            "Affected artist participates in family_to_artists."
-        )
-    if not _affected_folder_relations_are_empty(
-        relation_views.get("folder_related"),
-        affected_names,
-    ):
-        raise TargetedRelationPatchUnsupported(
-            "Affected artist participates in folder_related."
-        )
-    if _relation_value_contains_artist(
-        relation_views.get("sidebar_families"),
-        affected_names,
-    ):
-        raise TargetedRelationPatchUnsupported(
-            "Affected artist participates in sidebar_families."
-        )
-
     referenced_names = {
         str(row.get(field) or "").strip()
         for row in affected_rows
@@ -338,11 +269,6 @@ def patch_structural_relation_views(
         patched_sidebar,
         key=lambda entry: str(entry["artist"]).casefold(),
     )
-    patched_folder_related = {
-        str(artist): set(related)
-        for artist, related in relation_views.get("folder_related", {}).items()
-        if str(artist or "").strip().casefold() not in affected_names
-    }
     patched_alias_to_canonical = {
         str(alias): str(canonical)
         for alias, canonical in relation_views.get("alias_to_canonical", {}).items()
@@ -370,10 +296,8 @@ def patch_structural_relation_views(
         )
         patched_alias_to_canonical[display_name] = display_name
         patched_canonical_to_aliases[display_name] = [display_name]
-        patched_folder_related[display_name] = set()
     patched["alias_to_canonical"] = patched_alias_to_canonical
     patched["canonical_to_aliases"] = patched_canonical_to_aliases
-    patched["folder_related"] = patched_folder_related
     return patched
 
 
@@ -457,6 +381,8 @@ def relation_source_fingerprint(
     *,
     cooperate: Callable[[], None] | None = None,
 ) -> str:
+    # The compilation flag, the credit kinds and the root path fed the folder family, which is gone. They stay in
+    # the fingerprint: without them every library's fingerprint changes and its relations are built again.
     # By album, the fact's first field: one sort of every fact can't be interrupted, and requests waited for it.
     facts: dict[int, set[tuple]] = defaultdict(set)
     for row_index, row in enumerate(rows):
@@ -701,7 +627,6 @@ def _ensure_relation_projection_ready(
                 "source_load": 0.0,
                 "fingerprint": 0.0,
                 "pure_build": 0.0,
-                "family_link_replacement": 0.0,
                 "search_projection_replacement": 0.0,
                 "snapshot_publication": 0.0,
             }
@@ -858,15 +783,6 @@ def _ensure_relation_projection_ready(
                             next_scan_cache["relations_last_built"] = relations_last_built
                             next_scan_cache[RELATION_PROJECTION_METADATA_KEY] = metadata
                             phase_started_at = perf_counter()
-                            replace_artist_family_projection_in_transaction(
-                                connection,
-                                relation_views,
-                                relations_last_built=relations_last_built,
-                            )
-                            phase_timings_ms["family_link_replacement"] = (
-                                perf_counter() - phase_started_at
-                            ) * 1000
-                            phase_started_at = perf_counter()
                             replace_artist_search_projection_in_transaction(
                                 connection,
                                 relation_views,
@@ -925,7 +841,7 @@ def _ensure_relation_projection_ready(
             "Relation projection startup readiness ready=true rebuilt=true "
             "reason=%s builder_version=%s source_row_count=%d duration_ms=%.2f "
             "source_load=%.2f fingerprint=%.2f pure_build=%.2f "
-            "family_link_replacement=%.2f search_projection_replacement=%.2f "
+            "search_projection_replacement=%.2f "
             "snapshot_publication=%.2f",
             reason,
             RELATION_PROJECTION_BUILDER_VERSION,
@@ -934,7 +850,6 @@ def _ensure_relation_projection_ready(
             phase_timings_ms["source_load"],
             phase_timings_ms["fingerprint"],
             phase_timings_ms["pure_build"],
-            phase_timings_ms["family_link_replacement"],
             phase_timings_ms["search_projection_replacement"],
             phase_timings_ms["snapshot_publication"],
         )

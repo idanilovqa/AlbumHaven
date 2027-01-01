@@ -1605,6 +1605,16 @@ def _empty_owned_tables_to_baseline(connection: Any, baseline: _VerifiedBaseline
         """,
         ([schema for schema, _ in sorted(tables)], [table for _, table in sorted(tables)]),
     )
+    # An autovacuum worker that chose a table by the last test's counters can still analyze it while it is emptied,
+    # after its statistics were compared above. From here on the counters give it no reason to; the lock waits for one
+    # that is still at work. The column statistics count too: TRUNCATE takes back the row count, never those.
+    connection.execute(
+        sql.SQL("lock table {} in share update exclusive mode").format(
+            sql.SQL(", ").join(sql.Identifier(*table) for table in sorted(tables))
+        )
+    )
+    if any(row["statistics"] != baseline.statistics.get(table) for table, row in _owned_tables(connection).items()):
+        return "planner statistics (autovacuum)"
     return None
 
 

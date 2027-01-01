@@ -1751,7 +1751,7 @@ def _relations_ready_fields(canonical_artist_total: int) -> dict[str, object]:
     return {
         "relations_total": canonical_artist_total,
         "relations_processed": canonical_artist_total,
-        "relations_phase": "Artist Family ready",
+        "relations_phase": "Artist names ready",
         "relations_source": "local",
         "relations_in_progress": False,
     }

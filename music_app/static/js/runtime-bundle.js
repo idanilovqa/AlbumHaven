@@ -2792,6 +2792,11 @@ function buildApiUrl(view, options = {}) {
   if (galleryScope) params.set('gallery_scope', galleryScope);
   const galleryDisplayMode = normalizeGalleryDisplayMode(view.gallery_display_mode);
   if (galleryDisplayMode !== 'cards') params.set('gallery_display', galleryDisplayMode);
+
+  if (view.selected_artist && !resolveViewSeries(view)
+      && typeof getFamilyAllAlbumsPreference === 'function' && getFamilyAllAlbumsPreference()) {
+    params.set('family_albums', 'all');
+  }
   const selectedArtistFamilyDisplayMode = resolveSelectedArtistFamilyDisplayMode(view);
   if (view.selected_artist && selectedArtistFamilyDisplayMode !== 'grouped') {
     params.set('family_display', selectedArtistFamilyDisplayMode);
@@ -3193,6 +3198,7 @@ const BROWSER_STORAGE_REGISTRY = Object.freeze([
     bound: { limit: 'COMBINE_SIMILAR_ARTISTS_LIMIT', file: 'runtime/client-preferences-helpers.js' },
   },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.albumOpenMode.v1', bound: 'one-value' },
+  { class: 'preference', area: 'localStorage', name: 'albumhaven.familyAllAlbums.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.compactPlayer.mode.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playerAppearance.v1', bound: 'one-value' },
   { class: 'preference', area: 'localStorage', name: 'albumhaven.playbackSampleRate.v1', bound: 'one-value' },
@@ -4150,7 +4156,7 @@ function buildLoaderStatusLines(data, options = {}) {
   }
   if (data.relations_in_progress && String(data.scan_phase || '').trim().toLowerCase() !== 'finalizing') {
     lines.push({
-      title: data.relations_phase || 'Building artist families',
+      title: data.relations_phase || 'Building artist names',
       detail: data.relations_source === 'setup'
         ? `${data.relations_phase} · ${relationsProgressDetail(data)}`
         : `${relationsProgressDetail(data)} (${data.relations_source || 'local'})`,
@@ -4178,6 +4184,22 @@ function buildLoaderStatusLines(data, options = {}) {
     lines.push({
       title: 'Recording cover file identities',
       detail: `${count(data.cover_identity_checked)} of ${count(data.cover_identity_total)}`,
+    });
+  }
+
+  if (data.album_lineup_fill_in_progress) {
+    const count = (value) => Number(value || 0).toLocaleString('en-US');
+    lines.push({
+      title: 'Working out album lineups',
+      detail: `${count(data.album_lineup_fill_checked)} of ${count(data.album_lineup_fill_total)} albums`,
+    });
+  }
+
+  if (data.family_discogs_fill_in_progress) {
+    const count = (value) => Number(value || 0).toLocaleString('en-US');
+    lines.push({
+      title: 'Finding members\' other bands on Discogs',
+      detail: `${count(data.family_discogs_fill_checked)} of ${count(data.family_discogs_fill_total)} people`,
     });
   }
   if (data.covers_in_progress || (!data.scan_in_progress && data.covers_phase === 'finished')) {
@@ -7399,9 +7421,21 @@ function buildFilterPillHtml(config = {}) {
     .map(([name, value]) => ` data-${name}="${escapeHtml(value)}"`)
     .join('');
   const artwork = String(config.artworkHtml || '');
+
+
+  const hoverLabel = config.clipText ? ' data-hover-label' : '';
+  const detail = (config.detail || []).filter(Boolean)
+    .map((line) => `<span class="${partClass('detail')}"${hoverLabel}>${escapeHtml(line)}</span>`).join('');
+  const labelHtml = `<span class="${partClass('label')}"${hoverLabel}>${escapeHtml(label)}</span>`;
+  const text = detail ? `<span class="${partClass('text')}">${labelHtml}${detail}</span>` : labelHtml;
+  const classes = `ui-filter-pill${config.static ? ' ui-filter-pill--static' : ''}${detail ? ' ui-filter-pill--detailed' : ''}${config.clipText ? ' ui-filter-pill--clipped' : ''}${config.className ? ` ${escapeHtml(config.className)}` : ''}`;
+
+  if (config.static) {
+    return `<div class="${classes}"${config.clipText ? '' : ` title="${escapeHtml(config.title || label)}"`}${dataAttributes}>${text}${String(config.trailingHtml || '')}</div>`;
+  }
   const count = config.count === undefined || config.count === null
     ? '' : `<span class="${partClass('count')}">${escapeHtml(config.count)}</span>`;
-  return `<button class="ui-filter-pill${config.className ? ` ${escapeHtml(config.className)}` : ''}${selected ? ' is-active' : ''}${config.modifierClassName ? ` ${escapeHtml(config.modifierClassName)}` : ''}" type="button" title="${escapeHtml(config.title || label)}" aria-label="${escapeHtml(config.ariaLabel || label)}" aria-pressed="${selected ? 'true' : 'false'}"${dataAttributes}${config.draggable === false ? ' draggable="false"' : ''}><span class="${partClass('marker')}" aria-hidden="true"></span>${artwork ? `<span class="${partClass('artwork')}" aria-hidden="true">${artwork}</span>` : ''}<span class="${partClass('label')}">${escapeHtml(label)}</span>${count}</button>`;
+  return `<button class="${classes}${selected ? ' is-active' : ''}${config.modifierClassName ? ` ${escapeHtml(config.modifierClassName)}` : ''}" type="button"${config.clipText ? '' : ` title="${escapeHtml(config.title || label)}"`} aria-label="${escapeHtml(config.ariaLabel || label)}" aria-pressed="${selected ? 'true' : 'false'}"${dataAttributes}${config.draggable === false ? ' draggable="false"' : ''}><span class="${partClass('marker')}" aria-hidden="true"></span>${artwork ? `<span class="${partClass('artwork')}" aria-hidden="true">${artwork}</span>` : ''}${text}${count}</button>`;
 }
 
 function buildGalleryBarContentsHtml(config = {}) {
@@ -7488,7 +7522,12 @@ function buildArtistFamilyPanelHtml(config = {}) {
     label: 'Combine similar artists',
     checked: Boolean(config.combineSimilarArtists),
   }).replace('<button ', '<button data-toggle-combine-similar-artists="1" ');
-  return `<aside class="artist-family-panel" data-artist-family-panel aria-label="${escapeHtml(config.title || 'Artist Family')}" aria-hidden="true" hidden><header><div class="artist-family-panel__heading"><div class="artist-family-panel__title-row"><h2 data-gallery-family-panel-title title="${escapeHtml(config.title || 'Artist Family')}">${escapeHtml(config.title || 'Artist Family')}</h2><span aria-hidden="true">•</span><span data-gallery-family-panel-total>${escapeHtml(config.albumTotal || '')}</span></div><p>Select or unselect an artist to update Gallery.</p></div></header><div class="artist-family-panel__combine-row">${combineSwitch}</div><div class="artist-family-panel__body gallery-scrollbar">${String(config.bodyHtml || '')}</div></aside>`;
+  const allAlbumsSwitch = buildGallerySwitchHtml({
+    id: 'artist-family-all-albums',
+    label: 'All albums',
+    checked: Boolean(config.allAlbums),
+  }).replace('<button ', '<button data-toggle-family-all-albums="1" ');
+  return `<aside class="artist-family-panel" data-artist-family-panel aria-label="${escapeHtml(config.title || 'Artist Family')}" aria-hidden="true" hidden><header><div class="artist-family-panel__heading"><div class="artist-family-panel__title-row"><h2 data-gallery-family-panel-title title="${escapeHtml(config.title || 'Artist Family')}">${escapeHtml(config.title || 'Artist Family')}</h2><span aria-hidden="true">•</span><span data-gallery-family-panel-total>${escapeHtml(config.albumTotal || '')}</span></div><p>Select or unselect an artist to update Gallery.</p></div></header><div class="artist-family-panel__combine-row">${combineSwitch}${allAlbumsSwitch}</div><div class="artist-family-panel__body gallery-scrollbar">${String(config.bodyHtml || '')}</div></aside>`;
 }
 
 function buildGalleryEmptySelectionHtml(message = 'Select at least one artist in Artist Family.') {
@@ -8018,16 +8057,12 @@ function buildGallerySourceHydrationView({ currentView = {}, hydrationCategories
 }
 
 
-const GALLERY_TRIAL_ARTIST_BIOGRAPHIES = Object.freeze({
-  'Neal Morse': "Neal Morse is an American singer, songwriter and multi-instrumentalist whose work spans progressive rock and Christian music. Raised in California, he began learning piano as a child and later took up guitar. He formed Spock's Beard with his brother Alan in 1992; their debut album, The Light, appeared in 1995.\n\nIn 1999, Morse joined Mike Portnoy, Roine Stolt and Pete Trewavas to form Transatlantic. After leaving Spock's Beard in 2002, he developed a solo career centred on ambitious concept albums, including Testimony, which explored his religious conversion.\n\nHis collaborations also include Flying Colors and the Neal Morse Band. Alongside lengthy progressive compositions, his recordings range from singer-songwriter material to cover albums and musical retellings of biblical stories. His Morsefest concerts bring musicians and listeners together for performances of complete albums and other substantial works.",
-});
-
-function resolveGalleryArtistInfo(group = {}, artist = '') {
+function resolveGalleryArtistInfo(group = {}, artist = '', biography = '') {
   const artistName = String(artist || '').trim() || 'This artist';
   const albumCount = Array.isArray(group.albums) ? group.albums.length : 0;
-  const providedSummary = typeof group.artist_summary === 'string'
+  const providedSummary = biography ? biography : typeof group.artist_summary === 'string'
     ? group.artist_summary.trim()
-    : (typeof group.summary === 'string' ? group.summary.trim() : '') || GALLERY_TRIAL_ARTIST_BIOGRAPHIES[artistName] || '';
+    : (typeof group.summary === 'string' ? group.summary.trim() : '');
   const rawImageUrl = String(group.artist_image_url || group.image_url || GALLERY_TRIAL_ARTIST_IMAGES[artistName] || '').trim();
   const rawWikipediaUrl = String(group.wikipedia_url || '').trim();
   const imageUrl = (/^\/(?!\/)/.test(rawImageUrl) || /^https:\/\//i.test(rawImageUrl)) ? rawImageUrl : '';
@@ -12740,7 +12775,9 @@ function getGalleryFamilyPanelGroups() {
   const candidates = baseGroups.length ? [...baseGroups, ...getGalleryMainGroups()] : [...cachedGroups, ...getGalleryMainGroups()];
   const fallbackArtists = getGalleryMainGroups().map((group) => galleryMainGroupArtist(group)).filter(Boolean);
   const familyArtists = relatedArtists.length ? relatedArtists : fallbackArtists;
-  const names = [primaryArtist, ...familyArtists.filter((artist) => artist !== primaryArtist)];
+
+  const person = typeof galleryArtistFamily === 'function' && galleryArtistFamily()?.person === true;
+  const names = [...(person ? [] : [primaryArtist]), ...familyArtists.filter((artist) => artist !== primaryArtist)];
   const resolvedGroups = names.map((artist) => {
     const exactGroup = candidates.reduce((best, group) => {
       if (galleryMainGroupArtist(group) !== artist || !(group.albums?.length > 0)) return best;
@@ -13185,6 +13222,10 @@ function updateGalleryMainControls() {
     if (button.getAttribute('aria-checked') !== ariaChecked) button.setAttribute('aria-checked', ariaChecked);
     button.disabled = !preferenceArtist;
   });
+  document.querySelectorAll('[data-toggle-family-all-albums="1"]').forEach((button) => {
+    const ariaChecked = typeof getFamilyAllAlbumsPreference === 'function' && getFamilyAllAlbumsPreference() ? 'true' : 'false';
+    if (button.getAttribute('aria-checked') !== ariaChecked) button.setAttribute('aria-checked', ariaChecked);
+  });
   document.querySelectorAll('[data-open-non-album-tracks]').forEach((button) => {
 
     const libraryWide = button.dataset.libraryWide === '1';
@@ -13320,6 +13361,7 @@ function buildGalleryFamilyPanelBody() {
       selected: active,
       className: 'artist-family-panel__artist',
       modifierClassName: primary ? 'is-primary' : '',
+      clipText: true,
       partClasses: {
         marker: 'artist-family-panel__marker',
         artwork: 'artist-family-panel__artwork',
@@ -13329,8 +13371,9 @@ function buildGalleryFamilyPanelBody() {
       artworkHtml: artwork,
       draggable: false,
       dataAttributes: { 'gallery-family-artist': artist },
+      ...(primary ? {} : galleryFamilyPillConfig(artist)),
     })}`;
-  }).join('');
+  }).join('') + buildGalleryFamilyOtherCardsHtml();
 }
 
 function renderGalleryFamilyPanelBody(panelBody, html) {
@@ -13692,6 +13735,7 @@ function updateGalleryFamilyPanelChrome(primaryArtist) {
     const panelSignature = JSON.stringify({
       filters: ensureGalleryMainState(),
       groups: getGalleryFamilyPanelGroups().map((group) => [group.artist_display || group.artist, group.albums?.length || 0]),
+      family: galleryArtistFamilySignature(),
     });
     if (panelBody.dataset.galleryRenderSignature !== panelSignature) {
       renderGalleryFamilyPanelBody(panelBody, buildGalleryFamilyPanelBody());
@@ -13863,7 +13907,8 @@ function renderGalleryArtistInfo(anchor) {
   const overlay = document.querySelector('[data-artist-info-overlay]');
   if (!overlay) return null;
   if (group.series) return renderGallerySeriesInfo(overlay, group.series);
-  const { summary, imageUrl, wikipediaUrl, isLongBiography } = resolveGalleryArtistInfo(group, artist);
+  const { summary, imageUrl, isLongBiography } = resolveGalleryArtistInfo(group, artist, storedArtistBiography(artist)?.text);
+  const biographySource = buildArtistBiographySourceHtml(artist);
   overlay.setAttribute('aria-label', `Information about ${artist}`);
 
   const fullPage = `<button type="button" class="artist-info-overlay__full-page" aria-disabled="true" disabled title="Artist pages are not available yet">${GALLERY_ARTIST_FULL_PAGE_LABEL}</button>`;
@@ -13873,7 +13918,7 @@ function renderGalleryArtistInfo(anchor) {
   const displayName = galleryArtistDisplayName(artist, group.artist_musicbrainz);
   const identities = buildGalleryArtistIdentitiesHtml(group.artist_musicbrainz);
   const closeAction = ButtonComponent.renderActionButton({ icon: 'close', ariaLabel: 'Close artist information', presentation: 'bare', className: 'mobile-artist-info-close', attributes: { 'data-close-mobile-artist-info': '' } });
-  overlay.innerHTML = `${closeAction}<header>${imageUrl ? `<img class="artist-info-overlay__image" src="${escapeHtml(imageUrl)}" alt="" width="176" height="176" decoding="async" fetchpriority="high">` : '<div class="artist-info-overlay__image artist-info-overlay__image--empty" aria-hidden="true">♪</div>'}<div><span>Artist</span><h2>${escapeHtml(displayName)}</h2>${metadata ? `<div class="artist-info-overlay__metadata">${metadata}</div>` : ''}</div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-artist-info-summary${isLongBiography ? ' data-artist-info-long' : ''}>${escapeHtml(summary)} ${fullPage}</p>${links ? `<div class="artist-info-overlay__links">${links}</div>` : ''}${identities}${artist === 'Neal Morse' ? '<p class="artist-info-overlay__source">Biography adapted from Wikipedia.</p>' : ''}</div>`;
+  overlay.innerHTML = `${closeAction}<header>${imageUrl ? `<img class="artist-info-overlay__image" src="${escapeHtml(imageUrl)}" alt="" width="176" height="176" decoding="async" fetchpriority="high">` : '<div class="artist-info-overlay__image artist-info-overlay__image--empty" aria-hidden="true">♪</div>'}<div><span>Artist</span><h2>${escapeHtml(displayName)}</h2>${metadata ? `<div class="artist-info-overlay__metadata">${metadata}</div>` : ''}</div></header><div class="artist-info-overlay__body gallery-scrollbar"><p data-artist-info-summary${isLongBiography ? ' data-artist-info-long' : ''}>${escapeHtml(summary)} ${fullPage}</p>${biographySource}${links ? `<div class="artist-info-overlay__links">${links}</div>` : ''}${identities}</div>`;
 
   const summaryElement = overlay.querySelector('[data-artist-info-long]');
   if (summaryElement && summaryElement.scrollHeight <= summaryElement.clientHeight + 1) summaryElement.removeAttribute('data-artist-info-long');
@@ -13950,7 +13995,14 @@ function restoreOpenGalleryArtistInfo(captured) {
 function openGalleryArtistInfo(anchor) {
   const artist = String(anchor.dataset.artist || '').trim();
   const overlay = renderGalleryArtistInfo(anchor);
-  if (overlay) openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left');
+  if (!overlay || !openGalleryMainSurface(`artist:${artist}`, anchor, overlay, 'left')) return;
+  const group = findGalleryMainGroup(artist) || {};
+
+  if (group.series || group.artist_musicbrainz?.identities || group.artist_musicbrainz?.collaboration) return;
+  const refresh = (found) => {
+    if (found && galleryMainSurfaceController.current()?.key === `artist:${artist}`) refreshOpenGalleryArtistInfo();
+  };
+  if (typeof loadArtistBiography === 'function') void loadArtistBiography(artist).then(refresh);
 }
 
 
@@ -22004,6 +22056,17 @@ function setCombineSimilarArtistsPreference(artist, enabled) {
     key,
   ];
   persistCombineSimilarArtistsPreferences();
+}
+
+
+const FAMILY_ALL_ALBUMS_STORAGE_KEY = 'albumhaven.familyAllAlbums.v1';
+
+function getFamilyAllAlbumsPreference() {
+  return getLocalStorageItem(FAMILY_ALL_ALBUMS_STORAGE_KEY, 'false') === 'true';
+}
+
+function setFamilyAllAlbumsPreference(enabled) {
+  setLocalStorageItem(FAMILY_ALL_ALBUMS_STORAGE_KEY, enabled ? 'true' : 'false');
 }
 
 function escapeGalleryPreferenceRegex(value) {
@@ -32255,6 +32318,17 @@ function getProblematicAlbumNavigationOptions(album, selected) {
       attributes: { 'data-problematic-album-key': album.key },
     };
   }
+  if (album?.entity_kind === 'musicbrainz_relationship') {
+    const bandName = String(album.name || '').trim() || 'Unknown band';
+    const artworkLabel = `Artist ${bandName}`;
+    return {
+      variant: 'wide', action: true, key: album.key, selected, label: bandName,
+      subtitle: `${String(album.album_artist || '').trim() || 'Unknown artist'} · ${String(album.problem_reasons?.[0] || '')}`,
+      artworkHtml: buildAlbumArtboxHtml({ state: 'missing', label: artworkLabel }), artworkLabel,
+      count: null, countHidden: true,
+      attributes: { 'data-problematic-album-key': album.key },
+    };
+  }
   if (album?.entity_kind === 'cue_sheet') {
     const sheetName = String(album.name || '').trim() || 'CUE sheet';
     const artworkLabel = `CUE sheet ${sheetName}`;
@@ -40480,12 +40554,6 @@ function synchronizeCurrentViewAlbumIndex() {
 
 const UPDATED_ALBUMS_COMMIT_OPTIONS = Object.freeze({ trackSidebarReveal: false, overlayPendingTagEdits: false });
 
-
-function countOwnAlbums(groups) {
-  return (groups || []).flatMap((group) => group?.albums || [])
-    .filter((album) => album && album.artist_relationship !== 'featured').length;
-}
-
 function trackCreditsArtist(track, artist) {
 
   return String(track?.artist || '').trim().toLocaleLowerCase() === String(artist || '').trim().toLocaleLowerCase();
@@ -40500,11 +40568,6 @@ function albumStillCreditsArtist(album, artist, tagEdits) {
 
 function countGroupAlbums(groups) {
   return (groups || []).reduce((sum, group) => sum + (group?.albums || []).length, 0);
-}
-
-function albumCreditsArtistThroughout(album, artist) {
-  const tracks = Array.isArray(album?.tracks) ? album.tracks : [];
-  return tracks.length > 0 && tracks.every((track) => trackCreditsArtist(track, artist));
 }
 
 
@@ -40674,17 +40737,13 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
 
     const featuredFromFamily = takeAlbumsCreditingArtist(allFamilyGroups, selectedArtist);
 
-    const lostOwnAlbums = hasMountedRoleGroups && featuredFromFamily.length > 0
-      && countOwnAlbums(state.view.primary_artist_groups) > 0 && countOwnAlbums(primaryGroups) === 0;
-    if (lostOwnAlbums) {
-      if (featuredFromFamily.some((album) => albumCreditsArtistThroughout(album, selectedArtist))) {
-
-        return candidates;
-      }
-
-
-      allFamilyGroups.length = 0;
-    }
+    const familyArtistKeys = new Set([
+      ...(Array.isArray(state.view.related_artists) ? state.view.related_artists : []),
+      ...((hasMountedRoleGroups ? state.view.family_artist_groups : state.view.artist_groups) || [])
+        .map((group) => group.artist),
+    ].map((artist) => String(artist || '').trim().toLocaleLowerCase()));
+    const isFamilyArtist = (artist) => familyArtistKeys.has(String(artist || '').trim().toLocaleLowerCase());
+    allFamilyGroups.splice(0, allFamilyGroups.length, ...allFamilyGroups.filter((group) => isFamilyArtist(group.artist)));
     if (featuredFromFamily.length) {
       const featured = featuredFromFamily.map((album) => ({ ...album, artist_relationship: 'featured' }));
       const own = primaryGroups.find((group) => String(group?.artist || '') === selectedArtist);
@@ -40706,14 +40765,14 @@ function applyUpdatedAlbumsToCurrentView(updatedAlbums, options = {}) {
     const nextFamilyArtists = [
       ...allFamilyGroups.map((group) => String(group.artist || '').trim()),
       ...featuredFromFamily.map((album) => String(album?.album_artist || '').trim()),
-    ].filter((artist) => artist && artist !== selectedArtist);
+    ].filter((artist) => artist !== selectedArtist && isFamilyArtist(artist));
 
     const emptiedFamilyArtists = new Set(
       ((hasMountedRoleGroups ? state.view.family_artist_groups : state.view.artist_groups) || [])
         .map((group) => String(group.artist || '').trim())
         .filter((artist) => artist && artist !== selectedArtist && !nextFamilyArtists.includes(artist)),
     );
-    const allFamilyArtists = lostOwnAlbums ? [] : Array.from(new Set([
+    const allFamilyArtists = Array.from(new Set([
       ...(Array.isArray(state.view.related_artists) ? state.view.related_artists : [])
         .filter((artist) => !emptiedFamilyArtists.has(String(artist || '').trim())),
       ...nextFamilyArtists,
@@ -41458,6 +41517,7 @@ async function watchSaveTask(taskId, context = {}) {
           return !listed.length || listed.length === savedAlbumsShown.length;
         };
         let modalUpdatedAlbums = finalizedAlbums;
+        let modalAlbumsOnPage = false;
         let viewRefreshed = destinationViewReconciled;
         let viewReconciledLocally = false;
         const currentViewContainsAffectedAlbum = () => {
@@ -41588,6 +41648,7 @@ async function watchSaveTask(taskId, context = {}) {
               }
               if (viewRefreshed && originalAlbum && !modalUpdatedAlbums.length) {
                 modalUpdatedAlbums = collectVisibleAlbumsUnique();
+                modalAlbumsOnPage = true;
               }
             } catch (refreshError) {
               console.warn('[AlbumHaven][SaveTask] Saved tags, but failed to refresh the view.', refreshError);
@@ -41665,6 +41726,7 @@ async function watchSaveTask(taskId, context = {}) {
             originalAlbum,
             modalUpdatedAlbums,
             {
+              albumsOnPage: modalAlbumsOnPage,
               patchVisibleState: !viewRefreshed,
               preserveHydratedModalAfterCanonicalSave: (
                 viewRefreshed
@@ -41713,6 +41775,7 @@ async function watchSaveTask(taskId, context = {}) {
                     originalAlbum,
                     modalUpdatedAlbums,
                     {
+                      albumsOnPage: true,
                       patchVisibleState: !viewRefreshed,
                       preserveHydratedModalAfterCanonicalSave: true,
                     },
@@ -41921,6 +41984,8 @@ function completeTagEditMergeDestination(candidate) {
   return candidate;
 }
 
+
+
 function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options = {}) {
   const trackModal = document.getElementById('track-modal');
   const modalOpen = Boolean(trackModal && !trackModal.hidden);
@@ -41941,7 +42006,7 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
     ].map((alias) => String(alias || '').trim()).filter(Boolean));
     const sourceAliasOwner = candidates.find((candidate) => (
       albumsShareLogicalReleaseIdentity(candidate, originalAlbum)
-    )) || candidates[0];
+    )) || (options.albumsOnPage ? null : candidates[0]);
     cacheTagEditCandidateAlbums(candidates, sourceAliasOwner, aliases, {
       tagEditMutationClaim: options.tagEditMutationClaim || null,
     });
@@ -41974,7 +42039,9 @@ function updateOpenTrackModalAfterTagEdit(originalAlbum, updatedAlbums, options 
   const updatedAlbum = remainingSourceAlbum
     || updatedCurrentAlbum
     || getUpdatedAlbumForTrackPaths(candidates, originalPaths)
-    || candidates[0];
+    || (options.albumsOnPage
+      ? candidates.find((candidate) => albumsShareLogicalReleaseIdentity(candidate, currentAlbum))
+      : candidates[0]);
   if (!updatedAlbum) return;
   const failedSaveModalAlbum = preserveHydratedModalAfterFailedSave(
     updatedAlbum,
@@ -42822,6 +42889,45 @@ function buildCueSheetProblemDetail(item) {
     </div>
     <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'error', message: reason })}</div>
     <p class="utility-detail-meta" data-cue-sheet-problem-message>${escapeHtml(item.problem_message || '')}</p>`;
+}
+
+
+
+function isMissingRelationshipProblem(item) {
+  return item?.entity_kind === 'musicbrainz_relationship';
+}
+
+function buildMissingRelationshipProblemDetail(item) {
+  const { band = {}, member = {}, former = false } = item.relationship || {};
+  const bandName = String(band.name || '').trim() || 'Unknown band';
+  const memberName = String(member.name || '').trim() || 'Unknown artist';
+  const pages = [['band', 'Band', bandName, band], ['member', former ? 'Former member' : 'Member', memberName, member]];
+  const link = (service, subject, href) => ButtonComponent.renderExternalServiceLink({ service, subject, href });
+  const table = buildUtilityCompactTable({
+    id: 'problematic-missing-relationship', ariaLabel: 'The band and its member',
+    columns: 'minmax(96px,.6fr) minmax(0,1.4fr) minmax(0,1fr) minmax(0,1fr)',
+    columnsConfig: [{ key: 'role', label: 'Role' }, { key: 'name', label: 'Artist' },
+      { key: 'musicbrainz', label: 'MusicBrainz' }, { key: 'discogs', label: 'Discogs' }],
+    headers: 'visible', density: 'compact', overflow: 'local', mobile: 'stack', frame: 'outline',
+    rows: pages.map(([key, role, name, artist]) => ({ key, cells: {
+      role: escapeHtml(role), name: escapeHtml(name),
+      musicbrainz: link('musicbrainz', name, artist.musicbrainz_url),
+      discogs: link('discogs', name, artist.discogs_url),
+    } })),
+  });
+  const edit = band.musicbrainz_url
+    ? ButtonComponent.renderTextLink({ href: `${band.musicbrainz_url}/edit`, label: `Edit ${bandName} on MusicBrainz` }) : '';
+  return `<div class="utility-detail-header" data-missing-relationship-problem="${escapeHtml(item.key)}">
+      <div class="utility-detail-cover">${buildAlbumArtboxHtml({ state: 'missing', label: `Artist ${bandName}` })}</div>
+      <div class="utility-detail-summary">
+        <h3 class="utility-detail-title">${escapeHtml(bandName)}</h3>
+        <div class="utility-detail-meta">${escapeHtml(`${former ? 'Former member' : 'Member'}: ${memberName}`)}</div>
+      </div>
+    </div>
+    <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: String(item.problem_reasons?.[0] || '') })}</div>
+    <p class="utility-detail-meta">${escapeHtml(`Discogs lists ${memberName} as a ${former ? 'former member' : 'member'} of ${bandName}. MusicBrainz has no relationship between the two.`)}</p>
+    <div class="utility-detected-table">${table}</div>
+    ${edit ? `<p class="utility-detail-meta">To add it: ${edit}, then add ${escapeHtml(memberName)} under Relationships as a member, with the Discogs page as the source.</p>` : ''}`;
 }
 
 function readMusicBrainzArtistMbid(value) {
@@ -47046,6 +47152,10 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     }
     return;
   }
+  if (selectedEntityKind === 'musicbrainz_relationship') {
+    showProblematicDetail(els.detail, selectedAlbum.key, buildMissingRelationshipProblemDetail(selectedAlbum));
+    return;
+  }
   if (selectedEntityKind === 'cue_sheet') {
     showProblematicDetail(els.detail, selectedAlbum.key, buildCueSheetProblemDetail(selectedAlbum));
     return;
@@ -50038,9 +50148,11 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
   }
 
 
+
   if ((typeof isMusicBrainzArtistProblem === 'function'
       && (isMusicBrainzArtistProblem(currentAlbum) || isMusicBrainzAlbumProblem(currentAlbum)))
-    || (typeof isCueSheetProblem === 'function' && isCueSheetProblem(currentAlbum))) {
+    || (typeof isCueSheetProblem === 'function'
+      && (isCueSheetProblem(currentAlbum) || isMissingRelationshipProblem(currentAlbum)))) {
     return currentAlbum;
   }
 
@@ -63701,6 +63813,156 @@ function handleUnmatchedAlbumEvent(event) {
 }
 
 // END js/runtime/unmatched-album-detail.js
+
+// BEGIN js/runtime/artist-family-cards.js
+
+
+
+
+
+
+
+function galleryArtistFamily(view = state.view) {
+  const family = view?.artist_family;
+
+  return family && family.artist === String(view.selected_artist || '').trim() ? family : null;
+}
+
+
+
+const galleryArtistFamilySignatures = new WeakMap();
+
+function galleryArtistFamilySignature(family = galleryArtistFamily()) {
+  if (!family) return '';
+  let signature = galleryArtistFamilySignatures.get(family);
+  if (signature === undefined) {
+    const text = JSON.stringify(family);
+    let hash = 0;
+    for (let index = 0; index < text.length; index += 1) hash = (Math.imul(hash, 31) + text.charCodeAt(index)) | 0;
+    signature = `${text.length}:${hash}`;
+    galleryArtistFamilySignatures.set(family, signature);
+  }
+  return signature;
+}
+
+function familyRowDetail(card) {
+  const line = [
+    ...(card.reasons || []),
+
+    card.albums_total ? `On ${card.albums_on} of ${card.albums_total} albums` : '',
+  ].filter(Boolean).join(' · ');
+  return line ? [line] : [];
+}
+
+function familyCardName(card) {
+  return [card.name, card.latin_name ? `(${card.latin_name})` : '', card.disambiguation ? `(${card.disambiguation})` : '']
+    .filter(Boolean).join(' ');
+}
+
+
+function galleryFamilyPillConfig(artist) {
+  const card = (galleryArtistFamily()?.cards || []).find((item) => item.artists.includes(artist));
+  if (!card) return {};
+  if (card.artists[0] !== artist) return { detail: [`The same artist as ${card.artists[0]}`] };
+  return { detail: familyRowDetail(card) };
+}
+
+
+
+function buildGalleryFamilyOtherCardsHtml() {
+  const family = galleryArtistFamily();
+  if (!family) return '';
+  const others = (family.cards || []).filter((card) => !card.artists.length);
+  const section = (title, cards) => (cards.length
+    ? buildUtilitySectionHeading(title) + cards.map((card) => buildFilterPillHtml({
+      label: familyCardName(card),
+      detail: familyRowDetail(card),
+      static: true,
+      className: 'artist-family-panel__artist',
+      clipText: true,
+      partClasses: { label: 'artist-family-panel__name' },
+      dataAttributes: { 'gallery-family-other': card.key },
+
+      trailingHtml: (card.albums_page ? ButtonComponent.renderButton({ label: 'Albums', className: 'ui-text-link ui-text-link--underlined',
+        title: `Show the albums ${card.name} is on`, attributes: { 'data-open-artist': card.name } }) : '')
+        + ['musicbrainz', 'discogs'].map((service) => ButtonComponent.renderExternalServiceLink({
+        service, href: card[`${service}_url`], subject: card.name, variant: 'icon',
+      })).join(''),
+    })).join('') : '');
+  const notes = [
+    family.pending ? 'Some of this family is still being looked up.' : '',
+    family.cut ? 'This family is larger than the list. The rest is on MusicBrainz.' : '',
+  ].filter(Boolean).map((message) => buildOnPageAlertHtml({ severity: 'info', role: 'status', message })).join('');
+
+  const remote = others.filter((card) => !card.in_library)
+    .map((card) => ({ card, connections: (card.reasons || []).length }))
+    .sort((left, right) => right.connections - left.connections)
+    .map(({ card }) => card);
+  return section('In your library, no albums in this view', others.filter((card) => card.in_library))
+    + section('Not in your library', remote) + notes;
+}
+
+// END js/runtime/artist-family-cards.js
+
+// BEGIN js/runtime/artist-biography.js
+
+
+
+let artistBiography = { artist: '', biography: null };
+let artistBiographyAsked = '';
+
+let artistBiographyRequest = { artist: '', answer: null };
+
+function storedArtistBiography(artist) {
+  return artistBiography.artist === artist ? artistBiography.biography : null;
+}
+
+function buildArtistBiographySourceHtml(artist) {
+  const biography = storedArtistBiography(artist);
+  if (!biography) return '';
+  const link = ButtonComponent.renderExternalServiceLink({
+    service: biography.source, href: biography.url, subject: biography.title,
+    text: `${biography.title}${biography.source === 'wikipedia' ? ' on Wikipedia' : ' on Discogs'}`,
+  });
+  const license = /^https:\/\/creativecommons\.org\/[a-z0-9./-]+$/.test(biography.license_url)
+    ? ButtonComponent.renderTextLink({ href: biography.license_url, label: biography.license, rel: 'license' })
+    : escapeHtml(biography.license);
+  const read = new Date(biography.read_at);
+  const date = Number.isNaN(read.getTime()) ? ''
+    : ` · read ${escapeHtml(read.toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }))}`;
+  return `<p class="artist-info-overlay__source ui-external-link-list" data-artist-biography-source><span>Biography:</span>${link}<span>${license}${date}</span></p>`;
+}
+
+
+function loadArtistBiography(artist) {
+  if (!artist) return Promise.resolve(false);
+  artistBiographyAsked = artist;
+
+  if (artistBiography.artist === artist && artistBiography.biography) return Promise.resolve(false);
+  if (artistBiographyRequest.artist === artist) return artistBiographyRequest.answer;
+  const answer = fetchArtistBiography(artist).finally(() => {
+    if (artistBiographyRequest.answer === answer) artistBiographyRequest = { artist: '', answer: null };
+  });
+  artistBiographyRequest = { artist, answer };
+  return answer;
+}
+
+async function fetchArtistBiography(artist) {
+  try {
+    const response = await fetch(`/api/artists/biography?artist=${encodeURIComponent(artist)}`,
+      { headers: { Accept: 'application/json' } });
+    if (!response.ok) return false;
+    const { biography } = await response.json();
+
+    if (artistBiographyAsked !== artist) return false;
+    artistBiography = { artist, biography };
+  } catch {
+    return false;
+  }
+  return Boolean(artistBiography.biography);
+}
+
+// END js/runtime/artist-biography.js
 
 // BEGIN js/runtime/musicbrainz-album-info.js
 
@@ -84366,6 +84628,14 @@ function handleGalleryBootstrapClick(event) {
     }
     return;
   }
+
+  if (event.target.closest('[data-toggle-family-all-albums="1"]')) {
+    event.preventDefault();
+    setFamilyAllAlbumsPreference(!getFamilyAllAlbumsPreference());
+    updateGalleryMainControls();
+    void refreshCurrentViewAfterBackgroundCompletion({ preserveScroll: true, replaceInFlight: true });
+    return;
+  }
   const openNonAlbumModalButton = event.target.closest('[data-open-non-album-modal="1"]');
   if (openNonAlbumModalButton) {
     event.preventDefault();
@@ -89700,7 +89970,7 @@ updateStatusIndicator({
   relations_in_progress: Boolean(bootstrap.relationsInProgress),
   relations_processed: 0,
   relations_total: 0,
-  relations_phase: 'Building family artists',
+  relations_phase: 'Building artist names',
   relations_source: 'local',
   covers_in_progress: Boolean(bootstrap.coversInProgress),
   covers_cancelable: Boolean(bootstrap.coversCancelable),
@@ -89736,7 +90006,7 @@ renderLibraryLoader({
   scan_in_progress: Boolean(bootstrap.scanInProgress),
   scan_phase: String(bootstrap.scanPhase || 'idle'),
   relations_in_progress: Boolean(bootstrap.relationsInProgress),
-  relations_phase: 'Building artist families',
+  relations_phase: 'Building artist names',
   relations_source: 'local',
   covers_in_progress: Boolean(bootstrap.coversInProgress),
 });

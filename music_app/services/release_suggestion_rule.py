@@ -32,7 +32,9 @@ def songs_support(agreeing: object, files: object) -> bool:
 
 
 def songs_support_sql(agreeing: str, files: str) -> str:
-    """``songs_support`` as an SQL condition over two integer expressions; not true for a count that is null."""
+    """``songs_support`` as an SQL condition over two integer expressions; not true for a count that is null. A stored
+    suggestion's ``track_count`` is the album's number of files at its look-up (the release's own is
+    ``release_track_count``), so ``tracks_agree`` and ``track_count`` are the rule's two numbers."""
     return (f"(({agreeing}) > 0 and ({agreeing}) * 100 >= ({files}) * {SUPPORTING_PERCENT}"
             f" and ({agreeing}) >= least({SUPPORTING_SONGS}, ({files})))")
 

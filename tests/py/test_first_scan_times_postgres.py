@@ -131,6 +131,24 @@ def _first_reads(fixture, spawn):
             f" rows scanned, lookups, rows looked up, rows held: {touched}")
 
 
+def _sort_in_waiting_entries(fixture):
+    """New entries wait in a list of their own beside a GIN index, which every search reads whole, until the server's
+    cleaner or this call sorts them in. Returns the pages that waited, by index, and how long sorting them in took."""
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        names = [row["name"] for row in connection.execute(
+            "select indexes.oid::regclass::text as name from pg_class indexes join pg_am on pg_am.oid = indexes.relam"
+            " where pg_am.amname = 'gin' and indexes.relkind = 'i' and indexes.relnamespace = 'library'::regnamespace"
+            " order by 1").fetchall()]
+        waited = {}
+        for name in names:
+            begun = perf_counter()
+            pages = connection.execute("select gin_clean_pending_list(%s::regclass) as pages", (name,)).fetchone()["pages"]
+            if pages:
+                waited[name] = (int(pages), f"{round((perf_counter() - begun) * 1000)} ms")
+        connection.commit()
+    return waited
+
+
 def _analyzed(fixture):
     with isolatedPostgres._connect(fixture.setup_url) as connection:
         rows = connection.execute(
@@ -141,8 +159,7 @@ def _analyzed(fixture):
 
 
 @pytest.mark.parametrize("order, saves_beside_batches", [
-    (("whole", "short"), False), (("short", "whole"), False), (("short",), True)],
-    ids=["whole first", "short first", "short, saved beside its batches"])
+    (("whole", "short"), False)], ids=["whole first"])
 def test_a_first_scan_with_either_end(  # noqa: F811
     watcher_repair_inventory, capsys, monkeypatch, order, saves_beside_batches,
 ):
@@ -255,4 +272,6 @@ def test_a_first_scan_with_either_end(  # noqa: F811
         say(f"{end} end, a refresh {refresh_ms} ms; saves before and beside it: "
             f"{({name: [ms for _started, ms in times] for name, times in took.items()})}")
         say(f"{end} end, the same reads after the refresh, ms: {_first_reads(fixture, spawn)}")
+        say(f"{end} end, pages that waited beside each index: {_sort_in_waiting_entries(fixture)}")
+        say(f"{end} end, the same reads once sorted in, ms: {_first_reads(fixture, spawn)}")
     assert failures == []

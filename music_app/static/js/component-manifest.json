@@ -1742,6 +1742,7 @@
         "js/runtime/gallery-cover-preview-cache.js",
         "js/runtime/gallery-main-components.js",
         "js/runtime/gallery-refresh-and-status.js",
+        "js/runtime/hover-label.js",
         "js/runtime/in-page-tabs.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/mobile-navigation.js",

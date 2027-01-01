@@ -226,14 +226,13 @@ def written_text(run: Mapping[str, object]) -> str:
 
 
 def undone_text(back: int, notes: list[str], total: int) -> str:
-    """The end of the run's Undo: how many changes went back, which stayed and why, and where the undone ones are."""
-    text = f"{_count(back, 'change', 'changes')} put back."
+    """The end of the run's Undo: how many changes were undone and where to redo them, which stayed and why."""
+    text = f"{_count(back, 'change', 'changes')} undone."
     if back:
-        them = "it" if back == 1 else "them"
-        text += f" The Edits Queue lists {them} under the state Undone, where Redo brings {them} back."
+        text += f" Redo {'it' if back == 1 else 'them'} in the Edits Queue."
     if notes:
         more = f"; and {total - len(notes)} more" if total > len(notes) else ""
-        text += f" Not put back: {'; '.join(notes)}{more}."
+        text += f" Not undone: {'; '.join(notes)}{more}."
     return text
 
 

@@ -99,7 +99,7 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
     });
 
     test('a whole write counts what it puts back in its Undo, and says at the end what stayed', async ({ page }) => {
-      const note = "340 changes put back. The Edits Queue lists them under the state Undone, where Redo brings them back."
+      const note = "340 changes undone. Redo them in the Edits Queue."
         + " Not put back: Harbor Lights, 01 - Lantern Song.flac: the title was changed to 'Lantern Song (Live)' afterwards.";
       const waits = 'Writing to files is turned off on this server. The Undo goes on by itself once it is on again.';
       await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'ready', questions: [] } },
@@ -123,7 +123,7 @@ for (const client of [{ name: 'desktop', viewport: { width: 1280, height: 860 } 
 
       await mountEntry(page, { shown: wholeWrite, assess: { status: 200, body: { state: 'undone', note } } });
       await expect(page.locator('#detail .ui-status-badge', { hasText: 'Undone' })).toBeVisible();
-      const told = page.locator('#detail .on-page-alert', { hasText: '340 changes put back.' });
+      const told = page.locator('#detail .on-page-alert', { hasText: '340 changes undone.' });
       await expect(told).toContainText('01 - Lantern Song.flac');
       expect((await box(told)).right).toBeLessThanOrEqual(shown.width);
 

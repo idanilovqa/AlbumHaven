@@ -127,11 +127,47 @@ CLAIM_WORK_ORIGINALS = """
 STORE_WORK_ORIGINALS = """
     update integration.musicbrainz_work_originals originals
     set state = rows.state, original_recording_mbid = rows.original_recording_mbid,
-        original_artist_credit = rows.original_artist_credit, checked_at = %(observed_at)s, failed_at = null,
-        updated_at = %(observed_at)s
+        original_artist_credit = rows.original_artist_credit, undetermined_way = rows.undetermined_way,
+        checked_at = %(observed_at)s, failed_at = null, updated_at = %(observed_at)s
     from jsonb_to_recordset(%(rows)s::jsonb) as rows(work_mbid uuid, state text, original_recording_mbid uuid,
-                                                     original_artist_credit text)
+                                                     original_artist_credit text, undetermined_way text)
     where originals.work_mbid = rows.work_mbid
+"""
+
+# The one-time pass that reads the undetermined works again (0996), a keyed batch at a time: the next works after
+# the last one it took wait again (no state, so CLAIM_WORK_ORIGINALS finds them), and the batch that finds none
+# ends it. It runs only while its marker row exists and is not completed; a work read again and undetermined again
+# lies before the marker's last work and is not taken twice. No row comes back when no pass runs.
+REREAD_BATCH = 500
+REREAD_UNDETERMINED_WORKS = """
+    with pass as (
+      select last_work_mbid from integration.musicbrainz_work_original_rereads
+      where completed_at is null
+      for update
+    ), batch as (
+      select originals.work_mbid
+      from pass
+      join integration.musicbrainz_work_originals originals
+        on originals.state = 'undetermined'
+       and (pass.last_work_mbid is null or originals.work_mbid > pass.last_work_mbid)
+      order by originals.work_mbid
+      limit %(limit)s
+    ), waiting as (
+      update integration.musicbrainz_work_originals originals
+      set state = null, undetermined_way = null, failed_at = null, updated_at = %(now)s
+      from batch
+      where originals.work_mbid = batch.work_mbid
+      returning originals.work_mbid
+    )
+    update integration.musicbrainz_work_original_rereads rereads
+    set last_work_mbid = coalesce((select work_mbid from batch order by work_mbid desc limit 1), rereads.last_work_mbid),
+        done = rereads.done + (select count(*) from waiting)::integer,
+        total = greatest(rereads.total, rereads.done + (select count(*) from waiting)::integer),
+        updated_at = %(now)s,
+        completed_at = case when exists (select 1 from batch) then null else %(now)s end
+    from pass
+    where rereads.completed_at is null
+    returning rereads.done, rereads.total, rereads.completed_at is not null as completed
 """
 
 # One album's cover credits for Album Details: its track recordings joined by key to the works they cover and

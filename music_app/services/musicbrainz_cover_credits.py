@@ -21,7 +21,8 @@ def store_cover_credits(repository, client, *, observed_at: datetime) -> dict[st
     if batch["albums"]:
         return _store_track_recordings(repository, client, batch, observed_at)
     _PROGRESS.pop(getattr(repository, "database_url", ""), None)
-    return _store_work_originals(repository, client, observed_at)
+    result = _store_work_originals(repository, client, observed_at)
+    return result if result["processed"] else _read_undetermined_works_again(repository, observed_at)
 
 
 # The first pass's last batch in this process, by library database; gone once a batch finds no album.
@@ -89,9 +90,28 @@ def _store_work_originals(repository, client, observed_at: datetime) -> dict[str
         credit = credit_text(found.get("original_artist_credit") or []) if found["state"] == "found" else ""
         works.append({"work_mbid": work, "state": "found" if credit else "undetermined",
                       "original_recording_mbid": found.get("original_recording_mbid") if credit else None,
-                      "original_artist_credit": credit[:1024] or None})
+                      "original_artist_credit": credit[:1024] or None,
+                      # A band whose credit reads as nothing is no band either.
+                      "undetermined_way": None if credit else found.get("way") or "no_credit"})
     if not works:
         return {"processed": False, "state": "idle"}
     repository.store_work_originals(works=works, observed_at=observed_at)
     _LOG.info("Cover credits: original bands looked up for %d covered works.", len(works))
     return {"processed": True, "state": "succeeded", "cover_credits": {"works": len(works)}}
+
+
+def _read_undetermined_works_again(repository, observed_at: datetime) -> dict[str, object]:
+    """With nothing else waiting: the next batch of the one-time pass over the undetermined works (0996), which
+    makes them wait for their band again. It runs only while its marker row says so; its progress is reported as
+    the first pass's is."""
+    progress = repository.reread_undetermined_works(now=observed_at)
+    database = getattr(repository, "database_url", "")
+    if not progress or progress["completed"]:
+        _PROGRESS.pop(database, None)
+        return {"processed": False, "state": "idle"}
+    if database:
+        _PROGRESS[database] = {"done": int(progress["done"]), "total": int(progress["total"])}
+    _LOG.info("Cover credits: %d of %d undetermined works wait for their original band again.",
+              progress["done"], progress["total"])
+    return {"processed": True, "state": "succeeded",
+            "cover_credits": {"reread": int(progress["done"]), "total": int(progress["total"])}}

@@ -124,10 +124,11 @@ def test_no_original_band_is_named_when_it_cannot_be_told():
     undated = [_recording("00000000-0000-4000-8000-0000000000e5", (ORIGINAL_BAND, "Ironvale"), "", _performance(WORK))]
     covers_only = [_recording(COVER_RECORDING, (COVER_BAND, "Copper Choir"), "1979", _performance(WORK, "cover"))]
 
-    for pages in ([tie], [undated], [covers_only]):
+    # Each names the way it ended, which is stored with the work.
+    for pages, way in (([tie], "tie"), ([undated], "none_dated"), ([covers_only], "all_covers"), ([[]], "none_dated")):
         client, _asked = _client(_browse(*pages))
         assert client.work_original_artist(WORK) == {
-            "classification": "complete", "state": "undetermined",
+            "classification": "complete", "state": "undetermined", "way": way,
             "original_recording_mbid": None, "original_artist_credit": None}
 
 
@@ -139,7 +140,7 @@ def test_a_work_with_more_recordings_than_the_pages_read_names_no_original_band(
     found = client.work_original_artist(WORK)
 
     assert len(asked) == api.WORK_RECORDING_PAGES, "the pages are bounded"
-    assert found["state"] == "undetermined"
+    assert (found["state"], found["way"]) == ("undetermined", "too_many_recordings")
 
 
 def test_a_work_the_mirror_does_not_answer_for_is_not_stored_as_undetermined():
@@ -183,6 +184,9 @@ class Repository:
 
     def store_work_originals(self, *, works, observed_at):
         self.originals.extend(works)
+
+    def reread_undetermined_works(self, **_kwargs):
+        return getattr(self, "reread", None)
 
 
 class Mirror:
@@ -272,6 +276,26 @@ def test_with_no_album_waiting_each_claimed_work_is_looked_up_once():
 
 def test_with_nothing_waiting_the_step_does_nothing():
     assert store_cover_credits(Repository(), Mirror(), observed_at=NOW) == {"processed": False, "state": "idle"}
+
+
+def test_with_nothing_else_waiting_a_running_pass_makes_undetermined_works_wait_again():
+    repository = Repository()
+    repository.reread = {"done": 500, "total": 1391, "completed": False}
+
+    result = store_cover_credits(repository, Mirror(), observed_at=NOW)
+
+    assert result == {"processed": True, "state": "succeeded", "cover_credits": {"reread": 500, "total": 1391}}
+    # The batch that finds no work ends the pass: the step is idle again.
+    repository.reread = {"done": 1391, "total": 1391, "completed": True}
+    assert store_cover_credits(repository, Mirror(), observed_at=NOW) == {"processed": False, "state": "idle"}
+
+    # Works waiting for their band come first: the pass takes no batch beside them.
+    busy = Repository(works=[WORK])
+    busy.reread = {"done": 500, "total": 1391, "completed": False}
+    found = {"classification": "complete", "state": "undetermined", "way": "tie",
+             "original_recording_mbid": None, "original_artist_credit": None}
+    assert store_cover_credits(busy, Mirror(works={WORK: found}), observed_at=NOW)["cover_credits"] == {"works": 1}
+    assert [(row["state"], row["undetermined_way"]) for row in busy.originals] == [("undetermined", "tie")]
 
 
 def test_album_details_names_each_covered_tracks_original_band_by_disc_and_track():

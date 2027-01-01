@@ -119,33 +119,6 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         + `${counts.rows} rows built in ${counts.lists} kinds put on the page, ${counts.mounted} rows on the page after; `
         + `the loading text put on the page ${counts.loading} times; ${reads.started - readsBefore} reads`);
     });
-    const toQueue = () => utilityTabBarActions.openTab('edits-queue');
-    await galleryActions.goto('/');
-    reads.open.clear();
-    await settingsModalAppBarActions.openSettings();
-    await utilityTabBarActions.openTab('problematic-files');
-    await opening('first opening', toQueue);
-    const again = async () => {
-      await settingsModalAppBarActions.closeSettings();
-      await settingsModalAppBarActions.openSettings();
-      await toQueue();
-    };
-    await opening('Settings opened again', again);
-    await utilityTabBarActions.openTab('log-history');
-    await opening('after another tab', toQueue);
-    const pagesBefore = reads.started;
-    for (let turn = 0; turn < 40 && reads.started - pagesBefore < 12; turn += 1) {
-      await utilityEditsQueueActions.wheelDown(3);
-      await readsEnded();
-    }
-    console.log(`[four-openings] scrolled until ${reads.started - pagesBefore} more pages were read`);
-    await utilityTabBarActions.openTab('log-history');
-    await opening('after another tab, many pages read', toQueue);
-    await opening('Settings opened again, many pages read', again);
-    await utilityEditsQueueActions.wheelToEnd(-1);
-    await readsEnded();
-    requests.splice(0);
-
     const { utilityEditsQueueTab: tab } = utilityEditsQueueActions;
     const rowButton = (id, name) => tab.rowById(id).getByRole('button', { name, exact: true });
     const queueRead = () => page.waitForResponse((response) => new URL(response.url()).pathname === QUEUE_PATHNAME, { timeout: 60000 });
@@ -154,10 +127,32 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       await expect(tab.kindRows(kind).nth(count - 1)).toBeVisible();
       return Promise.all(Array.from({ length: count }, (_, index) => tab.kindRows(kind).nth(index).getAttribute('data-edits-queue-row')));
     };
+    // Run-only: where the list stands around a press.
+    const place = async (label, id) => {
+      // parity-check: allow-read-only-measurement-evaluate -- read where the list stands around a press
+      const seen = await page.evaluate((rowId) => {
+        const rows = [...document.querySelectorAll('[data-edits-queue-row]')];
+        const album = (row) => { try { return JSON.parse(row.getAttribute('data-edits-queue-row').replace(/^finished:/u, ''))[0]; } catch { return '?'; } };
+        const own = rows.find((row) => row.getAttribute('data-edits-queue-row') === rowId);
+        let scroller = rows[0]?.parentElement || null;
+        while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 1 && /auto|scroll/u.test(getComputedStyle(scroller).overflowY))) scroller = scroller.parentElement;
+        const pressed = album({ getAttribute: () => rowId });
+        return { scrollTop: scroller ? Math.round(scroller.scrollTop) : null, scrollHeight: scroller ? scroller.scrollHeight : null,
+          drawn: rows.length, first: rows.length ? album(rows[0]) : null, last: rows.length ? album(rows[rows.length - 1]) : null,
+          albumRowsDrawn: rows.filter((row) => album(row) === pressed).length,
+          rowTop: own ? Math.round(own.getBoundingClientRect().top) : null,
+          buttons: own ? [...own.querySelectorAll('button')].map((button) => button.textContent.trim()).join('/') : null };
+      }, id);
+      console.log(`[row-place] ${label}: ${JSON.stringify(seen)}`);
+    };
     const decide = async (id, name) => {
       const counted = queueRead();
+      await place(`before ${name} of ${id}`, id);
       await rowButton(id, name).click();
       await counted;
+      await place(`after the answer to ${name}`, id);
+      await readsEnded();
+      await place(`settled after ${name}`, id);
     };
 
     // An undone change stays listed as undone where it was, with its Redo, whether it needed approval or not.
@@ -209,6 +204,41 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         await settingsModalAppBarActions.openSettings();
         await utilityTabBarActions.openTab('edits-queue');
       }, () => utilityEditsQueueActions.waitForFirstChanges(), { settle: async () => { await (await listed).finished(); } });
+    });
+
+    const toQueue = () => utilityTabBarActions.openTab('edits-queue');
+    await galleryActions.goto('/');
+    reads.open.clear();
+    await settingsModalAppBarActions.openSettings();
+    await utilityTabBarActions.openTab('problematic-files');
+    await opening('first opening', toQueue);
+    const again = async () => {
+      await settingsModalAppBarActions.closeSettings();
+      await settingsModalAppBarActions.openSettings();
+      await toQueue();
+    };
+    await opening('Settings opened again', again);
+    await utilityTabBarActions.openTab('log-history');
+    await opening('after another tab', toQueue);
+    const pagesBefore = reads.started;
+    for (let turn = 0; turn < 40 && reads.started - pagesBefore < 12; turn += 1) {
+      await utilityEditsQueueActions.wheelDown(3);
+      await readsEnded();
+    }
+    console.log(`[four-openings] scrolled until ${reads.started - pagesBefore} more pages were read`);
+    await utilityTabBarActions.openTab('log-history');
+    await opening('after another tab, many pages read', toQueue);
+    await opening('Settings opened again, many pages read', again);
+    await utilityEditsQueueActions.wheelToEnd(-1);
+    await readsEnded();
+    requests.splice(0);
+
+    // Run-only: the same two presses once more, after the openings.
+    await stepLogger.step('After the openings: approve one waiting change of an album and undo the other', async () => {
+      const [undoneLater, approvedLater] = await firstRowIds('placeholder', 2);
+      await decide(approvedLater, 'Approve');
+      await decide(undoneLater, 'Undo');
+      await expect(rowButton(undoneLater, 'Redo'), 'after the openings an undone change keeps its place').toBeEnabled();
     });
 
     const timings = [['cold', cold], ['warm', warm]]

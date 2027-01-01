@@ -556,6 +556,15 @@
     // they wait, so it does not move under the hand; and, where they push something below them (`pushes`), while the
     // list's end is on screen, so a heading never moves away from under the pointer. Then they are listed; at the page's
     // very end, by one more push down.
+    // Of `next`, the rows already listed, when every other row of it is one that waits: null when it brings a row
+    // that is neither, which is a change of the list and lists everything.
+    const listedWhileHeld = (next) => {
+      const listed = new Set(items.map((item) => String(item.key)));
+      const held = new Set(heldItems.map((item) => String(item.key)));
+      const others = next.filter((item) => !listed.has(String(item.key)));
+      return others.length && others.every((item) => held.has(String(item.key)))
+        ? next.filter((item) => listed.has(String(item.key))) : null;
+    };
     const render = (nextItems, nextSelectedKey, { footer: nextFooter = '', ahead = false, pushes = true } = {}) => {
       if (ahead && mustWait(pushes)) {
         heldItems = nextItems;
@@ -566,9 +575,12 @@
         schedule();
         return;
       }
-      heldItems = null;
+      // A render that only changes listed rows lets no waiting row in: those go on waiting, as they are now.
+      const listed = heldItems && Array.isArray(nextItems) && mustWait(heldPush) ? listedWhileHeld(nextItems) : null;
+      heldItems = listed ? nextItems : null;
+      if (listed) heldTexts = [String(nextSelectedKey || ''), String(nextFooter || '')];
       const previousSelectedKey = selectedKey;
-      const above = countRowsAbove(() => { items = Array.isArray(nextItems) ? nextItems : []; });
+      const above = countRowsAbove(() => { items = listed || (Array.isArray(nextItems) ? nextItems : []); });
       compareRows = Boolean(rowVersion);
       selectedKey = String(nextSelectedKey || '');
       footerText = String(nextFooter || '');

@@ -118,6 +118,7 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         + `(script ${frame.scriptMs}, style and layout from ${frame.styleAndLayoutStartMs})` : 'none over 50 ms'}; `
         + `${counts.rows} rows built in ${counts.lists} kinds put on the page, ${counts.mounted} rows on the page after; `
         + `the loading text put on the page ${counts.loading} times; ${reads.started - readsBefore} reads`);
+      console.log(`[reads] ${label}: ${pageReads.splice(0).join(' | ') || 'none'}`);
     });
     const { utilityEditsQueueTab: tab } = utilityEditsQueueActions;
     const rowButton = (id, name) => tab.rowById(id).getByRole('button', { name, exact: true });
@@ -179,24 +180,30 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
         return send.call(this, input, ...rest);
       };
     });
-    const decide = async (id, name) => {
-      const counted = queueRead();
+    const decide = async (id, name, kind) => {
+      await tab.rowById(id).scrollIntoViewIfNeeded();
+      const tops = async () => [(await tab.rowById(id).boundingBox())?.y, (await tab.kindSummary(kind).boundingBox())?.y];
       await place(`before ${name} of ${id}`, id);
+      const before = await tops();
+      const counted = queueRead();
       await rowButton(id, name).click();
-      await counted;
+      await (await counted).finished();
+      const after = await tops();
       await place(`after the answer to ${name}`, id);
       await readsEnded();
       await place(`settled after ${name}`, id);
+      expect(after[0], `the row stays where it was after ${name}`).toBeCloseTo(before[0], 0);
+      expect(after[1], `its kind's heading stays where it was after ${name}`).toBeCloseTo(before[1], 0);
     };
 
     // An undone change stays listed as undone where it was, with its Redo, whether it needed approval or not.
     const { applied, waiting } = await stepLogger.step('Undo a change of each sort and list them again beside the applied and approved ones', async () => {
       const [undone, approved] = await firstRowIds('track_title', 2);
-      await decide(approved, 'Approve');
-      await decide(undone, 'Undo');
+      await decide(approved, 'Approve', 'track_title');
+      await decide(undone, 'Undo', 'track_title');
       await expect(rowButton(undone, 'Redo'), 'an undone change that needed approval keeps its place').toBeEnabled();
       const [automatic] = await firstRowIds('case', 1);
-      await decide(automatic, 'Undo');
+      await decide(automatic, 'Undo', 'case');
       await expect(rowButton(automatic, 'Redo')).toBeEnabled();
       await utilityEditsQueueActions.openFilter();
       for (const state of ['Undone', 'Applied', 'To be written']) await utilityEditsQueueActions.pickFilter(state);
@@ -270,8 +277,8 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
     // Run-only: the same two presses once more, after the openings.
     await stepLogger.step('After the openings: approve one waiting change of an album and undo the other', async () => {
       const [undoneLater, approvedLater] = await firstRowIds('placeholder', 2);
-      await decide(approvedLater, 'Approve');
-      await decide(undoneLater, 'Undo');
+      await decide(approvedLater, 'Approve', 'placeholder');
+      await decide(undoneLater, 'Undo', 'placeholder');
       await expect(rowButton(undoneLater, 'Redo'), 'after the openings an undone change keeps its place').toBeEnabled();
     });
 

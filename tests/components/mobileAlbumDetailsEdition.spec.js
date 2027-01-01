@@ -111,6 +111,17 @@ test('with several editions the row scrolls sideways and shows the selected tab 
   }, LONG_EDITION);
   expect(shown).toMatchObject({ tabs: 3, scrolls: true, startsInRow: true, shrunk: false, titled: false });
   expect(shown.scrolled, 'the row was scrolled to the selected tab').toBeGreaterThan(0);
+
+  // A short tab at the row's end is brought whole into the row.
+  const short = await page.evaluate(() => {
+    state.modalReleases = [...state.modalReleases, { key: 'fourth', name: 'Quiet Harbour', edition: 'Live', album_artist: 'Example Band', year: '1994', tracks: [] }];
+    state.modalReleaseIndex = 3;
+    renderTrackModalTabs({ tabs: document.getElementById('track-modal-tabs') });
+    const list = document.querySelector('#track-modal-tabs .in-page-tabs');
+    const [tab, row] = [list.querySelector('[aria-selected="true"]').getBoundingClientRect(), list.getBoundingClientRect()];
+    return { tabs: list.children.length, whole: tab.left >= row.left - 1 && tab.right <= row.right + 1 };
+  });
+  expect(short).toEqual({ tabs: 4, whole: true });
 });
 
 test('a phone list row shortens a long title before its edition', async ({ page }) => {

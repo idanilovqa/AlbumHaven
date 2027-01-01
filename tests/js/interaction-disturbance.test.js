@@ -385,6 +385,6 @@ test('the synthetic reports write the lines after the case, before anything of i
     assert.match(read(`tests/e2e/syntheticLargeLibrary/${name}.spec.js`), /const record = \(key, timingMs\) => \{\n\s+noteSample\(key, timingMs\);/u);
   }
   assert.ok(lines > fixtures.indexOf('timingsBeforeFailure: [...measuredTimings.values()]') && lines < fixtures.indexOf('buildSummaryCards(recorder.checkpoints, metricsPayload)'));
-  assert.match(fixtures, /resetClockDisturbances\(\);\n\s+const watch = startMomentWatch\(\);/u);
-  assert.match(fixtures, /\} finally \{\n\s+watch\.stop\(\);/u);
+  assert.match(fixtures, /resetClockDisturbances\(\);\n\s+const programs = await startProgramTimes\(\);\n\s+const watch = startMomentWatch\(\{ programs \}\);/u);
+  assert.match(fixtures, /\} finally \{\n\s+watch\.stop\(\);\n\s+await programs\?\.stop\(\);/u);
 });

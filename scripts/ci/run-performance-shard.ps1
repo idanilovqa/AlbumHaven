@@ -178,6 +178,8 @@ function Write-ShardProgress([string]$Message) {
 if ($env:GITHUB_ACTIONS -eq 'true') {
     $env:ALBUM_HAVEN_STALL_WATCH = '1'
     $env:ALBUM_HAVEN_STALL_WATCH_FROM_MS = '100'
+    # Which programs used the processors, beside each slow time and once a case (scripts/ci/program_times.py).
+    $env:ALBUM_HAVEN_PROGRAM_TIMES = '1'
 }
 
 # The machine's speed right now (scripts/ci/cpu-sample.cjs --steady). Measurement only: no sample, no failure.

@@ -3649,8 +3649,11 @@ for (const [name, viewport] of VIEWPORTS) {
     await expect(page.getByRole('button', { name: 'Filters' })).toBeFocused();
 
     const detail = page.locator('#utility-problematic-detail');
-    await expect(detail.locator('[data-edits-queue-filtered]')).toContainText('Approval needed · Track title: substantial change');
-    await expect(detail.locator('[data-edits-queue-filtered]')).toContainText('2 changes.');
+    // No line over the list repeats the filter: its button's dot says one is on.
+    await expect(detail.locator('[data-edits-queue-filtered]')).toHaveCount(0);
+    await expect(detail.getByText('Clear filter')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Filters' })).toHaveAttribute('data-indicator', 'dot');
+    await expect(queueRows(page)).toHaveCount(2);
     await expect(detail).toContainText('Low Tide');
     await expect(detail).not.toContainText('Harbour Wall');
     expect((await controls.boundingBox()).height, 'the controls keep their lines').toBe(height);
@@ -3659,8 +3662,13 @@ for (const [name, viewport] of VIEWPORTS) {
     expect(sent).toEqual([['POST', '/api/musicbrainz/corrections/rows/approve',
       { all: true, filter: { states: ['state_pending'], left: [], kinds: ['track_title'] } }]]);
 
-    await page.getByRole('button', { name: 'Clear filter' }).click();
+    // The filter ends where it was chosen: its two options, picked again.
+    await page.getByRole('button', { name: 'Filters' }).click();
+    await filterOption(page, /^Approval needed/).click();
+    await filterOption(page, /^Track title: substantial change/).click();
+    await page.keyboard.press('Escape');
     await expect(queueRows(page)).toHaveCount(6);
+    await expect(page.getByRole('button', { name: 'Filters' })).toHaveAttribute('data-indicator', 'none');
     await expect(page.getByRole('button', { name: 'Approve all', exact: true })).toBeVisible();
   });
 

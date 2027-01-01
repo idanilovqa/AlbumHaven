@@ -5,6 +5,8 @@ import { expect, test } from '../support/baseFixtures.js';
 import { RELEASE_CANDIDATES, SHORT_TAGS } from '../helpers/musicbrainzIdentityFixture.js';
 
 const NOT_FOUND = 'MBID: Album not found';
+// The stand-in's release group carries no genre, so an album linked to it is listed for that alone.
+const NO_GENRE = 'MBID: Remote info update needed';
 const EDITION_MISSING = 'MBID: Edition missing on MusicBrainz';
 const UNDECIDED = 'MBID: Artist undecided';
 const RETIRED = ['MusicBrainz has no info', 'MusicBrainz: artist undecided', 'MBID: No matching edition'];
@@ -233,13 +235,18 @@ test('FTC-MBID-083 a suggested release is picked and saved in the album\'s detai
     await entryPicture('pc-before-a-pick');
   });
 
-  await stepLogger.step('A picked release says what saving it would do, and Save saves it: the album leaves the list', async () => {
+  await stepLogger.step('A picked release says what saving it would do, and Save saves it: the album is found no more as not found, and no CD of its release is said to be missing', async () => {
     await utilityProblematicFilesActions.pickSuggestedRelease(first.title);
     expect(await utilityProblematicFilesActions.readReleasePickLines())
       .toEqual([chosen, `This album will change ownership from ${band.name} to ${first.artist}`]);
     await entryPicture('pc-after-a-pick');
     await utilityProblematicFilesActions.saveSuggestedRelease();
     await expect(tab.listItemByTitle(album)).toBeHidden({ timeout: 60000 });
+    // Out from under the filter, so nothing hides what the saved album is still listed for.
+    await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
+    await selectAlbum(album);
+    await expect(tab.detailTitle).toHaveText(album, { timeout: 60000 });
+    await utilityProblematicFilesActions.expectMusicBrainzLabels([NO_GENRE]);
   });
 
   await stepLogger.step('The album shows the release, in a window of the regular width that holds its ID uncut', async () => {
@@ -275,7 +282,9 @@ test('FTC-MBID-083 a suggested release is picked and saved in the album\'s detai
     expect(await utilityProblematicFilesActions.readReleasePickLines())
       .toEqual([chosen, `This album will change ownership from ${band.name} to ${first.artist}`]);
     await utilityProblematicFilesActions.saveSuggestedRelease();
-    await expect(tab.listItemByTitle(unlinked)).toBeHidden({ timeout: 60000 });
+    // Linked, it is unlinked no more and no CD of its release is said to be missing: only the genre lists it.
+    await expect(tab.mainBody.detail).not.toContainText('You unlinked this album', { timeout: 60000 });
+    await utilityProblematicFilesActions.expectMusicBrainzLabels([NO_GENRE]);
     await utilityTabBarActions.openTab('log-history');
     await utilityLogHistoryActions.waitForReady();
     await utilityLogHistoryActions.selectEntryByAction('MusicBrainz release chosen', { timeout: 60000 });

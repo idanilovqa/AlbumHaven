@@ -8,6 +8,7 @@ import pytest
 
 from music_app.services.musicbrainz_album_info import verify_reference
 from music_app.services.musicbrainz_album_info_postgres import MusicBrainzAlbumInfoPostgresRepository
+from music_app.services.musicbrainz_problem_labels import _EDITION_GAPS_SQL
 from tests.e2e.support import isolatedPostgres
 from tests.py.test_musicbrainz_album_info import BAND, GROUP, GUEST, LOCAL, PREVIOUS, RELEASE, TITLES, Client, _group, _release
 from tests.py.test_musicbrainz_artist_migration_postgres import _dedicated_database_urls_or_skip
@@ -163,6 +164,43 @@ def test_saving_a_release_decides_that_album_manually_with_who_and_when(album):
     assert credit["artist_credit"][0]["artist_mbid"] == BAND
     info = album["repository"].read(album_key="info-album", actor_account_id=album["account"])
     assert info["identity"]["name"] == "Harbourline" and info["release"]["decision_source"] == "manual"
+
+
+def _lacking(album, *, forget_pairing=False):
+    """What Problematic Files reads as lacking of the album's edition; ``forget_pairing`` first empties its stored
+    pairing, as a save that stored none left it."""
+    with isolatedPostgres._connect(album["setup_url"]) as connection:
+        if forget_pairing:
+            connection.execute("update library.local_album_musicbrainz_releases set track_pairing = '[]'::jsonb")
+        return connection.execute(
+            f"select gaps.missing_tracks, gaps.missing_discs from library.local_albums albums"
+            f" join lateral ({_EDITION_GAPS_SQL}) gaps on true where albums.album_key = 'info-album'").fetchone()
+
+
+def test_a_release_saved_in_its_own_track_order_stores_its_pairing_and_lacks_no_disc(album):
+    assert album["save"](_verified()) == "saved"
+
+    (release,) = album["rows"]("select match_quality, track_pairing from library.local_album_musicbrainz_releases")
+    assert release["match_quality"] == "order_exact"
+    assert [(pair["track_number"], pair["release_disc"], pair["release_position"]) for pair in release["track_pairing"]] \
+        == [(1, 1, 1), (2, 1, 2), (3, 1, 3)]
+    lacking = _lacking(album)
+    assert (lacking["missing_tracks"], lacking["missing_discs"]) == ([], [])
+    # Without the pairing the same album was told its one disc is missing.
+    assert [disc["position"] for disc in _lacking(album, forget_pairing=True)["missing_discs"]] == [1]
+
+
+def test_a_saved_release_of_two_discs_keeps_the_disc_the_album_holds_and_lacks_the_other(album):
+    second = {"position": 2, "track_count": 2, "tracks": [
+        {"position": index, "title": title, "length": 250000} for index, title in enumerate(["Low Water", "Slack Tide"], 1)]}
+    both = {**_release(), "media": [*_release()["media"], second]}
+    assert album["save"](_verified(Client(groups={GROUP: _group()}, releases={RELEASE: both}))) == "saved"
+
+    (release,) = album["rows"]("select track_pairing from library.local_album_musicbrainz_releases")
+    assert {pair["release_disc"] for pair in release["track_pairing"]} == {1}
+    lacking = _lacking(album)
+    assert [disc["position"] for disc in lacking["missing_discs"]] == [2]
+    assert [gap["disc"] for gap in lacking["missing_tracks"]] == []
 
 
 MATCHER_REASONS = ("missing_from_musicbrainz", "musicbrainz_no_matching_edition", "musicbrainz_incomplete")

@@ -290,8 +290,9 @@ def _adopt_saves_made_meanwhile(
     separate_release_keys,
 ) -> None:
     """What was saved while a first scan ran is stored already, and its batches left it alone; the scan's own copy,
-    which becomes this process's library, takes it too. Nothing is read where nobody saved anything."""
-    if inventory_revision is not None and int(adapter.load_inventory_mutation_revision()) != inventory_revision:
+    which becomes this process's library, takes it too. Asked after the scan's end, which saves pass as well; that end
+    advances the inventory revision once itself. Nothing is read where nobody saved anything."""
+    if inventory_revision is not None and int(adapter.load_inventory_mutation_revision()) != inventory_revision + 1:
         _merge_newer_published_inventory(
             adapter, publication_state, since=since, separate_release_keys=separate_release_keys)
     if cover_revision is not None and int(adapter.load_cover_mutation_revision()) != cover_revision:
@@ -813,6 +814,12 @@ def refresh_library_state(
                 readable_root_ids=readable_root_ids,
             )
         if quick_publication:
+            finish_quick_scan(
+                expected_scan_generation=scan_generation,
+                publication_state=publication_state,
+                previous_file_cache=existing_cache,
+                first_scan=ends_as_first_scan,
+            )
             if ends_as_first_scan:
                 _adopt_saves_made_meanwhile(
                     scan_cache_adapter, publication_state,
@@ -823,12 +830,6 @@ def refresh_library_state(
                 )
                 rebuilt_albums = publication_state["albums"]
                 new_file_cache = publication_state["file_cache"]
-            finish_quick_scan(
-                expected_scan_generation=scan_generation,
-                publication_state=publication_state,
-                previous_file_cache=existing_cache,
-                first_scan=ends_as_first_scan,
-            )
             # A quick scan with stale relations runs only with their owner to hand them to (the gate above), once
             # per scan: an owner already handed them (a newer disk snapshot) has them, and its state has moved on.
             if relations_need_refresh and not relations_handed_off:

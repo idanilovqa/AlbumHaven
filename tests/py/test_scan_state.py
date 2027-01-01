@@ -2077,13 +2077,14 @@ def test_only_a_new_librarys_first_scan_ends_without_publishing_the_whole_librar
     assert library_state["scan_outcome"] == ("completed" if ends else "failed")
     # Asked once and before its own batches store files: asked at the end, no scan would be a first one.
     assert steps.count("asked") == (0 if case == "full rescan" else 1)
-    assert "batch" not in steps[:1]
+    assert case == "full rescan" or steps[0] == "asked"
     for options in finished:
         assert options["first_scan"] is True and options["previous_file_cache"] == {}
 
 
+@pytest.mark.parametrize("when", ["while it read", "while it ended", "never"])
 def test_a_first_scan_keeps_in_memory_what_was_saved_while_it_ran(
-    runtime_config, runtime_logger, library_state, monkeypatch,
+    runtime_config, runtime_logger, library_state, monkeypatch, when,
 ):
     """The batches leave a newer save alone in the database; the scan's own copy then becomes the app's library."""
     path, = _ONE_SONG
@@ -2096,7 +2097,7 @@ def test_a_first_scan_keeps_in_memory_what_was_saved_while_it_ran(
     adapter.persist_targeted_inventory_mutation = lambda **_options: {"inventory_mutation_revision": 5}
     adapter.load_inventory_mutation_revision = lambda: revision["inventory"]
     adapter.load_cover_mutation_revision = lambda: revision["cover"]
-    adapter.load_inventory_published_since = lambda _since: (saved, set())
+    adapter.load_inventory_published_since = lambda _since: pytest.fail("read for nothing") if when == "never" else (saved, set())
     adapter.load_cover_changes_since = lambda _revision: (3, {path: {"cover_path": "/m/A/chosen.jpg"}})
     monkeypatch.setattr(scan_state, "load_separate_release_keys", lambda _cfg: set())
     monkeypatch.setattr(scan_state, "build_albums_from_file_cache", lambda _cache, _keys: [])
@@ -2104,19 +2105,31 @@ def test_a_first_scan_keeps_in_memory_what_was_saved_while_it_ran(
     def walk(*, on_entries_ready, **_options):
         read = {path: {**_ONE_SONG[path], "title": "Read", "mtime": 10.0}}
         on_entries_ready("root-1", {"A": read}, True, frozenset(read))
-        revision.update(inventory=6, cover=3)  # one batch, then one save of tags and one of a cover
+        revision["inventory"] += 1  # the batch
+        if when == "while it read":
+            a_user_saves()
         return read, 60.0
+
+    def a_user_saves():
+        revision["inventory"] += 1
+        revision["cover"] += 1
+
+    def short_end(**_options):
+        revision["inventory"] += 1
+        if when == "while it ended":
+            a_user_saves()
 
     scan_state.refresh_library_state(
         library_state, config=runtime_config, logger=runtime_logger, force=True, cache_lock=scan_state.Lock(),
         scan_music_incremental=walk, refresh_relation_views=lambda **_options: pytest.fail("published as a whole"),
-        finish_quick_scan=lambda **_options: None,
+        finish_quick_scan=short_end,
         start_manual_cover_refresh=lambda *, force_search=False: {"started": True},
         start_background_cover_refresh=lambda **_: None, request_relation_catch_up=lambda: None,
     )
 
     kept = library_state["file_cache"][path]
-    assert (kept["title"], kept["cover_path"]) == ("Saved", "/m/A/chosen.jpg")
+    assert (kept["title"], kept.get("cover_path")) == (
+        ("Read", None) if when == "never" else ("Saved", "/m/A/chosen.jpg"))
 
 
 @pytest.mark.parametrize("full_rescan", [False, True])

@@ -14,7 +14,7 @@ const stylesheets = [...['css/appearance-backgrounds.css', 'css/button-component
   .filter((file) => fs.existsSync(file));
 const LONG = 'The Song of a Lantern That Followed Us All the Way Home (Alternative Version)';
 const LACKS = { album_key: 'lanterns', missing: 'edition', compared: 14, proposed: false, asked: ['the barcode 0123'], seen: [], closest: {
-  id: 600, title: 'The Lanterns Followed Us', artist: 'Larkspur Profundo', year: '1995', fits: ['Same artist', '2 of your 4 tracks'], differs: [],
+  id: 600, title: 'The Lanterns Followed Us', artist: 'Larkspur Profundo', year: '1995', fits: ['3 of your 4 tracks', 'Same artist'], differs: [],
   album_differs: ['It has 2 discs, your album 1'], discogs_url: 'https://www.discogs.com/release/600', tracks: [
     { position: '1-3', title: LONG, seconds: 200, remote_position: '', remote_title: '', remote_seconds: 0, change: 'absent' },
     { position: '1-4', title: 'Low Tide', seconds: 300, remote_position: '1-4', remote_title: 'Low Tide', remote_seconds: 95, change: 'length' },
@@ -57,7 +57,7 @@ for (const variant of [
 ]) {
   test(`the closest Discogs edition and its differing tracks fit in ${variant.name}, the solid button last`, async ({ page }) => {
     const detail = await mountDetail(page, variant);
-    await expect(detail.locator('#problematic-discogs-suggestions .utility-detail-evidence .ui-status-badge')).toHaveText(['Same artist', '2 of your 4 tracks']);
+    await expect(detail.locator('#problematic-discogs-suggestions .utility-detail-evidence .ui-status-badge')).toHaveText(['3 of your 4 tracks', 'Same artist']);
     await expect(detail.locator('#problematic-discogs-suggestions input')).toBeChecked();
     await expect(detail.locator('#problematic-discogs-tracks [data-cdt-row-key] [data-cdt-column="proposed"]'))
       .toHaveText(['Not on this edition', 'Another length', 'Track 2-1, not in your files']);

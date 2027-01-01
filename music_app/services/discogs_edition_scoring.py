@@ -21,9 +21,11 @@ from collections import Counter
 
 from music_app.services.country_names import COUNTRY_NAMES
 from music_app.services.discogs_album_search import without_karaoke
+from music_app.services.discogs_suggestions import supported
 from music_app.services.musicbrainz_discogs_fallback import _another_part, pair_discogs_tracks, release_credits_artist
 from music_app.services.musicbrainz_evidence import album_level, album_signals, fold, year_of
 from music_app.services.musicbrainz_track_order import lengths_agree_in_place, paired_lengths_agree, same_track_title
+from music_app.services.release_suggestion_rule import agreeing_songs
 from music_app.services.release_versions import (
     is_other_performance, marked_files, may_pair, mostly_other_recordings, one_sided_performance, whole_performance)
 
@@ -45,6 +47,7 @@ _TITLES_NAMED = 5
 # Tracks that differ, stored beside the closest edition: a release that shares almost nothing is told in words.
 _ROWS_KEPT = 60
 _ROW_TEXT = 200
+_SAME_ARTIST = "Same artist"
 
 # Points a release earns; the tracks carry most of them. They add up to 100.
 _SONGS, _COMPLETE, _LENGTHS = 30, 12, 22
@@ -424,34 +427,38 @@ def _paired_changes(local, listed, paired) -> dict[int, tuple[str, dict[str, obj
     return changes
 
 
-def suggestion_evidence(album: dict[str, object], names: tuple[str, ...], *, artist: object,
-                        release: dict[str, object] | None = None, year: object = None) -> list[str] | None:
-    """What makes a release that is not the album worth showing as a suggestion, or None below the floor: its artist
-    is the album's (the matched Discogs artist by id, once the release is read, or by name: ``names``; ``artist`` is
-    how the release or its search result credits it), or its track list, once read (``release``), holds a partial
-    edition's share of the files and two of them, whoever it is credited to. The year MusicBrainz knows supports
-    either and is never enough. Words of the title alone are no evidence. In order: artist, tracks, year."""
-    evidence = []
+def release_songs(album: dict[str, object], release: dict[str, object]) -> dict[str, int]:
+    """{"agreeing", "files"}: how many of the album's files agree with the release's songs by title and length
+    (``agreeing_songs``), in the reading of the release that holds the most of them."""
+    files = album.get("tracks") or []
+    read = [agreeing_songs(files, tracks) for _disc, _joined, tracks in _readings(release.get("tracks") or [])]
+    return {"agreeing": max((found["agreeing"] for found in read), default=0), "files": len(files)}
+
+
+def suggestion_evidence(album: dict[str, object], names: tuple[str, ...], songs: dict[str, int], *, artist: object,
+                        release: dict[str, object]) -> list[str] | None:
+    """What speaks for a release that is not decided to be the album, or None when its songs do not support it
+    (``songs``, of ``release_songs``): nothing else makes a suggestion. In order: the songs, its artist where it is the
+    album's (the matched Discogs artist by id, or by name: ``names``; ``artist`` is how the release credits it), the
+    year MusicBrainz knows."""
+    if not supported(songs):
+        return None
+    evidence = [f"{songs['agreeing']} of your {_count(songs['files'])}"]
     matched = album.get("discogs_artist_id")
-    by_id = matched and any(str(credit.get("id")) == str(matched) for credit in (release or {}).get("artists") or [])
+    by_id = matched and any(str(credit.get("id")) == str(matched) for credit in release.get("artists") or [])
     if by_id or str(artist or "").strip() and release_credits_artist(names, {"artists": [{"name": str(artist)}]}):
-        evidence.append("Same artist")
-    local = marked_files(album.get("tracks") or [], album.get("title"))
-    if release is not None and local:
-        paired = max((len(pair_discogs_tracks(local, tracks)["pairing"])
-                      for _disc, _joined, tracks in _readings(release.get("tracks") or [])), default=0)
-        if paired >= 2 and paired / len(local) >= _PARTIAL_SHARE:
-            evidence.append(f"{paired} of your {_count(len(local))}")
+        evidence.append(_SAME_ARTIST)
     known_year = year_of((album.get("known") or {}).get("year"))
-    if evidence and known_year and year_of(year) == known_year:
+    if known_year and year_of(release.get("released") or release.get("year")) == known_year:
         evidence.append(f"Released in {known_year}")
-    return evidence or None
+    return evidence
 
 
-def suggestion_order(fits: list[str]) -> tuple[bool, bool, bool]:
-    """Suggestions sort by this: the artist's own first, then those whose tracks fit, then the year's."""
-    return (fits[0] != "Same artist", not any(" of your " in fit for fit in fits),
-            not fits[-1].startswith("Released in"))
+def suggestion_order(release: dict[str, object]) -> tuple[float, bool, bool]:
+    """Suggestions sort by this: the largest share of the files first, then the album's own artist, then its year."""
+    songs, fits = release["songs"], release["fits"]
+    return (-songs["agreeing"] / songs["files"], _SAME_ARTIST not in fits,
+            not any(fit.startswith("Released in") for fit in fits))
 
 
 def _clock(seconds: float) -> str:

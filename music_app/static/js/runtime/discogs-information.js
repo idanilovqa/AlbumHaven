@@ -52,8 +52,8 @@ function buildDiscogsInfoHtml(edition, used = null) {
   ].join(''));
 }
 
-// The releases a "Discogs: Missing" detail suggests: for the edition the closest one, for the album those something
-// speaks for (the same artist, or tracks the files hold).
+// The releases a "Discogs: Missing" detail suggests: for the edition the closest one, for the album those seen. The
+// server sends only releases whose songs support them (shown_lacks).
 function discogsSuggestions(lacks) {
   return lacks.missing === 'edition' ? [lacks.closest].filter(Boolean) : lacks.seen;
 }
@@ -75,7 +75,7 @@ function discogsTrackChange(track) {
 // "Discogs: Missing the album" and "Discogs: Missing the edition": the suggested releases with their evidence, the
 // tracks in which the closest edition differs from the files, a search, and what was looked at. "Apply" connects the
 // picked release by the detail's own link field (connectAlbumLink), which says what became of it and asks first where
-// the release does not fit; "Not on Discogs" keeps the label away. A missing album has no sentence: its label says it.
+// the release does not fit; "Not on Discogs" keeps the label away. Without a suggestion the detail says so.
 function buildDiscogsLacksHtml(album) {
   const lacks = album.discogs_lacks;
   const edition = lacks.missing === 'edition';
@@ -102,7 +102,8 @@ function buildDiscogsLacksHtml(album) {
   const busy = album.musicbrainz_link_ui?.busy === true;
   const connected = picked && (album.musicbrainz_resources || []).some((resource) => resource.url === picked.discogs_url);
   return [
-    edition ? line(`Discogs has this album, but not this edition. ${compared}`) : '',
+    suggestions.length ? '' : line('No matching release was found on Discogs.'),
+    edition ? line(`${suggestions.length ? 'Discogs has this album, but not this edition. ' : ''}${compared}`) : '',
     links ? `<div class="utility-detected-table">${links}</div>` : '',
     ...differs.map(line),
     table,

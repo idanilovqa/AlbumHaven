@@ -46,7 +46,8 @@ def test_an_edition_shows_its_formats_labels_and_credits_once_each():
 ])
 def test_how_an_edition_stands_to_the_musicbrainz_match(decision, fit, note):
     assert edition_info({**STORED, "fit": fit}, decision=decision)["note"] == note
-    assert edition_info({**STORED, "fit": "partial", "state": "partial"}, decision=decision)["note"] is None
+    held = [{"key": "tracks", "agrees": False, "text": "3 of your 4 tracks are on it", "songs": {"agreeing": 3, "files": 4}}]
+    assert edition_info({**STORED, "fit": "partial", "state": "partial", "reasons": held}, decision=decision)["note"] is None
 
 
 RELEASE = {"id": 600, "title": "Tidewater", "year": "1998"}
@@ -112,6 +113,45 @@ def test_an_album_without_an_answer_waits_only_when_its_comparison_is_queued():
     assert edition_info({"state": "not_found"}) == {"state": "not_found", "reasons": []}
     going = [{"key": "unclear", "agrees": None, "text": "Not every release of this title was compared"}]
     assert edition_info({"state": "not_found", "reasons": going})["reasons"] == going
+
+
+def _reasons(tracks, lengths, *more):
+    return [{"key": "tracks", "agrees": False, "text": tracks}, {"key": "lengths", **lengths}, *more]
+
+
+AGREE, UNKNOWN = {"agrees": True, "text": "Track lengths agree"}, {"agrees": None, "text": "Discogs lists no track lengths"}
+MISSING = {"key": "missing", "agrees": False, "text": "It lists 1 track you do not have"}
+LATER = {"key": "not_compared", "agrees": None, "text": "2 other editions are not compared yet"}
+
+
+# The reasons of a closest edition, and whether its songs support it; the SQL of 0549 is held to the same.
+EDITION_REASONS = [
+    ([{"key": "tracks", "text": "9 of your 9 tracks are on it", "songs": {"agreeing": 2, "files": 9}}], False),
+    ([{"key": "tracks", "text": "6 of your 9 tracks are on it", "songs": {"agreeing": 6, "files": 9}}], True),
+    # Stored before the counts were: read from what the reasons say.
+    (_reasons("6 of your 9 tracks are on it", AGREE), True), (_reasons("5 of your 9 tracks are on it", AGREE), False),
+    (_reasons("All 9 tracks agree", {"agrees": False, "text": "Lengths agree on 3 of 9 tracks"}), False),
+    (_reasons("All 9 tracks agree", {"agrees": False, "text": "Lengths agree on 6 of 9 tracks"}), True),
+    (_reasons("All 9 tracks agree", UNKNOWN), True), (_reasons("All 9 tracks agree", UNKNOWN, MISSING), False),
+    (_reasons("8 of your 9 tracks are on it", UNKNOWN), False), (_reasons("Its track agrees", AGREE), True), ([], False),
+    (_reasons("1 of your 1 track are on it", AGREE), True), (_reasons("Something else", AGREE), False),
+    (_reasons("All 9 tracks agree", UNKNOWN, {"key": "order", "agrees": False, "text": "Its tracks are in another order"}), False),
+]
+
+
+@pytest.mark.parametrize("reasons,shown", EDITION_REASONS)
+def test_the_closest_edition_is_shown_only_when_its_songs_support_it(reasons, shown):
+    info = edition_info({**STORED, "fit": "partial", "state": "partial", "reasons": [*reasons, LATER]})
+    assert ("release" in info) is shown
+    if not shown:
+        assert info == {"state": "not_found", "reasons": [LATER]}
+
+
+def test_the_other_editions_that_only_partly_fit_need_their_songs_too():
+    others = [{"id": 601, "fit": "strong"}, {"id": 602, "fit": "partial"},
+              {"id": 603, "fit": "partial", "songs": {"agreeing": 3, "files": 9}},
+              {"id": 604, "fit": "partial", "songs": {"agreeing": 6, "files": 9}}]
+    assert [other["id"] for other in edition_info({**STORED, "others": others})["others"]] == [601, 604]
 
 
 def test_long_credits_are_cut_and_counted():

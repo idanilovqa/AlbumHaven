@@ -560,9 +560,11 @@ def album_request(album: Mapping[str, object], *, links: Sequence[str], sites: S
         if extra:
             lines += ["", "The extra tracks:", *_track_lines(extra)]
     if candidates := album.get("candidates") or []:
-        lines += ["", "Releases with a similar title that did not fit well enough:"]
+        lines += ["", "Releases that hold most of these songs but did not fit well enough:"]
         lines += [f"{public_text(item.get('title'))} ({item.get('year') or 'year unknown'}) {item.get('url')}"
                   for item in candidates[:10]]
+    elif not matched:
+        lines += ["", "No MusicBrainz release our program found fits this album by its songs."]
     # An artist nobody names has no albums to tell it by, and no page is named like an album without a name.
     unnamed = not matched and unknown_names(album)["album"]
     with_artist = artist_albums is not None and not matched and not unnamed

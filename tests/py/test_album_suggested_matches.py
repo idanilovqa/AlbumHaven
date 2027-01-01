@@ -86,6 +86,13 @@ def test_an_edition_with_the_albums_title_artist_and_year_and_other_songs_is_no_
     assert _matches(_suggested(_media(others))) == []
 
 
+def test_the_albums_titles_with_other_lengths_are_no_suggestion_and_a_translated_list_with_its_lengths_is():
+    assert _matches(_suggested(_media([(title, seconds + 60) for title, seconds in SONGS]))) == []
+    translated = [(title, seconds) for title, (_own, seconds) in zip(("Kedr", "Kolokol", "Zima", "Tsaplya"), SONGS)]
+    match, = _matches(_suggested(_media(translated)))
+    assert (match["release_mbid"], match["comparison"]["finding"]) == (RELEASE, RENAME)
+
+
 def test_each_edition_that_has_as_many_of_the_songs_is_offered_with_what_tells_it_apart():
     row = _suggested([{**_media()[0], "format": "CD"}], [{**_media((*SONGS, ("Night Ferry", 222)))[0], "format": "Vinyl"}])
     row["editions"][0].update(country="SE", disambiguation=None)

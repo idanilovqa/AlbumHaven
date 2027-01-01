@@ -1095,3 +1095,14 @@ Rollback: create the refresh again as 0606 has it and its trigger function as 06
 Migration `0608_match_changed_discogs_releases_once.sql` replaces the trigger function of 0600 that refreshes album types
 after an update of Discogs releases, and changes no stored row. It matches a statement's old rows with its new ones by a
 full join, which costs the same whatever the session updated before. Rollback: create the function again as 0600 has it.
+
+## 0549: a closest Discogs edition counts only by its songs
+
+Migration `0549_show_a_closest_discogs_edition_only_by_its_songs.sql` (depends on 0294, 0537 and 0545) adds
+`library.discogs_edition_songs_support(jsonb)`, the application's rule for showing an album's closest Discogs edition,
+over the reasons stored with it. The view `library.local_album_discogs_genres` keeps its columns and gives no row any
+more for an album whose only Discogs release is a closest edition that rule refuses. No album gains a row, and no row
+of a certain release changes. It marks, once, the albums whose stored Problematic Files item has a closest edition
+without its counts although the rule accepts it; the application refreshes them like any changed album. No stored
+answer changes and Discogs is not asked. Running it again marks only what is still stored that way. Rollback: run
+0545's view definition again, then drop the function; the marks need none.

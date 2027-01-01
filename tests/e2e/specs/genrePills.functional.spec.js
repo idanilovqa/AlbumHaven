@@ -141,7 +141,8 @@ test.describe('FTC-GENRE-PILLS-001 desktop genre pills', () => {
 
           // A press keeps it open with the pointer elsewhere; a press elsewhere closes it.
           await pills.counted(manyCard).click();
-          await pills.trackCount(oneCard).hover();
+          // On the card's own track count: another album may be off the screen, and pointing at it would scroll the page.
+          await pills.trackCount(manyCard).hover();
           await expectListUnderItsLabel(before);
           await page.keyboard.press('Escape');
           await expect(pills.popover(manyCard)).toHaveCount(0);

@@ -396,13 +396,18 @@ test('FTC-MBID-076 a window that opens takes the keyboard: Tab goes round betwee
     await expectFocus('area', 'track-modal', 'Edit Tags closed: Album Details has the focus');
   });
 
-  await stepLogger.step('Space on a focused button presses that button and leaves the song playing', async () => {
+  await stepLogger.step('Space on a focused button pauses and plays, and does not press that button', async () => {
+    // The action keeps the focus on Close and the window loaded after each press: a pressed Close would have shut it.
+    await trackModalActions.pressSpaceOnFocusedCloseControl({
+      afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: true }),
+    });
+    await expect(albumDetails).toBeVisible();
     const mark = await playbackEvidence.playbackMark();
     await trackModalActions.pressSpaceOnFocusedCloseControl({
       afterSpace: () => globalPlayerActions.waitForPlaybackState({ paused: false }),
     });
-    await expect(albumDetails).toBeHidden();
-    await expectHeardSince(mark, 'after Space pressed Close');
+    await expect(albumDetails).toBeVisible();
+    await expectHeardSince(mark, 'after Space on Close played again');
   });
   expect(errors).toEqual([]);
 });

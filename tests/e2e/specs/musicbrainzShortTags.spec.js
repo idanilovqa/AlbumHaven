@@ -273,7 +273,7 @@ test('FTC-MBID-083 a suggested release is picked and saved in the album\'s detai
     // The entry holds no revision of its own, so the pick reads the album: once.
     expect(await utilityProblematicFilesActions.pickUnlinkedSuggestionCountingReads()).toBe(1);
     expect(await utilityProblematicFilesActions.readReleasePickLines())
-      .toEqual([chosen, `This album will now belong to ${first.artist}`]);
+      .toEqual([chosen, `This album will change ownership from ${band.name} to ${first.artist}`]);
     await utilityProblematicFilesActions.saveSuggestedRelease();
     await expect(tab.listItemByTitle(unlinked)).toBeHidden({ timeout: 60000 });
     await utilityTabBarActions.openTab('log-history');

@@ -35,12 +35,12 @@ def stall():
         def emit(self, record):
             records.append((time.perf_counter(), record.getMessage()))
 
-    def run(hold, seconds, **settings):
+    def run(hold, seconds):
         ended = []
 
         async def main():
             loop = asyncio.get_running_loop()
-            check = threading.Thread(target=stall_watch.StallWatch(loop, **settings)._check)
+            check = threading.Thread(target=stall_watch.StallWatch(loop)._check)
             loop.call_soon(hold, check, seconds, ended)
             await asyncio.sleep(0)
             await asyncio.to_thread(check.join)
@@ -63,13 +63,21 @@ def test_a_stall_is_reported_once_it_is_over_and_nothing_is_written_while_it_las
     assert len(records[0][1].splitlines()) <= 3
 
 
-@pytest.mark.parametrize(("settings", "lines"), [({}, 0), ({"stall_seconds": 0.1}, 1)])
-def test_a_stall_shorter_than_the_usual_one_is_written_only_when_asked_for(stall, settings, lines):
-    records, _ended = stall(_hold_the_loop_computing, 0.2, **settings)
+@pytest.mark.parametrize(("settings", "written"), [({}, False), ({"stall_seconds": 0.1}, True)])
+def test_a_stall_shorter_than_the_usual_one_is_written_only_when_asked_for(monkeypatch, caplog, settings, written):
+    clock_ms = [0]
 
-    assert len(records) == lines
-    for _when, text in records:
-        assert text.startswith("Stall watch: event loop ran after ") and " _hold_the_loop_computing" in text
+    def answered(seconds):  # the answer comes after 200 ms of this test's own clock
+        clock_ms[0] += round(seconds * 1000)
+        return clock_ms[0] >= 200
+
+    monkeypatch.setattr(stall_watch, "perf_counter", lambda: clock_ms[0] / 1000)
+    watch = stall_watch.StallWatch(None, **settings)
+    late = stall_watch._Stall(0.0, time.process_time(), answered, watch._stall_seconds)
+
+    assert watch._report_if_late(late, "event loop", "blocked", "ran") is written
+    assert [record.getMessage().startswith("Stall watch: event loop ran after 200 ms; ") for record in caplog.records] == [True] * written
+    assert any(frames for _name, frames in late._stacks.values()) is written
 
 
 @pytest.mark.parametrize(("from_ms", "seconds"), [(None, 0.3), ("", 0.3), ("100", 0.1)])

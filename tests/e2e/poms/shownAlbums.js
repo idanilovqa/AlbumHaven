@@ -87,6 +87,12 @@ export class ShownAlbums {
     return this.credit(row).locator('.album-track-table__credit-guest');
   }
 
+  /** What is drawn on and just under a credited name: its box, four pixels deeper, as a picture. */
+  async drawnName(name) {
+    const box = await name.boundingBox();
+    return this.page.screenshot({ clip: { x: box.x, y: box.y, width: box.width, height: box.height + 4 } });
+  }
+
   /** A credited name that opens its gallery. */
   creditLink(row, name) {
     return this.credit(row).getByRole('button', { name, exact: true });

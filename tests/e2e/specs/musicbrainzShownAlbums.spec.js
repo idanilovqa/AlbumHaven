@@ -121,8 +121,12 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     await picture(`guest-under-the-pointer-${size}.png`);
     // Its tooltip is the artist's name alone.
     await expect(linked).toHaveAttribute('title', guests.linked);
+    const underPointer = await shown.drawnName(linked);
     await shown.creditOutside(row, guests.outside).hover();
     await expect(linked).toHaveCSS('text-decoration-line', 'none');
+    // The underline is drawn, not only set: the name looks different with the pointer on it than with the
+    // pointer on the name beside it, in the same row.
+    expect(underPointer.equals(await shown.drawnName(linked)), 'the underline is drawn under the name').toBe(false);
     await expect(shown.creditOutside(row, guests.outside)).toHaveCSS('text-decoration-line', 'none');
     for (const guest of await shown.creditGuests(row).all()) await expect(guest).toHaveCSS('text-decoration-line', 'none');
     // So is it when the keyboard reaches it: away with Shift+Tab and back with Tab.

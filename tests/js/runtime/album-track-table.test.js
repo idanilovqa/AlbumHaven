@@ -1550,6 +1550,7 @@ test('a credit line is dimmed, its artist names and "feat." alike, and no name i
   const buttons = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
   assert.match(buttons, /\.ui-text-link:hover:not\(:disabled\) \{\s*text-decoration-line: underline;/);
   assert.match(buttons, /\.ui-text-link--focus-underlined:focus-visible:not\(:disabled\) \{ text-decoration-line: underline; \}/);
+  assert.match(buttons, /\.ui-text-link--focus-underlined \{ text-underline-offset: \.18em; \}/);
 });
 
 test('line 1 holds the title and its transliteration at every width; the translation and the credit follow it', () => {

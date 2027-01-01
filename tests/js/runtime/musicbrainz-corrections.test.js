@@ -1015,6 +1015,11 @@ test('empty disc numbers filled in are one row of the album, from none', async (
   assert.doesNotMatch(text(html), /move/);
 });
 
+// A row of several changes draws them only once it is open.
+function openOrder(context, key) {
+  vm.runInContext(`editsQueue.openOrders.add(${JSON.stringify(key)}); editsQueue.drawn = null; renderUtilityEditsQueue();`, context);
+}
+
 test('an album track order is one row with one Approve, its summary and an expandable old-to-new list', async () => {
   // The whole order is the one change, so one row per album;
   // its moves open from the row. Title and credit fixes of those tracks stay their own rows.
@@ -1029,8 +1034,9 @@ test('an album track order is one row with one Approve, its summary and an expan
       body: { albums: [{ ...ALBUM, rows: moves }], next_after: null } },
     'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 4 } } });
   await context.loadUtilityEditsQueue(true);
-  const html = detail.innerHTML.slice(detail.innerHTML.indexOf('id="edits-queue-track_order"'),
+  const drawn = () => detail.innerHTML.slice(detail.innerHTML.indexOf('id="edits-queue-track_order"'),
     detail.innerHTML.indexOf('<details class="album-track-table__disc album-track-table__disc--collapsible" data-edits-queue-kind-group="case"'));
+  const html = drawn();
 
   assert.equal(html.match(/data-edits-queue-row="/g).length, 1);
   assert.equal(html.match(/data-edits-queue-row-action="approve"/g).length, 1);
@@ -1038,7 +1044,9 @@ test('an album track order is one row with one Approve, its summary and an expan
   assert.match(html, /<details(?![^>]* open)[^>]*><summary[^>]*>[\s\S]*?3 tracks move[\s\S]*?<\/summary>/);
   // The desktop Change cell and the phone summary each carry the list.
   assert.equal(html.match(/<details/g).length, 2);
-  assert.deepEqual([...html.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].slice(0, 4).map(([, item]) => text(item)), [
+  assert.doesNotMatch(html, /<li/, 'closed, its moves are not drawn');
+  openOrder(context, ALBUM.album_key);
+  assert.deepEqual([...drawn().matchAll(/<li[^>]*>([\s\S]*?)<\/li>/g)].slice(0, 4).map(([, item]) => text(item)), [
     '1 · Song 1 Track number 1 → 3', '2 · Song 2 Track number 2 → 1', '3 · Song 3 Track number 3 → 2',
     '3 · Song 3 Disc number 1 → 2']);
 
@@ -1066,8 +1074,11 @@ test('the recording, work and credit tags of an album are one row that names the
 
   assert.deepEqual(plain(shown().map((row) => [row.album_key, row.state, row.members.length])),
     [[ALBUM.album_key, 'applied', 10], [ALBUM.album_key, 'undone', 1], ['second', 'applied', 1]], 'an undone one stands apart');
-  const html = detail.innerHTML.slice(detail.innerHTML.indexOf('id="edits-queue-track_identity"'));
-  const first = html.split('data-edits-queue-row="')[1];
+  const drawnRows = () => detail.innerHTML.slice(detail.innerHTML.indexOf('id="edits-queue-track_identity"')).split('data-edits-queue-row="');
+  const closed = drawnRows();
+  assert.doesNotMatch(closed[1], /<li/, 'closed, its changes are not drawn');
+  openOrder(context, shown()[0].id);
+  const first = drawnRows()[1];
   assert.match(text(first), /3 tracks Recording, work and credits/, 'two discs are counted, not named as a run');
   const summary = text(first.match(/<summary[\s\S]*?<\/summary>/)[0]);
   assert.equal(summary, 'Recording ID, Work ID, Composer, Lyricist (1 track)');
@@ -1077,7 +1088,7 @@ test('the recording, work and credit tags of an album are one row that names the
   assert.ok(changes.some((change) => /Lyricist B\. Poet → B\. /.test(change)));
   assert.doesNotMatch(first, /<Poet>/);
   // An album with one change shows it as any other row.
-  assert.match(text(html.split('data-edits-queue-row="')[3]), /1 · Song 1 Composer none → A\. Writer/);
+  assert.match(text(closed[3]), /1 · Song 1 Composer none → A\. Writer/);
   assert.ok(shown()[0].id.length < 300, 'the row is not named by its every change');
 
   const before = requests.length;

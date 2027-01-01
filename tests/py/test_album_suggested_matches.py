@@ -124,3 +124,8 @@ def _page(songs, site="shop.example"):
 def test_musicbrainz_is_wrong_about_titles_only_where_another_source_lists_the_albums_own(sources, url):
     proven = titles_proven_by(_files(), compare(_files(), _media(RENAMED)), sources)
     assert (proven and proven["url"]) == url
+
+
+def test_the_source_that_proves_the_titles_has_its_sites_badge():
+    proven = titles_proven_by(_files(), compare(_files(), _media(RENAMED)), _page(SONGS, "harbourline.bandcamp.com"))
+    assert proven == {"site": "Bandcamp", "icon": "/static/images/icons/bandcamp-button-circle-aqua-64.png", "url": "https://harbourline.bandcamp.com/lights"}

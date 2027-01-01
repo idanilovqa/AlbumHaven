@@ -10,12 +10,13 @@ const GROUP = '22222222-2222-4222-8222-222222222222';
 
 function loadContext() {
   const context = vm.createContext({
-    console, module: { exports: {} },
+    console, URL, module: { exports: {} },
     musicBrainzEditionLength: (seconds) => `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`,
     escapeHtml: (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
   });
   context.window = context;
-  for (const file of ['button-component.js', 'runtime/alert-components.js', 'runtime/compact-data-table.js', 'runtime/problematic-detail-builders.js']) {
+  for (const file of ['button-component.js', 'runtime/alert-components.js', 'runtime/compact-data-table.js',
+    'runtime/album-details-components.js', 'runtime/album-research.js', 'runtime/problematic-detail-builders.js']) {
     vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), context);
     if (file === 'button-component.js') context.ButtonComponent ||= context.module.exports;
   }
@@ -109,6 +110,19 @@ test('what was looked at is folded until asked for, and can be drawn open', () =
   assert.equal(context.buildDetailLookedAtHtml([]), '');
 });
 
+test('a page of any other site is opened by its own badge, in a list of suggestions as its icon alone', () => {
+  const context = loadContext();
+  const looked = context.buildDetailLookedAtHtml([{ label: 'Harbour <pages>', url: 'https://pages.example/a' }, { label: 'Odd', url: 'http://pages.example/b' },
+    { label: 'Bad', url: 'javascript:alert(1)' }]);
+  assert.match(looked, /<li><a class="album-details-service-link[^>]*href="https:\/\/pages\.example\/a"[^>]*><svg[\s\S]*?Harbour &lt;pages&gt;<\/span><\/a><\/li><li><a class="ui-text-link[^>]*href="http:\/\/pages\.example\/b"[^>]*>Odd<\/a><\/li><li>Bad<\/li>/);
+  const shown = context.buildDetailSuggestedLinksHtml({ id: 'pages', ariaLabel: 'Suggested web pages', rows: [
+    { value: 'a', name: 'On <Stage>', service: 'web', url: 'https://pages.example/a', site: 'pages.example', evidence: ['3 of 7 lengths'] },
+    { value: 'b', name: 'Odd', service: 'web', url: 'javascript:alert(1)', site: 'pages.example' }] });
+  assert.match(shown, /<a class="ui-external-link ui-external-link--icon-only[^>]*href="https:\/\/pages\.example\/a"[^>]*aria-label="Open On &lt;Stage&gt; on pages\.example" title="pages\.example"><svg/);
+  assert.match(shown, /data-cdt-selection="none"/);
+  assert.doesNotMatch(shown, /<input|aria-selected|javascript:/, 'shown to look at: nothing to pick');
+});
+
 const rowTexts = (html) => html.match(/<div role="row" class="compact-data-table-row[\s\S]*?(?=<div role="row"|$)/g).map(text);
 const marks = (html) => (html.match(/alert-label--warning/g) || []).length;
 
@@ -165,4 +179,20 @@ test('a detail\u2019s footer keeps its quiet buttons hollow and its one solid bu
   assert.match(html, /<button[^>]*ui-button--primary[^>]*utility-detail-apply[^>]*data-apply="1"[^>]*>(?:(?!<button)[\s\S])*Apply/);
   assert.equal(text(context.buildDetailFooterHtml({ apply: { label: 'Add to MusicBrainz' } })), 'Add to MusicBrainz');
   assert.equal(context.buildDetailFooterHtml(), '');
+});
+
+test('a decision is a title and at most two whole sentences of its reason', () => {
+  const context = loadContext();
+  const short = context.conciseDetailReason;
+  assert.equal(short('It shows a harbour. It names another album. A third remark follows.'), 'It shows a harbour. It names another album.');
+  assert.equal(short('This cover looks wrong. It shows a harbour. The verdict is wrong.'), 'It shows a harbour.');
+  // A full stop in an address, a number, an abbreviation or an initial ends no sentence.
+  const dotted = 'The page pages.example lists Vol. 2 at 3.5 minutes by J. Marlow feat. Cedar Row. It names another title.';
+  assert.equal(short(`${dotted} A third remark follows.`), dotted);
+  assert.equal(short('This cover looks wrong.'), 'This cover looks wrong.', 'never empty while something was said');
+  assert.equal(short(null), '');
+  const html = context.buildDetailDecisionHtml({ title: 'The <cover>', reason: 'It names <b>another</b> album.' });
+  assert.match(html, /on-page-alert--flat on-page-alert--compact on-page-alert--wrapped/);
+  assert.match(html, /The &lt;cover&gt;<\/strong><p class="on-page-alert__message">It names &lt;b&gt;another&lt;\/b&gt; album\.<\/p>/);
+  assert.doesNotMatch(context.buildDetailDecisionHtml({ title: 'Alone' }), /on-page-alert__message/);
 });

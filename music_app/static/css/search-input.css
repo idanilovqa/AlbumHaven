@@ -74,6 +74,41 @@
 }
 .recent-search-popover { position: fixed; z-index: 105; }
 
+/* The list of choices a field offers (attachSearchChoices), joined to the field in its own colours. */
+.search-field-list {
+  --dropdown-item-hover-background: color-mix(in srgb, var(--search-field-color, var(--text)) 8%, var(--search-field-background, var(--panel)));
+  position: absolute;
+  z-index: 3;
+  top: calc(100% - 1px);
+  left: 0;
+  width: 100%;
+  max-height: min(264px, 45vh);
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--search-field-focus);
+  border-top: 0;
+  border-radius: 0 0 var(--search-field-radius, 8px) var(--search-field-radius, 8px);
+  background: var(--search-field-background, var(--panel));
+  color: var(--search-field-color, var(--text));
+}
+.search-field-list[hidden] { display: none; }
+.search-field-choice {
+  padding: 9px 8px;
+  overflow: hidden;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: none;
+}
+.search-field-choice[aria-selected="true"] { background: var(--dropdown-item-hover-background); }
+.search-field-choice[aria-disabled="true"] { color: var(--search-field-muted, inherit); cursor: default; }
+@media (pointer: coarse) { .search-field-choice { padding-block: 13px; } }
+
 :root .search-field-control:has(input[aria-expanded="true"]) {
   outline: none;
   border: 1px solid var(--search-field-focus);

@@ -20,6 +20,11 @@
 .ai-group-actions, .ai-run { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; }
 .ai-group-actions > p, .ai-run > p { flex: 1 1 260px; min-width: 0; }
 .ai-runs { display: grid; gap: 10px; }
+.title-languages {
+  --search-field-height: 40px; --search-field-border: var(--line); --search-field-background: var(--surface-2);
+  --search-field-color: var(--ink); --search-field-muted: var(--muted);
+}
+.title-languages__field { width: 100%; max-width: 20rem; }
 
 /* UsageTile (partials/usage-tile.html). */
 .usage-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }

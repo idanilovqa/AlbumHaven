@@ -311,6 +311,10 @@ function renderProblematicFiles({ preserveProblematicTree = false } = {}) {
     showProblematicDetail(els.detail, selectedAlbum.key, buildCueSheetProblemDetail(selectedAlbum));
     return;
   }
+  if (selectedAlbum?.detail_gone) {
+    showProblematicDetail(els.detail, selectedAlbum.key, buildProblematicGoneDetail(selectedAlbum));
+    return;
+  }
   if (selectedAlbum?.detail_load_failed) {
     els.detail.innerHTML = buildOnPageAlertHtml({ severity: 'error', title: 'Album details unavailable', message: 'Unable to load the selected problematic album.' });
     return;

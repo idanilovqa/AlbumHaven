@@ -5017,6 +5017,22 @@ function buildMusicBrainzAlbumLookupHtml(album) {
     })}</div>`;
 }
 
+// A listed entry whose details the library no longer has: what the list still knows of it (its name, the folder
+// of a Loose Tracks entry, the problems it was listed for) and that it is gone.
+const PROBLEMATIC_ENTRY_GONE = { title: 'Entry no longer exists', message: 'Its files were deleted from disk.' };
+function buildProblematicGoneDetail(item) {
+  const title = String(item?.name || 'Unknown Album');
+  const labels = (Array.isArray(item?.problem_reasons) ? item.problem_reasons : [])
+    .map(reason => buildAlertLabelHtml({ severity: musicBrainzLabelSeverity(reason), message: reason })).join('');
+  return `${buildUtilityAlbumDetailHeaderHtml({
+    cover: buildUtilityAlbumArtbox(item, { label: `Album cover for ${title}` }),
+    title, artist: item?.album_artist || 'Unknown Artist', year: item?.year || undefined,
+    meta: buildProblematicFolderMeta('album', [item?.loose_track_folder_path], 'Path', 'Paths'),
+  })}
+    ${labels ? `<div class="utility-album-problem-labels">${labels}</div>` : ''}
+    ${buildOnPageAlertHtml({ severity: 'error', ...PROBLEMATIC_ENTRY_GONE })}`;
+}
+
 function buildMusicBrainzAlbumProblemDetail(item) {
   const title = String(item.name || 'Unknown Album');
   const undecided = item.musicbrainz_artist_undecided;

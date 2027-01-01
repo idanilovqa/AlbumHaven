@@ -1456,8 +1456,24 @@ def _loose_name_key_sql(column: str) -> str:
     )
 
 
-def _active_library_cte(*, owner: bool = False) -> str:
-    """``active_library``: its ``library_id``; with ``owner`` also ``owner_account_id``."""
+def _active_library_cte(*, owner: bool = False, known: bool = False) -> str:
+    """``active_library``: its ``library_id``; with ``owner`` also ``owner_account_id``. With ``known`` the statement
+    takes ``%(library_id)s``, the library an earlier statement of the same transaction resolved, and resolves it
+    itself only when that is null: the library's condition stays, its two reads are not made again."""
+    if known:
+        return """
+        with active_library as (
+          select coalesce(%(library_id)s::bigint, (
+            select library.libraries.id
+            from app.bootstrap_owners
+            join library.libraries
+              on library.libraries.owner_account_id = app.bootstrap_owners.account_id
+             and library.libraries.name = 'Local Library'
+             and library.libraries.library_kind = 'local'
+            where app.bootstrap_owners.owner_key = 'local-bootstrap-owner'
+            limit 1)) as library_id
+        )
+    """
     return """
         with active_library as (
           select library.libraries.id as library_id""" + (", library.libraries.owner_account_id" if owner else "") + """

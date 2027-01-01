@@ -37,12 +37,12 @@ test('a slow measure names the page\'s own long task or the test\'s own pause, w
 
     const row = (key, actual) => ({ key, actual, targetMaximum: 100, hardCeiling: 5000, units: 'ms' });
     const [byPage, byTest] = await writeSlowMeasures(page, [row('held-by-page', heldByPage), row('held-by-test', heldByTest)], () => {});
-    assert.equal(byPage.placedBy, 'its clock');
+    assert.equal(byPage.placedBy, 'its clock', JSON.stringify(byPage));
     assert.ok(byPage.longTasks >= 1 && byPage.longestTaskMs >= 150, JSON.stringify(byPage));
     assert.ok(byPage.longestTaskStartAfterStartMs >= 30 && byPage.longestTaskStartAfterStartMs < heldByPage, JSON.stringify(byPage));
     assert.equal(byTest.longTasks, 0, JSON.stringify(byTest));
     assert.ok(byTest.testPauseMs >= 350 && byTest.testComputedMs >= 200, JSON.stringify(byTest));
-    assert.ok(byTest.busyPercent > 0 && byTest.busyOverMs >= 400 && byTest.processors >= 1, JSON.stringify(byTest));
+    assert.ok(byTest.busyPercent > 0 && byTest.busyOverMs >= 400 && byTest.processors >= 1 && byTest.busyPercentOfCase > 0, JSON.stringify(byTest));
   } finally {
     watch.stop();
     takeEndedClocks();

@@ -196,6 +196,11 @@ export function startMomentWatch({ now = () => performance.now(), cpus = os.cpus
         testComputedMs: longest ? round(longest.computedMs) : null,
       };
     },
+    // The busy share of the whole case so far: whether a measure's own share is high shows only beside it.
+    busyPercentOfCase() {
+      const all = readings.at(-1).all - readings[0].all;
+      return all > 0 ? Math.round(100 * (readings.at(-1).busy - readings[0].busy) / all) : null;
+    },
     stop() {
       clearInterval(timer);
       if (currentWatch === watch) currentWatch = null;
@@ -271,6 +276,7 @@ export async function writeSlowMeasures(page, rows, log = console.log) {
         lookedOverMs: round(endedAtMs - startedAtMs),
         ...pageDuring(seen, { startedAtMs, endedAtMs }),
         ...currentWatch?.during({ startedAtMs, endedAtMs }),
+        ...(currentWatch ? { busyPercentOfCase: currentWatch.busyPercentOfCase() } : {}),
       } : {}),
     };
   });

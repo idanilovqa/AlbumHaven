@@ -7,8 +7,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 const clocks = new AsyncLocalStorage();
 
 // `missedAt` is the start of the last look that failed, in any of the clock's waits.
+// Its start is read before its caller is looked up: that lookup lies inside the time a caller measures.
 const newClock = () => ({
-  at: callerOfClock(), startedAtMs: performance.now(), running: true, verdicts: [], waits: [], missedAt: null,
+  startedAtMs: performance.now(), at: callerOfClock(), running: true, verdicts: [], waits: [], missedAt: null,
 });
 
 // The spec line that started a clock, as `file:line`.

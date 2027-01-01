@@ -277,6 +277,8 @@ test('the watch gives a window its share of busy processors and the longest paus
     });
     const quiet = watch.during({ startedAtMs: 1100, endedAtMs: 1200 });
     assert.deepEqual([quiet.busyPercent, quiet.testPauseMs, quiet.testPauseStartAfterStartMs, quiet.testComputedMs], [25, 0, null, null]);
+    // 100% for 150 of 550 ms, 25% for the first 200.
+    assert.equal(watch.busyPercentOfCase(), 36);
     // A pause whose tick is still owed when the window is read counts too.
     clock.pass(200, { busyShare: 0.5 });
     assert.equal(watch.during({ startedAtMs: 1560, endedAtMs: 1740 }).testPauseMs, 180);

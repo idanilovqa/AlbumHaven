@@ -258,6 +258,13 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   releaseCandidateLinks(row) { return row.getByRole('link'); }
 
+  // The releases suggested for an album unlinked by hand, each with its choice.
+  get unlinkedSuggestionRows() {
+    return this.page.locator('#problematic-musicbrainz-unlinked-suggestions .compact-data-table-row');
+  }
+
+  suggestionChoice(row) { return row.getByRole('radio'); }
+
   // The pick of a suggested release in the album's own details: what saving it would do, its Save and its toast.
   get releasePickLines() {
     return this.page.locator('#utility-problematic-detail .musicbrainz-info__result .musicbrainz-info__line');

@@ -10,6 +10,9 @@ Rules 23 read letters of another script in a Latin word as the ones they look li
 wait, and show a song titled with its number alone as "[dialogue]" where the release has a spoken bit: the albums with
 a change to a value with such letters, or with such a mark, or with such a song are marked by a run of their own.
 
+Rules 24 propose its release's Latin title for an album tagged in another script: the albums tagged so that have a
+release titled in Latin letters alone are marked by a run of their own.
+
 Another run marks the albums with an applied joined disc: their stored changes were made while the disc's songs were
 read as the album's own, and numbered them after its last song.
 """
@@ -19,10 +22,12 @@ from music_app.services.musicbrainz_correction_kinds import LOOKALIKE_MARKS
 
 REASON = "rules-21"
 LETTERS_REASON = "rules-23"
+OTHER_SCRIPT_TITLES_REASON = "rules-24"
 JOINED_DISCS_REASON = "joined-disc-numbers"
 _ANY_DUE_SQL = f"""
     select libraries.id from library.libraries
-    cross join (values ('{REASON}'), ('{LETTERS_REASON}'), ('{JOINED_DISCS_REASON}')) as wanted(reason)
+    cross join (values ('{REASON}'), ('{LETTERS_REASON}'), ('{OTHER_SCRIPT_TITLES_REASON}'),
+                       ('{JOINED_DISCS_REASON}')) as wanted(reason)
     where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
                       where earlier.library_id = libraries.id and earlier.reason = wanted.reason)
     limit 1;
@@ -49,6 +54,17 @@ _LETTERS_SQL = """
       select albums.library_id, albums.album_key
       from library.local_tracks songs join library.local_albums albums on albums.id = songs.album_id
       where songs.library_id in (select id from due) and songs.title ~ '^\\[?[0-9]{1,3}\\]?$'
+"""
+# Letters from Greek on, the scripts that write a word with one sign included. Every decided release is read once.
+_OTHER_SCRIPT = "[\\u0370-\\u1cff\\u3040-\\u9fff\\uac00-\\ud7af]"
+_OTHER_SCRIPT_TITLES_SQL = f"""
+      select decisions.library_id, decisions.album_key
+      from library.local_album_musicbrainz_releases decisions
+      join library.local_albums albums
+        on albums.library_id = decisions.library_id and albums.album_key = decisions.album_key
+      join integration.musicbrainz_releases releases on releases.mbid = decisions.release_mbid
+      where decisions.library_id in (select id from due) and decisions.state = 'release'
+        and albums.title ~ '{_OTHER_SCRIPT}' and releases.title !~ '{_OTHER_SCRIPT}'
 """
 _JOINED_DISCS_SQL = """
       select distinct joins.library_id, joins.main_album_key as album_key
@@ -89,6 +105,6 @@ def mark_albums(connection: object) -> int:
     """Mark them, in the caller's transaction and under the corrections lock. Returns how many albums were marked."""
     marks = {"marks": f"[{LOOKALIKE_MARKS}]"}
     runs = ((REASON, _WAITING_SQL, marks), (LETTERS_REASON, _LETTERS_SQL, marks),
-            (JOINED_DISCS_REASON, _JOINED_DISCS_SQL, {}))
+            (OTHER_SCRIPT_TITLES_REASON, _OTHER_SCRIPT_TITLES_SQL, {}), (JOINED_DISCS_REASON, _JOINED_DISCS_SQL, {}))
     return sum(connection.execute(_mark_sql(picked), {"reason": reason, **values}).rowcount
                for reason, picked, values in runs)

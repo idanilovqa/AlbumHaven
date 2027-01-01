@@ -935,6 +935,23 @@ def _grouped(local, release, group, *, modes=True):
     return [(row[2], row[4]) if modes else row[2] for row in _rows(album) if row[0] == "album"]
 
 
+def test_an_album_found_by_its_songs_under_a_title_in_other_letters_is_proposed_that_title_and_it_waits():
+    """The tag is in another script and the release, certain by its songs, is titled in Latin letters: the rename is
+    proposed and never written by itself. Without that certainty nothing is proposed."""
+    assert _grouped("Вёсла и Якоря", "Tin Lantern Ledger", "Tin Lantern Ledger") == [
+        ("Tin Lantern Ledger", "review")]
+    assert _grouped("Tin Lantern Ledger", "Tin Lantern Ledger", "Tin Lantern Ledger") == []
+
+    unsure = _perfect(_album(["Sail Out"], ["Sail Out"], pairing=ORDER_EXACT, title="Вёсла и Якоря",
+                             release_title="Tin Lantern Ledger", release_group_title="Tin Lantern Ledger",
+                             certain_match=False))
+    assert [row for row in _rows(unsure) if row[0] == "album"] == []
+
+    # A song's title in other letters is still not proposed.
+    songs = _perfect(_album(["Тихая река"], ["Quiet River"], pairing=ORDER_EXACT, certain_match=True))
+    assert [row for row in _rows(songs) if row[0] == "title"] == []
+
+
 def test_a_release_title_that_puts_a_series_heading_before_its_groups_title_is_compared_as_the_groups_title():
     """The release only puts a series heading before its group's title: an album tagged with that title, or a near
     spelling of it, compares with the group's title, and never takes the heading."""

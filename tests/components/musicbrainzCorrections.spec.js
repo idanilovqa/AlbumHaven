@@ -167,8 +167,9 @@ async function showQueue(page, { sections = ['review', 'applied'], unsaved = fal
     // An Edit Tags save the server never answered, held on this device; Undo discards it.
     window.discardedSaves = [];
     let saves = withUnsaved ? [{ id: 'save-1', state: 'waiting', album: { key: 'orchard sessions', name: 'Orchard Sessions',
-      album_artist: 'Glass Orchard', tracks: [{ path: 'X:/fixture/01.flac', disc_number: 1, track_number: 1, title: 'morning wren' }] },
-    updates: { 'X:/fixture/01.flac': { title: 'Morning Wren', genre: 'Chamber Folk' } } }] : [];
+      album_artist: 'Glass Orchard', tracks: [{ path: 'X:/fixture/01.flac', disc_number: 1, track_number: 1, title: 'morning wren', artist: 'Glass Orchard' }] },
+    // The artist was changed and changed back: the save still names it, with the value it had.
+    updates: { 'X:/fixture/01.flac': { title: 'Morning Wren', genre: 'Chamber Folk', artist: 'Glass Orchard' } } }] : [];
     const listeners = [];
     window.AlbumHavenPendingTagEdits = { unsaved: () => saves, resend() {},
       subscribe: (listener) => { listeners.push(listener); return () => {}; },
@@ -711,8 +712,17 @@ test('R4: an Edit Tags save the server never answered is listed in its fields\' 
       row.locator('[data-cdt-column="change"] .ui-status-badge')].map((node) => node.evaluate((element) => element.getBoundingClientRect().toJSON())));
     await expect(row.locator('[data-cdt-column="change"] .ui-status-badge')).toHaveText('Manual edit');
     expect(manual.left).toBeGreaterThan(change.right);
-    expect(Math.abs((manual.top + manual.bottom) / 2 - (change.top + change.bottom) / 2)).toBeLessThanOrEqual(2);
+    // The old value, the arrow, the new value's label and "Manual edit" stand on one centre line.
+    const centres = await row.locator('[data-cdt-column="change"]').evaluate((cell) => Object.fromEntries(
+      [['old', '.alert-label-change__from'], ['arrow', '.alert-label-change__arrow'], ['new', '.alert-label-change > .alert-label'],
+        ['manual', '.ui-status-badge']].map(([name, selector]) => {
+        const box = cell.querySelector(selector).getBoundingClientRect();
+        return [name, (box.top + box.bottom) / 2];
+      })));
+    expect(Math.max(...Object.values(centres)) - Math.min(...Object.values(centres)), JSON.stringify(centres)).toBeLessThanOrEqual(0.5);
   }
+  // A tag the save leaves as it was is no change: only the two changed tags are listed.
+  await expect(detail.locator('[data-cdt-column="change"] .ui-status-badge', { hasText: 'Manual edit' })).toHaveCount(2);
   await expect(queueRow(detail, 'Copper Hills').getByText('Manual edit')).toHaveCount(0);
   await queueRow(detail, /Morning Wren/).getByRole('button', { name: 'Undo', exact: true }).click();
   await expect(queueRow(detail, /Morning Wren/)).toHaveCount(0);

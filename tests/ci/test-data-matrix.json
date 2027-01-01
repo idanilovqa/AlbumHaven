@@ -79346,6 +79346,51 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a Redo whose counts bring no other kind or row draws the queue once, and the new counts are written, on a phone (390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a Redo whose counts bring another kind draws the queue again with that kind, and the pressed row stays listed, on a phone (390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "new counts are written once every kind's list is drawn, in the same words and order, on a phone (390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "Problematic Files offers Redo for undone changes, and the album leaves the list, on a phone (390 px)",
     "profile": null,
     "setupScope": "suite",
@@ -79362,6 +79407,51 @@
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
     "case": "Redo stands at full strength in an undone, dimmed row and applies its change again, on desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a Redo whose counts bring no other kind or row draws the queue once, and the new counts are written, on desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "a Redo whose counts bring another kind draws the queue again with that kind, and the pressed row stays listed, on desktop",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-redo-queue"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "new counts are written once every kind's list is drawn, in the same words and order, on desktop",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

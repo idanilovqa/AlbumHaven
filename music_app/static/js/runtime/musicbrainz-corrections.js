@@ -1272,13 +1272,17 @@ function editsQueueElement(html) {
 }
 
 // The controls and the mounted rows' buttons as they are now: what did not change keeps its node.
+// True when a control above the lists was replaced.
 function updateEditsQueueControls(tables) {
   const detail = getUtilityModalElements().detail;
+  let replaced = false;
   [['[data-edits-queue-top]', buildEditsQueueTopHtml()], ['.edits-queue-auto-submit', buildEditsQueueAutoSubmitHtml()],
     ['[data-edits-queue-write-slot]', buildEditsQueueWriteButtonHtml(canReviewMusicBrainzCorrections())]].forEach(([selector, html]) => {
     const node = detail.querySelector(selector);
     const next = editsQueueElement(html);
-    if (node && !node.isEqualNode(next)) node.replaceWith(next);
+    if (!node || node.isEqualNode(next)) return;
+    node.replaceWith(next);
+    replaced = true;
   });
   const rows = new Map(editsQueueShownListedRows().map((row) => [row.id, row]));
   tables.querySelectorAll('[data-edits-queue-row-action]').forEach((button) => {
@@ -1286,17 +1290,20 @@ function updateEditsQueueControls(tables) {
     const off = row ? editsQueueRowActionOff(row, button.getAttribute('data-edits-queue-row-action')) : button.disabled;
     if (button.disabled !== off) ButtonComponent.setDisabled(button, off);
   });
+  return replaced;
 }
 
+// True when the notices changed.
 function updateEditsQueueNotices(tables) {
   const template = document.createElement('template');
   template.innerHTML = buildEditsQueueNoticesHtml();
   const next = [...template.content.children];
   const shown = [];
   for (let node = tables.previousElementSibling; node && !node.matches('.edits-queue-controls'); node = node.previousElementSibling) shown.unshift(node);
-  if (shown.length === next.length && shown.every((node, index) => node.isEqualNode(next[index]))) return;
+  if (shown.length === next.length && shown.every((node, index) => node.isEqualNode(next[index]))) return false;
   shown.forEach((node) => node.remove());
   tables.before(...next);
+  return true;
 }
 
 // The kinds as they are now: each keeps its section and its rows; one gained or lost comes or goes alone.
@@ -1311,6 +1318,9 @@ function updateEditsQueueKinds(tables) {
     section.remove();
   });
   let before = null;
+  // The counts are written once every list is drawn: a text written between two lists has the next one lay the page
+  // out again before it can read its place.
+  const counts = [];
   editsQueue.kinds.forEach((group) => {
     const { kind } = group;
     let section = sections.get(kind);
@@ -1328,7 +1338,7 @@ function updateEditsQueueKinds(tables) {
       return;
     }
     const count = section.querySelector('.album-track-table__disc-count');
-    if (count && count.textContent !== editsQueueKindCount(group)) count.textContent = editsQueueKindCount(group);
+    if (count && count.textContent !== editsQueueKindCount(group)) counts.push([count, editsQueueKindCount(group)]);
     const open = editsQueueKindOpen(kind);
     if (section.open !== open) section.open = open;
     if (open && editsQueueKindPages(group).length) {
@@ -1342,6 +1352,41 @@ function updateEditsQueueKinds(tables) {
     const next = editsQueueElement(buildEditsQueueKindTableHtml(group));
     if (!slot.isEqualNode(next)) slot.replaceWith(next);
   });
+  counts.forEach(([count, text]) => { count.textContent = text; });
+}
+
+// Which kinds and rows are listed: while this stays the same, new counts change no list.
+const editsQueueListedShape = () => JSON.stringify([
+  (editsQueue.kinds || []).map((group) => [group.kind, group.sections]),
+  Object.entries(editsQueue.pages).map(([key, page]) => [key, page.nextAfter ?? null,
+    key.startsWith(`${EDITS_QUEUE_DEVICE}:`) ? page.rows : page.rows.map((row) => row.id)]),
+  editsQueue.flatReady, editsQueue.statesReady, (editsQueue.choices || []).length]);
+
+// New counts for the same kinds and rows: the count texts, the notices and the controls alone. No list is drawn
+// again; they are only told to look at their place when something above them changed its height.
+function updateEditsQueueCounts(tables) {
+  let moved = false;
+  if (editsQueue.view === 'flat') {
+    const count = getUtilityModalElements().detail?.querySelector?.('[data-edits-queue-flat-count]');
+    const text = editsQueueChangeCount(editsQueueFlatCount(editsQueueListRows('flat')));
+    if (count && count.textContent !== text) count.textContent = text;
+  } else {
+    editsQueue.kinds.forEach((group) => {
+      const section = tables.querySelector(`[data-edits-queue-kind-group="${cssEscape(group.kind)}"]`);
+      const count = section?.querySelector('.album-track-table__disc-count');
+      if (count && count.textContent !== editsQueueKindCount(group)) count.textContent = editsQueueKindCount(group);
+      if (!section || (editsQueueKindOpen(group.kind) && editsQueueKindPages(group).length)) return;
+      // Not listed: the room kept for its rows follows their number.
+      const slot = section.querySelector('[data-edits-queue-kind-body]');
+      const next = editsQueueElement(buildEditsQueueKindTableHtml(group));
+      if (!slot || slot.isEqualNode(next)) return;
+      slot.replaceWith(next);
+      moved = true;
+    });
+  }
+  moved = updateEditsQueueNotices(tables) || moved;
+  moved = updateEditsQueueControls(tables) || moved;
+  if (moved) moveEditsQueueLists();
 }
 
 // The selection keeps what is still listed.
@@ -2810,6 +2855,7 @@ async function changeEditsQueueRows(change, release = () => {}, place = null) {
   release();
   // The changed rows show it at once; the counts follow.
   if (editsQueueDrawnTables() && state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
+  const shape = editsQueueListedShape();
   editsQueue.countsAsked += 1;
   const asked = editsQueue.countsAsked;
   try {
@@ -2823,7 +2869,11 @@ async function changeEditsQueueRows(change, release = () => {}, place = null) {
   } catch (error) {
     showToast(error?.message || 'Unable to load the Edits Queue.', 'error', 3200);
   }
-  if (state.utility.activeTab === 'edits-queue') renderUtilityEditsQueue();
+  if (state.utility.activeTab !== 'edits-queue') return;
+  // The counts brought no kind and no row that is new or gone: the lists stand as the first drawing left them.
+  const tables = editsQueueDrawnTables();
+  if (tables && shape === editsQueueListedShape() && !editsQueueVirtualList().barHeld?.(tables)) updateEditsQueueCounts(tables);
+  else renderUtilityEditsQueue();
 }
 
 // A split is decided in its own dialog, the files it makes listed: Approve (the next Write to files cuts the file), or

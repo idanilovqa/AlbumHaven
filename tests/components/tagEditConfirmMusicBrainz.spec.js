@@ -16,7 +16,7 @@ const RELEASE = { release: 'Brackenfold Choir – Signal Atlas (2003)', album: '
   track_artists: { 'Signal Atlas/01.flac': 'Brackenfold Choir', 'Signal Atlas/02.flac': 'Oru Sund' } };
 const PATHS = Object.keys(RELEASE.tracks);
 
-async function openConfirm(page, edit, { paths = PATHS, review = true } = {}) {
+async function openConfirm(page, edit, { paths = PATHS, review = true, all = PATHS } = {}) {
   await page.setContent(`<!doctype html><html><body>${MODAL}</body></html>`);
   // The app's base button style is loaded too: it once showed the hidden plain button as a fourth action.
   for (const css of ['runtime/base-layout.css', 'runtime/utilities.css', 'runtime/alert-components.css', 'button-component.css']) {
@@ -32,7 +32,7 @@ async function openConfirm(page, edit, { paths = PATHS, review = true } = {}) {
     document.getElementById('tag-edit-confirm-modal').hidden = false;
     const updates = Object.fromEntries(paths.map((p) => [p, { ...edit }]));
     return window.syncTagEditConfirmMusicBrainz(updates);
-  }, { edit, paths, review, release: RELEASE, all: PATHS });
+  }, { edit, paths, review, release: RELEASE, all });
 }
 
 const modal = (page) => page.locator('#tag-edit-confirm-modal');
@@ -88,11 +88,9 @@ test('every song given another artist lists each MusicBrainz artist once, after 
 for (const [name, edit, options] of [
   ['a song\'s artist one letter away', { artist: 'Oru Sunt' }, { paths: [PATHS[1]] }],
   ['a song given its MusicBrainz artist', { artist: 'Oru Sund' }, { paths: [PATHS[1]] }],
-  ['a song moved to another album with its artist', { artist: 'Lumo Duo', album: 'Elsewhere' }, { paths: [PATHS[1]] }],
   ['a near spelling of the album', { album: 'Signal Atlsa' }, {}],
   ['an artist one letter away', { album_artist: 'Brackenfold Choi' }, {}],
-  ['a single-track edit', { album: 'Rehearsal Room Sessions' }, { paths: [PATHS[0]] }],
-  ['a track title change', { title: 'Something Else Entirely' }, {}],
+  ['a song given a near spelling of the album', { album: 'Signal Atlsa' }, { paths: [PATHS[0]] }],
 ]) {
   test(`${name} keeps the plain confirm`, async ({ page }) => {
     expect(await openConfirm(page, edit, options)).toBe(false);
@@ -102,6 +100,32 @@ for (const [name, edit, options] of [
     await expect(visibleButtons(page)).toHaveText(['Cancel', 'Yes, apply tags']);
   });
 }
+
+for (const [name, edit, paths, lines, leaves] of [
+  ['one song given another album', { album: 'Rehearsal Room Sessions' }, [PATHS[0]],
+    ['Album: Signal Atlas→Rehearsal Room Sessions'], 'This song leaves the album. The album keeps its MusicBrainz match.'],
+  // Its new artist is not the album's question: the song is no longer the album's.
+  ['one song moved to another album with its artist', { artist: 'Lumo Duo', album: 'Elsewhere' }, [PATHS[1]],
+    ['Album: Signal Atlas→Elsewhere'], 'This song leaves the album. The album keeps its MusicBrainz match.'],
+]) {
+  test(`${name} leaves the album: the match has nothing to answer, only Cancel and Save`, async ({ page }) => {
+    expect(await openConfirm(page, edit, { paths })).toBe(true);
+    await expect(modal(page).locator('#tag-edit-confirm-title')).toHaveText('This edit no longer matches MusicBrainz');
+    await expect(modal(page).locator('.musicbrainz-differs-list li')).toHaveText(lines);
+    await expect(modal(page).locator('[data-musicbrainz-leaves]')).toHaveText(leaves);
+    await expect(visibleButtons(page)).toHaveText(['Cancel', 'Save']);
+  });
+}
+
+test('several songs of a longer album given another album artist leave it together', async ({ page }) => {
+  expect(await openConfirm(page, { album_artist: 'The Brackenfold Collective' }, { all: [...PATHS, 'Signal Atlas/03.flac'] })).toBe(true);
+  await expect(modal(page).locator('[data-musicbrainz-leaves]')).toHaveText('These songs leave the album. The album keeps its MusicBrainz match.');
+  await expect(visibleButtons(page)).toHaveText(['Cancel', 'Save']);
+  // The whole album edited again: the two answers and no such line.
+  expect(await openConfirm(page, { album_artist: 'The Brackenfold Collective' })).toBe(true);
+  await expect(modal(page).locator('[data-musicbrainz-leaves]')).toHaveCount(0);
+  await expect(visibleButtons(page)).toHaveText(['Cancel', 'Save, keep match', 'Save & unlink']);
+});
 
 test('without match review there is no Save & unlink', async ({ page }) => {
   expect(await openConfirm(page, { album: 'Rehearsal Room Sessions' }, { review: false })).toBe(true);

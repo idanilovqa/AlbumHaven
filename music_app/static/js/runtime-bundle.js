@@ -30432,17 +30432,8 @@ function pageOwnsViewRequestInFlight() {
 
 
 
-async function refreshCurrentViewAfterBackgroundCompletion(options = {}) {
+async function refreshCurrentViewAfterBackgroundCompletion({ replaceInFlight = false, ...options } = {}) {
   state.ui.viewRefreshOwed = false;
-  try {
-    return await refreshCurrentViewInPlace(options);
-  } catch (error) {
-    if (error?.serverUnreachable) state.ui.viewRefreshOwed = true;
-    throw error;
-  }
-}
-
-async function refreshCurrentViewInPlace({ replaceInFlight = false, ...options }) {
   for (
     let attempt = 0;
     attempt <= BACKGROUND_COMPLETION_VIEW_OWNERSHIP_RETRY_LIMIT;
@@ -30462,6 +30453,9 @@ async function refreshCurrentViewInPlace({ replaceInFlight = false, ...options }
       ...options,
       preserveMountedGalleryChildren: true,
       backgroundRefresh: true,
+    }).catch((error) => {
+      state.ui.viewRefreshOwed = error?.serverUnreachable === true;
+      throw error;
     });
     if (refreshApplied) return true;
     if (

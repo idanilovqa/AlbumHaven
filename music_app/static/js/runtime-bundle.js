@@ -27881,9 +27881,10 @@ function buildAlbumDesktopMenuItems(album, sendEntries) {
       ? '<button type="button" class="album-card-context-menu-item" data-album-card-action="mark-version">Mark as a version</button>'
       : '',
     ...separateItems,
+    sendToListItemHtml('album-tops', sendEntries),
+
     ...(typeof buildAlbumMenuMusicBrainzItems === 'function' ? buildAlbumMenuMusicBrainzItems() : []),
     ...(typeof buildAlbumMenuMusicBrainzInfoItems === 'function' ? buildAlbumMenuMusicBrainzInfoItems(album) : []),
-    sendToListItemHtml('album-tops', sendEntries),
   ];
 }
 

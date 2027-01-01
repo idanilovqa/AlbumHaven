@@ -40,6 +40,7 @@ async function mount(page) {
     window.showToast = () => {};
     // The rows' own love and stars belong to the library page, not to this one.
     window.noteTrackPreference = () => null;
+    for (const cell of ['buildTrackRatingHtml', 'buildTrackPlaysHtml', 'buildLoveButtonHtml', 'trackRatingValue', 'trackLoveTier', 'trackLoveDiffers']) window[cell] = () => '';
     // No cover is served here: every version shows the artbox's own empty state.
     window.buildAlbumDisplayCoverUrl = () => '';
     window.buildAlbumLightboxCoverUrl = () => '';

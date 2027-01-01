@@ -338,15 +338,16 @@ test('a row dragged in the Edit window stays under the pointer, and the list scr
   expect(Math.abs(await offPointer() - from.y - 30)).toBeLessThan(3);
 
   // Held below the list: what is scrolled in the second stretch of time is more than in the first.
-  await page.mouse.move(from.x, 596);
+  // Held just inside the window's lower edge, where the pace still has room to grow.
+  const edge = await dialog(page).locator('#app-form-content').boundingBox();
+  await page.mouse.move(from.x, edge.y + edge.height - 14);
   const scrolled = await page.evaluate(() => new Promise((done) => {
     // The window is the one scroller of its list.
     const list = document.querySelector('#app-form-content');
     const start = performance.now();
     const tops = [list.scrollTop];
     const read = () => {
-      // Short stretches: the window's list is over before two long ones have passed.
-      if (performance.now() - start >= tops.length * 90) tops.push(list.scrollTop);
+      if (performance.now() - start >= tops.length * 250) tops.push(list.scrollTop);
       if (tops.length > 2) done(tops); else requestAnimationFrame(read);
     };
     requestAnimationFrame(read);

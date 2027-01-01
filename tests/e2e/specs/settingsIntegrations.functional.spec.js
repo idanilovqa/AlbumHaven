@@ -140,7 +140,7 @@ test('FTC-SETTINGS-I02 Scrobbling statistics and readable Foobar help lead to an
   await ui.guideClose.click();
   await ui.openNavigationSection('Import Local Playlist');
   await ui.choosePlaylist('Gone.m3u', '#EXTM3U\n#EXTINF:200,Nobody Known - No Such Song\nX:\\Gone\\1.mp3\n');
-  await expect(ui.playlistImportNotFound).toHaveText('Not found (1)');
+  await expect(ui.playlistImportNotFound).toHaveText('1 song not found');
   await ui.playlistImportNotFound.click();
   await expect(ui.playlistImport.getByText('Nobody Known - No Such Song', { exact: true })).toBeVisible();
   // Nothing of it is in the library, so there is nothing to add.

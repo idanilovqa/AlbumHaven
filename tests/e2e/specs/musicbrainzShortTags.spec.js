@@ -201,8 +201,9 @@ test('FTC-MBID-083 a suggested release is picked and saved in the album\'s detai
   const { album, band, titledAlike, candidates: [first] } = RELEASE_CANDIDATES;
   const listed = [releaseRow(first, '17 of 18 tracks agree')];
   const chosen = `Release: ${first.title} (${first.year})`;
-  const { openProblems, selectAlbum, openArtist } = releaseListMoves({
+  const { openProblems, findAlbum, selectAlbum, openArtist } = releaseListMoves({
     galleryActions, searchToolbarActions, settingsModalAppBarActions, utilityProblematicFilesActions, utilityTabBarActions });
+  const entryPicture = (name) => utilityProblematicFilesActions.savePicture(test.info().outputPath(`release-pick-${name}.png`));
   // The window of an album, checked to fit at ``width`` and kept as a picture.
   const windowFits = async (name, label, width, picture) => {
     await musicBrainzInfoActions.open(name, label);
@@ -229,12 +230,14 @@ test('FTC-MBID-083 a suggested release is picked and saved in the album\'s detai
     await openListed();
     await utilityProblematicFilesActions.expectNoReleasePicked();
     await expect(tab.musicBrainzInfoButtons).toHaveCount(0);
+    await entryPicture('pc-before-a-pick');
   });
 
   await stepLogger.step('A picked release says what saving it would do, and Save saves it: the album leaves the list', async () => {
     await utilityProblematicFilesActions.pickSuggestedRelease(first.title);
     expect(await utilityProblematicFilesActions.readReleasePickLines())
       .toEqual([chosen, `This album will change ownership from ${band.name} to ${first.artist}`]);
+    await entryPicture('pc-after-a-pick');
     await utilityProblematicFilesActions.saveSuggestedRelease();
     await expect(tab.listItemByTitle(album)).toBeHidden({ timeout: 60000 });
   });
@@ -260,7 +263,15 @@ test('FTC-MBID-083 a suggested release is picked and saved in the album\'s detai
     await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
   });
 
-  await stepLogger.step('On a phone the window is a sheet as wide as the screen, with and without candidates, nothing cut', async () => {
+  await stepLogger.step('On a phone the album\'s page lists the release whole with its choice, and the window is a sheet as wide as the screen, nothing cut', async () => {
+    const desk = page.viewportSize();
+    await findAlbum(album);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await utilityProblematicFilesActions.openAlbumOnPhone(album);
+    await utilityProblematicFilesActions.expectReleaseCandidatesWhole(listed.length);
+    await entryPicture('phone-390');
+    await utilityProblematicFilesActions.returnToListOnPhone();
+    await page.setViewportSize(desk);
     await openArtist(band.name);
     await page.setViewportSize({ width: 390, height: 844 });
     await windowFits(album, ADD, 390, 'phone-390-candidates');

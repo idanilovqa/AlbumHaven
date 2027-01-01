@@ -5022,9 +5022,12 @@ async function saveMusicBrainzSuggestedRelease(albumKey) {
   try {
     status = await saveMusicBrainzAlbumInfo(albumKey, pick.revision, { reference: pick.mbid });
   } catch (error) {
-    // Nothing was saved: the album's releases are read anew, and one is picked again.
+    // Nothing was saved. The reason stands here without its pointer to the window, and the list and the album's
+    // releases are read anew, so the details show what is stored now and a release is picked again.
     state.utility.musicBrainzReleaseCandidates = null;
-    state.utility.musicBrainzReleasePick = { albumKey, error: error?.message || 'MusicBrainz action failed.' };
+    state.utility.musicBrainzReleasePick = { albumKey,
+      error: String(error?.message || 'MusicBrainz action failed.').replace(/\s*Open MusicBrainz Info again\.$/, '') };
+    await loadProblematicFiles(true);
     renderProblematicFiles({ preserveProblematicTree: true });
     return;
   }

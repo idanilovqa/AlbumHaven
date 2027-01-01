@@ -5485,9 +5485,8 @@ class PostgresLibraryBrowseRepository:
             )
             rows.append(row)
         _attach_loose_ignored_repair_keys(connection, rows)
-        # One opened entry's details name its supposed artist. The list's stored entries do not: other files of a
-        # folder come, go and change their tags without that entry being evaluated again.
-        return _attach_good_copies(connection, _attach_supposed_artists(connection, rows) if album_key else rows)
+        # One opened entry's details name its supposed artist; the list's stored entries do not carry it.
+        return _attach_good_copies(connection, _attach_supposed_artists(rows) if album_key else rows)
 
     def _load_utility_rules_rows(self) -> list[object]:
         with self._browse_connection_context() as connection:
@@ -8237,15 +8236,13 @@ def _broken_file_sentence(entry: Mapping[str, object]) -> str | None:
     return "The file is damaged." if entry.get("audio_read_problem") else None
 
 
-def _attach_supposed_artists(connection: Any, rows: list[dict[str, object]]) -> list[dict[str, object]]:
-    """Each loose row whose file names no artist with the one its folder supposes (``loose_entry_artist``)."""
-    from music_app.services.loose_entry_artist import load_supposed_artists
+def _attach_supposed_artists(rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Each loose row whose file names no artist with the one its folders' names suppose (``loose_entry_artist``)."""
+    from music_app.services.loose_entry_artist import supposed_artist
 
-    unnamed = [row for row in rows if not row.get("loose_track_artist")]
-    supposed = load_supposed_artists(connection, (
-        (str(row.get("file_private_path") or ""), row.get("root_id"), str(row.get("root_path") or "")) for row in unnamed))
-    for row in unnamed:
-        if artist := supposed.get(str(row.get("file_private_path") or "")):
+    for row in rows:
+        if not row.get("loose_track_artist") and (artist := supposed_artist(
+                str(row.get("file_private_path") or ""), str(row.get("root_path") or ""))):
             row["loose_track_supposed_artist"] = artist
     return rows
 

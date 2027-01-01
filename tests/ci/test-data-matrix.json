@@ -88227,7 +88227,7 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/looseEntrySupposedArtist.functional.spec.js",
-    "case": "FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its folder's other files agree on, marked as supposed, and Unknown Artist where they name two",
+    "case": "FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its folders name, marked as supposed, and Unknown Artist where they name none",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
@@ -88241,8 +88241,8 @@
       "media-copy:loose-entry-supposed-artist"
     ],
     "expectedContracts": [
-      "loose-entry-names-the-artist-its-folder-agrees-on-as-supposed",
-      "loose-entry-stays-unknown-where-the-folder-names-two"
+      "loose-entry-names-the-artist-its-folders-name-as-supposed",
+      "loose-entry-stays-unknown-where-the-folders-name-no-artist"
     ],
     "mutationOwnership": {
       "databaseIdentity": "case:loose-entry-supposed-artist",

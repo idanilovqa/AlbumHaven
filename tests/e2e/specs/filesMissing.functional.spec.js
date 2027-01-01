@@ -84,8 +84,9 @@ test('FTC-MBID-067 albums whose files are gone are listed as Files missing with 
         await expect.poll(async () => (await utilityProblematicFilesActions.readMissingAlbumActions())
           .map((action) => action.label)).toEqual(['Remove from library']);
         // The alert keeps clear of the box that holds the label.
-        const box = await page.locator('#utility-problematic-detail .utility-album-problem-list').boundingBox();
-        const alert = await page.locator('#utility-problematic-detail .on-page-alert').boundingBox();
+        const { detailAlert, detailProblemList } = utilityProblematicFilesActions.utilityProblematicFilesTab;
+        const box = await detailProblemList.boundingBox();
+        const alert = await detailAlert.boundingBox();
         expect(alert.y - (box.y + box.height), 'the box and the alert do not touch').toBeGreaterThanOrEqual(8);
       }
     });
@@ -115,9 +116,9 @@ test('FTC-MBID-067 albums whose files are gone are listed as Files missing with 
 
     await stepLogger.step('Album Details of the missing album offers Re-scan and Remove from library, and no Keep', async () => {
       await galleryActions.clickAlbumDetailsByAlbumName(LISTED);
-      const { missingAlert } = trackModalActions.trackModal;
+      const { missingAlert, missingAlertActions } = trackModalActions.trackModal;
       await expect(missingAlert).toContainText('Album details unavailable', { timeout: 60000 });
-      await expect(missingAlert.locator('.on-page-alert__actions button')).toHaveText(['Re-scan', 'Remove from library']);
+      await expect(missingAlertActions).toHaveText(['Re-scan', 'Remove from library']);
     });
 
     await stepLogger.step('With its files back the album is no longer missing, and it is listed again once they are gone again', async () => {

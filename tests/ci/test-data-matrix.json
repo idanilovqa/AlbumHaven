@@ -72231,6 +72231,51 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/problematicGoneEntry.spec.js",
+    "case": "desktop: a listed entry whose file was deleted opens its details: name, old folder, labels and that it is gone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "desktop: a listed entry whose file was deleted opens its details: name, old folder, labels and that it is gone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicGoneEntry.spec.js",
+    "case": "phone: a listed entry whose file was deleted opens its details: name, old folder, labels and that it is gone",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "phone: a listed entry whose file was deleted opens its details: name, old folder, labels and that it is gone"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/problematicGoneEntry.spec.js",
+    "case": "selecting a gone entry again asks the server nothing more",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "selecting a gone entry again asks the server nothing more"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/problematicListSelectionLeaves.spec.js",
     "case": "desktop › the selected album leaving mid-list selects nothing and keeps the rows above where they were",
     "profile": null,

@@ -1,6 +1,7 @@
 // FTC-MBID-081: a Loose Tracks entry whose file was deleted while its list was open still opens, through the real UI.
 // Its details show the entry's name as plain text, the folder it was in, the problems it was listed for and that
-// it no longer exists; no error toast appears and its details are asked for once.
+// it no longer exists; no error toast appears and its details are asked for once. The same details held still,
+// and a second selection asking nothing more, are tests/components/problematicGoneEntry.spec.js's.
 import fs from 'node:fs';
 
 import { expect, test } from '../support/baseFixtures.js';
@@ -8,7 +9,6 @@ import { authenticatedPageGet } from '../helpers/authenticatedPageRequest.js';
 import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFixture.js';
 
 const TITLE = 'Gone Loose Entry Song';
-const LIST_PATH = '/utilities/problematic-files';
 const DETAIL_PATH = '/utilities/problematic-files/detail';
 const slashPath = (value) => String(value || '').replace(/\\/g, '/').toLocaleLowerCase();
 
@@ -25,7 +25,6 @@ test('FTC-MBID-081 a Loose Tracks entry whose file was deleted opens its details
   test.skip(process.platform === 'linux', 'Native library watching is deferred on Linux; use manual Full Rescan.');
   test.setTimeout(300000);
   const tab = utilityProblematicFilesActions.utilityProblematicFilesTab;
-  const detail = page.locator('#utility-problematic-detail');
   let fixture;
   let originalFailure;
   try {
@@ -50,63 +49,53 @@ test('FTC-MBID-081 a Loose Tracks entry whose file was deleted opens its details
       expect(slashPath(card.meta)).toBe(slashPath(fixture.albumDirectory));
     });
 
+    // The page reads its list again on its next status poll after the library drops the entry (every 3 s, every
+    // 1 s while a pass runs), and the entry then leaves the list. So the click follows the library's first 404
+    // at once, and what the details show is read in one look.
     const detailRequests = [];
-    await stepLogger.step('Its file is deleted while the list stays as it was read', async () => {
-      // The open list keeps its rows: every later list answer repeats the one read before the file went.
-      const listed = new Map();
-      await page.route((url) => url.pathname === LIST_PATH, async (route) => {
-        const key = new URL(route.request().url()).search;
-        if (!listed.has(key)) {
-          const response = await route.fetch();
-          listed.set(key, { status: response.status(), headers: response.headers(), body: await response.body() });
-        }
-        await route.fulfill(listed.get(key));
-      });
-      await utilityProblematicFilesActions.search('');
-      await utilityProblematicFilesActions.search(TITLE);
-      await utilityProblematicFilesActions.waitForSearchResults(TITLE);
-      fs.rmSync(fixture.albumDirectory, { recursive: true });
-      await expect.poll(async () => (await authenticatedPageGet(
-        page, `${DETAIL_PATH}?album_key=${encodeURIComponent(card.key)}`,
-      )).status(), { message: 'the library no longer has the entry', timeout: 120000, intervals: [500, 1000, 2000] }).toBe(404);
-      await expect(tab.listItemByKey(card.key), 'the open list still shows the entry').toHaveCount(1);
+    let shown;
+    await stepLogger.step('Its file is deleted, and the entry is clicked as soon as the library has dropped it', async () => {
+      const row = tab.listItemByKey(card.key);
       page.on('request', (request) => {
         const url = new URL(request.url());
         if (url.pathname === DETAIL_PATH) detailRequests.push(url.searchParams.get('album_key'));
       });
+      fs.rmSync(fixture.albumDirectory, { recursive: true });
+      await expect.poll(async () => (await authenticatedPageGet(
+        page, `${DETAIL_PATH}?album_key=${encodeURIComponent(card.key)}`,
+      )).status(), { message: 'the library no longer has the entry', timeout: 120000, intervals: [100] }).toBe(404);
+      await row.click({ timeout: 5000 });
+      await expect(tab.detailAlert, 'the entry was still listed when it was clicked, and its details say it is gone').toBeVisible({ timeout: 10000 });
+      // parity-check: allow-read-only-measurement-evaluate -- read the shown details at one moment, before the list is read again
+      shown = await tab.detailScroller.evaluate((node, parts) => {
+        const text = (selector) => [...node.querySelectorAll(selector)].map((element) => element.textContent.trim());
+        const box = (selector) => node.querySelector(selector)?.getBoundingClientRect();
+        const labels = box(parts.labelRow);
+        const alertBox = box(parts.alert);
+        return {
+          alert: text(parts.alert).join(' '), title: text(parts.title), folders: text(parts.folder),
+          labels: text(parts.label), buttons: text(parts.button).length,
+          words: node.textContent, gap: labels && alertBox ? alertBox.top - labels.bottom : null,
+          errorToasts: document.querySelectorAll(parts.errorToast).length,
+        };
+      }, tab.detailPartSelectors);
     });
 
-    await stepLogger.step('Clicking it opens its details: name, old folder, labels, and that it no longer exists', async () => {
-      await tab.listItemByKey(card.key).click();
-      const alert = detail.locator('.on-page-alert');
-      await expect(alert).toBeVisible({ timeout: 60000 });
-      await expect(alert).toContainText('Entry no longer exists');
-      await expect(alert).toContainText('Its files were deleted from disk.');
-      await expect(tab.detailTitle).toHaveText('Loose Tracks');
-      await expect(detail.locator('.utility-detail-title button'), 'the name opens nothing').toHaveCount(0);
-      const folders = detail.locator('[data-problematic-detail-folder]');
-      await expect(folders).toHaveCount(1);
-      expect(slashPath(await folders.textContent())).toBe(slashPath(fixture.albumDirectory));
-      await expect(tab.detailAlbumLabels).toHaveText(entry.problem_reasons);
-      await expect(detail.locator('button'), 'nothing to press').toHaveCount(0);
-      await expect(detail).not.toContainText('Unable to load');
-      // The labels stand above the alert, which keeps clear of them.
-      const labels = await detail.locator('.utility-album-problem-labels').boundingBox();
-      const box = await alert.boundingBox();
-      expect(box.y - (labels.y + labels.height), 'the alert does not touch the labels').toBeGreaterThanOrEqual(8);
-    });
-
-    await stepLogger.step('No error toast appeared, and selecting it again asks the server nothing more', async () => {
-      await expect(page.locator('#toast-layer .toast.is-error')).toHaveCount(0);
-      await tab.listItemByKey(card.key).click();
-      await expect(detail.locator('.on-page-alert')).toContainText('Entry no longer exists');
-      expect(detailRequests).toEqual([card.key]);
-      await expect(page.locator('#toast-layer .toast.is-error')).toHaveCount(0);
+    await stepLogger.step('Its details show its name, old folder and labels, that it no longer exists, and no error', async () => {
+      expect(shown.alert).toContain('Entry no longer exists');
+      expect(shown.alert).toContain('Its files were deleted from disk.');
+      expect(shown.title).toEqual(['Loose Tracks']);
+      expect(shown.folders.map(slashPath)).toEqual([slashPath(fixture.albumDirectory)]);
+      expect(shown.labels).toEqual(entry.problem_reasons);
+      expect(shown.buttons, 'nothing to press, and the name opens nothing').toBe(0);
+      expect(shown.words).not.toContain('Unable to load');
+      expect(shown.gap, 'the alert does not touch the labels').toBeGreaterThanOrEqual(8);
+      expect(shown.errorToasts, 'no error toast').toBe(0);
+      expect(detailRequests, 'its details were asked for once').toEqual([card.key]);
     });
   } catch (error) {
     originalFailure = error;
   } finally {
-    await page.unrouteAll({ behavior: 'ignoreErrors' }).catch(() => {});
     if (fixture) await fixture.cleanup({ context, managedAppLifecycle, originalFailure });
     else if (originalFailure) throw originalFailure;
   }

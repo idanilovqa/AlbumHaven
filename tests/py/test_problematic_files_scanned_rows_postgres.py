@@ -166,6 +166,47 @@ def _detail_by_every_loose_header(repository, item_key):
     return browse._problematic_album_detail_payload(payload[browse._PROBLEMATIC_PAGE_ALBUMS_KEY][item_key])
 
 
+def test_live_a_loose_entry_whose_file_was_deleted_answers_not_found(indexed_library):
+    """A listed Loose Tracks entry answers its details until its file is deleted; once the watcher's pass has
+    recorded that, both detail routes answer 404, which the page shows as "Entry no longer exists"."""
+    from types import SimpleNamespace
+
+    from music_app.services import problematic_index
+    from music_app.services.library_browse_postgres import PostgresLibraryBrowseRepository
+    from music_app.services.scan_cache_persistence import PostgresScanCacheAdapter
+    from music_app.services.targeted_library_reconciliation import TargetedLibraryReconciler
+    from tests.py.asgi_testing import decode_json, run_asgi_request
+    from tests.py.test_isolated_postgres_live import _finish_live_reconciliation
+
+    seed, _app_for, setup_url = indexed_library
+    app = seed(20)
+    config = app.state.config
+    _album_key, loose_key = _measured_keys(setup_url)
+    for route in DETAIL_ROUTES.values():
+        assert _get(app, *route(loose_key))["name"] == "Loose Tracks"
+
+    music_dir = Path(config["MUSIC_DIR"])
+    deleted = music_dir / "Owner" / "A Strays" / "01.flac"
+    deleted.unlink()
+    TargetedLibraryReconciler(
+        config, repository=PostgresScanCacheAdapter(config, connect=isolatedPostgres._connect),
+        root_definitions=[{"id": "intents-main", "path": str(music_dir), "layout_mode": "artist",
+                           "category": "main_library_roots"}],
+        metadata_reader=lambda path: {"path": str(path)}, wait=lambda _seconds: None,
+    ).reconcile(SimpleNamespace(
+        root_id="intents-main", paths=(), deleted_paths=(deleted,), deleted_subtrees=(), moves=()))
+    _finish_live_reconciliation(config)
+    # The background pass the watcher's marks queue.
+    problematic_index.refresh(PostgresLibraryBrowseRepository(config))
+    problematic_index.wait_for_background_work()
+
+    for route in DETAIL_ROUTES.values():
+        path, query = route(loose_key)
+        status, _headers, body = run_asgi_request(app, "GET", path, query=query)
+        assert status == 404, body
+        assert decode_json(body) == {"ok": False, "error": "Problematic album not found."}
+
+
 def test_live_problematic_detail_reads_its_album_and_loose_group_by_key(indexed_library):
     """H18: a loose group's detail finds its files by the group's (root, folder) key, never by grouping every
     loose file of the library; an album's detail reads its own rows. Both answer what they answered before.

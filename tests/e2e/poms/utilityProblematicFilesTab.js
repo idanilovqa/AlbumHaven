@@ -37,6 +37,8 @@ export class UtilityProblematicFilesTab extends BasePage {
     this.listEmptyState = page.locator(this.listEmptyStateSelector).first();
     this.detailEmptyState = page.locator('#utility-problematic-detail .utility-empty-state').first();
     this.detailTitle = page.locator(this.detailTitleSelector).first();
+    this.detailAlert = page.locator(`${this.detailScrollerSelector} .on-page-alert`);
+    this.detailProblemList = page.locator(`${this.detailScrollerSelector} .utility-album-problem-list`);
     this.artistDetailSelector = '#utility-problematic-detail [data-musicbrainz-artist-problem]';
     this.detailScroller = page.locator(this.detailScrollerSelector).first();
     this.detailArtist = page.locator('#utility-problematic-detail .utility-detail-meta').first();
@@ -368,6 +370,15 @@ export class UtilityProblematicFilesTab extends BasePage {
 
   get detailScrollerSelector() {
     return '#utility-problematic-detail';
+  }
+
+  // What the details of an entry hold, for one read of them at a single moment.
+  get detailPartSelectors() {
+    return {
+      alert: '.on-page-alert', title: '.utility-detail-title', folder: '[data-problematic-detail-folder]',
+      labelRow: '.utility-album-problem-labels', label: '.utility-album-problem-labels .alert-label', button: 'button',
+      errorToast: '#toast-layer .toast.is-error',
+    };
   }
 
   get problematicTrackRowSelector() {

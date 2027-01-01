@@ -2854,12 +2854,12 @@ const openedWithFilter = async (extra = {}) => {
   return page;
 };
 
-test('a filter reads only its changes, says so over the list, and its two buttons decide only what it shows', async () => {
+test('a filter reads only its changes, puts no line over the list, and its two buttons decide only what it shows', async () => {
   const { context, requests, detail } = await openedWithFilter({
     'POST /api/musicbrainz/corrections/rows/undo': { status: 200, body: { run: null } } });
   await context.setEditsQueueFilter({ states: ['applied'] });
   assert.deepEqual(requests.map(([method, url]) => [method, url]), [['GET', '/api/musicbrainz/corrections/edits?section=all&states=state_applied']]);
-  assert.match(text(detail.innerHTML), /Applied 1 change\. Clear filter/);
+  assert.doesNotMatch(detail.innerHTML, /data-edits-queue-filtered|Clear filter/);
   assert.match(text(detail.innerHTML), /Case only 1 change /, 'how many albums it holds is not known');
   assert.match(text(context.buildEditsQueueTopActionsHtml()), /^Undo all shown Clear applied$/);
 
@@ -2906,10 +2906,10 @@ test('Write to files writes with no selection only where the filter shows all th
   assert.doesNotMatch(detail.innerHTML, /data-edits-queue-to-be-written|Show all changes/);
 });
 
-test('a filter that finds nothing keeps its line and the way out, with nothing to decide', async () => {
+test('a filter that finds nothing says so without a line of its own, with nothing to decide', async () => {
   const { context, detail } = await openedWithFilter();
   await context.setEditsQueueFilter({ states: ['undone'] });
-  assert.match(text(detail.innerHTML), /Undone 0 changes\. Clear filter/);
+  assert.doesNotMatch(detail.innerHTML, /data-edits-queue-filtered|Clear filter/);
   assert.match(text(detail.innerHTML), /No matching changes\./);
   assert.match(context.buildEditsQueueTopActionsHtml(), /disabled[^>]*data-edits-queue-top-action="undo"|data-edits-queue-top-action="undo"[^>]*disabled/);
 });
@@ -2924,7 +2924,7 @@ test('"Selected" shows the selected changes alone, asks nothing, and ends with t
   context.pickEditsQueueFilter('states', 'selected');
   assert.ok(whole > 1);
   assert.equal(shown(), 1);
-  assert.match(text(vm.runInContext('buildEditsQueueNoticesHtml()', context)), /^Selected 1 change\. Clear filter$/);
+  assert.equal(text(vm.runInContext('buildEditsQueueNoticesHtml()', context)), '');
   vm.runInContext('editsQueue.selected = new Set()', context);
   context.renderUtilityEditsQueue();
   assert.deepEqual([shown(), requests.length], [whole, 0]);

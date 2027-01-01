@@ -98,17 +98,10 @@ test('a decided change leaves a filter that is not for its new state, and stays 
   assert.deepEqual(kept(), ['approved', 'applied'], 'where automatic changes are written too');
 });
 
-test('the line over a filtered list names what is chosen, says what an unsaved save is, and ends the filter', () => {
-  const { run, value } = page({ unsaved: [{ kind: 'other_tags', save_id: 'one' }] });
-  const line = () => value('buildEditsQueueFilteredHtml()');
-  assert.equal(line(), '');
-  run("editsQueue.filter = { states: ['to_write'], kinds: [] }; editsQueue.kinds = [{ kind: 'case', rows: 1201 }, { kind: 'other_tags', rows: 1 }]");
-  assert.match(line(), /To be written/);
-  assert.match(line(), /1,202 changes\. 1 is an Edit Tags change not saved yet and kept on this device: Write to files sends it again\./);
-  assert.match(line(), /data-edits-queue-filter-clear/);
-  run("editsQueue.filter = { states: ['pending'], kinds: ['case', 'track_title', 'other_tags'] }");
-  assert.match(line(), /Approval needed · 3 sections/);
-  assert.doesNotMatch(line(), /this device/);
+test('no line over the list says what the filter shows or ends it: the menu alone does', () => {
+  const { value } = page({ unsaved: [{ kind: 'other_tags', save_id: 'one' }] });
+  assert.equal(value("typeof buildEditsQueueFilteredHtml + typeof clearEditsQueueFilter"), 'undefinedundefined');
+  assert.ok(!value("EDITS_QUEUE_FILTER_ACTIONS.some(([selector]) => /clear/.test(selector))"));
 });
 
 test('a pick adds or takes away its choice and reads the queue once', () => {

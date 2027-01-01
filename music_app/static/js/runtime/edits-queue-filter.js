@@ -186,32 +186,6 @@ function pickEditsQueueFilter(name, value) {
     [name]: chosen.includes(value) ? chosen.filter((entry) => entry !== value) : [...chosen, value] });
 }
 
-// Clear filter: of "Selected" alone, the queue is as it was and stays selected.
-function clearEditsQueueFilter() {
-  editsQueue.onlySelected = false;
-  if (editsQueueFilterOn()) return setEditsQueueFilter({});
-  mergeEditsQueueKinds();
-  renderUtilityEditsQueue();
-  renderEditsQueueFilter();
-  return null;
-}
-
-// What the filter shows, over the list, with its end.
-function buildEditsQueueFilteredHtml() {
-  if (!editsQueueFilterOn() && !editsQueue.onlySelected) return '';
-  const { states, kinds } = editsQueue.filter;
-  const names = [...(editsQueue.onlySelected ? ['Selected'] : []), ...states.map((key) => EDITS_QUEUE_CHOICES[key]),
-    ...(kinds.length > 2 ? [`${kinds.length} sections`] : kinds.map((kind) => MUSICBRAINZ_CORRECTION_KINDS[kind] || kind))];
-  const count = editsQueue.onlySelected ? editsQueueSelectedCount() : (editsQueue.kinds || []).reduce((sum, group) => sum + group.rows, 0);
-  const unsaved = states.includes('to_write') && !editsQueue.onlySelected
-    ? editsQueueDeviceRows().length : 0;
-  return `<div data-edits-queue-filtered>${buildOnPageAlertHtml({ severity: 'info', role: 'status', flat: true, className: 'on-page-alert--compact',
-    title: names.join(' \u00b7 '), message: `${count.toLocaleString('en-US')} change${count === 1 ? '' : 's'}.${unsaved
-      ? ` ${unsaved === 1 ? '1 is an Edit Tags change' : `${unsaved} are Edit Tags changes`} not saved yet and kept on this device: Write to files sends ${unsaved === 1 ? 'it' : 'them'} again.` : ''}`,
-    actionsPlacement: 'inline', actionsHtml: ButtonComponent.renderButton({ label: 'Clear filter', size: 'small',
-      attributes: { 'data-edits-queue-filter-clear': '1' } }) })}</div>`;
-}
-
 function handleEditsQueueFilterKeydown(event) {
   const { button, menu } = editsQueueFilterParts();
   if (state.utility.activeTab !== 'edits-queue' || !menu || !(button.contains(event.target) || menu.contains(event.target))) return false;
@@ -232,5 +206,4 @@ const EDITS_QUEUE_FILTER_ACTIONS = [
   ['[data-edits-queue-filter-toggle]', () => { if (!closeEditsQueueFilter()) void openEditsQueueFilter(); }],
   ['[data-edits-queue-filter-state]', (node) => { if (!node.disabled) void pickEditsQueueFilter('states', node.getAttribute('data-edits-queue-filter-state')); }],
   ['[data-edits-queue-filter-kind]', (node) => { void pickEditsQueueFilter('kinds', node.getAttribute('data-edits-queue-filter-kind')); }],
-  ['[data-edits-queue-filter-clear]', () => { void clearEditsQueueFilter(); }],
 ];

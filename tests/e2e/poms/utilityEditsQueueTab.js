@@ -26,11 +26,11 @@ export class UtilityEditsQueueTab extends BasePage {
     this.searchInput = this.controls.locator('input[type="search"]');
     this.searchClearButton = this.controls.locator('[data-search-clear]');
     this.tables = page.locator('.edits-queue-tables');
-    // The filter: its button in the controls line, its menu of states and sections, and the line over a filtered list.
+    // The filter: its button in the controls line and its menu of states and sections. No line over the list repeats it.
     this.filterButton = this.controls.getByRole('button', { name: 'Filters', exact: true });
     this.filterMenu = page.getByRole('listbox', { name: 'Filters' });
     this.filteredLine = page.locator('[data-edits-queue-filtered]');
-    this.filterClearButton = this.filteredLine.getByRole('button', { name: 'Clear filter', exact: true });
+    this.filterClearButton = page.getByRole('button', { name: 'Clear filter', exact: true });
     // What a search says when it lists only a part of what it found.
     this.searchPartialNotice = page.locator('[data-edits-queue-partial]');
     this.stateBadges = page.locator(`${ROW} [data-cdt-column="actions"] .ui-status-badge`);

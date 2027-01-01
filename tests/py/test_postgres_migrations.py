@@ -874,6 +874,7 @@ def test_postgres_migration_filenames_are_zero_padded_sql_and_lexically_ordered(
         "0991_count_what_a_decision_run_decided.sql",
         "0992_look_again_at_artists_credited_with_others.sql",
         "0993_ask_again_undecided_albums_titled_with_umlauts_or_spelled_out.sql",
+        "0994_keep_an_album_whose_songs_joined_another.sql",
         "0996_store_why_a_covered_work_has_no_original_band.sql",
     ]
 

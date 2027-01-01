@@ -3330,11 +3330,16 @@ def test_set_based_track_upsert_reports_albums_that_moved_tracks_left():
         "library.local_tracks.library_id, library.local_tracks.disc_number )"
     ) in sql
     assert (
-        "select distinct previous_track.album_id as vacated_album_id, "
-        "upserted_tracks.album_id as successor_album_id from upserted_tracks "
+        "select previous_track.album_id as vacated_album_id, "
+        "upserted_tracks.album_id as successor_album_id, "
+        "array_agg(distinct upserted_tracks.id) as moved_track_ids, "
+        "-- in the same snapshot: the songs the successor held before any of these arrived. "
+        "exists (select 1 from library.local_tracks as held "
+        "where held.album_id = upserted_tracks.album_id) as successor_held_songs from upserted_tracks "
         "join library.local_tracks as previous_track on previous_track.id = upserted_tracks.id "
         "where previous_track.album_id is not null "
-        "and previous_track.album_id is distinct from upserted_tracks.album_id;"
+        "and previous_track.album_id is distinct from upserted_tracks.album_id "
+        "group by previous_track.album_id, upserted_tracks.album_id;"
     ) in sql
 
 

@@ -43,6 +43,30 @@ test('scan publication fault rejects non-owned or mismatched identities before S
   }
 });
 
+test('one stored song is made to differ, only in the owned database, and read again by its id', async () => {
+  const calls = [];
+  const answers = ['7|1001|/fixture-music/one.mp3\n', '1000\n'];
+  const execFileAsync = async (_command, args) => {
+    assert.ok(args.some(value => value.includes('/album_haven_ci_scan_failure')));
+    calls.push(args.at(-1));
+    return { stdout: answers[calls.length - 1] };
+  };
+  const song = await privileges.makeOneStoredSongDiffer({ env, execFileAsync, platform: 'win32' });
+  assert.equal(song.filePath, '/fixture-music/one.mp3');
+  assert.equal(song.changedSize, 1001);
+  assert.equal(await song.readStoredSize(), 1000);
+  assert.match(calls[0], /^--command=update library\.local_track_files set file_size_bytes = file_size_bytes \+ 1 /);
+  assert.match(calls[1], /where id = 7$/);
+
+  await assert.rejects(privileges.makeOneStoredSongDiffer({
+    env, execFileAsync: async () => ({ stdout: '' }), platform: 'win32',
+  }), /exactly one stored song/i);
+  await assert.rejects(privileges.makeOneStoredSongDiffer({
+    env: { ...env, ALBUM_HAVEN_SCAN_PERFORMANCE_DATABASE_URL: 'postgresql://album_haven_app_scan_failure@localhost:54329/album_haven_core' },
+    execFileAsync: () => assert.fail('unowned database must not receive SQL'),
+  }), /isolated|identity/i);
+});
+
 test('scan publication fault restores ineffective revocation and preserves primary plus cleanup failures', async () => {
   assert.equal(typeof privileges.withScanPublicationPrivilegeFailure, 'function');
   let grants = 0;

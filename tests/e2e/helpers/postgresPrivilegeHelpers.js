@@ -195,8 +195,7 @@ export async function temporarilyRevokeRuntimeInsertPrivileges(tableNames, optio
   );
 }
 
-export async function withScanPublicationPrivilegeFailure(run, options = {}) {
-  const env = options.env || process.env;
+function scanPublicationConnection(env) {
   const setupUrl = env.ALBUM_HAVEN_SCAN_PERFORMANCE_SETUP_DATABASE_URL;
   const connection = resolveIsolatedE2ESetupConnection(setupUrl);
   let runtime;
@@ -210,9 +209,50 @@ export async function withScanPublicationPrivilegeFailure(run, options = {}) {
     || runtime.protocol !== setup.protocol || runtime.hostname !== setup.hostname
     || runtime.port !== setup.port || runtime.pathname !== setup.pathname
     || decodeURIComponent(runtime.username) !== connection.runtimeRoleName
-    || runtime.search || runtime.hash || typeof run !== 'function') {
+    || runtime.search || runtime.hash) {
     throw new Error('Scan publication fault requires an exact isolated setup/runtime identity.');
   }
+  return { connection, setupUrl };
+}
+
+async function runScanSetupSql(sql, { connection, options }) {
+  const env = options.env || process.env;
+  const platform = options.platform || process.platform;
+  const { stdout } = await executePsql({
+    args: ['--no-psqlrc', '--quiet', '--tuples-only', '--no-align',
+      `--dbname=${connection.databaseTarget}`, '--set=ON_ERROR_STOP=1', `--command=${sql}`],
+    env: psqlEnvironment(env, connection.password, platform),
+    execFileAsync: options.execFileAsync || execFileAsyncDefault,
+    platform,
+  });
+  return String(stdout).trim();
+}
+
+// A scan sends only the songs whose stored row differs, so a refused write needs one that does. The stored size of
+// one song is changed instead of its file: the folder watcher would notice the file and could store it first.
+export async function makeOneStoredSongDiffer(options = {}) {
+  const { connection } = scanPublicationConnection(options.env || process.env);
+  const changed = await runScanSetupSql(
+    'update library.local_track_files set file_size_bytes = file_size_bytes + 1 where id = '
+      + '(select min(id) from library.local_track_files where file_size_bytes is not null) '
+      + "returning id || '|' || file_size_bytes || '|' || private_path",
+    { connection, options },
+  );
+  const [, id, size, filePath] = /^(\d+)\|(\d+)\|([^\r\n]+)$/u.exec(changed) || [];
+  if (!id) throw new Error('Expected exactly one stored song with a size to change.');
+  return {
+    filePath,
+    changedSize: Number(size),
+    readStoredSize: async () => Number(await runScanSetupSql(
+      `select file_size_bytes from library.local_track_files where id = ${id}`, { connection, options },
+    )),
+  };
+}
+
+export async function withScanPublicationPrivilegeFailure(run, options = {}) {
+  const env = options.env || process.env;
+  const { connection, setupUrl } = scanPublicationConnection(env);
+  if (typeof run !== 'function') throw new Error('Scan publication fault requires a scenario to run.');
   const relations = ['library.local_track_files'];
   const guard = await temporarilyRevokeRuntimePrivileges(relations, 'INSERT', new Set(relations), {
     ...options,
@@ -221,15 +261,10 @@ export async function withScanPublicationPrivilegeFailure(run, options = {}) {
   const failures = [];
   let result;
   try {
-    const { stdout } = await executePsql({
-      args: ['--no-psqlrc', '--quiet', '--tuples-only', '--no-align',
-        `--dbname=${connection.databaseTarget}`, '--set=ON_ERROR_STOP=1',
-        `--command=${privilegeQuery(relations, 'INSERT', connection.runtimeRoleName)}`],
-      env: psqlEnvironment(env, connection.password, options.platform || process.platform),
-      execFileAsync: options.execFileAsync || execFileAsyncDefault,
-      platform: options.platform || process.platform,
-    });
-    if (!['library.local_track_files|f', 'library.local_track_files|false'].includes(String(stdout).trim())) {
+    const probe = await runScanSetupSql(
+      privilegeQuery(relations, 'INSERT', connection.runtimeRoleName), { connection, options },
+    );
+    if (!['library.local_track_files|f', 'library.local_track_files|false'].includes(probe)) {
       throw new Error('Scan publication INSERT privilege was not effectively revoked.');
     }
     result = await run();

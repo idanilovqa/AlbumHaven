@@ -17,6 +17,7 @@ from typing import Any
 from music_app.services.discogs_album_matches_postgres import discogs_release_id_sql
 from music_app.services.musicbrainz_album_identity_postgres import ALBUM_REVIEWER_SQL
 from music_app.services.musicbrainz_album_filing import album_owners, file_album, not_filed_sql
+from music_app.services.release_suggestion_rule import songs_support_sql
 from music_app.services.musicbrainz_album_unlink import end_suggestions_only, unlink
 from music_app.services.musicbrainz_unlink_rules import suggestions_only_sql
 from music_app.services.musicbrainz_client import discogs_release_url, release_group_url
@@ -64,7 +65,8 @@ class MusicBrainzAlbumInfoPostgresRepository:
             if not row:
                 return None
             suggestions = [_row_mapping(item) for item in connection.execute(
-                _SUGGESTIONS_SQL, {**params, "library_id": row["library_id"]}).fetchall()]
+                _SUGGESTIONS_SQL, {**params, "library_id": row["library_id"], "unlinked": bool(row["unlinked"])},
+            ).fetchall()]
         return _info(row, suggestions)
 
     def verify_context(self, *, album_key: str, actor_account_id: int,
@@ -318,6 +320,10 @@ _SUGGESTIONS_SQL = """
       order by links.discogs_release_id limit 1
     ) discogs on true
     where suggestions.library_id = %(library_id)s and suggestions.album_key = %(album_key)s
+      -- A release compared for an undecided album is proposed only when its songs support it; one stored before
+      -- that rule is left out here until the album's next look-up replaces it. An unlinked album's is the
+      -- matcher's own find.
+      and (%(unlinked)s or """ + songs_support_sql("suggestions.tracks_agree", "suggestions.track_count") + """)
     order by suggestions.rank
     limit """ + str(SUGGESTION_LIMIT) + ";"
 

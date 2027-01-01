@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 
 from music_app.services.filename_evidence import is_placeholder
-from music_app.services.musicbrainz_evidence import lengths_prove
+from music_app.services.musicbrainz_evidence import _LENGTHS_ONLY_TRACKS, lengths_prove
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
 from music_app.services.tracklist_sections import local_discs
 
@@ -17,7 +17,7 @@ from music_app.services.tracklist_sections import local_discs
 SUPPORTING_PERCENT = 60
 SUPPORTING_SONGS = 2
 # Lengths alone, each at its place, speak from this many songs: the matcher's own number for titles it cannot use.
-LENGTHS_ONLY_SONGS = 4
+LENGTHS_ONLY_SONGS = _LENGTHS_ONLY_TRACKS
 
 # How ``agreeing_songs`` counted.
 TITLES_AND_LENGTHS = "titles_and_lengths"

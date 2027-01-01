@@ -667,8 +667,9 @@ def quiet_undo(album, monkeypatch):
     return queued
 
 
-def _left_undecided(album):
-    """The album as the matcher leaves it: no release, a flag, and the release it proposes."""
+def _left_undecided(album, agreeing=len(LOCAL)):
+    """The album as the matcher leaves it: no release, a flag, and the release it proposes; ``agreeing`` of its
+    songs are that release's (None: only titled alike, as stored before a release needed its songs)."""
     album["rows"](f"""with stored as (
         insert into integration.musicbrainz_release_groups (mbid, title, refreshed_at)
         values ('{GROUP}', 'Harbour Lights', now()) on conflict (mbid) do nothing returning 1)
@@ -679,8 +680,8 @@ def _left_undecided(album):
     album["rows"](f"""insert into library.local_album_musicbrainz_release_suggestions (library_id, album_key, rank,
         release_group_mbid, title_agrees, tracks_agree, track_count, artist_name, release_track_count, release_year,
         matcher_version, observed_at)
-      values ({album['library_id']}, 'info-album', 1, '{GROUP}', true, null, {len(LOCAL)}, 'Harbourline', 12, 1998, 19,
-              now()) returning rank""")
+      values ({album['library_id']}, 'info-album', 1, '{GROUP}', true, {'null' if agreeing is None else agreeing},
+              {len(LOCAL)}, 'Harbourline', 12, 1998, 19, now()) returning rank""")
     _flag(album, "musicbrainz_no_matching_edition")
 
 
@@ -698,9 +699,17 @@ def test_an_undecided_album_reads_its_candidates_with_their_artist_songs_and_bot
 
     assert info["suggestions"] == [{
         "release_group_mbid": GROUP, "title": "Harbour Lights", "year": 1998, "title_agrees": True,
-        "tracks_agree": None, "track_count": len(LOCAL), "artist_name": "Harbourline", "release_track_count": 12,
+        "tracks_agree": len(LOCAL), "track_count": len(LOCAL), "artist_name": "Harbourline", "release_track_count": 12,
         "musicbrainz_url": f"https://musicbrainz.org/release-group/{GROUP}",
         "discogs_url": "https://www.discogs.com/release/9109751"}]
+
+
+@pytest.mark.parametrize("agreeing", [None, 0, 1])
+def test_an_undecided_album_reads_no_release_its_songs_do_not_support(album, agreeing):
+    # Stored before a release needed the album's songs: titled alike, or with one song of several.
+    assert len(LOCAL) > 2
+    _left_undecided(album, agreeing)
+    assert album["repository"].read(album_key="info-album", actor_account_id=album["account"])["suggestions"] == []
 
 
 def test_undo_of_a_chosen_release_puts_the_album_back_as_it_was(owned, quiet_undo):

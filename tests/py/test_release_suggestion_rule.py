@@ -88,3 +88,14 @@ def test_the_sql_condition_says_what_the_function_says():
     assert len(rows) == 16 * 15
     assert [(row["agreeing"], row["files"]) for row in rows
             if row["supported"] is not songs_support(row["agreeing"], row["files"])] == []
+
+
+def test_the_migration_that_marks_unsupported_suggestions_states_the_same_condition():
+    """0988 cannot call the function: its condition is the rule's, letter for letter."""
+    import re
+    from pathlib import Path
+
+    [migration] = Path(__file__).resolve().parents[2].glob("migrations/postgres/0988_*.sql")
+    plain = lambda text: re.sub(r"[\s()]+", "", text)
+    assert plain(songs_support_sql("suggestions.tracks_agree", "suggestions.track_count")) in plain(
+        migration.read_text(encoding="utf-8"))

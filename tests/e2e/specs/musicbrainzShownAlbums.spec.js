@@ -286,6 +286,58 @@ test('FTC-MBID-025 cards name the edition where the library holds two editions o
   });
 });
 
+test('FTC-MBID-086 the next album opens at the top after one was scrolled down, on desktop and on a phone', { tag: '@area:album-details' }, async ({
+  galleryActions, page, stepLogger, trackModalActions,
+}) => {
+  test.setTimeout(480000);
+  const shown = new ShownAlbums(page);
+  const [first, second] = loneEditions.map((album) => album.title);
+  const atTop = async (name) => {
+    await expect(shown.rows.first(), `${name}: its first song is in sight`).toBeInViewport();
+    expect(await shown.albumScrolled(), `${name}: no part of it is scrolled`).toEqual([]);
+  };
+  // By the wheel, over the songs, as far as they go.
+  const scrollDown = async (name) => {
+    await shown.rows.first().hover();
+    await page.mouse.wheel(0, 4000);
+    await expect(shown.rows.last(), `${name}: scrolled to its last song`).toBeInViewport();
+    await expect(shown.rows.first(), `${name}: its first song is out of sight`).not.toBeInViewport();
+    expect(await shown.albumScrolled(), `${name}: a part of it is scrolled`).not.toEqual([]);
+  };
+  const openNext = async (album) => {
+    await galleryActions.waitForAlbumVisible(album, { timeout: 60000 });
+    await galleryActions.clickAlbumDetailsByAlbumName(album);
+    await trackModalActions.waitForLoadedSummary();
+    await expect(shown.rows).toHaveCount(songs.length);
+  };
+  const desktop = page.viewportSize();
+  // The desktop window is kept low, so eighteen songs do not fit it. A phone goes back by its own back step.
+  const sizes = [['desktop', { width: 1280, height: 620 }, () => trackModalActions.close()],
+    ['a phone, 390 px wide', PHONE, () => page.goBack()]];
+  try {
+    for (const [size, viewport, close] of sizes) {
+      await stepLogger.step(`On ${size}: one album scrolled down and closed, the next one and the same one again open at the top`, async () => {
+        await page.setViewportSize(viewport);
+        await openAlbumShowing({ galleryActions, trackModalActions }, first, async () => {
+          await expect(shown.rows).toHaveCount(songs.length);
+        });
+        await atTop(`${first}, ${size}`);
+        await scrollDown(`${first}, ${size}`);
+        await close();
+        await openNext(second);
+        await atTop(`${second} after ${first}, ${size}`);
+        await scrollDown(`${second}, ${size}`);
+        await close();
+        await openNext(second);
+        await atTop(`${second} opened again, ${size}`);
+        await close();
+      });
+    }
+  } finally {
+    await page.setViewportSize(desktop);
+  }
+});
+
 test('FTC-MBID-085 a long hold on a cut edition tab shows its whole name on a phone, and a tap still switches tabs', { tag: '@area:album-details' }, async ({
   galleryActions, page, stepLogger, trackModalActions,
 }) => {

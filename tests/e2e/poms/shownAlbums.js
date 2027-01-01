@@ -19,6 +19,13 @@ export class ShownAlbums {
     this.pageTitle = page.locator('#mobile-page-title');
   }
 
+  /** The parts of the open album that are scrolled away from their start; none when it stands at its top. */
+  albumScrolled() {
+    // parity-check: allow-read-only-measurement-evaluate -- which scrollers of the open album are away from their start
+    return this.page.evaluate(() => [...document.querySelectorAll('#mobile-page-outlet, #track-modal, #track-modal *')]
+      .filter((node) => node.scrollTop > 0).map((node) => `${node.localName}#${node.id}.${node.className}: ${Math.round(node.scrollTop)}`));
+  }
+
   /** Whether the element's box cuts its own text. */
   cutsItsText(locator) {
     // parity-check: allow-read-only-measurement-evaluate -- compare an element's text width with its box

@@ -35,13 +35,17 @@ def queue_item(stored: Mapping[str, object]) -> dict[str, object]:
     """One track as the queue lists it: in an album's place, with a row for each change of the section."""
     track_id = int(stored["track_id"])
     changes = sorted(stored["changes"], key=lambda change: FIELDS.index(change["field"]))
-    return {"album_key": loose_key(track_id), "album_title": str(stored.get("compared_album") or ""),
-            "artist_name": str(stored.get("compared_artist") or ""), "sort_title": str(stored.get("sort_title") or ""),
+    # Named as the app shows it: by its tags, a written one's new value (the match still names the ones it was asked with).
+    named = {field: str(stored.get(f"compared_{field}") or "") for field in ("title", "artist", "album")}
+    named |= {change["field"]: str(change["proposed_value"]) for change in changes
+              if change.get("written") and named.get(change["field"]) == change["current_value"]}
+    return {"album_key": loose_key(track_id), "album_title": named["album"],
+            "artist_name": named["artist"], "sort_title": str(stored.get("sort_title") or ""),
             "source": "musicbrainz", "track_count": 1,
             "rows": [{"field": change["field"], "disc_number": 0, "track_number": 0,
                       "current_value": change["current_value"], "proposed_value": change["proposed_value"],
                       "kind": KIND, "mode": "auto" if change["certain"] else "review", "state": change["state"],
-                      "source": "musicbrainz", "track_title": str(stored["compared_title"]),
+                      "source": "musicbrainz", "track_title": named["title"],
                       "local_track_id": track_id, "asked_at": stored.get("asked_at"),
                       **({"reason": change["reason"]} if change.get("reason") else {}),
                       **({"found_by": "sound"} if change.get("found_by") == "sound" else {})} for change in changes]}

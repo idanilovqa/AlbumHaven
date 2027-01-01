@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import math
 import os
+from collections import Counter
 from pathlib import Path
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
+from music_app.services.edits_queue_both_sections import BOTH
 from music_app.services.edits_queue_states import SECTION_OF, QueueFilter, choices
 from music_app.services.foreground_requests import mark_request_step
 from music_app.services.musicbrainz_correction_kinds import SOUND_KIND
@@ -148,10 +150,12 @@ class MusicBrainzCorrectionService:
         mark_request_step("edits_queue_loose_tracks_counted")
         kinds, write_count = self._repository.kinds(sections=sections)
         mark_request_step("edits_queue_albums_counted")
+        both = counts.get(BOTH, (0, 0))[0] if len(sections) > 1 else 0
         for section in sections:
             tracks, rows = counts.get(section) or (0, 0)
             if tracks:
-                kinds[section] = [*kinds[section], {"kind": KIND, "albums": tracks, "rows": rows}]
+                kinds[section] = [*kinds[section], {"kind": KIND, "albums": tracks, "rows": rows,
+                                                    **({"in_both": both} if both and section == "applied" else {})}]
         return kinds, write_count + int(due)
 
     def queue_filter_counts(self) -> dict[str, object]:
@@ -207,6 +211,8 @@ class MusicBrainzCorrectionService:
         for section in ("review", "applied"):
             if found is not None:
                 sections[section] = _found_section(found[0], section)
+                if section == "applied":
+                    _count_found_in_both(found[0], sections[section]["kinds"])
                 continue
             shown = [group["kind"] for group in counted[section] if group["kind"] in first]
             sections[section] = {"kinds": counted[section], "pages": self._pages(
@@ -487,6 +493,16 @@ def _labelled_pages(pages: Mapping[str, Mapping[str, object]], *, reached: bool 
     return {kind: {"albums": [{**album, "rows": _with_old_file(label_rows(album["rows"]))} for album in page["albums"]],
                    "more": page["more"], **({"reached": page["reached"]} if reached else {})}
             for kind, page in pages.items()}
+
+
+def _count_found_in_both(found: list[Mapping[str, object]], applied: list[dict[str, object]]) -> None:
+    """Say of a search's ``applied`` kinds how many of their albums it also found waiting for approval."""
+    standing = {section: {(album["kind"], album["album_key"]) for album in found if album["section"] == section}
+                for section in ("review", "applied")}
+    both = Counter(kind for kind, _key in standing["review"] & standing["applied"])
+    for group in applied:
+        if both[group["kind"]]:
+            group["in_both"] = both[group["kind"]]
 
 
 def _found_section(found: list[Mapping[str, object]], section: str) -> dict[str, object]:

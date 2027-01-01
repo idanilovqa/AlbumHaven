@@ -99,6 +99,41 @@ def test_live_a_suggestion_waits_beside_the_names_own_change_and_goes_with_a_cer
     assert _changes(fixture, track) == {"title": ("By name", "names", None)} and _due(fixture) == []
 
 
+@pytest.mark.parametrize("before", [None, "review"])
+def test_live_a_change_of_capitals_found_by_sound_is_applied_and_stays_undone_once_undone(
+        watcher_repair_inventory, before):  # noqa: F811
+    """Listed among the applied ones, with its Undo and no Approve, also where it was stored waiting before."""
+    fixture = watcher_repair_inventory
+    [track] = _loose(fixture, ("none", "no_certain_song", CURRENT))
+    store = _store(fixture)
+    store.find_due(now=LATER)
+    lookup = store.claim(now=LATER, lease=LEASE)
+
+    def found(state, now):
+        store.finish(lookup, {"result": "suggested"}, due_at=now, now=now, track=store.load(lookup), changes=[
+            {**_change("title", "Lantern Tide", "lantern tide"), "state": state}, _change("artist", "Mirefold")])
+
+    def stored():
+        return {row["field"]: (row["state"], row["queue_section"], row["leaves"], row["decision"]) for row in _run(
+            fixture, "select field, state, queue_section, leaves_at < 'infinity' as leaves, decision"
+                     " from library.local_track_musicbrainz_corrections where track_id = %s", (track,))}
+
+    if before:
+        found(before, LATER)
+        assert stored()["title"] == ("review", "review", False, None)
+    found("certain", LATER)
+    applied = {"title": ("certain", "applied", True, None), "artist": ("review", "review", False, None)}
+    assert stored() == applied
+    found("certain", LATER + LEASE)
+    assert stored() == applied  # Found again: nothing changes.
+
+    _run(fixture, "update library.local_track_musicbrainz_corrections set decision = 'undone', decided_at = %s"
+                  " where track_id = %s and field = 'title'", (LATER + LEASE, track))
+    undone = stored()["title"]
+    found("certain", LATER + 2 * LEASE)
+    assert stored()["title"] == undone and undone[3] == "undone"
+
+
 @pytest.mark.parametrize("state, kept", [("none", True), ("certain", False)])
 def test_live_the_names_asked_again_keep_a_suggestion_by_sound_until_they_are_certain(
         watcher_repair_inventory, state, kept):  # noqa: F811

@@ -62,7 +62,8 @@ def test_live_the_totals_equal_a_count_after_every_statement_that_writes_a_loose
     # 2. A change found by the song's sound, and its drop.
     named = {"library_id": library["library_id"], "track_id": review, "artist": "Copper Tide",
              "title": f"Harbuor Glass {review}", "album": ""}
-    _run(fixture, sound._STORE_SOUND_CHANGES_SQL, {**named, "fields": ["artist"], "current_values": ["Coper Tide"],
+    _run(fixture, sound._STORE_SOUND_CHANGES_SQL, {**named, "now": NOW, "fields": ["artist"], "states": ["review"],
+                                                   "current_values": ["Coper Tide"],
                                                    "proposed_values": ["Copper Tide"]})
     assert sum(_agree(fixture, "a change found by sound").values()) == 6
     _run(fixture, sound._DROP_SOUND_CHANGES_SQL, {**named, "fields": []})

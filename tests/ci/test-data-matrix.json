@@ -79781,7 +79781,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/musicbrainzCorrections.spec.js",
-    "case": "R4: on a phone each row is one two-line cell beside Approve and Undo at the small button size, within the screen",
+    "case": "R4: on a phone each row is one cell beside Approve and, under it, Undo at the small button size, within the screen",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -79894,6 +79894,81 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "musicbrainz-edits-queue-search-and-pinned-controls"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-WRITTEN: a row's buttons alone tell its state, on one line or a phone's two, and it says what the app shows and the file holds, on a phone (390 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-row-says-its-state-and-its-file"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-WRITTEN: a row's buttons alone tell its state, on one line or a phone's two, and it says what the app shows and the file holds, on a small window (1024 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-row-says-its-state-and-its-file"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-WRITTEN: a row's buttons alone tell its state, on one line or a phone's two, and it says what the app shows and the file holds, on desktop (1440 px)",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-row-says-its-state-and-its-file"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-WRITTEN: a phone's rows end in the wide table's line, on the page's one ground, in every theme, in the Grouped view",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-row-says-its-state-and-its-file"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzCorrections.spec.js",
+    "case": "EQ-WRITTEN: a phone's rows end in the wide table's line, on the page's one ground, in every theme, in the Flat view",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "musicbrainz-edits-queue-row-says-its-state-and-its-file"
     ],
     "ownerApproval": "approved"
   },
@@ -90903,6 +90978,59 @@
     "mutationOwnership": {
       "databaseIdentity": "case:edits-queue-write-clear-undo",
       "filesystemCopy": "media/cases/edits-queue-write-clear-undo"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueUndoWrite.spec.js",
+    "case": "FTC-MBID-077 a written change stays in the Edits Queue as Written: Undo write puts the old tag back in the file while the app keeps the new title, and Undo takes both back",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-undo-write",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-undo-write"
+    ],
+    "filesystemScenarios": [
+      "media-copy:edits-queue-undo-write"
+    ],
+    "expectedContracts": [
+      "written-changes-stay-listed-as-written",
+      "undo-write-puts-old-tag-back-in-file-app-keeps-title",
+      "undo-of-a-written-change-takes-file-and-app-back"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-undo-write",
+      "filesystemCopy": "media/cases/edits-queue-undo-write"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/editsQueueUndoRun.spec.js",
+    "case": "FTC-MBID-080 a whole Write to files is one entry in Log History, and its one Undo puts every file's old tag and every old title back",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "setupGroup": "edits-queue-undo-run",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "musicbrainz:edits-queue-undo-run"
+    ],
+    "filesystemScenarios": [
+      "media-copy:edits-queue-undo-run"
+    ],
+    "expectedContracts": [
+      "a-whole-write-is-one-log-history-entry",
+      "undo-of-a-whole-write-puts-every-file-and-title-back"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:edits-queue-undo-run",
+      "filesystemCopy": "media/cases/edits-queue-undo-run"
     },
     "ownerApproval": "approved"
   },
@@ -130501,6 +130629,38 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "a-compact-alert-on-desktop-can-hold"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on desktop › a whole write counts what it puts back in its Undo, and says at the end what stayed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-desktop-a-whole-write-counts-what-it-puts-back",
+      "log-history-undo-says-at-the-end-what-stayed"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/logHistoryUndo.spec.js",
+    "case": "Log History Undo on 390 px › a whole write counts what it puts back in its Undo, and says at the end what stayed",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "log-history-undo-on-390-px-a-whole-write-counts-what-it-puts-back",
+      "log-history-undo-says-at-the-end-what-stayed"
     ],
     "ownerApproval": "approved"
   },

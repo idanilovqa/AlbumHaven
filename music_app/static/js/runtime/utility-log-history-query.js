@@ -49,6 +49,15 @@ function normalizeUtilityLogHistoryQuery(draft, { now = new Date(), timeZone = I
   return { from_utc: dayBoundaryUtc(start), to_utc: dayBoundaryUtc(end), sources: list(draft.sources), event_types: list(draft.event_types), text: String(draft.text || '').trim(), event_ids: [] };
 }
 
+// A revision reads "library:position:retention". A status read that was under way when the entries were read can bring
+// a position they already hold.
+function utilityLogHistoryRevisionIsHeld(revision, held) {
+  const [library, position, retention] = String(revision || '').split(':');
+  const [heldLibrary, heldPosition, heldRetention] = String(held || '').split(':');
+  return String(revision || '') === String(held || '')
+    || (retention !== undefined && library === heldLibrary && retention === heldRetention && Number(position) <= Number(heldPosition));
+}
+
 function createUtilityLogHistoryQueryController({ fetchPage, exportQuery, contextKey, now = () => new Date(), timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, onChange = () => {}, onAccepted = () => {} }) {
   let epoch = 0, navigationEpoch = 0, context = contextKey, previousSelection = '', temporarySerial = 0, periodCapture = null;
   let state = { query: null, snapshot: null, items: [], selectedEventId: '', temporaryRowId: null, draft: null, stale: false, refreshRequired: false, error: '', loading: false, nextCursor: null, revision: '' };
@@ -85,10 +94,13 @@ function createUtilityLogHistoryQueryController({ fetchPage, exportQuery, contex
     selectEvent(id) { return capture({ event_ids: [String(id)] }, String(id), state.temporaryRowId); },
     selectPeriod() { if (!periodCapture) return; ++epoch; state = { ...periodCapture, draft: null, loading: false }; emit(); },
     refresh() { if (!state.query) return capture({}, '', null); return capture(state.query, state.selectedEventId, state.temporaryRowId); },
-    async refreshNavigation() {
+    // ``holdsNew``: the new entries are the shown entry's own (its Undo), so with them in the list nothing is left to
+    // refresh. A period's or the recent entries' console does not hold them and still says so.
+    async refreshNavigation({ holdsNew = false } = {}) {
       const token = ++navigationEpoch, capturedContext = context;
       const page = await fetchPage({ query: {}, cursor: null, snapshot: null, page_size: 500 });
       if (token !== navigationEpoch || capturedContext !== context) return;
+      if (holdsNew && state.selectedEventId && !state.loading) state = { ...state, revision: page.revision || state.revision, stale: false };
       onAccepted({ query: {}, items: page.items || [], page, navigationOnly: true, publishNavigation: true });
       emit();
     },
@@ -109,7 +121,7 @@ function createUtilityLogHistoryQueryController({ fetchPage, exportQuery, contex
       } catch (error) { if (token !== epoch) return; state.error = error.message || String(error); if (error.status === 410) state.refreshRequired = true; throw error; }
       finally { if (token === epoch) { state.loading = false; emit(); } }
     },
-    markStale(revision) { if (periodCapture && String(revision || '') !== String(periodCapture.revision || '')) periodCapture.stale = true; if (state.snapshot && String(revision || '') !== String(state.revision || '')) { state.stale = true; emit(); } },
+    markStale(revision) { if (periodCapture && !utilityLogHistoryRevisionIsHeld(revision, periodCapture.revision)) periodCapture.stale = true; if (state.snapshot && !utilityLogHistoryRevisionIsHeld(revision, state.revision)) { state.stale = true; emit(); } },
     setContext(next) { if (next === context) return; context = next; ++epoch; ++navigationEpoch; previousSelection = ''; periodCapture = null; state = { query: null, snapshot: null, items: [], selectedEventId: '', temporaryRowId: null, draft: null, stale: false, refreshRequired: false, error: '', loading: false, nextCursor: null, revision: '' }; emit(); },
     async exportCurrent() {
       if (!state.query || !state.snapshot || (state.selectedEventId && !state.items.some(item => String(item.id) === state.selectedEventId))) throw new Error('Select an available log query before exporting.');

@@ -2326,18 +2326,29 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 #utility-modal.is-mobile-page .edits-queue-auto-submit > * { flex-direction: row-reverse; }
 /* A kind's rows: actions side by side, also beside a phone's one-cell row; the field muted. A phone's first line ends
    with the change's source. */
-.edits-queue-row-actions { display: inline-flex; align-items: center; gap: 8px; }
+.edits-queue-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+/* A phone has them under each other beside the row's three lines. */
+#utility-modal.is-mobile-page .edits-queue-row-actions { flex-direction: column; align-items: flex-end; gap: 5px; }
+/* A phone's rows end in the wide table's thin line. That one is a gray over the lighter panel, which a phone's page, black
+   in Solid Black, has not: a little of the text's ink shows the same line there, and is no fainter in any theme. A row
+   of three lines or more has more room at the line than between its own lines. */
+#utility-modal.is-mobile-page .edits-queue-tables { --cdt-divider: color-mix(in srgb, var(--text) 21.5%, transparent); }
+#utility-modal.is-mobile-page [data-edits-queue-row] { --cdt-row-padding: 9px 10px; }
 .edits-queue-row-field { color: var(--muted); }
 .edits-queue-row-line { padding-right: 12px; }
 .edits-queue-row-title { display: flex; align-items: center; gap: 6px; }
 .edits-queue-row-title__text { min-width: 0; overflow-wrap: anywhere; }
 /* A phone's change: its field on a line of its own over it. A Move to row has its source icon first instead, the
    change beside it wrapping within its own room. */
-.edits-queue-row-line.edits-queue-row-change { display: flex; align-items: flex-start; gap: 8px; margin-top: 4px; }
+.edits-queue-row-line:is(.edits-queue-row-change, .edits-queue-row-change--field) { display: flex; align-items: flex-start; gap: 8px; margin-top: 4px; }
 .edits-queue-row-change__text { flex: 1 1 0; min-width: 0; }
 .edits-queue-row-line.edits-queue-row-change--field { flex-direction: column; gap: 2px; }
 .edits-queue-row-change--field > .edits-queue-row-change__text { flex: none; max-width: 100%; }
 .edits-queue-change { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; min-width: 0; max-width: 100%; }
+/* What the app shows and the file holds: a line of its own under the change, in every row. Both lines are whole pixels
+   high: with rows a part of a pixel taller, what is on screen slips as the list keeps its place. */
+.edits-queue-where { display: block; margin-top: 2px; color: var(--muted); line-height: 18px; }
+[data-edits-queue-row] > [data-cdt-column="change"] > :first-child { vertical-align: top; }
 /* An undone row is dimmed; its Redo is not: every other cell, and beside the button the badge. */
 .edits-queue-row--undone > [data-cdt-column]:not([data-cdt-column="actions"]),
 .edits-queue-row--undone .edits-queue-row-actions > :not(button) { opacity: .6; }

@@ -145,7 +145,7 @@ _CHOSEN_ALBUMS_SQL = _active_library_cte() + f"""
 _CHOSEN_LISTED_SQL = _listed_sql(states=True) + f"""
     , named as (
       select listed.* from listed
-      where listed.state <> 'finished' and (%(states)s::text[] is not null or listed.stored_state <> '{UNDONE_WAITED}')
+      where listed.old_files is null and (%(states)s::text[] is not null or listed.stored_state <> '{UNDONE_WAITED}')
         and (not listed.cleared and listed.leaves_at > %(now)s
                                             or listed.stored_state = any(%(states_left)s::text[])) and exists (
         select 1 from library.local_album_musicbrainz_correction_groups groups

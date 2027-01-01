@@ -64,6 +64,14 @@ def test_live_an_unlinked_album_is_listed_for_a_correction_with_its_suggestions_
                           "title_agrees": False, "tracks_agree": 7, "track_count": 9,
                           "musicbrainz_url": f"https://musicbrainz.org/release-group/{GROUP}"}
 
+    # One stored for its title alone is not shown, and is again once its songs agree.
+    agree = ("update library.local_album_musicbrainz_release_suggestions set title_agrees = %(title)s, tracks_agree = %(agree)s"
+             " where album_key = %(album_key)s")
+    _sql(fixture, agree, {**quiet, "title": True, "agree": 0})
+    assert _by_name(_page(fixture))["Quiet Album"]["musicbrainz_unlinked"]["suggestions"] == []
+    _sql(fixture, agree, {**quiet, "title": False, "agree": 7})
+    assert len(_by_name(_page(fixture))["Quiet Album"]["musicbrainz_unlinked"]["suggestions"]) == 1
+
     _clear_marks(fixture)
     _sql(fixture, "update library.local_album_musicbrainz_release_suggestions set observed_at = now()"
                   " where album_key = %(album_key)s", dict(quiet))

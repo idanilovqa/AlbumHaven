@@ -16,6 +16,7 @@ from music_app.services import ai_first_runs
 from music_app.services.ai_runs import ENABLED_SQL, END_FINISHED_SQL, FINISH_ITEMS_SQL, starts_by_itself
 from music_app.services.album_genre_gaps import album_has_genre_sql, artist_has_genre_sql
 from music_app.services.album_one_copy_postgres import read_one_copy
+from music_app.services.album_page_fit import supported_replacements
 from music_app.services.album_research_check import UNREAD_LINK, Checked
 from music_app.services.album_research_facts import GENRE, HIGH, MEDIUM, album_facts, told_fact
 from music_app.services.album_research_questions import STATED
@@ -28,6 +29,7 @@ from music_app.services.musicbrainz_album_discogs_lookup_postgres import SEARCH_
 from music_app.services.musicbrainz_enrichment_postgres import MATCHER_VERSION
 from music_app.services.musicbrainz_release_identity_postgres import COMPARED_TRACK_SQL, last_scoped, older_matcher_sql
 from music_app.services.postgres_connections import pooled_connection
+from music_app.services.release_suggestion_rule import songs_support_sql
 from music_app.services.waited_connections import once_more, write_kept
 
 # Several times what four rounds can do.
@@ -634,12 +636,13 @@ _ALBUM_SQL = f"""
       on cover_file.library_id = albums.library_id and cover_file.path = albums.cover_path
     where albums.library_id = %(library_id)s and albums.album_key = %(album_key)s
 """
-_CANDIDATES_SQL = """
-    select groups.title, substring(groups.first_release_date from '^[0-9]{4}')::integer as year,
+_CANDIDATES_SQL = f"""
+    select groups.title, substring(groups.first_release_date from '^[0-9]{{4}}')::integer as year,
            'https://musicbrainz.org/release-group/' || groups.mbid as url
     from library.local_album_musicbrainz_release_suggestions suggestions
     join integration.musicbrainz_release_groups groups on groups.mbid = suggestions.release_group_mbid
     where suggestions.library_id = %(library_id)s and suggestions.album_key = %(album_key)s
+      and {songs_support_sql("suggestions.tracks_agree", "suggestions.track_count")}
       -- None of a release group the album refuses as a whole.
       and not exists (select 1 from library.local_album_release_unlinks unlinks
                       where unlinks.library_id = suggestions.library_id and unlinks.album_key = suggestions.album_key
@@ -1370,10 +1373,11 @@ def _finish_items(run_id: object, items: Sequence[object]) -> tuple[tuple[str, d
 
 
 def current_answer(connection: Any, library_id: object, album_key: str) -> dict[str, object] | None:
-    """The album's current answer, for a page that shows it. One keyed read."""
+    """The album's current answer, for a page that shows it, with what could replace the album only where its songs are
+    there. One keyed read."""
     row = connection.execute(f"select {_ANSWER_FIELDS} from library.research_answers where {_SUBJECT['album']} and is_current",
                              {"library_id": library_id, "album_key": album_key}).fetchone()
-    return dict(row) if row else None
+    return {**row, "replacements": supported_replacements(row["replacements"] or [], row["tried"] or [])} if row else None
 
 
 def shown_page(connection: Any, library_id: object, album_key: str) -> dict[str, object] | None:

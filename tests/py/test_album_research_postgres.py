@@ -3205,21 +3205,29 @@ def test_a_suggested_release_is_read_with_its_tracks_and_the_source_that_proves_
 
     group, release = str(uuid.uuid4()), str(uuid.uuid4())
     assert matches() == []
+    more = ("Cedar Lantern", "Winter Mile")
     with database.setup() as connection:
+        for number, title in enumerate(more, 3):
+            connection.execute("insert into library.local_tracks (library_id, album_id, artist_id, track_key, title, disc_number, track_number,"
+                               " duration_seconds, metadata) values (%s, %s, %s, gen_random_uuid()::text, %s, 1, %s, 200, '{}')",
+                               (database.library_id, album.id, album.artist_id, title, number))
         connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, first_release_date, refreshed_at)"
                            " values (%s, 'Amber Cedar', '1993', %s)", (group, NOW))
         connection.execute("insert into integration.musicbrainz_releases (mbid, release_group_mbid, title, release_date, artist_credit, media,"
                            " refreshed_at) values (%s, %s, 'Amber Cedar', '1993', %s, %s, %s)", (
                                release, group, json.dumps([{"name": "Amberline", "join_phrase": ""}]), json.dumps([{"position": 1, "tracks": [
-                                   {"position": 1, "title": "Song 1", "length": 200_000}, {"position": 2, "title": "Harbour Bell", "length": 200_000}]}]), NOW))
+                                   {"position": 1, "title": "Song 1", "length": 200_000}, {"position": 2, "title": "Harbour Bell", "length": 200_000},
+                                   *({"position": number, "title": title, "length": 200_000} for number, title in enumerate(more, 3))]}]), NOW))
         connection.execute("insert into library.local_album_musicbrainz_release_suggestions (library_id, album_key, rank, release_group_mbid,"
                            " title_agrees, tracks_agree, track_count, matcher_version, observed_at) values (%s, %s, 1, %s, true, 1, 2, 1, %s)",
                            (database.library_id, album.key, group, NOW))
+    # Claude is given only a release group that has the songs: this one shares the title and one song of two.
+    assert database.research.album(database.library_id, album.key)["candidates"] == []
     match, = matches()
     assert (match["release_mbid"], match["year"], match["comparison"]["finding"], match["titles_proven_by"]) == (release, "1993", RENAME, None)
     assert match["comparison"]["rows"][1]["change"] == {"field": "title", "old": "Song 2", "new": "Harbour Bell"}
 
-    _on_discogs(database, album, 9_306, [{"title": title, "length": "3:20"} for title in ("Song 1", "Song 2")])
+    _on_discogs(database, album, 9_306, [{"title": title, "length": "3:20"} for title in ("Song 1", "Song 2", *more)])
     assert matches()[0]["titles_proven_by"]["url"] == "https://www.discogs.com/release/9306"
 
 

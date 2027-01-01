@@ -65,12 +65,12 @@ test('FTC-MBID-009 MusicBrainz Info shows each album\'s release, suggestions or 
     await musicBrainzInfoActions.closeDialog();
   });
 
-  await stepLogger.step('An album with suggestions lists the release groups, best first', async () => {
+  await stepLogger.step('An album with suggestions lists the release groups that have its songs, best first', async () => {
     await musicBrainzInfoActions.open(scenes.suggested, ADD);
     const shown = await musicBrainzInfoActions.read();
     expect(shown).toEqual(expect.objectContaining({ headings: ['Add MusicBrainz release', 'Remote resources'], alerts: [NO_RELEASE],
       reference: '', saveEnabled: false }));
-    expect(shown.candidates).toEqual(suggestions.map((item) => expect.stringMatching(new RegExp(
+    expect(shown.candidates).toEqual(suggestions.filter((item) => !item.hidden).map((item) => expect.stringMatching(new RegExp(
       `${item.title.replace(/[()]/g, '\\$&')}.*${item.year}.*${item.mbid}.*${item.titleAgrees
         ? `Title and ${item.trackCount} tracks agree` : `${item.tracksAgree} of ${item.trackCount} tracks agree`}`))));
     await musicBrainzInfoActions.closeDialog();

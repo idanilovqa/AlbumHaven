@@ -66,6 +66,21 @@ def test_opening_reads_the_album_and_writes_nothing(album):
     assert album["rows"]("select 1 from app.security_audit_events where reason_code like 'musicbrainz_album_info%'") == []
 
 
+def test_only_release_groups_with_the_albums_songs_are_candidates_however_many_share_its_title(album):
+    with isolatedPostgres._connect(album["setup_url"]) as connection:
+        for rank in range(1, 6):
+            group = f"00000000-0000-4000-8000-00000000f00{rank}"
+            connection.execute("insert into integration.musicbrainz_release_groups (mbid, title, first_release_date, refreshed_at)"
+                               " values (%s, 'Harbour Lights', '1998', %s)", (group, NOW))
+            connection.execute("insert into library.local_album_musicbrainz_release_suggestions (library_id, album_key, rank, release_group_mbid,"
+                               " title_agrees, tracks_agree, track_count, matcher_version, observed_at) values (%s, 'info-album', %s, %s, true, %s, 9, 1, %s)",
+                               (album["library_id"], rank, group, 9 if rank == 5 else 0, NOW))
+
+    info = album["repository"].read(album_key="info-album", actor_account_id=album["account"])
+
+    assert [(item["release_group_mbid"][-1], item["tracks_agree"]) for item in info["suggestions"]] == [("5", 9)]
+
+
 def test_the_album_names_its_artist_from_its_own_identity_then_its_artists_match_then_its_release(album):
     # An album belongs to an artist the application knows from any of three places; the window names the first.
     read = lambda: album["repository"].read(album_key="info-album", actor_account_id=album["account"])["identity"]

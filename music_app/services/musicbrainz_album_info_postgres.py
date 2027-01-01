@@ -43,6 +43,7 @@ from music_app.services.musicbrainz_release_identity_postgres import (
     new_recordings,
 )
 from music_app.services.postgres_connections import pooled_connection
+from music_app.services.release_suggestion_rule import songs_support_sql
 
 SUGGESTION_LIMIT = 5
 
@@ -315,14 +316,16 @@ _READ_SQL = _active_library_cte(owner=True) + """
     left join integration.discogs_releases discogs_release on discogs_release.id = discogs.discogs_release_id
 """ + ALBUM_REVIEWER_SQL + ";"
 
-_SUGGESTIONS_SQL = """
+_SUGGESTIONS_SQL = f"""
     select suggestions.release_group_mbid, groups.title, left(groups.first_release_date, 4)::integer as year,
            suggestions.title_agrees, suggestions.tracks_agree, suggestions.track_count
     from library.local_album_musicbrainz_release_suggestions suggestions
     join integration.musicbrainz_release_groups groups on groups.mbid = suggestions.release_group_mbid
     where suggestions.library_id = %(library_id)s and suggestions.album_key = %(album_key)s
+      and {songs_support_sql("suggestions.tracks_agree", "suggestions.track_count")}
     order by suggestions.rank
-    limit """ + str(SUGGESTION_LIMIT) + ";"
+    limit {SUGGESTION_LIMIT};
+"""
 
 
 def _context_sql(band_columns: str = "", band_joins: str = "") -> str:

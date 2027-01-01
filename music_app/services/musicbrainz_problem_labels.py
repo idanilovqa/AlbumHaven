@@ -16,6 +16,7 @@ from collections.abc import Iterable, Mapping
 
 from music_app.services.album_local_extras import EXTRA_LOCAL_TRACKS_LABEL
 from music_app.services.musicbrainz_unlink_rules import suggestions_only_sql
+from music_app.services.release_suggestion_rule import songs_support_sql
 from music_app.services.musicbrainz_client import (
     VIDEO_FORMATS, artist_url, discogs_artist_url, discogs_release_url, release_group_url, release_url)
 from music_app.services.musicbrainz_corrections import DATA_CORRECTION_LABEL
@@ -357,17 +358,17 @@ _UNLINKED_SUGGESTIONS_SQL = f"""
       group by unlinks.album_key
 """
 
-# How many releases the look-up of an album left undecided proposes (0975), by its key; no row when it has none. The
-# releases themselves are read when the album's details open. 0430 marks it. ``listed``: one of them has half or more
-# of the album's songs, enough to list an album nothing else lists; songs never compared do not count.
-_RELEASE_CANDIDATES_SQL = """
-      select count(*)::integer as count,
-             coalesce(bool_or(suggestions.tracks_agree > 0
-                              and suggestions.tracks_agree * 2 >= suggestions.track_count), false) as listed
+# How many releases the look-up of an album left undecided proposes (0975), by its key; no row when it has none. Only
+# a release the album's songs support counts (release_suggestion_rule): one titled alike, or stored before that rule
+# with too few songs, proposes nothing, and any that counts lists an album nothing else lists. The releases
+# themselves are read when the album's details open. 0430 marks it.
+_RELEASE_CANDIDATES_SQL = f"""
+      select count(*)::integer as count
       from library.local_album_musicbrainz_releases undecided_release
       join library.local_album_musicbrainz_release_suggestions suggestions
         on suggestions.library_id = undecided_release.library_id
        and suggestions.album_key = undecided_release.album_key
+       and {songs_support_sql("suggestions.tracks_agree", "suggestions.track_count")}
       where undecided_release.library_id = albums.library_id and undecided_release.album_key = albums.album_key
         and undecided_release.state = 'unresolved'
       having count(*) > 0
@@ -550,8 +551,8 @@ _ALBUM_LABELS_ROW_SQL = f"""
                union
                select %(correction)s::text, 3 where unlinked.suggestions is not null
                union
-               -- An album without another label, one of whose suggested releases has half or more of its songs.
-               select %(correction)s::text, 3 where release_candidates.listed
+               -- An album without another label, for which a release its songs support is proposed.
+               select %(correction)s::text, 3 where release_candidates.count > 0
                  and undecided.evidence is null and edition_missing.source is null
                  and not exists (select 1 from library.musicbrainz_contribution_flags flags
                                  where flags.library_id = albums.library_id and flags.album_key = albums.album_key
@@ -627,7 +628,7 @@ LABELLED_ALBUM_IDS_SQL = f"""
                    and {suggestions_only_sql("unlinks")})
       or exists (select 1 from ({_EDITION_GAPS_SQL}) gaps
                  where jsonb_array_length(gaps.missing_tracks) + jsonb_array_length(gaps.missing_discs) > 0)
-      or exists (select 1 from ({_RELEASE_CANDIDATES_SQL}) candidates where candidates.listed)
+      or exists ({_RELEASE_CANDIDATES_SQL})
       or exists ({_EDITION_MAPPING_SQL})
       or exists ({_COPIED_LENGTHS_SQL})
       or exists ({_BONUS_DISC_OF_SQL})

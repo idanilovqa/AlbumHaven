@@ -87,6 +87,7 @@ export class TrackModal extends BasePage {
     this.removeMissingAlbumButton = this.dialog.locator('[data-remove-missing-album="1"]');
     this.rescanMissingAlbumButton = this.dialog.getByRole('button', { name: 'Re-scan', exact: true });
     this.missingAlertMessage = this.missingAlert.locator('.on-page-alert__message');
+    this.missingAlertActions = this.missingAlert.locator('.on-page-alert__actions button');
     this.rescanFoundAlert = this.dialog.locator('#track-modal-missing-warning [data-on-page-alert="success"]');
     this.rescanFoundMessage = this.rescanFoundAlert.locator('.on-page-alert__message');
     this.searchMatchDisc = this.dialog.locator('[data-disc-search-match="true"]');

@@ -5,7 +5,9 @@ from __future__ import annotations
 import pytest
 
 from tests.e2e.support import isolatedPostgres
-from tests.py.test_isolated_postgres_live import watcher_repair_inventory  # noqa: F401 (live fixture)
+from tests.py.test_isolated_postgres_live import (  # noqa: F401 (live fixture)
+    _finish_live_reconciliation, watcher_repair_inventory,
+)
 from tests.py.test_scan_batch_writes_postgres import _entries
 
 ALBUM = "Album 001"
@@ -58,16 +60,21 @@ def test_live_an_album_with_one_other_year_keeps_its_row_rating_and_songs(
             (ALBUM,)).rowcount == 1
         connection.commit()
     song = next(path for path, entry in entries.items() if entry["album"] == ALBUM and entry["track_number"] == 2)
-    states = {"before": _state(fixture)}
+    states = {}
+
+    def look(name):
+        state = states[name] = _state(fixture)
+        with capsys.disabled():
+            print(f"[album-year] {scan.__name__[1:]}, {name}: {state['albums']}, ratings {state['ratings']},"
+                  f" songs the same {state['songs'] == states['before']['songs']}", flush=True)
+
+    look("before")
     for name, year in (("one other year", 1999), ("the same scan again", 1999), ("put right", 2026)):
         if entries[song]["year"] != year:
             entries[song].update(year=year, mtime=entries[song]["mtime"] + 10)
         scan(fixture, entries, song)
-        states[name] = _state(fixture)
-    with capsys.disabled():
-        for name, state in states.items():
-            print(f"[album-year] {scan.__name__[1:]}, {name}: {state['albums']}, ratings {state['ratings']},"
-                  f" songs the same {state['songs'] == states['before']['songs']}", flush=True)
+        look(name)
+        _finish_live_reconciliation(fixture.config)  # as the app does before it can publish the next scan
 
     before = states["before"]
     assert [album["release_year"] for album in before["albums"]] == [2026]

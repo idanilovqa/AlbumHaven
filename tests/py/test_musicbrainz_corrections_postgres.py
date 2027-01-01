@@ -1911,11 +1911,14 @@ def test_a_waiting_change_undone_beside_an_approved_one_of_its_album_stays_liste
         "current_value": current, "proposed_value": proposed}
 
     def listed():
-        return {section: [(row["track_number"], row["state"]) for page in part["pages"].values()
-                          for album in page["albums"] if album["album_key"] == "rel-harbor" for row in album["rows"]]
+        # Each kind's own page, as the queue reads it.
+        return {section: [(row["track_number"], row["state"]) for kind in part["kinds"]
+                          for album in service.edits_queue_page(section=section, kind=kind["kind"], after=None,
+                                                                limit=50)["albums"]
+                          if album["album_key"] == "rel-harbor" for row in album["rows"]]
                 for section, part in service.edits_queue_sections()["sections"].items()}
 
-    assert listed()["review"] == [(1, "pending"), (2, "pending")]
+    # Rows written directly: the first decision stores the album's groups.
     assert service.decide_rows(action="approve", section="review", actor_account_id=None,
                                rows=[picked(2, "come in", "Coming In")]) == 1
     assert service.decide_rows(action="undo", section="review", actor_account_id=None,

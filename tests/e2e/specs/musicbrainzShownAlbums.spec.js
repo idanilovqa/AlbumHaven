@@ -110,13 +110,18 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     await expect(linked).toBeVisible();
     await expect(shown.creditOutside(row, guests.outside)).toBeVisible();
     await expect(shown.credit(row).getByRole('button', { name: guests.outside })).toHaveCount(0);
-    // At rest no guest is underlined, so an underline always means a name that can be pressed.
+    // At rest the guest who can be pressed is underlined and the guest who cannot is not, so the underline says
+    // which name opens a gallery.
     await page.mouse.move(0, 0);
-    for (const guest of await shown.creditGuests(row).all()) await expect(guest).toHaveCSS('text-decoration-line', 'none');
-    await expect(linked).toHaveCSS('text-decoration-line', 'none');
+    await expect(linked).toHaveCSS('text-decoration-line', 'underline');
+    await expect(shown.creditOutside(row, guests.outside)).toHaveCSS('text-decoration-line', 'none');
+    // The underline is drawn, not only set: it crosses the gap between the name's two words, where the name beside
+    // it, in the same line, shows nothing.
+    const outsideGap = await shown.drawnWordGap(row, shown.creditOutside(row, guests.outside));
+    expect(outsideGap.equals(await shown.drawnWordGap(row, linked)), 'the underline is drawn under the name that can be pressed').toBe(false);
     await picture(`guest-at-rest-${size}.png`);
     const atRest = { top: await shown.drawnEdge(linked, 'top'), bottom: await shown.drawnEdge(linked, 'bottom') };
-    // Under the pointer the guest in the library is underlined; the guest outside it never is.
+    // The pointer adds no line: the guest in the library stays underlined, the guest outside it never is.
     await linked.hover();
     await expect(linked).toHaveCSS('text-decoration-line', 'underline');
     await picture(`guest-under-the-pointer-${size}.png`);
@@ -124,10 +129,9 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     await expect(linked).toHaveAttribute('title', guests.linked);
     const underPointer = await shown.drawnName(linked);
     await shown.creditOutside(row, guests.outside).hover();
-    await expect(linked).toHaveCSS('text-decoration-line', 'none');
-    // The underline is drawn, not only set: the name looks different with the pointer on it than with the
-    // pointer on the name beside it, in the same row.
-    expect(underPointer.equals(await shown.drawnName(linked)), 'the underline is drawn under the name').toBe(false);
+    await expect(linked).toHaveCSS('text-decoration-line', 'underline');
+    // The name is drawn the same with the pointer on it as with the pointer on the name beside it, in the same row.
+    expect(underPointer.equals(await shown.drawnName(linked)), 'the pointer changes nothing in how the name is drawn').toBe(true);
     await expect(shown.creditOutside(row, guests.outside)).toHaveCSS('text-decoration-line', 'none');
     for (const guest of await shown.creditGuests(row).all()) await expect(guest).toHaveCSS('text-decoration-line', 'none');
     // So is it when the keyboard reaches it: away with Shift+Tab and back with Tab.

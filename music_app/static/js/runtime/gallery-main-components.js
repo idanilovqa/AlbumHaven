@@ -796,11 +796,11 @@ function buildGalleryRatingHtml(config = {}) {
 // Credited names: each one with a gallery in the library is a text link to it, its tooltip that artist's name
 // alone (the name as the library spells it, where the credit spells it another way), a name not in
 // the library is text with a tooltip; the text around them ("feat. ", the joins) stays text. tabStop: false keeps
-// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button); focusUnderlined
-// gives the links the text link's focus-underlined variant (a track's featured artists).
-function buildCreditPartsHtml(parts, { tabStop = true, focusUnderlined = false } = {}) {
+// the links out of the Tab order (a card's artbox trigger is its only stop, like its title button); underlinedTight
+// gives the links the text link's underlined-tight variant (a track's featured artists).
+function buildCreditPartsHtml(parts, { tabStop = true, underlinedTight = false } = {}) {
   return parts.map((part) => `${escapeHtml(part.lead || '')}${part.artist
-    ? ButtonComponent.renderButton({ label: part.name, className: focusUnderlined ? 'ui-text-link ui-text-link--focus-underlined' : 'ui-text-link', title: part.artist,
+    ? ButtonComponent.renderButton({ label: part.name, className: underlinedTight ? 'ui-text-link ui-text-link--underlined-tight' : 'ui-text-link', title: part.artist,
       attributes: { 'data-open-artist': part.artist, ...(tabStop ? {} : { tabindex: '-1' }) } })
     : `<span title="Not in your library">${escapeHtml(part.name)}</span>`}${escapeHtml(part.join || '')}`).join('');
 }

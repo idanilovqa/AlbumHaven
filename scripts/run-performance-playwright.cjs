@@ -2712,11 +2712,10 @@ function buildSyntheticFixtureIsolationEnv(target) {
   };
 }
 
-// The search target during a scan takes the ends of the scan's steps from the same copy of the app's log.
+// The search target during a scan takes the ends of the scan's steps from the copy of the app's log.
 const readsScanLog = (target) => target.kind === 'scan' || target.aliasNames?.[0] === 'search-during-scan';
 
 function buildScanStatusSamplesEnv(target, scanAppPort, attemptNumber) {
-  if (!readsScanLog(target)) return {};
   const targetLabel = String(target.aliasNames?.[0] || 'scan')
     .replace(/[^a-z0-9-]+/gi, '-')
     .replace(/^-+|-+$/g, '')
@@ -2727,23 +2726,25 @@ function buildScanStatusSamplesEnv(target, scanAppPort, attemptNumber) {
     `${targetLabel}-port-${scanAppPort}-attempt-${attemptNumber}-${crypto.randomUUID()}.jsonl`,
   );
   fs.rmSync(samplesPath, { force: true });
-  // The managed scan app's own log, copied as it runs, so a case can read what the scan logged (read-only).
+  // The managed app's own log, copied as it runs (read-only): a case can read what a scan logged, and a measure over
+  // its target what the app did meanwhile.
   const appLogPath = samplesPath.replace(/\.jsonl$/u, '.app.log');
   fs.rmSync(appLogPath, { force: true });
-  return { ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH: samplesPath, ALBUM_HAVEN_SCAN_APP_LOG_PATH: appLogPath };
+  return {
+    ...(readsScanLog(target) ? { ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH: samplesPath } : {}),
+    ALBUM_HAVEN_SCAN_APP_LOG_PATH: appLogPath,
+  };
 }
 
 function cleanupManagedScanStatusSamples(samplesEnv) {
-  const samplesPath = samplesEnv?.ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH;
-  if (!samplesPath) return;
   const managedRoot = path.resolve(SCAN_STATUS_SAMPLES_ROOT);
-  const resolvedSamplesPath = path.resolve(samplesPath);
-  const relativePath = path.relative(managedRoot, resolvedSamplesPath);
-  if (!relativePath || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) {
-    return;
+  for (const file of [samplesEnv?.ALBUM_HAVEN_SCAN_STATUS_SAMPLES_PATH, samplesEnv?.ALBUM_HAVEN_SCAN_APP_LOG_PATH]) {
+    if (!file) continue;
+    const resolved = path.resolve(file);
+    const relativePath = path.relative(managedRoot, resolved);
+    if (!relativePath || relativePath.startsWith(`..${path.sep}`) || path.isAbsolute(relativePath)) continue;
+    fs.rmSync(resolved, { force: true });
   }
-  fs.rmSync(resolvedSamplesPath, { force: true });
-  if (samplesEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH) fs.rmSync(path.resolve(samplesEnv.ALBUM_HAVEN_SCAN_APP_LOG_PATH), { force: true });
 }
 
 function runSinglePerformanceAttempt(target, options, verificationGroup, attemptNumber, targetPorts) {

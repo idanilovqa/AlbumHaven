@@ -117,7 +117,7 @@ test('FTC-MBID-036 the Edits Queue search finds an applied change by a part of i
 
   await stepLogger.step('Titles on each other\'s songs are one waiting track order change, with no rename of their own, approved as one', async () => {
     await utilityEditsQueueActions.search(crossed.token);
-    await utilityEditsQueueActions.waitForUsable('track_order', { timeout: 120000 });
+    await utilityEditsQueueActions.waitForUsable('track_order', { shows: '2 tracks move', timeout: 120000 });
     expect(await utilityEditsQueueActions.readListedRows(), 'one row for both titles').toHaveLength(1);
     await utilityEditsQueueActions.openTrackOrder(crossed.album, [['amber field', 'Quiet Water'], ['quiet water', 'Amber Field']]);
     await utilityEditsQueueActions.expectApprovalOffered('track_order', crossed.album);

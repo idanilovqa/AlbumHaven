@@ -155,9 +155,11 @@ def _detail_by_every_loose_header(repository, item_key):
                 where library_id = ({problematic_index._LIBRARY_SQL}) and item_key = %s""", (item_key,)).fetchone()
         item = browse._row_mapping(row)["item"]
         item = json.loads(item) if isinstance(item, str) else item
-        rows = browse._lay_pending_ignored_repairs(repository._load_problematic_loose_file_rows(
+        # An opened entry names its supposed artist, which the rows of a whole list do not carry.
+        rows = repository._load_problematic_loose_file_rows(
             connection=connection, limit=None, album_keys={item_key}, seed_private_paths=set(item["track_paths"]),
-        ), connection)
+        )
+        rows = browse._lay_pending_ignored_repairs(browse._attach_supposed_artists(connection, rows), connection)
         payload = repository._build_problematic_files_payload_from_rows(
             connection=connection, rows=rows, missing_rows=[], include_initial_detail=False, cache_albums=True,
         )

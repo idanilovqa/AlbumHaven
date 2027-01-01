@@ -37,6 +37,8 @@ const WATCHER_FIXTURE_DIRECTORIES = [
   'lossless-formats-playback',
   'lossy-formats-playback',
   'damaged-audio-files',
+  'problematic-gone-entry',
+  'loose-entry-supposed-artist',
 ];
 
 export function resolveWatcherFixtureMediaRoot(environment = process.env) {

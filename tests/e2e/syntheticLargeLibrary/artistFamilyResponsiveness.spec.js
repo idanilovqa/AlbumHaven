@@ -157,14 +157,11 @@ test.describe(`${CASE_ID} synthetic-large artist family responsiveness`, () => {
       await artistFamilyActions.waitForChipActive(source, false);
       const hoverState = await artistFamilyActions.readChipHoverState(source);
       expect(hoverState.after.backgroundColor).not.toBe(hoverState.before.backgroundColor);
+      expect(hoverState.after.backgroundColor).not.toBe('rgba(0, 0, 0, 0)');
       expect(hoverState.after.labelDecoration).toBe('none');
       expect(hoverState.after.transitionProperty).toContain('background-color');
       expect(hoverState.after.transitionDuration).not.toBe('0s');
-      const combineHoverState = await artistFamilyActions.readCombineHoverState();
-      expect(combineHoverState.after.backgroundColor).not.toBe(combineHoverState.before.backgroundColor);
-      expect(combineHoverState.after.backgroundColor).toBe(hoverState.after.backgroundColor);
-      expect(combineHoverState.after.transitionProperty).toContain('background-color');
-      expect(combineHoverState.after.transitionDuration).not.toBe('0s');
+      await artistFamilyActions.expectSwitchRowsWithoutFill();
       await artistFamilyActions.clickChipByName(source);
       await artistFamilyActions.waitForChipActive(source, true);
       await artistFamilyActions.dragAcrossChips(source, target);

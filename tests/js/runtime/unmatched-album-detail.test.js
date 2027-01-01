@@ -141,12 +141,31 @@ test('a refusal says which of the two steps failed, and the button works again',
 test('what was looked at names the searches and the sites near the album, once each', () => {
   const { page, shown } = open([], { item: { musicbrainz_edition_missing: { source: 'discogs_edition', discogs_url: 'https://www.discogs.com/release/77' },
     musicbrainz_research: { provider: 'claude', searches: 3, reason: 'Only a shop lists it.', related: [{ url: 'https://shop.example/a', site: 'shop.example' }] } } });
-  assert.match(shown(), /What was looked at \(4\) MusicBrainz No release fits this album Discogs It has this album 3 web searches by Claude Only a shop lists it\. shop\.example A page near this album, not proven/);
+  assert.match(shown(), /What was looked at \(4\) MusicBrainz No release fits this album Discogs It has this album 3 web searches by Claude Only a shop lists it\. shop\.example Looked at, not proven to be this album/);
   assert.doesNotMatch(shown(), /Related pages|Not on MusicBrainz|Suggested|Apply/);
   assert.match(shown(), /Look up again Add to MusicBrainz$/);
   assert.match(page.html, /<button[^>]*(ui-button--primary[^>]*data-contribute="album_key"[^>]*data-contribute-value="k1")/, 'with no release to apply, adding it is the solid button');
   assert.equal(page.html.match(/data-contribute=/g).length, 1);
   assert.match(open([], { item: { problem_reasons: ['MBID: Match not confirmed'] } }).shown(), /MusicBrainz No release is certain$/);
+});
+
+test('without a release that has the songs the detail says none was found', () => {
+  const none = /No matching album or edition was found on MusicBrainz\./;
+  const { page, shown } = open([]);
+  assert.match(shown(), none);
+  assert.doesNotMatch(page.html, /data-detail-suggestion|data-album-match-apply/);
+  assert.doesNotMatch(open([fitting()]).shown(), none);
+  assert.doesNotMatch(open(undefined).shown(), none, 'not before the suggestions are read');
+});
+
+test('two editions of one album are told apart and each can be picked', async () => {
+  const japanese = fitting({ reference: url('release', GROUP), url: url('release', GROUP), release_mbid: GROUP, track_count: 3, edition: ['Japan', 'CD', 'bonus track'] });
+  const panel = open([fitting({ edition: ['Sweden', 'Vinyl'] }), japanese]);
+  assert.match(panel.shown(), /Harbourline · 1998 · Sweden · Vinyl · 2 tracks/);
+  assert.match(panel.shown(), /Harbourline · 1998 · Japan · CD · bonus track · 3 tracks/);
+  await panel.pick(japanese.reference);
+  await panel.apply();
+  assert.equal(panel.requests[0][1].reference, japanese.reference);
 });
 
 test('an account that may not connect sees the comparison and no button that would be refused', () => {

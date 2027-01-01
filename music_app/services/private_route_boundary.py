@@ -198,7 +198,6 @@ _PRIVATE_ROUTE_ACTIONS = {
     ): "library.inventory.manage",
     ("POST", "/api/library/albums/{album_key:path}/rescan"): "library.inventory.manage",
     ("GET", "/api/library/albums/{album_key:path}/rescan"): "library.inventory.manage",
-    ("POST", "/api/library/albums/{album_key:path}/keep-missing"): "library.inventory.manage",
     ("POST", "/cancel-refresh-api"): "library.refresh.cancel",
     ("POST", "/library/relations/retry"): "library.relations.retry",
     ("GET", "/library-settings"): "library.settings.read",

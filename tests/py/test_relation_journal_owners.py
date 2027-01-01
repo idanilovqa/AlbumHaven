@@ -124,25 +124,6 @@ def test_a_tag_edit_intent_completed_on_its_own_hands_its_overrides_to_the_owner
     _assert_owner_after_commit(owners)
 
 
-@pytest.mark.parametrize("found", [True, False])
-def test_keep_as_missing_hands_its_album_to_the_owner(owners, found):
-    from music_app.services.missing_album_removal_postgres import (
-        MissingAlbumNotFound,
-        PostgresMissingAlbumRemovalService,
-    )
-
-    service = PostgresMissingAlbumRemovalService(
-        _CONFIG, connect=lambda _url: _Connection(owners, row={"id": 7} if found else None))
-
-    if not found:
-        with pytest.raises(MissingAlbumNotFound):
-            service.keep_missing("artist|album")
-        assert [event for event in owners if event[0] == "owner"] == []
-        return
-    service.keep_missing("artist|album")
-    _assert_owner_after_commit(owners)
-
-
 @pytest.mark.parametrize("rowcount", [1, 0])
 def test_a_recorded_missing_reason_hands_its_album_to_the_owner(owners, rowcount):
     from music_app.services.missing_album_rescan import MissingAlbumRescan

@@ -227,33 +227,6 @@ def test_live_rescan_missing_album_reads_only_that_album(watcher_repair_inventor
     measure_live_scans("py:routes/api_wave_a_asgi_routes.py#rescan_missing_album", run)
 
 
-def test_live_keep_missing_album_reads_only_that_album(watcher_repair_inventory, tmp_path, monkeypatch):
-    fixture = watcher_repair_inventory
-
-    def run(album_count: int) -> OperationCounts:
-        tracks = _album(fixture, "I Found the F")
-        seed_scaled_library(fixture, album_count, tracks)
-        _missing(fixture, tracks)
-        album_key = _album_key(fixture)
-        app = live_app(fixture, tmp_path / f"keep-{album_count}", monkeypatch)
-        counts = OperationCounts()
-        with counting_library_sql(monkeypatch, counts):
-            status, body = _post(app, f"/api/library/albums/{album_key}/keep-missing")
-        assert status == 200, body
-        with isolatedPostgres._connect(fixture.setup_url) as connection:
-            assert connection.execute(
-                "select metadata ? 'missing_kept_reason' as kept from library.local_albums where album_key = %s",
-                (album_key,),
-            ).fetchone()["kept"]
-        # The registered limit is what a library of 20 albums reads, its small tables whole. At library size the
-        # album is read by key, so a whole-table read there fails here even while it stays under that limit.
-        if album_count >= 1000:
-            assert counts.scanned_rows <= 10, f"Keep read {counts.scanned_rows} rows at {album_count} albums"
-        return counts
-
-    measure_live_scans("py:routes/api_wave_a_asgi_routes.py#keep_missing_album", run)
-
-
 def test_live_revert_version_exception_reads_only_the_reverted_album(watcher_repair_inventory, tmp_path, monkeypatch):
     from music_app.services.ignored_versions import load_ignored_version_keys, save_ignored_version_keys
 

@@ -1,6 +1,6 @@
-// FTC-MBID-067: albums whose files are all gone from the disk are listed as "Files missing" with two buttons, through the
-// real UI. "Keep" takes one off the list, also after a reload, until its files change; "Remove from library" takes the
-// other out of the library after a confirmation. Neither happens by itself, and no file is touched.
+// FTC-MBID-067: albums whose files are all gone from the disk are listed as "Files missing" with one button, through
+// the real UI. "Remove from library" takes one out of the library after a confirmation; the other stays listed, also
+// after a reload, until that is done. Album Details offers the same, with Re-scan beside it. No file is touched.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -9,10 +9,10 @@ import { createWatchedAlbumFixture } from '../helpers/libraryFilesystemWatcherFi
 
 const TAG = 'Files missing';
 const ARTIST = 'Files Missing Artist';
-const KEPT = 'Files Missing Kept Album';
+const LISTED = 'Files Missing Listed Album';
 const REMOVED = 'Files Missing Removed Album';
 
-test('FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep takes one off the list until its files change, Remove takes the other out of the library', { tag: '@area:problematic-files' }, async ({
+test('FTC-MBID-067 albums whose files are gone are listed as Files missing with Remove from library alone: one is removed after a confirmation, the other stays listed', { tag: '@area:problematic-files' }, async ({
   context,
   galleryActions,
   libraryFilesystemWatcherActions,
@@ -55,7 +55,6 @@ test('FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep
   let originalFailure;
   try {
     let revision;
-    let keptFolder;
     const settle = async () => {
       ({ inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.waitForRevisionAfter(revision));
     };
@@ -64,41 +63,34 @@ test('FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep
       await galleryActions.waitForGalleryReady();
       ({ inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus());
       fixture = await createWatchedAlbumFixture({
-        artist: ARTIST, album: KEPT, year: 2012, ownedDirectoryName: 'files-missing', context, managedAppLifecycle,
+        artist: ARTIST, album: LISTED, year: 2012, ownedDirectoryName: 'files-missing', context, managedAppLifecycle,
       });
       await settle();
       const removed = await fixture.createSiblingAlbum({ album: REMOVED, year: 2013, trackTitles: ['Files Missing Song'] });
       await settle();
-      keptFolder = fixture.albumDirectory;
       aside = path.join(path.dirname(fixture.mediaRoot), `.files-missing-aside-${process.pid}`);
-      fs.renameSync(keptFolder, aside);
+      fs.renameSync(fixture.albumDirectory, aside);
       await settle();
       fs.rmSync(removed.albumDirectory, { recursive: true });
       await settle();
     });
 
-    await stepLogger.step('Both are listed as Files missing, with Keep and Remove from library alone', async () => {
-      await expectListed([KEPT, REMOVED]);
-      for (const album of [REMOVED, KEPT]) {
+    await stepLogger.step('Both are listed as Files missing, with Remove from library alone under the label box', async () => {
+      await expectListed([LISTED, REMOVED]);
+      for (const album of [REMOVED, LISTED]) {
         await utilityProblematicFilesActions.selectAlbumByTitle(album);
         await expect(tab.detailTitle).toHaveText(album, { timeout: 60000 });
         await expect(tab.detailAlbumLabels).toHaveText([TAG], { timeout: 60000 });
         await expect.poll(async () => (await utilityProblematicFilesActions.readMissingAlbumActions())
-          .map((action) => action.label)).toEqual(['Keep', 'Remove from library']);
+          .map((action) => action.label)).toEqual(['Remove from library']);
+        // The alert keeps clear of the box that holds the label.
+        const box = await page.locator('#utility-problematic-detail .utility-album-problem-list').boundingBox();
+        const alert = await page.locator('#utility-problematic-detail .on-page-alert').boundingBox();
+        expect(alert.y - (box.y + box.height), 'the box and the alert do not touch').toBeGreaterThanOrEqual(8);
       }
     });
 
-    await stepLogger.step('Keep takes the album off the list at once and after a reload; its card stays in the gallery', async () => {
-      await tab.missingAlbumAction('Keep').click();
-      await expect(tab.listItems.filter({ hasText: KEPT })).toHaveCount(0, { timeout: 60000 });
-      await expect(tab.listItems.filter({ hasText: REMOVED })).toHaveCount(1);
-      await expectListed([REMOVED]);
-      await openArtist();
-      await expect(albumCard.artboxByAlbumName(KEPT)).toHaveAttribute('data-album-artbox-state', 'missing', { timeout: 60000 });
-    });
-
-    await stepLogger.step('Remove from library asks first, then takes the other album out of the list and the gallery', async () => {
-      await expectListed([REMOVED]);
+    await stepLogger.step('Remove from library asks first, then takes that album out of the list and the gallery', async () => {
       await utilityProblematicFilesActions.selectAlbumByTitle(REMOVED);
       await tab.missingAlbumAction('Remove from library').click();
       const { appConfirmDialog } = trackModalActions.trackModal;
@@ -109,22 +101,34 @@ test('FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep
       await appConfirmDialog.acceptButton.click();
       expect((await removal).status()).toBe(200);
       await expect(tab.listItems.filter({ hasText: REMOVED })).toHaveCount(0, { timeout: 60000 });
+      await expect(tab.listItems.filter({ hasText: LISTED })).toHaveCount(1);
+    });
+
+    await stepLogger.step('The other album stays listed after a reload, and its card stays in the gallery', async () => {
+      await expectListed([LISTED]);
+      await utilityProblematicFilesActions.selectAlbumByTitle(LISTED);
+      await expect(tab.detailAlbumLabels).toHaveText([TAG], { timeout: 60000 });
       await openArtist();
-      await expect(albumCard.cardByAlbumName(KEPT)).toHaveCount(1, { timeout: 60000 });
+      await expect(albumCard.artboxByAlbumName(LISTED)).toHaveAttribute('data-album-artbox-state', 'missing', { timeout: 60000 });
       await expect(albumCard.cardByAlbumName(REMOVED)).toHaveCount(0);
     });
 
-    await stepLogger.step('The kept album comes back with its files, and is listed again once they are gone again', async () => {
+    await stepLogger.step('Album Details of the missing album offers Re-scan and Remove from library, and no Keep', async () => {
+      await galleryActions.clickAlbumDetailsByAlbumName(LISTED);
+      const { missingAlert } = trackModalActions.trackModal;
+      await expect(missingAlert).toContainText('Album details unavailable', { timeout: 60000 });
+      await expect(missingAlert.locator('.on-page-alert__actions button')).toHaveText(['Re-scan', 'Remove from library']);
+    });
+
+    await stepLogger.step('With its files back the album is no longer missing, and it is listed again once they are gone again', async () => {
       ({ inventory_mutation_revision: revision } = await libraryFilesystemWatcherActions.readStatus());
-      fs.renameSync(aside, keptFolder);
+      fs.renameSync(aside, fixture.albumDirectory);
       await settle();
       await openArtist();
-      await expect(albumCard.artboxByAlbumName(KEPT)).not.toHaveAttribute('data-album-artbox-state', 'missing', { timeout: 60000 });
-      fs.renameSync(keptFolder, aside);
+      await expect(albumCard.artboxByAlbumName(LISTED)).not.toHaveAttribute('data-album-artbox-state', 'missing', { timeout: 60000 });
+      fs.renameSync(fixture.albumDirectory, aside);
       await settle();
-      await expectListed([KEPT]);
-      await utilityProblematicFilesActions.selectAlbumByTitle(KEPT);
-      await expect(tab.detailAlbumLabels).toHaveText([TAG], { timeout: 60000 });
+      await expectListed([LISTED]);
     });
   } catch (error) {
     originalFailure = error;

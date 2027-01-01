@@ -8495,9 +8495,10 @@ test('missing album is an album-level non-excludable problem with shared recover
 
   assert.match(html, /ALBUM-LEVEL PROBLEMS[^]*Files missing/);
   assert.match(html, /The files of this album were deleted from disk\./);
-  assert.doesNotMatch(html, /Re-scan|data-rescan-missing-album/, 'two buttons: remove or keep');
+  assert.doesNotMatch(html, /Re-scan|data-rescan-missing-album|Keep|data-keep-missing-album/, 'one button: remove');
+  assert.equal(html.match(/<button/g).length, 1);
+  assert.match(html, /<\/div>\s*<div class="utility-detail-alert"><section class="on-page-alert/, 'the alert keeps clear of the box');
   assert.match(html, /data-remove-missing-album="1"[^>]*data-album-key="transatlantic-roine-stolt-mixes"[^]*Remove from library/);
-  assert.match(html, /data-keep-missing-album="1"[^]*>Keep</);
   assert.doesNotMatch(html, /data-problem-exclusion-reason="Files missing"/);
   assert.doesNotMatch(html, /Exclude the problem/);
   assert.doesNotMatch(html, /data-problematic-track-path|TRACK-LEVEL PROBLEMS/);

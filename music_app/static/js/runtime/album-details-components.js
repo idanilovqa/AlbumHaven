@@ -973,7 +973,7 @@ const MISSING_ALBUM_REASON_TEXT = {
 };
 
 function buildMissingAlbumDetailsHtml(config = {}) {
-  // Album Details offers it; Problematic Files asks only whether to remove or keep the album.
+  // Album Details offers it; Problematic Files asks only whether to remove the album.
   const rescanButton = config.canRemove && config.canRescan !== false
     ? ButtonComponent.renderButton({
       label: 'Re-scan',
@@ -989,14 +989,6 @@ function buildMissingAlbumDetailsHtml(config = {}) {
   const removeButton = config.canRemove
     ? ButtonComponent.renderButton({ label: 'Remove from library', variant: 'primary', size: 'small', className: 'on-page-alert__remove', attributes: { 'data-remove-missing-album': '1', 'data-album-key': config.albumKey || '' } })
     : '';
-  // A kept album is the user's: it is never removed automatically, and Problematic Files no longer lists it.
-  const keepButton = ButtonComponent.renderButton({
-    label: config.canRemove ? 'Keep' : 'Keep as missing',
-    size: 'small',
-    attributes: config.canRemove
-      ? { 'data-keep-missing-album': '1', 'data-album-key': config.albumKey || '' }
-      : { 'data-close-track-modal': '1' },
-  });
   const reason = MISSING_ALBUM_REASON_TEXT[config.reason] || 'This album cannot be found under the current libraries.';
   // A Re-scan's answer replaces the stored reason until the alert is closed.
   const rescanMessage = String(config.rescanMessage || '').trim();
@@ -1009,7 +1001,7 @@ function buildMissingAlbumDetailsHtml(config = {}) {
     message,
     className: rescanMessage ? 'missing-album-rescan-result' : '',
     // Remove from library is the right-most action (owner, 2026-11-25).
-    actionsHtml: `${rescanButton}${keepButton}${removeButton}`,
+    actionsHtml: `${rescanButton}${removeButton}`,
   });
 }
 

@@ -56,6 +56,8 @@ test('without an isolated database nothing is asked, and a failed read names no 
   assert.deepEqual(connectionsAround(await readConnectionStarts({ databaseUrl: 'x', ask: refused }), stretch), { connectionsUnavailable: 1 });
   const read = await readConnectionStarts({ databaseUrl: 'x', ask: async () => [began - 9000, began - 300, began + 180, began + 912] });
   assert.deepEqual(connectionsAround(read, stretch), { connectionsOpened: [-300, 180] });
+  const anew = await readConnectionStarts({ databaseUrl: 'x', ask: async () => [began + 15000, began + 15400] });
+  assert.deepEqual(connectionsAround(anew, stretch), { connectionsUnavailable: 'restarted' });
 });
 
 test('the line carries when its stretch began and the connections around it, asked only when a measure was slow', async () => {

@@ -334,6 +334,23 @@ test('each measure over its target gets a line, at its limit or far below it, an
   takeEndedClocks();
 });
 
+test('the slowest sample, judged at the end of the case, is looked up where it was taken', async (t) => {
+  const { noteSample, noteTimingCheckpoint, resetClockDisturbances, writeSlowMeasures } = await helper;
+  const { takeEndedClocks } = await import('../e2e/helpers/clockScope.js');
+  let at = 5000;
+  t.mock.method(performance, 'now', () => at);
+  takeEndedClocks();
+  resetClockDisturbances();
+  noteSample('probeMs', 174.1); // another sample, less than 1 ms away
+  at = 6000;
+  noteSample('probeMs', 174.6); // ran from 5,825.4 to 6,000
+  at = 23000;
+  noteTimingCheckpoint('probeMs', 174.6); // the slowest, at the case's end
+  const page = { evaluate: async () => ({ now: at, longTasks: [{ startTime: 5900, duration: 60 }, { startTime: 22900, duration: 80 }] }) };
+  const [entry] = await writeSlowMeasures(page, [{ metricId: 'saves.probeMs', key: 'probeMs', actual: 174.6, targetMaximum: 90, hardCeiling: 136, units: 'ms' }], () => {}, async () => null);
+  assert.deepEqual([entry.placedBy, entry.longTasks, entry.longestTaskMs, entry.longestTaskStartAfterStartMs], ['its note', 1, 60, 74.6]);
+});
+
 test('a run within its targets never touches the page, and a page that is gone costs no case its own result', async () => {
   const { noteTimingCheckpoint, resetClockDisturbances, writeSlowMeasures } = await helper;
   resetClockDisturbances();
@@ -364,6 +381,9 @@ test('the synthetic reports write the lines after the case, before anything of i
   const fixtures = read('tests/e2e/support/performanceFixtures.js');
   assert.match(fixtures, /recordMeasuredTiming\(budget, key, timingMs\) \{\n\s+noteTimingCheckpoint\(key, timingMs\);/u);
   const lines = fixtures.indexOf('await writeSlowMeasures(page, [');
+  for (const name of ['editTagsApiConsecutivePerformance', 'editTagsSplitMergePerformance']) {
+    assert.match(read(`tests/e2e/syntheticLargeLibrary/${name}.spec.js`), /const record = \(key, timingMs\) => \{\n\s+noteSample\(key, timingMs\);/u);
+  }
   assert.ok(lines > fixtures.indexOf('timingsBeforeFailure: [...measuredTimings.values()]') && lines < fixtures.indexOf('buildSummaryCards(recorder.checkpoints, metricsPayload)'));
   assert.match(fixtures, /resetClockDisturbances\(\);\n\s+const watch = startMomentWatch\(\);/u);
   assert.match(fixtures, /\} finally \{\n\s+watch\.stop\(\);/u);

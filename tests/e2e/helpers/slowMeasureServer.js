@@ -51,6 +51,8 @@ export async function readConnectionStarts({
 export function connectionsAround(read, { startedAt, lastedMs }) {
   if (!read) return {};
   if (!read.starts) return { connectionsUnavailable: read.unavailable };
+  // All younger than the stretch: the app was started anew since, and those of its time are gone.
+  if (read.starts.length && read.starts.every((at) => at > startedAt + lastedMs)) return { connectionsUnavailable: 'restarted' };
   return {
     connectionsOpened: read.starts.filter((at) => at >= startedAt - OPENED_BEFORE_MS && at <= startedAt + lastedMs)
       .slice(0, MOST_NAMED).map((at) => Math.round((at - startedAt) * 10) / 10),

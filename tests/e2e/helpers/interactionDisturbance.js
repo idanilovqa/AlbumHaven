@@ -122,6 +122,12 @@ export function noteTimingCheckpoint(key, timingMs) {
   });
 }
 
+// One sample of a measure whose slowest is judged at the end of the case: by then seconds have passed and the app may
+// have been started anew. Call it as soon as the sample is taken.
+export function noteSample(key, timingMs) {
+  keep(disturbances.places, { key, timingMs, ...placeOfNote(timingMs) });
+}
+
 // The image responses the cover-lookup actions saw, and the bodies of them the test read over the protocol.
 export function noteImageResponseSeen() {
   disturbances.imageResponses.seen += 1;
@@ -228,7 +234,10 @@ function placeOfNote(timingMs) {
 
 function placeOfRow({ checkpointKey, key, metricId, actual }) {
   const names = [checkpointKey, key, metricId].filter(Boolean);
-  const noted = disturbances.places.findLast((place) => names.includes(place.key) && Math.abs(place.timingMs - actual) < 1);
+  // Of the same value noted more than once the first note lies nearest its clock; another sample's value can be close.
+  const off = (place) => Math.abs(place.timingMs - actual);
+  const noted = disturbances.places.filter((place) => names.includes(place.key) && off(place) < 1)
+    .reduce((best, place) => (best && off(best) <= off(place) ? best : place), null);
   if (noted) return noted;
   // A row noted nowhere has a place only if one clock alone can be meant.
   const [clock, another] = clockOf(actual);

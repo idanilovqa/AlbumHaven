@@ -40,6 +40,7 @@ test('FTC-MBID-084 the header and the heading over an artist\'s cards read the n
         await expect(names.header, 'the header does not read the tag\'s name').not.toHaveText(tagArtist);
         await expect(names.headingsNamed(tagArtist), 'no heading reads the tag\'s name').toHaveCount(0);
         // The place that names the artist over the found cards, the header or a heading, reads the shown name.
+        console.log(`[search names] ${JSON.stringify({ header: await names.header.allTextContents(), headings: await names.headings.allTextContents(), kind: await page.locator('[data-gallery-bar-instance="gallery"]').getAttribute('data-gallery-context-kind') })}`);
         await expect(names.header.filter({ hasText: credited }).or(names.headingsNamed(credited)).first()).toBeVisible();
       });
       await stepLogger.step('A search by the shown name finds them too', async () => {

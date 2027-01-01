@@ -4319,7 +4319,15 @@
       "config": "playwright.config.js",
       "project": "functional",
       "test": "tests/e2e/specs/filesMissing.functional.spec.js",
-      "case": "FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep takes one off the list until its files change, Remove takes the other out of the library",
+      "case": "FTC-MBID-067 albums whose files are gone are listed as Files missing with Remove from library alone: one is removed after a confirmation, the other stays listed",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/problematicGoneEntry.functional.spec.js",
+      "case": "FTC-MBID-081 a Loose Tracks entry whose file was deleted opens its details: name, old folder, labels and that it is gone",
       "area": "problematic-files",
       "suite": "playback-utilities"
     }

@@ -6,7 +6,6 @@ import binascii
 from copy import deepcopy
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
-from datetime import datetime
 import fnmatch
 from functools import lru_cache, partial
 import hashlib
@@ -7963,7 +7962,6 @@ def _missing_album_projection_payloads(
                 "inventory_status": "missing",
                 "missing_since": stale_timestamps[0] if stale_timestamps else None,
                 "missing_reason": _album_missing_reason(album_rows),
-                "_missing_kept": _missing_album_is_kept(metadata, album_rows),
                 "track_count_preview": 0,
                 "total_duration_seconds": 0,
                 "tracks": [],
@@ -7983,22 +7981,9 @@ def _album_missing_reason(album_rows: list[Mapping[str, object]]) -> str | None:
     return "deleted" if reasons == {"deleted"} else None
 
 
-def _missing_album_is_kept(metadata: Mapping[str, object], album_rows: list[Mapping[str, object]]) -> bool:
-    """Whether the user kept this missing album and its files are as they were then: none went missing after it, and
-    the reason they are missing is the same. "Keep" of an earlier build recorded no reason, and hides nothing."""
-    if "missing_kept_reason" not in metadata or metadata["missing_kept_reason"] != _album_missing_reason(album_rows):
-        return False
-    try:
-        kept_at = datetime.fromisoformat(str(metadata["missing_kept_at"]))
-        return all(datetime.fromisoformat(str(marked)) <= kept_at
-                   for row in album_rows if (marked := row.get("file_stale_marked_at")))
-    except (KeyError, TypeError, ValueError):
-        return False
-
-
 def _missing_album_reasons(album: Mapping[str, object]) -> list[str]:
-    """"Files missing", but not while the drive or share holding them is unreachable, nor after the user's "Keep"."""
-    if album.get("missing_reason") == "unreachable" or album.get("_missing_kept"):
+    """"Files missing", but not while the drive or share holding them is unreachable."""
+    if album.get("missing_reason") == "unreachable":
         return []
     return [musicbrainz_problem_labels.FILES_MISSING_REASON]
 

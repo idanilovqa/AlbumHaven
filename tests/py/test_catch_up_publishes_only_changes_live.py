@@ -291,7 +291,8 @@ def test_a_deleted_arrival_the_warning_kept_is_removed_by_the_next_catch_up(arri
     stays = arrivals.add_arrival("Owner/Stays/01.flac", album="Stays")
     arrivals.scan()
     with isolatedPostgres._connect(arrivals.fixture.setup_url) as connection:
-        connection.execute("""update library.local_albums set metadata = metadata || '{"missing_kept_at": "now"}'
+        connection.execute("""insert into library.ignored_versions (library_id, version_key)
+                              select library_id, album_key from library.local_albums
                               where album_key = 'owner::kept'""")
     for path in (gone, touched):
         Path(path).unlink()

@@ -734,6 +734,11 @@
   gap: 6px;
 }
 
+/* An alert under an entry's labels keeps clear of the box above it. */
+.utility-detail-alert {
+  margin-top: 12px;
+}
+
 .utility-album-problem-list {
   border: 1px solid rgba(148, 163, 184, 0.18);
   border-radius: 12px;

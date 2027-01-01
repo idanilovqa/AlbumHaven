@@ -146,13 +146,6 @@ async function handleUtilityBootstrapClick(event) {
   if (exceptionInput) toggleTagEditorExceptionMenu(exceptionInput);
   else if (!event.target.closest('[data-tag-editor-exception-anchor]')) closeTagEditorExceptionMenu();
 
-  const keepMissingAlbumButton = event.target.closest('#utility-modal [data-keep-missing-album="1"]');
-  if (keepMissingAlbumButton) {
-    event.preventDefault();
-    // A kept album leaves the list.
-    void keepMissingAlbum(getSelectedProblematicAlbum()).then((kept) => { if (kept) void loadProblematicFiles(true); });
-    return;
-  }
   const removeMissingAlbumButton = event.target.closest('#utility-modal [data-remove-missing-album="1"]');
   if (removeMissingAlbumButton) {
     event.preventDefault();

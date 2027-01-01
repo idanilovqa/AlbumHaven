@@ -305,7 +305,7 @@ def test_live_a_structural_save_commits_while_another_transaction_holds_a_librar
     _owner_drain_clears_marker(library, queued)
 
 
-# (b) The same for move-album, confirm-removal and keep-missing.
+# (b) The same for move-album and confirm-removal.
 
 def test_live_a_move_commits_while_another_transaction_holds_a_library_wide_marker(library, monkeypatch):
     fixture = library
@@ -355,20 +355,6 @@ def test_live_confirming_a_removal_commits_while_another_transaction_holds_a_lib
     assert result["removed_album_key"] == album_key
     assert not _rows(library, "select 1 from library.local_albums where album_key = %s", (album_key,))
     assert _markers(library) == 1, "The removal's own transaction drained marker 0."
-    _owner_drain_clears_marker(library, queued)
-
-
-# A guard, not a red: keeping a missing album never reached the publication gate, so it already
-# commits at 5ffbaba62. (b)'s reds are the move and the confirmed removal above.
-def test_live_keeping_a_missing_album_commits_while_another_transaction_holds_a_library_wide_marker(library, monkeypatch):
-    from music_app.services.missing_album_removal_postgres import PostgresMissingAlbumRemovalService
-
-    album_key = _missing_album(library)
-    queued = _hold_library_wide_marker(library, monkeypatch)
-
-    PostgresMissingAlbumRemovalService(library.config, connect=isolatedPostgres._connect).keep_missing(album_key)
-
-    assert _markers(library) == 1, "Keeping the album drained marker 0 in its own transaction."
     _owner_drain_clears_marker(library, queued)
 
 

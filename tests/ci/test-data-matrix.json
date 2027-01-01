@@ -88130,25 +88130,51 @@
     "config": "playwright.config.js",
     "project": "functional",
     "test": "tests/e2e/specs/filesMissing.functional.spec.js",
-    "case": "FTC-MBID-067 albums whose files are gone are listed as Files missing: Keep takes one off the list until its files change, Remove takes the other out of the library",
+    "case": "FTC-MBID-067 albums whose files are gone are listed as Files missing with Remove from library alone: one is removed after a confirmation, the other stays listed",
     "profile": "functional-core",
     "setupScope": "isolated",
     "stateMode": "owned-mutation",
     "executionWave": 2,
     "databaseScenarios": [
-      "watcher:files-missing-kept-and-removed"
+      "watcher:files-missing-listed-and-removed"
     ],
     "filesystemScenarios": [
       "media-copy:files-missing"
     ],
     "expectedContracts": [
-      "files-missing-two-buttons-no-musicbrainz-tag",
-      "files-missing-kept-until-the-files-change",
+      "files-missing-one-button-no-musicbrainz-tag",
+      "files-missing-stays-listed-until-removed",
       "files-missing-removed-after-confirmation"
     ],
     "mutationOwnership": {
-      "databaseIdentity": "case:files-missing-keep-remove",
+      "databaseIdentity": "case:files-missing-listed-remove",
       "filesystemCopy": "media/cases/files-missing"
+    },
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
+    "test": "tests/e2e/specs/problematicGoneEntry.functional.spec.js",
+    "case": "FTC-MBID-081 a Loose Tracks entry whose file was deleted opens its details: name, old folder, labels and that it is gone",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 2,
+    "databaseScenarios": [
+      "watcher:loose-entry-file-deleted-under-an-open-list"
+    ],
+    "filesystemScenarios": [
+      "media-copy:problematic-gone-entry"
+    ],
+    "expectedContracts": [
+      "gone-entry-details-name-folder-labels",
+      "gone-entry-alert-no-error-toast",
+      "gone-entry-asked-once"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:problematic-gone-entry",
+      "filesystemCopy": "media/cases/problematic-gone-entry"
     },
     "ownerApproval": "approved"
   },

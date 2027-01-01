@@ -503,12 +503,12 @@ function buildDetectedProblemsHtml(album, musicBrainzHtml = '', sectionsHtml = '
         </div>
       </div>
       ${sectionsHtml}
-      ${buildMissingAlbumDetailsHtml({
+      <div class="utility-detail-alert">${buildMissingAlbumDetailsHtml({
         canRemove,
         albumKey: album.key,
         canRescan: false,
         reason: album.missing_reason,
-      })}
+      })}</div>
       ${musicBrainzHtml}
     `;
   }
@@ -5031,7 +5031,7 @@ function buildProblematicGoneDetail(item) {
     meta: buildProblematicFolderMeta('album', [item?.loose_track_folder_path], 'Path', 'Paths'), opens: false,
   })}
     ${labels ? `<div class="utility-album-problem-labels">${labels}</div>` : ''}
-    ${buildOnPageAlertHtml({ severity: 'error', ...PROBLEMATIC_ENTRY_GONE })}`;
+    <div class="utility-detail-alert">${buildOnPageAlertHtml({ severity: 'error', ...PROBLEMATIC_ENTRY_GONE })}</div>`;
 }
 
 function buildMusicBrainzAlbumProblemDetail(item) {

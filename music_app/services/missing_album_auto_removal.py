@@ -9,7 +9,7 @@ confirmation": New Arrivals files added by mistake and deleted again leave no tr
    present, keeps it. A dropped drive or share can never remove anything.
 3. Nothing user-owned refers to it: no user rating of the album or a disc, play, play preference, loop, scrobble
    or love, MusicBrainz/Discogs link, tag edit or text correction, version/split/merge marking, Problematic
-   Files ignore, or "Keep" of a missing album, and nothing else a person can decide about an album
+   Files ignore, and nothing else a person can decide about an album
    (emptied_album_choices.KINDS: an artist or release picked or unlinked, tag exceptions, Edits Queue decisions).
    Artwork never counts: neither the cover, found in the folder or chosen in the app, nor Additional Artwork.
 
@@ -171,7 +171,6 @@ _UNTOUCHED_DELETED_SQL = f"""
         and not exists (select 1 from library.ignored_repairs i
                         where i.library_id = albums.library_id
                           and ({_KEY_RELATED.format(key='i.repair_key')} or i.metadata ->> 'album_key' = albums.album_key))
-        and not (albums.metadata ? 'missing_kept_at')
       union all
       -- A loose track has no album-level marks; its own touches are the album's per-track ones.
       select null, candidate_tracks.track_id

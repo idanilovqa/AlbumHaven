@@ -265,7 +265,7 @@ test.describe(`${CASE_ID} production-path utility problematic-files UI`, () => {
       const secondMissing = await utilityProblematicFilesActions.selectListItemByIndex(1);
       expect((await utilityProblematicFilesActions.readSelectedDetailSummary()).problemReasons).toContain('Files missing');
       const missingActions = await utilityProblematicFilesActions.readMissingAlbumActions();
-      expect(missingActions.map((action) => action.label)).toEqual(['Keep', 'Remove from library']);
+      expect(missingActions.map((action) => action.label)).toEqual(['Remove from library']);
       expect(Math.max(...missingActions.map((action) => action.right))).toBe(missingActions.at(-1).right);
       const frames = await startProblematicFrameRecorder(utilityProblematicFilesActions.utilityProblematicFilesTab);
       const refreshed = page.waitForResponse((response) => {

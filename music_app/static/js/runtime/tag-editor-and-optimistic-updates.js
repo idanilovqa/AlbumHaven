@@ -2255,9 +2255,10 @@ function renderTrackModalTabs(els) {
       else selected.removeAttribute('title');
     });
   } else if (selected && tablist.scrollWidth > tablist.clientWidth) {
-    // A row too long for its width scrolls sideways; the selected tab is brought into it.
+    // A row too long for its width scrolls sideways; the selected tab is brought into its middle, and a tab wider
+    // than the row to its start.
     const [tab, row] = [selected.getBoundingClientRect(), tablist.getBoundingClientRect()];
-    if (tab.left < row.left || tab.right > row.right) tablist.scrollLeft += tab.left - row.left - (row.width - tab.width) / 2;
+    if (tab.left < row.left || tab.right > row.right) tablist.scrollLeft += tab.left - row.left - Math.max(0, (row.width - tab.width) / 2);
   }
   if (restoreTabFocus) selected?.focus();
 }

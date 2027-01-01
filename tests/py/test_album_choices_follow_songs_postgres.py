@@ -732,6 +732,41 @@ def test_live_a_release_picked_by_hand_can_still_be_undone_after_the_album_is_re
 
 
 @pytest.mark.parametrize("by", ["another program", "Edit Tags"])
+def test_live_a_release_no_longer_picked_by_hand_takes_no_undo_record_to_the_renamed_album(
+        watcher_repair_inventory, by):  # noqa: F811
+    """The record of an earlier pick stays behind when the album's release is an automatic one again: the album
+    the songs go to is matched on its own and has nothing of a person's to undo."""
+    fixture = watcher_repair_inventory
+    songs = _songs(fixture)
+    fixture.seed(*songs)
+    album = _album_of(fixture, songs[0]["path"])
+    assert _store(fixture, album, ["release picked by hand"]) == ["release picked by hand"]
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        choice_id = connection.execute(_UNDO_RECORD, album).fetchone()["id"]
+        connection.execute(
+            f"update library.local_album_musicbrainz_releases set decision_source = 'automatic' where {_BY_KEY}",
+            album)
+
+    if by == "another program":
+        _watch(fixture, _retagged(songs, TITLES["title"]))
+    else:
+        fixture.adapter.persist_structural_tag_edit(
+            changed_paths={song["path"] for song in songs},
+            previous_file_entries={song["path"]: dict(song) for song in songs},
+            updated_file_entries={song["path"]: {**song, **TITLES["title"]} for song in songs},
+            changed_field_names={"album"}, rebuild_relation_projection=True)
+
+    renamed = _album_of(fixture, songs[0]["path"])
+    assert renamed["album_key"] != album["album_key"], "the songs are on another album"
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        assert connection.execute(
+            "select album_key from library.musicbrainz_release_choices where id = %s", (choice_id,)).fetchall() == []
+        assert connection.execute(
+            f"select decision_source from library.local_album_musicbrainz_releases where {_BY_KEY}"
+            " and decision_source = 'manual'", renamed).fetchall() == [], "no pick of a person's came along"
+
+
+@pytest.mark.parametrize("by", ["another program", "Edit Tags"])
 def test_live_a_separate_release_mark_left_with_the_old_name_is_named(watcher_repair_inventory, by):  # noqa: F811
     fixture = watcher_repair_inventory
     songs = _songs(fixture)

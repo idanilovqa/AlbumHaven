@@ -25,21 +25,20 @@ export class MusicBrainzInfoDialog extends BasePage {
     return this.candidateRows.getByRole('radio', { name: `Select ${name}`, exact: true });
   }
 
-  // Another session's saves of the album while this window is open: ``reference`` is saved, then taken away again.
-  // Each is the app's own request; the statuses are returned.
-  async saveAndUnlinkElsewhere(albumKey, reference) {
-    return this.page.evaluate(async ({ key, value }) => {
-      const address = '/api/musicbrainz/albums/identity';
-      const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
-      const statuses = [];
-      for (const change of [{ reference: value }, { clear: true }]) {
-        const info = await (await fetch(`${address}?album_key=${encodeURIComponent(key)}`, { headers })).json();
-        const answer = await fetch(address, { method: 'PUT', headers,
-          body: JSON.stringify({ album_key: key, revision: info.revision, ...change }) });
-        statuses.push(answer.status);
-      }
-      return statuses;
-    }, { key: albumKey, value: reference });
+  // The window's laid-out width, and every part of it wider than its own box: a cut field or line, a table or the
+  // window itself scrolling sideways.
+  async measureFit() {
+    // parity-check: allow-read-only-measurement-evaluate -- the shared dialog's width and its parts' overflow
+    return this.dialog.evaluate((modal) => {
+      const box = modal.querySelector('.confirm-modal-dialog');
+      const parts = [box, modal.querySelector('#app-form-content'), ...modal.querySelectorAll(
+        '[data-musicbrainz-info-reference], .musicbrainz-info__line, .on-page-alert, .compact-data-table')];
+      return {
+        width: Math.round(box.getBoundingClientRect().width),
+        overflowing: parts.filter((part) => part && part.scrollWidth > part.clientWidth + 1)
+          .map((part) => part.id || String(part.className)),
+      };
+    });
   }
 
   // A line's words and links, each its own element.

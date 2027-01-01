@@ -1005,7 +1005,13 @@ test('reusable GalleryBar, switch, panel, divider, and artist heading render acc
   // release credits another name reads that name, as its cards do.
   assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall' }] }), 'Lanternfall');
   assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall' },
-    { album_artist: 'Vale / Orrin', display_artist: 'Lanternfall' }] }), 'Lanternfall');
+    { album_artist: 'Vale/Orrin', display_artist: 'Lanternfall' }] }), 'Lanternfall');
+  // An album of another album artist in the group (a soundtrack the artist plays on, a joint release) shows that
+  // artist's name: the group keeps its own, also when every album in it is such an album.
+  assert.equal(groupNames({ artist: 'Fire & Ash', albums: [{ album_artist: 'Harbour Film Cast', display_artist: 'Harbour Film Cast' }] }), '');
+  assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall' },
+    { album_artist: 'Lanternfall', display_artist: 'Lanternfall' }] }), '');
+  assert.equal(groupNames({ albums: [{ album_artist: '', display_artist: 'Lanternfall' }] }), '');
   // An album's own MBID proves nothing about a group artist that has none.
   assert.equal(groupNames({ artist: 'Vale/Orrin', albums: [{ album_artist: 'Vale/Orrin', display_artist: 'Lanternfall', album_artist_mbid: other },
     { album_artist: 'Vale/Orrin' }] }), '');

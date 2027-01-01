@@ -328,6 +328,11 @@
 .album-track-table__metric-empty { color: var(--appearance-muted, var(--muted)); }
 .album-track-table__plays { display: block; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
 .album-track-table [data-cdt-column="plays"] { text-align: right; }
+/* HoverNote: the app's note for a hovered value (a song's plays by source), in place of the browser's own title
+   tooltip. The page's one bubble, placed by album-track-table.js over everything, each line of the note on a line
+   of its own. It never takes the pointer. */
+.hover-note { position: fixed; z-index: 400; box-sizing: border-box; width: max-content; max-width: min(340px, calc(100vw - 16px)); padding: 9px 11px; border: 1px solid var(--appearance-line, var(--border)); border-radius: 10px; background: var(--appearance-panel-background, var(--panel)); color: var(--appearance-ink, var(--text)); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3); font-size: 0.75rem; font-variant-numeric: tabular-nums; line-height: 1.55; text-align: left; white-space: pre-line; pointer-events: none; }
+.hover-note[hidden] { display: none; }
 .album-track-table__track-rating { display: block; min-width: 0; }
 .album-track-table__track-rating::after, .album-track-table__track-rating .rating-text { display: none; }
 .album-track-table [data-cdt-column="rating"],

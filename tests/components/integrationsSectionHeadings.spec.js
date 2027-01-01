@@ -266,6 +266,15 @@ for (const width of [1100, 390]) {
     const top = async locator => (await locator.boundingBox()).y;
     const [files, progress, setup] = [await top(page.locator('[data-foobar-file="statistics"]')), await top(step), await top(page.getByRole('button', { name: /Setup instructions/ }))];
     expect(files < progress && progress < setup).toBe(true);
+    // The instructions are opened by the shared text link: hovering it fills nothing, on the link or on its line.
+    const instructions = page.getByRole('button', { name: /Setup instructions/ });
+    await expect(instructions).toHaveClass(/ui-text-link/);
+    await instructions.hover();
+    expect(await instructions.evaluate(link => [link, link.closest('.foobar-guide-row')].map(node => getComputedStyle(node).backgroundColor)))
+      .toEqual(['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)']);
+    // The path fields stay open while the source is managed: a path or a network share can be typed at any time.
+    await expect(page.getByRole('textbox', { name: 'Database' })).toBeEnabled();
+    await expect(page.getByRole('textbox', { name: 'Playback statistics' })).toBeEnabled();
     const box = page.locator('.ui-checkbox');
     expect(await box.evaluate(item => getComputedStyle(item).cursor)).toBe('default');
     expect(await page.locator('#detail').evaluate(detail => detail.scrollWidth - detail.clientWidth)).toBeLessThanOrEqual(1);

@@ -715,6 +715,66 @@ def test_a_preview_can_be_discarded(foobar):
     assert foobar_import.source_status(foobar.library.config, foobar.library.account_id) == {"phase": "not_chosen"}
 
 
+def test_removing_the_connection_keeps_what_was_imported_and_the_database_can_be_chosen_again(foobar):
+    add_song(foobar, 0, 2)
+    choose(foobar)
+    accept(foobar)
+    account = foobar.library.config, foobar.library.account_id
+    foobar_import.disconnect_source(*account)
+    run(foobar)
+    status = foobar_import.source_status(*account)
+    assert "database" not in status
+    assert (status["phase"], status["imported"], status["sync_enabled"]) == ("ready", True, False)
+    assert played(foobar, 0) == 2
+    # Connected again, the same database adds nothing a second time.
+    choose(foobar)
+    status = foobar_import.source_status(*account)
+    assert "database" in status and (status["phase"], status["error"]) == ("ready", "")
+    assert played(foobar, 0) == 2
+
+
+def test_removing_the_history_says_how_far_it_is(foobar, monkeypatch):
+    add_song(foobar, 0, 2)
+    add_song(foobar, 1, 1)
+    choose(foobar)
+    accept(foobar)
+    account = foobar.library.config, foobar.library.account_id
+    monkeypatch.setattr(foobar_import, "REMOVE_BATCH", 1)
+    foobar_import.remove_source(*account)
+    shown_steps = []
+    foobar_import.run_sync_job(SimpleNamespace(
+        payload={"account_id": foobar.library.account_id}, config=foobar.library.config, checkpoint=lambda: None,
+        show=lambda **fields: shown_steps.append(fields), logger=logging.getLogger(__name__)))
+    assert list(dict.fromkeys(step["step"] for step in shown_steps)) == [
+        "removing_taste", "removing_lastfm", "removing_plays"]
+    counted = [step["processed"] for step in shown_steps if step["step"] == "removing_plays"]
+    assert counted == sorted(counted) and counted[0] == 0 and counted[-1] == shown_steps[-1]["total"] > 1
+    assert foobar_import.source_status(*account) == {"phase": "not_chosen"}
+    assert 0 not in shown(foobar)
+
+
+def test_a_read_the_account_cancels_ends_at_once_and_the_removal_follows(foobar, monkeypatch):
+    add_song(foobar, 0, 2)
+    foobar.profile.main.commit()
+    account = foobar.library.config, foobar.library.account_id
+    monkeypatch.setattr(foobar_import, "CHOICE_CHECK_SECONDS", 0)
+    original = foobar_import.read_foobar_folder
+
+    def read(folder, *how):
+        foobar_import.remove_source(*account)
+        return original(folder, *how)
+
+    def store_nothing(*_arguments):
+        raise AssertionError("a cancelled read stores nothing")
+
+    monkeypatch.setattr(foobar_import, "read_foobar_folder", read)
+    monkeypatch.setattr(foobar_import, "_store_records", store_nothing)
+    choose(foobar)
+    assert foobar.library.queued[-1][1]["delay_seconds"] == 1, "the removal is taken up at once"
+    run(foobar)
+    assert foobar_import.source_status(*account) == {"phase": "not_chosen"}
+
+
 @pytest.mark.parametrize("meanwhile", ["discard", "another file"])
 def test_what_the_account_does_during_a_read_wins_over_that_read(foobar, monkeypatch, meanwhile):
     add_song(foobar, 0, 2)

@@ -27,7 +27,7 @@ const PREVIEW = { songs: 1200, matched: 1100, foobar_plays: 5000, undated: 2000,
 const DATABASE = { name: 'metadb.sqlite', location: 'D:\\foobar\\metadb.sqlite', uploaded: false };
 const READY = { phase: 'ready', imported: true, can_manage: true, can_sync: true, can_write_back: true, database: DATABASE, preview: PREVIEW };
 const page = (status, owner) => load({ can_manage: true, ...status }, owner).buildFoobarSourceSection();
-const numbers = html => Object.fromEntries([...html.matchAll(/<dt>([^<]+)(?:<small>[^<]*<\/small>)?<\/dt><dd>(?:<button[\s\S]*?<\/button>)?<span>([^<]+)</g)].map(match => [match[1], match[2]]));
+const numbers = html => Object.fromEntries([...html.matchAll(/<dt>([^<]+)(?:<small>[^<]*<\/small>)?<\/dt><dd>(?:<span class="foobar-number__more">[\s\S]*?<\/button><\/span>)?<span>([^<]+)</g)].map(match => [match[1], match[2]]));
 
 test('the page asks for a database file and, apart from it, a playback statistics file', () => {
   const html = page({ phase: 'not_chosen' });
@@ -61,7 +61,62 @@ test('the preview adds up and nothing is imported before Import', () => {
     'In your library': '1,100', 'Not found in your library': '100', All: '1,200', 'Songs with stars': '70' });
   assert.match(html, /stored 12 winter play times one hour early/);
   assert.match(html, /data-foobar-source-import/);
-  assert.match(html, /data-foobar-missing/);
+  // The way to the songs not found is the shared text link, not a button of this page's own.
+  assert.match(html, /class="[^"]*ui-text-link"[^>]*data-foobar-missing="1"/);
+  // A source that is not imported is ended by Discard alone.
+  assert.doesNotMatch(html, /data-foobar-source-disconnect|Remove foobar2000 history/);
+});
+
+test('an imported source keeps its path fields open, with the connection removed beside the database path and the history under the statistics file', () => {
+  const html = page({ ...READY, statistics: { name: 'a.xml', location: 'D:\\a.xml', uploaded: false } });
+  // A path, also a network share as the server sees it, can be typed or chosen again at any time.
+  assert.doesNotMatch(html, /<input[^>]* disabled[^>]* data-foobar-source-field="(?:database|statistics)"/);
+  assert.doesNotMatch(html, /<button[^>]*data-foobar-source-browse[^>]* disabled/);
+  assert.match(html, /placeholder="[^"]*network share/);
+  assert.match(html, /data-foobar-source-field="database">[\s\S]*?action-button--destructive[^>]*data-foobar-source-disconnect="1"[^>]*title="Removes foobar connection"/);
+  assert.ok(html.indexOf('data-foobar-source-disconnect') < html.indexOf('data-foobar-file="statistics"'));
+  assert.match(html, /data-foobar-file="statistics"[\s\S]*ui-button--destructive[^>]*data-foobar-source-remove="1"[\s\S]*Remove foobar2000 history[\s\S]*id="foobar-zone"/);
+  assert.equal(html.match(/data-foobar-source-remove/g).length, 1);
+  assert.doesNotMatch(html, /Remove import/);
+  // With the connection removed the import stays, and only its history can still be removed.
+  const disconnected = page({ phase: 'ready', imported: true, can_manage: true, preview: PREVIEW });
+  assert.doesNotMatch(disconnected, /data-foobar-source-disconnect/);
+  assert.match(disconnected, /Remove foobar2000 history[\s\S]*Added to your play counts/);
+});
+
+test('the trash removes only the connection, and the history is removed only once its question is answered with yes', async () => {
+  const { requests, fetch } = server({ '/source': { ok: true, ...READY } });
+  const asked = [];
+  let answer = false;
+  const context = load(READY, {}, { fetch, document: { querySelector: () => ({ querySelector: () => null }) },
+    showAppConfirmDialog: async (options) => { asked.push(options); return answer; } });
+  const press = selector => context.handleFoobarSourceClick({ target: { closest: wanted => (wanted === selector ? {} : null) } });
+  await press('[data-foobar-source-disconnect]');
+  assert.equal(asked.length, 0);
+  assert.deepEqual(requests, [['POST', '/utilities/integrations/foobar/source/remove', { connection_only: true }]]);
+  await press('[data-foobar-source-remove]');
+  assert.equal(requests.length, 1, 'declined: nothing is removed');
+  assert.equal(asked[0].title, 'Remove foobar2000 history?');
+  assert.match(asked[0].message, /every play imported from foobar2000[\s\S]*Ratings and loved songs[\s\S]*connection[\s\S]*foobar2000 itself and its files are not touched/);
+  assert.deepEqual([asked[0].acceptLabel, asked[0].danger], ['Remove history', true]);
+  answer = true;
+  await press('[data-foobar-source-remove]');
+  assert.deepEqual(requests[1], ['POST', '/utilities/integrations/foobar/source/remove', {}]);
+});
+
+test('removing the history shows its steps and how far it is', () => {
+  const html = page({ ...READY, phase: 'removing', progress: { step: 'removing_plays', processed: 5000, total: 20000 } });
+  assert.match(html, /data-foobar-source-status>Removing foobar history from the library/);
+  assert.doesNotMatch(html, /[Tt]aking the import back/);
+  assert.match(html, /data-step-state="done"[\s\S]*Counting Last\.fm plays again[\s\S]*data-step-state="now"[\s\S]*Removing foobar2000 plays[\s\S]*5,000 of 20,000 records/);
+  assert.match(html, /aria-valuenow="25"/);
+  // Nothing is chosen or removed a second time meanwhile.
+  assert.match(html, /<input[^>]* disabled[^>]* data-foobar-source-field="database"/);
+  assert.match(html, /<button[^>]* data-foobar-source-remove="1"[^>]* disabled/);
+  // A read that was cancelled is still stopping: its own step is not shown as the removal's.
+  const stopping = page({ phase: 'removing', database: DATABASE, progress: { step: 'database', processed: 3, total: 9 } });
+  assert.match(stopping, /Stopping the read that was running/);
+  assert.doesNotMatch(stopping, /data-step-state="(?:now|done)"/);
 });
 
 test('Sync is always on the page, and works once foobar2000 is imported', () => {
@@ -187,21 +242,36 @@ test('a reference file opens in the same window, is copied, and Back returns to 
     navigator: { clipboard: { writeText: async text => { copied.push(text); } } },
     formatUtilityGuideMarkdown: text => `<p>${text}</p>`,
   });
-  const button = { classList: { toggle() {} }, disabled: true, querySelector: () => button.label, label: {} };
+  // The guide's line on the page is the shared text link: the line itself is no control.
+  assert.match(context.buildFoobarSetupSection(), /class="[^"]*ui-text-link"[^>]*data-foobar-help="1"[\s\S]*Setup instructions/);
+  const button = { disabled: true, setAttribute() {}, querySelector: () => button.label, label: {} };
   const content = { innerHTML: '', querySelector: selector => (selector === '[data-foobar-asset-copy]' ? button : null) };
-  context.showAppFormDialog = async (options) => { content.innerHTML = options.contentHtml; options.onMount(content); };
+  const headers = [];
+  context.showAppFormDialog = async (options) => {
+    content.innerHTML = options.contentHtml;
+    options.onMount(content, { setHeader: header => headers.push(header || null) });
+  };
   await context.openUtilityFoobarGuide();
   const guide = content.innerHTML;
   assert.match(guide, /Preset[\s\S]*preset\.txt/);
   assert.doesNotMatch(guide, /Elsewhere|target="_blank"/);
+  // A reference file's row is no control; its title is the link that opens the file.
+  assert.match(guide, /<li class="foobar-guide-file">[\s\S]*class="[^"]*ui-text-link"[^>]*data-foobar-asset=/);
   const press = (selector, element) => content.onclick({ preventDefault() {}, target: { closest: asked => (asked === selector ? element : null) } });
   await press('[data-foobar-asset]', { dataset: { foobarAsset: url } });
   assert.match(content.innerHTML, /<pre[^>]*><code>a &lt;b&gt;<\/code>/);
+  // The window's own title row turns into Back, the file's name and Copy: the file's view has no header of its own.
+  assert.equal(headers.length, 1);
+  assert.equal(headers[0].title, 'preset.txt');
+  assert.match(headers[0].leadingHtml, /action-button[^>]*data-foobar-asset-back="1"/);
+  assert.match(headers[0].trailingHtml, /ui-button[^>]*data-foobar-asset-copy="1"[\s\S]*Copy/);
+  assert.doesNotMatch(content.innerHTML, /<header|data-foobar-asset-(?:back|copy)/);
   assert.equal(button.disabled, false);
   await press('[data-foobar-asset-copy]', button);
   assert.deepEqual([copied, button.label.textContent], [['a <b>'], 'Copied']);
   await press('[data-foobar-asset-back]', {});
   assert.equal(content.innerHTML, guide);
+  assert.equal(headers.at(-1), null, 'Back gives the title row back to the guide');
 });
 
 test('Problematic Files lists the foobar2000 songs the library does not have, read once when opened', async () => {
@@ -234,10 +304,32 @@ test('the play count hover says what each source counted and what was counted on
   const { buildTrackPlaysHtml } = load({});
   const html = buildTrackPlaysHtml({ scrobble_count: 14, play_sources: { lastfm: 10, foobar: 9, album_haven: 2, undated: 3, uncertain: 1 } });
   assert.match(html, />14<\/span>/);
-  assert.match(html, /Last\.fm: 10 plays\nfoobar2000: 9 plays \(3 without an exact time\)\nAlbum Haven: 2 plays\n7 plays seen by more than one of them, counted once\.\n1 play matched by a looser time, counted once\./);
+  // The app's own note, each source on a line of its own; never the browser's title tooltip.
+  assert.match(html, /data-hover-note="Last\.fm: 10 plays\nfoobar2000: 9 plays \(3 without an exact time\)\nAlbum Haven: 2 plays\n7 plays seen by more than one of them, counted once\.\n1 play matched by a looser time, counted once\."/);
+  assert.doesNotMatch(html, / title=/);
   assert.equal(buildTrackPlaysHtml({ scrobble_count: 3 }), '<span class="album-track-table__plays">3</span>');
-  assert.match(buildTrackPlaysHtml({ scrobble_count: 3, estimated: 1 }), /title="Estimated\.[^"]*">~3</);
-  assert.match(buildTrackPlaysHtml({ scrobble_count: 5, play_sources: { lastfm: null, foobar: 5, album_haven: 0, undated: 0, uncertain: 0 } }), /title="foobar2000: 5 plays"/);
+  assert.match(buildTrackPlaysHtml({ scrobble_count: 3, estimated: 1 }), /data-hover-note="Estimated\.[^"]*">~3</);
+  assert.match(buildTrackPlaysHtml({ scrobble_count: 5, play_sources: { lastfm: null, foobar: 5, album_haven: 0, undated: 0, uncertain: 0 } }), /data-hover-note="foobar2000: 5 plays"/);
+});
+
+test('the play count note is shown beside the hovered count and hidden when the pointer moves on', () => {
+  const listeners = {};
+  const note = { hidden: true, style: {}, setAttribute() {}, getBoundingClientRect: () => ({ width: 200, height: 60 }) };
+  let made = null;
+  const document_ = {
+    querySelector: () => null, addEventListener: (name, handler) => { listeners[name] = handler; },
+    getElementById: () => made, createElement: () => note, body: { appendChild: (node) => { made = node; } },
+  };
+  load({}, {}, { document: document_, innerWidth: 1000 });
+  const count = { getAttribute: () => 'Last.fm: 10 plays\nfoobar2000: 9 plays', getBoundingClientRect: () => ({ top: 300, bottom: 316, right: 900 }) };
+  listeners.pointerover({ target: { closest: () => count } });
+  assert.deepEqual([made, note.hidden, note.className, note.textContent], [note, false, 'hover-note', 'Last.fm: 10 plays\nfoobar2000: 9 plays']);
+  assert.deepEqual([note.style.left, note.style.top], ['700px', '232px']);
+  listeners.pointerover({ target: { closest: () => null } });
+  assert.equal(note.hidden, true);
+  listeners.pointerover({ target: { closest: () => count } });
+  listeners.pointerout({ relatedTarget: null });
+  assert.equal(note.hidden, true, 'the pointer left the window');
 });
 
 test('a rating that differs in foobar2000 or in the file tags is said on hover and changes nothing shown', () => {

@@ -523,6 +523,8 @@ def test_foobar_source_routes_act_for_the_signed_in_account_and_report_its_state
     monkeypatch.setattr(foobar_import, "change_source",
                         lambda _config, account_id, **fields: calls.append(("change", account_id, fields)) or True)
     monkeypatch.setattr(foobar_import, "remove_source", lambda _config, account_id: calls.append(("remove", account_id)))
+    monkeypatch.setattr(foobar_import, "disconnect_source",
+                        lambda _config, account_id: calls.append(("disconnect", account_id)))
     asgi_app = _make_asgi_app()
     asgi_app.state.config = app.config
     asgi_app.state.logger = app.logger
@@ -539,11 +541,14 @@ def test_foobar_source_routes_act_for_the_signed_in_account_and_report_its_state
         (f"{source}/sync", {"sync_enabled": True, "write_back_enabled": True}),
         (f"{source}/sync", {"sync_enabled": False, "write_back_enabled": True}),
         (f"{source}/remove", {}),
+        (f"{source}/remove", {"connection_only": True}),
     ):
         status, _headers, body = _run_asgi_request(asgi_app, "POST", path, json_body=payload)
         assert (status, _decode_json(body)["phase"]) == (200, "preview")
 
-    choose, accept, sync_on, sync_off, remove = calls
+    choose, accept, sync_on, sync_off, remove, disconnect = calls
+    # Removing the connection alone never removes the imported history.
+    assert disconnect == ("disconnect", 1)
     assert choose == ("choose", 1, 1, "Europe/Riga", {
         "database": "D:/foobar/metadb.sqlite", "statistics": "", "uploads": ["stats.xml"]})
     assert accept[:2] == ("change", 1) and list(accept[2]) == ["imported_at"]

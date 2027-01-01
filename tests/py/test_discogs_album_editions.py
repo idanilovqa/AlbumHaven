@@ -16,12 +16,18 @@ from music_app.services.discogs_album_editions import (
     DiscogsAlbumEditionsProcessor,
     ProviderPause,
     _answer,
+    _go_on,
     _Search,
     find_edition,
 )
 from music_app.services.discogs_album_editions_postgres import _with_copy
 from music_app.services.discogs_edition_display import edition_info, with_bonus_tracks
-from music_app.services.discogs_edition_scoring import SCORER_VERSION
+from music_app.services.discogs_edition_scoring import (
+    SCORER_VERSION,
+    release_songs,
+    suggestion_evidence,
+    suggestion_order,
+)
 from tests.py.test_discogs_edition_scoring import SONGS, album, on_media, release
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
@@ -143,9 +149,20 @@ def test_an_album_discogs_lacks_says_what_was_asked_and_the_closest_releases_see
     assert searched["asked"] == [
         "the Discogs link of its MusicBrainz release", "the barcode 012345678905", "the artist's page on Discogs",
         "“Tidewater” by Vela Coast", "“Tidewater” by any artist", "“Harbour Lights” and “Lantern Hill” as songs by Vela Coast"]
-    # Only the artist's own release is a suggestion: another artist's of the same title, unread, has nothing for it.
-    assert [(item["id"], item["artist"], item["title"], item["year"], item["fits"], item["why"])
-            for item in searched["seen"]] == [(700, "Vela Coast", "Harbor Lights", "1997", ["Same artist"], "Another title")]
+    assert searched["seen"] == [], "neither was read: an artist or a title alone suggests nothing"
+
+
+def test_a_release_is_suggested_by_its_songs_whoever_it_is_by_and_the_counts_are_stored_with_it():
+    def seen(songs, title="Tidewater"):
+        stranger = {**edition(600, songs, artists=[{"id": 5, "name": "Someone Else"}]), "title": title}
+        answer = find(album(), TitleOnly({600: stranger}, found=[{"id": 600, "title": f"Someone Else - {title}"}]))
+        assert answer["lacks"] == "album"
+        return [(item["id"], item["songs"], item["fits"], item["why"]) for item in answer["searched"]["seen"]]
+
+    assert seen(SONGS) == [(600, {"agreeing": 4, "files": 4}, ["4 of your 4 tracks"], "By another artist")]
+    assert seen(SONGS[:3]) == [(600, {"agreeing": 3, "files": 4}, ["3 of your 4 tracks"], "By another artist")]
+    assert seen(SONGS[:2]) == seen(OTHER) == []
+    assert seen([(title, seconds + 40) for title, seconds in SONGS]) == [], "the same titles at other lengths"
 
 
 def test_a_release_found_by_words_of_the_title_alone_is_no_suggestion():
@@ -155,41 +172,56 @@ def test_a_release_found_by_words_of_the_title_alone_is_no_suggestion():
     assert answer["lacks"] == "album" and answer["searched"]["seen"] == []
 
 
-def test_suggestion_evidence_is_the_artist_or_a_track_list_that_holds_the_files():
-    from music_app.services.discogs_edition_scoring import suggestion_evidence
-    local, names = album(), ("Vela Coast",)
-    count = len(local["tracks"])
-    assert suggestion_evidence(local, names, artist="Vela Coast") == ["Same artist"]
-    assert suggestion_evidence(local, names, artist="Someone Else") is None
-    assert suggestion_evidence(local, names, artist="") is None, "an unnamed artist is no evidence"
-    # Read, under another name: its tracks are the files'.
-    fitting = suggestion_evidence(local, names, artist="V. Coast Ensemble", release=edition(600))
-    assert fitting == [f"{count} of your {count} tracks"], fitting
-    assert suggestion_evidence(local, names, artist="Someone Else", release=edition(600, OTHER)) is None
-    assert suggestion_evidence(local, names, artist="Vela Coast", release=edition(600))[0] == "Same artist"
-    # The matched Discogs artist by id, under a name the library does not know; the year MusicBrainz knows supports.
-    renamed = {**edition(600, OTHER), "artists": [{"id": 42, "name": "В. Берег"}], "year": 1998}
-    assert suggestion_evidence({**local, "discogs_artist_id": 42}, names, artist="В. Берег", release=renamed) == ["Same artist"]
-    assert suggestion_evidence(local, names, artist="В. Берег", release=renamed) is None
-    dated = {**local, "discogs_artist_id": 42, "known": {"year": "1998"}}
-    assert suggestion_evidence(dated, names, artist="В. Берег", release=renamed, year=1998) == ["Same artist", "Released in 1998"]
-    assert suggestion_evidence(dated, names, artist="Someone Else", year=1998) is None, "a year alone is no evidence"
-    # A partial edition's share of the files: 60 %, and two of them.
-    assert suggestion_evidence(local, names, artist="Someone Else", release=edition(600, SONGS[:count // 2])) is None
+def test_only_songs_make_a_suggestion_and_the_artist_and_the_year_explain_it():
+    dated = album(known={"year": "1998"})
+
+    def evidence(songs, *, local=dated, artist="Someone Else", artist_id=5):
+        read = edition(600, songs, artists=[{"id": artist_id, "name": artist}])
+        return suggestion_evidence(local, ("Vela Coast",), release_songs(local, read), artist=artist, release=read)
+
+    assert evidence(OTHER, artist="Vela Coast") is None, "the artist and the year alone suggest nothing"
+    assert evidence(SONGS[:2], artist="Vela Coast") is None, "nor with half of the songs"
+    assert evidence(SONGS) == ["4 of your 4 tracks", "Released in 1998"]
+    assert evidence(SONGS, local=album()) == ["4 of your 4 tracks"]
+    assert evidence(SONGS[:3], artist="Vela Coast") == ["3 of your 4 tracks", "Same artist", "Released in 1998"]
+    # The matched Discogs artist by id, under a name the library does not know.
+    assert evidence(SONGS, local=album(discogs_artist_id=42), artist="В. Берег", artist_id=42) == [
+        "4 of your 4 tracks", "Same artist"]
 
 
-def test_suggestions_are_ordered_by_artist_then_tracks_then_year():
-    from music_app.services.discogs_edition_scoring import suggestion_order
-    listed = [["4 of your 4 tracks"], ["Same artist"], ["Same artist", "Released in 1998"], ["Same artist", "3 of your 4 tracks"],
-              ["4 of your 4 tracks", "Released in 1998"]]
-    assert sorted(listed, key=suggestion_order) == [
-        ["Same artist", "3 of your 4 tracks"], ["Same artist", "Released in 1998"], ["Same artist"],
-        ["4 of your 4 tracks", "Released in 1998"], ["4 of your 4 tracks"]]
+def test_the_songs_of_the_reading_that_holds_the_most_files_count():
+    assert release_songs(album(), edition(600, [*OTHER, *SONGS])) == {"agreeing": 4, "files": 4}
+    # Without lengths a title counts only on a disc of as many songs as the files.
+    unmeasured = on_media([(title, 0) for title, _seconds in SONGS])
+    assert release_songs(album(), unmeasured) == {"agreeing": 4, "files": 4}
+    assert release_songs(album(), {"tracks": []}) == {"agreeing": 0, "files": 4}
+
+
+def test_suggestions_are_ordered_by_songs_then_artist_then_year():
+    def suggested(agreeing, *more):
+        return {"songs": {"agreeing": agreeing, "files": 4}, "fits": [f"{agreeing} of your 4 tracks", *more]}
+
+    ordered = [suggested(4, "Same artist", "Released in 1998"), suggested(4, "Same artist"), suggested(4, "Released in 1998"),
+               suggested(4), suggested(3, "Same artist", "Released in 1998")]
+    assert sorted(reversed(ordered), key=suggestion_order) == ordered
+
+
+def test_what_an_earlier_step_noted_without_its_songs_is_not_kept():
+    _right, discogs = many_editions({}, place=48, versions={"year": "1980"}, others=SONGS[:3])
+    left = find(album(), discogs)["left"]
+    old = {"id": 700, "title": "Harbor Lights", "artist": "Vela Coast", "year": "1997", "why": "Another title"}
+    kept = {**old, "id": 701, "songs": {"agreeing": 3, "files": 4}, "fits": ["3 of your 4 tracks"]}
+    left["searched"]["seen"] = [{**old, "fits": ["Same artist", "3 of your 4 tracks"]}, kept]
+    search = _Search(album(), discogs)
+    _go_on(search, left)
+    assert search.closest() == [kept]
 
 
 def test_the_closest_releases_are_few_and_a_found_album_keeps_none():
-    found = [{"id": number, "title": f"Vela Coast - Song Book {number}"} for number in range(700, 710)]
-    assert len(find(album(), Discogs(found=found))["searched"]["seen"]) == SEEN_KEPT
+    search = _Search(album(), Discogs())
+    for number in range(700, 710):
+        search.note(edition(number), titled=True)
+    assert len(search.closest()) == SEEN_KEPT
     matched = find(album(known_release_ids=[600]), Discogs({600: edition(600)}))
     assert matched["state"] == "matched" and "searched" not in matched
 
@@ -321,7 +353,9 @@ def test_an_edition_no_step_found_is_missing_only_once_all_of_them_were_compared
     assert closest["id"] == last["edition"]["release"]["id"] == 600
     assert closest["differs"] == ["1 of your 4 tracks is not on it: Lantern Hill"]
     assert [(row["change"], row["position"], row["title"]) for row in closest["tracks"]] == [("absent", "4", "Lantern Hill")]
-    assert closest["album_differs"] == [] and "3 of your 4 tracks" in closest["fits"]
+    assert closest["album_differs"] == [] and closest["fits"][:2] == ["3 of your 4 tracks", "Same artist"]
+    assert closest["songs"] == {"agreeing": 3, "files": 4} == last["edition"]["reasons"][0]["songs"]
+    assert all(other["songs"] == closest["songs"] for other in last["others"])
     assert "not_compared" not in {reason["key"] for reason in last["edition"]["reasons"]}
     assert len(last["others"]) == 4 and closest["id"] not in {other["id"] for other in last["others"]}
     read = [call[1] for call in discogs.calls if call[0] == "release" and call[1] != 600]
@@ -432,8 +466,7 @@ def test_a_release_whose_title_only_resembles_the_albums_is_not_the_album():
     listing = [{"id": 600, "kind": "release", "main_release": None, "title": "Tidewater Live"}]
     answer = find(album(), Discogs({600: {**edition(600, OTHER), "title": "Tidewater Live"}}, listing=listing))
     assert answer["lacks"] == "album"
-    assert [(item["id"], item["fits"], item["why"]) for item in answer["searched"]["seen"]] == [
-        (600, ["Same artist"], "Another title")]
+    assert answer["searched"]["seen"] == [], "its songs are not the album's"
 
 
 def test_an_album_costs_a_bounded_number_of_requests_however_many_editions_there_are():

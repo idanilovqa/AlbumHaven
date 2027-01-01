@@ -819,7 +819,9 @@ export const MUSICBRAINZ_INFO = {
   suggestions: [
     { mbid: '0e2e0001-0000-4000-8000-000000000151', title: 'Night Harbour', year: 2001, titleAgrees: true, tracksAgree: 18, trackCount: 18 },
     { mbid: '0e2e0001-0000-4000-8000-000000000152', title: 'Night Harbour (Live)', year: 2003, titleAgrees: false, tracksAgree: 14, trackCount: 18 },
-    { mbid: '0e2e0001-0000-4000-8000-000000000153', title: 'Harbour at Night', year: 2006, titleAgrees: false, tracksAgree: 9, trackCount: 18 },
+    { mbid: '0e2e0001-0000-4000-8000-000000000153', title: 'Harbour at Night', year: 2006, titleAgrees: false, tracksAgree: 11, trackCount: 18 },
+    // Only its title agrees: stored by an older look-up and never shown.
+    { mbid: '0e2e0001-0000-4000-8000-000000000154', title: 'Night Harbour', year: 2010, titleAgrees: true, tracksAgree: 0, trackCount: 18, hidden: true },
   ],
   pasted: {
     artist: { mbid: '0e2e0001-0000-4000-8000-000000000031', name: 'Tidewater Signal' },

@@ -5,6 +5,7 @@ label away, and the owner's "Not on Discogs" keeps it away. Every change marks t
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from psycopg.types.json import Jsonb
@@ -12,6 +13,8 @@ from psycopg.types.json import Jsonb
 from music_app.services.album_web_page import AlbumWebPageRepository
 from music_app.services.discogs_edition_scoring import SCORER_VERSION
 from music_app.services.discogs_lacks import keep_off_discogs
+from tests.e2e.support import isolatedPostgres
+from tests.py.test_discogs_information import AGREE, EDITION_REASONS, LATER, _reasons
 from tests.py.test_problematic_index_musicbrainz_labels_postgres import (  # noqa: F401 (live fixtures)
     _album,
     _by_name,
@@ -26,25 +29,27 @@ from tests.py.test_problematic_index_musicbrainz_labels_postgres import (  # noq
 LABELS = {"album": "Discogs: Missing the album", "edition": "Discogs: Missing the edition"}
 RELEASE = 4500033
 ALBUM = {"asked": ["“Quiet Album” by Owner"], "compared": 0, "closest": None, "seen": [
-    {"id": 700, "title": "Quiet Demos", "artist": "Owner", "year": "2004", "fits": ["Same artist"], "why": "Another title"},
-    # Stored before suggestions needed evidence: never shown.
-    {"id": 701, "title": "Quiet Album", "artist": "Someone Else", "year": "2004", "why": "By another artist"}]}
+    {"id": 700, "title": "Quiet Demos", "artist": "Owner", "year": "2004", "songs": {"agreeing": 2, "files": 2},
+     "fits": ["2 of your 2 tracks", "Same artist"], "why": "Another title"},
+    # Stored before its songs had to support a suggestion: never shown.
+    {"id": 701, "title": "Quiet Nights", "artist": "Owner", "year": "2004", "fits": ["Same artist"], "why": "Another title"}]}
 EDITION = {"asked": [], "seen": [], "compared": 14, "closest": {
     "id": RELEASE, "title": "Quiet Album", "artist": "Owner", "year": "2004",
-    "differs": ["It has 2 discs, your album 1"]}}
+    "songs": {"agreeing": 2, "files": 2}, "differs": ["It has 2 discs, your album 1"]}}
 SEARCHED = {"album": ALBUM, "edition": EDITION}
+HOLDS_MOST, HOLDS_FEW = (Jsonb(_reasons(f"{held} of your 9 tracks are on it", AGREE)) for held in (6, 2))
 
 
 def _answer(fixture, album, state="not_found", **values):
     row = {**album, "state": state, "release": None, "score": None, "fit": None, "searched": None, "lacks": None,
-           "outdated": False, "version": SCORER_VERSION, **values}
+           "outdated": False, "version": SCORER_VERSION, "reasons": Jsonb([]), **values}
     _sql(fixture, "insert into library.local_album_discogs_editions (library_id, album_key, state, discogs_release_id,"
-                  " score, fit, searched, discogs_lacks, search_outdated, searched_signature, scorer_version,"
+                  " score, fit, reasons, searched, discogs_lacks, search_outdated, searched_signature, scorer_version,"
                   " observed_at) values (%(library_id)s, %(album_key)s, %(state)s, %(release)s, %(score)s, %(fit)s,"
-                  " %(searched)s, %(lacks)s, %(outdated)s, 'sig', %(version)s, now())"
+                  " %(reasons)s, %(searched)s, %(lacks)s, %(outdated)s, 'sig', %(version)s, now())"
                   " on conflict (library_id, album_key) do update set state = excluded.state,"
                   " discogs_release_id = excluded.discogs_release_id, score = excluded.score, fit = excluded.fit,"
-                  " searched = excluded.searched, discogs_lacks = excluded.discogs_lacks,"
+                  " reasons = excluded.reasons, searched = excluded.searched, discogs_lacks = excluded.discogs_lacks,"
                   " search_outdated = excluded.search_outdated, scorer_version = excluded.scorer_version,"
                   " observed_at = excluded.observed_at", row)
 
@@ -97,6 +102,64 @@ def test_live_what_discogs_lacks_is_labelled_with_its_detail_and_filtered_by_it(
     _clear_marks(fixture)
     _lacks(fixture, quiet, missing)
     assert not _marked(fixture, quiet), "the same answer again marks nothing"
+
+
+def test_live_a_closest_edition_stored_without_its_counts_is_shown_as_far_as_its_reasons_support_it(labelled_library):
+    fixture = labelled_library
+    quiet = _album(fixture, "Quiet Album")
+    old = {**EDITION, "closest": {key: value for key, value in EDITION["closest"].items() if key != "songs"}}
+    for held, shown in ((6, RELEASE), (2, None)):
+        _lacks(fixture, quiet, "edition", searched=Jsonb({**old, "compared": held}), reasons=Jsonb([
+            {"key": "tracks", "agrees": False, "text": f"{held} of your 9 tracks are on it"},
+            {"key": "lengths", "agrees": True, "text": "Track lengths agree"}]))
+        detail = _by_name(_page(fixture))["Quiet Album"]["discogs_lacks"]
+        assert ((detail["closest"] or {}).get("id"), detail["proposed"]) == (shown, shown is not None)
+        assert _labels(fixture) == [LABELS["edition"]], "the label stays"
+
+
+def test_live_the_rule_of_0549_says_of_every_edition_what_python_says(labelled_library):
+    for reasons, shown in EDITION_REASONS:
+        [row] = _sql(labelled_library, "select library.discogs_edition_songs_support(%(reasons)s) as shown",
+                     {"reasons": Jsonb([*reasons, LATER])})
+        assert row["shown"] is shown, reasons
+
+
+def _run_0549(fixture):
+    with isolatedPostgres._connect(fixture.setup_url) as connection:
+        connection.execute(Path("migrations/postgres/0549_show_a_closest_discogs_edition_only_by_its_songs.sql").read_text(
+            encoding="utf-8"))
+
+
+def test_live_0549_marks_only_the_albums_whose_stored_item_lacks_the_counts_of_an_edition_that_may_be_shown(
+        labelled_library):
+    fixture = labelled_library
+    quiet, plain = _album(fixture, "Quiet Album"), _album(fixture, "Plain Album")
+    old = {**EDITION, "closest": {key: value for key, value in EDITION["closest"].items() if key != "songs"}}
+    for album in (quiet, plain):
+        _lacks(fixture, album, "edition", searched=Jsonb(old), reasons=HOLDS_MOST)
+
+    def closest(name="Quiet Album"):
+        return _by_name(_page(fixture))[name]["discogs_lacks"]["closest"]
+
+    assert closest() and closest("Plain Album")
+    _clear_marks(fixture)
+    _run_0549(fixture)
+    assert not _marked(fixture, quiet) and not _marked(fixture, plain), "their items have the counts"
+    # As an item was stored before the counts were.
+    _sql(fixture, "update library.problematic_index_items set item = item #- '{discogs_lacks,closest,songs}'"
+                  " where library_id = %(library_id)s and album_id = %(id)s", dict(quiet))
+    assert closest() is None, "nothing says that its songs support it"
+    _run_0549(fixture)
+    assert _marked(fixture, quiet) and not _marked(fixture, plain)
+    assert closest()["id"] == RELEASE, "the normal refresh shows it again"
+    # One whose songs do not support it stays as it is.
+    _lacks(fixture, quiet, "edition", searched=Jsonb({**old, "compared": 15}), reasons=HOLDS_FEW)
+    assert closest() is None
+    _sql(fixture, "update library.problematic_index_items set item = jsonb_set(item, '{discogs_lacks,closest}', %(closest)s)"
+                  " where library_id = %(library_id)s and album_id = %(id)s", {**quiet, "closest": Jsonb({"id": RELEASE})})
+    _clear_marks(fixture)
+    _run_0549(fixture)
+    assert not _marked(fixture, quiet)
 
 
 @pytest.mark.parametrize("values", [{"lacks": None}, {"outdated": True}],
@@ -241,7 +304,8 @@ def _genres(fixture, album):
 
 def test_live_an_albums_discogs_genres_are_one_row_of_its_shown_release_and_say_when_it_is_only_the_closest(
         labelled_library):
-    """0545: the view other features read; the certain release first, a closest edition marked as not certain."""
+    """0545, 0549: the view other features read; the certain release first, a closest edition marked as not certain, and
+    only one that is shown."""
     fixture = labelled_library
     quiet, plain = _album(fixture, "Quiet Album"), _album(fixture, "Plain Album")
     for release, genres, styles in ((RELEASE, ["Rock"], ["Shoegaze", "Dream Pop"]), (RELEASE + 1, ["Electronic"], [])):
@@ -252,7 +316,11 @@ def test_live_an_albums_discogs_genres_are_one_row_of_its_shown_release_and_say_
     assert _genres(fixture, quiet) == [], "never compared: no row"
     _answer(fixture, quiet, searched=Jsonb(ALBUM), lacks="album")
     assert _genres(fixture, quiet) == [], "not on Discogs: no row"
-    _answer(fixture, quiet, "partial", release=RELEASE, score=40, fit="partial")
+    _answer(fixture, quiet, "partial", release=RELEASE, score=40, fit="partial", reasons=HOLDS_FEW)
+    assert _genres(fixture, quiet) == [], "a closest edition nobody may see: no row"
+    _answer(fixture, quiet, "partial", release=RELEASE, score=80, fit="strong")
+    assert [row[-1] for row in _genres(fixture, quiet)] == [False], "it holds every file; others are still compared"
+    _answer(fixture, quiet, "partial", release=RELEASE, score=40, fit="partial", reasons=HOLDS_MOST)
     assert _genres(fixture, quiet) == [(RELEASE, ["Rock"], ["Shoegaze", "Dream Pop"], False)], "the closest edition"
     _answer(fixture, quiet, "matched", release=RELEASE, score=90, fit="exact")
     assert _genres(fixture, quiet) == [(RELEASE, ["Rock"], ["Shoegaze", "Dream Pop"], True)]

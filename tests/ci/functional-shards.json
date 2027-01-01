@@ -4330,6 +4330,14 @@
       "case": "FTC-MBID-081 a Loose Tracks entry whose file was deleted opens its details: name, old folder, labels and that it is gone",
       "area": "problematic-files",
       "suite": "playback-utilities"
+    },
+    {
+      "config": "playwright.config.js",
+      "project": "functional",
+      "test": "tests/e2e/specs/looseEntrySupposedArtist.functional.spec.js",
+      "case": "FTC-MBID-082 a Loose Tracks entry without an artist shows the artist its folder's other files agree on, marked as supposed, and Unknown Artist where they name two",
+      "area": "problematic-files",
+      "suite": "playback-utilities"
     }
   ]
 }

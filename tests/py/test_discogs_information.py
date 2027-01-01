@@ -126,8 +126,8 @@ LATER = {"key": "not_compared", "agrees": None, "text": "2 other editions are no
 
 # The reasons of a closest edition, and whether its songs support it; the SQL of 0549 is held to the same.
 EDITION_REASONS = [
-    ([{"key": "tracks", "text": "9 of your 9 tracks are on it", "songs": {"agreeing": 2, "files": 9}}], False),
-    ([{"key": "tracks", "text": "6 of your 9 tracks are on it", "songs": {"agreeing": 6, "files": 9}}], True),
+    ([{"key": "tracks", "agrees": True, "text": "All 9 tracks agree", "songs": {"agreeing": 2, "files": 9}}], False),
+    ([{"key": "tracks", "agrees": False, "text": "6 of your 9 tracks are on it", "songs": {"agreeing": 6, "files": 9}}], True),
     # Stored before the counts were: read from what the reasons say.
     (_reasons("6 of your 9 tracks are on it", AGREE), True), (_reasons("5 of your 9 tracks are on it", AGREE), False),
     (_reasons("All 9 tracks agree", {"agrees": False, "text": "Lengths agree on 3 of 9 tracks"}), False),

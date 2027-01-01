@@ -3122,6 +3122,81 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
     expect([url, body.section, body.rows.map((sent) => sent.track_number)]).toEqual(['/api/musicbrainz/corrections/rows/redo', 'applied', [1]]);
   });
 
+  // A decision draws its row at once and then asks for the counts. What the counts bring decides what is drawn then.
+  const queueWith = async (page, kinds, pages) => {
+    await mount(page, viewport);
+    await page.evaluate(async (given) => {
+      window.sent = [];
+      window.later = null;
+      window.fetch = async (url, options = {}) => {
+        if (options.method === 'POST') {
+          window.sent.push([url, JSON.parse(options.body)]);
+          return { ok: true, status: 200, json: async () => ({ decided: 1 }) };
+        }
+        return { ok: true, status: 200, json: async () => ({ write_count: 0, settings: {}, sections: { review: { kinds: [], pages: {} },
+          applied: { kinds: window.later || given.kinds, pages: given.pages } } }) };
+      };
+      await loadUtilityEditsQueue(true);
+      window.draws = 0;
+      const draw = renderUtilityEditsQueue;
+      renderUtilityEditsQueue = (...args) => { window.draws += 1; return draw(...args); };
+    }, { kinds, pages });
+  };
+  const album = (given) => ({ next_after: null, albums: [{ album_key: 'ferry', album_title: 'Night Ferry', artist_name: 'Harbor Lights', track_count: 9, rows: given }] });
+  const countOf = (page, kind) => page.locator(`[data-edits-queue-kind-group="${kind}"] .album-track-table__disc-count`);
+
+  test(`a Redo whose counts bring no other kind or row draws the queue once, and the new counts are written, on ${name}`, async ({ page }) => {
+    await queueWith(page, [{ kind: 'case', albums: 1, rows: 2 }], { case: album(rows) });
+    const row = page.locator('[data-edits-queue-row]', { hasText: 'Lantern Song' });
+    await expect(countOf(page, 'case')).toHaveText('1 album, 2 changes');
+    const node = await row.elementHandle();
+    await page.evaluate(() => { window.later = [{ kind: 'case', albums: 1, rows: 3 }]; });
+
+    await row.getByRole('button', { name: 'Redo', exact: true }).click();
+
+    await expect(row.locator('.ui-status-badge')).toHaveText('Applied');
+    await expect(countOf(page, 'case'), 'the counts that came after the press').toHaveText('1 album, 3 changes');
+    expect(await page.evaluate(() => window.draws), 'the queue was drawn for the press alone').toBe(1);
+    expect(await node.evaluate((drawn) => drawn.isConnected), 'the row is the one that was pressed').toBe(true);
+  });
+
+  test(`a Redo whose counts bring another kind draws the queue again with that kind, and the pressed row stays listed, on ${name}`, async ({ page }) => {
+    await queueWith(page, [{ kind: 'case', albums: 1, rows: 2 }], { case: album(rows) });
+    const row = page.locator('[data-edits-queue-row]', { hasText: 'Lantern Song' });
+    await page.evaluate(() => { window.later = [{ kind: 'case', albums: 1, rows: 2 }, { kind: 'accents', albums: 1, rows: 1 }]; });
+
+    await row.getByRole('button', { name: 'Redo', exact: true }).click();
+
+    await expect(page.locator('[data-edits-queue-kind-group="accents"]'), 'the kind the counts brought').toHaveCount(1);
+    await expect(row.locator('.ui-status-badge')).toHaveText('Applied');
+    await expect(row.getByRole('button')).toHaveText(['Undo']);
+    expect(await page.evaluate(() => window.draws), 'drawn for the press and again for the counts').toBeGreaterThan(1);
+  });
+
+  test(`new counts are written once every kind's list is drawn, in the same words and order, on ${name}`, async ({ page }) => {
+    const accents = [{ ...change(3, 'applied', 'cafe', 'Café'), kind: 'accents' }];
+    await queueWith(page, [{ kind: 'case', albums: 1, rows: 2 }, { kind: 'accents', albums: 1, rows: 1 }], { case: album(rows), accents: album(accents) });
+    await expect(page.locator('[data-edits-queue-row]')).toHaveCount(3);
+    const seen = await page.evaluate(() => {
+      const texts = () => [...document.querySelectorAll('[data-edits-queue-kind-group] .album-track-table__disc-count')].map((count) => count.textContent);
+      const during = [];
+      editsQueue.lists.forEach((list, kind) => {
+        const render = list.render;
+        list.render = (...args) => { during.push([kind, texts()]); return render(...args); };
+      });
+      const before = texts();
+      editsQueue.sections.applied = editsQueue.sections.applied.map((group) => ({ ...group, rows: group.rows + 5 }));
+      mergeEditsQueueKinds();
+      renderUtilityEditsQueue();
+      return { before, during, after: texts() };
+    });
+    expect([...seen.before].sort()).toEqual(['1 album, 1 change', '1 album, 2 changes']);
+    expect(seen.during.map(([kind]) => kind).sort(), 'both lists were drawn').toEqual(['accents', 'case']);
+    for (const [kind, texts] of seen.during) expect(texts, `while the list of ${kind} is drawn`).toEqual(seen.before);
+    // The same words in the same places, with the new numbers.
+    expect(seen.after).toEqual(seen.before.map((text) => (text.endsWith('2 changes') ? '1 album, 7 changes' : '1 album, 6 changes')));
+  });
+
   test(`Problematic Files offers Redo for undone changes, and the album leaves the list, on ${name}`, async ({ page }) => {
     await mount(page, viewport);
     await page.evaluate((given) => {

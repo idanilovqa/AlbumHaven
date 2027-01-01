@@ -3402,7 +3402,8 @@ for (const [name, viewport] of [['a phone (390 px)', { width: 390, height: 844, 
       renderUtilityEditsQueue();
       const back = rowsNow();
       // What a read brought meanwhile: the second row was undone.
-      editsQueue.pages.case.rows = editsQueue.pages.case.rows.map((row, index) => (index ? { ...row, state: 'undone' } : row));
+      const page = editsQueue.pages['applied:case'];
+      page.rows = page.rows.map((row, index) => (index ? { ...row, state: 'undone' } : row));
       mergeEditsQueueKinds();
       renderUtilityEditsQueue();
       const after = rowsNow();

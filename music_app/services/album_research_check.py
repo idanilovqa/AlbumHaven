@@ -20,7 +20,7 @@ from functools import cache
 from typing import Any
 from urllib.parse import urlsplit
 
-from music_app.services.album_page_fit import page_fit
+from music_app.services.album_page_fit import page_fit, supported_replacements
 from music_app.services.album_page_match import (
     EXACT, EXTRA, JOINED, LONGER, MISSING, SAME_TITLE_SHARE, TRACK_LIMIT, Match, is_various, lone_song_agrees, longer_edition, match_page, match_titles, match_whole, plain_title,
     preference, same_name)
@@ -847,19 +847,21 @@ def check_album(task: str, reply: ResearchReply, album: Mapping[str, object], *,
         verdict, note, another = NOT_SURE, _line(f"This answer could not be used: {wrong}", 500), None
     elif decided:
         verdict, note = SAME, decided["match_note"]
-    replacements = _replacements(raw["replacements"], reply) if verdict == NOT_FOUND else ()
     # A bonus track's edition is a link of the album too.
     named = [*raw["sources"], *({"url": file["url"], "title": f"Another edition, with {_line(file['title'], 100) or 'a bonus track'}"}
                                 for file in (raw["files"] if decided else ()) if file["kind"] == BONUS and file["url"])]
     told = _an_extra(lambda: _told(raw, album, pages, read, genres, refused, {_same_address(address) for address in reply.seen_urls})) or []
     fits_of = {} if verdict == SAME else _an_extra(lambda: _fits_of(raw, album, pages, read, {_same_address(address) for address in reply.seen_urls})) or {}
+    tried = _tried(raw, pages, unfit_release, refused, unread, fits_of)
+    # Named by the provider alone they prove nothing: their page's songs are the album's.
+    replacements = tuple(supported_replacements(_replacements(raw["replacements"], reply), tried)) if verdict == NOT_FOUND else ()
     return Checked(verdict=verdict, note=note, reason=_line(raw["reason"], 2000) or "No reason was given.", slip=wrong,
                    sources=_sources(named, reply, evidence), pages=tuple(pages), replacements=replacements,
                    release={"mbid": another["mbid"], "group": another.get("group"), "title": release_line(another)}
                    if another and verdict in (SAME, NOT_SAME) else None,
                    lacks_lengths=verdict == SAME and not proving and bool(release) and not any(track["length"] for track in release["tracks"]),
                    names_provider=raw["musicbrainz_release"] is not None, facts=(*album_facts(pages, album), *told),
-                   sources_disagree=raw["sources_disagree"], tried=_tried(raw, pages, unfit_release, refused, unread, fits_of),
+                   sources_disagree=raw["sources_disagree"], tried=tried,
                    unread_links=unread_links(raw["unread_pages"], album, {_same_address(address) for address in reply.seen_urls},
                                              refused | {_same_address(page["url"]) for page in pages}),
                    judgement={"release": _line(raw["release_name"], 300), "confidence": raw["confidence"],

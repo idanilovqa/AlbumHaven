@@ -29,9 +29,11 @@ from music_app.services.discogs_edition_scoring import (
     suggestion_evidence,
     suggestion_order,
     promising_versions,
+    release_songs,
     score_release,
 )
 from music_app.services.discogs_metadata import artist_name
+from music_app.services.discogs_suggestions import supported
 from music_app.services.musicbrainz_discogs_fallback import (
     discogs_search_title,
     job_retry_delay,
@@ -139,9 +141,10 @@ class _Search:
         # Why the comparison can never be complete: asking again would not help.
         self.blocked: str | None = None
         self.linked: int | None = None
-        # The album's own releases read, and the closest of those that do not fit it at all: (closeness, release).
+        # The album's own releases read, and the closest of those that do not fit it at all, one its songs support before
+        # any other: (closeness, release).
         self.compared = 0
-        self.nearest: tuple[tuple[int, int], dict[str, object]] | None = None
+        self.nearest: tuple[tuple[bool, tuple[int, int]], dict[str, object]] | None = None
         self.one_file = False
         # What was asked, and the releases seen that are not the album, by id.
         self.asked: list[str] = []
@@ -159,21 +162,20 @@ class _Search:
         if not any(waiting[:2] == list(task[:2]) for waiting in self.tasks):
             self.tasks.append(list(task))
 
-    def note(self, release: dict[str, object], artist: str, *, titled: bool, read: bool = False) -> None:
-        """A release that is not the album, kept as a suggestion when something speaks for it
-        (``suggestion_evidence``): ``fits`` says what. ``read``: its tracks are known."""
-        fits = suggestion_evidence(self.album, self.names, artist=artist, release=release if read else None,
-                                   year=release.get("released") or release.get("year"))
+    def note(self, release: dict[str, object], *, titled: bool) -> None:
+        """A release read that is not the album, kept as a suggestion when its songs support it
+        (``suggestion_evidence``): ``fits`` says what speaks for it."""
+        artist, songs = _credit(release), release_songs(self.album, release)
+        fits = suggestion_evidence(self.album, self.names, songs, artist=artist, release=release)
         if fits is None:
-            self.seen.pop(int(release["id"]), None)
             return
         self.seen[int(release["id"])] = {
-            "id": int(release["id"]), "title": str(release["title"])[:_SEEN_TEXT], "artist": artist[:_SEEN_TEXT],
-            "year": release.get("year"), "fits": fits, "why": _SEEN_WHY[0 if titled else 1]}
+            "id": int(release["id"]), "title": str(release["title"])[:_SEEN_TEXT], "artist": artist,
+            "year": release.get("year"), "songs": songs, "fits": fits, "why": _SEEN_WHY[0 if titled else 1]}
 
     def closest(self) -> list[dict[str, object]]:
         return sorted(self.seen.values(), key=lambda seen: (
-            suggestion_order(seen["fits"]), _SEEN_WHY.index(seen["why"])))[:SEEN_KEPT]
+            suggestion_order(seen), _SEEN_WHY.index(seen["why"])))[:SEEN_KEPT]
 
     def credits_artist(self, release: dict[str, object]) -> bool:
         """Whether the release's own credit is the album's artist, by name or as the matched Discogs artist."""
@@ -206,10 +208,13 @@ class _Search:
         scored = credited and agreement and score_release(self.album, release, agreement=agreement, linked=linked)
         ours = told or bool(songs) or credited and titles in _SAME_TITLE
         if scored or ours:
-            # A search result's own line may have named another artist.
             self.seen.pop(int(release["id"]), None)
         if scored:
             self.compared += 1
+            if scored["fit"] == "partial":
+                # It is proposed, not decided: only where its songs support it, which is stored with its first reason.
+                next(reason for reason in scored["reasons"] if reason["key"] == "tracks")["songs"] = release_songs(
+                    self.album, release)
             # How it was scored, to score it again without its bonus tracks.
             self.editions.append({**scored, "release": release, "agreement": agreement, "linked": linked})
             if not scored["holds_all"]:
@@ -221,11 +226,11 @@ class _Search:
             if may_be_one_file(self.album, release):
                 self.one_file = True
             else:
-                near, _texts = edition_differences(self.album, release)
+                near = supported(release_songs(self.album, release)), edition_differences(self.album, release)[0]
                 if self.nearest is None or near > self.nearest[0]:
                     self.nearest = near, release
         else:
-            self.note(release, _credit(release), titled=titles in _SAME_TITLE, read=True)
+            self.note(release, titled=titles in _SAME_TITLE)
             return
         if release.get("master_id"):
             self.masters.append(int(release["master_id"]))
@@ -418,7 +423,8 @@ def _go_on(search: _Search, left: dict[str, object]) -> None:
     search.tasks = [list(task) for task in left["tasks"]]
     search.read, search.listed = set(left["read"]) - {closest}, set(left["listed"])
     search.blocked, search.linked = left["blocked"], left["linked"]
-    search.asked, search.seen = list(searched["asked"]), {seen["id"]: seen for seen in searched["seen"]}
+    search.asked, search.seen = list(searched["asked"]), {
+        seen["id"]: seen for seen in searched["seen"] if supported(seen.get("songs"))}
     search.others = list(left["others"])
     search.holders = {int(holder["id"]): holder for holder in left.get("holders") or []}
     search.compared = searched["compared"] - (closest is not None)
@@ -462,15 +468,14 @@ def _search_barcode(search: _Search) -> None:
 
 def _titled(search: _Search, found: list[dict[str, object]], *, searched_artist: bool) -> list[dict[str, object]]:
     """The search results of the album's title: a result is titled "Artist - Title". ``mine``: its
-    artist is the album's, or was asked for or is not named; those come first, the others are noted as seen."""
+    artist is the album's, or was asked for or is not named; those come first. A result says nothing of its songs, so none
+    is a suggestion before it is read."""
     titled = []
     for item in found:
         artist, _dash, title = item["title"].partition(" - ")
         title, artist = (title, artist_name(artist)) if title else (item["title"], "")
         agreement = _searched_title(search.album, title, search.names)
         mine = searched_artist or not artist or release_credits_artist(search.names, {"artists": [{"name": artist}]})
-        if not (mine and agreement) and int(item["id"]) not in search.read:
-            search.note({**item, "title": title}, artist, titled=agreement in _SAME_TITLE)
         if agreement:
             titled.append({**item, "mine": mine})
     return sorted(titled, key=lambda item: not item["mine"])
@@ -524,7 +529,7 @@ def _answer(search: _Search) -> dict[str, object]:
     left = [] if search.fits() else search.tasks
     # Bonus tracks are told once every edition was compared: one still to read may hold all the files.
     with_bonus = None if left else search.with_bonus()
-    best, *rest = sorted(search.editions, key=edition_order) or [None]
+    best, *rest = sorted(search.editions, key=lambda edition: (not _may_be_shown(edition), edition_order(edition))) or [None]
     if with_bonus:
         rest = [edition for edition in [best, *rest] if edition["release"] is not with_bonus["release"]]
         best = with_bonus
@@ -542,7 +547,8 @@ def _answer(search: _Search) -> dict[str, object]:
         ids = {edition["release"]["id"] for edition in search.editions}
         shown = [_shown(edition) for edition in rest] + [other for other in search.others if other["id"] not in ids]
         answer["others"] = sorted(
-            (other for other in shown if best["fit"] == "partial" or FIT_RANK[other["fit"]] > FIT_RANK["partial"]),
+            (other for other in shown if (best["fit"] == "partial" and supported(other.get("songs")))
+             or FIT_RANK[other["fit"]] > FIT_RANK["partial"]),
             key=lambda other: (-FIT_RANK[other["fit"]], -other["score"], other["id"]))[:OTHERS_KEPT]
     closest = best["release"] if best else search.nearest[1] if search.nearest else None
     if best is None:
@@ -552,13 +558,14 @@ def _answer(search: _Search) -> dict[str, object]:
             else "Discogs lists this title with other tracks" if search.compared else None)
     if search.fits():
         return answer
+    songs = release_songs(search.album, closest) if closest else None
     searched = {
         "asked": search.asked, "seen": search.closest(), "compared": search.compared,
         "closest": closest and {
             "id": int(closest["id"]), "title": str(closest["title"])[:_SEEN_TEXT], "artist": _credit(closest),
             "year": closest.get("year"), **edition_comparison(search.album, closest),
-            "fits": suggestion_evidence(search.album, search.names, artist=_credit(closest), release=closest,
-                                        year=closest.get("released") or closest.get("year")) or []}}
+            "songs": songs, "fits": suggestion_evidence(search.album, search.names, songs, artist=_credit(closest),
+                                                        release=closest) or []}}
     if left:
         answer["left"] = {"tasks": left, "read": sorted(search.read), "listed": sorted(search.listed),
                           "linked": search.linked, "blocked": search.blocked, "searched": searched,
@@ -575,13 +582,23 @@ def _credit(release: dict[str, object]) -> str:
     return ", ".join(credit["name"] for credit in release.get("artists") or [])[:_SEEN_TEXT]
 
 
+def _songs(edition: dict[str, object]) -> dict[str, int] | None:
+    """The counts ``consider`` stored with a partial edition; None for one that is certainly the album."""
+    return next((reason["songs"] for reason in edition["reasons"] if "songs" in reason), None)
+
+
+def _may_be_shown(edition: dict[str, object]) -> bool:
+    return edition["fit"] != "partial" or supported(_songs(edition))
+
+
 def _shown(edition: dict[str, object]) -> dict[str, object]:
     release = edition["release"]
     label = next(iter(release.get("labels") or []), {})
     return {"id": release["id"], "title": release["title"], "year": release.get("year"),
             "country": release.get("country"), "label": label.get("name"), "catno": label.get("catno"),
             "formats": list(dict.fromkeys(item["name"] for item in release.get("formats") or [])),
-            "score": edition["score"], "fit": edition["fit"]}
+            "score": edition["score"], "fit": edition["fit"],
+            **({"songs": songs} if (songs := _songs(edition)) else {})}
 
 
 class DiscogsAlbumEditionsProcessor:

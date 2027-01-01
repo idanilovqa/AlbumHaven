@@ -131674,6 +131674,21 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/anchoredPanelsFollow.spec.js",
+    "case": "card genre list stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "anchored-panels-stay-at-their-trigger"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/anchoredPanelsFollow.spec.js",
     "case": "genre \"...\" list stays at its trigger in every frame while the side bar folds, the window narrows and the page shifts",
     "profile": null,
     "setupScope": "suite",

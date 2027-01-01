@@ -37,6 +37,11 @@ const ANCHORED_PANELS = [
   { name: 'genre "..." list', trigger: '[data-metadata-pill-more]', panel: '.ui-metadata-pill-popover', side: 'left',
     open: () => openMetadataPillPopover(document.querySelector('[data-metadata-pill-more]'), 'pinned'),
     owner: 'runtime/gallery-main-components.js#openMetadataPillPopover', places: 'runtime/gallery-main-components.js#fitMetadataPillPopover' },
+  // A card's counted genre lists every genre in the top layer, which its card cannot clip: the same owner hands it to
+  // the shared follower, with a placer of its own for that layer.
+  { name: 'card genre list', trigger: '[data-counted-pills] [data-metadata-pill-counted]', panel: '[data-counted-pills] .ui-metadata-pill-popover', side: 'left',
+    open: () => openMetadataPillPopover(document.querySelector('[data-counted-pills] [data-metadata-pill-counted]'), 'pinned'),
+    owner: 'runtime/gallery-main-components.js#openMetadataPillPopover', places: 'runtime/gallery-main-components.js#placeMetadataPillLayer' },
   { name: 'dialog opened at a button', trigger: '#period', panel: '#app-form-modal .confirm-modal-dialog', side: 'right', joined: true,
     open: () => { showAppFormDialog({ title: 'Date range', anchor: document.getElementById('period'), contentHtml: '<p>From</p>' }); },
     owner: 'runtime/browser-dialog-helpers.js#showAppFormDialog', places: 'runtime/browser-dialog-helpers.js#place' },
@@ -159,7 +164,7 @@ function pageBody() {
         <div class="utility-problem-filter" id="queue-search" style="width:180px;padding-right:3px;display:flex;justify-content:flex-end">
           ${button('queue-filter', 'Q', 'data-edits-queue-filter-toggle="1"')}
           <div class="utility-problem-filter-menu" data-edits-queue-filter-menu role="listbox" hidden></div></div>
-      </div><div id="dates" style="width:420px"></div></div>
+      </div><div id="dates" style="width:420px"></div><div data-counted-pills style="width:150px"></div></div>
     </main>
   </div>
   <div class="gallery-anchored-menu" id="gallery-sources-menu" data-trigger-anchor-context="chrome" hidden><button>Library</button></div>
@@ -211,6 +216,13 @@ async function mountAnchoredPanels(page) {
     window.updateUtilityLoopAudioRate = () => {};
     attachAccountMenu(document.getElementById('account'));
     document.querySelector('[data-pills]').innerHTML = buildMetadataPillListHtml(['Folk', 'Drone', 'Ambient', 'Choral', 'Jazz', 'Dub'], {});
+    // A card's genre line as its fit leaves it: one counted pill that lists every genre.
+    const genres = ['Folk', 'Drone', 'Ambient', 'Choral', 'Jazz', 'Dub'];
+    const counted = document.createElement('div');
+    counted.className = 'ui-metadata-pill-list';
+    Object.assign(counted.dataset, { metadataPillList: '', metadataPillFit: 'count', metadataPillValues: JSON.stringify(genres) });
+    counted.innerHTML = metadataPillHtml(genres[0], 'gold', 'compact', { rest: genres.length - 1, opens: true, total: genres.length });
+    document.querySelector('[data-counted-pills]').append(counted);
     document.getElementById('dates').innerHTML = buildDateRangePicker({ fromDate: '2026-09-01', toDate: '2026-09-23' });
     mountDateRangePicker(document.getElementById('dates'));
   });

@@ -93,8 +93,9 @@ export class ShownAlbums {
     return this.page.screenshot({ clip: { x: box.x, y: box.y, width: box.width, height: box.height + 4 } });
   }
 
-  /** What is drawn in the gap between a credited name's two words, over its credit line's whole height, as a
-   *  picture two pixels wide: an underline crosses the gap, and nothing else is drawn there. */
+  /** What is drawn in the gap between a credited name's two words, as a picture two pixels wide, over every pixel
+   *  row its credit line touches and one more: the line's box ends inside its last row, where the underline is.
+   *  An underline crosses the gap, and nothing else is drawn there. */
   async drawnWordGap(row, name) {
     const line = await this.credit(row).boundingBox();
     // parity-check: allow-read-only-measurement-evaluate -- read where the space between a name's two words is drawn
@@ -111,7 +112,8 @@ export class ShownAlbums {
       }
       return null;
     });
-    return this.page.screenshot({ clip: { x: Math.round(gap) - 1, y: Math.floor(line.y), width: 2, height: Math.ceil(line.height) } });
+    const top = Math.floor(line.y);
+    return this.page.screenshot({ clip: { x: Math.round(gap) - 1, y: top, width: 2, height: Math.ceil(line.y + line.height) - top + 1 } });
   }
 
   /** What is drawn on a credited name's top or bottom edge: the two pixel rows of its box there, as a picture. */

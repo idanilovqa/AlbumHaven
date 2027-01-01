@@ -267,11 +267,12 @@ class _Tried:
     def execute(self, sql, _params=None):
         self.asked.append("setting" if "set_config" in sql else "wait" if sql.startswith("select 1") else
                           "folders of the picked" if sql.rstrip().endswith("('album', 'artist')") else
+                          "what the entry tells" if sql.rstrip().endswith("order by changes.track_id, changes.field") else
                           "folders and changes" if "busy as materialized" in sql else "changes")
         return self
 
     def fetchall(self):
-        return self.folder_changes
+        return [] if self.asked[-1] == "what the entry tells" else self.folder_changes
 
     def fetchone(self):
         # Read once the setting after the statement has been sent too.
@@ -290,9 +291,11 @@ def test_an_artist_is_decided_with_its_folder_in_one_question_and_without_one_no
 
     songs = [{"track_id": track, **_change("artist", "Coper Tide", "Copper Tide")} for track in (7, 8)]
     decides = ["setting", "folders and changes", "setting"]
-    assert asked([]) == (["folders of the picked", "changes"], 0)
-    assert asked(songs) == (["folders of the picked", *decides], 0)
-    assert asked(songs, busy=[3]) == (["folders of the picked", *decides, "wait", *decides], 1), \
+    # An Undo and a Redo read once what their Log History entry tells, however many changes they decide.
+    first = ["folders of the picked", *([] if decision == "approved" else ["what the entry tells"])]
+    assert asked([]) == ([*first, "changes"], 0)
+    assert asked(songs) == ([*first, *decides], 0)
+    assert asked(songs, busy=[3]) == ([*first, *decides, "wait", *decides], 1), \
         "a busy folder: what was taken is given back, then the wait, then all of it anew"
 
 

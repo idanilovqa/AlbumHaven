@@ -141,7 +141,7 @@ def _user(config, root, asked, answers):
         covered = set(_album(root, ALBUMS - 100 - turn))
         saves = [threading.Thread(target=timed, args=arguments) for arguments in (
             ("a tag save", lambda: adapter.persist_targeted_inventory_mutation(
-                root_id="repair-main", active_file_entries=song, caller="measured_save")),
+                root_id="repair-main", active_file_entries=song, caller="tag_edit")),
             ("a cover chosen", lambda: adapter.persist_cover_selection(
                 track_paths=covered, selected_cover_path=None, cover_selection_origin="user", cover_revision=f"r{turn}",
                 remote_cover_url=f"https://img.example/{turn}.jpg")),
@@ -228,7 +228,8 @@ def test_what_the_last_publication_holds(watcher_repair_inventory, capsys):  # n
             begun = perf_counter()
             try:
                 persistence.PostgresScanCacheAdapter(fixture.config, connect=held).save_snapshot(
-                    whole, "watcher-repair", 2.0, observed_library_root_ids=roots, before_commit=look)
+                    whole, "watcher-repair", 2.0, observed_library_root_ids=roots, before_commit=look,
+                    rebuild_relation_projection=True)  # as a full scan's last publication does
                 seconds = perf_counter() - begun
                 beside = waited()
             finally:
@@ -243,7 +244,7 @@ def test_what_the_last_publication_holds(watcher_repair_inventory, capsys):  # n
                 if time_ >= 0.1:
                     say(f"  {time_:6.2f} s {count:6d}x {name}")
             say(f"  rows written: {written}")
-            say(f"  beside it: {beside}")
+            say(f"  beside it: {beside}; failed so far: {failures}")
             for query, samples in sorted(blocked.items(), key=lambda item: -item[1]):
                 say(f"  waited for a lock about {samples / 10:.1f} s: {query}")
             _finish_live_reconciliation(fixture.config)

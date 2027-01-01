@@ -439,9 +439,12 @@ box-shadow: 0 10px 24px rgb(0 0 0 / .45);
 }
 /* The gap under an open list belongs to it, so the pointer crossing to the rest has not left the list. */
 .ui-metadata-pill-list[data-metadata-pill-open]::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 5px; }
-/* A card's list opens above its pill: nothing of the card is below it, and the card clips. */
-.ui-metadata-pill-list[data-metadata-pill-fit="count"] > .ui-metadata-pill-popover { top: auto; bottom: calc(100% + 4px); }
-.ui-metadata-pill-list[data-metadata-pill-fit="count"][data-metadata-pill-open]::after { top: auto; bottom: 100%; }
+/* A card's list is drawn in the top layer, placed by its pill's place in the window (gallery-main-components.js):
+   under the pill, over the next row, so it covers none of its own card's details. Without that layer it opens above
+   its pill, inside the card, which clips. The gap toward a list that stands above its pill is the list's too. */
+.ui-metadata-pill-popover[popover] { position: fixed; inset: auto; margin: 0; color: inherit; }
+.ui-metadata-pill-list[data-metadata-pill-fit="count"] > .ui-metadata-pill-popover:not([popover]) { top: auto; bottom: calc(100% + 4px); }
+.ui-metadata-pill-list[data-metadata-pill-side="above"][data-metadata-pill-open]::after { top: auto; bottom: 100%; }
 /* Removable: a neutral pill with an x that removes the value it names (Settings excluded languages). */
 .ui-metadata-pill--removable {
 gap: 4px;

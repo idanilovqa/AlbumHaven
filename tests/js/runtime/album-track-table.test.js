@@ -1385,11 +1385,11 @@ test('AlbumTrackTable links each credited name under the title to its gallery, t
   });
   const line = html.match(/<span class="album-track-table__secondary"[^>]*><span>([\s\S]*?)<\/span><\/span><\/span><\/div>/)?.[1] || '';
   const text = line.replace(/<span class="ui-button__content">([^<]*)<\/span>/g, '$1');
-  // The featured artists (after "feat.", up to a " / " join) are marked, their links underlined only under the pointer or the keyboard's focus; the joins stay
+  // The featured artists (after "feat.", up to a " / " join) are marked, their links underlined; the joins stay
   // outside the mark.
-  assert.match(text, /^<span title="Not in your library">Remixer One<\/span> \/ feat\. <span class="album-track-table__credit-guest"><button[^>]*ui-text-link ui-text-link--focus-underlined[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button><\/span>, <span class="album-track-table__credit-guest"><button[^>]*ui-text-link ui-text-link--focus-underlined[^>]*data-open-artist="Ben Sol \(UK\)"[^>]*>Ben Sol<\/button><\/span>$/);
+  assert.match(text, /^<span title="Not in your library">Remixer One<\/span> \/ feat\. <span class="album-track-table__credit-guest"><button[^>]*ui-text-link ui-text-link--underlined-tight[^>]*data-open-artist="Ada North"[^>]*>Ada North<\/button><\/span>, <span class="album-track-table__credit-guest"><button[^>]*ui-text-link ui-text-link--underlined-tight[^>]*data-open-artist="Ben Sol \(UK\)"[^>]*>Ben Sol<\/button><\/span>$/);
   assert.doesNotMatch(text.split(' / ')[0], /credit-guest|underlined/);
-  assert.doesNotMatch(text, /ui-text-link--underlined/);
+  assert.doesNotMatch(text, /ui-text-link--underlined(?!-tight)/);
   // A link's tooltip is its artist's name as the library spells it, and nothing else.
   assert.match(text, /<button[^>]*title="Ben Sol \(UK\)"[^>]*>Ben Sol<\/button>/);
   assert.doesNotMatch(text, /title="Show /);
@@ -1533,7 +1533,7 @@ test('a title in another script shows its translation as a dimmed line of its ow
   assert.doesNotMatch(JSON.stringify(row({})), /album-track-table__translation|row--translated/);
 });
 
-test('a credit line is dimmed, its artist names and "feat." alike, and no name is underlined at rest, in every track table and at every width', () => {
+test('a credit line is dimmed, its artist names and "feat." alike, and only the link of a featured artist is underlined, in every track table and at every width', () => {
   const css = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'runtime', 'album-track-table.css'), 'utf8');
   // Top-level rules only: the emphasis is not a narrow-screen exception.
   const topLevel = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@media[^{]*\{(?:[^{}]*\{[^}]*\})*[^{}]*\}/g, '');
@@ -1544,17 +1544,17 @@ test('a credit line is dimmed, its artist names and "feat." alike, and no name i
   for (const [, selectors, body] of css.replace(/\/\*[\s\S]*?\*\//g, '').matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
     if (!/album-track-table__(secondary|credit-guest)/.test(selectors)) continue;
     assert.doesNotMatch(body, /font-weight|--appearance-ink|--text\b/, selectors.trim());
-    // No name on the line is underlined at rest: the underline is the text link's, on hover and keyboard focus.
+    // The line underlines nothing itself: the underline is the text link's.
     assert.doesNotMatch(body, /text-decoration/, selectors.trim());
   }
   const buttons = fs.readFileSync(path.join(repoRoot, 'music_app', 'static', 'css', 'button-component.css'), 'utf8');
   assert.match(buttons, /\.ui-text-link:hover:not\(:disabled\) \{\s*text-decoration-line: underline;/);
-  // With the keyboard's focus the underline shows inside a ring drawn on the link's own box, which the line never clips.
-  assert.match(buttons, /\.ui-text-link--focus-underlined:focus-visible:not\(:disabled\) \{ text-decoration-line: underline; outline-offset: -1px !important; \}/);
+  // A featured artist's link is underlined at rest, one pixel under the text: the credit line clips an underline
+  // that stands further off. Its focus ring is drawn on the link's own box, which the line never clips.
+  assert.match(buttons, /\.ui-text-link--underlined-tight \{ text-decoration-line: underline; text-underline-offset: 1px; \}/);
+  assert.match(buttons, /\.ui-text-link--underlined-tight:focus-visible:not\(:disabled\) \{ outline-offset: -1px !important; \}/);
   // The link's box is the name's own: nothing widens it, so the underline ends with the name's last letter.
-  assert.doesNotMatch(buttons, /focus-underlined[^{]*\{[^}]*(padding|margin)/);
-  // One pixel under the text: the credit line clips an underline that stands further off.
-  assert.match(buttons, /\.ui-text-link--focus-underlined \{ text-underline-offset: 1px; \}/);
+  assert.doesNotMatch(buttons, /underlined-tight[^{]*\{[^}]*(padding|margin)/);
 });
 
 test('line 1 holds the title and its transliteration at every width; the translation and the credit follow it', () => {

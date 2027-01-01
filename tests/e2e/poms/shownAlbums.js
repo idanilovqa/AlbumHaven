@@ -93,6 +93,27 @@ export class ShownAlbums {
     return this.page.screenshot({ clip: { x: box.x, y: box.y, width: box.width, height: box.height + 4 } });
   }
 
+  /** What is drawn in the gap between a credited name's two words, over its credit line's whole height, as a
+   *  picture two pixels wide: an underline crosses the gap, and nothing else is drawn there. */
+  async drawnWordGap(row, name) {
+    const line = await this.credit(row).boundingBox();
+    // parity-check: allow-read-only-measurement-evaluate -- read where the space between a name's two words is drawn
+    const gap = await name.evaluate((node) => {
+      const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+        const at = text.data.indexOf(' ');
+        if (at < 0) continue;
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, at + 1);
+        const rect = range.getBoundingClientRect();
+        return rect.x + rect.width / 2;
+      }
+      return null;
+    });
+    return this.page.screenshot({ clip: { x: Math.round(gap) - 1, y: Math.floor(line.y), width: 2, height: Math.ceil(line.height) } });
+  }
+
   /** What is drawn on a credited name's top or bottom edge: the two pixel rows of its box there, as a picture. */
   async drawnEdge(name, edge) {
     const box = await name.boundingBox();

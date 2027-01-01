@@ -108,7 +108,7 @@ function buildAlbumTrackCreditPartsHtml(parts) {
     const before = String(parts[index - 1]?.join || '');
     if (before.includes('/')) guest = false;
     if (ALBUM_TRACK_CREDIT_FEAT.test(String(part.lead || '')) || ALBUM_TRACK_CREDIT_FEAT.test(before)) guest = true;
-    const name = buildCreditPartsHtml([{ ...part, lead: '', join: '' }], { focusUnderlined: guest });
+    const name = buildCreditPartsHtml([{ ...part, lead: '', join: '' }], { underlinedTight: guest });
     return `${escapeHtml(part.lead || '')}${guest ? albumTrackCreditGuestHtml(name) : name}${escapeHtml(part.join || '')}`;
   }).join('');
 }

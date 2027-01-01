@@ -2565,6 +2565,36 @@ test('loadProblematicAlbumDetail recovers from malformed success on explicit use
   assert.deepEqual(calls.toasts, [['Unable to load the selected problematic album.', 'error', 3200]]);
 });
 
+test('a listed entry the library no longer has is marked gone, with no error toast and no second request', async () => {
+  let requestCount = 0;
+  const { context, calls } = loadHelper({
+    state: {
+      utility: {
+        activeTab: 'problematic-files',
+        problematicFiles: [{ key: 'loose-1', name: 'Loose Tracks', detail_loaded: false,
+          loose_track_folder_path: 'Fixture Root/Fixture Folder', problem_reasons: ['Broken Files'] }],
+        loaded: true, loading: false, loadPromise: null, detailLoadPromises: {}, selectedProblematicKey: 'loose-1',
+        problematicDiagnostics: { summaryLoad: null, detailLoads: {}, lastDetailLoad: null },
+      },
+    },
+    async fetch() {
+      requestCount += 1;
+      return { ok: false, status: 404, async json() { return { ok: false, error: 'Problematic album not found.' }; } };
+    },
+  });
+
+  assert.equal(await context.loadProblematicAlbumDetail('loose-1'), null);
+
+  const [item] = context.state.utility.problematicFiles;
+  assert.equal(item.detail_gone, true);
+  assert.notEqual(item.detail_load_failed, true);
+  assert.deepEqual(item.problem_reasons, ['Broken Files']);
+  assert.deepEqual(calls.toasts, []);
+  assert.equal(calls.consoleErrors.length, 0);
+  assert.equal(await context.loadProblematicAlbumDetail('loose-1'), null);
+  assert.equal(requestCount, 1);
+});
+
 test('loadProblematicAlbumDetail rejects successful responses that violate the detail contract', async () => {
   const completeDetail = {
     key: 'album-1',

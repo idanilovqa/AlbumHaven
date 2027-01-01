@@ -709,7 +709,7 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
   if (typeof isMusicBrainzCorrectionProblem === 'function' && isMusicBrainzCorrectionProblem(currentAlbum)) {
     return currentAlbum;
   }
-  if (currentAlbum?.detail_load_failed === true && !force) {
+  if ((currentAlbum?.detail_load_failed === true || currentAlbum?.detail_gone === true) && !force) {
     return null;
   }
   const existingPromise = state.utility.detailLoadPromises?.[normalizedKey];
@@ -746,6 +746,15 @@ async function loadProblematicAlbumDetail(albumKey, force = false, options = {})
       }
       if (responseStatus === 404 && (options.allowMissing === true || problematicSaveOwnsAlbum(normalizedKey)
         || problematicSaveTookAlbumOff(normalizedKey))) {
+        return null;
+      }
+      if (responseStatus === 404) {
+        // The listed entry is gone (its files were deleted since the list was read): its details say so from the
+        // list's own row, and nothing is asked again.
+        for (const owner of ['problematicFiles', 'problematicArtistItems', 'problematicServerSearchItems']) {
+          state.utility[owner] = (state.utility[owner] || []).map((item) => (
+            String(item?.key || '') === normalizedKey ? { ...item, detail_gone: true } : item));
+        }
         return null;
       }
       if (!response.ok) {

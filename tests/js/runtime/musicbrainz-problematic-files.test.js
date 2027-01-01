@@ -940,3 +940,24 @@ test('a filter for the retired "File rating mismatch" is dropped: it matches eve
   assert.equal(context.albumMatchesProblemFilters(album, ['File rating mismatch', 'Missing cover art']), false);
   assert.equal(context.albumMatchesProblemFilters(album, ['Missing year']), true);
 });
+
+test('a listed entry that is gone shows its name, old folder and original problems, and says that it is gone', () => {
+  const { context } = loadContext();
+  context.buildUtilityAlbumArtbox = () => '';
+  context.buildOnPageAlertHtml = ({ title, message }) => `<div class="on-page-alert">${title} ${message}</div>`;
+  const html = context.buildProblematicGoneDetail({ key: 'loose-1', name: 'Loose Tracks',
+    loose_track_folder_path: 'Fixture Root/Fixture Folder', problem_reasons: ['Broken Files', 'MBID: Rare edition'] });
+  const words = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+
+  assert.match(words, /Loose Tracks/);
+  assert.match(words, /Path: ?Fixture Root\/Fixture Folder/);
+  assert.match(html, /alert-label--error[^>]*>Broken Files</);
+  assert.match(html, /alert-label--warning[^>]*>MBID: Rare edition</);
+  assert.match(words, /Entry no longer exists Its files were deleted from disk\./);
+  assert.ok(html.indexOf('Broken Files') < html.indexOf('Entry no longer exists'));
+  assert.doesNotMatch(html, /<button(?![^>]*data-open-problematic-album-details)/);
+  assert.doesNotMatch(words, /Unable to load/);
+
+  // An album entry has no folder of its own in the list: the line is left out.
+  assert.doesNotMatch(context.buildProblematicGoneDetail({ key: 'a', name: 'Album', problem_reasons: [] }), /Path|alert-label/);
+});

@@ -232,12 +232,23 @@ test('a verified reference names what saving changes for this album', () => {
   assert.match(differs, /This album has 7 tracks; the release lists 9/);
 });
 
-test('the window opens as a wide form', async () => {
-  const { context, dialogs } = loadContext({ responses: {
-    'GET /api/musicbrainz/albums/identity?album_key=k1': { status: 200, body: info() } } });
-  await context.openMusicBrainzAlbumInfo('k1');
-  assert.equal(dialogs[0].width, 'wide');
-  assert.equal(dialogs[0].mode, undefined, 'a form with Save, not a reading form');
+test('the window is a form of the regular width, and a wide one only for its table of candidates', async () => {
+  const candidate = { release_group_mbid: GROUP, title: 'Harbour Lights', year: 1998, title_agrees: true,
+    tracks_agree: 8, track_count: 8 };
+  const stored = { release_group_mbid: GROUP, release_mbid: RELEASE, title: 'Harbour Lights', year: 1998 };
+  for (const [body, width] of [
+    [info(), undefined],
+    [info({ release: stored }), undefined],
+    // A matched album lists no candidates, whatever is stored for it.
+    [info({ release: stored, suggestions: [candidate] }), undefined],
+    [info({ suggestions: [candidate] }), 'wide'],
+  ]) {
+    const { context, dialogs } = loadContext({ responses: {
+      'GET /api/musicbrainz/albums/identity?album_key=k1': { status: 200, body } } });
+    await context.openMusicBrainzAlbumInfo('k1');
+    assert.equal(dialogs[0].width, width);
+    assert.equal(dialogs[0].mode, undefined, 'a form with Save, not a reading form');
+  }
 });
 
 test('opening reads once into a phone-sheet dialog, and Cancel writes nothing', async () => {

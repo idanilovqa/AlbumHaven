@@ -5485,7 +5485,9 @@ class PostgresLibraryBrowseRepository:
             )
             rows.append(row)
         _attach_loose_ignored_repair_keys(connection, rows)
-        return _attach_good_copies(connection, rows)
+        # One opened entry's details name its supposed artist. The list's stored entries do not: other files of a
+        # folder come, go and change their tags without that entry being evaluated again.
+        return _attach_good_copies(connection, _attach_supposed_artists(connection, rows) if album_key else rows)
 
     def _load_utility_rules_rows(self) -> list[object]:
         with self._browse_connection_context() as connection:
@@ -7662,6 +7664,7 @@ def _problematic_album_projection_payloads(
                 "loose_track_album": str(
                     row_payload.get("loose_track_album") or ""
                 ).strip(),
+                "loose_track_supposed_artist": str(row_payload.get("loose_track_supposed_artist") or "").strip(),
                 "artists": [str(artist or "").strip() for artist in artists if str(artist or "").strip()],
                 "is_compilation": bool(metadata.get("is_compilation")),
                 # An incomplete copy of a fuller album (copy_folder_links) lacks its other songs by nature.
@@ -7703,6 +7706,7 @@ def _problematic_album_projection_payloads(
                 "loose_track_folder_path",
                 "loose_track_artist",
                 "loose_track_album",
+                "loose_track_supposed_artist",
             ):
                 if not album.get(field) and row_payload.get(field):
                     album[field] = str(row_payload[field]).strip()
@@ -8231,6 +8235,18 @@ def _broken_file_sentence(entry: Mapping[str, object]) -> str | None:
     if _file_is_empty(entry):
         return "The file is empty."
     return "The file is damaged." if entry.get("audio_read_problem") else None
+
+
+def _attach_supposed_artists(connection: Any, rows: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Each loose row whose file names no artist with the one its folder supposes (``loose_entry_artist``)."""
+    from music_app.services.loose_entry_artist import load_supposed_artists
+
+    unnamed = [row for row in rows if not row.get("loose_track_artist")]
+    supposed = load_supposed_artists(connection, (str(row.get("file_private_path") or "") for row in unnamed))
+    for row in unnamed:
+        if artist := supposed.get(str(row.get("file_private_path") or "")):
+            row["loose_track_supposed_artist"] = artist
+    return rows
 
 
 def _attach_good_copies(connection: Any, rows: list[object]) -> list[object]:
@@ -9707,6 +9723,7 @@ def _problematic_album_summary_payload(
         ),
         "loose_track_artist": str(album.get("loose_track_artist") or ""),
         "loose_track_album": str(album.get("loose_track_album") or ""),
+        "loose_track_supposed_artist": str(album.get("loose_track_supposed_artist") or ""),
         "artists": list(album.get("artists") or []),
         "is_compilation": bool(album.get("is_compilation")),
         "cover_path": album.get("cover_path") or None,

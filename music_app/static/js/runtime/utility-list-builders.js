@@ -801,7 +801,7 @@ function buildProblematicAlbumDetail(album) {
   const reasons = Array.isArray(album.problem_reasons) ? album.problem_reasons : [];
   const showRepairedDisplay = !album.has_encoding_repairs || state.utility.showRepairedDisplay;
   const displayName = getProblematicAlbumDisplayValue(album, 'album', showRepairedDisplay) || 'Unknown Album';
-  const displayArtist = getProblematicAlbumDisplayValue(album, 'album_artist', showRepairedDisplay) || 'Unknown Artist';
+  const displayArtist = problematicDetailArtist(album, showRepairedDisplay);
   const fileTypes = getProblematicAlbumFileTypes(album);
   const fileTypeText = fileTypes.length ? fileTypes.join(', ') : 'Unknown';
   const hasCoverProblemReason = reasons.includes('Missing cover art') || reasons.includes('Poor art quality');
@@ -5020,6 +5020,14 @@ function buildMusicBrainzAlbumLookupHtml(album) {
     <div class="utility-detected-actions">${buildMusicBrainzLookupButtonHtml({
       subject: 'album', attributes: { 'data-musicbrainz-lookup-album': album.musicbrainz_album_key },
     })}</div>`;
+}
+
+// A Loose Tracks entry whose files name no artist shows the one its folder supposes, marked as supposed.
+const PROBLEMATIC_SUPPOSED_ARTIST_MARK = ' (supposed)';
+function problematicDetailArtist(album, showConverted) {
+  const supposed = album?.loose_track_artist ? '' : String(album?.loose_track_supposed_artist || '').trim();
+  return supposed ? `${supposed}${PROBLEMATIC_SUPPOSED_ARTIST_MARK}`
+    : getProblematicAlbumDisplayValue(album, 'album_artist', showConverted) || 'Unknown Artist';
 }
 
 // A listed entry whose details the library no longer has: what the list still knows of it (its name, the folder

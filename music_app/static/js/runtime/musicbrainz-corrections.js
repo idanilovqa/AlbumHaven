@@ -2702,10 +2702,7 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
     // A decided row keeps its place with its new state and button, also where the filter no longer lists that state:
     // the filter takes it with the next read of the queue. A redone change that needed approval waits again; one
     // undone before it stood under the waiting ones moves there.
-    // A loose track's undone change is listed with the applied ones, whatever it was before.
-    const section = action === 'redo' && next !== 'applied' ? 'review'
-      : next === 'undone' && row.kind === 'loose_track' ? 'applied' : row.section;
-    return [{ ...row, state: next, section }];
+    return [{ ...row, state: next, ...(action === 'redo' && next !== 'applied' ? { section: 'review' } : {}) }];
   }, release, place);
 }
 

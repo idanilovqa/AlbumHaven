@@ -224,7 +224,9 @@ _FOLDER_CHANGES_SQL = _active_library_cte() + f""",
     where changes.field in ('album', 'artist')
 """
 _CLEAR_SQL = many_changes_sql(_active_library_cte(), sets="leaves_at = %(now)s", source="active_library",
-                              where="""changes.library_id = active_library.library_id and changes.queue_section = 'applied'
+                              # With the applied ones, the changes undone while they waited: each by the queue's index.
+                              where="""changes.library_id = active_library.library_id
+      and (changes.queue_section = 'applied' or changes.queue_section = 'review' and changes.state_key like 'ru%%')
       and changes.leaves_at > %(now)s""")
 # The tracks the writer owes a tag, each with all it is owed and its live file, by track; a page at a time.
 _DUE_SQL = _active_library_cte() + f"""

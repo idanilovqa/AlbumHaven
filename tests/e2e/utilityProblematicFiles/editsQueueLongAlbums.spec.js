@@ -144,7 +144,41 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
           buttons: own ? [...own.querySelectorAll('button')].map((button) => button.textContent.trim()).join('/') : null };
       }, id);
       console.log(`[row-place] ${label}: ${JSON.stringify(seen)}`);
+      // parity-check: allow-read-only-measurement-evaluate -- each kind's list around a press
+      const kinds = await page.evaluate(() => {
+        const state = typeof editsQueue === 'undefined' ? null : editsQueue;
+        return [...document.querySelectorAll('[data-edits-queue-kind-group]')].map((group) => {
+          const kind = group.getAttribute('data-edits-queue-kind-group');
+          const box = group.getBoundingClientRect();
+          const known = group.dataset.runOnlySeen === '1';
+          group.dataset.runOnlySeen = '1';
+          const pages = state ? Object.entries(state.pages || {}).filter(([key]) => key.endsWith(`:${kind}`))
+            .map(([key, page]) => `${key}=${(page.rows || []).length}${page.nextAfter ? '+' : ''}`).join(',') : 'state not global';
+          return `${kind}: top ${Math.round(box.top)} height ${Math.round(box.height)} drawn ${group.querySelectorAll('[data-edits-queue-row]').length}`
+            + ` loaded ${pages} ${known ? 'same node' : 'NEW node'}`;
+        });
+      });
+      console.log(`[kinds] ${label}:\n  ${kinds.join('\n  ')}`);
+      console.log(`[reads] ${label}: ${pageReads.splice(0).join(' | ') || 'none'}`);
     };
+    // Run-only: every read of the queue, and who in the page asked for it.
+    const pageReads = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.pathname.startsWith('/api/musicbrainz/corrections')) pageReads.push(`${request.method()} ${url.pathname.replace('/api/musicbrainz/corrections', '')}${url.search.slice(0, 160)}`);
+    });
+    page.on('console', (message) => { if (message.text().startsWith('[page-ask]')) console.log(message.text()); });
+    // parity-check: allow-read-only-measurement-evaluate -- trace who asks for a page of the queue
+    await page.evaluate(() => {
+      const send = window.fetch;
+      window.fetch = function traced(input, ...rest) {
+        const url = String(input?.url || input);
+        if (url.includes('/api/musicbrainz/corrections/edits')) {
+          console.log(`[page-ask] ${url.slice(0, 200)}\n${String(new Error('asked').stack).split('\n').slice(2, 14).join('\n')}`);
+        }
+        return send.call(this, input, ...rest);
+      };
+    });
     const decide = async (id, name) => {
       const counted = queueRead();
       await place(`before ${name} of ${id}`, id);

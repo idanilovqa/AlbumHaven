@@ -5,7 +5,6 @@ const staticRoot = path.resolve(__dirname, '../../music_app/static');
 const origin = 'http://mobile-album-edition.test';
 const styles = ['button-component.css', 'gallery-main.css', 'runtime/alert-components.css', 'runtime/album-details-components.css',
   'runtime/track-modal-and-lightbox.css', 'mobile-layout.css'];
-const LONG_EDITION = '30th Anniversary Super Deluxe Collector Edition Remastered From The Original Tapes';
 
 // The real runtime bundle on a page of its own: its start-up needs the gallery scroller, its later requests get 404s.
 async function openPage(page, body) {
@@ -26,7 +25,7 @@ async function openAlbum(page, layout, edition, title = 'Quiet Harbour') {
         <div class="gallery-bar__context"><h1 class="gallery-bar__title" id="mobile-page-title"></h1><p class="gallery-bar__summary" id="mobile-page-summary"></p></div>
         <div class="gallery-bar__actions" id="mobile-settings-actions" hidden></div></header>
       <div class="mobile-page-outlet" id="mobile-page-outlet"><section id="track-modal" class="track-modal is-mobile-page"><div class="track-modal-dialog">
-        <div class="track-modal-header"></div><div class="track-modal-body"><div id="track-modal-cover" class="track-modal-cover">
+        <div class="track-modal-header"></div><div class="track-modal-tabs" id="track-modal-tabs" hidden></div><div class="track-modal-body"><div id="track-modal-cover" class="track-modal-cover">
           <div class="track-modal-cover-shell" style="width:100px;height:100px;background:#345"></div></div><div id="track-modal-list"></div></div></div></section></div>
     </main><button id="mobile-library-button" hidden></button>`);
   await page.evaluate(({ layout, edition, title }) => {
@@ -36,75 +35,34 @@ async function openAlbum(page, layout, edition, title = 'Quiet Harbour') {
     mobilePageState.pages = [mobilePageDescriptor('album', album)];
     syncMobilePageShell();
     syncMobileAlbumComposition(album);
+    state.modalReleases = [album];
+    state.modalReleaseIndex = 0;
+    renderTrackModalTabs({ tabs: document.getElementById('track-modal-tabs') });
   }, { layout, edition, title });
   // Classic names the album in the page's header, the other layouts beside or under the cover.
   return page.locator(layout === 'classic_bar' ? '#mobile-page-title' : '#mobile-album-identity-title');
 }
 
+// The edition is named by the album's tab, so the title never names it again.
 for (const width of [320, 390]) for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
-  test(`mobile ${layout} shows the edition dimmed after the album title at ${width}px`, async ({ page }) => {
+  test(`mobile ${layout} names the album without its edition, and its one tab names the edition, at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 720 });
     const title = await openAlbum(page, layout, 'Deluxe Edition');
     await expect(title).toBeVisible();
-    await expect(title).toHaveText('Quiet Harbour (Deluxe Edition)');
-    const edition = title.locator('.album-details-header__edition');
-    await expect(edition).toHaveText('(Deluxe Edition)');
-    await expect(edition).toHaveCSS('color', 'rgb(150, 150, 150)');
-    await expect(title).toHaveCSS('color', 'rgb(255, 255, 255)');
-    expect(await edition.evaluate((node) => getComputedStyle(node).fontWeight))
-      .toBe(await title.evaluate((node) => getComputedStyle(node).fontWeight));
-  });
-
-  test(`mobile ${layout} wraps or ends a long edition in an ellipsis at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 720 });
-    const title = await openAlbum(page, layout, LONG_EDITION);
-    await expect(title).toHaveText(`Quiet Harbour (${LONG_EDITION})`);
-    const box = await title.evaluate((node) => {
-      const style = getComputedStyle(node);
-      const range = document.createRange(); range.selectNodeContents(node);
-      const text = range.getBoundingClientRect(); const own = node.getBoundingClientRect();
-      const [name, edition] = ['name', 'edition'].map((part) => node.querySelector(`.album-details-header__${part}`));
-      const ends = (part) => part.scrollWidth > part.clientWidth && getComputedStyle(part).textOverflow === 'ellipsis';
-      return { wraps: style.whiteSpace === 'normal', cut: node.scrollWidth > node.clientWidth, editionEnds: ends(edition), nameWidth: name.getBoundingClientRect().width,
-        editionShare: edition.getBoundingClientRect().width / own.width, lines: Math.round(own.height / parseFloat(style.lineHeight)),
-        textRight: text.right, right: own.right, textBottom: text.bottom, bottom: own.bottom, pageCut: document.documentElement.scrollWidth > innerWidth };
+    await expect(title).toHaveText('Quiet Harbour');
+    await expect(page.locator('#mobile-page-header, .mobile-album-identity').filter({ hasText: 'Deluxe' })).toHaveCount(0);
+    const tabs = page.locator('#track-modal-tabs [role="tab"]');
+    await expect(tabs).toHaveText(['Deluxe Edition - 1994']);
+    await expect(tabs).toBeVisible();
+    await expect(tabs).toHaveAttribute('aria-selected', 'true');
+    const box = await tabs.evaluate((tab) => {
+      const own = tab.getBoundingClientRect(); const list = tab.parentElement;
+      return { left: own.left, right: own.right, sideways: list.scrollWidth - list.clientWidth, pageCut: document.documentElement.scrollWidth > innerWidth };
     });
+    expect(box.left, 'the tab starts inside the screen').toBeGreaterThanOrEqual(0);
+    expect(box.right, 'the tab ends inside the screen').toBeLessThanOrEqual(width);
+    expect(box.sideways, 'nothing of the tab is reached only by scrolling sideways').toBeLessThanOrEqual(0);
     expect(box.pageCut).toBe(false);
-    expect(box.right).toBeLessThanOrEqual(width);
-    if (layout !== 'classic_bar') {
-      // Beside or under the cover the title wraps and nothing is cut.
-      expect(box).toMatchObject({ wraps: true, cut: false });
-      expect(box.textRight).toBeLessThanOrEqual(box.right + 1);
-      expect(box.textBottom).toBeLessThanOrEqual(box.bottom + 1);
-    } else {
-      // The page's header is one line: the edition ends in an ellipsis and leaves the title its room.
-      expect(box).toMatchObject({ wraps: false, cut: false, editionEnds: true, lines: 1 });
-      expect(box.editionShare).toBeGreaterThan(0.5);
-      expect(box.nameWidth).toBeGreaterThan(40);
-    }
-  });
-}
-
-// Centered cover: where the edition starts, and how many lines it and the title take.
-for (const [name, title, edition, expected] of [
-  ['starts under a one-line title', 'Quiet Harbour', 'Deluxe Edition', { titleLines: 1, editionLines: 1, sameLine: false }],
-  ['takes further lines when it is long', 'Quiet Harbour', LONG_EDITION, { titleLines: 1, editionLines: 3, sameLine: false }],
-  ['follows a wrapped title whose last line has room', 'Lanterns Over the Northern Gate and the Sea', 'Deluxe Edition', { titleLines: 2, editionLines: 1, sameLine: true }],
-  ['starts under a wrapped title whose last line has no room', 'Lanterns Over the Northern Gate and the Slow Cold Sea', '30th Anniversary Edition', { titleLines: 2, editionLines: 1, sameLine: false }],
-]) {
-  test(`mobile editorial_canvas edition ${name}`, async ({ page }) => {
-    await page.setViewportSize({ width: 390, height: 720 });
-    const heading = await openAlbum(page, 'editorial_canvas', edition, title);
-    const box = await heading.evaluate((node) => {
-      const rects = (part) => { const range = document.createRange(); range.selectNodeContents(node.querySelector(`.album-details-header__${part}`)); return [...range.getClientRects()]; };
-      const [title, edition] = [rects('name'), rects('edition')]; const page = node.getBoundingClientRect();
-      const tops = (list) => new Set(list.map((rect) => Math.round(rect.top))).size;
-      const line = edition.at(-1);
-      return { titleLines: tops(title), editionLines: tops(edition), sameLine: Math.abs(edition[0].top - title.at(-1).top) < 2,
-        below: edition[0].top >= title.at(-1).top - 1, centred: Math.abs((line.left + line.right) / 2 - (page.left + page.right) / 2), cut: node.scrollWidth > node.clientWidth };
-    });
-    expect(box).toMatchObject({ ...expected, below: true, cut: false });
-    if (!expected.sameLine) expect(box.centred).toBeLessThan(2);
   });
 }
 

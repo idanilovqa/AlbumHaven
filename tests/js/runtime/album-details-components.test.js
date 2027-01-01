@@ -1039,7 +1039,7 @@ test('The bonus disc link opens the main album through the gallery click owner',
     title: 'Ten Floors Below', preview_only: true, tracks: [] });
 });
 
-test('the phone title names the edition once, dimmed in parentheses after it', () => {
+test('a list row names the edition once after its title; the phone\'s Album Details title never does', () => {
   const context = loadComponents();
   const titled = (album) => context.albumTitleEdition(album);
   assert.equal(titled({ name: 'Quiet Harbour', edition: 'Deluxe Edition' }), 'Deluxe Edition', 'the edition tag');
@@ -1050,8 +1050,6 @@ test('the phone title names the edition once, dimmed in parentheses after it', (
   assert.equal(titled({ name: 'Quiet Harbour (Deluxe Edition)', edition: 'deluxe edition' }), '', 'the title still names it');
   assert.equal(titled({ name: 'Alive', edition: 'Live' }), 'Live', 'a word that only ends alike is no edition');
   assert.equal(titled({ name: 'Quiet Harbour' }), '');
-  const html = context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Quiet Harbour', titleEdition: 'Deluxe <Edition>' });
   assert.equal(titled({ name: 'Quiet Harbour', edition: 'Deluxe Edition', edition_on_tracks: true }), '', 'the heading over its songs names it');
-  assert.match(html, /<span class="album-details-header__name">Quiet Harbour<\/span> <span class="album-details-header__edition">\(Deluxe &lt;Edition&gt;\)<\/span><\/h3>/);
-  assert.doesNotMatch(context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Quiet Harbour' }), /__edition/);
+  assert.doesNotMatch(context.buildAlbumDetailsHeaderHtml({ variant: 'copy', title: 'Quiet Harbour', titleEdition: 'Deluxe Edition' }), /Deluxe|__edition/);
 });

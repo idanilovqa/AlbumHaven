@@ -77380,14 +77380,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile classic_bar shows the edition dimmed after the album title at 320px",
+    "case": "mobile classic_bar names the album without its edition, and its one tab names the edition, at 320px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "mobile-album-edition-after-title"
+      "mobile-album-edition-named-by-its-tab"
     ],
     "ownerApproval": "approved"
   },
@@ -77395,14 +77395,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile classic_bar wraps or ends a long edition in an ellipsis at 320px",
+    "case": "mobile stacked_bar names the album without its edition, and its one tab names the edition, at 320px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "mobile-album-edition-after-title"
+      "mobile-album-edition-named-by-its-tab"
     ],
     "ownerApproval": "approved"
   },
@@ -77410,14 +77410,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile stacked_bar shows the edition dimmed after the album title at 320px",
+    "case": "mobile editorial_canvas names the album without its edition, and its one tab names the edition, at 320px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "mobile-album-edition-after-title"
+      "mobile-album-edition-named-by-its-tab"
     ],
     "ownerApproval": "approved"
   },
@@ -77425,14 +77425,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile stacked_bar wraps or ends a long edition in an ellipsis at 320px",
+    "case": "mobile classic_bar names the album without its edition, and its one tab names the edition, at 390px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "mobile-album-edition-after-title"
+      "mobile-album-edition-named-by-its-tab"
     ],
     "ownerApproval": "approved"
   },
@@ -77440,14 +77440,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile editorial_canvas shows the edition dimmed after the album title at 320px",
+    "case": "mobile stacked_bar names the album without its edition, and its one tab names the edition, at 390px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "mobile-album-edition-after-title"
+      "mobile-album-edition-named-by-its-tab"
     ],
     "ownerApproval": "approved"
   },
@@ -77455,164 +77455,14 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile editorial_canvas wraps or ends a long edition in an ellipsis at 320px",
+    "case": "mobile editorial_canvas names the album without its edition, and its one tab names the edition, at 390px",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
     "databaseScenarios": [],
     "filesystemScenarios": [],
     "expectedContracts": [
-      "mobile-album-edition-after-title"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile classic_bar shows the edition dimmed after the album title at 390px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-edition-after-title"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile classic_bar wraps or ends a long edition in an ellipsis at 390px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-edition-after-title"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile stacked_bar shows the edition dimmed after the album title at 390px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-edition-after-title"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile stacked_bar wraps or ends a long edition in an ellipsis at 390px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-edition-after-title"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile editorial_canvas shows the edition dimmed after the album title at 390px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-edition-after-title"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile editorial_canvas wraps or ends a long edition in an ellipsis at 390px",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-edition-after-title"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile editorial_canvas edition starts under a one-line title",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-edition-own-line"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile editorial_canvas edition takes further lines when it is long",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-edition-own-line"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile editorial_canvas edition follows a wrapped title whose last line has room",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-edition-own-line"
-    ],
-    "ownerApproval": "approved"
-  },
-  {
-    "config": "playwright.component.config.js",
-    "project": "",
-    "test": "tests/components/mobileAlbumDetailsEdition.spec.js",
-    "case": "mobile editorial_canvas edition starts under a wrapped title whose last line has no room",
-    "profile": null,
-    "setupScope": "suite",
-    "stateMode": "read-only",
-    "databaseScenarios": [],
-    "filesystemScenarios": [],
-    "expectedContracts": [
-      "mobile-album-edition-own-line"
+      "mobile-album-edition-named-by-its-tab"
     ],
     "ownerApproval": "approved"
   },

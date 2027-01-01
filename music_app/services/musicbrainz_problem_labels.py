@@ -21,6 +21,7 @@ from music_app.services.discogs_lacks import (
     LACKS_ALBUM_LABEL,
     LACKS_EDITION_LABEL,
     lacks_detail,
+    shown_lacks,
 )
 from music_app.services.album_page_requests_postgres import LINK_SQL, album_link
 from music_app.services.album_research_note import research_note
@@ -35,6 +36,8 @@ from music_app.services.musicbrainz_enrichment_postgres import (
     MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL,
     MUSICBRAINZ_ARTIST_UNDECIDED_LABEL,
 )
+from music_app.services.album_page_fit import supported_replacements
+from music_app.services.release_suggestion_rule import songs_support
 
 # MusicBrainz's own gap, not the local copy's: its decided release lacks track lengths.
 REMOTE_INFO_LABEL = "MBID: Remote info update needed"
@@ -915,7 +918,8 @@ def artist_undecided(album_key: str, album: Mapping[str, object]) -> dict[str, o
 
 
 def suggested_releases(suggestions: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
-    """The matcher's suggested releases, each with its MusicBrainz page."""
+    """The matcher's suggested releases, each with its MusicBrainz page; ``supported_only`` leaves out, as an item is read,
+    those without the album's songs."""
     return [{**suggestion, "musicbrainz_url": release_group_url(suggestion.get("release_group_mbid"))}
             for suggestion in suggestions]
 
@@ -1064,7 +1068,10 @@ def labelled_items(items: list[tuple[int | None, dict[str, object]]], albums: Ma
 
 def current_names(item: dict[str, object]) -> dict[str, object]:
     """A stored item with its retired reasons under their present names. "MBID: Album not found" stands alone: an item
-    stored with the edition label beside it loses that one; "Files missing" has no label at all beside it."""
+    stored with the edition label beside it loses that one; "Files missing" has no label at all beside it. Of the Discogs
+    releases stored as suggestions those that still may be one are left (``shown_lacks``)."""
+    if lacks := item.get("discogs_lacks"):
+        item = {**item, "discogs_lacks": shown_lacks(lacks)}
     reasons = item.get("problem_reasons") or ()
     if not any(reason in RETIRED_REASONS for reason in reasons):
         return item
@@ -1082,9 +1089,30 @@ def stored_names(reasons: Iterable[str]) -> list[str]:
     return [*asked, *(retired for retired, present in RETIRED_REASONS.items() if present in asked)]
 
 
+def _supported(suggestions: Iterable[Mapping[str, object]]) -> list[Mapping[str, object]]:
+    return [suggestion for suggestion in suggestions if songs_support(suggestion.get("tracks_agree"), suggestion.get("track_count"))]
+
+
+def supported_only(item: dict[str, object]) -> dict[str, object]:
+    """A stored item without the releases that do not have the album's songs (``release_suggestion_rule``), whichever
+    rule was in force when it was stored: nothing is computed again for them."""
+    if not any(field in item for field in ("musicbrainz_unlinked", "musicbrainz_rare_suggestions", "musicbrainz_research")):
+        return item
+    shown = dict(item)
+    if unlinked_album := item.get("musicbrainz_unlinked"):
+        shown["musicbrainz_unlinked"] = {**unlinked_album, "suggestions": _supported(unlinked_album.get("suggestions") or ())}
+    if (rare := shown.pop("musicbrainz_rare_suggestions", None)) and (supported := _supported(rare)):
+        shown["musicbrainz_rare_suggestions"] = supported
+    if note := item.get("musicbrainz_research"):
+        shown["musicbrainz_research"] = {**note, "replacements": supported_replacements(note.get("replacements") or (), note.get("pages") or ())}
+    return shown
+
+
 def owner_view(item: dict[str, object], owner: bool) -> dict[str, object]:
     """``item`` as the actor may see it: without the labels unless the actor owns the library."""
-    if owner or not (LABELS & set(item.get("problem_reasons") or ()) or any(field in item for field in _LABEL_FIELDS)):
+    if owner:
+        return supported_only(item)
+    if not (LABELS & set(item.get("problem_reasons") or ()) or any(field in item for field in _LABEL_FIELDS)):
         return item
     return {**{key: value for key, value in item.items() if key not in _LABEL_FIELDS},
             "problem_reasons": [reason for reason in item.get("problem_reasons") or () if reason not in LABELS]}

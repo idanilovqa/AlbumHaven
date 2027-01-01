@@ -21,12 +21,11 @@ from music_app.services.musicbrainz_one_file import release_tracks
 from music_app.services.musicbrainz_track_order import (
     lengths_agree, lengths_agree_in_place, pair_tracks, same_track_title)
 from music_app.services.postgres_connections import pooled_connection
+from music_app.services.release_suggestion_rule import agreeing_songs, songs_support
 
 RENAME, REORDER = "rename", "reorder"
 # Of a release group's stored editions the ones compared: those nearest to the album's number of tracks.
 EDITIONS_READ, EDITIONS_COMPARED = 10, 5
-# A suggestion is shown from this share of the files, and from two of them.
-_FITS_SHARE, _FITS_FROM = 0.6, 2
 _SUGGESTED_SQL = f"""
     select suggestions.release_group_mbid::text as release_group_mbid, groups.title, left(groups.first_release_date, 4) as year,
            groups.artist_credit, suggestions.tracks_agree, suggestions.track_count,
@@ -103,13 +102,13 @@ def compare(files: Sequence[Track], media: object) -> dict[str, object]:
 
 def matches_of(rows: Sequence[Mapping[str, object]], files: Sequence[Track], *, artist: object, year: object) -> list[dict[str, object]]:
     """``_SUGGESTED_SQL``'s rows as the detail lists them, best first: ``[{reference, url, release_mbid, title, artist, year,
-    edition, track_count, evidence, comparison}]``. Only what has the album's songs (``_fits``) is one. Of a release group
+    edition, track_count, evidence, comparison}]``. Only what has the album's songs (``songs_support``) is one. Of a release group
     each edition that holds as many of them as its best one is listed, for the reader to choose; ``edition`` tells them
     apart. A group none of whose stored editions fits is named by its own page, without a ``comparison``."""
     found = []
     for row in rows:
         editions = _fitting_editions(row, files)
-        if not editions and _fits(row["tracks_agree"], row["track_count"]):
+        if not editions and songs_support(row["tracks_agree"], row["track_count"]):
             editions = [(None, None)]
         found += [_match(row, release, comparison, files, artist=artist, year=year) for release, comparison in editions]
     return found
@@ -186,14 +185,16 @@ def _fitting_editions(row: Mapping[str, object], files: Sequence[Track]) -> list
     if not files or len(files) > TRACK_LIMIT:
         return []
     editions = [edition for edition in row["editions"] or [] if 0 < len(release_tracks(edition["media"])) <= TRACK_LIMIT]
-    compared = [(edition, compare(files, edition["media"])) for edition in sorted(editions, key=apart)[:EDITIONS_COMPARED]]
+    compared = [(edition, compare(files, edition["media"])) for edition in sorted(editions, key=apart)[:EDITIONS_COMPARED]
+                if _supports(files, edition["media"])]
     most = max((comparison["paired"] for _edition, comparison in compared), default=0)
-    return sorted((found for found in compared if found[1]["paired"] == most and _fits(most, len(files))),
+    return sorted((found for found in compared if found[1]["paired"] == most),
                   key=lambda found: (-found[1]["lengths"], found[1]["finding"] is not None, apart(found[0])))
 
 
-def _fits(agreeing: object, count: object) -> bool:
-    return int(agreeing or 0) >= min(_FITS_FROM, int(count or 0)) and int(agreeing or 0) >= _FITS_SHARE * int(count or 0) > 0
+def _supports(files: Sequence[Track], media: object) -> bool:
+    found = agreeing_songs(files, [{"title": track["title"], "length": track["length_ms"]} for track in release_tracks(media)])
+    return songs_support(found["agreeing"], found["files"])
 
 
 def _songs_evidence(row: Mapping[str, object], files: Sequence[Track], comparison: Mapping[str, object] | None) -> str:

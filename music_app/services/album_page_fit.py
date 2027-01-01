@@ -3,12 +3,13 @@ with their lengths, which last another time, and how many it lacks. Computed onc
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import lru_cache
 
 from music_app.services.album_page_match import LONE_SECONDS, TRACK_LIMIT, seconds_longer
 from music_app.services.musicbrainz_evidence import fold
 from music_app.services.musicbrainz_track_order import same_track_title, track_length_agrees
+from music_app.services.release_suggestion_rule import songs_support
 
 _APART_SHOWN = 3
 _TITLE_LIMIT = 120
@@ -28,7 +29,8 @@ def page_fit(album: Mapping[str, object], tracks: Sequence[Track], title: str | 
              whole: bool = True, from_search: bool = False) -> dict[str, object] | None:
     """``{title, artist, files, listed, same, by_title, apart: [{id, title, seconds}], apart_count, has_lengths, from_search}``, or None
     when nothing on the page supports the album. ``tracks``: [{title, length in milliseconds}]. ``whole``: the page lists a
-    release; else it has single songs, and ``listed`` is None."""
+    release; else it has single songs, and ``listed`` is None. ``in_place`` is there, and true, where a page without lengths
+    lists as many songs as the album, those it shares each at its own place."""
     local = album.get("tracks") or []
     if not local or not tracks or max(len(local), len(tracks)) > TRACK_LIMIT:
         return None
@@ -38,12 +40,32 @@ def page_fit(album: Mapping[str, object], tracks: Sequence[Track], title: str | 
     apart = [(file, track) for file, track in pairs if track.get("length") and file.get("duration_seconds")]
     if not same and len(pairs) < min(_TITLES_FROM, len(local)):
         return None
+    has_lengths = any(track.get("length") for track in tracks)
+    places = {id(file): place for place, file in enumerate(local)}
+    in_place = whole and not has_lengths and len(tracks) == len(local) and all(places[id(file)] == at for file, at in by_title)
     seconds = sorted(((round(abs(seconds_longer(file, track))), str(file.get("title") or "")[:_TITLE_LIMIT], file.get("id")) for file, track in apart),
                      key=lambda song: -song[0])
     return {"title": title and title[:_TITLE_LIMIT], "artist": artist and artist[:_TITLE_LIMIT], "files": len(local),
             "listed": len(tracks) if whole else None, "same": same, "by_title": len(pairs) - len(apart),
             "apart": [{"id": number, "title": name, "seconds": far} for far, name, number in seconds[:_APART_SHOWN]], "apart_count": len(apart),
-            "has_lengths": any(track.get("length") for track in tracks), "from_search": from_search}
+            "has_lengths": has_lengths, "from_search": from_search, **({"in_place": True} if in_place else {})}
+
+
+def page_supports(fit: Mapping[str, object]) -> bool:
+    """Whether the songs of a page (its ``page_fit``) let what it lists be suggested: those with the files' lengths, or by their
+    titles alone where it lists them ``in_place``."""
+    return songs_support(fit["same"] + (fit["by_title"] if fit.get("in_place") else 0), fit["files"])
+
+
+def supported_replacements(replacements: Iterable[Mapping[str, object]], pages: Iterable[Mapping[str, object]]) -> list[Mapping[str, object]]:
+    """Of the releases an answer says could stand in for an album those whose page has its songs: ``pages``, each with its
+    ``url`` and, where it was compared, its ``fit``."""
+    supported = {_address(page["url"]) for page in pages if page.get("fit") and page_supports(page["fit"])}
+    return [item for item in replacements if _address(item["url"]) in supported]
+
+
+def _address(url: object) -> str:
+    return str(url).split("://", 1)[-1].removeprefix("www.").rstrip("/")
 
 
 def song_pairs(album: Mapping[str, object], tracks: Sequence[Track]) -> dict[int, int]:

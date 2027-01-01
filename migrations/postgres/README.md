@@ -1081,3 +1081,14 @@ relation publication looks each name and connection key up through these indexes
 the albums it publishes; with fast update, every lookup also read all that was written since the last
 vacuum, so a journal replay's batches slowed until autovacuum ran. It changes no rows. Each index is locked
 exclusively until the migration commits. For rollback, the setting can stay.
+
+## 0549: a closest Discogs edition counts only by its songs
+
+Migration `0549_show_a_closest_discogs_edition_only_by_its_songs.sql` (depends on 0294, 0537 and 0545) adds
+`library.discogs_edition_songs_support(jsonb)`, the application's rule for showing an album's closest Discogs edition,
+over the reasons stored with it. The view `library.local_album_discogs_genres` keeps its columns and gives no row any
+more for an album whose only Discogs release is a closest edition that rule refuses. No album gains a row, and no row
+of a certain release changes. It marks, once, the albums whose stored Problematic Files item has a closest edition
+without its counts although the rule accepts it; the application refreshes them like any changed album. No stored
+answer changes and Discogs is not asked. Running it again marks only what is still stored that way. Rollback: run
+0545's view definition again, then drop the function; the marks need none.

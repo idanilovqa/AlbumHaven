@@ -121,7 +121,7 @@ test('an album not compared yet, without a release or never queued says just tha
 });
 
 const NOT_FOUND = { album_key: 'vela::tidewater', missing: 'album', compared: 0, closest: null, asked: ['“Tidewater” by Vela <Coast>', 'the barcode 0123'], seen: [
-  { id: 700, title: 'Tidewater Demos', artist: 'Vela <Coast>', year: '2004', fits: ['Same artist', '5 of your 9 tracks'], why: 'Another title',
+  { id: 700, title: 'Tidewater Demos', artist: 'Vela <Coast>', year: '2004', fits: ['6 of your 9 tracks', 'Same artist'], why: 'Another title',
     discogs_url: 'https://www.discogs.com/release/700' }] };
 const TRACKS = [
   { position: '3', title: 'Paper <Boats>', seconds: 200, remote_position: '', remote_title: '', remote_seconds: 0, change: 'absent' },
@@ -146,7 +146,7 @@ test('an album Discogs lacks lists the suggested releases with their evidence, a
   assert.match(html, /ui-external-link--discogs ui-external-link--icon-only" href="https:\/\/www\.discogs\.com\/release\/700"/);
   assert.doesNotMatch(html, /<Coast>/, 'names are escaped');
   const shown = text(html);
-  for (const part of ['Suggested releases on Discogs', 'Tidewater Demos Vela &lt;Coast&gt; · 2004 · Another title', 'Evidence Same artist 5 of your 9 tracks',
+  for (const part of ['Suggested releases on Discogs', 'Tidewater Demos Vela &lt;Coast&gt; · 2004 · Another title', 'Evidence 6 of your 9 tracks Same artist',
     'Search for it: Discogs Google Yandex', 'What was looked at (2)', 'The barcode 0123']) assert.ok(shown.includes(part), `${part}\n${shown}`);
   // The label says the album is missing.
   assert.doesNotMatch(shown, /No release on Discogs|Closest|editions compared/);
@@ -154,6 +154,8 @@ test('an album Discogs lacks lists the suggested releases with their evidence, a
   assert.match(html, /data-not-on-discogs="vela::tidewater" data-discogs-missing="album"/);
   const none = context.buildDiscogsLacksHtml(albumOf({ ...NOT_FOUND, seen: [] }));
   assert.doesNotMatch(none, /compact-data-table-row|Suggested/);
+  assert.ok(text(none).startsWith('No matching release was found on Discogs.'), text(none));
+  assert.doesNotMatch(shown, /No matching release/);
   assert.deepEqual(buttons(none), [['Not on Discogs', false]]);
 });
 
@@ -202,6 +204,13 @@ test('a track at another place says so, and an answer stored without its tracks 
   const html = context.buildDiscogsLacksHtml(albumOf({ ...NO_EDITION, closest: old }));
   assert.ok(text(html).includes('1 of your 4 tracks is not on it: Lantern &lt;Hill&gt; It has 2 discs, your album 1'), text(html));
   assert.doesNotMatch(html, /problematic-discogs-tracks/);
+});
+
+test('without a closest edition the detail says none was found, and offers nothing to apply', () => {
+  const html = allowing(...OWNER).buildDiscogsLacksHtml(albumOf({ ...NO_EDITION, closest: null }));
+  assert.ok(text(html).startsWith('No matching release was found on Discogs. None of the 14 editions compared fits your files.'), text(html));
+  assert.doesNotMatch(html, /Discogs has this album|Closest|Proposed|problematic-discogs-(tracks|suggestions)/);
+  assert.deepEqual(buttons(html), [['Edition not on Discogs', false]]);
 });
 
 test('an edition that holds part of the files is the proposed one', () => {

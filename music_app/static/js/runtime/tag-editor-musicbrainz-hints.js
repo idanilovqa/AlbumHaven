@@ -138,12 +138,15 @@ function handleTagEditorMusicBrainzHintClick(event) {
 }
 
 // Rows 7-8 (approved E5): Apply on an edit that moves the album away from its match asks first: the album and
-// album artist edited on every track or on a one-track album, and a song's artist on any track, only for a difference
-// that asks (never a near spelling or an artist one letter away). True when the confirm is in MusicBrainz mode.
-// The two answers say what happens to the album's match: saved and still linked, or saved and unlinked.
-const TAG_EDIT_CONFIRM_PLAIN = { title: 'Apply tag edits', text: 'Are you sure?' };
+// album artist, and a song's artist or name on any track, only for a difference that asks (never a near spelling or
+// an artist one letter away). True when the confirm is in MusicBrainz mode.
+// The two answers say what happens to the album's match: saved and still linked, or saved and unlinked. Songs given
+// another album or album artist while others keep theirs leave the album, whose match stays as it is: there is
+// nothing to answer then, only to save or not.
+const TAG_EDIT_CONFIRM_PLAIN = { title: 'Apply tag edits', text: 'Are you sure?', save: 'Yes, apply tags' };
 const TAG_EDIT_CONFIRM_MUSICBRAINZ = { title: 'This edit no longer matches MusicBrainz',
-  text: 'Are you sure to apply these tag edits?', continue: 'Save, keep match', unlink: 'Save & unlink' };
+  text: 'Are you sure to apply these tag edits?', continue: 'Save, keep match', unlink: 'Save & unlink', save: 'Save',
+  leaves: (songs) => `${songs === 1 ? 'This song leaves' : 'These songs leave'} the album. The album keeps its MusicBrainz match.` };
 
 function tagEditMusicBrainzDifferences(updates) {
   const release = tagEditorMusicBrainzValues();
@@ -151,13 +154,13 @@ function tagEditMusicBrainzDifferences(updates) {
   const tracks = state.tagEditor?.tracks || [];
   if (!release || !edited.length) return [];
   const songs = tagEditSongArtistDifferences(release, updates, tracks);
-  if (edited.length === 1 && tracks.length > 1) return songs;
+  const leaves = edited.length < tracks.length;
   return TAG_EDITOR_MUSICBRAINZ_FIELDS.filter(([field]) => field.startsWith('album')).flatMap(([field, label]) => {
     const values = new Set(edited.map((changes) => changes?.[field]));
     const [value] = values;
     if (values.size !== 1 || value === undefined || !release[field]) return [];
     return window.AlbumHavenTagWarnings.assess(field, value, release[field]).confirm
-      ? [{ field, label, value: String(value), musicbrainz: String(release[field]) }] : [];
+      ? [{ field, label, value: String(value), musicbrainz: String(release[field]), leaves }] : [];
   }).concat(songs);
 }
 
@@ -185,17 +188,22 @@ function syncTagEditConfirmMusicBrainz(updates) {
   if (!modal) return false;
   const differences = tagEditMusicBrainzDifferences(updates);
   const asking = differences.length > 0;
+  // Whether one of the two answers would do anything.
+  const answered = differences.some((line) => !line.leaves);
   const copy = asking ? TAG_EDIT_CONFIRM_MUSICBRAINZ : TAG_EDIT_CONFIRM_PLAIN;
   modal.querySelector('#tag-edit-confirm-title').textContent = copy.title;
   modal.querySelector('#tag-edit-confirm-text').textContent = copy.text;
   const body = modal.querySelector('#tag-edit-musicbrainz-differs');
   body.hidden = !asking;
-  body.innerHTML = asking ? tagEditMusicBrainzDifferencesHtml(differences) : '';
-  modal.querySelector('[data-confirm-tag-edit]:not([data-musicbrainz-choice])').hidden = asking;
+  body.innerHTML = asking ? `${tagEditMusicBrainzDifferencesHtml(differences)}${differences.some((line) => line.leaves)
+    ? `<p class="confirm-modal-text" data-musicbrainz-leaves>${escapeHtml(copy.leaves(Object.keys(updates).length))}</p>` : ''}` : '';
+  const save = modal.querySelector('[data-confirm-tag-edit]:not([data-musicbrainz-choice])');
+  save.textContent = copy.save;
+  save.hidden = answered;
   for (const choice of ['continue', 'unlink']) {
     const button = modal.querySelector(`[data-musicbrainz-choice="${choice}"]`);
     button.querySelector('.ui-button__content').textContent = TAG_EDIT_CONFIRM_MUSICBRAINZ[choice];
-    button.hidden = !asking || (choice === 'unlink' && !tagEditMayUnlink());
+    button.hidden = !answered || (choice === 'unlink' && !tagEditMayUnlink());
   }
   return asking;
 }
@@ -252,7 +260,7 @@ async function askBeforeNewAlbum() {
     subtitle: String(answer.artist_name || ''), year: String(item.year || ''),
     attributes: { 'data-new-album-suggestion': String(index) } })).join('');
   const differences = tagEditMusicBrainzDifferences(updates);
-  const unlink = differences.length > 0 && tagEditMayUnlink();
+  const unlink = differences.some((line) => !line.leaves) && tagEditMayUnlink();
   let chosen = -1;
   const result = await showAppFormDialog({
     title: 'Saving makes a new album',

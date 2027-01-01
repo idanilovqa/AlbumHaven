@@ -1689,6 +1689,7 @@
         "js/runtime/session-csrf-fetch.js",
         "js/runtime/utility-list-builders.js",
         "js/runtime/utility-loaders-and-cover-lookup.js",
+        "js/runtime/utility-log-history-ui.js",
         "js/runtime/utility-loop-playback.js",
         "js/runtime/utility-renderers-and-actions.js"
       ],

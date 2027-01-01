@@ -651,7 +651,9 @@
        (a country) and one on the second line (a genre) have room between them. No page sets its own. */
     --gallery-bar-second-line-offset: 0px;
     display: grid;
-    grid-template-rows: minmax(var(--gallery-bar-title-line), auto) minmax(16px, auto);
+    /* The second row is as tall as a second line (20px) from where it starts, also in a header without one: every
+       header ends at the same height. */
+    grid-template-rows: minmax(var(--gallery-bar-title-line), auto) minmax(calc(20px + var(--gallery-bar-second-line-offset)), auto);
     grid-template-columns: [menu] auto [back] auto [art] auto [text] minmax(0, 1fr) [actions] auto [end];
     align-items: start; gap: 2px 0; padding-bottom: 6px;
   }

@@ -2702,7 +2702,10 @@ test('the Split dialog says how its new files are made, and its approval keeps a
 test('Split opens its dialog: Approve turns the row green, Cancel keeps it as it was, and a green Split offers Unapprove', async () => {
   const plan = { file_name: 'Harbor Lights.mp3', parts: [{ name: '01 - Harbor Gate.mp3', length_seconds: 185 },
     { name: '02 - Low Tide.mp3', length_seconds: 62 }, { name: '03 - Copper Morning.mp3', length_seconds: 240 }] };
-  const { context, requests } = oneFileQueue({ extra: { [SPLIT_PLAN_URL]: { status: 200, body: plan } } });
+  // The server says how many changes it decided, as it always does.
+  const { context, requests } = oneFileQueue({ extra: { [SPLIT_PLAN_URL]: { status: 200, body: plan },
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 1 } },
+    'POST /api/musicbrainz/corrections/rows/unapprove': { status: 200, body: { decided: 1 } } } });
   const dialogs = [];
   let answer = null;
   context.showAppFormDialog = async (options) => { dialogs.push(options); return answer; };

@@ -98,7 +98,7 @@ test('FTC-MBID-080 a whole Write to files is one entry in Log History, and its o
     expect(written).not.toContain('Files: 0');
     await utilityLogHistoryActions.undoSelectedWrite({ timeout: 120_000 });
     expect(await readAllTitles()).toEqual([TAGGED, TAGGED]);
-    expect(await utilityLogHistoryActions.readVisibleHistoryText()).toContain('4 changes put back.');
+    expect(await utilityLogHistoryActions.readVisibleHistoryText()).toContain('4 changes undone. Redo them in the Edits Queue.');
     await utilityLogHistoryActions.expectNoNewActivityNotice();
     await utilityLogHistoryActions.selectEntryByAction('MusicBrainz changes undone', { timeout: 30_000 });
   });

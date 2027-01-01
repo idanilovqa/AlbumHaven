@@ -158,6 +158,34 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     await page.keyboard.press('Tab');
     await expect(linked).toBeFocused();
     await expect(linked).toHaveCSS('text-decoration-line', 'underline');
+    // Run-only diagnosis: the ring's own styles and a picture of it, and again with one style changed at a time.
+    {
+      const variants = {
+        'as-it-is': '',
+        'line-not-clipping': '.album-track-table__secondary, .album-track-table__title { overflow: visible !important; }',
+        'offset-0': '.ui-text-link--focus-underlined:focus-visible { outline-offset: 0px !important; }',
+        'inside-2px': '.ui-text-link--focus-underlined:focus-visible { outline-offset: -2px !important; outline-width: 2px !important; }',
+        'red-inside': '.ui-text-link--focus-underlined:focus-visible { outline: 1px solid red !important; outline-offset: -1px !important; }',
+        'shadow-inside': '.ui-text-link--focus-underlined:focus-visible { box-shadow: inset 0 0 0 1px red !important; }',
+      };
+      const rowBox = await row.boundingBox();
+      for (const [name, css] of Object.entries(variants)) {
+        const tag = css ? await page.addStyleTag({ content: css }) : null;
+        await page.waitForTimeout(250);
+        const facts = await linked.evaluate((button) => {
+          const box = (node) => { const r = node.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 100) / 100); };
+          const style = getComputedStyle(button);
+          return JSON.stringify({
+            focusVisible: button.matches(':focus-visible'), classes: button.className, outline: style.outline, outlineOffset: style.outlineOffset,
+            boxShadow: style.boxShadow, padding: style.padding, margin: style.margin, button: box(button),
+            line: box(button.closest('.album-track-table__secondary')), title: box(button.closest('.album-track-table__title')),
+          });
+        });
+        console.log(`[ring diagnosis] ${size} ${name}: ${facts}`);
+        await page.screenshot({ path: `test-results/playwright-artifacts/guest-pictures/ring-${size}-${name}.png`, clip: { x: rowBox.x, y: rowBox.y, width: Math.min(rowBox.width, 420), height: rowBox.height } });
+        if (tag) await tag.evaluate((node) => node.remove());
+      }
+    }
     // The whole focus ring is drawn: its top and bottom edges too, which the one-line credit would clip outside it.
     expect(atRest.top.equals(await shown.drawnEdge(linked, 'top')), 'the ring\'s top edge is drawn').toBe(false);
     expect(atRest.bottom.equals(await shown.drawnEdge(linked, 'bottom')), 'the ring\'s bottom edge is drawn').toBe(false);

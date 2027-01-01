@@ -1551,7 +1551,8 @@ test('a credit line is dimmed, its artist names and "feat." alike, and no name i
   assert.match(buttons, /\.ui-text-link:hover:not\(:disabled\) \{\s*text-decoration-line: underline;/);
   // With the keyboard's focus the underline shows inside a ring drawn on the link's own box, which the line never clips.
   assert.match(buttons, /\.ui-text-link\.ui-text-link--focus-underlined:focus-visible:not\(:disabled\) \{\s*text-decoration-line: underline;\s*outline-width: 1px;\s*outline-offset: -1px;\s*\}/);
-  assert.match(buttons, /\.ui-text-link--focus-underlined \{ text-underline-offset: \.18em; \}/);
+  // One pixel under the text: the credit line clips an underline that stands further off.
+  assert.match(buttons, /\.ui-text-link--focus-underlined \{ text-underline-offset: 1px; \}/);
 });
 
 test('line 1 holds the title and its transliteration at every width; the translation and the credit follow it', () => {

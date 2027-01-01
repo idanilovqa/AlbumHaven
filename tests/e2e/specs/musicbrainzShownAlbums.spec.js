@@ -140,6 +140,43 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     await linked.hover();
     await expect(linked).toHaveCSS('text-decoration-line', 'underline');
     await picture(`guest-under-the-pointer-${size}.png`);
+    // Run-only diagnosis: what is drawn under the name with one style changed at a time.
+    {
+      const variants = {
+        'as-it-is': '',
+        'line-not-clipping': '.album-track-table__secondary, .album-track-table__title { overflow: visible !important; }',
+        'label-not-trimmed': '.ui-text-link > .ui-button__content { text-box: normal !important; padding-block: 0 !important; }',
+        'offset-1px': '.ui-text-link { text-underline-offset: 1px !important; }',
+        'offset-0': '.ui-text-link { text-underline-offset: 0px !important; }',
+        'label-underlined-itself': '.ui-text-link:hover > .ui-button__content { text-decoration: underline 1px !important; text-underline-offset: 1px !important; }',
+        'button-inline-block': '.ui-text-link { display: inline-block !important; }',
+        'thick-red': '.ui-text-link { text-decoration-color: red !important; text-decoration-thickness: 3px !important; }',
+      };
+      const rowBox = await row.boundingBox();
+      for (const [name, css] of Object.entries(variants)) {
+        const tag = css ? await page.addStyleTag({ content: css }) : null;
+        await linked.hover();
+        await page.waitForTimeout(250);
+        const facts = await linked.evaluate((button) => {
+          const box = (node) => { const r = node.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map((v) => Math.round(v * 100) / 100); };
+          const label = button.querySelector('.ui-button__content');
+          const line = button.closest('.album-track-table__secondary');
+          const style = getComputedStyle(button);
+          const labelStyle = label ? getComputedStyle(label) : null;
+          return JSON.stringify({
+            hover: button.matches(':hover'), display: style.display, decoration: style.textDecoration, offset: style.textUnderlineOffset,
+            verticalAlign: style.verticalAlign, fontSize: style.fontSize, lineHeight: style.lineHeight, overflow: style.overflow,
+            label: label ? { display: labelStyle.display, decoration: labelStyle.textDecoration, textBox: labelStyle.textBox || labelStyle.textBoxTrim, overflow: labelStyle.overflow, box: box(label) } : null,
+            button: box(button), line: line ? box(line) : null, lineOverflow: line ? getComputedStyle(line).overflow : null,
+            lineHeightOfLine: line ? getComputedStyle(line).lineHeight : null, title: box(button.closest('.album-track-table__title')),
+          });
+        });
+        console.log(`[underline diagnosis] ${size} ${name}: ${facts}`);
+        await page.screenshot({ path: `test-results/playwright-artifacts/guest-pictures/diagnosis-${size}-${name}.png`, clip: { x: rowBox.x, y: rowBox.y, width: Math.min(rowBox.width, 420), height: rowBox.height } });
+        if (tag) await tag.evaluate((node) => node.remove());
+      }
+      await linked.hover();
+    }
     // Its tooltip is the artist's name alone.
     await expect(linked).toHaveAttribute('title', guests.linked);
     const underPointer = await shown.drawnName(linked);

@@ -192,6 +192,8 @@ const MUSICBRAINZ_CORRECTION_KINDS = Object.freeze({
   album_artist_renamed: 'Album artist: a different name', album_artist_joined: 'Album artist: featured or joined credit',
   leading_the: 'Artist: a leading "The"', placeholder: 'Placeholder filled in', sequence_title: 'Title from the track list',
   disc_split: 'Disc of a split album', bonus_disc: 'Bonus disc of the edition', original_year: 'Original release year',
+  // Another album of the library that is a later disc of this album's edition.
+  bonus_disc_of_album: 'Bonus disc joined to its album',
   // One proposal per album, decided from any of its rows.
   track_order: 'MBID: Track order differs',
   disc_missing: 'Disc number missing',
@@ -903,7 +905,7 @@ function holdEditsQueueUnreadRooms() {
 function buildEditsQueueKindTableHtml(group) {
   const room = editsQueueKindRoom(group);
   const body = editsQueueKindPages(group).length ? buildEditsQueueTableHtml(`edits-queue-${group.kind}`,
-    MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind, editsQueueOnlySelected(editsQueueShownRows(editsQueueKindRows(group))))
+    musicBrainzCorrectionKindName(group.kind), editsQueueOnlySelected(editsQueueShownRows(editsQueueKindRows(group))))
     : `<div class="utility-empty-state" data-edits-queue-kind-loading${editsQueueShowsUnreadable(group.kind) ? ' hidden' : ''}${
       room ? ` style="min-height: ${room}px"` : ''}>${EDITS_QUEUE_LOADING_TEXT}</div>`;
   return `<div data-edits-queue-kind-body="${escapeHtml(group.kind)}">${body}${buildEditsQueueUnreadableSlotHtml(group.kind)}</div>`;
@@ -1014,7 +1016,7 @@ function buildEditsQueueFlatHtml() {
 const editsQueueKindCount = (group) => `${group.albums === null ? '' : `${group.albums} ${group.kind === 'loose_track' ? 'track' : 'album'}${
   group.albums === 1 ? '' : 's'}, `}${editsQueueChangeCount(group.rows)}`;
 
-const editsQueueKindSection = (group) => ({ title: MUSICBRAINZ_CORRECTION_KINDS[group.kind] || group.kind,
+const editsQueueKindSection = (group) => ({ title: musicBrainzCorrectionKindName(group.kind),
   count: editsQueueKindCount(group), open: editsQueueKindOpen(group.kind),
   bodyHtml: buildEditsQueueKindTableHtml(group), attributes: { 'data-edits-queue-kind-group': group.kind } });
 

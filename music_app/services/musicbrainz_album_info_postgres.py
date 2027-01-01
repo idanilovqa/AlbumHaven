@@ -193,8 +193,9 @@ def _holds(state: Mapping[str, object], verified: dict[str, object]) -> bool:
 
 
 def _revision(state: Mapping[str, object]) -> str:
-    """The album, its tracks' ids and its identity, release, unlink and Discogs rows; never titles,
-    numbers, lengths or file signatures, so a library update of tags never refuses a save."""
+    """The album, its tracks' ids and what its identity, release, unlink and Discogs rows say; never titles,
+    numbers, lengths or file signatures, so a library update of tags never refuses a save, and never a row's times,
+    so a look-up that decides the same again refuses none either."""
     return hashlib.sha256(str(state.get("facts") or "").encode("utf-8")).hexdigest()[:32]
 
 
@@ -235,7 +236,8 @@ def _info(row: Mapping[str, object], suggestions: list[dict[str, object]]) -> di
     }
 
 
-# Every fact a revision covers, read by the album's keys.
+# Every fact a revision covers, read by the album's keys: what the window shows of the album, never when a row was last
+# written. A look-up that decides the same again moves only times, and refuses no save.
 def _facts_sql(release_facts: str) -> str:
     """``release_facts``: the album's release decision as text. ``identities`` is its joined identity row."""
     return f"""
@@ -243,22 +245,22 @@ def _facts_sql(release_facts: str) -> str:
       (select string_agg(tracks.id::text, ',' order by tracks.id) from library.local_tracks tracks
        where tracks.album_id = albums.id),
       case when identities.album_key is not null
-           then row(identities.artist_mbid, identities.decision_source, identities.updated_at)::text end,
+           then row(identities.artist_mbid, identities.decision_source)::text end,
       {release_facts},
-      (select row(unlinks.unlinked_at)::text from library.local_album_release_unlinks unlinks
+      (select 'unlinked' from library.local_album_release_unlinks unlinks
        where unlinks.library_id = albums.library_id and unlinks.album_key = albums.album_key),
-      (select row(discogs.discogs_release_id, discogs.updated_at)::text
+      (select row(discogs.discogs_release_id)::text
        from library.local_album_discogs_releases discogs
        where discogs.library_id = albums.library_id and discogs.album_key = albums.album_key),
-      (select row(lookups.discogs_release_id, lookups.observed_at)::text
+      (select row(lookups.discogs_release_id)::text
        from library.local_album_discogs_lookups lookups
        where lookups.library_id = albums.library_id and lookups.album_key = albums.album_key
          and lookups.state = 'found')) as facts
 """
 
 
-_RELEASE_FACTS = ("row(releases.state, releases.release_group_mbid, releases.release_mbid, releases.decision_source,"
-                  " releases.updated_at)::text")
+_RELEASE_FACTS = ("row(releases.state, releases.release_group_mbid, releases.release_mbid,"
+                  " releases.decision_source)::text")
 
 _READ_SQL = _active_library_cte(owner=True) + """
     select albums.library_id, albums.album_key, albums.title, artists.name as local_artist_name,

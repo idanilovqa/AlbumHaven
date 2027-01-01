@@ -52,6 +52,15 @@ def _new_place_seen_before_the_old_one_is_missed(library, old, new):  # noqa: F8
 WAYS = {"catch_up": _catch_up, "full_rescan": _full_rescan, "seen_late": _new_place_seen_before_the_old_one_is_missed}
 
 
+def _when_a_picture_is_read(monkeypatch, instead):
+    """Before a publication's lock, by the proof of where a choice is now or for a move: one reader for both."""
+    from music_app.services import chosen_cover_files, moved_track_files
+
+    read = chosen_cover_files.read_picture
+    for module in (chosen_cover_files, moved_track_files):
+        monkeypatch.setattr(module, "read_picture", lambda path, found: instead(str(path), lambda: read(path, found)))
+
+
 def _album(library, folder):  # noqa: F811
     return _song_row(library, str(folder / SONG))
 
@@ -64,11 +73,11 @@ def _change_metadata(library, path, expression, **values):  # noqa: F811
                 where a.id = t.album_id and f.private_path = %(song)s""", {"song": str(path), **values})
 
 
-def _choose_two(library, folder):  # noqa: F811
+def _choose_two(library, folder, names=("chosen.jpg", SECOND)):  # noqa: F811
     """The user's cover, and a second picture beside it, as an ordered Save records them."""
     (folder / SECOND).write_bytes(OTHER)
     covers = [{"selection_id": str(uuid.uuid4()), "kind": "local", "path": str(folder / name)}
-              for name in ("chosen.jpg", SECOND)]
+              for name in names]
     _change_metadata(library, folder / SONG, "a.metadata || %(chosen)s::jsonb", chosen=json.dumps(
         {"selected_covers": covers, "selected_covers_revision": 1}))
 
@@ -174,37 +183,79 @@ def test_live_a_second_picture_needs_a_proof_of_its_own(library, way, second):  
 ], ids=["catch_up", "full_rescan", "full_rescan, swapped after the read"])
 def test_live_the_picture_is_read_once_without_the_lock_and_confirmed_under_it(
         library, monkeypatch, way, swapped):  # noqa: F811
-    from music_app.services import moved_track_files
+    from music_app.services import gallery_projection_postgres, scan_cache_persistence
     from music_app.services.scan_cache_persistence import _try_inventory_publication_advisory_lock_sql
 
+    # The background replay of the choice below takes the same lock: only this publication's lock is asked about.
+    monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda *_args, **_kwargs: None)
     old = _seed(library, library.roots[0], "Owner/Old Folder")
     _chosen(library, old)
     new = _move_songs(old)
     shutil.move(old / "chosen.jpg", new / "chosen.jpg")
     shutil.rmtree(old)
-    read, reads = moved_track_files._read_picture, []
+    reads, runs, adopt = [], [], scan_cache_persistence.adopt_moved_files
 
-    def read_and_look(path):
+    def read_and_look(path, read):
         with _connect(library) as connection:
             free = all(connection.execute(_try_inventory_publication_advisory_lock_sql()).fetchone().values())
-        found = read(path)
+        found = read()
         reads.append((path, free))
         if swapped:
             Path(path).write_bytes(OTHER)
         return found
 
-    monkeypatch.setattr(moved_track_files, "_read_picture", read_and_look)
+    _when_a_picture_is_read(monkeypatch, read_and_look)
+    monkeypatch.setattr(scan_cache_persistence, "adopt_moved_files",
+                        lambda *args, **kwargs: runs.append(1) or adopt(*args, **kwargs))
     WAYS[way](library, old, new)
 
     assert reads == [(str(new / "chosen.jpg"), True)]
-    assert _album(library, new)["cover_path"] == (None if swapped else str(new / "chosen.jpg"))
+    assert len(runs) == 1, "what the proof of the choice read serves the move too: nothing is published twice"
+    _assert_followed(library, old, new, swapped)
+
+
+def _assert_followed(library, old, new, swapped):  # noqa: F811
+    """A picture swapped after its read is not taken: the choice stays as it was, or its cover is shown as absent."""
+    shown = _album(library, new)["cover_path"]
+    assert shown in (None, str(old / "chosen.jpg")) if swapped else shown == str(new / "chosen.jpg")
+
+
+@pytest.mark.parametrize("ordered", [False, True], ids=["one cover", "a selection"])
+@pytest.mark.parametrize("place", ["Art/front.jpg", "chosen.jpg"])
+def test_live_a_cover_shown_as_absent_returns_with_its_folder_and_its_size(library, place, ordered):  # noqa: F811
+    """Its songs were missed first. It is shown again by the pass that finds the songs in their new folder, not by a
+    later one. Only the move knows where a folder of pictures went that is not the songs' own."""
+    old = _seed(library, library.roots[0], "Owner/Old Folder")
+    _chosen(library, old)
+    art = old / place
+    art.parent.mkdir(exist_ok=True)
+    shutil.move(old / "chosen.jpg", art)
+    if ordered:
+        _choose_two(library, old, (place, SECOND))
+    size = {"local_cover_width": 600, "local_cover_height": 600}
+    _change_metadata(library, old / SONG, """(a.metadata || %(absent)s::jsonb)
+        - array['selected_local_cover_source_path', 'local_cover_width', 'local_cover_height']::text[]""",
+        absent=json.dumps({"absent_cover": {"path": str(art), "cover_revision": _sha(CHOSEN), **size}}))
+    with _connect(library) as connection:
+        connection.execute("update library.local_albums set cover_path = null where metadata ? 'absent_cover'")
+    new = old.with_name("New Folder")
+    shutil.move(old, new)
+
+    _catch_up(library, old, new)
+
+    after = _album(library, new)
+    assert after["cover_path"] == str(new / place)
+    if ordered:
+        assert after["metadata"]["selected_covers"][0]["path"] == str(new / place)
+    assert "absent_cover" not in after["metadata"]
+    assert {key: after["metadata"].get(key) for key in size} == size
 
 
 def test_live_songs_without_a_chosen_picture_are_published_in_one_run(library, monkeypatch):  # noqa: F811
-    from music_app.services import moved_track_files, scan_cache_persistence
+    from music_app.services import scan_cache_persistence
 
     runs, adopt = [], scan_cache_persistence.adopt_moved_files
-    monkeypatch.setattr(moved_track_files, "_read_picture", lambda path: pytest.fail("no picture decides here"))
+    _when_a_picture_is_read(monkeypatch, lambda _path, _read: pytest.fail("no picture decides here"))
     monkeypatch.setattr(scan_cache_persistence, "adopt_moved_files",
                         lambda *args, **kwargs: runs.append(1) or adopt(*args, **kwargs))
     old = _seed(library, library.roots[0], "Owner/Old Folder")
@@ -222,7 +273,7 @@ def test_live_songs_without_a_chosen_picture_are_published_in_one_run(library, m
 @pytest.mark.parametrize("swapped", [False, True], ids=["unchanged", "swapped after the read"])
 def test_live_a_full_scan_publishes_once_and_reads_one_picture_of_the_moved_album(
         library, monkeypatch, known, swapped):  # noqa: F811
-    from music_app.services import gallery_projection_postgres, moved_track_files, scan_cache_persistence
+    from music_app.services import gallery_projection_postgres, scan_cache_persistence
 
     monkeypatch.setattr(gallery_projection_postgres, "queue_journaled_relation_drain", lambda *_args, **_kwargs: None)
     old = _seed(library, library.roots[0], "Owner/Old Folder")
@@ -231,11 +282,11 @@ def test_live_a_full_scan_publishes_once_and_reads_one_picture_of_the_moved_albu
     shutil.move(old / "chosen.jpg", new / "chosen.jpg")
     shutil.rmtree(old)
     publications, reads = [], []
-    lock_sql, read = scan_cache_persistence._inventory_publication_advisory_lock_sql, moved_track_files._read_picture
+    lock_sql = scan_cache_persistence._inventory_publication_advisory_lock_sql
 
-    def read_picture(path):
+    def read_picture(path, read):
         reads.append(path)
-        found = read(path)
+        found = read()
         if swapped:
             Path(path).write_bytes(OTHER)
         return found
@@ -244,19 +295,19 @@ def test_live_a_full_scan_publishes_once_and_reads_one_picture_of_the_moved_albu
         publications.append(options.get("caller"))
         return lock_sql(**options)
 
-    monkeypatch.setattr(moved_track_files, "_read_picture", read_picture)
+    _when_a_picture_is_read(monkeypatch, read_picture)
     monkeypatch.setattr(scan_cache_persistence, "_inventory_publication_advisory_lock_sql", count_locks)
     if known == "under the lock":
-        monkeypatch.setattr(scan_cache_persistence, "pictures_of_moves", lambda *_args: {})
+        for before_the_lock in ("_prove_covers_of_snapshot", "pictures_of_moves"):
+            monkeypatch.setattr(scan_cache_persistence, before_the_lock, lambda *_args: {})
 
     _full_rescan(library, old, new)
 
     assert publications.count("snapshot_save") == 1
     assert publications.count("moved_covers") == (1 if known == "under the lock" else 0)
     assert reads == [str(new / "chosen.jpg")]
-    after = _album(library, new)
-    assert after["cover_path"] == (None if swapped else str(new / "chosen.jpg"))
-    assert after["metadata"]["cover_selection_origin"] == "user"
+    _assert_followed(library, old, new, swapped)
+    assert _album(library, new)["metadata"]["cover_selection_origin"] == "user"
 
 
 def _save_the_title(library, path):  # noqa: F811
@@ -283,11 +334,11 @@ def test_live_a_save_between_a_scans_comparison_and_its_lock_is_not_overwritten(
     scanned = [{**entry, "title": "Scanned"} for entry in _entries(library.roots[0], folder)]
     look = scan_cache_persistence.pictures_of_moves
 
-    def save_after_the_comparison(connection, rows):
+    def save_after_the_comparison(connection, rows, *known):
         assert path in {row["private_path"] for row in rows}, "the scan means to write this song"
         change(library, path)
         _save_preference(library, path, rating=4)
-        return look(connection, rows)
+        return look(connection, rows, *known)
 
     monkeypatch.setattr(scan_cache_persistence, "pictures_of_moves", save_after_the_comparison)
     with pytest.raises(scan_cache_persistence.ScanCacheInventorySuperseded):

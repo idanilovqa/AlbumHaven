@@ -450,18 +450,23 @@ def _assert_reads_do_not_grow_with_the_library(name, grown, unchanged=None):
     A save meets the old row versions and the artists the saves before it left behind, so a later save reads more in
     a library of any size. The size's own part is what a save reads beyond the same-numbered save in the library
     that got no albums: a step that comes once is held to SIZE_GROWTH_ROWS there. That it is no growth is what the
-    second bound holds: from 4,001 to 6,001 albums the reads stay flat.
+    second bound holds: from 4,001 to 6,001 albums the reads stay flat, beyond what the same two saves differ by in
+    the library that got no albums (a blank-Album save reads the index entries its earlier cycles left, at any
+    size).
 
-    With statistics only the second bound applies."""
+    With statistics only the second bound applies, on the grown library alone."""
     print(f"{name}, (statements, rows read, seconds, per table) at 2,001, 4,001 and 6,001 albums:", *grown)
     small, large, largest = grown
     assert small[0] == large[0] == largest[0], (
         f"The save's statements grew with the library: {small[0]}, {large[0]}, {largest[0]}.")
-    assert largest[1] - large[1] <= SIZE_GROWTH_ROWS, (
-        f"The save's rows read grew from 4,001 to 6,001 albums: {large} vs {largest}.")
+    if unchanged is not None:
+        print(f"{name}, the same saves with no albums added:", *unchanged)
+    left_behind = 0 if unchanged is None else unchanged[2][1] - unchanged[1][1]
+    assert largest[1] - large[1] - left_behind <= SIZE_GROWTH_ROWS, (
+        f"The save's rows read grew from 4,001 to 6,001 albums: {large} vs {largest}; "
+        f"{left_behind} more with no albums added.")
     if unchanged is None:
         return
-    print(f"{name}, the same saves with no albums added:", *unchanged)
     for number, (same, more) in enumerate(zip(unchanged, grown), start=1):
         assert more[0] == same[0], (
             f"Save {number} runs other statements in a larger library: {same[0]} vs {more[0]}.")

@@ -5,15 +5,20 @@ through the albums in small rounds, the listed ones first, and comes back at onc
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from music_app.services.cover_lookup_runtime import fetch_remote_cover_bytes, remote_cover_card_preview
+from music_app.services.cover_provider_runtime import http_get_json
 from music_app.services.cover_refresh_provider import AutomaticCoverSearchRun, search_primary_remote_cover
 from music_app.services.release_album_facts import SEARCHED_COVER_EDGE, find_covers
 from music_app.services.release_catalog import PostgresReleaseCatalog
+from music_app.services.release_cover_choice import loosely_found_cover
 from music_app.services.release_met_albums import look_up_album
+from music_app.services.release_review_estimates import estimates_client
 
+_LOGGER = logging.getLogger(__name__)
 RELEASE_COVERS_JOB_KIND = "releases.covers"
 LOOKUPS_PER_ROUND = 24
 PICTURES_PER_ROUND = 48
@@ -37,6 +42,14 @@ def store_release_covers(
         return search_primary_remote_cover(
             artist, title, None, None, user_agent, allow_apple_web_fallback=False, has_local_cover=False,
             search_run=run, minimum_cover_edge=SEARCHED_COVER_EDGE)[0]
+
+    def choose(album: Mapping[str, object]) -> tuple[str, str]:
+        try:
+            return loosely_found_cover(
+                album, read=lambda url: http_get_json(url, user_agent, service="deezer", context="loose-album-search"), client=client)
+        except Exception as error:  # Claude did not answer: asked again at the album's next lookup
+            _LOGGER.warning("A cover could not be judged: %s", type(error).__name__)
+            return "", ""
 
     def store(url: str) -> bool:
         return remote_cover_card_preview(url, config={**config, "MUSICBRAINZ_USER_AGENT": user_agent}, connect=connect)[0] is not None
@@ -71,7 +84,7 @@ def store_release_covers(
         return save
 
     def look_up(album: Mapping[str, object]) -> Callable[[], bool]:
-        lookup = look_up_album(config, album, fetch=fetch, search=search)
+        lookup = look_up_album(config, album, fetch=fetch, search=search, choose=choose)
 
         def save() -> bool:
             met.remember_lookup(album["id"], lookup)
@@ -81,6 +94,8 @@ def store_release_covers(
     work = [(store_album_picture, album) for album in catalog.pictures_to_store(PICTURES_PER_ROUND)]
     # A lookup takes far longer than a picture: known pictures come first.
     due = met.due(LOOKUPS_PER_ROUND) if len(work) < PICTURES_PER_ROUND else []
+    key = str(config.get("ALBUM_HAVEN_ANTHROPIC_API_KEY") or "").strip()
+    client = estimates_client(key) if key and any(album.get("needs_cover") for album in due) else None
     work += [(look_up, album) for album in due]
     work += [(store_shop_picture, link) for link in catalog.shop_pictures_to_store(PICTURES_PER_ROUND)]
     worked = 0

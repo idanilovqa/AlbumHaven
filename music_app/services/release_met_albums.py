@@ -11,12 +11,13 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from music_app.services.release_album_facts import SourceBusy, album_facts, find_covers, is_live_release
+from music_app.services.release_album_facts import SourceBusy, album_facts, find_covers, is_good_cover, is_live_release
 from music_app.services.release_identity import artist_identity
 
 _DUE_SQL = """
 select c.id, c.artist, c.title, c.release_mbid, c.release_group_mbid,
        (c.track_count is null or c.artist_id is null or c.details_checked_at is null) as needs_facts, c.cover_url = '' as needs_cover,
+       c.release_date as released, c.track_count as tracks, c.release_type as kind, c.cover_choices_judged,
        array(select image_url from integration.release_shop_links link
              where link.identity_key = c.identity_key and image_url <> ''
              union all
@@ -48,6 +49,7 @@ where id = %(id)s
 # An album not out yet is asked about again on the day after its release at the latest.
 _NEXT_LOOKUP_SQL = """
 update integration.release_catalog set
+  cover_choices_judged = coalesce(nullif(%(judged)s::text, ''), cover_choices_judged),
   details_checked_at = case when %(asked_facts)s and not %(busy)s then now() else details_checked_at end,
   lookup_misses = case when not %(busy)s and %(asked_cover)s and (track_count is null or cover_url = '')
                        then least(lookup_misses + 1, 5) else lookup_misses end,
@@ -69,6 +71,7 @@ class Lookup:
     asked_facts: bool = False
     asked_cover: bool = False
     busy: bool = False
+    judged: str = ""  # the albums Claude was shown for the cover (release_cover_choice)
 
 
 def look_up_facts(config: Mapping[str, object], album: Mapping[str, object]) -> Lookup:
@@ -82,8 +85,9 @@ def look_up_facts(config: Mapping[str, object], album: Mapping[str, object]) -> 
 def look_up_album(
     config: Mapping[str, object], album: Mapping[str, object], *, fetch: Callable[[str], bytes | None],
     search: Callable[[str, str], object | None],
+    choose: Callable[[Mapping[str, object]], tuple[str, str]] = lambda _album: ("", ""),
 ) -> Lookup:
-    """What the album still lacks, and nothing it has."""
+    """What the album still lacks, and nothing it has. `choose` is asked last, for a cover under a doubtful name."""
     found = look_up_facts(config, album) if album["needs_facts"] else Lookup()
     group = (found.facts or {}).get("release_group_mbid") or album["release_group_mbid"]
     if not album["needs_cover"] or (found.busy and not group):
@@ -91,7 +95,10 @@ def look_up_album(
     covers = find_covers(
         str(album["artist"]), str(album["title"]), release_group_mbid=group, pictures=album["pictures"],
         fetch=fetch, search=search)
-    return Lookup(found.facts, tuple(covers), found.asked_facts, True, found.busy)
+    url, judged = ("", "") if covers else choose(album)
+    if url and is_good_cover(fetch(url)):
+        covers = [{"url": url, "thumbnail_url": "", "source": "search"}]
+    return Lookup(found.facts, tuple(covers), found.asked_facts, True, found.busy, judged)
 
 
 class PostgresMetAlbums:
@@ -134,7 +141,8 @@ class PostgresMetAlbums:
                 _save_facts(connection, release_id, facts)
             _save_covers(connection, release_id, lookup.covers)
             connection.execute(_NEXT_LOOKUP_SQL, {
-                "id": release_id, "busy": lookup.busy, "asked_facts": lookup.asked_facts, "asked_cover": lookup.asked_cover})
+                "id": release_id, "busy": lookup.busy, "asked_facts": lookup.asked_facts, "asked_cover": lookup.asked_cover,
+                "judged": lookup.judged})
         return release_id
 
 

@@ -75,3 +75,17 @@ def test_nothing_is_searched_for_by_name_while_musicbrainz_does_not_answer(monke
     monkeypatch.setattr(release_album_facts.musicbrainz_http, "get_json", lambda *_a, **_k: (None, {"status": "http_503"}))
     found, fetched, searched = _look_up({})
     assert found.busy and not found.asked_cover and fetched == searched == []
+
+
+def test_a_doubtful_name_is_asked_about_last_and_only_a_good_picture_is_taken(asked):
+    site, loose, chosen = "https://site.example/cover.jpg", "https://loose.example/1.jpg", []
+
+    def look_up(pictures, good):
+        return look_up_album({}, {**ALBUM, "needs_facts": False, "pictures": pictures}, fetch=lambda url: _picture() if url in good else None,
+                             search=lambda *_names: None, choose=lambda album: (chosen.append(album["title"]), (loose, "7,8"))[1])
+
+    assert [cover["url"] for cover in look_up([site], {site, loose}).covers] == [site] and chosen == []
+    found = look_up([], {loose})
+    assert [cover["url"] for cover in found.covers] == [loose] and found.judged == "7,8" and chosen == ["Low Water"]
+    found = look_up([], set())
+    assert found.covers == () and found.judged == "7,8"

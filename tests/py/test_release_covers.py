@@ -25,7 +25,7 @@ def _run(catalog, *, answers, other="", lookup=Lookup(asked_facts=True)):
     """One round where only the addresses in `answers` give a picture and the regular search finds `other`."""
     names = {"remote_cover_card_preview": lambda url, **_kwargs: (b"picture" if url in answers else None, "image/jpeg"),
              "find_covers": lambda artist, title, *, fetch, search: [{"url": other}] if other else [],
-             "look_up_album": lambda _config, _album, *, fetch, search: lookup}
+             "look_up_album": lambda _config, _album, *, fetch, search, choose: lookup}
     kept = {name: getattr(release_covers, name) for name in names}
     for name, value in names.items():
         setattr(release_covers, name, value)

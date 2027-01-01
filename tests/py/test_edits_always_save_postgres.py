@@ -948,6 +948,12 @@ def _counting_adapter(fixture, *, besides=None):
                             "local_album_featured_artists"]},
             ).fetchone()["n"]
 
+        def _album_song_reads(self):
+            row = self._connection.execute(
+                """select pg_stat_get_xact_numscans(oid) as scans, pg_stat_get_xact_tuples_returned(oid) as entries
+                   from pg_class where oid = 'library.local_tracks_album_id_idx'::regclass""").fetchone()
+            return int(row["scans"] or 0), int(row["entries"] or 0)
+
         def execute(self, sql, *args, **kwargs):
             statement = " ".join(str(sql).split())
             counted.append(statement[:80])
@@ -957,8 +963,13 @@ def _counting_adapter(fixture, *, besides=None):
             if besides and _app_caller().endswith(MAIN_STATEMENTS):
                 self._connection.execute(*besides(fixture)).fetchall()
             before = self._inventory_rows_read()
+            songs_before = self._album_song_reads()
             cursor = self._connection.execute(sql, *args, **kwargs)
             read = self._inventory_rows_read() - before
+            songs = [now - then for now, then in zip(self._album_song_reads(), songs_before)]
+            if songs[0]:
+                print(f"DIAGNOSIS album songs index: {songs[0]} scans, {songs[1]} entries: "
+                      f"{_app_caller()} | {statement[:160]}")
             if read >= 20:
                 counted.heavy.append((int(read), f"{_app_caller()} | {statement[:200]}"))
             return cursor

@@ -77884,6 +77884,51 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsOpensAtTop.spec.js",
+    "case": "after an album scrolled down was closed, an album whose songs are already known opens at its first song",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-opens-at-its-first-song"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsOpensAtTop.spec.js",
+    "case": "after an album scrolled down was closed, an album that first shows its loading view opens at its first song",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-opens-at-its-first-song"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsOpensAtTop.spec.js",
+    "case": "the open album keeps the place its songs were scrolled to when its details answer",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-redraw-keeps-its-place"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/albumDetailsHeaderRedraw.spec.js",
     "case": "an unchanged header with genres keeps Close and an open genre list when the details answer",
     "profile": null,

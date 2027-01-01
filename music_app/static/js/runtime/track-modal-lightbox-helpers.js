@@ -244,9 +244,18 @@ function scheduleTrackModalCleanupAfterPaint(generation, coverLoadSuspensionToke
   scheduleBrowserAnimationFrame(() => scheduleBrowserAnimationFrame(cleanup));
 }
 
+// An opening starts at the top of its songs and covers. Chrome keeps the place of a scroller that is not drawn, and
+// only a drawn one can be moved: call this once the window shows. A redraw of the open window keeps its place.
+function startTrackModalAtTop(els) {
+  for (const scroller of [els.list, els.cover, els.overlay.querySelector?.('.track-modal-dialog')]) {
+    if (scroller) scroller.scrollTop = 0;
+  }
+}
+
 function openTrackModalShell(album, releaseSet = getAlbumReleaseSet(album)) {
   const els = getTrackModalElements();
   if (!els.overlay || !album) return;
+  const opens = els.overlay.hidden;
   state.modalReleases = Array.isArray(releaseSet?.releases) && releaseSet.releases.length
     ? releaseSet.releases
     : [album];
@@ -257,6 +266,7 @@ function openTrackModalShell(album, releaseSet = getAlbumReleaseSet(album)) {
   renderTrackModalLoadingState(album);
   if (typeof renderTrackModalTabs === 'function') renderTrackModalTabs(els);
   els.overlay.hidden = false;
+  if (opens) startTrackModalAtTop(els);
   document.body.classList.add('modal-open');
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(album);
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(album);
@@ -1421,6 +1431,7 @@ function openTrackModal(album, options = {}) {
   markAlbumOpenPhase('rendered');
   rememberShownTrackModalAlbumDetails(detailsAlbum);
   els.overlay.hidden = false;
+  if (opensFromGallery) startTrackModalAtTop(els);
   document.body.classList.add('modal-open');
   if (typeof presentMobileAlbumPage === 'function') presentMobileAlbumPage(albumWithPlaybackContext);
   if (typeof syncMobileAlbumComposition === 'function') syncMobileAlbumComposition(albumWithPlaybackContext);

@@ -33,7 +33,9 @@ test('FTC-MBID-084 the header and the heading over an artist\'s cards read the n
       });
       await stepLogger.step('A search by the tag\'s name finds the albums, under the shown name', async () => {
         await searchToolbarActions.search(tagArtist, { submitWithEnter: true });
-        await searchToolbarActions.waitForQuery(tagArtist);
+        // The search toolbar's own settled check expects every heading to read its tag's name, so the address is
+        // awaited here and the cards below.
+        await expect.poll(() => new URL(page.url()).searchParams.get('q'), { timeout: 30000 }).toBe(tagArtist);
         await expectCardsNamed();
         await expect(names.header, 'the header does not read the tag\'s name').not.toHaveText(tagArtist);
         await expect(names.headingsNamed(tagArtist), 'no heading reads the tag\'s name').toHaveCount(0);
@@ -42,7 +44,7 @@ test('FTC-MBID-084 the header and the heading over an artist\'s cards read the n
       });
       await stepLogger.step('A search by the shown name finds them too', async () => {
         await searchToolbarActions.search(credited, { submitWithEnter: true });
-        await searchToolbarActions.waitForQuery(credited);
+        await expect.poll(() => new URL(page.url()).searchParams.get('q'), { timeout: 30000 }).toBe(credited);
         await expectCardsNamed();
       });
     } finally {

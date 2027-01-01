@@ -167,9 +167,9 @@ async function showQueue(page, { sections = ['review', 'applied'], unsaved = fal
     // An Edit Tags save the server never answered, held on this device; Undo discards it.
     window.discardedSaves = [];
     let saves = withUnsaved ? [{ id: 'save-1', state: 'waiting', album: { key: 'orchard sessions', name: 'Orchard Sessions',
-      album_artist: 'Glass Orchard', tracks: [{ path: 'X:/fixture/01.flac', disc_number: 1, track_number: 1, title: 'morning wren', artist: 'Glass Orchard' }] },
+      album_artist: 'Glass Orchard', tracks: [{ path: 'fixture/01.flac', disc_number: 1, track_number: 1, title: 'morning wren', artist: 'Glass Orchard' }] },
     // The artist was changed and changed back: the save still names it, with the value it had.
-    updates: { 'X:/fixture/01.flac': { title: 'Morning Wren', genre: 'Chamber Folk', artist: 'Glass Orchard' } } }] : [];
+    updates: { 'fixture/01.flac': { title: 'Morning Wren', genre: 'Chamber Folk', artist: 'Glass Orchard' } } }] : [];
     const listeners = [];
     window.AlbumHavenPendingTagEdits = { unsaved: () => saves, resend() {},
       subscribe: (listener) => { listeners.push(listener); return () => {}; },
@@ -2917,7 +2917,10 @@ async function showHeldQueue(page, view) {
   await mount(page);
   await showQueue(page);
   await page.evaluate(() => {
-    Object.values(editsQueue.pages).forEach((queued) => queued.rows.forEach((row) => { row.mode = row.section === 'applied' ? 'auto' : 'review'; }));
+    // As a read brings them: new rows, never a row changed where it stands (a list is drawn again for new rows only).
+    Object.values(editsQueue.pages).forEach((queued) => {
+      queued.rows = queued.rows.map((row) => ({ ...row, mode: row.section === 'applied' ? 'auto' : 'review' }));
+    });
     renderUtilityEditsQueue();
     window.toasts = [];
     window.showToast = (message) => window.toasts.push(message);

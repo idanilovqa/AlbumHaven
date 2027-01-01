@@ -5885,8 +5885,13 @@ if (typeof document !== 'undefined' && document.addEventListener) {
 
 
 
+
+
+
+const HOVER_LABEL_HOLD_MS = 500;
 let hoverLabelElement = null;
 let hoverLabelAnchor = null;
+let hoverLabelHold = null;
 
 function hoverLabelClipped(anchor) {
   return anchor.hasAttribute('data-text-shortened') || anchor.scrollWidth > anchor.clientWidth + 1 || anchor.scrollHeight > anchor.clientHeight + 1;
@@ -5910,7 +5915,13 @@ function placeHoverLabel(anchor) {
 function showHoverLabel(event) {
   if (event.type === 'pointerover' && event.pointerType !== 'mouse') return;
   const anchor = event.target?.closest?.('[data-hover-label]') || null;
+
+  if (event.type === 'focusin' && anchor?.hasAttribute('data-hover-label-hold') && !anchor.matches(':focus-visible')) return;
   if (anchor === hoverLabelAnchor) return;
+  revealHoverLabel(anchor);
+}
+
+function revealHoverLabel(anchor) {
   hideHoverLabel();
   if (!anchor || !hoverLabelClipped(anchor)) return;
   const text = (anchor.getAttribute('data-hover-label') || anchor.textContent || '').replace(/\s+/g, ' ').trim();
@@ -5928,7 +5939,61 @@ function showHoverLabel(event) {
   hoverLabelAnchor = anchor;
 }
 
+function endHoverLabelHold() {
+  if (!hoverLabelHold) return;
+  clearTimeout(hoverLabelHold.timer);
+  document.removeEventListener('contextmenu', answerHoverLabelHold, true);
+  document.removeEventListener('click', answerHoverLabelHold, true);
+  hoverLabelHold = null;
+}
+
+function showHeldHoverLabel(hold) {
+  if (hoverLabelHold !== hold || hold.shown) return;
+  hold.shown = true;
+  revealHoverLabel(hold.anchor);
+}
+
+
+
+function answerHoverLabelHold(event) {
+  const hold = hoverLabelHold;
+  if (!hold) return;
+  if (event.type === 'contextmenu') {
+    if (!hold.anchor.contains(event.target)) return;
+    event.preventDefault();
+    showHeldHoverLabel(hold);
+    return;
+  }
+  endHoverLabelHold();
+  if (!hold.shown) return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+function pressHoverLabel(event) {
+  endHoverLabelHold();
+  hideHoverLabel();
+  if (!['touch', 'pen'].includes(event.pointerType)) return;
+  const anchor = event.target?.closest?.('[data-hover-label][data-hover-label-hold]');
+  if (!anchor || !hoverLabelClipped(anchor)) return;
+  const hold = { anchor, shown: false, timer: 0 };
+  hold.timer = setTimeout(() => showHeldHoverLabel(hold), HOVER_LABEL_HOLD_MS);
+  hoverLabelHold = hold;
+  document.addEventListener('contextmenu', answerHoverLabelHold, true);
+  document.addEventListener('click', answerHoverLabelHold, true);
+}
+
+function scrollHoverLabel() {
+  endHoverLabelHold();
+  hideHoverLabel();
+}
+
 function leaveHoverLabel(event) {
+  if (event.type === 'pointerout' && ['touch', 'pen'].includes(event.pointerType)) {
+
+    if (hoverLabelHold && !hoverLabelHold.shown && !hoverLabelHold.anchor.contains(event.relatedTarget)) endHoverLabelHold();
+    return;
+  }
   if (hoverLabelAnchor && !hoverLabelAnchor.contains(event.relatedTarget)) hideHoverLabel();
 }
 
@@ -5937,8 +6002,8 @@ if (typeof document !== 'undefined' && document.addEventListener) {
   document.addEventListener('focusin', showHoverLabel);
   document.addEventListener('pointerout', leaveHoverLabel);
   document.addEventListener('focusout', leaveHoverLabel);
-  document.addEventListener('pointerdown', hideHoverLabel);
-  document.addEventListener('scroll', hideHoverLabel, { capture: true, passive: true });
+  document.addEventListener('pointerdown', pressHoverLabel);
+  document.addEventListener('scroll', scrollHoverLabel, { capture: true, passive: true });
 }
 
 // END js/runtime/hover-label.js
@@ -7489,8 +7554,12 @@ function galleryGroupCardArtistNameList(group = {}) {
       .filter((album) => String(album?.album_artist_mbid || '').trim() === mbid)
       .map((album) => String(album?.display_artist || album?.album_artist || '').trim()).filter(Boolean))];
   } else {
-    const shown = new Set(albums.map((album) => String(album?.display_artist || '').trim()));
-    names = shown.size === 1 && !shown.has('') ? [...shown] : [];
+
+
+    const own = String(group?.artist || '').trim();
+    const shown = new Set(albums.map((album) => (
+      String(album?.album_artist || '').trim() === own ? String(album?.display_artist || '').trim() : '')));
+    names = own && shown.size === 1 && !shown.has('') ? [...shown] : [];
   }
   galleryGroupCardArtistNamesCache.set(albums, { mbid, names });
   return names;
@@ -67804,6 +67873,8 @@ function renderTrackModalTabs(els) {
     return;
   }
   els.tabs.hidden = false;
+
+  if (typeof hideHoverLabel === 'function') hideHoverLabel();
   const restoreTabFocus = els.tabs.contains?.(document.activeElement);
   els.tabs.innerHTML = buildInPageTabsHtml({
     id: 'album-edition-tabs',
@@ -67818,17 +67889,14 @@ function renderTrackModalTabs(els) {
     button.dataset.trackTabIndex = String(index);
 
     if (index > 0 && releases[index]?.key) button.dataset.versionContextKey = releases[index].key;
+
+
+    button.setAttribute('data-hover-label', '');
+    if (!button.dataset.versionContextKey) button.setAttribute('data-hover-label-hold', '');
   });
   mountInPageTabs(tablist);
   const selected = tablist?.querySelector('[aria-selected="true"]');
-  if (releases.length === 1) {
-
-
-    selected?.addEventListener?.('pointerenter', () => {
-      if (selected.scrollWidth > selected.clientWidth) selected.title = selected.textContent;
-      else selected.removeAttribute('title');
-    });
-  } else if (selected && tablist.scrollWidth > tablist.clientWidth) {
+  if (releases.length > 1 && selected && tablist.scrollWidth > tablist.clientWidth) {
 
 
     const [tab, row] = [selected.getBoundingClientRect(), tablist.getBoundingClientRect()];

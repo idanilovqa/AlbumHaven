@@ -2693,19 +2693,50 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
   // album or artist: decided for one song, it is decided for all of them.
   const moved = (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
     || (action === 'redo' && (decided < rows.length || place === null));
-  if (moved || editsQueueRegroups(rows, ids)) {
-    await readEditsQueueAgain();
-    return;
-  }
-  await changeEditsQueueRows((row) => {
-    if (!ids.has(row.id)) return [row];
+  // A decided row keeps its place with its new state and button, also where the filter no longer lists that state:
+  // the filter takes it with the next read of the queue. A redone change that needed approval waits again; one
+  // undone before it stood under the waiting ones moves there.
+  const decidedRow = (row) => {
     const next = action === 'redo' ? editsQueueRedoneState(row)
       : { approve: 'approved', unapprove: 'pending', undo: 'undone' }[action];
-    // A decided row keeps its place with its new state and button, also where the filter no longer lists that state:
-    // the filter takes it with the next read of the queue. A redone change that needed approval waits again; one
-    // undone before it stood under the waiting ones moves there.
-    return [{ ...row, state: next, ...(action === 'redo' && next !== 'applied' ? { section: 'review' } : {}) }];
-  }, release, place);
+    return { ...row, state: next, ...(action === 'redo' && next !== 'applied' ? { section: 'review' } : {}) };
+  };
+  const regroups = !moved && editsQueueRegroups(rows, ids);
+  if (moved || regroups) {
+    // Its album's changes join or part, so the queue is read again. Under a filter that read lists the decided rows
+    // only while it still takes their state: they are put back where they stood.
+    const places = regroups && editsQueueFilterOn() ? editsQueueDecidedPlaces(ids, decidedRow) : [];
+    await readEditsQueueAgain();
+    putEditsQueueRowsBack(places);
+    return;
+  }
+  await changeEditsQueueRows((row) => (ids.has(row.id) ? [decidedRow(row)] : [row]), release, place);
+}
+
+// Where each decided row stands, as it is once decided: its page, and the row listed before it there.
+function editsQueueDecidedPlaces(ids, decided) {
+  return Object.entries(editsQueue.pages).flatMap(([key, page]) => (page.rows || []).flatMap((row, at) => (
+    ids.has(row.id) ? [{ key, row: decided(row), after: page.rows[at - 1]?.id ?? null }] : [])));
+}
+
+// After the queue was read again: each of those rows the read no longer lists stands in its page again, behind the row
+// it followed (first, where that one is gone), until the next read of the queue. Its kind is listed again for it.
+function putEditsQueueRowsBack(places) {
+  const listed = new Set(Object.values(editsQueue.pages).flatMap((page) => (page.rows || []).map((row) => row.id)));
+  const back = places.filter(({ row }) => !listed.has(row.id));
+  back.forEach(({ key, row, after }) => {
+    if (!editsQueue.pages[key]) {
+      if (key === EDITS_QUEUE_FLAT_PAGE) return;
+      editsQueue.sections[row.section] = [...(editsQueue.sections[row.section] || []), { kind: row.kind, albums: 0, rows: 0 }];
+      editsQueue.pages[key] = { rows: [], nextAfter: null };
+    }
+    const page = editsQueue.pages[key];
+    const at = page.rows.findIndex((other) => other.id === after) + 1;
+    page.rows = [...page.rows.slice(0, at), row, ...page.rows.slice(at)];
+  });
+  if (!back.length) return;
+  mergeEditsQueueKinds();
+  renderUtilityEditsQueue();
 }
 
 // A redone change as the server stores it: an automatic one is applied again, one that needed approval is approved, and

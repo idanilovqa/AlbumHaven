@@ -1696,8 +1696,6 @@
     },
     "js/runtime/edits-queue-filter.js": {
       "requires": [
-        "js/button-component.js",
-        "js/runtime/alert-components.js",
         "js/runtime/core-state-and-helpers.js",
         "js/runtime/markup-format-helpers.js",
         "js/runtime/musicbrainz-corrections.js",

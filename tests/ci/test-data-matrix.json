@@ -78081,7 +78081,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/metadataPillList.spec.js",
-    "case": "a card's counted genre lists every genre on hover, focus and a press, inside the card and moving nothing",
+    "case": "a card's counted genre lists every genre under its label, over the next row, covering none of its own details and moving nothing",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",
@@ -78089,6 +78089,66 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "genre-pills-card-list-opens"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a card's genre list follows its label when the page scrolls, and opens above it only where there is no room below",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-card-list-follows-label"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "a card on the last row above the player opens its genre list clear of the player",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-card-list-clear-of-player"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "near the window's right edge a card's genre list opens leftwards and stays inside the window",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-card-list-inside-window"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/metadataPillList.spec.js",
+    "case": "in a browser without the top layer a card's genre list still opens, above its label and inside the card",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "genre-pills-card-list-without-top-layer"
     ],
     "ownerApproval": "approved"
   },

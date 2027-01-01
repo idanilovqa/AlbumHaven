@@ -137,6 +137,23 @@ test('FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown 
   const { scenes, shortCount, unknown } = MUSICBRAINZ_INFO_EDITS;
   const unlinked = { headings: ['Add MusicBrainz release'], alerts: [NO_RELEASE], reference: '', saveEnabled: false };
   await openArtist({ galleryActions, searchToolbarActions }, band.name);
+  // The chosen album goes first: the unlink below starts a look-up, and a look-up that touches an album while its
+  // window is open refuses that window's save. The steps after it expect exactly that refusal.
+  await stepLogger.step('A saved release is taken away by saving an empty field, and the album asks for one again', async () => {
+    await musicBrainzInfoActions.open(scenes.chosen, ADD);
+    await musicBrainzInfoActions.paste(pasted.release, title(pasted));
+    await musicBrainzInfoActions.saveAndWait();
+    await openArtist({ galleryActions, searchToolbarActions }, pasted.artist.name);
+    await musicBrainzInfoActions.open(scenes.chosen, EDIT);
+    expect((await musicBrainzInfoActions.read()).reference).toBe(pasted.release);
+    await musicBrainzInfoActions.unlinkByEmptyField(UNLINKS);
+    // Unlinked, it is its own band's album again, and its menu asks for an ID.
+    await openArtist({ galleryActions, searchToolbarActions }, band.name);
+    await musicBrainzInfoActions.open(scenes.chosen, ADD);
+    expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining(unlinked));
+    await musicBrainzInfoActions.closeDialog();
+  });
+
   const shortAlbum = await musicBrainzInfoActions.openNamingAlbum(scenes.short, ADD);
 
   await stepLogger.step('A page of another kind and an ID MusicBrainz does not know are refused, each with its reason', async () => {
@@ -160,21 +177,6 @@ test('FTC-MBID-019 MusicBrainz Info refuses another kind of page and an unknown 
     await musicBrainzInfoActions.expectSaveRefused(CHANGED);
     await musicBrainzInfoActions.closeDialog();
     await musicBrainzInfoActions.open(scenes.short, ADD);
-    expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining(unlinked));
-    await musicBrainzInfoActions.closeDialog();
-  });
-
-  await stepLogger.step('A saved release is taken away by saving an empty field, and the album asks for one again', async () => {
-    await musicBrainzInfoActions.open(scenes.chosen, ADD);
-    await musicBrainzInfoActions.paste(pasted.release, title(pasted));
-    await musicBrainzInfoActions.saveAndWait();
-    await openArtist({ galleryActions, searchToolbarActions }, pasted.artist.name);
-    await musicBrainzInfoActions.open(scenes.chosen, EDIT);
-    expect((await musicBrainzInfoActions.read()).reference).toBe(pasted.release);
-    await musicBrainzInfoActions.unlinkByEmptyField(UNLINKS);
-    // Unlinked, it is its own band's album again, and its menu asks for an ID.
-    await openArtist({ galleryActions, searchToolbarActions }, band.name);
-    await musicBrainzInfoActions.open(scenes.chosen, ADD);
     expect(await musicBrainzInfoActions.read()).toEqual(expect.objectContaining(unlinked));
     await musicBrainzInfoActions.closeDialog();
   });

@@ -237,7 +237,9 @@ def test_musicbrainz_corrections_writer_contract_writes_one_album_alike_at_produ
 
     measure_scale_pair(run=run, **_registered(WRITER))
     small, large = (_counters(counts) for counts in measured)
-    assert small == large, "an album's write grew with the library"
+    # With the threads each counted operation ran on: a difference names where it came from.
+    threads = [getattr(counts, "by_thread", {}) for counts in measured]
+    assert small == large, f"an album's write grew with the library; by thread, small then large: {threads}"
 
 
 @pytest.mark.parametrize("albums_to_write", [1, 4, 16])

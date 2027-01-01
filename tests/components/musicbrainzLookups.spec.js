@@ -130,13 +130,16 @@ test('the album menu holds MusicBrainz Info from its first frame, asks nothing a
 
 // MusicBrainz Info in the shared form dialog: wide only to list candidate release groups, never scrolling sideways.
 // ``candidates``: the album has no release stored and the window lists three candidates with long titles.
+// ``mounted``: the page already holds the dialog and its scripts, and its last window is closed.
 const LONG = 'The Unfinished Correspondence of Evening Lanterns and Other Harbour Songs (Deluxe Anniversary Edition)';
-async function openInfoWindow(page, width, options = null, candidates = false) {
+async function openInfoWindow(page, width, options = null, candidates = false, mounted = false) {
   const modal = read('music_app/templates/partials/app-form-modal.html').replace(/{%[^]*?%}|{{[^]*?}}/g, '');
-  await mount(page, modal, { width, height: 844 });
-  await page.addStyleTag({ path: path.join(root, 'music_app/static/css/dialog-component.css') });
-  for (const file of ['runtime/browser-dialog-helpers.js', 'runtime/musicbrainz-album-info.js']) {
-    await page.addScriptTag({ path: path.join(root, 'music_app/static/js', file) });
+  if (!mounted) {
+    await mount(page, modal, { width, height: 844 });
+    await page.addStyleTag({ path: path.join(root, 'music_app/static/css/dialog-component.css') });
+    for (const file of ['runtime/browser-dialog-helpers.js', 'runtime/musicbrainz-album-info.js']) {
+      await page.addScriptTag({ path: path.join(root, 'music_app/static/js', file) });
+    }
   }
   await page.evaluate(({ long, plain, candidates }) => {
     if (plain) { void showAppFormDialog(plain); return; }
@@ -184,8 +187,10 @@ for (const width of [1440, 390]) {
     await expect(page.locator('#app-form-submit')).toBeVisible();
     await expect(page.locator('#app-form-cancel')).toBeVisible();
     if (width !== 1440) return;
-    // With a release stored it lists no candidates: the dialog's own width, long names and all.
-    const stored = await openInfoWindow(page, width);
+    // Closed and opened again with a release stored, it lists no candidates: the dialog's own width, long names and all.
+    await page.locator('#app-form-cancel').click();
+    await expect(dialog).toBeHidden();
+    const stored = await openInfoWindow(page, width, null, false, true);
     expect((await stored.boundingBox()).width).toBe(440);
     expect(await sideways(page)).toEqual([]);
   });

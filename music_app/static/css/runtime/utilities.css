@@ -2322,8 +2322,7 @@ details:not([open]) > .utility-section-toggle > .utility-section-chevron {
 #utility-modal.is-mobile-page .edits-queue-controls:has([data-edits-queue-clear-selection], [data-edits-queue-filter-toggle][data-indicator="dot"]) [data-edits-queue-clear-applied] { display: none; }
 #utility-modal.is-mobile-page .edits-queue-controls > [role="group"] { order: 1; margin-left: auto; }
 #utility-modal.is-mobile-page .edits-queue-output { order: 4; flex: 1 0 100%; justify-content: space-between; gap: 8px; }
-#utility-modal.is-mobile-page .edits-queue-output > :is([data-edits-queue-write-slot], [data-edits-queue-to-be-written]) { order: -1; }
-#utility-modal.is-mobile-page .edits-queue-output > [data-edits-queue-to-be-written] { margin-right: auto; }
+#utility-modal.is-mobile-page .edits-queue-output > [data-edits-queue-write-slot] { order: -1; }
 #utility-modal.is-mobile-page .edits-queue-auto-submit > * { flex-direction: row-reverse; }
 /* A kind's rows: actions side by side, also beside a phone's one-cell row; the field muted. A phone's first line ends
    with the change's source. */

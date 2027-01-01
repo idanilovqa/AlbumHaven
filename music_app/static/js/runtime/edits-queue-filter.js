@@ -212,27 +212,6 @@ function buildEditsQueueFilteredHtml() {
       attributes: { 'data-edits-queue-filter-clear': '1' } }) })}</div>`;
 }
 
-// Beside Write to files: the queue shows only what it would write, and all of it again.
-function buildEditsQueueToBeWrittenHtml() {
-  const on = editsQueueShowsToBeWritten();
-  const label = on ? 'Show all changes' : 'Show only the changes to be written';
-  return ButtonComponent.renderActionButton({ ariaLabel: label, title: label, icon: on ? 'close' : 'filter', size: 'small', presentation: 'bare',
-    disabled: !editsQueue.statesReady, attributes: { 'data-edits-queue-to-be-written': '1' } });
-}
-
-// Kept as one node, as the search box is: a draw of the queue puts it back, and only another state of it is built.
-const editsQueueToBeWritten = { html: '', node: null };
-
-function updateEditsQueueToBeWritten() {
-  const html = buildEditsQueueToBeWrittenHtml();
-  if (html !== editsQueueToBeWritten.html) {
-    const node = editsQueueElement(html);
-    editsQueueToBeWritten.node?.replaceWith(node);
-    Object.assign(editsQueueToBeWritten, { html, node });
-  }
-  return editsQueueToBeWritten.node;
-}
-
 function handleEditsQueueFilterKeydown(event) {
   const { button, menu } = editsQueueFilterParts();
   if (state.utility.activeTab !== 'edits-queue' || !menu || !(button.contains(event.target) || menu.contains(event.target))) return false;
@@ -254,7 +233,4 @@ const EDITS_QUEUE_FILTER_ACTIONS = [
   ['[data-edits-queue-filter-state]', (node) => { if (!node.disabled) void pickEditsQueueFilter('states', node.getAttribute('data-edits-queue-filter-state')); }],
   ['[data-edits-queue-filter-kind]', (node) => { void pickEditsQueueFilter('kinds', node.getAttribute('data-edits-queue-filter-kind')); }],
   ['[data-edits-queue-filter-clear]', () => { void clearEditsQueueFilter(); }],
-  ['[data-edits-queue-to-be-written]', (node) => {
-    if (!node.disabled) void setEditsQueueFilter(editsQueueShowsToBeWritten() ? {} : { states: ['to_write'] });
-  }],
 ];

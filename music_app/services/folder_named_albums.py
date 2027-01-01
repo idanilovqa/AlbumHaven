@@ -134,6 +134,11 @@ def _folder_names(folder: str) -> tuple[str, str, bool, int | None, int | None]:
     return title, artist, named, int(disc.group(1)) if disc else None, year
 
 
+def folder_artist(folder: str) -> str:
+    """The artist the folders around an album's folder name, "" for none."""
+    return _path_artist(folder)
+
+
 def _path_artist(folder: str) -> str:
     """The nearest folder around the album's that can be an artist, "" for none. The one right around a numbered work is
     its cycle, and the artist only where nothing further out is."""

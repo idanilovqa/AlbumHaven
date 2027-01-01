@@ -970,3 +970,15 @@ test('a listed entry that is gone shows its name, old folder and original proble
   // An album entry has no folder of its own in the list: the line is left out.
   assert.doesNotMatch(context.buildProblematicGoneDetail({ key: 'a', name: 'Album', problem_reasons: [] }), /Path|alert-label/);
 });
+
+test('a Loose Tracks entry without an artist shows the one its folder supposes, marked as supposed', () => {
+  const { context } = loadContext();
+  context.getProblematicAlbumDisplayValue = (album) => album.album_artist || '';
+  const artist = (album) => context.problematicDetailArtist(album, true);
+
+  assert.equal(artist({ album_artist: 'Unknown Artist', loose_track_supposed_artist: 'Harbour Lanterns' }), 'Harbour Lanterns (supposed)');
+  assert.equal(artist({ album_artist: 'Tagged Artist', loose_track_artist: 'Tagged Artist', loose_track_supposed_artist: 'Harbour Lanterns' }),
+    'Tagged Artist', 'a tag of the file\'s own comes first');
+  assert.equal(artist({ album_artist: 'Unknown Artist' }), 'Unknown Artist');
+  assert.equal(artist({}), 'Unknown Artist');
+});

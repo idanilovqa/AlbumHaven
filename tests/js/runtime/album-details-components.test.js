@@ -956,6 +956,21 @@ test('the server-rendered Gallery Bar gains the romanized slot right after the n
   assert.match(chrome, /const romanized = galleryContextRomanizedElement\(bar\);/);
 });
 
+for (const mobile of [false, true]) {
+  test(`Album Details has no way into Contribute ${mobile ? 'on a phone' : 'on a PC'}, also for a user who may contribute`, () => {
+    const context = loadComponents();
+    const placed = [];
+    context.document = { querySelectorAll: () => [] };
+    context.buildContributionButtonHtml = () => '<button data-contribute="album_key">Add to or fix in MusicBrainz</button>';
+    const place = { insertAdjacentHTML: (_where, html) => placed.push(html) };
+    context.syncAlbumDetailsSeries({ key: 'k', musicbrainz_series: [{ mbid: '520f6fcd-251d-46cd-83a9-0bc725d42333', name: 'Harbour Lists' }] },
+      { cover: place, list: place, mobile });
+    assert.equal(placed.length, 1);
+    assert.match(placed[0], /Harbour Lists/);
+    assert.doesNotMatch(placed[0], /data-contribute|MusicBrainz/);
+  });
+}
+
 // Regression: on a phone the Series block sat under the cover. Album details render
 // before the album page is presented (is-mobile-page), so placement decided at render time saw
 // a desktop modal. Placement now follows the mobile composition, which runs after presentation

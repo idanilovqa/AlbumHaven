@@ -78130,6 +78130,36 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/seriesView.spec.js",
+    "case": "Album Details on a PC offers no way into Contribute to a user who may contribute",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-on-a-pc-offers-no-way-into"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/seriesView.spec.js",
+    "case": "Album Details on a phone offers no way into Contribute to a user who may contribute",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "album-details-on-a-phone-offers-no-way-into"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/musicBrainzRemoteKinds.spec.js",
     "case": "the kinds of remote info an album lacks stand apart under their headings, desktop",
     "profile": null,
@@ -78953,6 +78983,231 @@
     "filesystemScenarios": [],
     "expectedContracts": [
       "at 390 px a list row whose line cannot hold the whole label gives up the number, then the name, and never cuts it"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the review shows what would be sent, opens the form from the click and takes the user's word at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-review-shows-what-would-be-sent-opens"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the review shows what would be sent, opens the form from the click and takes the user's word at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-review-shows-what-would-be-sent-opens"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "a missing relationship is prepared from its own entry and adds the member on the band's page at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-missing-relationship-is-prepared-from-its-own"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "a missing relationship is prepared from its own entry and adds the member on the band's page at 375px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-missing-relationship-is-prepared-from-its-own"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the list keeps its rows when its own tab is pressed again, and loads a tab chosen by key",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-list-keeps-its-rows-when-its-own"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the list names each problem in a red label with a short button at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-list-names-each-problem-in-a-red-label"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the albums a series lacks are shown one by one and open on its own page at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-albums-a-series-lacks-are-shown-one-by"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the list names each problem in a red label with a short button at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-list-names-each-problem-in-a-red-label"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the albums a series lacks are shown one by one and open on its own page at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-albums-a-series-lacks-are-shown-one-by"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "the search box's filter button narrows the list to the chosen kinds, none chosen at first",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-search-boxs-filter-button-narrows-the-list-to"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzContributions.spec.js",
+    "case": "on a phone the page's arrow and the phone's own Back lead from a review to the list, and only then out of Settings",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-phone-the-pages-arrow-and-the-phones-own-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzEditorList.spec.js",
+    "case": "the list reads as far ahead as the screen needs and no further until it is scrolled, with no button",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "scrolling-to-the-end-of-the-list-reads-exactly"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzEditorList.spec.js",
+    "case": "a search narrows the rows and the counts, and its further pages carry it",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-search-narrows-the-rows-and-the-counts-and"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzEditorList.spec.js",
+    "case": "a row's review takes the list's place and Back returns to the same place at 1280px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-rows-review-takes-the-lists-place-and-back"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/musicbrainzEditorList.spec.js",
+    "case": "a row's review takes the list's place and Back returns to the same place at 390px",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "a-rows-review-takes-the-lists-place-and-back"
     ],
     "ownerApproval": "approved"
   },

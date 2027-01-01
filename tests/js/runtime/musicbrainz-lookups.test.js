@@ -263,7 +263,10 @@ test('the album entry shows its label and the album lookup for its own album key
   const html = context.buildMusicBrainzAlbumProblemDetail(ALBUM_ROW);
   assert.match(html, /utility-detail-title"><button class="ui-text-link" type="button" data-open-problematic-album-details="1">…Фонарь Ветров…</);
   assert.match(html, /MBID: Album not found/);
-  assert.match(html, /data-musicbrainz-lookup-album="lantern"[^>]*data-musicbrainz-lookup="album"[^>]*>.*Search MusicBrainz for the album/s);
+  assert.match(html, /data-musicbrainz-lookup-album="lantern"[^>]*data-musicbrainz-lookup="album"[^>]*>.*Look up again/s);
+  // One click to each service's own search, for the album as the detail names it.
+  assert.deepEqual([...html.matchAll(/ui-external-link--(\w+) ui-external-link--search/g)].map(([, service]) => service),
+    ['musicbrainz', 'discogs', 'google', 'yandex']);
   assert.doesNotMatch(html, /Queue MusicBrainz|next MusicBrainz sync/);
 
   const button = { dataset: { musicbrainzLookup: 'album', musicbrainzLookupAlbum: 'lantern' } };

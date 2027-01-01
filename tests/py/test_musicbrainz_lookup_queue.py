@@ -78,6 +78,39 @@ def test_without_a_lookup_queue_the_chain_keeps_its_order():
     assert calls == ["artist", ("album", None)]
 
 
+def test_an_edit_the_user_submitted_has_its_artist_and_albums_asked_about_again():
+    calls = []
+
+    class Contributions:
+        def fill_next(self):
+            return False
+
+        def take_due_lookups(self, *, now):
+            calls.append(("due", now))
+            return {"artists": [7], "discogs_releases": [4501],
+                    "series": [{"library_id": 1, "mbid": "s", "release_groups": ["in", "not yet", "in too", "no answer", "never asked"]}]}
+
+        def store_series_albums(self, **albums):
+            calls.append(("series", albums))
+
+        def store_discogs_link(self, **link):
+            calls.append(("link", link))
+
+    chain = MusicBrainzEnrichmentChain(Artists(calls), Albums(calls), now=lambda: NOW, contributions=Contributions(),
+                                       ask_artist=lambda local_artist_id: calls.append(("ask", local_artist_id)),
+                                       ask_discogs_link=lambda _id: {"classification": "complete", "release_mbids": ["m"]},
+                                       ask_release_group=lambda mbid: calls.append(("ask group", mbid)) or (
+                                           {} if mbid == "no answer" else
+                                           {"release_group": {"series": [{"mbid": "s"}] if mbid.startswith("in") else []}}))
+
+    chain.process_next(worker_id="w")
+
+    assert calls == [("due", NOW), ("link", {"discogs_release_id": 4501, "release_mbids": ["m"]}),
+                     *(("ask group", mbid) for mbid in ("in", "not yet", "in too", "no answer")),
+                     ("series", {"library_id": 1, "series_mbid": "s", "release_group_mbids": ["in", "in too"]}),
+                     ("ask", 7), ("queue", 7), "artist"]
+
+
 class Repository:
     def __init__(self):
         self.claims, self.enqueued = [], 0

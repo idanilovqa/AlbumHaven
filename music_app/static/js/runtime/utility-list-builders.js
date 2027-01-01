@@ -857,7 +857,7 @@ function buildProblematicAlbumDetail(album) {
           ${ButtonComponent.renderActionButton({ ariaLabel: 'Edit Tags', title: 'Edit Tags', presentation: 'bare', className: 'track-modal-edit-tags album-details-header__action', iconClass: 'album-details-header__action-icon album-details-header__action-icon--edit', disabled: !album.allowed_actions?.['library.files.edit_tags'], attributes: { 'data-open-tag-editor': '1' } })}
         </div>` })}
     ${moveActionsHtml ? buildUtilityCollapsibleSection('moves', 'Move Album', moveActionsHtml) : ''}
-    ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album),
+    ${buildDetectedProblemsHtml(album, buildMusicBrainzAlbumSectionsHtml(album, { beside: true }),
     buildDuplicateCopyReviewHtml(album) + buildAlbumFolderReviewHtml(album))}
     ${album.musicbrainz_correction ? buildMusicBrainzCorrectionHtml(album) : ''}
   `;
@@ -3880,11 +3880,13 @@ function focusUtilityFilterOption(options, { key, target }) {
   options[next]?.focus();
 }
 
-function renderProblemFilterControls(els) {
-  const reasonTypes = getProblemReasonTypes();
-  const selected = state.utility.selectedProblemFilters || [];
+// `own`: another tab's filter in the same button and menu, as `{ options, selected, title }` of option names; its
+// tab hears a pick (the click handler asks the open tab).
+function renderProblemFilterControls(els, own = null) {
+  const reasonTypes = own ? own.options : getProblemReasonTypes();
+  const selected = own ? own.selected : state.utility.selectedProblemFilters || [];
   const selectedSet = new Set(selected);
-  const completeReasonTypesAvailable = state.utility.problematicFilesComplete === true
+  const completeReasonTypesAvailable = Boolean(own) || state.utility.problematicFilesComplete === true
     || Boolean((state.utility.completeProblemReasonTypes || []).length);
   // A picked type stays offered after its last row leaves (a resolved Retry), so it can be cleared.
   const options = completeReasonTypesAvailable
@@ -3894,7 +3896,7 @@ function renderProblemFilterControls(els) {
   if (els.problemFilterButton) {
     const countSuffix = selected.length ? ` (${selected.length})` : '';
     els.problemFilterButton.setAttribute('aria-label', `Filters${countSuffix}`);
-    els.problemFilterButton.setAttribute('title', `Filter by problem type${countSuffix}`);
+    els.problemFilterButton.setAttribute('title', `${own?.title || 'Filter by problem type'}${countSuffix}`);
     els.problemFilterButton.classList.toggle('is-active', Boolean(selected.length));
     // The ActionButton indicator dot, in its error tone (data-indicator-tone in the template), says some types are on.
     els.problemFilterButton.setAttribute('data-indicator', selected.length ? 'dot' : 'none');
@@ -3908,7 +3910,7 @@ function renderProblemFilterControls(els) {
     if (state.utility.problemDropdownOpen && typeof syncTriggerAnchor === 'function') {
       if (typeof activateTriggerSurface === 'function') activateTriggerSurface(els.problemFilterMenu, () => {
         state.utility.problemDropdownOpen = false;
-        renderProblemFilterControls(els);
+        renderProblemFilterControls(els, own);
       });
       syncTriggerAnchor(els.problemFilterMenu, els.problemFilterButton);
     }
@@ -4379,7 +4381,7 @@ function buildCueSheetProblemDetail(item) {
 }
 
 // "MBID: Missing relationship": Discogs lists an artist as a member of a band and MusicBrainz relates the two in no
-// way. The entry is the pair: both artists with their pages on either side, and where the link can be added.
+// way. The entry is the pair: both artists with their pages on either side, and the button that prepares the edit.
 function isMissingRelationshipProblem(item) {
   return item?.entity_kind === 'musicbrainz_relationship';
 }
@@ -4402,8 +4404,7 @@ function buildMissingRelationshipProblemDetail(item) {
       discogs: link('discogs', name, artist.discogs_url),
     } })),
   });
-  const edit = band.musicbrainz_url
-    ? ButtonComponent.renderTextLink({ href: `${band.musicbrainz_url}/edit`, label: `Edit ${bandName} on MusicBrainz` }) : '';
+  const add = contributionButton('relationship', String(item.key || '').replace(/^missing-relationship::/, ''), 'Add to MusicBrainz');
   return `<div class="utility-detail-header" data-missing-relationship-problem="${escapeHtml(item.key)}">
       <div class="utility-detail-cover">${buildAlbumArtboxHtml({ state: 'missing', label: `Artist ${bandName}` })}</div>
       <div class="utility-detail-summary">
@@ -4414,7 +4415,7 @@ function buildMissingRelationshipProblemDetail(item) {
     <div class="utility-album-problem-labels">${buildAlertLabelHtml({ severity: 'warning', message: String(item.problem_reasons?.[0] || '') })}</div>
     <p class="utility-detail-meta">${escapeHtml(`Discogs lists ${memberName} as a ${former ? 'former member' : 'member'} of ${bandName}. MusicBrainz has no relationship between the two.`)}</p>
     <div class="utility-detected-table">${table}</div>
-    ${edit ? `<p class="utility-detail-meta">To add it: ${edit}, then add ${escapeHtml(memberName)} under Relationships as a member, with the Discogs page as the source.</p>` : ''}`;
+    ${buildDetailFooterHtml({ apply: add })}`;
 }
 
 function readMusicBrainzArtistMbid(value) {
@@ -4625,7 +4626,8 @@ function buildMusicBrainzArtistProblemDetail(item) {
     body = buildMusicBrainzProviderStatusHtml(detail, view);
     actions = ButtonComponent.renderButton({ label: 'Retry now', variant: 'primary', disabled: !actionsAvailable || ui.busy, attributes: { 'data-musicbrainz-retry': '1' } });
   }
-  actions = `${actionsAvailable ? buildMusicBrainzLookupButtonHtml({ subject: 'artist', disabled: ui.busy }) : ''}${actions}`;
+  actions = `${actionsAvailable ? buildMusicBrainzLookupButtonHtml({ subject: 'artist', disabled: ui.busy }) : ''}${item.problem_reasons?.includes('MBID: Not found') && typeof buildContributionButtonHtml === 'function'
+    ? buildContributionButtonHtml('local_artist_id', item.local_artist_id, 'Add to MusicBrainz') : ''}${actions}`;
   const pendingDots = view === 'pending'
     ? '<span class="artist-musicbrainz-pending" aria-hidden="true"><span data-pending-dot>.</span><span data-pending-dot>.</span><span data-pending-dot>.</span></span>'
     : '';
@@ -4644,11 +4646,11 @@ function buildMusicBrainzArtistProblemDetail(item) {
     <div class="utility-detected-actions">${actions}</div>`;
 }
 
-// G: the album menu's lookup for an artist or album entry, also when it already has a match.
-function buildMusicBrainzLookupButtonHtml({ subject, disabled = false, attributes = {} }) {
+// G: the album menu's lookup for an artist entry, also when it already has a match.
+function buildMusicBrainzLookupButtonHtml({ subject, disabled = false }) {
   if (typeof canRequestMusicBrainzLookups !== 'function' || !canRequestMusicBrainzLookups()) return '';
   return ButtonComponent.renderButton({
-    label: `Search MusicBrainz for the ${subject}`, disabled, attributes: { ...attributes, 'data-musicbrainz-lookup': subject },
+    label: `Search MusicBrainz for the ${subject}`, disabled, attributes: { 'data-musicbrainz-lookup': subject },
   });
 }
 
@@ -4716,7 +4718,8 @@ function isUnmatchedAlbum(album) {
     || (album?.musicbrainz_album_key && [MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, 'MBID: Match not confirmed'].some((label) => album.problem_reasons?.includes(label))));
 }
 
-function buildMusicBrainzAlbumSectionsHtml(album) {
+// `beside`: these stand among an album's other problems, whose own buttons the detail already has.
+function buildMusicBrainzAlbumSectionsHtml(album, { beside = false } = {}) {
   const reasons = Array.isArray(album?.problem_reasons) ? album.problem_reasons : [];
   return [
     album?.musicbrainz_artist_undecided ? buildMusicBrainzArtistUndecidedBodyHtml(album) : '',
@@ -4737,9 +4740,41 @@ function buildMusicBrainzAlbumSectionsHtml(album) {
     album?.musicbrainz_web_facts ? buildWebFactGapsHtml(album.musicbrainz_web_facts) : '',
     album?.musicbrainz_unclear_recordings ? buildMusicBrainzUnclearRecordingsHtml(album.musicbrainz_unclear_recordings) : '',
     reasons.includes('MBID: Rare edition') ? buildMusicBrainzRareEditionHtml(album.musicbrainz_rare_suggestions) : '',
-    reasons.includes(MUSICBRAINZ_UNKNOWN_TYPE_LABEL) ? `<p class="utility-detail-meta">Neither MusicBrainz nor Discogs says what type of release this is.</p>${
-      buildDetailFooterHtml({ others: [{ label: 'Choose type', attributes: { 'data-choose-album-type': '1' } }] })}` : '',
+    reasons.includes(MUSICBRAINZ_UNKNOWN_TYPE_LABEL) ? '<p class="utility-detail-meta">Neither MusicBrainz nor Discogs says what type of release this is.</p>' : '',
+    // An unmatched album's detail ends with these buttons itself, beside its own.
+    isUnmatchedAlbum(album) ? '' : buildMusicBrainzAlbumFooterHtml(album, { beside }),
   ].join('');
+}
+
+// The labels that say MusicBrainz lacks something: each can be prepared for it (Delivery 8). What only Discogs lacks is
+// in the MusicBrainz editor's list with a link to Discogs; this button names MusicBrainz, so no Discogs label shows it.
+const MUSICBRAINZ_ADD_LABELS = [MUSICBRAINZ_ALBUM_NOT_FOUND_LABEL, MUSICBRAINZ_EDITION_MISSING_LABEL];
+const MUSICBRAINZ_FIX_LABELS = ['MBID: Remote info update needed', MUSICBRAINZ_UNKNOWN_TYPE_LABEL];
+
+// The buttons an album's labels ask for, null where there is none: choose the type no source gives, and prepare the
+// MusicBrainz edit.
+function musicBrainzAlbumButtons(album) {
+  const albumKey = album?.musicbrainz_album_key;
+  const has = (labels) => Boolean(albumKey) && labels.some((label) => album.problem_reasons?.includes(label));
+  const [adds, fixes] = [has(MUSICBRAINZ_ADD_LABELS), has(MUSICBRAINZ_FIX_LABELS)];
+  return {
+    type: has([MUSICBRAINZ_UNKNOWN_TYPE_LABEL]) && canChooseAlbumTypes()
+      ? { label: 'Choose type', attributes: { 'data-choose-album-type': albumKey } } : null,
+    edit: (adds || fixes) && typeof contributionButton === 'function'
+      ? contributionButton('album_key', albumKey, !fixes ? 'Add to MusicBrainz' : !adds ? 'Fix in MusicBrainz' : undefined) : null,
+  };
+}
+
+// They stand in the footer every detail shares. The edit is the solid one, except beside an album's other problems.
+function buildMusicBrainzAlbumFooterHtml(album, { beside = false } = {}) {
+  const { type, edit } = musicBrainzAlbumButtons(album);
+  if (!type && !edit) return '';
+  return buildDetailFooterHtml({ apply: beside ? null : edit, others: [type, beside ? edit : null].filter(Boolean) });
+}
+
+function canChooseAlbumTypes() {
+  return typeof openGalleryAlbumTypeEditor === 'function'
+    && window.AlbumHavenCapabilities?.allows?.('library.artist_subsections.manage') === true;
 }
 
 // The type editor over the selected album alone. A type saved for it ends its label: with no other problem the album
@@ -5019,7 +5054,7 @@ function buildMusicBrainzRemoteLengthsHtml(remote) {
       } };
     }),
   });
-  return `<p class="utility-detail-meta">MusicBrainz has no ${escapeHtml(remote.field || 'track length')} for ${escapeHtml(remote.missing)} of this release's ${escapeHtml(remote.total)} tracks. Missing on MusicBrainz: ${escapeHtml(remote.field || 'track length')}. Adding them on MusicBrainz clears this; the app's own MusicBrainz editor will offer it later.</p>
+  return `<p class="utility-detail-meta">MusicBrainz has no ${escapeHtml(remote.field || 'track length')} for ${escapeHtml(remote.missing)} of this release's ${escapeHtml(remote.total)} tracks. Missing on MusicBrainz: ${escapeHtml(remote.field || 'track length')}. Adding them on MusicBrainz clears this.</p>
     <div class="utility-detected-table">${table}</div>`;
 }
 

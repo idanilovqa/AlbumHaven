@@ -49,7 +49,7 @@ function open(matches, { item = {}, answers = ACCEPTED, allows = () => true, con
   context.window = context;
   vm.createContext(context);
   for (const file of ['markup-format-helpers', 'alert-components', 'compact-data-table', 'problematic-detail-builders', 'album-details-components', 'album-research',
-    'utility-list-builders', 'album-page-link', 'unmatched-album-detail', 'musicbrainz-album-info']) {
+    'utility-list-builders', 'album-page-link', 'unmatched-album-detail', 'musicbrainz-album-info', 'musicbrainz-contributions']) {
     vm.runInContext(fs.readFileSync(path.join(repoRoot, `music_app/static/js/runtime/${file}.js`), 'utf8'), context, { filename: file });
   }
   const draw = () => { page.html = context.buildMusicBrainzAlbumSectionsHtml(album); };
@@ -75,6 +75,7 @@ test('the best suggestion is compared first: each row says what is proposed, the
   assert.deepEqual(order, [...order].sort((left, right) => left - right));
   assert.ok(order.every((place) => place >= 0));
   assert.match(page.html, /<details[^>]*utility-detail-looked-at[^>]* open|<details[^>]* open[^>]*utility-detail-looked-at/);
+  assert.match(shown(), /Look up again Add to MusicBrainz Apply$/);
   assert.equal(page.html.match(/ui-button--primary/g).length, 1, 'one solid button');
   assert.doesNotMatch(shown(), /Keep my titles|Rename my tracks/);
 });
@@ -95,7 +96,7 @@ test('"Fix titles on MusicBrainz" is offered only where another source lists the
   assert.match(panel.page.html, /<a class="ui-external-link ui-external-link--discogs" href="https:\/\/www\.discogs\.com\/release\/77"/);
   const shop = open([fitting({ titles_proven_by: { site: 'shop.example', url: 'https://shop.example/a' } })]);
   assert.match(shop.page.html, /<li><a class="album-details-service-link [^>]*href="https:\/\/shop\.example\/a"[^>]*>[\s\S]*?shop\.example<\/span><\/a>/);
-  assert.match(panel.shown(), /Fix titles on MusicBrainz Apply$/);
+  assert.match(panel.shown(), /Look up again Fix titles on MusicBrainz Add to MusicBrainz Apply$/);
   assert.match(panel.page.html, new RegExp(`data-open-musicbrainz-url="${url('release', RELEASE)}/edit"`));
   await panel.press('click', '[data-open-musicbrainz-url]', `${url('release', RELEASE)}/edit`);
   assert.deepEqual(panel.told, [['open', `${url('release', RELEASE)}/edit`]]);
@@ -154,7 +155,9 @@ test('what was looked at names the searches and links every other page with its 
   assert.match(page.html, /<img class="album-details-service-link__icon" src="\/static\/images\/icons\/bandcamp-button/);
   assert.match(page.html, /<a class="ui-external-link ui-external-link--discogs" href="https:\/\/www\.discogs\.com\/release\/78"/);
   assert.doesNotMatch(shown(), /Related pages|Not on MusicBrainz|Suggested|Apply/);
-  assert.match(shown(), /Search MusicBrainz for the album$/);
+  assert.match(shown(), /Look up again Add to MusicBrainz$/);
+  assert.match(page.html, /<button[^>]*(ui-button--primary[^>]*data-contribute="album_key"[^>]*data-contribute-value="k1")/, 'with no release to apply, adding it is the solid button');
+  assert.equal(page.html.match(/data-contribute=/g).length, 1);
   assert.match(open([], { item: { problem_reasons: ['MBID: Match not confirmed'] } }).shown(), /MusicBrainz No release is certain$/);
 });
 
@@ -180,7 +183,7 @@ test('two editions of one album are told apart and each can be picked', async ()
 test('an account that may not connect sees the comparison and no button that would be refused', () => {
   const { page, shown } = open([fitting()], { allows: () => false });
   assert.match(shown(), /Compared with Harbour Lights/);
-  assert.doesNotMatch(page.html, /data-album-match-apply|data-album-link=/);
+  assert.doesNotMatch(page.html, /data-album-match-apply|data-album-link=|data-contribute=/);
 });
 
 test('until the suggestions are read nothing can be applied, and an album with a certain match keeps its own panel', () => {

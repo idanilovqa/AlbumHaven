@@ -1200,6 +1200,20 @@ marks lie in `library.problematic_dirty_cue_sources` (0376) with the source kind
 changes no stored row, and the app lists no pair until its own switch is on. Rollback: drop the four triggers and the
 six functions, and delete the marks of that source kind.
 
+## 0659: an album's Contribute items with fewer reads
+
+Migration `0659_read_an_albums_contributions_once.sql` replaces the album refresh of 0657 and its trigger of 0650 and
+changes no stored row. An answer stored again as it was refreshes nothing, the album is read once, and its artist's
+name and its Discogs comparison are read only for an album that needs them. Rollback: create both functions again.
+
+## 0663: one refresh of an album's Contribute items
+
+Migration `0663_list_titles_and_read_albums_by_one_refresh.sql` gives `library.refresh_known_album_contributions` (0659)
+the rule of 0661, that "Track titles differ" is listed only with a title to propose, and makes
+`library.refresh_album_contributions` call it again, so every refresh of an album has that rule and 0659's few reads.
+Once, it removes the open rows of that kind with nothing to propose; a row any user has done something with stays.
+Rollback: create the two functions again as 0659 and 0661 have them.
+
 ## 0607: an album's type with fewer reads
 
 Migration `0607_read_an_album_type_once.sql` replaces the refresh of 0606 and its trigger of 0600 and changes no stored

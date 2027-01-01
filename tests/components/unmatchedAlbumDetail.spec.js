@@ -39,6 +39,7 @@ async function mount(page, { width, modalAttributes }) {
     const album = { key: 'musicbrainz-album:lights', entity_kind: 'musicbrainz_album', musicbrainz_album_key: 'lights', name: 'Harbour Lights',
       album_artist: 'Harbourline', year: 1998, problem_reasons: ['MBID: Album not found'], detail_loaded: true, musicbrainz_resources: [], musicbrainz_matches: matches, musicbrainz_research: research };
     window.state = { status: { allowed_actions: {} }, coverLookup: { optimisticAlbumCovers: {} }, utility: { problematicFiles: [album], selectedProblematicKey: album.key } };
+    window.AlbumHavenCapabilities = { allows: () => true };
     window.showToast = () => {};
     window.buildAlbumDisplayCoverUrl = () => '';
     window.buildAlbumLightboxCoverUrl = () => '';
@@ -48,7 +49,7 @@ async function mount(page, { width, modalAttributes }) {
   }, [MATCHES, RESEARCH]);
   for (const file of ['button-component', 'navigation-tree', 'runtime/markup-format-helpers', 'runtime/alert-components', 'runtime/album-artbox', 'runtime/compact-data-table',
     'runtime/album-details-components', 'runtime/problematic-detail-builders', 'runtime/album-research', 'runtime/utility-list-builders', 'runtime/album-page-link', 'runtime/unmatched-album-detail',
-    'runtime/musicbrainz-album-info']) {
+    'runtime/musicbrainz-album-info', 'runtime/musicbrainz-contributions']) {
     await page.addScriptTag({ path: path.join(root, 'music_app/static/js', `${file}.js`) });
   }
   await page.evaluate(() => {
@@ -78,14 +79,15 @@ for (const host of [
   test(`an unmatched album's buttons end with the solid Apply in ${host.name}`, async ({ page }) => {
     await mount(page, host);
     const buttons = page.locator('#utility-problematic-detail .utility-detected-actions button');
-    await expect(buttons).toHaveText(['Fix titles on MusicBrainz', 'Apply']);
-    const [fix, apply] = await buttons.evaluateAll((all) => all.map((button) => {
+    await expect(buttons).toHaveText(['Fix titles on MusicBrainz', 'Add to MusicBrainz', 'Apply']);
+    const [fix, add, apply] = await buttons.evaluateAll((all) => all.map((button) => {
       const box = button.getBoundingClientRect();
       return { left: box.left, top: box.top, right: box.right, fill: getComputedStyle(button).backgroundColor };
     }));
-    expect(apply.left >= fix.right || apply.top > fix.top).toBe(true);
-    expect(apply.right).toBeGreaterThanOrEqual(fix.right);
-    expect(apply.fill).not.toBe(fix.fill);
+    expect(apply.left >= add.right || apply.top > add.top).toBe(true);
+    expect(apply.right).toBeGreaterThanOrEqual(Math.max(fix.right, add.right));
+    expect(apply.fill).not.toBe(add.fill);
+    expect(add.fill).toBe(fix.fill);
     await expect(page.locator('#utility-problematic-detail').getByRole('link', { name: /^Search (MusicBrainz|Discogs|Google|Yandex) for Harbourline Harbour Lights$/ })).toHaveCount(4);
   });
 }

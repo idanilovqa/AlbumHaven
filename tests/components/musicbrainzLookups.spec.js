@@ -284,7 +284,13 @@ test('G1: an album MusicBrainz has no release of shows its label and the album l
   await expect(detail.locator('.utility-album-problem-labels')).toHaveText('MBID: Album not found');
   await expect(detail.locator('.utility-detail-looked-at__detail')).toHaveText(['No release fits this album']);
   await expect(detail.locator('.utility-detected-actions button'))
-    .toHaveText(['Search MusicBrainz for the album']);
+    .toHaveText(['Look up again']);
+  const searches = detail.locator('.utility-detail-search a');
+  await expect(searches).toHaveText(['MusicBrainz', 'Discogs', 'Google', 'Yandex']);
+  for (const link of await searches.all()) {
+    await expect(link).toHaveAttribute('href', /^https:\/\//);
+    await expect(link).toHaveAttribute('target', '_blank');
+  }
   await expect(detail.locator('[data-musicbrainz-lookup-album="lanterns"]')).toHaveCount(1);
 });
 

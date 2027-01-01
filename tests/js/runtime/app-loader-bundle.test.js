@@ -131,6 +131,7 @@ const expectedRuntimeOrder = [
   'artist-biography.js',
   'musicbrainz-album-info.js',
   'song-info.js',
+  'musicbrainz-contributions.js',
   'musicbrainz-corrections.js',
   'edits-queue-filter.js',
   'musicbrainz-tag-warnings.js',

@@ -1,0 +1,87 @@
+{
+ "mode": "form",
+ "form": {
+  "method": "get",
+  "url": "https://musicbrainz.org/series/55555555-5555-4555-8555-555555555555/edit",
+  "note": "edit-series.edit_note",
+  "most": 20
+ },
+ "fields": [
+  {
+   "key": "album:66666666-6666-4666-8666-666666666666",
+   "label": "Quiet Tide",
+   "value": "Lantern Choir • Number 18",
+   "current": null,
+   "sources": [
+    {
+     "kind": "web",
+     "name": "book.example",
+     "url": "https://book.example/list"
+    },
+    {
+     "kind": "web",
+     "name": "shop.example",
+     "url": "https://shop.example/list"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": null,
+   "item": "66666666-6666-4666-8666-666666666666",
+   "inputs": [
+    [
+     "rels.{}.type",
+     "01018437-91d8-36b9-bf89-3f885d53b5bd"
+    ],
+    [
+     "rels.{}.target",
+     "66666666-6666-4666-8666-666666666666"
+    ],
+    [
+     "rels.{}.attributes.0.type",
+     "a59c5830-5ec7-38fe-9a21-c7ea54f6650a"
+    ],
+    [
+     "rels.{}.attributes.0.text_value",
+     "18"
+    ]
+   ]
+  },
+  {
+   "key": "album:77777777-7777-4777-8777-777777777777",
+   "label": "Slack Water",
+   "value": "Slack Water",
+   "current": null,
+   "sources": [
+    {
+     "kind": "web",
+     "name": "book.example",
+     "url": "https://book.example/list"
+    }
+   ],
+   "weak": "Only one web page says this.",
+   "on": false,
+   "others": [],
+   "problem": null,
+   "required": false,
+   "needs": null,
+   "item": "77777777-7777-4777-8777-777777777777",
+   "inputs": [
+    [
+     "rels.{}.type",
+     "01018437-91d8-36b9-bf89-3f885d53b5bd"
+    ],
+    [
+     "rels.{}.target",
+     "77777777-7777-4777-8777-777777777777"
+    ]
+   ]
+  }
+ ],
+ "notes": [
+  "MusicBrainz opens the series with these albums added. Check them there; nothing else in the series changes."
+ ]
+}

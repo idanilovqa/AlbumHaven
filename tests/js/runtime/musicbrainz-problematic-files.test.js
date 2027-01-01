@@ -814,14 +814,21 @@ test('an album without a type gets one from Problematic Files: its label ends, a
   const label = 'MBID: Unknown album type';
   const item = (key, reasons = [label]) => ({ key: `musicbrainz-album:${key}`, musicbrainz_album_key: key, name: key, problem_reasons: reasons });
   const { context, renders } = loadContext({ item: item('odd-tape') });
-  const html = context.buildMusicBrainzAlbumSectionsHtml(item('odd-tape'));
-  assert.equal(html.match(/data-choose-album-type/g).length, 1);
-  assert.match(html, />Choose type</);
   const opened = [];
   let saved = null;
+  let allowed = true;
   context.openGalleryAlbumTypeEditor = async (album) => { opened.push([album.key, album.type_key]); return saved; };
+  context.window.AlbumHavenCapabilities = { allows: (action) => allowed && action === 'library.artist_subsections.manage' };
+  context.musicBrainzCorrectionListItems = () => []; // musicbrainz-corrections.js: no album is listed only for a correction
+  const html = context.buildMusicBrainzAlbumSectionsHtml(item('odd-tape'));
+  assert.equal(html.match(/data-choose-album-type="odd-tape"/g).length, 1);
+  assert.match(html, />Choose type</);
+  allowed = false;
+  assert.doesNotMatch(context.buildMusicBrainzAlbumSectionsHtml(item('odd-tape')), /data-choose-album-type/, 'no button that would be refused');
   const listed = () => JSON.parse(JSON.stringify(context.state.utility.problematicFiles)).map((row) => [row.musicbrainz_album_key, row.problem_reasons]);
-  await context.chooseProblematicAlbumType(item('odd-tape'));
+  const press = { type: 'click', preventDefault() {}, target: { closest: (selector) => (selector === '[data-choose-album-type]' ? {} : null) } };
+  assert.equal(context.handleMusicBrainzArtistProblemEvent(press), true);
+  await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(opened, [['odd-tape', 'unknown']], 'the editor saves by the library\'s album key');
   assert.deepEqual([listed(), renders.length], [[['odd-tape', [label]]], 0], 'Cancel changes nothing');
   saved = { type_key: 'demo', release_key: 'album:1', type_chosen: true };
@@ -1071,7 +1078,7 @@ test('an album MusicBrainz has no release of says so by its label, and with Disc
   assert.doesNotMatch(album({ source: 'discogs_edition', discogs_url: discogsUrl }), new RegExp(`href="${discogsUrl}"`), 'the header has its link');
   assert.equal(lookedAt(album({ source: 'files_edition', discogs_url: null })), 'What was looked at (1) MusicBrainz No release fits this album');
   assert.doesNotMatch(album(), /Not on MusicBrainz/, 'the label says it');
-  assert.match(album(), /data-musicbrainz-lookup-album="k"/, 'the Search button stays');
+  assert.match(album(), /data-musicbrainz-lookup-album="k"/, 'the look up stays');
 });
 
 test('the names the short tags replaced filter as them, and are no labels', () => {

@@ -100,7 +100,7 @@ def test_a_phone_keeps_every_other_refusal_it_had():
     assert refused == {
         "capability.create_loop", "capability.delete", "capability.edit", "capability.move", "library.covers.delete",
         "library.files.edit_tags", "library.files.move", "library.inventory.manage", "library.loops.create",
-        "library.loops.delete", "library.loops.reorder"}
+        "library.loops.delete", "library.loops.reorder", "library.musicbrainz_contributions.manage"}
 
 
 @pytest.mark.parametrize("headers,shown", [(headers, True) for headers in PHONE_BROWSERS.values()]

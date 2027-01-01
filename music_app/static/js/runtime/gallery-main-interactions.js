@@ -1759,6 +1759,7 @@ function handleSplitAlbumsSwitchKeydown(event) {
 
 function handleGalleryMainClick(event) {
   if (typeof handleSongInfoTriggerClick === 'function' && handleSongInfoTriggerClick(event)) return true;
+  if (typeof handleContributionEvent === 'function' && handleContributionEvent(event)) return true;
   const seriesLink = event.target.closest?.('[data-open-series]');
   if (seriesLink) { event.preventDefault(); openSeriesGallery(seriesLink.dataset.openSeries); return true; }
   // Another local album named by key (a bonus disc's main album): its Album Details, loaded by key.

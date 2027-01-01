@@ -252,7 +252,7 @@ export class UtilityProblematicFilesTab extends BasePage {
   get detailLookedAtAnswers() { return this.page.locator('#utility-problematic-detail .utility-detail-looked-at__detail'); }
 
   get musicBrainzAlbumLookupButton() {
-    return this.page.locator('#utility-problematic-detail').getByRole('button', { name: 'Search MusicBrainz for the album', exact: true });
+    return this.page.locator('#utility-problematic-detail').getByRole('button', { name: 'Look up again', exact: true });
   }
 
   // The first album-level problem label, the height the tag display toggle matches.

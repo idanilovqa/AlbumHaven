@@ -11,8 +11,12 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import socket
 import struct
+import threading
+import time
 import traceback
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -871,6 +875,149 @@ def _change_sections(library) -> None:
     assert set(ids) == {"Stages", "Festivals"} and layout["albums"] == {release: ids["Festivals"]}
 
 
+# Contributions -------------------------------------------------------------------------------------------------------
+
+_CONTRIBUTIONS = "/api/contributions"
+_FLAG_SQL = """
+    insert into library.musicbrainz_contribution_flags (library_id, target_kind, local_artist_id, album_key, source, reason,
+                                                        provider)
+    select targets.library_id, targets.kind, targets.artist_id, targets.album_key, 'automatic', 'missing_from_musicbrainz',
+           'musicbrainz'
+    from (select library_id, 'album' as kind, null::bigint as artist_id, album_key from library.local_albums
+          union all select library_id, 'artist', id, null from library.local_artists) targets
+    where targets.library_id = %s and not exists (
+      select 1 from library.musicbrainz_contribution_flags flags
+      where flags.library_id = targets.library_id and flags.reason = 'missing_from_musicbrainz'
+        and flags.album_key is not distinct from targets.album_key
+        and flags.local_artist_id is not distinct from targets.artist_id)
+"""
+
+
+def _everything_is_missing(library) -> None:
+    """Every album and every artist of the library is flagged as missing from MusicBrainz, so the list grows with the
+    library; the selected album's and its artist's items are new, as before anyone opened them."""
+    library.execute(_FLAG_SQL, library.library_id)
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        listed = connection.execute(
+            "select count(*) as n from library.musicbrainz_contribution_items where library_id = %s and is_open",
+            (library.library_id,)).fetchone()["n"]
+        assert listed > library.album_count, listed
+        items = connection.execute(
+            "update library.musicbrainz_contribution_items set lookup_wanted = false, lookup_due_at = null"
+            " where library_id = %s and (album_id = %s and kind = 'add_release'"
+            " or local_artist_id = %s and kind = 'add_artist') returning id, kind",
+            (library.library_id, library.album_id, library.artist_id)).fetchall()
+        connection.execute("delete from library.musicbrainz_contribution_work where item_id = any(%s)",
+                           ([item["id"] for item in items],))
+    library.state["contributions"] = {item["kind"]: item["id"] for item in items}
+    assert set(library.state["contributions"]) == {"add_release", "add_artist"}, items
+
+
+def _contributions_about(library) -> None:
+    """What the album's button and the artist's in Problematic Files open."""
+    for kind, query in (("add_release", {"album_key": library.album_key}),
+                        ("add_artist", {"local_artist_id": str(library.artist_id)})):
+        items = library.json("GET", f"{_CONTRIBUTIONS}/about", query=query)["items"]
+        assert library.state["contributions"][kind] in [item["id"] for item in items], items
+
+
+def _read_contributions(library) -> None:
+    """An album's draft and an artist's: the two readings of one item."""
+    for kind, named in (("add_release", "Selected Album"), ("add_artist", "Selected Artist")):
+        item = library.json("GET", f"{_CONTRIBUTIONS}/{library.state['contributions'][kind]}")
+        assert (item["kind"], item["state"]) == (kind, "new") and named in item["title"] and item["draft"], item
+
+
+def _submit_contributions(library) -> None:
+    """The user's word that both were submitted: each queues its own lookup."""
+    for kind in ("add_release", "add_artist"):
+        item = library.json("PUT", f"{_CONTRIBUTIONS}/{library.state['contributions'][kind]}/state",
+                            json_body={"state": "submitted", "fields": ["title"]})
+        assert (item["kind"], item["state"], item["view"]) == (kind, "submitted", "submitted"), item
+
+
+@contextmanager
+def _providers_that_never_answer(library):
+    """Every provider address of the configuration names a local port that is open and says nothing. Yields the
+    connections made to it: a caller that swallows a provider's failure is still seen."""
+    from config import Config
+
+    reached: list[object] = []
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        def listen() -> None:
+            while True:
+                try:
+                    reached.append(server.accept()[0])
+                except OSError:  # closed below
+                    return
+
+        address = f"http://127.0.0.1:{server.getsockname()[1]}"
+        names = [name for name in dir(Config) if name.endswith(("_BASE_URL", "_API_ROOT"))
+                 and str(getattr(Config, name) or "").startswith("https://")]
+        assert {"MUSICBRAINZ_BASE_URL", "DISCOGS_API_BASE_URL"} <= set(names), names
+        with library.monkeypatch.context() as patch:
+            for name in names:
+                patch.setattr(Config, name, address)
+                patch.setitem(library.app.state.config, name, address)
+            thread = threading.Thread(target=listen, daemon=True)
+            thread.start()
+            # The port does count: one connection of the test's own.
+            socket.create_connection(server.getsockname(), timeout=5).close()
+            while not reached:
+                time.sleep(0.01)
+            reached.pop().close()
+            try:
+                yield reached
+            finally:
+                # Wakes the waiting accept, which closing alone does not do everywhere.
+                seen = len(reached)
+                socket.create_connection(server.getsockname(), timeout=5).close()
+                while len(reached) == seen:
+                    time.sleep(0.01)
+                reached.pop().close()
+    thread.join(timeout=5)
+    for connection in reached:
+        connection.close()
+
+
+def test_opening_a_contribution_from_problematic_files_asks_no_outside_service(library):
+    """What the click on Add or Fix waits for: the album's or the artist's rows, then the one row's draft. Neither
+    reaches a provider, whatever became of the answer."""
+    library.grow(SMALL)
+    _everything_is_missing(library)
+    with _providers_that_never_answer(library) as reached:
+        _contributions_about(library)
+        _read_contributions(library)
+        settle_background_writes()
+        assert reached == []
+
+
+_RETURN_KEY, _MADE = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+
+
+def _opened_with_a_return_address(library) -> None:
+    """The selected album's item was opened on MusicBrainz with a return key, and no lookup of the library waits or
+    runs."""
+    _everything_is_missing(library)
+    library.json("PUT", f"{_CONTRIBUTIONS}/{library.state['contributions']['add_release']}/state",
+                 json_body={"state": "opened", "fields": ["title"], "return_key": _RETURN_KEY})
+    library.execute("delete from ops.musicbrainz_lookup_requests where library_id = %s and state <> 'finished'",
+                    library.library_id)
+
+
+def _return_from_musicbrainz(library) -> None:
+    """MusicBrainz sends the browser back with the release it made: kept, and asked for later."""
+    item = library.state["contributions"]["add_release"]
+    library.request("GET", f"{_CONTRIBUTIONS}/{item}/returned/{_RETURN_KEY}", expect=(303,),
+                    query={"release_mbid": _MADE})
+    with isolatedPostgres._connect(library.fixture.setup_url) as connection:
+        kept = connection.execute(
+            "select work.state, work.returned_mbid::text as made, items.lookup_due_at > now() + interval '1 hour' as later"
+            " from library.musicbrainz_contribution_items items"
+            " join library.musicbrainz_contribution_work work on work.item_id = items.id where items.id = %s", (item,)).fetchone()
+    assert (kept["state"], kept["made"], kept["later"]) == ("submitted", _MADE, True), dict(kept)
+
+
 def _nothing(_library) -> None:
     """No setup: the request changes nothing."""
 
@@ -940,6 +1087,15 @@ GROUPS = {
     "album_types": {
         "py:routes/artist_sections_asgi.py#put_album_types": (_customized, _choose_types),
         "py:routes/artist_sections_asgi.py#put_artist_sections": (_sectioned, _change_sections),
+    },
+    "contributions": {
+        "py:routes/musicbrainz_contributions_asgi.py#contributions_about": (
+            _everything_is_missing, _contributions_about),
+        "py:routes/musicbrainz_contributions_asgi.py#read_contribution": (_everything_is_missing, _read_contributions),
+        "py:routes/musicbrainz_contributions_asgi.py#set_contribution_state": (
+            _everything_is_missing, _submit_contributions),
+        "py:routes/musicbrainz_contributions_asgi.py#contribution_returned": (
+            _opened_with_a_return_address, _return_from_musicbrainz),
     },
     "series": {"py:routes/api_read_asgi_routes.py#series_tree": (_nothing, _series_tree)},
 }

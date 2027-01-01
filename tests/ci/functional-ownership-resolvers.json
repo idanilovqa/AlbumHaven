@@ -1134,6 +1134,9 @@
     "library.musicbrainz_artist_syncs": {
       "kind": "ephemeral"
     },
+    "library.musicbrainz_contribution_fill": {
+      "kind": "aggregate"
+    },
     "library.musicbrainz_contribution_flags": {
       "owner": [
         [
@@ -1145,6 +1148,22 @@
           "artist"
         ]
       ]
+    },
+    "library.musicbrainz_contribution_items": {
+      "owner": [
+        [
+          "album_id",
+          "album"
+        ],
+        [
+          "local_artist_id",
+          "artist"
+        ]
+      ],
+      "kind": "aggregate"
+    },
+    "library.musicbrainz_contribution_work": {
+      "account": "account_id"
     },
     "library.musicbrainz_correction_decision_runs": {
       "kind": "aggregate"
@@ -1190,6 +1209,9 @@
       "kind": "aggregate"
     },
     "library.musicbrainz_release_group_tags_backfill": {
+      "kind": "aggregate"
+    },
+    "library.musicbrainz_series_missing_albums": {
       "kind": "aggregate"
     },
     "library.musicbrainz_tag_write_fields": {

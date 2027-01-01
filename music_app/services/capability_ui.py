@@ -21,6 +21,9 @@ UTILITY_TAB_ACTIONS = MappingProxyType({
     "log-history": "library.logs.read",
     "integrations": "integration.settings.read",
     "appearance": "account.self.appearance.read",
+    # What the library could add to MusicBrainz (Delivery 8). Last: Settings opens on an account's first tab, and
+    # everyone has this one.
+    "contributions": "library.musicbrainz_contributions.manage",
 })
 ACTION_SELECTORS = MappingProxyType({
     "library.media.read": (
@@ -71,6 +74,7 @@ ACTION_SELECTORS = MappingProxyType({
     "library.covers.link": ("[data-add-cover-lookup-remote]",),
     "library.covers.fetch": ("[data-fetch-problematic-cover]", '[data-status-action="fetch-covers"]'),
     "library.covers.fetch.cancel": ('[data-status-action="cancel-cover-scan"]',),
+    "library.musicbrainz_contributions.manage": ("[data-contribute]",),
     "library.artist_subsections.manage": (
         "[data-gallery-customize]", "[data-gallery-fix-types]", "[data-choose-album-type]",
     ),

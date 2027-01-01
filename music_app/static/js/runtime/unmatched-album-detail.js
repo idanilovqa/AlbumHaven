@@ -65,6 +65,9 @@ function buildUnmatchedAlbumHtml(album) {
   // What a release would change is known once its tracks are read.
   const reading = !album.musicbrainz_matches && !album.musicbrainz_resources_unread;
   const changes = Boolean(picked?.comparison?.finding);
+  const { type, edit } = musicBrainzAlbumButtons(album);
+  const apply = picked && canConnectAlbums() ? { disabled: ui.busy === true || reading, attributes: { 'data-album-match-apply': '1', ...(ui.busy ? { 'aria-busy': 'true' } : {}) },
+    title: changes ? 'Connects this release and corrects your tags from it' : 'Connects this release' } : null;
   return `<div class="utility-unmatched-album" data-unmatched-album="${escapeHtml(album.musicbrainz_album_key)}">
     ${album.musicbrainz_unlinked ? '<p class="utility-detail-meta">You unlinked this album from MusicBrainz.</p>' : ''}
     ${picked?.comparison ? buildAlbumMatchComparisonHtml(picked) : ''}
@@ -77,13 +80,15 @@ function buildUnmatchedAlbumHtml(album) {
     ${ui.error ? buildOnPageAlertHtml({ severity: 'error', title: 'This release was not applied', message: ui.error }) : ''}
     ${buildDetailFooterHtml({
     others: [
-      mayLookUp && { label: 'Search MusicBrainz for the album',
+      mayLookUp && { label: 'Look up again', title: 'Search MusicBrainz for the album again',
         attributes: { 'data-musicbrainz-lookup-album': album.musicbrainz_album_key, 'data-musicbrainz-lookup': 'album' } },
+      type,
       wrong && { label: 'Fix titles on MusicBrainz', title: `${wrong.site} lists this album with your titles`,
         attributes: { 'data-open-musicbrainz-url': `https://musicbrainz.org/release/${picked.release_mbid}/edit` } },
+      apply && edit,
     ].filter(Boolean),
-    apply: picked && canConnectAlbums() ? { disabled: ui.busy === true || reading, attributes: { 'data-album-match-apply': '1', ...(ui.busy ? { 'aria-busy': 'true' } : {}) },
-      title: changes ? 'Connects this release and corrects your tags from it' : 'Connects this release' } : null,
+    // Without a release to apply, adding the album to MusicBrainz is what is left to do.
+    apply: apply || edit,
   })}
   </div>`;
 }

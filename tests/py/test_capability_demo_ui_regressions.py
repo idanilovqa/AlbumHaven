@@ -14,7 +14,8 @@ def test_read_only_roles_have_no_scan_entry_or_scan_authority(role):
     assert not ui['allowed_actions'].get('library.refresh', False)
     assert not ui['allowed_actions'].get('library.refresh.cancel', False)
     assert not ui['allowed_actions'].get('library.refresh.read', False)
-    assert ui['available_tabs'] == ['appearance']
+    # Settings opens on the first one.
+    assert ui['available_tabs'] == ['appearance', 'contributions']
 
 
 def test_owner_keeps_scan_and_default_problem_review():
@@ -26,7 +27,7 @@ def test_owner_keeps_scan_and_default_problem_review():
 
 def test_musician_uses_a_permitted_first_tab_without_problem_access():
     ui = projection(['musician'])
-    assert ui['available_tabs'] == ['loops', 'appearance']
+    assert ui['available_tabs'] == ['loops', 'appearance', 'contributions']
     assert 'library.problems.read' not in ui['allowed_actions']
 
 

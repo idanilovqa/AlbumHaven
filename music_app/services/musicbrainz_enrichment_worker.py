@@ -20,6 +20,7 @@ from music_app.services.gallery_projection_postgres import (
 from music_app.services.musicbrainz_artist_family import ArtistFamilyProcessor
 from music_app.services.musicbrainz_artist_family_postgres import ArtistFamilyLinks, ArtistFamilyPostgresRepository
 from music_app.services.musicbrainz_client import MusicBrainzClient
+from music_app.services.musicbrainz_contributions_postgres import MusicBrainzContributionsPostgresRepository
 from music_app.services.musicbrainz_enrichment import (
     MusicBrainzArtistEnrichmentProcessor,
     resolve_artist,
@@ -242,7 +243,7 @@ class MusicBrainzEnrichmentChain:
     asked for goes first, then the family links of artists whose facts changed and the lineups of albums whose facts changed, then the library owner's manual
     lookups (S5): each step gives waiting lookups their job
     and settles finished lookups, manual album jobs run before the artist backlog, and manual artist jobs lead
-    it by priority.
+    it by priority. An edit the user says they submitted to MusicBrainz has its artist asked about again (Delivery 8).
 
     The Discogs lookups of single albums do not wait for MusicBrainz to go idle: the lane ``discogs_lane`` takes one
     first whenever their queue has entries, and a ``lone_lane`` takes one after each MusicBrainz step. No other
@@ -257,8 +258,11 @@ class MusicBrainzEnrichmentChain:
                  album_discogs_processor=None, discogs_identity_processor=None, discogs_editions_processor=None,
                  discogs_rests: Callable[[], bool] | None = None, track_identity_processor=None,
                  family_processor=None, biography_processor=None, family_links=None, family_discogs_processor=None,
-                 album_presence=None, discogs_lane: str | None = None, lone_lane: bool = False,
-                 loose_tracks_processor=None, untagged_folders_processor=None,
+                 album_presence=None, contributions=None, ask_artist: Callable[[int], object] | None = None,
+                 ask_discogs_link: Callable[[int], Mapping[str, object]] | None = None,
+                 ask_release_group: Callable[[str], Mapping[str, object]] | None = None,
+                 discogs_lane: str | None = None, lone_lane: bool = False, loose_tracks_processor=None,
+                 untagged_folders_processor=None,
                  store_latin_readings: Callable[[], object] | None = None) -> None:
         self._store_latin_readings = store_latin_readings
         self._readings_lock, self._readings_after = threading.Lock(), None
@@ -283,7 +287,25 @@ class MusicBrainzEnrichmentChain:
         self._track_identity = track_identity_processor
         self._decision_passes = decision_passes
         self._lookups = lookups
+        self._contributions = contributions
+        self._ask_artist = ask_artist
+        self._ask_discogs_link = ask_discogs_link
+        self._ask_release_group = ask_release_group
         self._now = now or (lambda: datetime.now(timezone.utc))
+
+    def _check_series(self, series: Mapping[str, object]) -> None:
+        """Which of the albums users submitted to a series MusicBrainz lists there, at most as many as its page takes.
+        Each is asked about: a user may have left one out there. Without an answer the rest waits for the next due day."""
+        listed = []
+        for mbid in series["release_groups"]:
+            group = self._ask_release_group(mbid).get("release_group")
+            if group is None:
+                break
+            if series["mbid"] in {part["mbid"] for part in group["series"]}:
+                listed.append(mbid)
+        if listed:
+            self._contributions.store_series_albums(
+                library_id=series["library_id"], series_mbid=series["mbid"], release_group_mbids=listed)
 
     def process_next(self, *, worker_id: str) -> dict[str, object]:
         result = self._next_step(worker_id=worker_id)
@@ -312,6 +334,22 @@ class MusicBrainzEnrichmentChain:
             result = self._track_identity.process_asked()
             if result is not None:
                 return result
+        if self._contributions is not None:
+            if self._contributions.fill_next():
+                # The list's one-time fill: the next batch follows at once, not a poll later.
+                return {"processed": True, "state": "contributions_filled"}
+            due = self._contributions.take_due_lookups(now=self._now())
+            for discogs_release_id in due["discogs_releases"]:
+                # A failed answer names no release; the next due day asks again.
+                self._contributions.store_discogs_link(
+                    discogs_release_id=discogs_release_id,
+                    release_mbids=self._ask_discogs_link(discogs_release_id)["release_mbids"])
+            for series in due["series"]:
+                self._check_series(series)
+            for local_artist_id in due["artists"]:
+                # Its own names and links, then its albums: the first alone queues no album of a decided artist.
+                self._ask_artist(local_artist_id)
+                self._albums.queue_artist(local_artist_id)
         if self._lookups is not None:
             self._lookups.advance(observed_at=self._now())
             result = self._albums.process_next(worker_id=worker_id, min_priority=MANUAL_LOOKUP_PRIORITY)
@@ -456,6 +494,11 @@ def build_musicbrainz_enrichment_worker(*, config: Mapping[str, object], progres
         track_identity_processor=TrackIdentityProcessor(repository=TrackIdentityPostgresRepository(config),
                                                         client=client, progress=progress)
         if track_identity_enabled(config) else None,
+        contributions=MusicBrainzContributionsPostgresRepository(config),
+        ask_artist=lambda local_artist_id: repository.enqueue_artist(
+            local_artist_id=local_artist_id, reason="contribution_submitted", observed_at=datetime.now(timezone.utc)),
+        ask_discogs_link=client.lookup_discogs_release_link,
+        ask_release_group=client.lookup_release_group,
         discogs_lane=lane_ids(worker_id, concurrency)[0], lone_lane=concurrency == 1,
     )
     return MusicBrainzEnrichmentWorker(

@@ -88,6 +88,9 @@ def test_the_applications_worker_stores_them(monkeypatch):
                                  ("MusicBrainzAlbumReleaseProcessor", "process_next", IDLE),
                                  ("ArtistFamilyLinks", "process_next", IDLE),
                                  ("AlbumMemberPresence", "process_next", IDLE),
+                                 ("MusicBrainzContributionsPostgresRepository", "fill_next", None),
+                                 ("MusicBrainzContributionsPostgresRepository", "take_due_lookups",
+                                  {"discogs_releases": (), "series": (), "artists": ()}),
                                  ("MusicBrainzArtistEnrichmentProcessor", "process_next", DONE)):
         monkeypatch.setattr(getattr(worker_module, step), method, lambda _self, answer=result, **_kwargs: answer)
     for build in ("_loose_tracks_processor", "_untagged_folders_processor"):

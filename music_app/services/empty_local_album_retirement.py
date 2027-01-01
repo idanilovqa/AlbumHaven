@@ -36,6 +36,8 @@ ALBUM_CHILD_TABLES = frozenset(
         "library.local_album_cover_candidate_snapshots",
         "library.cover_lookup_pasted_images",
         "library.album_cover_save_orders",
+        # What the album could contribute to MusicBrainz (Delivery 8), remade from its answers.
+        "library.musicbrainz_contribution_items",
         # Derived from the album's own saved cover selection (0381); it goes with the album.
         "library.ordered_cover_sources",
         # Discogs fallback releases (Delivery 2).

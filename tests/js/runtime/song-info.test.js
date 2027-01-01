@@ -81,6 +81,17 @@ test('a song shows its credits and every local version with its kind, and names 
   assert.doesNotMatch(html, /Correct the recording/, 'only a reviewer corrects a recording');
 });
 
+// Contribute is offered in Problematic Files only.
+test('Song info offers no way into Contribute, for a matched track or an unresolved one', () => {
+  const context = loadContext();
+  context.window.AlbumHavenCapabilities = { allows: () => true };
+  context.buildContributionButtonHtml = (by, value) => `<button data-contribute="${by}" data-contribute-value="${value}">Add to or fix in MusicBrainz</button>`;
+  for (const shown of [page(), page({ can_review: true }), page({ state: 'unresolved', reason: 'length_conflict', recording: null, works: [], versions: [] })]) {
+    const html = context.buildSongInfoHtml(shown);
+    assert.doesNotMatch(html, /data-contribute|Add to or fix in MusicBrainz|Add to MusicBrainz|Fix in MusicBrainz/);
+  }
+});
+
 test('an English name is said to be an English name from MusicBrainz, for the track and for the song', () => {
   const named = page();
   named.track = { ...named.track, title: 'Hafen', translated_title: 'Harbour at Night' };

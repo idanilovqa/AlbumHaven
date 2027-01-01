@@ -110,6 +110,23 @@ test('web album details put each series on its own line under its label, and ind
   for (const start of starts) expect(Math.abs(start - starts[0])).toBeLessThanOrEqual(1);
 });
 
+for (const [name, viewport, mobile] of [['a PC', { width: 1440, height: 900 }, false], ['a phone', { width: 390, height: 844 }, true]]) {
+  test(`Album Details on ${name} offers no way into Contribute to a user who may contribute`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.setContent('<div id="track-modal"><div id="track-modal-cover"></div><div id="track-modal-list"><table><tr><td>Track</td></tr></table></div></div>');
+    await loadAlbumDetailsComponents(page);
+    await page.addScriptTag({ content: 'window.AlbumHavenCapabilities = { allows: () => true };' });
+    await page.addScriptTag({ path: path.join(staticRoot, 'js/runtime/musicbrainz-contributions.js') });
+    await page.evaluate(([album, onPhone]) => syncAlbumDetailsSeries({ ...album, key: 'harbour' }, {
+      cover: document.getElementById('track-modal-cover'), list: document.getElementById('track-modal-list'), mobile: onPhone,
+    }), [ALBUM, mobile]);
+    await expect(page.locator('#track-modal [data-album-details-series]')).toBeVisible();
+    await expect(page.locator('#track-modal [data-contribute]')).toHaveCount(0);
+    await expect(page.locator('#track-modal').getByRole('button', { name: /MusicBrainz/ })).toHaveCount(0);
+    await expect(page.locator('#track-modal')).not.toContainText('MusicBrainz');
+  });
+}
+
 test('4A: on a phone the SERIES block follows the track table, and an album of no series shows none', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.setContent('<div id="track-modal"><div id="track-modal-cover"></div><div id="track-modal-list"><table><tr><td>Track</td></tr></table></div></div>');

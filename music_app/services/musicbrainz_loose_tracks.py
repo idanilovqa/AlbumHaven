@@ -21,6 +21,7 @@ from music_app.services.musicbrainz_correction_kinds import (
     VARIOUS_ARTISTS_MBID,
     classify,
     edit_distance,
+    is_case_only,
     one_tag_change,
     plain_letters,
 )
@@ -152,7 +153,8 @@ def tag_changes(track: Mapping[str, object], decision: Mapping[str, object]) -> 
     """The tags ``decision`` corrects, each with its ``field``, ``current_value``, ``proposed_value`` and ``state``.
     An artist is corrected in its spelling alone (one misspelt waits for a person), and only where the song is that
     artist's own: another name of the act, or a tag that names others too, stays. With ``untitled`` the file has no
-    title tag and gets the title as it is (``title_for_name``)."""
+    title tag and gets the title as it is (``title_for_name``). One that changes in capitals alone is certain whatever
+    song it was found for (``is_case_only``)."""
     state = decision["state"]
     if state == "none":
         return []
@@ -174,9 +176,10 @@ def tag_changes(track: Mapping[str, object], decision: Mapping[str, object]) -> 
             return str(found) if found and found != track.get("title") else None
         return one_tag_change(field, track.get(field), found)
 
-    return [{"field": field, "current_value": held[field], "proposed_value": value, "state": how}
-            for field, (found, how) in proposed.items()
-            if (value := change(field, found)) is not None and len(value) <= _MAX_VALUE]
+    changes = [{"field": field, "current_value": held[field], "proposed_value": value, "state": how}
+               for field, (found, how) in proposed.items()
+               if (value := change(field, found)) is not None and len(value) <= _MAX_VALUE]
+    return [{**found, "state": "certain"} if is_case_only(found) else found for found in changes]
 
 
 def title_for_name(name: object, found: str) -> str:

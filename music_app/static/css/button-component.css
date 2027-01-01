@@ -189,6 +189,32 @@ fill: currentColor;
 .action-button[aria-busy='true'] {
 position: relative;
 }
+/* A pictogram before a button's label, centred on the label's capitals like the spinner below. */
+.ui-button__icon.ui-icon {
+display: inline-block;
+width: 16px;
+height: 16px;
+margin-right: 6px;
+vertical-align: calc(0.5cap - 8px);
+stroke: currentColor;
+stroke-width: 1.8;
+stroke-linecap: round;
+stroke-linejoin: round;
+fill: none;
+}
+/* A button that counts its own work: it fills from the left, in the colour of the page's progress notes, with a solid
+   edge under the fill. Its text keeps full contrast, as the action is running, not switched off. */
+:root .ui-button.ui-button--progress:disabled {
+--ui-button-progress-tone: var(--appearance-player-accent, #55c7ff);
+border-color: color-mix(in srgb, var(--ui-button-progress-tone) 55%, var(--appearance-line, var(--border)));
+background:
+linear-gradient(var(--ui-button-progress-tone), var(--ui-button-progress-tone)) left bottom / var(--ui-button-progress, 0%) 2px no-repeat,
+linear-gradient(color-mix(in srgb, var(--ui-button-progress-tone) 26%, transparent), color-mix(in srgb, var(--ui-button-progress-tone) 26%, transparent)) left top / var(--ui-button-progress, 0%) 100% no-repeat;
+color: var(--appearance-ink, var(--text));
+font-variant-numeric: tabular-nums;
+opacity: 1;
+cursor: progress;
+}
 /* A text button working on its action (owner, 11-10: a click always shows a reaction): a spinner before the label. */
 .ui-button:not(.action-button)[aria-busy='true'] .ui-button__content::before {
 content: '';

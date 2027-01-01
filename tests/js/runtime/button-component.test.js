@@ -8,7 +8,7 @@ const componentPath = path.join(repoRoot, 'music_app', 'static', 'js', 'button-c
 
 test('shared icon renderer emits normalized decorative SVGs from a fixed registry', () => {
   const button = require(componentPath);
-  for (const name of ['play', 'pause', 'edit', 'close', 'more', 'delete', 'previous', 'next', 'refresh', 'bolt']) {
+  for (const name of ['play', 'pause', 'edit', 'close', 'more', 'delete', 'previous', 'next', 'undo-write', 'refresh', 'bolt']) {
     const html = button.renderIconSvg(name, { className: `ui-icon--${name}` });
     assert.match(html, /^<svg class="ui-icon ui-icon--/);
     assert.match(html, /viewBox="0 0 24 24"/);
@@ -43,6 +43,21 @@ test('shared Button renderer exposes a reusable quiet interaction modifier', () 
   const button = require(componentPath);
   const html = button.renderButton({ label: 'Cancel', variant: 'secondary', quiet: true });
   assert.match(html, /class="button ui-button ui-button--secondary ui-button--medium ui-button--quiet"/);
+});
+
+test('a Button shows a pictogram before its label, and counts its own work as a fill', () => {
+  const button = require(componentPath);
+  assert.match(button.renderButton({ label: 'Undo', icon: 'undo-write' }),
+    /<span class="ui-button__content"><svg class="ui-icon ui-button__icon"[^>]*aria-hidden="true"[^>]*><path d="[^"]+"\/><\/svg>Undo<\/span>/);
+  assert.throws(() => button.renderButton({ label: 'Undo', icon: 'invented' }), /Unknown icon/);
+  const html = button.renderButton({ label: 'Undoing… 120 of 345', progress: (120 / 345) * 100, attributes: { 'data-kept': 'yes' } });
+  assert.match(html, /ui-button--progress/);
+  assert.match(html, / data-kept="yes" style="--ui-button-progress:34\.8%"/);
+  assert.match(html, / disabled aria-disabled="true"/);
+  assert.match(button.renderButton({ label: 'a', progress: 0 }), /--ui-button-progress:0%/);
+  assert.match(button.renderButton({ label: 'a', progress: 170 }), /--ui-button-progress:100%/);
+  assert.match(button.renderButton({ label: 'a', progress: Number.NaN }), /--ui-button-progress:0%/);
+  assert.doesNotMatch(button.renderButton({ label: 'a', progress: null }), /progress|disabled/);
 });
 
 test('a small Button is 26 px on every width: a phone layout never makes it taller', () => {

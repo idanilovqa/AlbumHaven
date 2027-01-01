@@ -48,6 +48,18 @@ def test_each_corrected_tag_is_a_row_of_its_own_in_one_order():
         ("year", "1998", "auto")]
 
 
+def test_a_written_loose_track_is_named_by_its_new_tags_and_no_other_is():
+    """The app shows a loose track by its tags; the match keeps the ones it was asked with."""
+    def named(**changes):
+        item = edits.queue_item(_stored(7, "applied", _change("artist", "Copper Tide", "The Copper Tide", **changes)))
+        return item["artist_name"], {row["track_title"] for row in item["rows"]}
+
+    assert named(written=False) == ("Copper Tide", {"Harbuor Glass"})
+    assert named(written=True) == ("The Copper Tide", {"Harbuor Glass"})
+    # Put back or changed since: the tag is no longer the one the change began with.
+    assert named(written=True, current_value="Coper Tide") == ("Copper Tide", {"Harbuor Glass"})
+
+
 def test_a_title_that_waits_for_a_person_is_a_review_row():
     row = edits.queue_item(_stored(state="pending"))["rows"][0]
 

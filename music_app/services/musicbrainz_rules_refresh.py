@@ -10,6 +10,8 @@ Rules 23 read letters of another script in a Latin word as the ones they look li
 wait, and show a song titled with its number alone as "[dialogue]" where the release has a spoken bit: the albums with
 a change to a value with such letters, or with such a mark, or with such a song are marked by a run of their own.
 
+Rules 25 apply a change of capitals alone on every match: the albums where one waits are marked by a run of their own.
+
 Another run marks the albums with an applied joined disc: their stored changes were made while the disc's songs were
 read as the album's own, and numbered them after its last song.
 """
@@ -19,10 +21,11 @@ from music_app.services.musicbrainz_correction_kinds import LOOKALIKE_MARKS
 
 REASON = "rules-21"
 LETTERS_REASON = "rules-23"
+CAPITALS_REASON = "rules-25"
 JOINED_DISCS_REASON = "joined-disc-numbers"
 _ANY_DUE_SQL = f"""
     select libraries.id from library.libraries
-    cross join (values ('{REASON}'), ('{LETTERS_REASON}'), ('{JOINED_DISCS_REASON}')) as wanted(reason)
+    cross join (values ('{REASON}'), ('{LETTERS_REASON}'), ('{CAPITALS_REASON}'), ('{JOINED_DISCS_REASON}')) as wanted(reason)
     where not exists (select 1 from library.musicbrainz_correction_refresh_runs earlier
                       where earlier.library_id = libraries.id and earlier.reason = wanted.reason)
     limit 1;
@@ -49,6 +52,13 @@ _LETTERS_SQL = """
       select albums.library_id, albums.album_key
       from library.local_tracks songs join library.local_albums albums on albums.id = songs.album_id
       where songs.library_id in (select id from due) and songs.title ~ '^\\[?[0-9]{1,3}\\]?$'
+"""
+_CAPITALS_SQL = """
+      select distinct correction.library_id, correction.album_key
+      from library.local_album_musicbrainz_correction_rows correction
+      where correction.library_id in (select id from due) and correction.mode = 'review'
+        and correction.field in ('album', 'album_artist', 'title', 'artist') and correction.current_value <> ''
+        and lower(correction.current_value) = lower(correction.proposed_value)
 """
 _JOINED_DISCS_SQL = """
       select distinct joins.library_id, joins.main_album_key as album_key
@@ -89,6 +99,6 @@ def mark_albums(connection: object) -> int:
     """Mark them, in the caller's transaction and under the corrections lock. Returns how many albums were marked."""
     marks = {"marks": f"[{LOOKALIKE_MARKS}]"}
     runs = ((REASON, _WAITING_SQL, marks), (LETTERS_REASON, _LETTERS_SQL, marks),
-            (JOINED_DISCS_REASON, _JOINED_DISCS_SQL, {}))
+            (CAPITALS_REASON, _CAPITALS_SQL, {}), (JOINED_DISCS_REASON, _JOINED_DISCS_SQL, {}))
     return sum(connection.execute(_mark_sql(picked), {"reason": reason, **values}).rowcount
                for reason, picked, values in runs)

@@ -10,8 +10,7 @@ from typing import NamedTuple
 
 PENDING, APPROVED, APPROVED_SHOWN = "state_pending", "state_approved", "state_approved_shown"
 APPLIED, CHOSEN, APPLIED_SHOWN = "state_applied", "state_chosen", "state_applied_shown"
-# HELD (its write was taken back, it waits again) is stored by nothing yet: "Undo write" of a written change will
-# store it. Its name stands in 0961's check and under "Approval needed" so that neither is rewritten then.
+# HELD: its write was taken back ("Undo write"), and it waits for approval again.
 WRITTEN, UNDONE, HELD = "state_written", "state_undone", "state_held"
 # Undone while it waited for approval: it stays listed as undone where it was, under the waiting changes.
 UNDONE_WAITED = "state_undone_waited"
@@ -35,6 +34,18 @@ LEFT_PREFIX = "state_left_"
 LEFT_SECTION_SQL = f"'{LEFT_PREFIX}' || substr({{state}}, {len('state_') + 1})"
 
 
+# A finished row (applied, written or undone) leaves the Edits Queue this long after it finished, at the next full
+# hour, as Clear applied does; the hour bounds how many leaving times a kind's totals hold. Hours, not days: a day's
+# length follows the session's time zone.
+QUEUE_KEEPS_FINISHED_HOURS = 7 * 24
+
+
+def leaving_hour_sql(finished_at: str) -> str:
+    """When a row that finished at ``finished_at`` leaves the Edits Queue."""
+    return f"""date_trunc('hour', {finished_at} + interval '{QUEUE_KEEPS_FINISHED_HOURS + 1} hours'
+        - interval '1 microsecond', 'UTC')"""
+
+
 def left_section(state: str) -> str:
     return LEFT_PREFIX + state[len("state_"):]
 
@@ -46,10 +57,10 @@ TO_WRITE = "to_write"
 CHOICES = {"pending": (PENDING, HELD), TO_WRITE: _ASKED_FOR, "applied": (APPLIED, CHOSEN, APPLIED_SHOWN, APPROVED_SHOWN),
            "written": (WRITTEN,), "undone": (UNDONE, UNDONE_WAITED), "failed": (FAILED_APPROVED, FAILED_APPLIED, FAILED_CHOSEN)}
 
-# The stored state of a listed row: ``state`` as the queue shows it, ``shown_only`` and ``chosen`` (approved), and
-# ``failed``, whether its last write left the file as it was.
+# The stored state of a listed row: ``state`` as the queue shows it, ``shown_only`` and ``chosen`` (approved),
+# ``held`` and ``failed``, whether its last write left the file as it was.
 STATE_SQL = f"""case state
-        when 'pending' then '{PENDING}' when 'undone' then case when mode = 'review' then '{UNDONE_WAITED}' else '{UNDONE}' end
+        when 'pending' then case when held then '{HELD}' else '{PENDING}' end when 'undone' then case when mode = 'review' then '{UNDONE_WAITED}' else '{UNDONE}' end
         when 'written' then '{WRITTEN}'
         when 'finished' then '{WRITTEN}'
         when 'approved' then case when shown_only then '{APPROVED_SHOWN}' when failed then '{FAILED_APPROVED}'

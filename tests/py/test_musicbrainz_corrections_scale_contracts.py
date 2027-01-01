@@ -150,8 +150,9 @@ class _Library:
             return _Result([])  # the library's one-time fill is complete (0774, 0950): its run's row by key, no other
         if sql == _UPKEEP_DUE_SQL:
             # Every fill is complete and no group has left; the decisions since the last refresh moved totals.
-            return _Result([{"left_groups": False, "left_loose": False, "search_texts": False, "flat_order": False, "states": False,
-                             "state_counts": True}])
+            return _Result([{"left_groups": False, "left_written": False, "left_loose": False,
+                             "loose_capitals": False, "search_texts": False,
+                             "flat_order": False, "states": False, "state_counts": True}])
         self.counts.candidate_rows += self._reached(sql, params)
         if "%(after_artist)s" in sql:
             return _Result([] if "track_id" in sql else [
@@ -191,7 +192,8 @@ class _Library:
         # One row that answers every read of this repository for one album.
         return _Result([{
             "ready": True, "automatic": True,
-            "album_id": 1, "library_id": 1, "album_key": "album-1", "album_title": "Album 1", "title": "Album 1",
+            "album_id": 1, "library_id": 1, "album_key": "album-1", "album_title": "Album 1", "tag_title": "Album 1",
+            "title": "Album 1",
             "release_title": "Album 1", "artist_name": None, "year": 1999, "cover_path": None, "sort_title": "album 1",
             "page_key": "album-1", "page_title": "album 1",
             "signature": "new", "stored_signature": "old", "release_mbid": None, "rows": [], "kind": (params.get("kinds") or ["case"])[0],

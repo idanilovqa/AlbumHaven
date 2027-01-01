@@ -25938,6 +25938,7 @@ function renderTrackModalLoadingState(album) {
 
 
 
+
   const slots = typeof resolveAlbumDetailsCoverSlots === 'function' ? resolveAlbumDetailsCoverSlots(album) : [];
   const activeIndex = slots.length > 1 && typeof getTrackModalSelectedCoverIndex === 'function'
     ? getTrackModalSelectedCoverIndex(album) : 0;
@@ -25954,11 +25955,13 @@ function renderTrackModalLoadingState(album) {
     && shownFront.complete && shownFront.naturalWidth > 0 ? shownFront : null;
   const keptRears = sameAlbum && typeof collectAlbumDetailsRearPictures === 'function'
     ? collectAlbumDetailsRearPictures(albumDetailsArtboxCoverStack(els.cover, 0)) : null;
+  const coverOnHand = Boolean(coverSrc) && !keptFront
+    && typeof decodedCoverDisplaySrc === 'function' && Boolean(decodedCoverDisplaySrc(coverSrc));
   const frontHtml = coverSrc
     ? buildAlbumArtboxHtml({
       state: 'ready',
       label: `Album cover for ${album.name || 'Album'}`,
-      coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img src="${escapeHtml(coverSrc)}" alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
+      coverHtml: `<span class="track-modal-cover-visual">${keptFront ? '' : `<img ${coverOnHand ? 'data-loading-cover-on-hand' : `src="${escapeHtml(coverSrc)}"`} alt="" decoding="async" data-cover-visual-state="ready">`}</span>`,
     })
     : buildAlbumArtboxHtml({ state: 'loading', label: 'Loading cover art' });
   const coverHtml = `
@@ -25971,6 +25974,13 @@ function renderTrackModalLoadingState(album) {
   if (keptRears) writeAlbumDetailsCoverMarkup(els.cover, coverHtml, (rear) => albumDetailsRedrawKeptPicture(keptRears, rear));
   else els.cover.innerHTML = coverHtml;
   if (keptFront) els.cover.querySelector('.track-modal-cover-visual')?.append(keptFront);
+  if (coverOnHand) {
+    const image = els.cover.querySelector('.track-modal-cover-visual img');
+
+    if (!showCoverOnHand(image, coverSrc)) image.setAttribute('src', coverSrc);
+
+    void image.decode().catch(() => {}).finally(() => galleryCoverPreviewCache.releaseImageObjectUrl(image));
+  }
   if (keptRears) keepAlbumDetailsRearPictures(keptRears, albumDetailsArtboxCoverStack(els.cover, 0));
   if (els.missingWarning) {
     els.missingWarning.hidden = true;
@@ -59221,6 +59231,16 @@ function decodedCoverDisplaySrc(coverSrc) {
 }
 
 
+function showCoverOnHand(image, coverSrc) {
+  const onHandSrc = decodedCoverDisplaySrc(coverSrc);
+  if (!onHandSrc) return false;
+  image.setAttribute('data-production-cover-src', coverSrc);
+  if (onHandSrc !== coverSrc) galleryCoverPreviewCache.retainImageObjectUrl(image, onHandSrc);
+  image.setAttribute('src', onHandSrc);
+  return true;
+}
+
+
 
 
 
@@ -59960,6 +59980,12 @@ function renderTrackModalRelease(album) {
         visual.appendChild(mountedCoverImage);
         coverImageSlot.replaceWith(visual);
         modalCoverImage = mountedCoverImage;
+
+
+        if (mountedCoverImage.hasAttribute?.('data-loading-cover-on-hand')) {
+          mountedCoverImage.removeAttribute('data-loading-cover-on-hand');
+          if (coverImageIsDecoded(mountedCoverImage)) handleTrackModalCoverImageLoad(mountedCoverImage);
+        }
       } else {
         coverImageSlot.outerHTML = coverVisualHtml;
         modalCoverImage = els.cover.querySelector('.track-modal-cover-visual img');
@@ -59967,11 +59993,7 @@ function renderTrackModalRelease(album) {
 
 
 
-        const decodedSrc = modalCoverImage instanceof HTMLImageElement ? decodedCoverDisplaySrc(coverSrc) : '';
-        if (decodedSrc) {
-          modalCoverImage.setAttribute('data-production-cover-src', coverSrc);
-          if (decodedSrc !== coverSrc) galleryCoverPreviewCache.retainImageObjectUrl(modalCoverImage, decodedSrc);
-          modalCoverImage.setAttribute('src', decodedSrc);
+        if (modalCoverImage instanceof HTMLImageElement && showCoverOnHand(modalCoverImage, coverSrc)) {
           if (modalCoverImage.complete && modalCoverImage.naturalWidth > 0) handleTrackModalCoverImageLoad(modalCoverImage);
           mountedPictureShown = true;
         }
@@ -76779,8 +76801,15 @@ function syncMobileAlbumHeader() {
   }
   const thumbnailSrc = albumPage ? active.coverSrc : collectionCoverSrc;
   thumbnail.hidden = !presentation.showCover;
-  if (presentation.showCover && thumbnail.getAttribute('src') !== thumbnailSrc) thumbnail.src = thumbnailSrc;
-  if (!albumPage && !collectionCoverSrc) thumbnail.removeAttribute('src');
+  if (presentation.showCover && thumbnail.getAttribute('data-production-cover-src') !== thumbnailSrc
+    && !showCoverOnHand(thumbnail, thumbnailSrc)) {
+    thumbnail.setAttribute('data-production-cover-src', thumbnailSrc);
+    thumbnail.src = thumbnailSrc;
+  }
+  if (!albumPage && !collectionCoverSrc) {
+    thumbnail.removeAttribute('data-production-cover-src');
+    thumbnail.removeAttribute('src');
+  }
   const showCollectionAdd = Boolean(collectionPage && !collectionCoverSrc);
   collectionAdd.hidden = !showCollectionAdd;
   if (showCollectionAdd && collectionAdd.dataset.collectionName !== active.collectionName) {

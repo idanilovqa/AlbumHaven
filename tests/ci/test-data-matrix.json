@@ -118276,6 +118276,66 @@
   {
     "config": "playwright.component.config.js",
     "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "an album opened before its details are ready draws the card's picture and asks for no cover again",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "an-album-opened-before-its-details-are-ready-draws-the-card-s-picture-and-asks-for-no-cover-again"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "with no picture on hand the cover is asked for once and stays when the details arrive",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "with-no-picture-on-hand-the-cover-is-asked-for-once-and-stays-when-the-details-arrive"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "on a dense screen the picture drawn while loading still takes the sharp one",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "on-a-dense-screen-the-picture-drawn-while-loading-still-takes-the-sharp-one"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
+    "test": "tests/components/albumDetailsFrontCover.spec.js",
+    "case": "the phone page header draws the picture on hand, and the address only when there is none",
+    "profile": null,
+    "setupScope": "suite",
+    "stateMode": "read-only",
+    "databaseScenarios": [],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "the-phone-page-header-draws-the-picture-on-hand-and-the-address-only-when-there-is-none"
+    ],
+    "ownerApproval": "approved"
+  },
+  {
+    "config": "playwright.component.config.js",
+    "project": "",
     "test": "tests/components/albumDetailsOrderedCovers.spec.js",
     "case": "ordered covers keep front art size and rear art outside the track table",
     "profile": null,

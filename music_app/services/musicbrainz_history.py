@@ -15,6 +15,8 @@ from collections.abc import Iterable, Mapping
 
 _LOGGER = logging.getLogger(__name__)
 
+# What an Undo of the whole queue says it undid.
+UNDONE_COUNT_TEXT = "{count} change{s}"
 # Each type and the label its entries show (the Log History type filter lists the labels).
 EVENTS = {
     "musicbrainz_correction": "MusicBrainz tags written",
@@ -114,6 +116,12 @@ def entry(event_type: str, *, album: Mapping[str, object], files: Iterable[objec
     if undo_ref:
         item["undo_ref"] = undo_ref
     return item
+
+
+def run_entry(count: int) -> dict[str, object]:
+    """The one entry of an Undo of the whole queue: how many changes it undid, no album and no value named."""
+    return entry("musicbrainz_change_undone", album={}, message=UNDONE_COUNT_TEXT.format(
+        count=count, s="" if count == 1 else "s"), count=count)
 
 
 def decided_entries(event_type: str, changes: Iterable[Mapping[str, object]],

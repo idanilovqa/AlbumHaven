@@ -120,11 +120,11 @@ export class UtilityEditsQueueActions {
     await row.getByRole('button', { name: 'Approve', exact: true }).click();
   }
 
-  // The album's one track order row, opened: each of `changes` (from, to) is a line of its list.
+  // The album's one track order row: each of `changes` (from, to) is a line of the list it shows at once.
   async openTrackOrder(album, changes) {
     const row = this.changeRow('track_order', album, '');
     await expect(row).toHaveCount(1);
-    await this.utilityEditsQueueTab.trackOrderSummary(row).click();
+    await expect(row.locator('.edits-queue-order summary')).toHaveCount(0);
     const moves = this.utilityEditsQueueTab.trackOrderMoves(row);
     await expect(moves).toHaveCount(changes.length);
     for (const [index, [from, to]] of changes.entries()) {

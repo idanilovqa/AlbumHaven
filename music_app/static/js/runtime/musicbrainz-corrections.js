@@ -15,7 +15,6 @@ const editsQueue = { view: 'grouped', kinds: null, sections: {}, pages: {}, writ
   // or only the changes a decision names, by their ids.
   busy: '', waiting: new Set(), countsAsked: 0, drawn: null, updateWaits: false,
   // The albums whose track order row is opened to its moves: a row drawn again stays open.
-  openOrders: new Set(),
   deciding: null, collapsed: new Set(), lists: new Map(), pageReads: new Map(), unread: null, inView: new Set(), filled: new Set(), filling: false,
   target: null, finding: null, found: null, flatReady: false,
   // The page reads the user asked for (read before the others), and the ones that failed twice.
@@ -616,16 +615,26 @@ function buildEditsQueueSourceHtml(row) {
 const editsQueueCurrentText = (row) => (((row.kind === 'loose_track' || row.field === 'edition') && !row.current_value)
   || (row.field === 'disc_number' && !Number(row.current_value || 0)) ? 'none' : row.current_value);
 
-// An album's proposed order: how many tracks move, opening to each move from old to new (collapsed at first).
+// An album's proposed order, every move shown at once. A song goes to another place (its track or disc number changes),
+// named by its title with the place it leaves and the one it takes; or, where the files stay and their titles stand on
+// each other's songs, a place takes the title of the song it holds.
+const EDITS_QUEUE_ORDER_PLACES = Object.freeze({ track_number: 'Track', disc_number: 'Disc' });
+const EDITS_QUEUE_ORDER_TEXTS = Object.freeze({
+  places: (count) => (count === 1 ? '1 song changes place' : `${count} songs change places`),
+  titles: (count) => (count === 1 ? '1 track takes another song\u2019s title' : `${count} tracks take each other\u2019s titles`),
+});
 function buildEditsQueueOrderHtml(row) {
   const moved = new Set(row.members.map((member) => `${member.disc_number}:${member.track_number}`)).size;
-  const moves = row.members.map((member) => `<li>${escapeHtml([member.track_number, member.track_title].filter(Boolean).join(' · '))} `
-    + `${escapeHtml(editsQueueFieldLabel(member.field))} `
-    + `${window.AlertComponent.buildAlertLabelChangeHtml({ from: editsQueueCurrentText(member), to: member.proposed_value })}</li>`).join('');
-  return buildCompactDataTableDisclosure({ className: 'edits-queue-order', open: editsQueue.openOrders.has(row.album_key),
-    attributes: { 'data-edits-queue-order': row.album_key },
-    summaryHtml: `${moved} track${moved === 1 ? '' : 's'} move${moved === 1 ? 's' : ''}`,
-    contentHtml: `<ul class="edits-queue-order__moves">${moves}</ul>` });
+  const change = window.AlertComponent.buildAlertLabelChangeHtml;
+  const moves = row.members.map((member) => {
+    const place = EDITS_QUEUE_ORDER_PLACES[member.field];
+    const at = (value) => (Number(value || 0) ? `${place} ${value}` : `No ${place.toLowerCase()}`);
+    return `<li>${place
+      ? `<span>${escapeHtml(member.track_title || `Track ${member.track_number}`)}</span>${change({ from: at(member.current_value), to: at(member.proposed_value) })}`
+      : `<span>${escapeHtml(`Track ${member.track_number} ${editsQueueFieldLabel(member.field).toLowerCase()}`)}</span>${change({ from: editsQueueCurrentText(member), to: member.proposed_value })}`}</li>`;
+  }).join('');
+  const summary = EDITS_QUEUE_ORDER_TEXTS[row.members.some((member) => EDITS_QUEUE_ORDER_PLACES[member.field]) ? 'places' : 'titles'](moved);
+  return `<div class="edits-queue-order"><div>${escapeHtml(summary)}</div><ul class="edits-queue-order__moves">${moves}</ul></div>`;
 }
 
 // Phones (Problematic Files' grouped tables): one cell holds the row's two lines, the actions beside it, and the
@@ -1418,8 +1427,6 @@ function renderUtilityEditsQueue() {
   tables.addEventListener?.('toggle', ({ target: section }) => {
     const kind = section.getAttribute('data-edits-queue-kind-group');
     if (kind) toggleEditsQueueKind(kind, section.open);
-    const order = section.getAttribute('data-edits-queue-order');
-    if (order) editsQueue.openOrders[section.open ? 'add' : 'delete'](order);
   }, true);
   // Closing a kind never moves its heading, also at the page's end.
   tables.addEventListener?.('click', (event) => {
@@ -1427,11 +1434,6 @@ function renderUtilityEditsQueue() {
     if (heading?.parentElement.open) editsQueueVirtualList()?.keepRoomBelow(tables);
     // The kinds below it come up with the click, before the toggle event.
     if (heading) moveEditsQueueLists();
-    // A track order's moves are kept open or closed from the click on: a list drawn before the toggle event shows it.
-    const order = event.target.closest?.('[data-edits-queue-order] > summary')?.parentElement;
-    if (order && !event.defaultPrevented) {
-      editsQueue.openOrders[order.open ? 'delete' : 'add'](order.getAttribute('data-edits-queue-order'));
-    }
   });
   // A "Move to" box is saved when it changes (leaving it, or Enter).
   tables.addEventListener?.('change', (event) => { void handleEditsQueueMoveChange(event); });

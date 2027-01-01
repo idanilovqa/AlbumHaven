@@ -94,11 +94,7 @@ export class UtilityEditsQueueTab extends BasePage {
     return this.rowStateBadge(this.kindGroup(kind));
   }
 
-  // A track order row's line that opens its list, and the moves listed there: those of the layout on screen.
-  trackOrderSummary(row) {
-    return row.locator('.edits-queue-order > summary').filter({ visible: true });
-  }
-
+  // The moves a track order row lists: those of the layout on screen. Nothing opens them.
   trackOrderMoves(row) {
     return row.locator('.edits-queue-order__moves > li').filter({ visible: true });
   }

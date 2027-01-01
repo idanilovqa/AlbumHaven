@@ -482,6 +482,37 @@ test('while its scroll bar is held a list takes in no rows read ahead, and lists
   virtualList.dispose();
 });
 
+test('a render that only changes listed rows lets no waiting row in, and one that brings a new row lists them all', () => {
+  const pageListeners = new Map();
+  const { api, frames } = loadVirtualList({
+    addEventListener: (type, callback) => pageListeners.set(type, callback),
+    removeEventListener: (type) => pageListeners.delete(type),
+  });
+  const list = createList();
+  Object.assign(list, { clientLeft: 0, clientTop: 0, clientWidth: 285, scrollHeight: 5000,
+    getBoundingClientRect: () => ({ left: 0, right: 300, top: 0, bottom: 600 }) });
+  const virtualList = api.create({ list, rowVersion: (item) => item.state || '',
+    renderRow: (item) => `<button data-problematic-album-key="${item.key}">${item.state || ''}</button>` });
+  const spacerAfter = () => list.children.at(-1).style.cssText;
+  virtualList.render(makeItems(100), '');
+  const before = spacerAfter();
+  pageListeners.get('pointerdown')({ target: list, clientX: 292, clientY: 50 });
+  virtualList.render(makeItems(150), '', { ahead: true, pushes: false });
+  frames.splice(0).forEach((frame) => frame());
+  assert.equal(spacerAfter(), before, 'the rows read ahead wait');
+
+  // A listed row changes: the 50 rows still wait.
+  virtualList.render(makeItems(150).map((item, at) => (at === 1 ? { ...item, state: 'decided' } : item)), '');
+  frames.splice(0).forEach((frame) => frame());
+  assert.equal(spacerAfter(), before, 'a changed row lets no waiting row in');
+
+  // A row nobody held: the list itself changed, so everything is listed.
+  virtualList.render([...makeItems(150), { key: 'album-new' }], '');
+  frames.splice(0).forEach((frame) => frame());
+  assert.notEqual(spacerAfter(), before);
+  virtualList.dispose();
+});
+
 // A list of 50 rows and 300 px of other content below it, in a page of 700 px scrolled to its very end: the list's end
 // is on screen, and no scroll down can take it off. `arrive` brings rows read ahead.
 function pageAtItsEnd({ renderRow = (item) => `<button data-problematic-album-key="${item.key}"></button>` } = {}) {

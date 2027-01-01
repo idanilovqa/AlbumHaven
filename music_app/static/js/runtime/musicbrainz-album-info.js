@@ -3,6 +3,8 @@
 // OnPageAlert, the MusicBrainz manual field, the identity table and ExternalServiceLink.
 const MUSICBRAINZ_INFO_VERIFY_DELAY_MS = 350;
 const MUSICBRAINZ_INFO_HINT = 'Paste a MusicBrainz release group or release page URL or MBID.';
+// A release of another artist whose songs differ from the album's: saving stores it and moves nothing.
+const MUSICBRAINZ_INFO_STAYS = 'Its songs differ, so this album stays where it is. The release is by';
 
 function musicBrainzInfoLinkHtml(service, page, id, name) {
   const href = service === 'discogs' ? `https://www.discogs.com/${page}/${id}` : `https://musicbrainz.org/${page}/${id}`;
@@ -74,7 +76,8 @@ function buildMusicBrainzInfoVerifiedHtml(verified) {
     : line.case === 'will_belong' ? ['This album will now belong to', ...bands]
       : line.case === 'will_change' ? ['This album will change ownership from',
         ['musicbrainz', 'artist', line.previous.artist_mbid, line.previous.name], 'to', ...bands]
-        : ['This album belongs to', ...bands];
+        : line.case === 'stays' ? [MUSICBRAINZ_INFO_STAYS, ...bands]
+          : ['This album belongs to', ...bands];
   const tracklist = verified.tracklist || {};
   return [
     musicBrainzInfoLineHtml(['Release:', ['musicbrainz', page, id, musicBrainzInfoTitle(verified.title, verified.year)]]),

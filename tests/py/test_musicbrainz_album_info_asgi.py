@@ -81,6 +81,20 @@ def test_verify_answers_the_artist_line_and_tracklist_and_writes_nothing():
     assert [name for name, _values in repository.calls] == ["context"]
 
 
+def test_verify_says_whether_another_artists_release_would_move_the_album():
+    other = {"artist_mbid": "0e2e0001-0000-4000-8000-0000000000aa", "name": "Harbourline (UK)"}
+
+    def line(tracks):
+        repository = Repository(context={"album": {**CONTEXT["album"], "tracks": tracks}, "current": other})
+        return request(_app(repository), "POST", f"{PATH}/verify",
+                       json_body={"album_key": "ark", "reference": RELEASE})[1]["artist_line"]
+
+    assert line(LOCAL) == {"case": "will_change", "previous": other}
+    unlike = [{**track, "title": f"Another Song {number}", "duration_seconds": 900 + number}
+              for number, track in enumerate(LOCAL)]
+    assert line(unlike) == {"case": "stays", "previous": other}, "stored, and the album stays where it is"
+
+
 @pytest.mark.parametrize("reference,answer", [
     ("not an id", {"status": "invalid"}),
     (f"https://musicbrainz.org/artist/{BAND}", {"status": "wrong_entity", "entity": "artist"}),

@@ -133,6 +133,22 @@ def decided_entries(event_type: str, changes: Iterable[Mapping[str, object]]) ->
     return entries
 
 
+def loose_entries(event_type: str, changes: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    """An entry a song for the loose tracks' ``changes`` a queue Undo or Redo decided (each with its ``track_id`` and
+    the song as it was compared, ``compared_title`` and ``compared_artist``). A song whose title does not change is
+    named before its changes."""
+    tracks: dict[int, list[Mapping[str, object]]] = {}
+    for change in changes:
+        tracks.setdefault(int(change["track_id"]), []).append(change)
+    entries = []
+    for rows in tracks.values():
+        text, title = change_text(rows), str(rows[0].get("compared_title") or "")
+        named = any(row["field"] == "title" for row in rows) or not title
+        entries.append(entry(event_type, album={"artist_name": rows[0].get("compared_artist")},
+                             message=text if named else f"{title} · {text}", count=len(rows)))
+    return entries
+
+
 def scope(*, library_id: int, account_id: int | None):
     from music_app.services.log_history import HistoryScope
 

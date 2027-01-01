@@ -766,6 +766,60 @@ def test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_productio
     assert not failures, "\n".join(failures)
 
 
+def _press(action: str):
+    def send(library) -> dict[str, object]:
+        return library.json("POST", f"/api/musicbrainz/corrections/rows/{action}",
+                            json_body={"section": "review", "rows": [library.state["row"]]})
+    return send
+
+
+def _decided(action: str):
+    def send(library) -> None:
+        assert _press(action)(library) == {"decided": 1}
+    return send
+
+
+def _waiting_row(library) -> None:
+    """The album's title change waits, whatever an earlier press left of it."""
+    library.state["row"] = library.state.get("row") or _album_row(library)
+    for action in ("redo", "unapprove"):
+        _press(action)(library)
+
+
+def _undone_row(library) -> None:
+    _waiting_row(library)
+    _decided("undo")(library)
+
+
+# An Undo and a Redo also tell Log History: each press within the limit of the route's own entry.
+_UNDO_AND_REDO = {"undo": (_waiting_row, _decided("undo")), "redo": (_undone_row, _decided("redo"))}
+
+
+def test_an_undo_and_a_redo_press_read_within_the_decisions_own_limit_at_production_library_size(library):
+    interaction_id = "py:routes/musicbrainz_corrections_asgi.py#decide_rows"
+    entry = _checked_in_entries()[interaction_id]
+    growth = entry.get("growth") or {}
+    results: dict[int, dict[str, OperationCounts]] = {}
+    for album_count in (SMALL, PRODUCTION):
+        library.grow(album_count)
+        results[album_count] = {}
+        for press, (setup, request) in _UNDO_AND_REDO.items():
+            counts = results[album_count][press] = _measure(library, setup, request)
+            print(f"{interaction_id} ({press}) at {album_count} albums: scanned_rows={counts.scanned_rows} "
+                  f"sql_statements={counts.sql_statements}; largest reads: {largest_reads(counts)}")
+    failures = []
+    for press in _UNDO_AND_REDO:
+        try:
+            measure_scale_pair(
+                interaction_id=interaction_id, small=SMALL, large=PRODUCTION,
+                run=lambda size, press=press: results[size][press], budgets=entry.get("budgets") or {},
+                growth=(growth.get("metric"), growth.get("largeMinusSmallMax")), small_reads_by_key=True,
+                registry={"interactions": [entry]})
+        except AssertionError as error:
+            failures.append(f"{press}: {error}")
+    assert not failures, "\n".join(failures)
+
+
 def test_a_release_save_reads_no_more_of_the_relation_queue_when_thousands_of_albums_wait_in_it(library):
     """The save's triggers journal its album (0495, 0941, 0947): they find that album's row, never the others'."""
     queue, waiting = "library.local_relation_dirty_albums", 4000

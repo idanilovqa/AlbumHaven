@@ -174,7 +174,11 @@ function Write-ShardProgress([string]$Message) {
 
 # FTC-GALLERY-NAV-032: a gallery request on PR Gates was held 3.07 s before its handler with a silent app log.
 # On GitHub runners only, the app logs event-loop and threadpool stalls (music_app/services/stall_watch.py).
-if ($env:GITHUB_ACTIONS -eq 'true') { $env:ALBUM_HAVEN_STALL_WATCH = '1' }
+# From 100 ms on: a /status request held for 172 ms (limit 136) left no line at the watch's own 300.
+if ($env:GITHUB_ACTIONS -eq 'true') {
+    $env:ALBUM_HAVEN_STALL_WATCH = '1'
+    $env:ALBUM_HAVEN_STALL_WATCH_FROM_MS = '100'
+}
 
 # The machine's speed right now (scripts/ci/cpu-sample.cjs --steady). Measurement only: no sample, no failure.
 function Read-MachineSample {

@@ -35,12 +35,12 @@ def stall():
         def emit(self, record):
             records.append((time.perf_counter(), record.getMessage()))
 
-    def run(hold, seconds):
+    def run(hold, seconds, **settings):
         ended = []
 
         async def main():
             loop = asyncio.get_running_loop()
-            check = threading.Thread(target=stall_watch.StallWatch(loop)._check)
+            check = threading.Thread(target=stall_watch.StallWatch(loop, **settings)._check)
             loop.call_soon(hold, check, seconds, ended)
             await asyncio.sleep(0)
             await asyncio.to_thread(check.join)
@@ -61,6 +61,32 @@ def test_a_stall_is_reported_once_it_is_over_and_nothing_is_written_while_it_las
     assert [when > ended for when, _text in records] == [True]
     assert records[0][1].startswith("Stall watch: event loop ran after ")
     assert len(records[0][1].splitlines()) <= 3
+
+
+@pytest.mark.parametrize(("settings", "lines"), [({}, 0), ({"stall_seconds": 0.1}, 1)])
+def test_a_stall_shorter_than_the_usual_one_is_written_only_when_asked_for(stall, settings, lines):
+    records, _ended = stall(_hold_the_loop_computing, 0.2, **settings)
+
+    assert len(records) == lines
+    for _when, text in records:
+        assert text.startswith("Stall watch: event loop ran after ") and " _hold_the_loop_computing" in text
+
+
+@pytest.mark.parametrize(("from_ms", "seconds"), [(None, 0.3), ("", 0.3), ("100", 0.1)])
+def test_the_setting_moves_only_the_length_a_stall_is_written_from(monkeypatch, from_ms, seconds):
+    started = []
+    monkeypatch.setenv("ALBUM_HAVEN_STALL_WATCH", "1")
+    monkeypatch.delenv("ALBUM_HAVEN_STALL_WATCH_FROM_MS", raising=False)
+    if from_ms is not None:
+        monkeypatch.setenv("ALBUM_HAVEN_STALL_WATCH_FROM_MS", from_ms)
+    monkeypatch.setattr(stall_watch.StallWatch, "start", lambda watch: started.append(watch._stall_seconds))
+
+    async def start():
+        return stall_watch.start_if_enabled()
+
+    assert asyncio.run(start()) is not None
+    assert started == [pytest.approx(seconds)]
+    assert stall_watch._INTERVAL_SECONDS == 0.1
 
 
 def test_a_thread_that_computed_is_shown_with_its_frames_and_the_parked_ones_in_one_line(stall, monkeypatch):

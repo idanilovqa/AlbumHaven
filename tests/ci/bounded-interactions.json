@@ -21861,7 +21861,7 @@
     },
     {
       "id": "py:services/stall_watch.py#StallWatch._run",
-      "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms once it is over, with where each thread was (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
+      "action": "Every 100 ms, time one event-loop callback and one threadpool no-op and log a stall over 300 ms (ALBUM_HAVEN_STALL_WATCH_FROM_MS: 100 ms there) once it is over, with where each thread was (CI performance jobs only, ALBUM_HAVEN_STALL_WATCH=1)",
       "entrypoints": [
         "py:music_app/services/stall_watch.py#StallWatch._run:background:thread"
       ],

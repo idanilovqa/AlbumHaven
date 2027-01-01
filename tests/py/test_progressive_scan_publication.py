@@ -45,6 +45,20 @@ def test_full_batches_publish_while_the_scan_runs_and_the_rest_on_close():
     assert [batch["files"] for batch in publisher.batches] == [4, 2]
 
 
+def test_a_scan_batch_holds_at_most_50_albums():
+    """A tag save waits for a whole batch, so a batch stays small."""
+    recorder = Recorder()
+    publisher = ProgressiveScanPublisher(recorder, max_seconds=3600).start()
+    folders = {f"album {number:03}": _folder(f"album {number:03}", count=1) for number in range(120)}
+    for name, entries in folders.items():
+        publisher.submit("root-1", {name: entries}, False, frozenset(entries))
+    publisher.close()
+
+    assert [len(paths) for _root, paths in recorder.calls] == [50, 50, 20]
+    assert sorted(path for _root, paths in recorder.calls for path in paths) == sorted(
+        path for entries in folders.values() for path in entries)
+
+
 def test_a_partial_batch_publishes_after_its_time_limit():
     recorder = Recorder()
     publisher = ProgressiveScanPublisher(recorder, max_albums=100, max_seconds=0.05).start()

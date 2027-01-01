@@ -42,7 +42,9 @@
   --album-track-number-column: 36px;
   --album-track-preference-columns: var(--album-track-number-column) var(--album-track-cover-column) var(--album-track-title-column) var(--album-track-song-columns) var(--album-track-preference-pair) var(--album-track-path-column) var(--album-track-problem-column) var(--album-track-length-column, minmax(54px, auto));
 }
-.album-track-table[data-track-preference-columns][data-track-path-column] .album-track-table__disc { --album-track-title-column: minmax(140px, 1fr); --album-track-path-column: minmax(160px, .9fr); }
+/* The stars, plays and Love take their room from the path, not the title: a title with its "(... cover)" band or
+   Latin form still fits its line on a desktop. */
+.album-track-table[data-track-preference-columns][data-track-path-column] .album-track-table__disc { --album-track-title-column: minmax(140px, 1fr); --album-track-path-column: minmax(160px, .5fr); }
 .album-track-table[data-track-preference-columns][data-track-problem-column] .album-track-table__disc { --album-track-problem-column: 20px; }
 @media (max-width: 720px) {
   .album-track-table[data-track-preference-columns][data-track-path-column][data-track-mobile="grouped"] .album-track-table__disc { --album-track-title-column: minmax(0, 1fr); --album-track-path-column: ; }

@@ -1660,6 +1660,20 @@ test('a refused decision gives its rows back as they were and says why', async (
   assert.equal(vm.runInContext('editsQueue.waiting.size', context), 0);
 });
 
+test('a decision the server did not take shows what is stored, read again, and says so', async () => {
+  const { context, toasts, requests } = queueContext({ 'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 0 } } });
+  await context.loadUtilityEditsQueue(true);
+  const states = () => vm.runInContext('JSON.stringify(editsQueueListedRows().map((row) => [row.id, row.state, row.section]))', context);
+  const before = states();
+  const reads = requests.filter(([, url]) => url === QUEUE_URL).length;
+
+  await context.decideEditsQueueRows('approve', [vm.runInContext("editsQueueListedRows().find((row) => row.state === 'pending')", context)]);
+
+  assert.deepEqual(toasts, [['error', 'The change could not be saved.']]);
+  assert.equal(requests.filter(([, url]) => url === QUEUE_URL).length, reads + 1, 'the queue is read again');
+  assert.equal(states(), before, 'no row says approved');
+});
+
 test('request capture: Edits Queue changes reach only their own endpoints, once per action', async () => {
   const id = 'js:runtime/musicbrainz-corrections.js#sendEditsQueueChange';
   await measureInteractionContract(id, {

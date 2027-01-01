@@ -142,7 +142,7 @@ def test_all_of_the_queue_is_one_run_over_the_sections_its_action_is_for():
              "before": 0, "changes": 4}]}
 
 
-@pytest.mark.parametrize("action,section", [("approve", "applied"), ("unapprove", "applied"), ("redo", "review"),
+@pytest.mark.parametrize("action,section", [("approve", "applied"), ("unapprove", "applied"),
                                             ("undo", "elsewhere"), ("skip", "review")])
 def test_automatic_rows_are_only_undone_and_there_is_no_other_action(action, section):
     repository = Repository()

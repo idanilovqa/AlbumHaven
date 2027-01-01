@@ -1291,13 +1291,13 @@ _STORE_GROUPS_SQL = _listed_sql(named=True, states=True, known=True) + f"""
       where not listed.cleared and listed.leaves_at > %(now)s
       group by listed.library_id, listed.album_key, listed.section, listed.grouping, listed.leaves_at, listed.sort_title, listed.flat_artist, listed.flat_title
       union all
-      -- One that stands in both sections, so that a heading counts it once (0986).
+      -- One that stands in both sections, so that a heading counts it once (0986). A change undone while it waited
+      -- stands under the waiting ones, so it counts there.
       select listed.library_id, listed.album_key, '{edits_queue_both_sections.BOTH}', listed.grouping,
              listed.sort_title, listed.flat_artist, listed.flat_title, 1,
              {edits_queue_both_sections.LEAVES_AT_SQL.format(row="listed")}, 1::smallint
       from listed
       where not listed.cleared and listed.leaves_at > %(now)s
-        and listed.stored_state <> '{edits_queue_states.UNDONE_WAITED}'
       group by listed.library_id, listed.album_key, listed.grouping, listed.sort_title, listed.flat_artist, listed.flat_title
       having {edits_queue_both_sections.IN_BOTH_SQL.format(row="listed")}
       union all
@@ -2429,6 +2429,8 @@ _JOINED_QUEUE_STATE_SQL = f"""case
         when {_WRITTEN_SQL} then 'written'
         when own_decision.decision = 'approved' then 'applied'
         when {KEPT_SQL} then 'kept'
+        -- A held change waits whatever its mode: its write was taken back.
+        when own_decision.decision = 'held' then 'pending'
         when own_decision.decision in ('undone', 'skipped') then 'undone'
         when correction.mode = 'auto' then 'applied'
         else 'pending' end"""

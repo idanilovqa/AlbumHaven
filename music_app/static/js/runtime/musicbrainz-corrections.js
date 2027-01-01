@@ -1528,10 +1528,33 @@ function updateEditsQueueInPlace() {
   return true;
 }
 
+// Another Settings tab takes the page: the drawn queue is kept as it stands, with the place it was read at.
+function leaveEditsQueueTab() {
+  const { drawn } = editsQueue;
+  if (!drawn?.tables.isConnected) return;
+  drawn.host = drawn.tables.closest?.('[data-problematic-virtual-host]') || null;
+  drawn.top = drawn.host?.scrollTop || 0;
+}
+
+// Back from another Settings tab: the queue drawn before goes back on the page, so no row is built again. False when
+// there is none to put back, or when it was drawn for another view, search or right.
+function putEditsQueueBack(detail) {
+  const { drawn } = editsQueue;
+  if (!detail || !drawn?.root || drawn.tables.isConnected || !drawn.root.contains(drawn.tables) || editsQueue.failed
+    || !(editsQueue.kinds || []).length || drawn.key !== editsQueueDrawnFor()) return false;
+  const els = getUtilityModalElements();
+  if (els.sidebarLabel) els.sidebarLabel.textContent = 'Edits Queue';
+  if (els.list) els.list.innerHTML = '';
+  detail.replaceChildren(drawn.root);
+  if (drawn.host?.isConnected) drawn.host.scrollTop = drawn.top || 0;
+  return true;
+}
+
 function renderUtilityEditsQueue() {
   const els = getUtilityModalElements();
   if (!els.overlay || !els.detail) return;
   settleEditsQueueOnlySelected();
+  putEditsQueueBack(els.detail);
   if (updateEditsQueueInPlace()) return;
   editsQueue.drawn = null;
   if (els.sidebarLabel) els.sidebarLabel.textContent = 'Edits Queue';
@@ -1548,7 +1571,7 @@ function renderUtilityEditsQueue() {
   showFilter();
   const tables = els.detail.querySelector?.('.edits-queue-tables');
   if (!tables) return;
-  if (tables.isConnected) editsQueue.drawn = { tables, key: editsQueueDrawnFor() };
+  if (tables.isConnected) editsQueue.drawn = { tables, root: els.detail.firstElementChild, key: editsQueueDrawnFor() };
   installEditsQueueSelection(tables);
   if (typeof syncAlbumTrackTableSections === 'function') syncAlbumTrackTableSections(tables);
   // Caught on its way down, as a toggle does not bubble: also of a kind that joins the drawn queue later.
@@ -1734,6 +1757,8 @@ function createEditsQueueList({ key, body, renderRow, rowStride }) {
     onRowsChanged: () => { editsQueue.selection?.refreshRows(); bindEditsQueueMoveLines(body); },
     onRangeRendered: giveUpEditsQueueReadsLeft,
     onNearEnd: () => {
+      // A list that is not shown (Settings is closed) has no place on the screen: it reads on once it is shown.
+      if (body.getClientRects && !body.getClientRects().length) return;
       // A list still below the screen reads on once it scrolls into view.
       if (body.getBoundingClientRect().top > api.visibleBottom(body)) return;
       // While the queue opens at a change, its kinds read through its album first (findEditsQueueTarget): a read
@@ -2820,12 +2845,13 @@ async function sendEditsQueueDecisions(action, rows, bodies, rests, release) {
     return;
   }
   chosen.forEach((id) => editsQueue.selected.delete(id));
-  if (action === 'redo' && !decided) showToast(EDITS_QUEUE_NOT_SUGGESTED, 'info', 3200);
+  if (!decided) showToast(action === 'redo' ? EDITS_QUEUE_NOT_SUGGESTED : 'The change could not be saved.', action === 'redo' ? 'info' : 'error', 3200);
   const place = await placed;
   // Read again: a change that is no longer suggested, one whose place is not known, an untagged folder's album or
   // artist: decided for one song, it is decided for all of them, and one waiting again of which only the server knows
   // whether the app shows it.
-  const moved = (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
+  // Nothing decided: the rows show what is stored, never a state the server did not take.
+  const moved = !decided || (rows.some((row) => row.kind === 'loose_track') && decided > rows.length)
     || place === null || (action === 'redo' && decided < rows.length)
     || (action === 'unapprove' && rows.some((row) => row.shown_unknown));
   // A decided row keeps its place with its new state and button, also where the filter no longer lists that state:

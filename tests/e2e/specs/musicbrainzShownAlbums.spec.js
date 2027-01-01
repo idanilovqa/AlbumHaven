@@ -140,16 +140,18 @@ test('FTC-MBID-023 guests stand under their song as "feat." names of their own, 
     // A press draws no ring and no other outline on the name: with the mouse button held down on it, and after
     // the button is let go beside it, which presses nothing, so Album Details stays and the name keeps the focus
     // the press gave it.
-    const noRing = async (when) => {
+    const noRing = async (when, before = atRest) => {
       // A button's outline is there at rest too, in no colour: a ring is that outline taking a colour.
       await expect(linked, `no outline ${when}`).toHaveCSS('outline-color', NO_COLOUR);
       await expect(linked, `no shadow ring ${when}`).toHaveCSS('box-shadow', 'none');
-      expect(atRest.top.equals(await shown.drawnEdge(linked, 'top')), `nothing is drawn on the name's top edge ${when}`).toBe(true);
-      expect(atRest.bottom.equals(await shown.drawnEdge(linked, 'bottom')), `nothing is drawn on the name's bottom edge ${when}`).toBe(true);
+      expect(before.top.equals(await shown.drawnEdge(linked, 'top')), `nothing is drawn on the name's top edge ${when}`).toBe(true);
+      expect(before.bottom.equals(await shown.drawnEdge(linked, 'bottom')), `nothing is drawn on the name's bottom edge ${when}`).toBe(true);
     };
+    // The pointer lights its row, so the held press is compared with the name under the pointer, not at rest.
     await linked.hover();
+    const underThePointer = { top: await shown.drawnEdge(linked, 'top'), bottom: await shown.drawnEdge(linked, 'bottom') };
     await page.mouse.down();
-    await noRing('while the mouse button is down');
+    await noRing('while the mouse button is down', underThePointer);
     await page.mouse.move(0, 0);
     await page.mouse.up();
     await expect(linked).toBeFocused();

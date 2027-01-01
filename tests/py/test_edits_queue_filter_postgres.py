@@ -551,7 +551,9 @@ def test_0987_lists_the_changes_undone_before_it_again_and_stores_no_other_album
     assert migration.count("undone.leaves_at > now()") == 1
     with isolatedPostgres._connect(setup_url) as connection:
         # The changes of this test were undone at its own hour.
-        connection.execute(migration.replace("undone.leaves_at > now()", "undone.leaves_at > %s"), (NOW,))
+        # Sent without parameters: a migration is several statements.
+        connection.execute(migration.replace("undone.leaves_at > now()",
+                                             f"undone.leaves_at > '{NOW.isoformat()}'::timestamptz"))
         after = stored(connection)
     strip = lambda rows: [{name: value for name, value in row.items() if name != "written"} for row in rows]
     assert (strip(after[0]), after[1]) == (strip(wanted[0]), wanted[1]), "the groups and totals the app itself stores"

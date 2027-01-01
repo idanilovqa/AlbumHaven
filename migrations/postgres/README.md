@@ -1298,7 +1298,8 @@ the separation, the corrections, series and Problematic Files marks, the songs' 
 artist identity does the same in `library.capture_album_identities_added`. The triggers that asked for each of these on
 an insert are dropped; those on an update or a delete stay. Album research and the check of web facts read an album only
 where they have something to store for it, and a gallery change reads the library's row only where it has no generation
-yet. One partial index holds the decisions that lie on a disc of their own or share a release with another album.
+yet. Each waiting cover state is looked up by its album's id, never by a read of all of them, and written where it was
+found. One partial index holds the decisions that lie on a disc of their own or share a release with another album.
 Rollback: create the functions and triggers again as the migrations the file names have them, then drop the index and
 the functions it adds.
 

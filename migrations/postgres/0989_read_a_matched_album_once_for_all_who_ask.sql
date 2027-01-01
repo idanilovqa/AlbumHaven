@@ -46,34 +46,46 @@ returns jsonb language sql stable set search_path = pg_catalog as $$
     'chosen', library.cover_is_chosen(metadata))
 $$;
 
--- 0795's function for albums already read: "known" holds the facts above of each.
+-- 0795's function for albums already read: "known" holds the facts above of each. The planner expects a hundred albums
+-- of a JSON list and would read every cover state for them, so each state is looked up for its album by key, and written where it was found.
 create or replace function library.wait_for_covers_of_known(
   known jsonb, from_states text[], editions_too boolean, rematched boolean)
-returns void language sql set search_path = pg_catalog as $$
-  with albums as materialized (
-    select album.id, album.missing, album.linked, album.is_open, album.chosen
-    from jsonb_to_recordset(coalesce(known, '[]')) album(
-      id bigint, missing boolean, linked boolean, is_open boolean, chosen boolean)
-  ), locked as (
-    select states.album_id, states.lease_owner is not null as leased,
-           free.look as free_look, free.was_right,
-           case when free.look then 3
-                when states.state = 'waiting' and states.priority = 0 then 0
-                when states.state = 'waiting' and states.priority = 3 and (albums.linked or not albums.missing) then 3
-                when albums.missing then 1 else 2 end as wanted_priority,
-           states.state = 'waiting' and not states.by_id_done and states.attempt_count = 0
-             and states.next_attempt_at <= now() as waits_already,
-           states.priority, states.requeued
-    from albums join library.album_cover_states states on states.album_id = albums.id
+returns void language plpgsql set search_path = pg_catalog set enable_seqscan = off as $$
+declare
+  locked record;
+begin
+  for locked in
+    with albums as materialized (
+      select album.id, album.missing, album.linked, album.is_open, album.chosen
+      from jsonb_to_recordset(coalesce(known, '[]')) album(
+        id bigint, missing boolean, linked boolean, is_open boolean, chosen boolean)
+      order by album.id
+    )
+    select found.*
+    from albums
     cross join lateral (
-      select states.lease_owner is null and not albums.is_open and (albums.linked or not albums.missing)
-             and (editions_too and states.state = 'not_sure' and states.other_recording is not null
-                  or rematched and states.state = 'confirmed' and not albums.chosen) as look,
-             states.state = 'confirmed' as was_right
-    ) free
-    where states.state = any(from_states) and (states.state = 'waiting' or albums.is_open) or free.look
-    order by states.album_id for update of states
-  ), waiting as (
+      select states.ctid as place, states.lease_owner is not null as leased,
+             free.look as free_look, free.was_right,
+             case when free.look then 3
+                  when states.state = 'waiting' and states.priority = 0 then 0
+                  when states.state = 'waiting' and states.priority = 3 and (albums.linked or not albums.missing) then 3
+                  when albums.missing then 1 else 2 end as wanted_priority,
+             states.state = 'waiting' and not states.by_id_done and states.attempt_count = 0
+               and states.next_attempt_at <= now() as waits_already,
+             states.priority, states.requeued
+      from library.album_cover_states states
+      cross join lateral (
+        select states.lease_owner is null and not albums.is_open and (albums.linked or not albums.missing)
+               and (editions_too and states.state = 'not_sure' and states.other_recording is not null
+                    or rematched and states.state = 'confirmed' and not albums.chosen) as look,
+               states.state = 'confirmed' as was_right
+      ) free
+      where states.album_id = albums.id
+        and (states.state = any(from_states) and (states.state = 'waiting' or albums.is_open) or free.look)
+      for update of states
+    ) found
+  loop
+    continue when locked.waits_already and locked.priority = locked.wanted_priority and locked.requeued = locked.leased;
     update library.album_cover_states states
     set state = 'waiting', by_id_done = false, attempt_count = 0, next_attempt_at = now(),
         priority = locked.wanted_priority, requeued = locked.leased,
@@ -81,20 +93,18 @@ returns void language sql set search_path = pg_catalog as $$
         asked_from_state = case when not locked.free_look then states.asked_from_state when locked.was_right then states.state end,
         asked_from_priority = case when not locked.free_look then states.asked_from_priority when locked.was_right then states.priority end,
         waiting_since = case when states.state = 'waiting' then states.waiting_since else now() end
-    from locked
-    where states.album_id = locked.album_id
-      and not (locked.waits_already and locked.priority = locked.wanted_priority and locked.requeued = locked.leased)
-  )
+    where states.ctid = locked.place;
+  end loop;
   insert into library.album_edition_checks as checks (album_id)
-  select albums.id from albums where editions_too order by albums.id
+  select album.id from jsonb_to_recordset(coalesce(known, '[]')) album(id bigint) where editions_too order by album.id
   on conflict (album_id) do update
   set state = 'waiting', pictures_done = false, open_pictures = 0, attempt_count = 0, next_attempt_at = now(),
       requeued = checks.lease_owner is not null, main_cover = null, main_looked_for = null
   where not (checks.state = 'waiting' and not checks.pictures_done and checks.open_pictures = 0
              and checks.attempt_count = 0 and checks.next_attempt_at <= now()
              and checks.requeued = (checks.lease_owner is not null)
-             and checks.main_cover is null and checks.main_looked_for is null)
-$$;
+             and checks.main_cover is null and checks.main_looked_for is null);
+end $$;
 
 create or replace function library.wait_for_covers_of(
   wanted_album_ids bigint[], changed_library_id bigint, changed_album_keys text[], from_states text[],
@@ -334,14 +344,20 @@ begin
   from members
   full join new_rows added on added.library_id = members.library_id and added.album_key = members.album_key;
 
+  -- The artist's match first, and its albums only where it is matched album by album.
   for selected in
-    select distinct albums.library_id, albums.id
+    select artists.library_id, listed.id
     from (select distinct changed.library_id, changed.artist_id
           from unnest(library_ids, artist_ids) changed(library_id, artist_id)
-          join library.local_artist_musicbrainz_matches matches
-            on matches.library_id = changed.library_id and matches.local_artist_id = changed.artist_id
-           and matches.state = 'per_album') artists
-    join library.local_albums albums on albums.artist_id = artists.artist_id and albums.library_id = artists.library_id
+          cross join lateral (
+            select 1 from library.local_artist_musicbrainz_matches matches
+            where matches.library_id = changed.library_id and matches.local_artist_id = changed.artist_id
+              and matches.state = 'per_album'
+            offset 0) matched) artists
+    cross join lateral (
+      select albums.id from library.local_albums albums
+      where albums.artist_id = artists.artist_id and albums.library_id = artists.library_id
+      offset 0) listed
   loop
     perform library.mark_relation_album_dirty(selected.library_id, selected.id);
   end loop;
@@ -475,6 +491,10 @@ declare
   changed_rows_sql text;
   affected_ids bigint[];
   affected_id bigint;
+  held cursor (asked_id bigint) for
+    select state.last_invalidation_xid as counted_by from library.gallery_projection_state state
+    where state.library_id = asked_id for no key update;
+  counted record;
   mutation_xid xid8 := pg_current_xact_id();
 begin
   if TG_OP = 'TRUNCATE' then
@@ -511,12 +531,19 @@ begin
   -- No advisory/source-row lock here: existing writers may already own them.
   -- Deterministic state-row order also covers old writers without app hooks.
   foreach affected_id in array coalesce(affected_ids, array[]::bigint[]) loop
-    update library.gallery_projection_state state
-      set generation = state.generation + 1, last_invalidation_xid = mutation_xid
-      where state.library_id = affected_id and state.last_invalidation_xid is distinct from mutation_xid;
-    if found or exists (select 1 from library.gallery_projection_state state where state.library_id = affected_id) then
+    -- Looked up once: the row is written where it was found, and not at all when this transaction has counted.
+    open held(affected_id);
+    fetch held into counted;
+    if found then
+      if counted.counted_by is distinct from mutation_xid then
+        update library.gallery_projection_state
+          set generation = generation + 1, last_invalidation_xid = mutation_xid
+          where current of held;
+      end if;
+      close held;
       continue;
     end if;
+    close held;
     -- Legacy inventory writers issue one statement per artist/album. Coalesce
     -- those writes transactionally; xid8 includes the epoch and cannot alias
     -- an old marker after 32-bit transaction ID wraparound.

@@ -168,13 +168,15 @@ def test_a_match_question_names_the_release_and_its_doubt():
 
 def test_a_second_opinion_is_the_same_question_to_the_stronger_models_with_the_first_answers_notes():
     first = album_request({"title": "Amber Cedar", "tracks": []}, links=(), sites=())
-    again = further_look(first, 2, {"reason": "Two pages differ.", "check_note": r"C:\Music\x", "sources": [{"url": "https://a.example/1"}]})
+    again = further_look(first, 2, {"reason": "Two pages differ.", "check_note": r"C:\Fixture Shelf\x", "sources": [{"url": "https://a.example/1"}]})
 
     assert (first.models["claude"], again.models["claude"], again.models["openai"]) == (
         "claude-sonnet-5-6", "claude-opus-5-6", "gpt-6.3-astra")
     assert (again.task, again.schema, again.effort) == ("second_opinion", first.schema, "medium")
     assert again.question.startswith(first.question)
-    assert "Two pages differ." in again.question and "https://a.example/1" in again.question and "Music" not in again.question
+    assert "Two pages differ." in again.question and "https://a.example/1" in again.question
+    # A note that is a path of the library stays here, whole and in part.
+    assert not any(part in again.question for part in ("C:", "\\", "Fixture Shelf"))
 
 
 def _walk(schema):

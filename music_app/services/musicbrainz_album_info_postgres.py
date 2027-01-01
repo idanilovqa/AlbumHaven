@@ -366,7 +366,7 @@ _CONTEXT_WITH_BAND_SQL = _context_sql("identities.artist_mbid, remote.canonical_
       on identities.library_id = albums.library_id and identities.album_key = albums.album_key
     left join integration.musicbrainz_artists remote on remote.mbid = identities.artist_mbid""")
 
-_KNOWN_ARTIST_SQL = "select 1 from integration.musicbrainz_artists where mbid = %(artist_mbid)s::uuid;"
+_KNOWN_ARTIST_SQL = "select 1 from integration.musicbrainz_artists where mbid = %(artist_mbid)s::uuid limit 1;"
 
 _LOCK_SQL = _active_library_cte(owner=True) + """
     select albums.id as album_id, albums.library_id, albums.album_key, albums.artist_id as local_artist_id,

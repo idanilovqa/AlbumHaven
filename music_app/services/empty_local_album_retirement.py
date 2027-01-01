@@ -14,6 +14,12 @@ disc), its MusicBrainz artist identity and what a person decided about it
 successor already holds its own. A row that still
 holds a track, such as an album whose files are all missing ("Album not
 found"), is never touched here.
+
+One move carries nothing: every song of an album that holds something a person decided joins one album that
+already held songs of its own (a rename onto another album's name). That album's row is kept, empty, with all
+it holds, and the album the songs joined gets nothing of it (library.local_album_song_returns, migration 0994).
+Renamed back, the songs are on their album as it was. The row goes, as any empty row does, with the first move
+out of the joined album after which none of those songs is on it any more.
 """
 
 from __future__ import annotations
@@ -94,6 +100,8 @@ ALBUM_CHILD_TABLES = frozenset(
         # to while that one has no certain match. Each song's own sound (library.track_sounds) hangs on its track
         # and moves with it, so no song is asked again.
         "library.sound_lookups",
+        # The songs an album kept empty waits for, and those an album took from one (0994).
+        "library.local_album_song_returns",
     }
 )
 
@@ -114,13 +122,23 @@ _NO_TRACK_SQL = """not exists (
 # True when the row (alias `album`) has no track of any state and is not a bonus album whose songs a bonus-only
 # join put on its main album (album_bonus_joins, applied): that row stays, with its id, key and all it holds,
 # for the songs to go back to.
+_SONG_RETURNS = "library.local_album_song_returns"
+# True when the row (alias `album`) is kept for songs that joined another album and are still on it.
+_WAITS_FOR_SONGS_SQL = f"""exists (
+      select 1 from {_SONG_RETURNS} as awaited
+      join library.local_albums as taker
+        on taker.library_id = awaited.library_id and taker.album_key = awaited.joined_album_key
+      join library.local_tracks as song on song.id = awaited.local_track_id and song.album_id = taker.id
+      where awaited.library_id = album.library_id and awaited.album_key = album.album_key)"""
 RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL = f"""{_NO_TRACK_SQL}
     and not exists (
       select 1 from library.album_bonus_joins as joined
       where joined.library_id = album.library_id and joined.bonus_album_key = album.album_key
-        and joined.applied_at is not null)"""
-# True when the row (alias `album`) holds a track: only such a row keeps an album's identity.
-HOLDS_ALBUM_IDENTITY_SQL = f"not ({_NO_TRACK_SQL})"
+        and joined.applied_at is not null)
+    and not {_WAITS_FOR_SONGS_SQL}"""
+# True when the row (alias `album`) holds a track, or is kept for songs to come back to: only such a row keeps an
+# album's identity.
+HOLDS_ALBUM_IDENTITY_SQL = f"(not ({_NO_TRACK_SQL}) or {_WAITS_FOR_SONGS_SQL})"
 
 
 # State a move carries to the successor row: its table, the name that says an album holds some, the columns that
@@ -133,10 +151,21 @@ _CARRIED_TABLES = (
      ("decision_source", "evidence", "tag_differs", "matcher_version", "created_at", "updated_at")),
 )
 # Vacated rows (alias `album`) with no track left, once with each successor row (alias `successor`), or once without
-# any.
+# any. Beside the rows given: each row kept for songs that joined one of them, which is as empty as any other once
+# those songs left that album too.
 _VACATED_ALBUMS_SQL = f"""
-    from unnest(%(album_ids)s::bigint[], %(successor_ids)s::bigint[])
-      as move(album_id, successor_id)
+    from (
+      select given.album_id, given.successor_id, false as waited
+      from unnest(%(album_ids)s::bigint[], %(successor_ids)s::bigint[]) as given(album_id, successor_id)
+      union
+      select waiting.id, null::bigint, true
+      from library.local_albums as left_by_songs
+      join {_SONG_RETURNS} as awaited
+        on awaited.library_id = left_by_songs.library_id and awaited.joined_album_key = left_by_songs.album_key
+      join library.local_albums as waiting
+        on waiting.library_id = awaited.library_id and waiting.album_key = awaited.album_key
+      where left_by_songs.id = any(%(album_ids)s::bigint[]) and waiting.id <> all(%(album_ids)s::bigint[])
+    ) as move(album_id, successor_id, waited)
     join library.local_albums as album on album.id = move.album_id
     left join library.local_albums as successor on successor.id = move.successor_id
     where {RETIRABLE_EMPTY_ALBUM_PREDICATE_SQL}
@@ -148,7 +177,7 @@ _EMPTIED_ALBUMS_SQL = "select " + "".join(
     f"exists (select 1 from {table} as state where state.library_id = album.library_id"
     f" and state.album_key = album.album_key) as {holds}, "
     for table, holds, *_carried in _CARRIED_TABLES
-) + "album.id" + _VACATED_ALBUMS_SQL
+) + "album.id, move.waited" + _VACATED_ALBUMS_SQL
 # Then, only when there is one: which of the other choices each holds. An album that holds none, and nothing of the
 # read before (%(bare_ids)s), has nothing to carry and goes in the same statement.
 _CHOICES_HELD = tuple(kind.holds for kind in KINDS)
@@ -161,6 +190,62 @@ _EMPTIED_CHOICES_SQL = f"""with emptied as materialized (
         and not ({" or ".join(f"emptied.{holds}" for holds in _CHOICES_HELD)})
     )
     select * from emptied"""
+
+
+# Keeps the rows of albums whose songs all joined one album that held songs of its own: one row for each song
+# that joined, found by its id (a scan names the songs it moved) or by its file (a tag save names the files).
+_KEEP_FOR_SONGS_SQL = f"""with moved as (
+      select pair.album_id, pair.successor_id, pair.track_id
+      from unnest(%(song_album_ids)s::bigint[], %(song_successor_ids)s::bigint[], %(song_ids)s::bigint[])
+        as pair(album_id, successor_id, track_id)
+      union
+      select pair.album_id, pair.successor_id, file.track_id
+      from unnest(%(file_album_ids)s::bigint[], %(file_successor_ids)s::bigint[]) as pair(album_id, successor_id)
+      join library.local_tracks as song on song.album_id = pair.successor_id
+      join library.local_track_files as file on file.track_id = song.id
+      where file.private_path = any(%(moved_paths)s::text[])
+    ), kept as (
+      insert into {_SONG_RETURNS} (library_id, album_key, joined_album_key, local_track_id)
+      select album.library_id, album.album_key, successor.album_key, song.id
+      from moved
+      join library.local_albums as album on album.id = moved.album_id
+      join library.local_albums as successor on successor.id = moved.successor_id
+      join library.local_tracks as song on song.id = moved.track_id and song.album_id = successor.id
+      where exists (
+        select 1 from library.local_tracks as own
+        where own.album_id = successor.id and not exists (
+          select 1 from moved as came where came.successor_id = own.album_id and came.track_id = own.id))
+      on conflict (library_id, album_key, local_track_id)
+        do update set joined_album_key = excluded.joined_album_key
+      returning library_id, album_key
+    )
+    select distinct album.id from kept
+    join library.local_albums as album on album.library_id = kept.library_id and album.album_key = kept.album_key"""
+
+
+def _keep_for_songs(
+    connection: Any,
+    successors: Mapping[int, set[int | None]],
+    holding: set[int],
+    moved_tracks: Mapping[tuple[int, int], Iterable[int]] | None,
+    moved_paths: Iterable[str] | None,
+) -> set[int]:
+    """The emptied albums now kept for their songs: those of ``holding`` whose songs all joined one album that
+    held songs of its own. One statement, and none when no such album is named."""
+    pairs = [(album_id, next(iter(targets))) for album_id, targets in sorted(successors.items())
+             if album_id in holding and len(targets) == 1 and None not in targets]
+    paths = sorted({str(path) for path in moved_paths or ()})
+    by_song = [(album_id, successor_id, int(track_id)) for album_id, successor_id in pairs
+               for track_id in sorted(set((moved_tracks or {}).get((album_id, successor_id), ())))]
+    by_file = pairs if paths else []
+    if not by_song and not by_file:
+        return set()
+    return {int(row["id"]) for row in connection.execute(_KEEP_FOR_SONGS_SQL, {
+        "song_album_ids": [pair[0] for pair in by_song], "song_successor_ids": [pair[1] for pair in by_song],
+        "song_ids": [pair[2] for pair in by_song],
+        "file_album_ids": [pair[0] for pair in by_file], "file_successor_ids": [pair[1] for pair in by_file],
+        "moved_paths": paths,
+    }).fetchall()}
 
 
 def _holds_disc_sql(album_id: str, disc_key: str) -> str:
@@ -243,6 +328,9 @@ def _log_dropped_ratings(connection: Any, parameters: Mapping[str, object]) -> N
 def retire_vacated_local_albums(
     connection: Any,
     moves: Iterable[tuple[int, int | None]],
+    *,
+    moved_tracks: Mapping[tuple[int, int], Iterable[int]] | None = None,
+    moved_paths: Iterable[str] | None = None,
 ) -> None:
     """Retire album rows that tracks moved out of and left empty, after carrying their ratings, artist identity
     and what a person decided about them to each successor.
@@ -250,6 +338,10 @@ def retire_vacated_local_albums(
     `moves` pairs each vacated album id with the album id a track moved to
     (None when it left the album without a new one). Call inside the
     publication transaction that made those moves.
+
+    A caller whose moves are a person's renames names the songs that moved: ``moved_tracks`` by their ids for
+    each pair of albums, or ``moved_paths`` by their files. Only then an album is kept for its songs (above), at
+    the cost of one statement, and only when an emptied album holds something a person decided.
 
     One statement when no album was emptied; two for emptied ones that hold nothing. Else one more for the delete and
     one for each kind of state held, with one for its ratings to be logged, one that finds the other choices dropped
@@ -270,10 +362,29 @@ def retire_vacated_local_albums(
     emptied = connection.execute(_EMPTIED_ALBUMS_SQL, parameters).fetchall()
     if not emptied:
         return
+    for album_id in sorted({int(row["id"]) for row in emptied if row.get("waited")}):
+        # A row kept for songs that have now left the album they joined: its songs went to no album.
+        successors[album_id] = {None}
+        parameters["album_ids"].append(album_id)
+        parameters["successor_ids"].append(None)
     bare = {row["id"] for row in emptied if not any(row[holds] for _table, holds, *_carried in _CARRIED_TABLES)}
     choices = connection.execute(_EMPTIED_CHOICES_SQL, {**parameters, "bare_ids": sorted(bare)}).fetchall()
     if {row["id"] for row in emptied} <= bare and not any(row[holds] for row in choices for holds in _CHOICES_HELD):
         return
+    if moved_tracks or moved_paths:
+        decided = {int(row["id"]) for row in emptied if row["holds_album_rating"] or row["holds_disc_rating"]} | {
+            int(row["id"]) for row in choices if any(row[holds] for holds in _CHOICES_HELD)}
+        kept = _keep_for_songs(connection, successors, decided, moved_tracks, moved_paths)
+        if kept:
+            emptied = [row for row in emptied if int(row["id"]) not in kept]
+            choices = [row for row in choices if int(row["id"]) not in kept]
+            successors = {album_id: targets for album_id, targets in successors.items() if album_id not in kept}
+            left = [(album_id, target) for album_id, target in zip(parameters["album_ids"], parameters["successor_ids"])
+                    if album_id not in kept]
+            parameters["album_ids"] = [album_id for album_id, _target in left]
+            parameters["successor_ids"] = [target for _album_id, target in left]
+            if not emptied:
+                return
     carry_choices(connection, choices)
     parameters["split_ids"] = [album_id for album_id, targets in sorted(successors.items())
                                if len(targets - {None}) > 1]

@@ -312,6 +312,18 @@ export async function createMusicBrainzIdentityFixture() {
       await sql(`insert into library.musicbrainz_contribution_flags (library_id, target_kind, album_key, source, reason)
         values (${artist.library}, 'album', ${literal(albumKey)}, 'automatic', 'missing_from_musicbrainz')`);
     },
+    /** The album was unlinked from MusicBrainz by hand: it keeps no release and no artist of its own, and its unlink
+     * is stored. */
+    async albumUnlinked(artist, albumKey) {
+      await sql(`begin;
+        delete from library.local_album_musicbrainz_releases
+          where library_id = ${artist.library} and album_key = ${literal(albumKey)};
+        delete from library.local_album_artist_identities
+          where library_id = ${artist.library} and album_key = ${literal(albumKey)};
+        insert into library.local_album_release_unlinks (library_id, album_key, unlinked_at)
+          values (${artist.library}, ${literal(albumKey)}, now());
+        commit;`);
+    },
     /** The artist's albums are not looked up on Discogs again, so the app keeps the seeded answers: its last look-up
      * used up its retries, and rests a week. */
     async discogsLookupsRest(artist) {
@@ -554,6 +566,22 @@ async function undecidedHarbourline(fixture) {
 // starts. They are listed so their app runs with the MusicBrainz workers on, as every "musicbrainz:" case's does.
 const seedsItself = async () => {};
 
+// An undecided band's albums with their suggested releases (FTC-MBID-079), and ``more`` albums of the band besides.
+async function releaseCandidateAlbums(fixture, more = []) {
+  const { source, band, album, unlabelled, titledAlike, candidates, other } = RELEASE_CANDIDATES;
+  const artist = await fixture.infoAlbums(source, band.name, [album, unlabelled, titledAlike.album, ...more], band);
+  await fixture.releaseSuggestions(artist, artist.keys[titledAlike.album], [titledAlike.release]);
+  await fixture.albumUnknown(artist, artist.keys[titledAlike.album]);
+  await fixture.albumTracks(artist, artist.keys[album], MUSICBRAINZ_INFO.pasted.tracks);
+  await fixture.discogsRelease(candidates[0].discogs, { title: candidates[0].title });
+  await fixture.releaseSuggestions(artist, artist.keys[album], candidates);
+  await fixture.albumUnknown(artist, artist.keys[album]);
+  await fixture.releaseSuggestions(artist, artist.keys[unlabelled], [other]);
+  await fixture.albumsDecided(artist, band.mbid);
+  await fixture.discogsLookupsRest(artist);
+  return artist;
+}
+
 const CASES = {
   'FTC-MB-SPLIT-001': seedsItself,
   'FTC-MB-SPLIT-002': seedsItself,
@@ -663,21 +691,16 @@ const CASES = {
   },
   // An album its look-up left undecided between two releases, one it has no label for, and one with nothing but a
   // release titled like it (musicbrainzShortTags.spec.js).
-  'FTC-MBID-079': async (fixture) => {
-    const { source, band, album, unlabelled, titledAlike, candidates, other } = RELEASE_CANDIDATES;
-    const artist = await fixture.infoAlbums(source, band.name, [album, unlabelled, titledAlike.album], band);
-    await fixture.releaseSuggestions(artist, artist.keys[titledAlike.album], [titledAlike.release]);
-    await fixture.albumUnknown(artist, artist.keys[titledAlike.album]);
-    await fixture.albumTracks(artist, artist.keys[album], MUSICBRAINZ_INFO.pasted.tracks);
-    await fixture.discogsRelease(candidates[0].discogs, { title: candidates[0].title });
-    await fixture.releaseSuggestions(artist, artist.keys[album], candidates);
-    await fixture.albumUnknown(artist, artist.keys[album]);
-    await fixture.releaseSuggestions(artist, artist.keys[unlabelled], [other]);
-    await fixture.albumsDecided(artist, band.mbid);
-    await fixture.discogsLookupsRest(artist);
+  'FTC-MBID-079': (fixture) => releaseCandidateAlbums(fixture),
+  // The pick of a suggested release in Problematic Files starts from FTC-MBID-079's albums, and one more that was
+  // unlinked by hand and has the same songs and suggestion.
+  'FTC-MBID-083': async (fixture) => {
+    const { unlinked, candidates: [first] } = RELEASE_CANDIDATES;
+    const artist = await releaseCandidateAlbums(fixture, [unlinked]);
+    await fixture.albumTracks(artist, artist.keys[unlinked], MUSICBRAINZ_INFO.pasted.tracks);
+    await fixture.releaseSuggestions(artist, artist.keys[unlinked], [{ ...first, discogs: null }]);
+    await fixture.albumUnlinked(artist, artist.keys[unlinked]);
   },
-  // The pick of a suggested release in Problematic Files starts from FTC-MBID-079's albums.
-  'FTC-MBID-083': (fixture) => CASES['FTC-MBID-079'](fixture),
   'FTC-MBID-005': async (fixture) => {
     const { artist, album, release } = DISCOGS_STAND_IN.lookup;
     await fixture.discogsRelease(release, { title: album });
@@ -896,6 +919,8 @@ export const MUSICBRAINZ_INFO_EDITS = {
 // The second shares only a title with the album, as stored before a release needed the album's songs: never listed.
 export const RELEASE_CANDIDATES = {
   source: 'Soundtrack Signal Guest',
+  // Unlinked by hand, with the first candidate suggested for it (FTC-MBID-083 only).
+  unlinked: 'Harbour Ledger',
   band: { mbid: '0e2e0001-0000-4000-8000-000000000076', name: 'Cinder Wharf', disambiguation: 'estuary quintet' },
   album: MUSICBRAINZ_INFO.pasted.title,
   unlabelled: 'Quarry Lamps',

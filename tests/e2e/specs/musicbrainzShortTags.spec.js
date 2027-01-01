@@ -198,7 +198,7 @@ test('FTC-MBID-083 a suggested release is picked and saved in the album\'s detai
 }) => {
   test.setTimeout(300000);
   const tab = utilityProblematicFilesActions.utilityProblematicFilesTab;
-  const { album, band, titledAlike, candidates: [first] } = RELEASE_CANDIDATES;
+  const { album, band, titledAlike, unlinked, candidates: [first] } = RELEASE_CANDIDATES;
   const listed = [releaseRow(first, '17 of 18 tracks agree')];
   const chosen = `Release: ${first.title} (${first.year})`;
   const { openProblems, findAlbum, selectAlbum, openArtist } = releaseListMoves({
@@ -261,6 +261,28 @@ test('FTC-MBID-083 a suggested release is picked and saved in the album\'s detai
     await openListed();
     await utilityProblematicFilesActions.expectNoReleasePicked();
     await utilityProblematicFilesActions.clearProblemFilter(NOT_FOUND);
+  });
+
+  await stepLogger.step('An album unlinked by hand lists its suggested release too: picking it reads the album once, Save links it, and Undo in Log History unlinks it again', async () => {
+    const openUnlinked = async () => {
+      await selectAlbum(unlinked);
+      await expect(tab.detailTitle).toHaveText(unlinked, { timeout: 60000 });
+      await utilityProblematicFilesActions.expectUnlinkedSuggestion([first.title, first.mbid, '17 of 18 tracks agree']);
+    };
+    await openUnlinked();
+    // The entry holds no revision of its own, so the pick reads the album: once.
+    expect(await utilityProblematicFilesActions.pickUnlinkedSuggestionCountingReads()).toBe(1);
+    expect(await utilityProblematicFilesActions.readReleasePickLines())
+      .toEqual([chosen, `This album will now belong to ${first.artist}`]);
+    await utilityProblematicFilesActions.saveSuggestedRelease();
+    await expect(tab.listItemByTitle(unlinked)).toBeHidden({ timeout: 60000 });
+    await utilityTabBarActions.openTab('log-history');
+    await utilityLogHistoryActions.waitForReady();
+    await utilityLogHistoryActions.selectEntryByAction('MusicBrainz release chosen', { timeout: 60000 });
+    await utilityLogHistoryActions.undoSelectedWrite();
+    await openArtist(band.name);
+    await openProblems();
+    await openUnlinked();
   });
 
   // A phone's album menu holds only "Go to artist", so the window has no door there: the album's page is the phone's place.

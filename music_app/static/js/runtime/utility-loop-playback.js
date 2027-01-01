@@ -106,6 +106,7 @@ function setUtilityActiveTab(nextTab, skipAppearanceGuard = false) {
     if (typeof disposeMountedLoopActions === 'function') disposeMountedLoopActions(getUtilityModalElements()?.detail);
     clearUtilityLoopSpaceOwner();
   }
+  if (state.utility.activeTab === 'edits-queue' && normalizedTab !== 'edits-queue' && typeof leaveEditsQueueTab === 'function') leaveEditsQueueTab();
   if (state.utility.activeTab !== 'loops' && normalizedTab === 'loops') {
     collapseAllUtilityLoopGroups();
   }

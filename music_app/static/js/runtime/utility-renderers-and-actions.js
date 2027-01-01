@@ -1169,7 +1169,8 @@ function renderUtilityModalShell(options) {
         els.list.innerHTML = '<div class="utility-empty-state compact">Loading...</div>';
         els.list.scrollTop = 0;
       }
-      if (els.detail) {
+      // The queue drawn before another tab took the page goes back as it stood.
+      if (els.detail && !(activeTab === 'edits-queue' && typeof putEditsQueueBack === 'function' && putEditsQueueBack(els.detail))) {
         // The Edits Queue names itself from the first moment, as it does while its first read runs.
         els.detail.innerHTML = `<div class="utility-empty-state">${activeTab === 'edits-queue'
           && typeof EDITS_QUEUE_LOADING_TEXT === 'string' ? EDITS_QUEUE_LOADING_TEXT : 'Loading...'}</div>`;

@@ -1274,6 +1274,35 @@ function buildGalleryMainRootPageGroups(groups) {
   return buildDisplayGroups(filterGalleryModel({ groups, filterState: ensureGalleryMainState() }).groups);
 }
 
+// The name the header reads in place of the tagged artist: the one name every album under it shows (the rule of the
+// section headings, galleryGroupsCardArtistName). A family header stands over every drawn group, an artist's over
+// its own. The drawn sections are indexed by artist once per list the grid builds, and each header's answer is kept
+// with that list, so scrolling from header to header looks a name up and walks nothing.
+const galleryBarCardArtistNamesBySections = new WeakMap();
+function galleryBarCardArtistName(context) {
+  const sections = typeof virtualGrid !== 'undefined' && Array.isArray(virtualGrid?.sections) ? virtualGrid.sections : null;
+  if (!sections || typeof galleryGroupsCardArtistName !== 'function') return '';
+  let drawn = galleryBarCardArtistNamesBySections.get(sections);
+  if (!drawn) {
+    drawn = { groups: new Map(), all: [], names: new Map() };
+    for (const section of sections) {
+      if (!section?.group) continue;
+      const artist = galleryMainGroupArtist(section.group);
+      if (!drawn.groups.has(artist)) drawn.groups.set(artist, []);
+      drawn.groups.get(artist).push(section.group);
+      drawn.all.push(section.group);
+    }
+    galleryBarCardArtistNamesBySections.set(sections, drawn);
+  }
+  const family = context.kind === 'family';
+  const key = family ? 'family' : `artist:${String(context.artist || '')}`;
+  if (!drawn.names.has(key)) {
+    const groups = family ? drawn.all : drawn.groups.get(String(context.artist || '')) || [];
+    drawn.names.set(key, groups.length ? galleryGroupsCardArtistName(groups) : '');
+  }
+  return drawn.names.get(key);
+}
+
 function renderGalleryMainContext(bar, context) {
   const name = bar.querySelector('[data-gallery-context-name]');
   const romanized = galleryContextRomanizedElement(bar);
@@ -1345,14 +1374,14 @@ function renderGalleryMainContext(bar, context) {
       (bar.querySelector('[data-artist-info-trigger]') || infoAnchor).insertAdjacentHTML('afterend', content.kindEditHtml);
     }
   } else if (context.kind === 'gallery' || context.kind === 'family') {
-    name.textContent = context.kind === 'gallery' ? 'Gallery' : `${context.primaryArtist} family`;
+    name.textContent = context.kind === 'gallery' ? 'Gallery' : `${galleryBarCardArtistName(context) || context.primaryArtist} family`;
     summary.textContent = context.artistCount == null || context.albumCount == null
       ? ''
       : `${galleryMainPlural(context.artistCount, 'artist')} · ${galleryMainPlural(context.albumCount, 'album')}`;
     oldInfo?.remove();
   } else {
     // Artist: the name and its romanized form or split qualifier, the count and genres under it.
-    const display = galleryArtistDisplayParts(galleryArtistDisplayName(context.artist, context.artist_musicbrainz));
+    const display = galleryArtistDisplayParts(galleryBarCardArtistName(context) || galleryArtistDisplayName(context.artist, context.artist_musicbrainz));
     name.textContent = display.name;
     if (romanized) {
       romanized.textContent = display.secondary;

@@ -128568,6 +128568,187 @@
   {
     "config": "playwright.config.js",
     "project": "functional",
+    "test": "tests/e2e/specs/creditedOtherwiseHeadings.functional.spec.js",
+    "case": "FTC-MBID-084 the header and the heading over an artist's cards read the name the cards show, and a search by the tag's name still finds them",
+    "profile": "functional-core",
+    "setupScope": "isolated",
+    "stateMode": "owned-mutation",
+    "executionWave": 3,
+    "appProcessScope": "isolated",
+    "appProcessOrder": "after-shared",
+    "setupGroup": "credited-otherwise-headings",
+    "databaseScenarios": [
+      "gallery:owned-releases-credited-to-another-name-every-album-of-one-artist-without-artist-id"
+    ],
+    "filesystemScenarios": [],
+    "expectedContracts": [
+      "header-reads-the-one-name-every-card-under-it-shows",
+      "heading-over-cards-reads-the-name-the-cards-show",
+      "search-by-tag-artist-finds-albums-shown-under-another-name",
+      "artist-list-keeps-the-tag-name"
+    ],
+    "mutationOwnership": {
+      "databaseIdentity": "case:credited-otherwise-headings"
+    },
+    "ownerApproval": "approved",
+    "preparationAudit": {
+      "auditId": "P9-CI-011",
+      "auditedOn": "2027-01-01",
+      "job": "metadata-mutations",
+      "currentBoundary": "own invocation (owned-mutation, isolated app process group credited-otherwise-headings): whole-database checkpoint restore, whole-media restore and app cold start before it",
+      "writes": {
+        "database": [
+          "seeds 1 MusicBrainz artist and, for every album of one fixture artist, 1 release group, 1 release, 1 album decision without an artist, 1 album artist correction row and its approval, sets those albums' corrected_album_artist, and stores the fixture artist's match as not found (tests/e2e/helpers/creditedOtherwiseArtistFixture.js seedCreditedOtherwiseArtistFixture), removed in the case's finally"
+        ],
+        "filesystem": [],
+        "settings": [
+          "none: no gallery view, source or appearance control is changed"
+        ],
+        "sessions": [
+          "the worker storageState; no login or logout"
+        ],
+        "providers": [],
+        "background": []
+      },
+      "ownedResources": [
+        "the credited otherwise fixture's artist, release groups, releases and decisions, the fixture artist's match, and its albums' correction rows, approvals and corrected_album_artist"
+      ],
+      "cleanup": {
+        "owner": "case finally block, then harness whole restore",
+        "mechanism": "removeCreditedOtherwiseArtistFixture deletes every seeded row",
+        "provesConsistency": true,
+        "evidence": "tests/e2e/helpers/creditedOtherwiseArtistFixture.js removeCreditedOtherwiseArtistFixture"
+      },
+      "integrity": "the artist's cards, the gallery header and the headings over the cards show the seeded name, and the artist list the tag's; nothing else is written (spec)",
+      "processGroup": "compatible-shared-app",
+      "boundary": {
+        "kind": "owned-harness-restore",
+        "reason": "seeds release decisions and approved album artist corrections of every album of one artist, which the gallery's cards, headings, header and search read"
+      },
+      "evidence": [
+        "tests/e2e/specs/creditedOtherwiseHeadings.functional.spec.js",
+        "tests/e2e/helpers/creditedOtherwiseArtistFixture.js",
+        "music_app/services/musicbrainz_correction_display.py",
+        "music_app/static/js/runtime/gallery-main-components.js",
+        "music_app/static/js/runtime/gallery-main-interactions.js"
+      ],
+      "classification": "unverified",
+      "unverifiedReason": "the shown artist is traced to project_correction_display only; the in-process gallery caches are not traced statement by statement",
+      "matchesCurrentMatrix": true,
+      "proposedChange": "none",
+      "owns": {
+        "tables": [
+          {
+            "table": "library.local_album_musicbrainz_correction_rows",
+            "key": {
+              "album_key": "<the fixture artist's albums>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/creditedOtherwiseArtistFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_correction_decisions",
+            "key": {
+              "album_key": "<the fixture artist's albums>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/creditedOtherwiseArtistFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_albums",
+            "key": {
+              "album_key": "<the fixture artist's albums>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/creditedOtherwiseArtistFixture.js",
+            "ops": [
+              "update"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_artist_musicbrainz_matches",
+            "key": {
+              "evidence_summary": "E2E credited otherwise fixture"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/creditedOtherwiseArtistFixture.js",
+            "ops": [
+              "insert",
+              "update",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_artists",
+            "key": {
+              "canonical_name": "Lanternfall"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/creditedOtherwiseArtistFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_release_groups",
+            "key": {
+              "mbid": "<seeded release groups>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/creditedOtherwiseArtistFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "integration.musicbrainz_releases",
+            "key": {
+              "mbid": "<seeded releases>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/creditedOtherwiseArtistFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          },
+          {
+            "table": "library.local_album_musicbrainz_releases",
+            "key": {
+              "release_mbid": "<seeded releases>"
+            },
+            "keyNote": "seeded and removed by tests/e2e/helpers/creditedOtherwiseArtistFixture.js",
+            "ops": [
+              "insert",
+              "delete"
+            ],
+            "shared": false,
+            "derived": false
+          }
+        ]
+      }
+    }
+  },
+  {
+    "config": "playwright.config.js",
+    "project": "functional",
     "test": "tests/e2e/specs/bandCover.functional.spec.js",
     "case": "FTC-MBID-026 Album Details names the original band after a covered track's title, dimmed, and after no other title",
     "profile": "functional-core",

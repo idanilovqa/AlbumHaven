@@ -1892,6 +1892,41 @@ def test_undo_and_redo_of_one_applied_field_of_an_album_leave_its_other_fields(m
     assert states() == {**before, "album": "undone"}
 
 
+def test_a_waiting_change_undone_beside_an_approved_one_of_its_album_stays_listed_before_it(monkeypatch):
+    """Two waiting changes of one album and kind: one approved, then the other undone. The queue read anew lists
+    both under the waiting changes, the undone one where it stood."""
+    setup_url, repository, _ids = _corrections(monkeypatch)
+    repository.refresh(observed_at=NOW)
+    with isolatedPostgres._connect(setup_url) as connection:
+        connection.execute("delete from library.local_album_musicbrainz_correction_rows where album_key = 'rel-harbor'")
+        for track, current, proposed in ((1, "sail out", "Sailing Out"), (2, "come in", "Coming In")):
+            connection.execute(
+                "insert into library.local_album_musicbrainz_correction_rows (library_id, album_key, field,"
+                " disc_number, track_number, current_value, proposed_value, kind, mode)"
+                " select library_id, album_key, 'title', 1, %s, %s, %s, 'track_title', 'review' from library.local_albums"
+                " where album_key = 'rel-harbor'", (track, current, proposed))
+    service = MusicBrainzCorrectionService(repository, now=lambda: NOW)
+    picked = lambda track, current, proposed: {
+        "album_key": "rel-harbor", "field": "title", "disc_number": 1, "track_number": track,
+        "current_value": current, "proposed_value": proposed}
+
+    def listed():
+        # Each kind's own page, as the queue reads it.
+        return {section: [(row["track_number"], row["state"]) for kind in part["kinds"]
+                          for album in service.edits_queue_page(section=section, kind=kind["kind"], after=None,
+                                                                limit=50)["albums"]
+                          if album["album_key"] == "rel-harbor" for row in album["rows"]]
+                for section, part in service.edits_queue_sections()["sections"].items()}
+
+    # Rows written directly: the first decision stores the album's groups.
+    assert service.decide_rows(action="approve", section="review", actor_account_id=None,
+                               rows=[picked(2, "come in", "Coming In")]) == 1
+    assert service.decide_rows(action="undo", section="review", actor_account_id=None,
+                               rows=[picked(1, "sail out", "Sailing Out")]) == 1
+
+    assert listed() == {"review": [(1, "undone"), (2, "approved")], "applied": []}
+
+
 def test_an_undo_and_a_redo_in_the_queue_are_each_told_in_log_history_and_an_approval_is_not(monkeypatch):
     setup_url, repository, _ids = _corrections(monkeypatch)
     repository.refresh(observed_at=NOW)

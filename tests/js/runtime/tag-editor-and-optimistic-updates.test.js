@@ -457,7 +457,7 @@ test('album editions render the same keyboard tab component as Home', () => {
   assert.match(tabs.innerHTML, /Anniversary Remix - 2018/);
 });
 
-test('an edition keeps its header label, with version tabs too', () => {
+test('an edition is named by its tab and never by a header label; alone it has one tab', () => {
   const original = {
     key: 'original',
     name: 'Shared Album',
@@ -486,10 +486,7 @@ test('an edition keeps its header label, with version tabs too', () => {
   assert.match(tabbed.elements.header.innerHTML, /Shared Artist/);
   assert.match(tabbed.elements.header.innerHTML, /1998/);
   assert.match(tabbed.elements.header.innerHTML, /ALBUM/);
-  assert.match(
-    tabbed.elements.header.innerHTML,
-    /album-details-header__tag">Special Edition<\/span>/,
-  );
+  assert.doesNotMatch(tabbed.elements.header.innerHTML, /Special Edition/, 'the header does not name the edition again');
 
   const standalone = createTrackModalCoverContext({
     albums: [specialEdition],
@@ -497,14 +494,21 @@ test('an edition keeps its header label, with version tabs too', () => {
   });
   standalone.context.renderTrackModalRelease(specialEdition);
 
-  assert.equal(standalone.elements.tabs.hidden, true);
-  assert.match(
-    standalone.elements.header.innerHTML,
-    /album-details-header__tag">Special Edition<\/span>/,
-  );
+  assert.equal(standalone.elements.tabs.hidden, false, 'one edition alone has its tab');
+  assert.equal(standalone.elements.tabs.innerHTML.match(/data-in-page-tab=/g).length, 1, 'and only that one');
+  assert.match(standalone.elements.tabs.innerHTML, /aria-selected="true"[^>]*>(?:<[^>]+>)*Special Edition - 1998/);
+  assert.doesNotMatch(standalone.elements.header.innerHTML, /Special Edition/);
+
+  const plain = createTrackModalCoverContext({
+    albums: [original],
+    resolvePreview: async () => ({ displayUrl: 'blob:plain-cover', cached: true }),
+  });
+  plain.context.renderTrackModalRelease(original);
+  assert.equal(plain.elements.tabs.hidden, true, 'an album without an edition and without another version has no tab');
+  assert.equal(plain.elements.tabs.innerHTML, '');
 });
 
-test('the header tag shows the edition a corrected title lost before any file is written', () => {
+test('the tab shows the edition a corrected title lost before any file is written', () => {
   const album = {
     key: 'corrected', name: 'Quiet Harbour (Deluxe Edition)', display_title: 'Quiet Harbour', display_edition: 'Deluxe Edition',
     album_artist: 'Example Band', year: 1994, release_type: 'ALBUM', cover_ref: 'C:\\Music\\Example\\cover.png', tracks: [],
@@ -514,8 +518,9 @@ test('the header tag shows the edition a corrected title lost before any file is
     resolvePreview: async () => ({ displayUrl: 'blob:corrected-cover', cached: true }),
   });
   context.renderTrackModalRelease(album);
-  assert.match(elements.header.innerHTML, /album-details-header__tag">Deluxe Edition<\/span>/);
-  assert.doesNotMatch(elements.header.innerHTML, /Quiet Harbour \(Deluxe Edition\)/);
+  assert.equal(elements.tabs.hidden, false);
+  assert.match(elements.tabs.innerHTML, /Deluxe Edition - 1994/);
+  assert.doesNotMatch(elements.header.innerHTML, /Deluxe Edition/);
 });
 
 test('re-rendering an unchanged album keeps its header (and Close) in place', () => {

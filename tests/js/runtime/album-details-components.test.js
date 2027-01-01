@@ -676,9 +676,10 @@ for (const layout of ['classic_bar', 'stacked_bar', 'editorial_canvas']) {
 
       assert.ok(html.includes(`data-album-details-layout="${layout}"`), html);
       assert.ok(html.includes(shown) && html.includes('First Album'), html);
+      // The edition is named by its tab, not in the header.
       assert.deepEqual(
         [...html.matchAll(/<span class="album-details-header__tag[^"]*">([^<]*)</g)].map((match) => match[1]),
-        ['Deluxe'],
+        [],
       );
       assert.doesNotMatch(html, /MusicBrainz:|Tagged as/);
     });

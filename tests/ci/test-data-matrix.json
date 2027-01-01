@@ -130049,7 +130049,7 @@
     "config": "playwright.component.config.js",
     "project": "",
     "test": "tests/components/albumDetailsHeaderRedraw.spec.js",
-    "case": "a long title ends after a whole word, shows itself whole on hover, and its edition is a label",
+    "case": "a long title ends after a whole word, shows itself whole on hover, and its edition is a tab",
     "profile": null,
     "setupScope": "suite",
     "stateMode": "read-only",

@@ -11,6 +11,7 @@ const js = path.join(root, 'music_app/static/js');
 // The draft the server's own test builds (tests/py/test_musicbrainz_contributions.py).
 const RELEASE_DRAFT = JSON.parse(fs.readFileSync(path.join(root, 'tests/fixtures/musicbrainz_contributions/release_draft.json'), 'utf8'));
 const SERIES_DRAFT = JSON.parse(fs.readFileSync(path.join(root, 'tests/fixtures/musicbrainz_contributions/series_draft.json'), 'utf8'));
+const RELATIONSHIP_DRAFT = JSON.parse(fs.readFileSync(path.join(root, 'tests/fixtures/musicbrainz_contributions/relationship_draft.json'), 'utf8'));
 const MANAGE = 'library.musicbrainz_contributions.manage';
 const ARTIST = '11111111-1111-4111-8111-111111111111';
 const row = (id, overrides = {}) => ({ id, kind: 'add_release', title: `Tide ${id}`, artist: 'Lantern Choir', state: 'new', state_at: null, view: 'open', ...overrides });
@@ -275,6 +276,48 @@ test('the series page is opened with the chosen albums in its address, numbered 
     + '&edit-series.edit_note=Sources%3A%0Ahttps%3A%2F%2Fbook.example%2Flist');
   assert.match(address([numbered, single]), /rels\.1\.target=77777777-7777-4777-8777-777777777777/);
   assert.deepEqual(plain(context.contributionCopies(SERIES_DRAFT, new Set([numbered.key]))), [], 'the page holds everything');
+});
+
+test('the page of an album is opened with its chosen type, and told to choose no secondary type', () => {
+  const context = loadContext();
+  const draft = { mode: 'form', form: { method: 'get', url: `https://musicbrainz.org/release-group/${ARTIST}/edit`, note: 'edit-release-group.edit_note' }, notes: [], fields: [
+    { key: 'type', label: 'Album type', value: 'Single', current: 'Album + Live', on: true, weak: null, problem: null, others: [], required: false, needs: null, item: null,
+      sources: [{ kind: 'owner', name: 'Set by you' }], inputs: [['edit-release-group.primary_type_id', '2'], ['edit-release-group.secondary_type_ids', '']] }] };
+  const shown = text(context.buildContributionReviewHtml(draft, new Set(['type'])));
+  assert.match(shown, /Opens this album on MusicBrainz for editing, with these changes filled in\./);
+  assert.match(shown, /On MusicBrainz now: Album \+ Live From Set by you/);
+  context.openContributionPage(draft, new Set(['type']));
+  const [form] = context.log.forms;
+  assert.deepEqual([form.method, `${form.action}?${new URLSearchParams(form.inputs)}`], ['get', `https://musicbrainz.org/release-group/${ARTIST}/edit`
+    + '?edit-release-group.primary_type_id=2&edit-release-group.secondary_type_ids=&edit-release-group.edit_note=Sources%3A%0ASet+by+hand%2C+without+a+source']);
+  assert.deepEqual(plain(context.contributionCopies(draft, new Set(['type']))), [], 'the page holds everything');
+});
+
+test('a missing relationship opens its review from its entry, adds the member on the band\'s page and keeps nothing', async () => {
+  const answer = { id: '90:82', kind: 'artist_relationship', title: 'Tidewater', artist: '', chosen_fields: null, draft: RELATIONSHIP_DRAFT };
+  const context = loadContext({ 'GET /api/contributions/relationships/90%3A82': { body: answer } });
+  const { log, els } = context;
+  context.handleContributionEvent(click({ 'data-contribute': 'relationship', 'data-contribute-value': '90:82' }));
+  assert.deepEqual([log.footer.primary.label, log.footer.canSave], ['Add to MusicBrainz', false], 'on screen at the click');
+  await settle();
+  assert.match(text(els.detail.innerHTML), /Tidewater.*MBID: Missing relationship.*Opens this artist on MusicBrainz for editing, with these changes filled in\./);
+  assert.match(text(els.detail.innerHTML), /From Tidewater on Discogs , Ada Birk on Discogs/);
+  assert.deepEqual([log.footer.secondary.label, log.footer.primary.label, log.footer.canSave], ['Back', 'Add to MusicBrainz', true]);
+  log.footer.primary.action();
+  await settle();
+  const [form] = log.forms;
+  assert.equal(`${form.method} ${form.action}?${new URLSearchParams(form.inputs)}`, 'get https://musicbrainz.org/artist/88888888-8888-4888-8888-888888888888/edit'
+    + '?rels.0.type=5be4c609-9afa-4ea0-910b-12ffb71e3821&rels.0.target=99999999-9999-4999-8999-999999999999&rels.0.backward=1&rels.0.ended=1'
+    + '&edit-artist.edit_note=Sources%3A%0Ahttps%3A%2F%2Fwww.discogs.com%2Fartist%2F90%0Ahttps%3A%2F%2Fwww.discogs.com%2Fartist%2F82');
+  assert.match(text(els.detail.innerHTML), /MusicBrainz is open in a new tab.*goes once MusicBrainz has the relationship and this library has read it/);
+  // There is no row to mark, so nothing asks whether it was submitted.
+  assert.deepEqual([log.footer.secondary, log.footer.primary.label], [false, 'Done']);
+  assert.deepEqual(log.requests, [['GET /api/contributions/relationships/90%3A82']]);
+  // A phone's step forward in its history names it by the same pair.
+  context.closeContributionReview();
+  context.showContributionReview('90:82');
+  await settle();
+  assert.equal(log.requests.filter(([key]) => key.endsWith('/relationships/90%3A82')).length, 2);
 });
 
 test('a series takes 20 albums at a time, and its address stays short whatever the lists are called', () => {

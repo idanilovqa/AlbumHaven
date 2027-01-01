@@ -1,0 +1,56 @@
+{
+ "mode": "form",
+ "form": {
+  "method": "get",
+  "url": "https://musicbrainz.org/artist/88888888-8888-4888-8888-888888888888/edit",
+  "note": "edit-artist.edit_note"
+ },
+ "fields": [
+  {
+   "key": "member",
+   "label": "Former member",
+   "value": "Ada Birk",
+   "current": null,
+   "sources": [
+    {
+     "kind": "discogs",
+     "name": "Tidewater on Discogs",
+     "url": "https://www.discogs.com/artist/90"
+    },
+    {
+     "kind": "discogs",
+     "name": "Ada Birk on Discogs",
+     "url": "https://www.discogs.com/artist/82"
+    }
+   ],
+   "weak": null,
+   "on": true,
+   "others": [],
+   "problem": null,
+   "required": true,
+   "needs": null,
+   "item": null,
+   "inputs": [
+    [
+     "rels.0.type",
+     "5be4c609-9afa-4ea0-910b-12ffb71e3821"
+    ],
+    [
+     "rels.0.target",
+     "99999999-9999-4999-8999-999999999999"
+    ],
+    [
+     "rels.0.backward",
+     "1"
+    ],
+    [
+     "rels.0.ended",
+     "1"
+    ]
+   ]
+  }
+ ],
+ "notes": [
+  "MusicBrainz opens the band with this member added. Check it there; nothing else of the band changes."
+ ]
+}

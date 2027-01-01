@@ -370,6 +370,21 @@
       "proof": "static"
     },
     {
+      "id": "js:admin-server.js#mountTitleLanguages",
+      "action": "Take a language off the list of those not translated: one PUT of the whole list",
+      "entrypoints": [
+        "js:music_app/static/js/admin-server.js#mountTitleLanguages:event:click"
+      ],
+      "owners": [
+        "music_app/static/js/admin-server.js"
+      ],
+      "rules": [
+        "BI-03"
+      ],
+      "workClass": "constant",
+      "proof": "static"
+    },
+    {
       "id": "js:app-copy-worker.js#<top-level>",
       "action": "activate/fetch/install/message listeners installed by <top-level>",
       "entrypoints": [
@@ -1765,7 +1780,7 @@
     },
     {
       "id": "js:runtime/album-page-link.js#wireAlbumRemoteResources",
-      "action": "MusicBrainz Info's Remote resources: the page field and one resource's buttons update only the form's own nodes",
+      "action": "MusicBrainz Info's Discogs and web page fields and one resource's buttons: a keystroke updates its own field; a connected page reads the album once and redraws the list and the Discogs section",
       "entrypoints": [
         "js:music_app/static/js/runtime/album-page-link.js#wireAlbumRemoteResources:event:click",
         "js:music_app/static/js/runtime/album-page-link.js#wireAlbumRemoteResources:event:input"
@@ -7401,10 +7416,9 @@
     },
     {
       "id": "js:runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo",
-      "action": "MusicBrainz Info: the field, a candidate choice and an external link update only the modal's own nodes",
+      "action": "MusicBrainz Info: the MusicBrainz field and a candidate choice update only the modal's own nodes",
       "entrypoints": [
         "js:music_app/static/js/runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo:event:change",
-        "js:music_app/static/js/runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo:event:click",
         "js:music_app/static/js/runtime/musicbrainz-album-info.js#wireMusicBrainzAlbumInfo:event:input"
       ],
       "owners": [
@@ -7476,7 +7490,8 @@
       "proof": "static",
       "requestOwnership": {
         "allowed": [
-          "/api/contributions/*"
+          "/api/contributions/*",
+          "/api/contributions/relationships/*"
         ],
         "forbidden": []
       }
@@ -7522,6 +7537,7 @@
         "allowed": [
           "/api/contributions",
           "/api/contributions/about",
+          "/api/contributions/relationships/*",
           "/api/contributions/*",
           "/api/contributions/*/state"
         ],
@@ -10480,6 +10496,44 @@
       ],
       "workClass": "delta",
       "proof": "static"
+    },
+    {
+      "id": "js:runtime/search-input.js#attachSearchChoices",
+      "action": "Type in a search field that offers choices, move through its list and choose one",
+      "entrypoints": [
+        "js:music_app/static/js/runtime/search-input.js#attachSearchChoices:event:click",
+        "js:music_app/static/js/runtime/search-input.js#attachSearchChoices:event:focusout",
+        "js:music_app/static/js/runtime/search-input.js#attachSearchChoices:event:input",
+        "js:music_app/static/js/runtime/search-input.js#attachSearchChoices:event:keydown",
+        "js:music_app/static/js/runtime/search-input.js#attachSearchChoices:event:mousedown"
+      ],
+      "owners": [
+        "music_app/static/js/runtime/search-input.js"
+      ],
+      "rules": [
+        "BI-01",
+        "BI-03"
+      ],
+      "workClass": "delta",
+      "proof": "contract",
+      "cardinalities": {
+        "small": 5,
+        "production": 22
+      },
+      "budgets": {
+        "itemsVisited": 22,
+        "nodesCreated": 22,
+        "renderCommits": 1,
+        "requests": 0
+      },
+      "growth": {
+        "metric": "itemsVisited",
+        "largeMinusSmallMax": 17
+      },
+      "command": "node --test --test-concurrency=1 tests/js/runtime/search-input-choices.test.js",
+      "testIdentity": "bounded: a keystroke in a field of choices reads each name once and draws the list once",
+      "performanceTargets": [],
+      "rollback": "Revert the list of choices with the setting that offers it; the plain search field is unchanged."
     },
     {
       "id": "js:runtime/shell-navigation-drawer.js#installBackgroundOverlayWatch",
@@ -19027,7 +19081,7 @@
     },
     {
       "id": "py:routes/musicbrainz_album_info_asgi.py#read_album_identity",
-      "action": "Open MusicBrainz Info for one album: two keyed reads of its stored identity, release and at most five suggestions; no provider call",
+      "action": "Open MusicBrainz Info for one album: two keyed reads of its stored identity, release and at most five suggestions, and one of the Discogs release its owner connected, only where there is one; no provider call",
       "entrypoints": [
         "py:music_app/routes/musicbrainz_album_info_asgi.py#read_album_identity:route:GET "
       ],
@@ -19243,37 +19297,6 @@
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
     },
     {
-      "id": "py:routes/musicbrainz_album_info_asgi.py#verify_album_web_page",
-      "action": "Serve POST /web-page/verify",
-      "entrypoints": [
-        "py:music_app/routes/musicbrainz_album_info_asgi.py#verify_album_web_page:route:POST /web-page/verify"
-      ],
-      "owners": [
-        "music_app/routes/musicbrainz_album_info_asgi.py"
-      ],
-      "rules": [
-        "BI-04",
-        "BI-14",
-        "BI-20"
-      ],
-      "workClass": "affected-set",
-      "proof": "contract",
-      "cardinalities": {
-        "small": 20,
-        "production": 1000
-      },
-      "budgets": {
-        "scanned_rows": 33
-      },
-      "growth": {
-        "metric": "scanned_rows",
-        "largeMinusSmallMax": 0
-      },
-      "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
-      "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
-      "rollback": "Revert the contract test commit; no product code changed for this interaction."
-    },
-    {
       "id": "py:routes/musicbrainz_contributions_asgi.py#contribution_returned",
       "action": "Keep the release MusicBrainz made from one prepared contribution",
       "entrypoints": [
@@ -19381,6 +19404,22 @@
       "command": "python -m pytest tests/py/test_musicbrainz_route_library_scans_postgres.py::test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "testIdentity": "test_musicbrainz_and_playback_routes_read_library_tables_by_key_at_production_library_size",
       "rollback": "Revert the contract test commit; no product code changed for this interaction."
+    },
+    {
+      "id": "py:routes/musicbrainz_contributions_asgi.py#read_relationship",
+      "action": "Read one relationship MusicBrainz lacks and prepare its edit",
+      "entrypoints": [
+        "py:music_app/routes/musicbrainz_contributions_asgi.py#read_relationship:route:GET /relationships/{pair}"
+      ],
+      "owners": [
+        "music_app/routes/musicbrainz_contributions_asgi.py"
+      ],
+      "rules": [
+        "BI-04",
+        "BI-13"
+      ],
+      "workClass": "constant",
+      "proof": "static"
     },
     {
       "id": "py:routes/musicbrainz_contributions_asgi.py#set_contribution_state",

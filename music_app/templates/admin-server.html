@@ -3,6 +3,7 @@
 {% from "partials/page-gallery-bar.html" import page_gallery_bar %}
 {% from "partials/form-controls.html" import ui_radio_option, ui_path_input %}
 {% from "partials/switch.html" import ui_switch %}
+{% from "partials/search-input.html" import search_input %}
 {% from "partials/in-page-tabs.html" import in_page_tabs %}
 {% from "partials/section-heading.html" import ui_section_heading, ui_section_fold %}
 {% from "partials/compact-data-table.html" import compact_data_table, data_table_row, data_table_cell %}
@@ -224,6 +225,15 @@
             {{ other_paid_work }}
           </section>
           {% endif %}
+          <section class="account-section ai-enhancement title-languages" data-title-languages aria-labelledby="title-languages-title">
+            {{ ui_section_heading('Languages not translated', 'title-languages-title') }}
+            {{ on_page_alert(severity='error', hidden=true, attributes={'data-title-languages-error': '', 'aria-live': 'assertive'}) }}
+            <p>Song and album titles in these languages are never translated into English. A title that could be in one of them counts as being in it. Translations you already have are hidden, and come back when you take the language off.</p>
+            <div class="title-languages__field">
+              {{ search_input('title-languages-search', name='title_language', placeholder='Add a language', label='Add a language', button_label='Show the languages', button_type='button', choices_id='title-languages-choices', disabled=true) }}
+            </div>
+            <div class="server-setting-actions" role="group" aria-label="Languages not translated" aria-live="polite" data-title-languages-chosen></div>
+          </section>
         </div>
       </section>
     </div>

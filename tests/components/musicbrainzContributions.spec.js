@@ -10,6 +10,7 @@ const staticRoot = path.join(root, 'music_app/static');
 const fixture = (name) => JSON.parse(fs.readFileSync(path.join(root, `tests/fixtures/musicbrainz_contributions/${name}.json`), 'utf8'));
 const DRAFT = fixture('release_draft');
 const SERIES_DRAFT = fixture('series_draft');
+const RELATIONSHIP = { id: '90:82', kind: 'artist_relationship', title: 'Tidewater', artist: '', chosen_fields: null, draft: fixture('relationship_draft') };
 const ITEM = { id: 4, kind: 'add_release', title: 'Quiet Tide', artist: 'Lantern Choir', state: 'new', state_at: null, view: 'open', year: 1994, chosen_fields: null };
 const SIZES = [{ width: 1280, height: 800 }, { width: 390, height: 760 }];
 // What the page loads and the shared mount does not, in the page's order.
@@ -32,7 +33,8 @@ function installServer({ items }) {
       for (const item of items) counts[item.kind] = (counts[item.kind] || 0) + 1;
       return { ok: true, status: 200, json: async () => ({ items: view === 'open' ? listed : [{ ...items[0], title: `${view} album`, view }], next: null, counts, most_counted: 1000 }) };
     }
-    const item = items.find(({ id }) => String(id) === address.pathname.split('/')[3]);
+    const named = address.pathname.replace('/relationships/', '/').split('/')[3];
+    const item = items.find(({ id }) => String(id) === decodeURIComponent(named));
     return { ok: true, status: 200, json: async () => (options.method === 'PUT' ? { ...item, draft: undefined, state: body.state, view: body.state === 'submitted' ? 'submitted' : 'open' } : item) };
   };
   HTMLFormElement.prototype.submit = function record() {
@@ -166,6 +168,42 @@ for (const viewport of SIZES) {
     expect(form.fields.map(([name]) => name)).toEqual(['rels.0.type', 'rels.0.target', 'rels.0.attributes.0.type', 'rels.0.attributes.0.text_value', 'edit-series.edit_note']);
     await expect(detail.getByText('MusicBrainz is open in a new tab')).toBeVisible();
     await expect(footer.getByRole('button')).toHaveText(['Not yet', 'I submitted it']);
+  });
+}
+
+for (const viewport of [SIZES[0], { width: 375, height: 760 }]) {
+  test(`a missing relationship is prepared from its own entry and adds the member on the band's page at ${viewport.width}px`, async ({ page }, testInfo) => {
+    const { detail, footer, errors } = await mount(page, [RELATIONSHIP], viewport);
+    await page.evaluate(() => {
+      const artist = (name, digit, discogs) => ({ name, musicbrainz_url: `https://musicbrainz.org/artist/${digit.repeat(8)}-${digit.repeat(4)}-4${digit.repeat(3)}-8${digit.repeat(3)}-${digit.repeat(12)}`,
+        discogs_url: `https://www.discogs.com/artist/${discogs}` });
+      getUtilityModalElements().detail.innerHTML = buildMissingRelationshipProblemDetail({ key: 'missing-relationship::90:82', entity_kind: 'musicbrainz_relationship',
+        problem_reasons: ['MBID: Missing relationship'], relationship: { band: artist('Tidewater', '8', 90), member: artist('Ada Birk', '9', 82), former: true } });
+    });
+    await expect(detail.getByText('Discogs lists Ada Birk as a former member of Tidewater.', { exact: false })).toBeVisible();
+    await expect(detail.locator('.utility-detected-actions button')).toHaveText(['Add to MusicBrainz']);
+    await fits(detail);
+    await picture(page, testInfo, `relationship-entry-${viewport.width}`);
+
+    await detail.getByRole('button', { name: 'Add to MusicBrainz' }).click();
+    await expect(page.locator('.gallery-bar__title:visible')).toHaveText(['Tidewater']);
+    await expect(detail.locator('.alert-label--error')).toHaveText(['MBID: Missing relationship']);
+    await expect(detail.getByRole('textbox', { name: 'Former member', exact: true })).toHaveValue('Ada Birk');
+    await expect(detail.getByRole('textbox', { name: 'Edit note' })).toHaveValue('Sources:\nhttps://www.discogs.com/artist/90\nhttps://www.discogs.com/artist/82');
+    await fits(detail);
+    await picture(page, testInfo, `relationship-review-${viewport.width}`);
+    const actions = footer.getByRole('button');
+    await expect(actions).toHaveText(['Back', 'Add to MusicBrainz']);
+    await actions.last().click();
+    const [form] = await page.evaluate(() => window.submitted);
+    expect([form.action, form.method, form.target, form.active]).toEqual(['https://musicbrainz.org/artist/88888888-8888-4888-8888-888888888888/edit', 'get', '_blank', true]);
+    expect(form.fields.map(([name]) => name)).toEqual(['rels.0.type', 'rels.0.target', 'rels.0.backward', 'rels.0.ended', 'edit-artist.edit_note']);
+    await expect(detail.getByText('MusicBrainz is open in a new tab')).toBeVisible();
+    await expect(actions).toHaveText(['Done']);
+    await actions.click();
+    await expect(footer).toBeHidden();
+    expect(await page.evaluate(() => window.requests.filter(([method]) => method !== 'GET'))).toEqual([]);
+    expect(errors).toEqual([]);
   });
 }
 

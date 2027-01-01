@@ -7,13 +7,15 @@ to MusicBrainz: the user's browser opens its page, and the user submits there.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
-from music_app.services.musicbrainz_contributions import build_draft
+from music_app.services.capability_ui import is_current_library_owner
+from music_app.services.musicbrainz_contributions import RELATIONSHIP_KIND, build_draft
 from music_app.services.musicbrainz_contributions_postgres import (
     KINDS,
     MOST_COUNTED,
@@ -61,6 +63,20 @@ def contributions_about(request: Request, album_key: str | None = None, local_ar
     (by, value), = named.items()
     return {"items": [_item(item) for item in _guarded(request, lambda repository: repository.about(
         account_id=_account(request), by=by, value=value))]}
+
+
+@router.get("/relationships/{pair}")
+def read_relationship(request: Request, pair: str):
+    """A membership MusicBrainz lacks with its ``draft``; ``pair`` is "<band>:<member>", their Discogs ids. Its entry in
+    Problematic Files is the library owner's alone, and so is this."""
+    named = re.fullmatch(r"([1-9][0-9]{0,17}):([1-9][0-9]{0,17})", pair, re.ASCII)
+    if not named or not is_current_library_owner(request.state.current_actor):
+        raise _gone()
+    found = _guarded(request, lambda repository: repository.relationship(int(named[1]), int(named[2])))
+    if found is None:
+        raise _gone()
+    return {"id": pair, "kind": RELATIONSHIP_KIND, "title": found["band_name"], "artist": "", "chosen_fields": None,
+            "draft": build_draft(RELATIONSHIP_KIND, found)}
 
 
 @router.get("/{item_id}/returned/{return_key}")

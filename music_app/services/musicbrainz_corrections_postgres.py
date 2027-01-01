@@ -1191,7 +1191,7 @@ _DISC_MISSING_SQL = "field = 'disc_number' and current_value in ('', '0')"
 # so one join gives _STATE_SQL's state, with "approved" told apart from "applied".
 def _listed_sql(*, named: bool = False, states: bool = False) -> str:
     """The statement's start; ``named``: each row carries its album's names (_NAMED_KEYS_CTE); ``states``: each its
-    stored state (0961), ``stored_state``, and with them the undone changes that had waited, which only a filter lists."""
+    stored state (0961), ``stored_state``."""
     names = ", keys.sort_title, keys.flat_artist, keys.flat_title" if named else ""
     summary = "select keys.review_whole where keys.correction_count is not null" if named else """
         select review_whole from library.local_album_musicbrainz_corrections
@@ -1230,14 +1230,16 @@ def _listed_sql(*, named: bool = False, states: bool = False) -> str:
                group by library_id, album_key, {_TITLE_ROW_SQL} having count(distinct (state, cleared)) > 1) end as joined
       from rows
     ), {"queued" if states else "listed"} as (
-      select case when state in ('pending', 'approved') then 'review' else 'applied' end as section,
+      -- An undone change stays where it was: one that waited for approval, under the waiting ones.
+      select case when state in ('pending', 'approved') or (state = 'undone' and mode = 'review') then 'review'
+                  else 'applied' end as section,
              case when state in ('pending', 'approved') and review_whole then '{WHOLE_ALBUM_GROUP}'
                   when joined then joined_kind
                   when kind = 'disc_split' and {_DISC_MISSING_SQL} then '{DISC_MISSING_GROUP}' else kind end as grouping,
              {_leaves_at_sql("correction.state", "correction.decided_at")} as leaves_at,
              correction.*
       from paired correction
-      where state in ('pending', 'approved', 'applied', 'written') or (state = 'undone'{"" if states else " and mode = 'auto'"})
+      where state in ('pending', 'approved', 'applied', 'written', 'undone')
       union all
       -- The finished splits and conversions: their rows left with the files they replaced, and nothing writes or
       -- undoes them again ('finished'). In the row's own columns, so this list follows them.
@@ -1273,7 +1275,6 @@ _STORE_GROUPS_SQL = _listed_sql(named=True, states=True) + f"""
                as album_count
       from listed
       where not listed.cleared and listed.leaves_at > %(now)s
-        and listed.stored_state <> '{edits_queue_states.UNDONE_WAITED}'
       group by listed.library_id, listed.album_key, listed.section, listed.grouping, listed.leaves_at, listed.sort_title, listed.flat_artist, listed.flat_title
       union all
       select listed.library_id, listed.album_key, '{WRITE_SECTION}', '{WRITE_GROUP}',

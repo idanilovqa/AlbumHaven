@@ -434,8 +434,8 @@ def test_totals_follow_every_decision_tag_change_and_album_deletion(monkeypatch)
                       actor_account_id=None, observed_at=NOW)
     repository.decide(decision="undone", from_states=("pending",), rows=[{**_SCALE_ONE, "album_key": "scale::2"}],
                       actor_account_id=None, observed_at=NOW)
-    assert totals() == {("applied", "case"): (7, 7), ("review", "edition_suffix"): (2, 2)}, \
-        "an approved row waits until it is written; an undone one leaves the queue"
+    assert totals() == {("applied", "case"): (7, 7), ("review", "edition_suffix"): (3, 3)}, \
+        "an approved row waits until it is written; an undone one stays listed as undone"
     assert write_counts() == [8, 1], "and Write to files counts it, in either setting"
 
     with isolatedPostgres._connect(setup_url) as connection:

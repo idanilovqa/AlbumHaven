@@ -35,8 +35,8 @@ ROW_ACTIONS = {
     "approve": ("approved", {"review": ("pending",)}),
     "unapprove": (None, {"review": ("approved",)}),
     "undo": ("undone", {"review": ("pending", "approved"), "applied": ("applied",)}),
-    # Undone rows are the applied section's, also those that had waited: only picked ones, never all of the queue.
-    "redo": ("redo", {"applied": ("undone",)}),
+    # An undone row stands in the section it was undone in: only picked ones, never all of the queue.
+    "redo": ("redo", {"review": ("undone",), "applied": ("undone",)}),
 }
 _FIELD_LABELS = {"album": "Album title", "edition": "Edition", "album_artist": "Album artist", "title": "title", "artist": "artist",
                  "disc_number": "disc number", "disc_total": "disc total", "track_number": "track number",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 
@@ -21,6 +22,7 @@ from tests.py.test_musicbrainz_corrections_scale_postgres import (
 from tests.py.test_musicbrainz_release_identity_postgres import NOW, _seed
 
 GROUPS = "library.local_album_musicbrainz_correction_groups"
+MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations" / "postgres"
 FAILURES = "library.local_album_musicbrainz_correction_failures"
 RUNS = "library.musicbrainz_correction_refresh_runs"
 _KEY = ("field", "disc_number", "track_number", "current_value", "proposed_value")
@@ -128,7 +130,7 @@ def test_grouped_flat_and_the_search_list_the_same_changes_under_every_choice(mo
         key: state for key, state in case.items() if state == "pending"}
 
 
-def test_a_change_undone_while_it_waited_is_listed_under_undone_alone_and_redone_from_there(monkeypatch):
+def test_a_change_undone_while_it_waited_stays_listed_where_it_was_and_is_redone_from_there(monkeypatch):
     _url, service = _queue(monkeypatch)
     before = _grouped(service, None)
     waited = min(key for key, state in before.items() if state == "pending")
@@ -144,17 +146,24 @@ def test_a_change_undone_while_it_waited_is_listed_under_undone_alone_and_redone
     assert _grouped(service, undone) == _flat(service, undone) == _grouped(service, undone, "amberline") == both
     counts = {row["state"]: row["rows"] for row in service.queue_filter_counts()["counts"] if "undone" in row["state"]}
     assert counts == {"state_undone": 1, "state_undone_waited": 1}, "each counted under Undone"
-    # The queue itself, and a filter of its sections alone, list only the one that had applied.
+    # The queue itself, and a filter of its kinds alone, list both as undone: each in the section it was undone in.
     kinds = sorted({kind["kind"] for part in service.edits_queue_sections(wanted=undone)["sections"].values()
                     for kind in part["kinds"]})
     for listed in (_grouped(service, None), _flat(service, None), _grouped(service, _choice(service, kinds=kinds))):
-        assert waited not in listed and listed[applied] == "undone"
+        assert (listed[waited], listed[applied]) == ("undone", "undone")
+        assert {key: state for key, state in listed.items() if key not in both} == \
+            {key: state for key, state in before.items() if key not in both}, "no other change moved"
+    sections = {(album["album_key"], *(row[field] for field in _KEY)): section
+                for section, part in service.edits_queue_sections()["sections"].items() for kind in part["kinds"]
+                for album in service.edits_queue_page(section=section, kind=kind["kind"], after=None, limit=50)["albums"]
+                for row in album["rows"]}
+    assert (sections[waited], sections[applied]) == ("review", "applied")
 
-    decide("redo", "applied", waited)
+    decide("redo", "review", waited)
     assert _grouped(service, undone) == {applied: "undone"}
     assert _grouped(service, _choice(service, "to_write")) == {waited: "approved"}
 
-    # Cleared, or its days over, it leaves this list too; Problematic Files keeps it.
+    # Cleared, or its days over, it leaves the queue; Problematic Files keeps it.
     decide("undo", "review", waited)
     assert service.clear_applied(actor_account_id=None) > 0
     assert _grouped(service, undone) == _flat(service, undone) == {}
@@ -511,7 +520,42 @@ def test_the_fill_stores_an_album_that_had_rows_and_no_stored_group_at_all(monke
     service._repository.refresh(observed_at=NOW)
 
     assert service.queue_filter_counts()["ready"] is True
-    assert _sections_of(setup_url, "scale::1") == [states.UNDONE_WAITED]
+    assert _sections_of(setup_url, "scale::1") == ["review", states.UNDONE_WAITED]
+
+
+def test_0987_lists_the_changes_undone_before_it_again_and_stores_no_other_album_anew(monkeypatch):
+    setup_url, service = _queue(monkeypatch)
+    before = _grouped(service, None)
+    waited = sorted(key for key, state in before.items() if state == "pending")[:2]
+    for key in waited:
+        assert service.decide_rows(action="undo", section="review", rows=[_named(key)], actor_account_id=None) == 1
+    columns = "album_key, section, grouping, sort_title, flat_artist, flat_title, row_count, leaves_at, album_count"
+    totals = ("select section, grouping, leaves_at, sum(album_count) as albums, sum(row_count) as rows from"
+              " library.musicbrainz_correction_group_counts group by 1, 2, 3 having sum(row_count) <> 0 order by 1, 2, 3")
+
+    def stored(connection):
+        return (connection.execute(f"select {columns}, xmin::text as written from {GROUPS} order by 1, 2, 3, 8").fetchall(),
+                connection.execute(totals).fetchall())
+
+    with isolatedPostgres._connect(setup_url) as connection:
+        wanted = stored(connection)
+        # As stored before: an undone change that had waited has its state's group alone.
+        assert connection.execute(f"delete from {GROUPS} where section = 'review' and leaves_at < 'infinity'").rowcount == \
+            len({key[0] for key in waited})
+    assert not set(waited) & set(_grouped(service, None)), "as before: only the filter lists them"
+
+    migration = next(MIGRATIONS.glob("0987_*.sql")).read_text(encoding="utf-8")
+    assert migration.count("undone.leaves_at > now()") == 1
+    with isolatedPostgres._connect(setup_url) as connection:
+        # The changes of this test were undone at its own hour.
+        connection.execute(migration.replace("undone.leaves_at > now()", "undone.leaves_at > %s"), (NOW,))
+        after = stored(connection)
+    strip = lambda rows: [{name: value for name, value in row.items() if name != "written"} for row in rows]
+    assert (strip(after[0]), after[1]) == (strip(wanted[0]), wanted[1]), "the groups and totals the app itself stores"
+    untouched = lambda rows: [row for row in rows if not (row["section"] == "review" and str(row["leaves_at"]) != "infinity")]
+    assert untouched(after[0]) == untouched(wanted[0]), "no other group was written"
+    listed = _grouped(service, None)
+    assert [listed[key] for key in waited] == ["undone", "undone"]
 
 
 def test_a_search_under_a_filter_counts_each_album_once_and_says_a_part_only_when_it_read_one(monkeypatch):

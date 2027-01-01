@@ -202,20 +202,12 @@ def test_an_artist_and_album_artist_changing_alike_are_marked_one_change_in_ever
         assert _decided(built, "approve", section, rows) == songs + 1
         rows = assert_one_change(section, {"approved"})
     assert _decided(built, "undo", section, rows) == songs + 1
-    # An undone change that had applied by itself stays listed with the applied ones. One that had waited leaves the
-    # queue; Problematic Files keeps it, and redoes it from there.
-    if certain:
-        rows = assert_one_change("applied", {"undone"})
-    else:
-        assert [_artists(built, path) for path in whole] == [[]] * len(whole)
+    # An undone change stays listed where it was, as one change: with the applied ones, or with the waiting ones.
+    rows = assert_one_change(section, {"undone"})
+    if not certain:
         status, listed = request(built, "GET", f"{ROOT}/albums")
         assert status == 200 and "musicbrainz-correction:rel-cedar" in [item["key"] for item in listed["items"]], listed
-        status, body = request(built, "GET", f"{ROOT}?album_key=rel-cedar")
-        assert status == 200, body
-        rows = [{**row, "disc_number": row.get("disc_number") or 0, "track_number": row.get("track_number") or 0}
-                for row in body["correction"]["corrections"] if row["field"] in ("artist", "album_artist")]
-        assert [row["state"] for row in rows] == ["undone"] * (songs + 1)
-    assert _decided(built, "redo", "applied", rows) == songs + 1
+    assert _decided(built, "redo", section, rows) == songs + 1
     # Redone, it applies again, or is approved where it had waited.
     rows = assert_one_change(section, {"applied" if certain else "approved"})
 

@@ -84,12 +84,12 @@ test.describe('FTC-MBID-044 production-path Edits Queue of long albums', () => {
       await counted;
     };
 
-    // An undone change that needed approval is listed only by the filter; one that was applied by itself always is.
+    // An undone change stays listed as undone where it was, with its Redo, whether it needed approval or not.
     const { applied, waiting } = await stepLogger.step('Undo a change of each sort and list them again beside the applied and approved ones', async () => {
       const [undone, approved] = await firstRowIds('track_title', 2);
       await decide(approved, 'Approve');
       await decide(undone, 'Undo');
-      await expect(tab.rowById(undone), 'an undone change that needed approval leaves the queue').toHaveCount(0);
+      await expect(rowButton(undone, 'Redo'), 'an undone change that needed approval keeps its place').toBeEnabled();
       const [automatic] = await firstRowIds('case', 1);
       await decide(automatic, 'Undo');
       await expect(rowButton(automatic, 'Redo')).toBeEnabled();

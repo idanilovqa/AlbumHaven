@@ -108,7 +108,7 @@ def run_import_job(context) -> None:
     account_id = int(context.payload["account_id"])
     with leased_connection(database_url(context.config), workload=DATABASE_WORKLOAD) as connection:
         state = store.load_state(connection, account_id)
-        session = load_saved_lastfm_sessions(connection, [account_id]).get(account_id)
+        session = load_saved_lastfm_sessions(context.config, connection, [account_id]).get(account_id)
         # A disconnected account, or one connected to another Last.fm user, imports nothing until it asks again.
         if state is None or session is None or session.username != state["provider_username"]:
             return

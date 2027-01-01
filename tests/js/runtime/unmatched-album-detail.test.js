@@ -244,7 +244,11 @@ test('a wrong cover beside other labels adds no second solid button and no secon
   const alone = open(undefined, { item: { problem_reasons: ['MBID: Missing tracks', cover] } });
   assert.equal(solid(alone).length, 1);
   assert.match(solid(alone)[0], /data-open-problematic-cover-lookup/);
-  assert.match(alone.page.html, /<button[^>]*ui-button--secondary[^>]*data-album-link-connect/);
+  const connects = (panel) => panel.page.html.match(/<button[^>]*data-detail-link-connect[^>]*>/g);
+  for (const panel of [unmatched, edition, alone]) {
+    assert.equal(connects(panel).length, 3);
+    for (const button of connects(panel)) assert.match(button, /ui-button--secondary/);
+  }
   for (const { page } of [unmatched, edition, alone]) assert.equal(drawn(page.html, 'data-open-problematic-cover-lookup'), 1);
   // Beside problems of the files, whose own Apply is the solid one.
   assert.doesNotMatch(alone.context.buildMusicBrainzAlbumSectionsHtml(alone.album, { beside: true }), /ui-button--primary/);

@@ -2905,6 +2905,35 @@ test('a waiting change undone while the filter shows Undone too is read again, a
   assert.equal(requests.filter(([, name]) => name === url).length, 2);
 });
 
+test('under a filter, a decision on a part of a joined artist change keeps the decided row where it stood after the queue is read again', async () => {
+  const url = '/api/musicbrainz/corrections/edits?section=all&states=state_pending';
+  const queue = (album) => ({ section: 'all', write_count: 0, settings: APPLIED.settings, states_ready: true, choices: FILTER_CHOICES,
+    sections: { applied: { kinds: [], pages: {} }, review: { kinds: [{ kind: 'track_artist_renamed', albums: 1, rows: album.rows.length }],
+      pages: { track_artist_renamed: { albums: [album], next_after: null } } } } });
+  // The album artist and two tracks' artists change alike: three rows of one kind, the album artist first.
+  const pair = artistPair(false);
+  const album = { ...pair, rows: pair.rows.slice(0, 3).map((row) => ({ ...row, kind: 'track_artist_renamed' })) };
+  let stored = queue(album);
+  const { context, requests } = await openedWithFilter({
+    'POST /api/musicbrainz/corrections/rows/approve': { status: 200, body: { decided: 1 } } });
+  context.fetch = ((ask) => (asked, options = {}) => {
+    // Once decided, the waiting changes are the two others: the filter lists the approved one no longer.
+    if (options.method === 'POST') stored = queue({ ...album, rows: [album.rows[0], album.rows[2]] });
+    const name = decodeURIComponent(String(asked));
+    if (name !== url) return ask(asked, options);
+    requests.push(['GET', name]);
+    return Promise.resolve({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(stored.body || stored)) });
+  })(context.fetch);
+  await context.setEditsQueueFilter({ states: ['pending'] });
+  const listed = () => vm.runInContext('editsQueueListedRows().map((row) => [row.field, row.track_number, row.state])', context);
+  assert.equal(JSON.stringify(listed()), JSON.stringify([['album_artist', 0, 'pending'], ['artist', 1, 'pending'], ['artist', 2, 'pending']]));
+  const reads = requests.filter(([, name]) => name === url).length;
+  await context.decideEditsQueueRows('approve', [vm.runInContext('editsQueueListedRows()[1]', context)]);
+  assert.equal(requests.filter(([, name]) => name === url).length, reads + 1, 'the queue is read again: the changes part');
+  assert.equal(JSON.stringify(listed()), JSON.stringify([['album_artist', 0, 'pending'], ['artist', 1, 'approved'], ['artist', 2, 'pending']]),
+    'the approved row keeps its place between the two that wait');
+});
+
 test('Write to files writes with no selection only where the filter shows all there is to write, and has no button of the filter beside it', async () => {
   const { context, detail } = await openedWithFilter();
   vm.runInContext('editsQueueWrite.enabled = true', context);

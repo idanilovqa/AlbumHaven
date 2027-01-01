@@ -2015,7 +2015,7 @@ test('Undo write and Undo of a written row send that row alone to its write\'s u
 test('Undo write goes before the album the server lists next: one small read beside it, one of the counts, none of the queue', async () => {
   const written = { ...waitingRow(1, 'written'), undo_ref: 'tags:12' };
   const place = redonePlaceUrl('harbour', 'harbour');
-  for (const [undo, held, kept, applied] of [[true, true, ['amber', 'harbour', 'zulu'], []], [false, undefined, ['amber', 'zulu'], []]]) {
+  for (const [undo, held, kept, applied] of [[true, true, ['amber', 'harbour', 'zulu'], []], [false, undefined, ['amber', 'zulu'], ['harbour']]]) {
     const { context, requests, page } = await redoneAmong({ redo: () => false,
       waiting: [reviewAlbum('amber', 'Amber', [waitingRow(1, 'pending')]), reviewAlbum('zulu', 'Zulu', [waitingRow(1, 'pending')])],
       undone: [reviewAlbum('harbour', 'Harbour', [written])],
@@ -2025,7 +2025,7 @@ test('Undo write goes before the album the server lists next: one small read bes
     requests.length = 0;
     await context.undoEditsQueueWrites(context.editsQueueListedRows().filter((row) => row.undo_ref), held);
     assert.deepEqual(page('review').map(([key]) => key), kept);
-    assert.deepEqual(page('applied').map(([key]) => key), applied, 'one undone that needed approval leaves the queue');
+    assert.deepEqual(page('applied').map(([key]) => key), applied, 'one undone that needed approval keeps its place until the queue is read again');
     assert.deepEqual(requests.map(([method, url]) => `${method} ${url}`).sort(), [HISTORY_UNDO, ...(undo ? [`GET ${place}`] : []),
       `GET ${countsOnlyUrl('all', ['track_title'])}`].sort());
   }

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from music_app.services.musicbrainz_release_identity import RELEASE_MATCHER_SCOPES, RELEASE_MATCHER_VERSION
 
-PINNED_VERSION = 19
+PINNED_VERSION = 20
 # 16: matches certain although a credit, a title, the speed or the track count differs (certainty_marker).
 # 17: the main discs of an edition are read from the release group's editions (edition_main_discs).
 # 18: lengths in place prove a release with a few off or under a near title; an edition an album opens with;
@@ -35,7 +35,8 @@ PINNED_VERSION = 19
 # Also 19: a job's result says that it joined albums (decided_joins), so the worker applies the join at once.
 # Also 19: an artist credited with others on every matched album is settled by his own name; no release decision
 # reads that, and an artist still in review is looked at again when his albums next are.
-PINNED_FINGERPRINT = "cff37386ca06edb91a38545c95de213df1f01a647cee671229f2a869d461d159"
+# 20: an album title with umlauts is also the one that spells them out; 0993 queues the undecided albums titled so.
+PINNED_FINGERPRINT = "9483f399057b4cce2d3a85d36cfda52cd55bc12b3415fb9895649cdc9a96dfc0"
 
 # The modules whose rules decide a release; their docstrings and comments do not count.
 _MATCHER_MODULES = ("musicbrainz_release_identity", "musicbrainz_enrichment", "musicbrainz_evidence",
